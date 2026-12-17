@@ -659,12 +659,13 @@ async fn re_attach(
         match gateway.hold_token().await {
             Err(failed) => Ok(Err(failed)),
             Ok(()) => {
-                time.timeout(
-                    waits::REATTACH_ATTEMPT,
-                    gateway.bounds().attempt,
-                    gateway.attach(header, following),
-                )
-                .await
+                gateway
+                    .timed(
+                        waits::REATTACH_ATTEMPT,
+                        gateway.bounds().attempt,
+                        gateway.attach(header, following),
+                    )
+                    .await
             }
         }
     };
@@ -675,7 +676,6 @@ async fn re_attach(
                 call_id = %call.call_id(),
                 "a re-attach nobody answered is given up and tried again on a new connection"
             );
-            gateway.abandon_connection();
             Err(Retry::Again)
         }
         Ok(Ok(Ok(stream))) => Ok(Attachment {

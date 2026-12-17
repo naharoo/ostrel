@@ -15,6 +15,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use crate::backoff::ReconnectBackoff;
 use crate::bounds::BoundsError;
 use crate::call::{Call, CallTimeout, CancelReason};
+use crate::channel::Generation;
 use crate::config::{Config, ConfigError};
 use crate::conversation::{AcceptedCall, Conversation, Ended, ProgressReport, Read, StreamRead};
 use crate::gateway::{Following, Gateway, RpcFailed};
@@ -294,7 +295,7 @@ impl Client {
         call: Call,
         following: Following,
         window: Option<Duration>,
-    ) -> Option<Result<Attachment, Failure>> {
+    ) -> Option<(Result<Attachment, Failure>, Option<Generation>)> {
         let opened = match window {
             None => self.open(call, following).await,
             Some(window) => self
@@ -309,11 +310,15 @@ impl Client {
                 .ok()?,
         };
         Some(match opened {
-            Ok(stream) => self
-                .joined(stream, None, following)
-                .await
-                .map(Joined::into_attachment),
-            Err(failure) => Err(failure),
+            Ok(stream) => {
+                let connection = stream.connection();
+                let joined = self
+                    .joined(stream, None, following)
+                    .await
+                    .map(Joined::into_attachment);
+                (joined, connection)
+            }
+            Err(failure) => (Err(failure), None),
         })
     }
 
@@ -357,7 +362,7 @@ impl Client {
                     .await
                     .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
             };
-            let Some(answered) = submitted else {
+            let Some((answered, connection)) = submitted else {
                 return Err(last_break
                     .take()
                     .unwrap_or_else(|| Failure::interrupted(Interruption::DeadlinePassed)));
@@ -366,7 +371,7 @@ impl Client {
             match answered {
                 Err(failure) if failures < SUBMISSIONS && broke_before_acceptance(&failure) => {
                     if !is_no_answer(&failure) {
-                        self.gateway.abandon_connection();
+                        self.gateway.abandon_connection(connection);
                     }
                     let wait = NonZeroU32::new(failures).map_or(Duration::ZERO, |failures| {
                         self.gateway.backoff().after(failures)

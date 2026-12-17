@@ -1259,6 +1259,28 @@ async fn a_keyed_call_whose_first_submission_no_node_answers_is_submitted_again_
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_stream_broke_gives_up_the_connection_the_stream_was_opened_on_and_no_other()
+ {
+    use crate::channel::Generation;
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ])
+    .opening_on(Generation::named(7));
+
+    client(&fake, issuing()).call(keyed()).await;
+
+    assert_eq!(
+        fake.abandoned(),
+        vec![Some(Generation::named(7))],
+        "the break names the connection of the stream that broke, so a connection made since is kept"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_keyed_call_submitted_again_after_any_break_takes_a_fresh_connection() {
     let fake = FakeGateway::answering(vec![
         Answer::Closing(Vec::new()),

@@ -290,6 +290,14 @@ pub(crate) struct OwnedChannel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Generation(u64);
 
+impl Generation {
+    /// A generation a test names, which no connection of a channel has.
+    #[cfg(test)]
+    pub(crate) const fn named(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 /// The generation the next connection made by any channel is given, so that a connection of one channel is never
 /// taken for one of another.
 static GENERATIONS: AtomicU64 = AtomicU64::new(0);

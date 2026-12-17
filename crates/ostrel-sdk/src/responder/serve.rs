@@ -279,7 +279,7 @@ async fn drive(
                 if let Err(failed) = gateway.hold_token().await {
                     return Ok(Err(failed));
                 }
-                time.timeout(waits::SESSION_OPEN, session_open_bound(unanswered, gateway.bounds()), gateway.session(hello)).await
+                gateway.timed(waits::SESSION_OPEN, session_open_bound(unanswered, gateway.bounds()), gateway.session(hello)).await
             } => opened,
             () = shutdown.requested() => continue,
             () = time.sleep_until(waits::RECONNECT_DEADLINE, deadline.unwrap_or(Moment::START)), if deadline.is_some() => continue,
@@ -288,7 +288,6 @@ async fn drive(
             tracing::info!(
                 "no node answered the session; the responder opens it again on a new connection"
             );
-            gateway.abandon_connection();
             unanswered = unanswered.saturating_add(1);
             backoff(gateway, &mut failures, shutdown).await;
             continue;

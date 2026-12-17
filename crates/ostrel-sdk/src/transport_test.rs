@@ -2493,6 +2493,47 @@ async fn a_request_that_starts_after_a_dial_failed_dials_again() {
     assert_eq!(accepted.load(Ordering::SeqCst), 2);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_the_gateway_opened_names_the_connection_it_was_opened_on() {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, address) = served(node).await;
+    let rpcs = connected(address).await;
+    let credentials = Credentials::ClientSecret {
+        client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    };
+    let tokens = TokenSource {
+        read_file: crate::test_support::no_assertion(),
+        ask: Arc::new(|_form| {
+            Box::pin(async {
+                Ok(EndpointAnswer {
+                    status: 200,
+                    body: br#"{"access_token": "at-1", "expires_in": 900}"#.to_vec(),
+                })
+            })
+        }),
+    };
+    let gateway = crate::gateway::Gateway::new(
+        rpcs,
+        ClientTokens::new(credentials, tokens, &Time::runtime()),
+        crate::backoff::ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
+        Time::runtime(),
+    );
+
+    let opened = gateway
+        .invoke(
+            ostrel_proto::ostrel::gateway::v1::CallHeader::default(),
+            crate::gateway::Following::Result,
+        )
+        .await
+        .expect("the node answers");
+
+    assert!(
+        opened.connection().is_some(),
+        "the stream says which connection it runs on, which is the one to give up if it breaks"
+    );
+}
+
 #[tokio::test]
 async fn a_late_abandonment_of_a_connection_that_was_given_up_already_keeps_the_one_made_since() {
     use crate::channel::Probe;

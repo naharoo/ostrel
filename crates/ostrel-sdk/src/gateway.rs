@@ -23,7 +23,7 @@ use crate::conversation::{Conversation, ServerFrames};
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::resubmission::proves_never_written;
 use crate::snapshot::CallSnapshot;
-use crate::time::{Time, waits};
+use crate::time::{Time, Wait, waits};
 use crate::token::{AccessToken, ClientTokens, TokenError};
 
 /// Reads the current time; `SystemTime::now` in production.
@@ -263,12 +263,18 @@ impl Gateway {
     ) -> Result<Conversation, Attempt> {
         self.token().await.map_err(Attempt::NoToken)?;
         let bound = self.bound_by(header.timeout);
+        let mut connection = None;
         self.asked_within(
             bound,
             &|token| (self.rpcs.invoke)(header.clone(), token, following, link),
             renewed,
+            &mut connection,
         )
         .await
+        .map(|conversation| {
+            let named = conversation.connection();
+            conversation.on(connection.or(named))
+        })
     }
 
     /// One asking of an rpc, given up when no node answers it within `bound`, counted from the moment the rpc has
@@ -281,6 +287,7 @@ impl Gateway {
         bound: Duration,
         start: &Start,
         renewed: &mut bool,
+        connection: &mut Option<Generation>,
     ) -> Result<Answer, Attempt>
     where
         Start: Fn(AccessToken) -> Running,
@@ -288,7 +295,13 @@ impl Gateway {
     {
         loop {
             let token = self.token().await.map_err(Attempt::NoToken)?;
-            let asked = self.timed(bound, async { start(token).await }).await;
+            let probe = Probe::new();
+            let asked = self
+                .timed_by(waits::RPC_ATTEMPT, bound, &probe, async {
+                    start(token).await
+                })
+                .await;
+            *connection = probe.connection();
             match asked {
                 Ok(Err(status)) if status.code() == Code::Unauthenticated && !*renewed => {
                     *renewed = true;
@@ -303,17 +316,28 @@ impl Gateway {
 
     /// `asking`, given up with the connection it was sent on when `bound` has passed since it waited for no
     /// connection.
-    async fn timed<Answer>(
+    pub(crate) async fn timed<Answer>(
         &self,
+        wait: Wait,
         bound: Duration,
         asking: impl Future<Output = Answer>,
     ) -> Result<Answer, crate::time::Elapsed> {
-        let probe = Probe::new();
+        self.timed_by(wait, bound, &Probe::new(), asking).await
+    }
+
+    /// [`Gateway::timed`], reading from `probe` the connection the asking was sent on.
+    async fn timed_by<Answer>(
+        &self,
+        wait: Wait,
+        bound: Duration,
+        probe: &Arc<Probe>,
+        asking: impl Future<Output = Answer>,
+    ) -> Result<Answer, crate::time::Elapsed> {
         let watched = probe.watching(asking);
         tokio::pin!(watched);
         let elapsed = async {
             probe.until_connected().await;
-            self.time.sleep(waits::RPC_ATTEMPT, bound).await;
+            self.time.sleep(wait, bound).await;
         };
         tokio::select! {
             biased;
@@ -368,9 +392,10 @@ impl Gateway {
             .map_err(RpcFailed::NoToken)
     }
 
-    /// Gives up the connection the rpcs share, which a stream that broke ran on, as far as the sdk can tell which.
-    pub(crate) fn abandon_connection(&self) {
-        (self.rpcs.abandon)(None);
+    /// Gives up the connection the rpcs share if it is `connection`, which the rpc that failed was sent on; a
+    /// failure that cannot name its connection (it was refused before any was held) gives up the one that is held.
+    pub(crate) fn abandon_connection(&self, connection: Option<Generation>) {
+        (self.rpcs.abandon)(connection);
     }
 
     /// Opens an `Attach` stream on the call the header names.
@@ -428,7 +453,7 @@ impl Gateway {
         let mut renewed = false;
         for _asking in 0..READ_ASKINGS {
             match self
-                .asked_within(self.bounds.attempt, &start, &mut renewed)
+                .asked_within(self.bounds.attempt, &start, &mut renewed, &mut None)
                 .await
             {
                 Err(Attempt::Silent) => {}

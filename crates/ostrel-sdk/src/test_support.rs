@@ -198,6 +198,10 @@ pub(crate) struct FakeGateway {
     pub(crate) followings: Mutex<Vec<(&'static str, Following)>>,
     links: Mutex<Vec<Link>>,
     abandons: std::sync::atomic::AtomicUsize,
+    /// The connection each abandonment named, in order.
+    abandoned: Mutex<Vec<Option<crate::channel::Generation>>>,
+    /// The connection every stream this gateway opens says it was opened on.
+    opened_on: Mutex<Option<crate::channel::Generation>>,
     /// How many of the next `Cancel`s and `GetCall`s are read and never answered.
     silent_reads: std::sync::atomic::AtomicUsize,
     detachments: Mutex<Vec<Receiver<()>>>,
@@ -323,6 +327,20 @@ impl FakeGateway {
         locked(&self.links).clone()
     }
 
+    /// The connection each abandonment of the shared connection named, in order.
+    pub(crate) fn abandoned(&self) -> Vec<Option<crate::channel::Generation>> {
+        locked(&self.abandoned).clone()
+    }
+
+    /// Every stream this gateway opens from now on says it was opened on `connection`.
+    pub(crate) fn opening_on(
+        self: &Arc<Self>,
+        connection: crate::channel::Generation,
+    ) -> Arc<Self> {
+        *locked(&self.opened_on) = Some(connection);
+        Arc::clone(self)
+    }
+
     pub(crate) fn tokens(&self) -> Vec<String> {
         self.tokens.lock().expect("the test's own tokens").clone()
     }
@@ -341,7 +359,8 @@ impl FakeGateway {
         let streamed = Arc::clone(self);
         let abandoned = Arc::clone(self);
         GatewayRpcs {
-            abandon: Arc::new(move |_failed| {
+            abandon: Arc::new(move |failed| {
+                locked(&abandoned.abandoned).push(failed);
                 abandoned
                     .abandons
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -447,7 +466,7 @@ impl FakeGateway {
         };
         let (detach, signals) = channel(1);
         locked(&self.detachments).push(signals);
-        Ok(Conversation::new(frames, detach, Time::runtime()))
+        Ok(Conversation::new(frames, detach, Time::runtime()).on(*locked(&self.opened_on)))
     }
 
     fn status(&self) -> Result<CallStatus, Status> {
