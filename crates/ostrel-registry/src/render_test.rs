@@ -394,7 +394,7 @@ fn a_default_value_a_group_and_extensions_are_refused_by_name_and_never_printed_
             "extension ranges",
         ),
         (
-            "syntax = \"proto2\"; package p.v1; message M { optional string a = 1; } extend M { optional string b = 100; }",
+            "syntax = \"proto2\"; package p.v1; message M { optional string a = 1; extensions 100 to 199; } extend M { optional string b = 100; }",
             "extensions",
         ),
     ] {
