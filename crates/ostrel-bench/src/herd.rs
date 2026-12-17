@@ -20,6 +20,10 @@ use ostrel_bench::samples::{Row, summarize};
 use ostrel_bench::wake_round::WakeRound;
 
 pub(crate) const REGISTRATIONS: [usize; 3] = [10, 100, 1_000];
+/// Invocations queued ahead that no registration of the group may take, which every claim passes over, and the
+/// numbers of registrations measured behind them.
+pub(crate) const BACKLOG: usize = 1_000;
+const REGISTRATIONS_BEHIND_A_BACKLOG: [usize; 2] = [10, 100];
 const ENQUEUES: usize = 7;
 const BOUND: Duration = Duration::from_secs(120);
 
@@ -38,10 +42,46 @@ struct Claimed {
 )]
 pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
     let mut rows = Vec::new();
-    for registrations in REGISTRATIONS {
+    let runs = REGISTRATIONS
+        .into_iter()
+        .map(|registrations| (registrations, 0))
+        .chain(
+            REGISTRATIONS_BEHIND_A_BACKLOG
+                .into_iter()
+                .map(|registrations| (registrations, BACKLOG)),
+        );
+    for (registrations, backlog) in runs {
+        let behind = if backlog == 0 {
+            String::new()
+        } else {
+            format!(" behind {backlog} passed-over invocations")
+        };
         let backend = backend_on(url, "herd").await?;
         let op: OpId = parsed("acme.orders.v1.Orders/Create")?;
         let group: GroupName = parsed("herd")?;
+        let elsewhere: GroupName = parsed("elsewhere")?;
+        let mut queuing = tokio::task::JoinSet::new();
+        for _ in 0..backlog {
+            let (backend, op, elsewhere) = (Arc::clone(&backend), op.clone(), elsewhere.clone());
+            queuing.spawn(async move {
+                queue_for(
+                    backend.as_ref(),
+                    &op,
+                    Target::Unassigned {
+                        span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+                        allowed_groups: Some(vec![elsewhere]),
+                    },
+                )
+                .await
+                .map_err(|error| error.to_string())
+            });
+            if queuing.len() >= crate::costs::SETUP_CONCURRENCY {
+                crate::costs::finish_one(&mut queuing).await?;
+            }
+        }
+        while !queuing.is_empty() {
+            crate::costs::finish_one(&mut queuing).await?;
+        }
         let wakes = Arc::new(QueueWakes::new(Arc::new(SystemClock)));
         let serving = tokio::spawn({
             let (wakes, backend) = (Arc::clone(&wakes), Arc::clone(&backend));
@@ -135,16 +175,16 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
         }
         writeln!(
             std::io::stdout(),
-            "queue wake, {registrations} registrations: claim scripts per enqueue {claims:?}"
+            "queue wake, {registrations} registrations{behind}: claim scripts per enqueue {claims:?}"
         )?;
         rows.push(summarize(
-            &format!("queue wake, {registrations} registrations: enqueue until claimed"),
+            &format!("queue wake, {registrations} registrations{behind}: enqueue until claimed"),
             &until_claimed,
             None,
         )?);
         rows.push(summarize(
             &format!(
-                "queue wake, {registrations} registrations: the claim scripts of the wake, summed"
+                "queue wake, {registrations} registrations{behind}: the claim scripts of the wake, summed"
             ),
             &script_time,
             None,
