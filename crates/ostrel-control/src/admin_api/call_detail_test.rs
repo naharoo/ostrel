@@ -131,7 +131,7 @@ fn unicast_branch() -> BranchRecord {
     }
 }
 
-fn record() -> CallRecord {
+pub(super) fn record() -> CallRecord {
     CallRecord {
         init: CallRecordInit {
             call_id: CALL.to_owned(),

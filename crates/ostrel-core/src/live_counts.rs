@@ -1,6 +1,6 @@
 //! The counts the UI's Overview and rail show: what the Backend holds now, with the instant it answered.
 
-use ostrel_backend::types::ClusterCounts;
+pub use ostrel_backend::types::{ClusterCounts, QueueGroup};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::Ts;
 

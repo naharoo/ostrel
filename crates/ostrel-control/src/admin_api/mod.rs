@@ -798,6 +798,18 @@ mod refusal_records_test;
 mod unconfirmed_write_test;
 
 #[cfg(test)]
+#[path = "counts_test.rs"]
+mod counts_test;
+
+#[cfg(test)]
+#[path = "call_stream_test.rs"]
+mod call_stream_test;
+
+#[cfg(test)]
+#[path = "in_process_test.rs"]
+mod in_process_test;
+
+#[cfg(test)]
 #[path = "proxies_test.rs"]
 mod proxies_test;
 
