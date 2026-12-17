@@ -84,9 +84,7 @@ pub(crate) fn partner_assertion_for(audience: &str, jti: &str, seed: u8) -> Stri
     let input = format!(
         "{}.{}",
         part(json!({"alg": "EdDSA", "kid": "pk-1"})),
-        part(
-            json!({"iss": PARTNER, "sub": PARTNER, "aud": audience, "exp": NOW + 60, "jti": jti})
-        ),
+        part(json!({"iss": PARTNER, "sub": PARTNER, "aud": audience, "exp": NOW + 60, "jti": jti})),
     );
     let signature = partner_key(seed).sign(input.as_bytes());
     format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()))

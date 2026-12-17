@@ -201,7 +201,12 @@ impl PrivateKeyJwt {
         now: SystemTime,
     ) -> Result<&'r RegisteredClient, PrivateKeyJwtError> {
         self.jtis
-            .admit(verified.client.id(), &verified.jti, verified.expires_at, now)
+            .admit(
+                verified.client.id(),
+                &verified.jti,
+                verified.expires_at,
+                now,
+            )
             .map_err(|refusal| match refusal {
                 JtiRefusal::Replayed => PrivateKeyJwtError::Replayed,
                 JtiRefusal::Full => PrivateKeyJwtError::ReplayCacheFull,

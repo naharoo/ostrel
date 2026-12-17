@@ -492,9 +492,10 @@ fn a_look_that_panics_does_not_keep_the_next_from_being_begun() {
     }));
 
     assert!(panicked.is_err());
-    assert_eq!(reloadable.looks(), 0, "a look that did not end is not counted");
     assert_eq!(
-        reloadable.reload_unless_going_on(),
-        Some(Reload::Unchanged)
+        reloadable.looks(),
+        0,
+        "a look that did not end is not counted"
     );
+    assert_eq!(reloadable.reload_unless_going_on(), Some(Reload::Unchanged));
 }
