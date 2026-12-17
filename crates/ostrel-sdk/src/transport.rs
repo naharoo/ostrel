@@ -75,14 +75,14 @@ pub(crate) struct Connection {
     authority: Option<PathBuf>,
 }
 
-/// The channel the rpcs of a connection start on, which a reload of the authority replaces. The lock is held
-/// only to clone a channel.
 impl fmt::Debug for Current {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Current").finish_non_exhaustive()
     }
 }
 
+/// The channel the rpcs of a connection start on, which a reload of the authority replaces. The lock is held
+/// only to clone a channel.
 struct Current {
     parts: RwLock<Parts>,
     /// The largest message a stub of this connection decodes.
@@ -350,12 +350,12 @@ impl Connection {
     }
 }
 
-/// The rpc that opens the `Invoke` stream of a streaming call, over the channel in use when it starts.
 /// A stub of the Gateway service that decodes messages up to `limit` bytes.
 fn gateway_client(channel: OwnedChannel, limit: usize) -> GatewayClient<OwnedChannel> {
     GatewayClient::new(channel).max_decoding_message_size(limit)
 }
 
+/// The rpc that opens the `Invoke` stream of a streaming call, over the channel in use when it starts.
 fn streaming_rpc(current: Arc<Current>) -> Streaming {
     Arc::new(move |header, token| {
         let mut client = gateway_client(current.channel(), current.decoding_limit);

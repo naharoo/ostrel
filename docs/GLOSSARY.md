@@ -64,7 +64,8 @@ Rules:
 | **Principal** | An authenticated identity (a client, an end user, or a control-plane user). |
 | **Session** | A responder process's long-lived `Session` stream to one node. |
 | **Responder instance** | One Session; identified by `session_id`; its registrations carry the labels. |
-| **Instance label** | A name and value a responder instance declares in its `Register` (`version`, `zone`, `pod`, …); shown in the UI and kept on every attempt the instance claims. |
+| **Instance label** | A name and value a responder instance declares in its `Register` (`version`, `zone`, `pod`, …); shown in the UI, kept on every attempt the instance claims, and what an Instance preference matches. |
+| **Instance preference** | The instance labels a unicast call prefers its claimer to carry (`group_selection.prefer_instance_labels`) and how long (`prefer_instance_wait`, in Backend time) a registration that lacks them passes the call over before taking it like any other: it orders a claim and never narrows it. A redelivery and a reselection keep it. |
 | **Resume** | A reconnecting responder re-binding its registrations and its in-flight attempts to a new Session, keeping each `reg_id`. |
 | **Re-auth** | A responder renewing its Session's access token before it expires; a token not renewed by then closes the Session `UNAUTHENTICATED`. |
 

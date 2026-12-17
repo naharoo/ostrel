@@ -17,4 +17,4 @@ TLS verifies against the authority file's certificates, or against the system ro
 
 ## Consequences
 
-No keep-alive or window tuning is set, as none was before. The user agent `tonic` added is not sent. A connection that fails to establish within the bound is one attempt, TLS handshake included, where `tonic` bounded the TCP connect alone.
+No keep-alive or window tuning is set, as none was before. The user agent `tonic` added is not sent. A connection that fails to establish within the bound is one attempt, TLS handshake included, where `tonic` bounded the TCP connect alone. The bound is one for all the addresses the host resolves to, and they are tried in turn: one dead address uses the whole of it, and there is no fall back from an IPv6 to an IPv4 address after a short delay as `hyper-util`'s connector had (2026-12-17; a split of the bound per address and a happy-eyeballs race are in `DEFERRED.md`).
