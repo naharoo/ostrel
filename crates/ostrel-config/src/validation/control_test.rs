@@ -58,7 +58,8 @@ fn required_by_the_ui(key: &str) -> (String, ViolationKind) {
 }
 
 #[test]
-fn a_node_whose_control_port_asks_a_token_and_says_nothing_of_the_ui_is_refused_for_each_key_the_ui_needs() {
+fn a_node_whose_control_port_asks_a_token_and_says_nothing_of_the_ui_is_refused_for_each_key_the_ui_needs()
+ {
     let config = with_control_auth("", "{}");
 
     assert_eq!(
@@ -99,15 +100,25 @@ fn the_keys_the_ui_needs_are_named_one_at_a_time() {
         "public_url: https://ostrel.example.com\nsession: { cookie_key_env: OSTREL_COOKIE_KEY }\n",
     );
 
-    assert_eq!(violations(&only_session_missing), [required_by_the_ui("control.session.cookie_key")]);
-    assert_eq!(violations(&only_login_missing), [required_by_the_ui("auth.control.ui")]);
+    assert_eq!(
+        violations(&only_session_missing),
+        [required_by_the_ui("control.session.cookie_key")]
+    );
+    assert_eq!(
+        violations(&only_login_missing),
+        [required_by_the_ui("auth.control.ui")]
+    );
 }
 
 #[test]
 fn a_dev_node_that_asks_no_sign_in_needs_none_of_them() {
     let config = with_control_auth("", "{}");
 
-    assert!(config.validate_for(crate::UserTokens::ReadUnverified).is_ok());
+    assert!(
+        config
+            .validate_for(crate::UserTokens::ReadUnverified)
+            .is_ok()
+    );
 }
 
 #[test]

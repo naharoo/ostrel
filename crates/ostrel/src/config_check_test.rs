@@ -193,21 +193,15 @@ control:
     );
 }
 
-const CONTROL_AUTH_ONLY: &str = "\
-auth:
-  control:
-    issuers:
-      - name: corp
-        issuer: https://login.acme.com
-        audiences: [ostrel-control]
-";
+const CONTROL_AUTH_ONLY: &str = "  control:\n    issuers:\n      - name: login\n        issuer: https://login.acme.com\n        audiences: [ostrel-control]\n";
 
 #[test]
-fn a_node_that_asks_a_token_of_its_control_port_and_says_nothing_of_the_ui_is_refused_for_each_key_naming_the_way_out() {
+fn a_node_that_asks_a_token_of_its_control_port_and_says_nothing_of_the_ui_is_refused_for_each_key_naming_the_way_out()
+ {
     let way_out = "required when `control.ui.enabled` is true, which is its default: set it to false to serve no UI";
 
     assert_eq!(
-        problems(&format!("{OPEN_LISTENERS}{CONTROL_AUTH_ONLY}")),
+        problems(&format!("{MINIMAL}{CONTROL_AUTH_ONLY}")),
         [
             format!("`control.public_url`: {way_out}"),
             format!("`control.session.cookie_key`: {way_out}"),
@@ -216,11 +210,32 @@ fn a_node_that_asks_a_token_of_its_control_port_and_says_nothing_of_the_ui_is_re
     );
 }
 
+const MCP_WARNING: &str = "control.public_url: MCP_RESOURCE_UNNAMED: `control.mcp.enabled` is true and `control.public_url` is not set, so the protected resource metadata of the MCP endpoint names the address the control port bound, which is not the one clients reach it at behind a proxy or a load balancer";
+
+fn without_a_ui() -> String {
+    format!("{MINIMAL}{CONTROL_AUTH_ONLY}control:\n  ui:\n    enabled: false\n")
+}
+
+#[test]
+fn mcp_served_by_a_node_that_names_no_public_url_is_a_warning_naming_the_key() {
+    assert_eq!(warnings(&without_a_ui()), [MCP_WARNING]);
+}
+
+#[test]
+fn a_public_url_or_mcp_turned_off_or_no_control_port_leaves_the_warning_out() {
+    let named = format!("{}  public_url: https://ostrel.acme.com\n", without_a_ui());
+    let off = format!("{}  mcp:\n    enabled: false\n", without_a_ui());
+
+    assert_eq!(warnings(&named), Vec::<String>::new());
+    assert_eq!(warnings(&off), Vec::<String>::new());
+    assert_eq!(warnings(MINIMAL), Vec::<String>::new());
+}
+
 #[test]
 fn the_same_node_with_the_ui_turned_off_is_not_refused() {
     assert_eq!(
         problems(&format!(
-            "{OPEN_LISTENERS}{CONTROL_AUTH_ONLY}control:\n  ui:\n    enabled: false\n"
+            "{MINIMAL}{CONTROL_AUTH_ONLY}control:\n  ui:\n    enabled: false\n"
         )),
         Vec::<String>::new()
     );
