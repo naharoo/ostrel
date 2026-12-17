@@ -2369,3 +2369,150 @@ async fn severable_proxy(
     });
     (accepted, severed, address)
 }
+
+// ---- a request hyper proves unwritten
+
+/// The tasks that drive the connections a test makes, held where the test says: while it holds, a connection is
+/// made and nothing reads it, so that the test decides when the connection learns of what happened to it.
+struct Held {
+    tasks: Mutex<Vec<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>>,
+    arrived: tokio::sync::Notify,
+    holding: std::sync::atomic::AtomicBool,
+}
+
+impl Held {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            tasks: Mutex::new(Vec::new()),
+            arrived: tokio::sync::Notify::new(),
+            holding: std::sync::atomic::AtomicBool::new(true),
+        })
+    }
+
+    fn runner(self: &Arc<Self>) -> Runner {
+        let held = Arc::clone(self);
+        Runner::new(move |task| {
+            if held.holding.load(Ordering::SeqCst) {
+                held.tasks
+                    .lock()
+                    .expect("the test's own tasks")
+                    .push(Some(task));
+                held.arrived.notify_one();
+            } else {
+                drop(tokio::spawn(task));
+            }
+        })
+    }
+
+    /// Waits until `count` tasks are held.
+    async fn until(&self, count: usize) {
+        while self.tasks.lock().expect("the test's own tasks").len() < count {
+            crate::test_support::within_real_time("a held task", self.arrived.notified()).await;
+        }
+    }
+
+    /// Lets the held task `index` run, and answers when it ended.
+    fn release(&self, index: usize) -> tokio::sync::oneshot::Receiver<()> {
+        let task = self.tasks.lock().expect("the test's own tasks")[index]
+            .take()
+            .expect("a task is released once");
+        let (ended, done) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            task.await;
+            drop(ended.send(()));
+        });
+        done
+    }
+
+    fn stop_holding(&self) {
+        self.holding.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Holds the first connection a channel makes, cuts it at the node, and lets it learn so only after a request is
+/// queued on it. The tasks of a connection are, in the order hyper and the dialer start them, the one that reads
+/// and writes the socket and the one that takes the queued requests.
+async fn closed_under_a_queued_request(
+    held: &Arc<Held>,
+    severed: &tokio::sync::watch::Sender<u32>,
+) {
+    held.until(2).await;
+    held.stop_holding();
+    severed.send_replace(1);
+    crate::test_support::within_real_time("the socket's end", held.release(0))
+        .await
+        .expect("the socket's task ends");
+    crate::test_support::within_real_time("the queue's end", held.release(1))
+        .await
+        .expect("the queue's task ends");
+}
+
+#[tokio::test]
+async fn a_request_queued_on_a_connection_that_closes_before_it_is_taken_comes_back_unwritten() {
+    let (node, _detaches) = FakeNode::new();
+    let received = Arc::clone(&node.received);
+    let (_received, upstream) = served(node).await;
+    let (_connections, severed, address) = severable_proxy(upstream).await;
+    let held = Held::new();
+    let channel = OwnedChannel::new(
+        Dialer::new(
+            &format!("http://{address}").parse().expect("an endpoint"),
+            None,
+            Duration::from_secs(5),
+            held.runner(),
+        )
+        .expect("a dialer"),
+    );
+    let asking = tokio::spawn(read_status(channel.clone()));
+
+    closed_under_a_queued_request(&held, &severed).await;
+
+    let refused = asking
+        .await
+        .expect("the task ends")
+        .expect_err("the connection closed under the request");
+    assert!(
+        proves_never_written(&refused),
+        "hyper handed the request back: {refused:?}"
+    );
+    assert_eq!(refused.code(), tonic::Code::Unavailable);
+    assert!(received.lock().expect("the test's own requests").is_empty());
+}
+
+#[tokio::test]
+async fn a_call_started_as_its_connection_breaks_is_submitted_again_and_served_once() {
+    for call in [unkeyed_call(), keyed_call()] {
+        let (node, _detaches) = FakeNode::new();
+        let (received, upstream) = served(node).await;
+        let (connections, severed, address) = severable_proxy(upstream).await;
+        let held = Held::new();
+        let endpoint: Endpoint = format!("http://{address}").parse().expect("an endpoint");
+        let rpcs = Connection::to_within(&endpoint, None, &Bounds::default(), held.runner())
+            .await
+            .expect("a lazy connection")
+            .rpcs(&Time::runtime());
+        let client = client_over(rpcs);
+        let starting = tokio::spawn(async move { client.call(call).await });
+
+        closed_under_a_queued_request(&held, &severed).await;
+
+        let completion = crate::test_support::within_real_time("the call", starting)
+            .await
+            .expect("the task ends");
+        assert_eq!(completion, Completion::Response(b"the response".to_vec()));
+        let served = received.lock().expect("the test's own requests").clone();
+        assert_eq!(
+            served
+                .iter()
+                .map(|each| each.method.as_str())
+                .collect::<Vec<_>>(),
+            ["Invoke"],
+            "the node ran the call once"
+        );
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            2,
+            "the one that closed and the fresh one"
+        );
+    }
+}

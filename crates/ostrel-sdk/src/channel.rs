@@ -277,25 +277,18 @@ pub(crate) struct OwnedChannel {
 
 struct Pool {
     dialer: Dialer,
-    held: Mutex<Held>,
+    held: Mutex<Option<Sender>>,
     /// Held while a connection is made, so that requests that start together wait for one dial.
     dialing: tokio::sync::Mutex<()>,
 }
 
-struct Held {
-    sender: Option<Sender>,
-    /// Counts the times the connection was given up, so that one made while it was is not kept.
-    generation: u64,
-}
-
 impl Pool {
-    fn held(&self) -> MutexGuard<'_, Held> {
+    fn held(&self) -> MutexGuard<'_, Option<Sender>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn live(&self) -> Option<Sender> {
         self.held()
-            .sender
             .as_ref()
             .filter(|sender| !sender.is_closed())
             .cloned()
@@ -309,12 +302,8 @@ impl Pool {
         if let Some(sender) = self.live() {
             return Ok(sender);
         }
-        let generation = self.held().generation;
         let sender = self.dialer.dial().await?;
-        let mut held = self.held();
-        if held.generation == generation {
-            held.sender = Some(sender.clone());
-        }
+        *self.held() = Some(sender.clone());
         Ok(sender)
     }
 }
@@ -349,10 +338,7 @@ impl OwnedChannel {
         Self {
             pool: Arc::new(Pool {
                 dialer,
-                held: Mutex::new(Held {
-                    sender: None,
-                    generation: 0,
-                }),
+                held: Mutex::new(None),
                 dialing: tokio::sync::Mutex::new(()),
             }),
         }
@@ -367,9 +353,7 @@ impl OwnedChannel {
     /// Gives the connection the requests share up: the requests that start after it make a new one, and those
     /// open on the old one go on over it.
     pub(crate) fn give_up(&self) {
-        let mut held = self.pool.held();
-        held.sender = None;
-        held.generation += 1;
+        *self.pool.held() = None;
     }
 
     /// Whether the channel holds a connection that is not known to be closed.
