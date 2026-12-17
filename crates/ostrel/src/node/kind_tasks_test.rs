@@ -589,11 +589,11 @@ async fn a_kind_that_never_failed_has_both_of_its_series_at_zero_from_the_start(
     ended(running).await;
 
     for family in ["restarts", "given_up"] {
-        let series = format!("ostrel_housekeeping_{family}_total{{kind=\"steady\"");
+        let series = format!("ostrel_housekeeping_{family}_total{{");
         let line = exposition
             .lines()
-            .find(|line| line.starts_with(&series))
-            .unwrap_or_else(|| panic!("no series {series} in {exposition}"));
+            .find(|line| line.starts_with(&series) && line.contains("kind=\"steady\""))
+            .unwrap_or_else(|| panic!("no series {series} of steady in {exposition}"));
         assert!(line.ends_with(" 0"), "{line}");
     }
 }

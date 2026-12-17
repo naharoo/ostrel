@@ -121,6 +121,7 @@ pub(super) async fn run_kinds(
     let mut running: HashMap<Id, usize> = HashMap::new();
     let mut restarts: Vec<VecDeque<Duration>> = kinds.iter().map(|_| VecDeque::new()).collect();
     for (index, kind) in kinds.iter().enumerate() {
+        report.metrics.housekeeping_kind_known(&kind.name);
         let _ = running.insert(tasks.spawn((kind.start)()).id(), index);
     }
     stop.kinds_are_running();

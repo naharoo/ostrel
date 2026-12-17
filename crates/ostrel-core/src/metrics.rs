@@ -602,6 +602,16 @@ impl Metrics {
             .inc();
     }
 
+    /// Shows the series of housekeeping kind `kind` at zero, so a scrape lists the counters before any kind has
+    /// failed.
+    pub fn housekeeping_kind_known(&self, kind: &str) {
+        let labels = HousekeepingKindLabels {
+            kind: kind.to_owned(),
+        };
+        let _restarts = self.housekeeping.restarts.get_or_create(&labels);
+        let _given_up = self.housekeeping.given_up.get_or_create(&labels);
+    }
+
     /// The loop of housekeeping kind `kind` panicked and was started again.
     pub fn housekeeping_restarted(&self, kind: &str) {
         self.housekeeping
