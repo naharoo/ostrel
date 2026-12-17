@@ -596,3 +596,67 @@ async fn a_grant_the_backend_failed_to_read_is_read_again_and_told_then() {
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(again.credits, Some(credits(2, 0)));
 }
+
+/// A forwarder of a client told (items, bytes) that sent one item of `sent` bytes, as the grant the Backend keeps
+/// says, with `max_item_bytes` the largest item it may send.
+async fn blocked_after_sending(told: (u64, u64), sent: u64, max_item_bytes: u64) -> bool {
+    let (backend, call_id) = channel_call(told).await;
+    backend
+        .append(
+            &stream(call_id, StreamDirection::Up),
+            StreamItem::Item {
+                seq: 1,
+                payload: Bytes::from(vec![0; usize::try_from(sent).expect("a few bytes")]),
+                charged: sent,
+            },
+        )
+        .await
+        .expect("the item is appended");
+    CreditForwarder::up(call_id, told.0, told.1)
+        .with_item_bound(max_item_bytes)
+        .forward(&backend)
+        .await
+        .expect("the grant is read")
+        .blocked
+}
+
+#[tokio::test]
+async fn a_client_with_items_left_and_fewer_bytes_than_its_largest_item_is_blocked() {
+    assert!(blocked_after_sending((9, 25), 10, 20).await);
+}
+
+#[tokio::test]
+async fn a_client_whose_bytes_left_are_exactly_its_largest_item_is_not_blocked_and_one_byte_fewer_is()
+ {
+    assert!(
+        !blocked_after_sending((9, 30), 10, 20).await,
+        "20 left of 20"
+    );
+    assert!(
+        blocked_after_sending((9, 29), 10, 20).await,
+        "19 left of 20"
+    );
+}
+
+#[tokio::test]
+async fn a_forwarder_given_no_item_bound_is_blocked_only_once_every_byte_is_used() {
+    let (backend, call_id) = channel_call((9, 25)).await;
+    backend
+        .append(
+            &stream(call_id, StreamDirection::Up),
+            StreamItem::Item {
+                seq: 1,
+                payload: Bytes::from_static(b"0123456789"),
+                charged: 10,
+            },
+        )
+        .await
+        .expect("the item is appended");
+
+    let grant = CreditForwarder::up(call_id, 9, 25)
+        .forward(&backend)
+        .await
+        .expect("the grant is read");
+
+    assert!(!grant.blocked);
+}

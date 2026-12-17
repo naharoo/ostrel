@@ -188,6 +188,8 @@ pub struct CreditForwarder {
     stream: StreamRef,
     told_items: u64,
     told_bytes: u64,
+    /// The largest item the client may send: the client is blocked while the bytes it was told leave less.
+    item_bound: u64,
 }
 
 impl CreditForwarder {
@@ -197,6 +199,18 @@ impl CreditForwarder {
             stream: StreamRef { call_id, direction },
             told_items: items,
             told_bytes: bytes,
+            item_bound: 0,
+        }
+    }
+
+    /// The same forwarder for a client whose largest item is `max_item_bytes`: it is read at each poll while the
+    /// client has fewer bytes left than its largest item needs, and not only once it has used them all, since the
+    /// node cannot know the size of the item the client waits to send.
+    #[must_use]
+    pub fn with_item_bound(self, max_item_bytes: u64) -> Self {
+        Self {
+            item_bound: max_item_bytes,
+            ..self
         }
     }
 
