@@ -329,8 +329,7 @@ fn a_dek_id_length_of_zero_is_refused() {
 }
 
 #[test]
-fn a_payload_grows_by_the_overhead_a_listeners_message_floor_counts_when_sealed()
-{
+fn a_payload_grows_by_the_overhead_a_listeners_message_floor_counts_when_sealed() {
     let longest_id = "d".repeat(255);
 
     let bytes = seal(

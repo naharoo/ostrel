@@ -48,11 +48,7 @@ impl BackendFactory for MeteredMemoryBackendFactory {
         }
     }
 
-    async fn lose_call(
-        &self,
-        _backend: &MeteredBackend,
-        call_id: &CallId,
-    ) -> Result<(), BoxError> {
+    async fn lose_call(&self, _backend: &MeteredBackend, call_id: &CallId) -> Result<(), BoxError> {
         let memories = self
             .memories
             .lock()
