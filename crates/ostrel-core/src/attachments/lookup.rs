@@ -225,8 +225,22 @@ fn not_attachable_outcome(call_id: CallId) -> Outcome {
     }
 }
 
-/// The call is of an op that does not stream, or the refusal that says it does.
-pub(super) fn ensure_attachable(call_id: CallId, record: &CallRecord) -> Result<(), CallRefused> {
+/// What a party reads of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reads {
+    /// An attachment, which follows a call to its end: only a call that does not stream has one.
+    Attachment,
+    /// A status read, which a call that streams answers once it ended, with its outcome and no item.
+    Status,
+}
+
+/// The call is of an op that does not stream, or has ended and is only read for its status, or the refusal that
+/// says it streams.
+pub(super) fn ensure_readable(
+    call_id: CallId,
+    record: &CallRecord,
+    reads: Reads,
+) -> Result<(), CallRefused> {
     let streams = ExchangePattern::try_from(record.init.exchange_pattern).is_ok_and(|pattern| {
         matches!(
             pattern,
@@ -235,7 +249,8 @@ pub(super) fn ensure_attachable(call_id: CallId, record: &CallRecord) -> Result<
                 | ExchangePattern::Channel
         )
     });
-    if streams {
+    let ended = record.state == CallState::Completed;
+    if streams && !(reads == Reads::Status && ended) {
         Err(CallRefused::NotAttachable { call_id })
     } else {
         Ok(())

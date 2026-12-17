@@ -25,12 +25,12 @@ use ostrel_proto::ostrel::gateway::v1::Outcome;
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
 pub use self::branches::{Polled, Reported};
 pub use self::call_watch::{CallWatch, Woken};
-use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
 pub use self::lookup::{
     CallLookup, CallRefused, CallState, CancelAnswer, Finished, InProgress, Standing, TtlError,
     UNKNOWN_CALL,
 };
+use self::lookup::{Found, Reads};
 pub use self::progress_feed::{Offer, PROGRESS_WINDOW, ProgressFeed};
 use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
@@ -147,7 +147,9 @@ impl<'a> Attachments<'a> {
         listener: &ListenerConfig,
     ) -> Result<(Attached, Option<LogTrace>), CallRefused> {
         let began = self.spans.as_ref().map(|_spans| self.clock.backend_now());
-        let record = self.record_for(party, call_id, listener).await?;
+        let record = self
+            .record_for(party, call_id, listener, Reads::Attachment)
+            .await?;
         if let Some(expected) = expected_op {
             lookup::ensure_op(call_id, &record, expected)?;
         }
@@ -219,22 +221,25 @@ impl<'a> Attachments<'a> {
         call_id: CallId,
         listener: &ListenerConfig,
     ) -> Result<(CallLookup, bool), CallRefused> {
-        let record = self.record_for(party, call_id, listener).await?;
+        let record = self
+            .record_for(party, call_id, listener, Reads::Status)
+            .await?;
         self.described(call_id, &record).await
     }
 
-    /// The record of a call the listener shows and the attach rule admits the party to.
+    /// The record of a call the listener shows and the attach rule admits the party to, for the read `reads`.
     async fn record_for(
         &self,
         party: &Caller,
         call_id: CallId,
         listener: &ListenerConfig,
+        reads: Reads,
     ) -> Result<CallRecord, CallRefused> {
         let record = self.record_seen_on(call_id, listener).await?;
         self.authz
             .authorize_attach(party, call_id, &record)
             .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
-        lookup::ensure_attachable(call_id, &record)?;
+        lookup::ensure_readable(call_id, &record, reads)?;
         Ok(record)
     }
 

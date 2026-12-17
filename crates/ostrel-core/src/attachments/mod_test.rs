@@ -2381,6 +2381,38 @@ async fn the_status_of_a_streaming_call_that_ended_is_read_as_its_outcome_alone_
 }
 
 #[tokio::test]
+async fn the_status_of_a_streaming_call_whose_responder_sent_a_result_with_bytes_tells_no_response()
+{
+    let node = Node::of(CallFixture::running_stream(CallSettings::default()).await).await;
+    node.fixture
+        .backend
+        .complete(
+            &node.fixture.attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"not an item"),
+            },
+            Next::Final,
+        )
+        .await
+        .expect("the responder's result completes the call");
+
+    let looked_up = node
+        .attachments()
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
+        .await
+        .expect("a caller who lost its stream learns how its call ended");
+
+    let CallLookup::Finished { finished, .. } = looked_up else {
+        panic!("the call ended: {looked_up:?}");
+    };
+    assert_eq!(
+        (finished.outcome, finished.response, finished.branches),
+        (ok(node.call_id()), Bytes::new(), Vec::new()),
+        "the outcome alone: a stream's items are told in its channels and never in its status"
+    );
+}
+
+#[tokio::test]
 async fn a_call_of_a_streaming_op_that_ended_is_still_not_attached_to_whatever_its_pattern() {
     for pattern in STREAMING_PATTERNS {
         let node =
