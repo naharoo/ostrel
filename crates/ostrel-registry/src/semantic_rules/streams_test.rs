@@ -17,7 +17,7 @@ fn each_stream_option_set_on_the_op() -> Vec<EffectiveOpPolicy> {
     policy.stream.window_items = from_op(8);
     policies.push(policy);
     let mut policy = builtin_policy();
-    policy.stream.window_bytes = from_op(ByteSize::from_kib(8));
+    policy.stream.window_bytes = from_op(ByteSize::from_mib(8));
     policies.push(policy);
     let mut policy = builtin_policy();
     policy.stream.max_item_bytes = from_op(ByteSize::from_kib(8));

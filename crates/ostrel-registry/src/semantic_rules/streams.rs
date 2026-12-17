@@ -61,7 +61,22 @@ fn window_items(op: &ResolvedOp<'_>) -> Option<SemanticViolation> {
 /// `STREAM_WINDOW_BYTES`: a window of bytes below the largest item can never be granted for that item, which no
 /// grant could cover, so a stream that sends it stalls. A window of none sends no item.
 fn window_bytes(op: &ResolvedOp<'_>) -> Option<SemanticViolation> {
-    None
+    let stream = &op.policy().stream;
+    let (window, largest) = (
+        stream.window_bytes.value.bytes(),
+        stream.max_item_bytes.value.bytes(),
+    );
+    (op.is_streaming() && (window == 0 || window < largest)).then(|| {
+        op.violation(
+            SemanticRule::StreamWindowBytes,
+            PolicyField::StreamWindowBytes.path(),
+            stream.window_bytes.source,
+            format!(
+                "the `{}` exchange pattern needs `stream.window_bytes` of at least `stream.max_item_bytes`, {largest} bytes, not {window}",
+                op.exchange_pattern_name()
+            ),
+        )
+    })
 }
 
 #[cfg(test)]
