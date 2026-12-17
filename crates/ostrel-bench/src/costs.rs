@@ -376,3 +376,89 @@ async fn read_branches(
     }
     Ok(summarize(name, &samples, None)?)
 }
+
+/// How many contracts the revision sweep is measured over.
+pub(crate) const SWEPT_CONTRACTS: [usize; 3] = [1_000, 5_000, 20_000];
+const SWEEPS_OF_NOTHING: usize = 20;
+
+/// A Backend on Redis whose revision sweep keeps two revisions and deletes the ones a millisecond has passed over.
+async fn sweeping_backend(url: &str) -> Result<Arc<RedisBackend>, BenchError> {
+    let settings = RedisSettings::new(
+        RedisTarget::standalone(url)?,
+        KeyPrefix::new(format!("bench-sweep-{}:", CallId::generate()))?,
+        NonZeroU32::new(16).ok_or("a pool needs a connection")?,
+        Duration::from_mins(10),
+    )?
+    .with_retention(ostrel_backend::types::Retention {
+        audit: Duration::from_hours(1),
+        revisions: NonZeroU32::new(2).ok_or("two revisions")?,
+        revision_age: Duration::from_millis(1),
+    });
+    Ok(Arc::new(RedisBackend::connect(settings).await?))
+}
+
+/// The time of `sweep(Revisions)` over registries of `SWEPT_CONTRACTS` contracts of three revisions each: the run
+/// that deletes the third-oldest revision of every contract, and then runs that find nothing to delete, which is
+/// what a node's periodic sweep does nearly always.
+pub(crate) async fn revision_sweeps(url: &str) -> Result<Vec<Row>, BenchError> {
+    let mut rows = Vec::new();
+    for contracts in SWEPT_CONTRACTS {
+        let backend = sweeping_backend(url).await?;
+        backend.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+        let mut seq = ostrel_backend::types::Seq::ZERO;
+        for number in 0..contracts {
+            let package: ostrel_proto::identifiers::ContractPackage =
+                format!("acme.sweep{number}.v1").parse()?;
+            for revision in 0..3 {
+                let content = format!("{number:06}{revision}");
+                let digits: String = content.bytes().map(|byte| format!("{byte:02x}")).collect();
+                let write = ostrel_backend::types::RevisionWrite {
+                    package: package.clone(),
+                    content_hash: format!("sha256:{digits:0<64}").parse()?,
+                    descriptor_set: Bytes::from(content.clone()),
+                    pushed_by: "bench".to_owned(),
+                    forced: false,
+                    change_summary: String::new(),
+                };
+                match backend.put_revision(write, seq).await? {
+                    ostrel_backend::types::PutRevision::Written { seq: written, .. } => {
+                        seq = written;
+                    }
+                    other => return Err(format!("a push was not written: {other:?}").into()),
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let batch = u32::try_from(contracts)?;
+        let began = Instant::now();
+        let deleted = backend
+            .sweep(ostrel_backend::types::SweepKind::Revisions, batch)
+            .await?;
+        let deleting = began.elapsed();
+        if deleted != u64::from(batch) {
+            return Err(format!("the sweep deleted {deleted} of {batch} revisions").into());
+        }
+        let mut idle = Vec::with_capacity(SWEEPS_OF_NOTHING);
+        for _ in 0..SWEEPS_OF_NOTHING {
+            let began = Instant::now();
+            let found = backend
+                .sweep(ostrel_backend::types::SweepKind::Revisions, batch)
+                .await?;
+            idle.push(began.elapsed());
+            if found != 0 {
+                return Err(format!("a sweep found {found} to delete after the sweep").into());
+            }
+        }
+        rows.push(summarize(
+            &format!("revision sweep that deletes one of each of {contracts} contracts"),
+            &[deleting],
+            None,
+        )?);
+        rows.push(summarize(
+            &format!("revision sweep that finds nothing, {contracts} contracts"),
+            &idle,
+            None,
+        )?);
+    }
+    Ok(rows)
+}

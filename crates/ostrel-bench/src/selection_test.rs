@@ -30,6 +30,12 @@ fn naming_http_measures_http_alone() {
 }
 
 #[test]
+fn naming_revision_sweep_measures_it_alone_and_a_run_that_names_nothing_leaves_it_out() {
+    assert_eq!(to_run(&asked(&["revision-sweep"])), ["revision-sweep"]);
+    assert!(!to_run(&[]).contains(&"revision-sweep"));
+}
+
+#[test]
 fn naming_storm_measures_storm_alone() {
     assert_eq!(to_run(&asked(&["storm"])), ["storm"]);
 }
@@ -59,7 +65,7 @@ fn a_name_that_is_no_benchmark_is_refused_naming_it_and_the_ones_there_are() {
     );
     assert_eq!(
         refused.to_string(),
-        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, branches, waiters, herd, connections, decomposition, streams, stream-window"
+        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window"
     );
 }
 

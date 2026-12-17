@@ -1,13 +1,14 @@
 //! Which benchmarks a run measures.
 
 /// Every benchmark, in the order a run measures them.
-pub const BENCHMARKS: [&str; 13] = [
+pub const BENCHMARKS: [&str; 14] = [
     "unary",
     "storm",
     "http",
     "watch",
     "retry",
     "claim",
+    "revision-sweep",
     "branches",
     "waiters",
     "herd",
@@ -43,7 +44,7 @@ pub fn check(only: &[String]) -> Result<(), UnknownBenchmark> {
 /// profile of its node is a profile of the calls in flight and not of the serial ones too; `http` is the same calls
 /// over an HTTP listener, on Redis only.
 fn opt_in(name: &str) -> bool {
-    matches!(name, "storm" | "http")
+    matches!(name, "storm" | "http" | "revision-sweep")
 }
 
 /// The benchmarks a run measures when `only` names the ones asked for: all but the opt-in ones when it names none.

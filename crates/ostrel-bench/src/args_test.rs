@@ -254,7 +254,7 @@ fn an_only_that_names_no_benchmark_is_refused_at_parse_time_with_the_name() {
     );
     assert_eq!(
         parse(&["--only", "stormy"]).unwrap_err().to_string(),
-        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, branches, waiters, herd, connections, decomposition, streams, stream-window"
+        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window"
     );
 }
 
