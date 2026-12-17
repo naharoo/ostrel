@@ -347,8 +347,15 @@ pub async fn f411_a_deregistration_says_whether_it_removed_a_live_registration<
         &group("default"),
         std::slice::from_ref(&create),
     );
+    let renewed = registration(
+        &s1,
+        node_id,
+        &group("default"),
+        std::slice::from_ref(&create),
+    );
     backend.register(live.clone()).await?;
     backend.register(lapsing.clone()).await?;
+    backend.register(renewed.clone()).await?;
 
     assert_eq!(
         backend.deregister(&live.reg_id).await?,
@@ -366,20 +373,28 @@ pub async fn f411_a_deregistration_says_whether_it_removed_a_live_registration<
         "a registration nobody made is absent"
     );
 
+    fixture.clock().advance(LEASE_TTL / 2)?;
     backend
         .renew(
             &s1,
             &[RegRenewal {
-                reg_id: live.reg_id,
+                reg_id: renewed.reg_id,
                 advertised_credits: 1,
             }],
         )
         .await?;
-    fixture.clock().advance(LEASE_TTL)?;
+    fixture
+        .clock()
+        .advance(LEASE_TTL / 2 + Duration::from_micros(1))?;
     assert_eq!(
         backend.deregister(&lapsing.reg_id).await?,
         Deregistration::Absent,
         "a registration whose lease has ended is not live, so nothing live was removed"
+    );
+    assert_eq!(
+        backend.deregister(&renewed.reg_id).await?,
+        Deregistration::Removed,
+        "a registration renewed before its lease ended is live past the end of its first lease"
     );
     assert_eq!(
         backend

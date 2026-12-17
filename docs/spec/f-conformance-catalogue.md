@@ -224,7 +224,7 @@ F409 a sweep of the Dedup Records never deletes the `IN_FLIGHT` record of a call
 
 F410 a sweep of the Dedup Records keeps the `IN_FLIGHT` record that a later call claimed after the call that held it was lost: the record is the later call's and stays.
 
-F411 a deregistration says whether it removed a live registration: the first of a live one removed it, a second, one of an unknown id and one of a registration whose lease has ended removed nothing.
+F411 a deregistration says whether it removed a live registration: the first of a live one removed it, a second, one of an unknown id and one of a registration whose lease has ended removed nothing, and a registration renewed before its lease ended is still live, and removed, past the end of its first lease.
 
 F412 the deletion of a contract names the ops of it that a registration with a live lease serves and deletes nothing, leaving the change sequence where it was; an op the caller does not name is not looked at.
 
