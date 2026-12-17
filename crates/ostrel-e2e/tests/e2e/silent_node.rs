@@ -27,7 +27,7 @@ use crate::support::{
 };
 
 /// The default of the SDK's attempt bound.
-const ATTEMPT_BOUND: Duration = Duration::from_secs(10);
+const ATTEMPT_BOUND: Duration = ostrel_sdk::bounds::Bounds::DEFAULT_ATTEMPT;
 
 /// A cluster of one node on a manual clock, a responder serving the orders and a relay in front of the node.
 struct Silent {
@@ -149,6 +149,11 @@ async fn a_cancel_to_a_node_that_never_answers_is_asked_again_on_a_fresh_connect
         .await??
         .map_err(|error| error.to_string())?;
     assert!(snapshot.cancel_requested(), "{snapshot:?}");
+    assert_eq!(
+        Cluster::sdk_wait(waits::RPC_ATTEMPT).ended,
+        1,
+        "the first asking ended at the bound and by nothing else"
+    );
     assert_eq!(silent.link.accepted(), 2);
     Ok(())
 }
@@ -188,6 +193,11 @@ async fn a_keyed_invoke_to_a_node_that_never_answers_is_submitted_again_on_a_fre
         .responder
         .exactly(&format!("started {order}"), 1)
         .await?;
+    assert_eq!(
+        Cluster::sdk_wait(waits::RPC_ATTEMPT).ended,
+        1,
+        "the first asking ended at the bound and by nothing else"
+    );
     assert_eq!(silent.link.accepted(), 2);
     Ok(())
 }
@@ -226,6 +236,11 @@ async fn an_unkeyed_invoke_without_a_timeout_to_a_node_that_never_answers_ends_u
     assert_eq!(
         (failure.code(), failure.executed()),
         (OutcomeCode::Unavailable, Executed::Unknown)
+    );
+    assert_eq!(
+        Cluster::sdk_wait(waits::RPC_ATTEMPT).ended,
+        1,
+        "the first asking ended at the bound and by nothing else"
     );
     assert_eq!(
         silent.link.accepted(),
