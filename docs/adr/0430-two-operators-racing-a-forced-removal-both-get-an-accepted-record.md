@@ -1,6 +1,6 @@
 # 0430. Two operators racing a forced removal both get an accepted record
 
-- Status: Accepted. Amends [0391](0391-a-forced-removal-is-found-in-the-live-listing-answers-what-it-removed-and-bars-nothing.md)
+- Status: Accepted. Amends [0391](0391-a-forced-removal-is-found-in-the-live-listing-answers-what-it-removed-and-bars-nothing.md). Amended by [0616](0616-a-deregistration-says-whether-it-removed-a-live-registration.md)
 - Date: 2026-12-15
 
 ## Context

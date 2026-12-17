@@ -1,6 +1,6 @@
 # 0391. A forced removal is found in the live listing, answers what it removed and bars nothing
 
-- Status: Accepted. Amended by [0401](0401-a-write-of-the-admin-api-and-its-audit-record-are-one-unit-the-request-does-not-own.md), [0402](0402-a-write-the-backend-may-have-applied-is-unconfirmed-and-never-denied.md), [0407](0407-a-forced-removal-leaves-the-attempts-in-flight-to-their-leases-and-makes-no-new-claim.md), [0430](0430-two-operators-racing-a-forced-removal-both-get-an-accepted-record.md)
+- Status: Accepted. Amended by [0401](0401-a-write-of-the-admin-api-and-its-audit-record-are-one-unit-the-request-does-not-own.md), [0402](0402-a-write-the-backend-may-have-applied-is-unconfirmed-and-never-denied.md), [0407](0407-a-forced-removal-leaves-the-attempts-in-flight-to-their-leases-and-makes-no-new-claim.md), [0430](0430-two-operators-racing-a-forced-removal-both-get-an-accepted-record.md); [0626](0626-a-forced-removal-bars-nothing-and-the-prefix-of-an-operators-cancel-stays.md)
 - Date: 2026-12-14
 
 ## Context

@@ -42,7 +42,8 @@ pub trait Backend: Send + Sync + 'static {
     // ── contracts (§9) ────────────────────────────────────────────────────
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision>;
         // PutRevision::Written{seq, revision} | Unchanged{revision} | SeqMismatch{current}
-    async fn delete_contract(&self, package: &ContractPackage, expect_seq: Seq) -> Result<PutRevision>;
+    async fn delete_contract(&self, package: &ContractPackage, expect_seq: Seq, ops: &BTreeSet<OpId>) -> Result<ContractDeletion>;
+        // ContractDeletion::Decided(PutRevision) | InUse{ops}: the ops of every revision that a live registration serves or a call that is not terminal has, checked and deleted in one step after the sequence check [SD]
     async fn contracts(&self, since: Seq) -> Result<ContractChanges>;   // latest revisions changed after `since`
     async fn revision(&self, package: &ContractPackage, rev: RevisionNumber) -> Result<Option<Revision>>;
     async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>>;
@@ -59,7 +60,7 @@ pub trait Backend: Send + Sync + 'static {
         // re-bind a live reg_id, another client naming it → Conflict, and nothing changes
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
         // RegRenewal{reg_id, advertised_credits}; LeaseState::Ok{expires_at} | Gone
-    async fn deregister(&self, reg_id: &RegId) -> Result<()>;
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration>;   // Removed (a live registration) | Absent [SD]
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;    // GroupInfo{group, live_registrations, advertised_credits, running_attempts}; the running attempts of the op in the group, approximate (the claim is exact) and counted from what the adapter keeps for the group, never by a round trip per attempt (the in-process adapter reads its own calls): an adapter may count an attempt whose call has ended until its lease passes, and never counts fewer than the group has, because counting one too many only costs a skipped group
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>>;
 

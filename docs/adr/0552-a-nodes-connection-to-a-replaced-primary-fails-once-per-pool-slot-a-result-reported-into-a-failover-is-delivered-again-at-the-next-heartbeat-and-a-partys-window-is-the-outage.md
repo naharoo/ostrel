@@ -1,6 +1,6 @@
 # 0552. A node's connection to a replaced primary fails once per pool slot, a result reported into a failover is delivered again at the next heartbeat, and a party's window is the outage
 
-- Status: Accepted. Amends [0550](0550-a-call-survives-a-redis-failover-when-every-write-of-it-was-replicated-before-the-primary-was-lost-and-the-failover-scenarios-read-it-after-the-nodes-reach-the-promoted-replica.md)
+- Status: Accepted. Amends [0550](0550-a-call-survives-a-redis-failover-when-every-write-of-it-was-replicated-before-the-primary-was-lost-and-the-failover-scenarios-read-it-after-the-nodes-reach-the-promoted-replica.md). Amended by [0623](0623-a-read-a-party-waits-on-is-made-once-more-when-it-failed.md), [0624](0624-a-result-the-node-asks-for-again-is-sent-again-after-a-backoff-and-not-at-the-next-heartbeat.md)
 - Date: 2026-12-16
 
 ## Context
