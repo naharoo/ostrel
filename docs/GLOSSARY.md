@@ -85,6 +85,8 @@ Rules:
 | **Op Policy** | The effective settings of an op, resolved from layers. |
 | **Policy layer** | One source of Op Policy values: built-in defaults, cluster defaults, service defaults, op options, group overrides or caller options, merged in that order; a higher layer wins for every field it sets. |
 | **Source layer** | The policy layer that supplied a field of an effective Op Policy (`builtin`, `cluster`, `service`, `op`, `group_override`, `caller`), shown in the UI and Admin API. |
+| **Source (of a request)** | Who a request to the control port comes from: its peer, or, where the peer is one of `control.trusted_proxies`, the right-most `X-Forwarded-For` hop that is not a trusted proxy. The audit record's `ip` and the limit on refused credentials name it. |
+| **Refused credential** | A bearer token the control port does not accept, an `Authorization` header that is not a bearer token, or a UI sign-in the issuer or the browser got wrong. Each spends one of its source's allowance of the token endpoint's limits; a valid token, a request with no credential and a 403 spend none. |
 | **Cap** | A hard upper bound in `config.caps` on an Op Policy field or Responder setting; a value above it is rejected, never clamped. |
 | **Semantic rule** | A rule every op's effective Op Policy must satisfy before its contract is accepted (`ALO_REQUIRES_UNARY`, `RETRY_SAFETY`, …); breaking it is an **error**, which rejects the contract and marks an already registered op INVALID, or a **warning**, which names a setting that is ignored. |
 | **Rule code** | The immutable name of a semantic or breaking-change rule, reported with every violation of it; never renamed, renumbered or reused. |

@@ -1,6 +1,6 @@
 # 0388. The `.proto` text of a revision is left out until a renderer is chosen
 
-- Status: Accepted
+- Status: Accepted. Amended by [0599](0599-the-proto-text-of-a-revision-is-printed-from-its-descriptors-by-a-renderer-of-the-registry.md)
 - Date: 2026-12-14
 
 ## Context

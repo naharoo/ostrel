@@ -95,6 +95,7 @@ control:
   ui: { enabled: bool }              # [SD] false until a release serves a UI
   mcp: { enabled: bool, allow_writes: bool }   # [SD] true, false
   session: { cookie_key_env|cookie_key_file, ttl: duration }   # [SD] ttl 8h
+  trusted_proxies: [cidr]            # [SD] proxies whose X-Forwarded-For names the client of a control port request; none by default (§25.2.1)
 
 ops:
   bind: "host:port"                  # [SD] 0.0.0.0:9090

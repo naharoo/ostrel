@@ -1,6 +1,6 @@
 # 0322. The OAuth routes of the control port share the limits of every listener and trust no proxy
 
-- Status: Accepted
+- Status: Accepted. Amended by [0596](0596-control-trusted-proxies-names-the-proxies-whose-x-forwarded-for-the-control-port-believes.md)
 - Date: 2026-12-14
 
 ## Context
