@@ -4,5 +4,6 @@ pub mod admin_api;
 pub mod ui;
 
 mod client_source;
+mod percent;
 
 pub use client_source::{ClientSource, Source};

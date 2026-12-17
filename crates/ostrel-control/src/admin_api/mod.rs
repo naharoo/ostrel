@@ -15,6 +15,7 @@ mod counts;
 mod dedup;
 mod diff;
 mod identity;
+mod mcp_gate;
 mod listeners;
 mod login;
 mod nodes;
@@ -56,6 +57,9 @@ use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 use crate::{ClientSource, Source};
 
+pub(crate) use self::mcp_gate::{
+    Authenticated, MCP_SURFACE, ToolCall, ToolOutcome, authenticate_request, record_tool_call,
+};
 pub use self::login::{LoginDiscovery, login_route};
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
 pub use self::writes::{
@@ -193,6 +197,7 @@ where
         let arrival = Arrival {
             source: state.source.locate(&request),
             trace: audit::Trace::of(request.headers()),
+            surface: audit::SURFACE,
         };
         async move {
             match authorize(&state, token, in_process, arrival, required, &method, &path).await {
@@ -522,15 +527,15 @@ struct Caller {
 pub(crate) struct InProcess {
     pub principal: ControlPrincipal,
     pub source: Source,
+    /// The surface the person came through, which the records of what they ask name: `ui` or `mcp`.
+    pub surface: &'static str,
 }
 
-/// The surface of what the UI asks of the routes.
-const UI_SURFACE: &str = "ui";
-
-/// Where a request came from and which trace it belongs to.
+/// Where a request came from, which trace it belongs to and the surface its records name.
 struct Arrival {
     source: Source,
     trace: audit::Trace,
+    surface: &'static str,
 }
 
 /// The caller of a request whose principal holds `required`, or the refusal to answer with.
@@ -550,11 +555,11 @@ async fn authorize(
                 ip: in_process.source.text(),
                 verified: true,
                 trace: arrival.trace,
-                surface: UI_SURFACE,
+                surface: in_process.surface,
             },
             principal: in_process.principal,
         },
-        None => authenticate(state, token, arrival).await?,
+        None => authenticate(&state.gate(), token, arrival).await?,
     };
     let held = caller.principal.role;
     if held.holds(required) {
@@ -568,42 +573,45 @@ async fn authorize(
 }
 
 async fn authenticate(
-    state: &AdminApiState,
+    gate: &Gate<'_>,
     token: Result<BearerToken, Unreadable>,
     arrival: Arrival,
 ) -> Result<Caller, Response> {
-    let Arrival { source, trace } = arrival;
+    let Arrival {
+        source,
+        trace,
+        surface,
+    } = arrival;
     let ip = source.text();
     let token = match token {
         Ok(token) => token,
-        Err(_unread) if state.auth.asks_no_token() => BearerToken::new(String::new()),
+        Err(_unread) if gate.auth.asks_no_token() => BearerToken::new(String::new()),
         Err(unreadable) => {
-            state
-                .failures
+            gate.failures
                 .refused(AuthSurface::Control, unreadable.kind.reason());
-            let actor = Actor::unauthenticated(ip, trace);
-            audit::record_control_denied(&state.audit, &actor, unreadable.detail);
+            let actor = Actor::unauthenticated(ip, trace, surface);
+            audit::record_control_denied(gate.audit, &actor, unreadable.detail);
             let charged = match unreadable.kind {
                 UnreadableBearer::Absent => Ok(()),
                 UnreadableBearer::NotText
                 | UnreadableBearer::NoToken
                 | UnreadableBearer::NotBearer
-                | UnreadableBearer::EmptyToken => state.source.charge(source),
+                | UnreadableBearer::EmptyToken => gate.source.charge(source),
             };
             return Err(match charged {
                 Ok(()) => unauthorized(unreadable.detail.to_owned()),
-                Err(limited) => limited_response(&state.audit, &actor, limited),
+                Err(limited) => limited_response(gate.audit, &actor, limited),
             });
         }
     };
-    match state.auth.authenticate(&token, (state.now)()).await {
+    match gate.auth.authenticate(&token, (gate.now)()).await {
         Ok(principal) => Ok(Caller {
             actor: Actor {
                 subject: principal.subject.clone(),
                 ip,
                 verified: true,
                 trace,
-                surface: audit::SURFACE,
+                surface,
             },
             principal,
         }),
@@ -614,23 +622,44 @@ async fn authenticate(
                     ip,
                     verified: true,
                     trace,
-                    surface: audit::SURFACE,
+                    surface,
                 };
-                audit::record_control_denied(&state.audit, &actor, NO_ROLE_DETAIL);
+                audit::record_control_denied(gate.audit, &actor, NO_ROLE_DETAIL);
                 forbidden(NO_ROLE_DETAIL.to_owned())
             }
             ControlAuthError::Token(_) | ControlAuthError::MissingSubject => {
                 if let Some(reason) = AuthFailureReason::of_control(&error) {
-                    state.failures.refused(AuthSurface::Control, reason);
+                    gate.failures.refused(AuthSurface::Control, reason);
                 }
-                let actor = Actor::unauthenticated(ip, trace);
-                audit::record_control_denied(&state.audit, &actor, &error.to_string());
-                match state.source.charge(source) {
+                let actor = Actor::unauthenticated(ip, trace, surface);
+                audit::record_control_denied(gate.audit, &actor, &error.to_string());
+                match gate.source.charge(source) {
                     Ok(()) => unauthorized(INVALID_TOKEN_DETAIL.to_owned()),
-                    Err(limited) => limited_response(&state.audit, &actor, limited),
+                    Err(limited) => limited_response(gate.audit, &actor, limited),
                 }
             }
         }),
+    }
+}
+
+/// What it takes to say who a request is: the pieces of a control port that verify a bearer token.
+pub struct Gate<'a> {
+    pub auth: &'a ControlAuth,
+    pub now: &'a WallClock,
+    pub audit: &'a AuditLog,
+    pub failures: &'a AuthFailures,
+    pub source: &'a ClientSource,
+}
+
+impl AdminApiState {
+    fn gate(&self) -> Gate<'_> {
+        Gate {
+            auth: &self.auth,
+            now: &self.now,
+            audit: &self.audit,
+            failures: &self.failures,
+            source: &self.source,
+        }
     }
 }
 

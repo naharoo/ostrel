@@ -94,6 +94,7 @@ impl UiState {
         request.extensions_mut().insert(InProcess {
             principal: signed.principal.clone(),
             source: from.source,
+            surface: "ui",
         });
         let Ok(response) = self.admin.clone().oneshot(request).await;
         let (parts, body) = response.into_parts();

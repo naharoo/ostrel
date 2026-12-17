@@ -81,13 +81,13 @@ impl Actor {
 
     /// The actor of a request refused before its token named a subject. No subject is known, so the peer's
     /// address alone identifies it and the audit record carries an empty subject.
-    pub(super) fn unauthenticated(ip: Option<String>, trace: Trace) -> Self {
+    pub(super) fn unauthenticated(ip: Option<String>, trace: Trace, surface: &'static str) -> Self {
         Self {
             subject: String::new(),
             ip,
             verified: false,
             trace,
-            surface: SURFACE,
+            surface,
         }
     }
 }
@@ -384,6 +384,18 @@ fn record(
         target,
         vec![("detail", details.to_owned())],
     );
+}
+
+/// Records an action with named details, for the callers outside this module.
+pub(super) fn record_named_public(
+    log: &AuditLog,
+    action: AuditAction,
+    outcome: AuditOutcome,
+    actor: &Actor,
+    target: &str,
+    details: Vec<(&'static str, String)>,
+) {
+    record_named(log, action, outcome, actor, target, details);
 }
 
 fn record_named(

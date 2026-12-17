@@ -59,6 +59,7 @@ fn as_ui(role: ControlRole) -> InProcess {
     InProcess {
         principal: principal(role),
         source: Source::unknown(),
+        surface: "ui",
     }
 }
 
