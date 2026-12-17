@@ -216,4 +216,6 @@ If the chosen CEL library (e.g. `cel-interpreter`) lacks a full static type chec
 
 ## 25.8 Identity forwarding to responders
 
+A user's attributes reach a Responder each in its type, as a `map<string, AttributeValue>` of `string`, `bool`, `sint64` or a list of strings, so that an integer the issuer's mapping yields (a snowflake-style id up to 2^63 - 1) is delivered exactly and no call is refused for one [SD] ([ADR 0637](../adr/0637-a-users-attributes-reach-a-responder-typed-and-a-64-bit-integer-exactly.md)).
+
 Each `Invocation` carries `client {id, labels}`, `user {id = subject, attributes}` (normalized attributes, not raw claims) and `tenant`. If the op sets `forward_token: true`, the raw on-behalf-of JWT is included in `forwarded_token`; it is stored in the call record encrypted when payload encryption is configured, and deleted when the call becomes terminal. Raw client tokens are never forwarded. The Backend keeps the token in a field of the call record of its own, never inside the encoded `forward` blob, hands it to the invocation of every claim of the call, and deletes it in the step that makes the call terminal, whichever the ending [SD] ([ADR 0267](../adr/0267-a-forwarded-token-is-a-field-of-the-call-record-of-its-own-and-the-backend-deletes-it-when-the-call-becomes-terminal.md)).

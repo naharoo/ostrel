@@ -1,6 +1,6 @@
 # 0279. A user attribute a protobuf `Value` cannot hold exactly rejects the call
 
-- Status: Accepted. Confirmed by the maintainer on 2026-12-13 (decision 14 of M4)
+- Status: Accepted. Confirmed by the maintainer on 2026-12-13 (decision 14 of M4). Superseded by [0637](0637-a-users-attributes-reach-a-responder-typed-and-a-64-bit-integer-exactly.md)
 - Date: 2026-12-13
 
 ## Context

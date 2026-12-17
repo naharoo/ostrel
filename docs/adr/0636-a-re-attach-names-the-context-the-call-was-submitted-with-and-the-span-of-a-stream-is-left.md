@@ -1,6 +1,6 @@
 # 0636. A re-attach names the context the call was submitted with, and the span of a stream is left
 
-- Status: Accepted. Amends [0454](0454-the-sdk-sends-the-current-context-under-an-ostrel-call-span-and-runs-a-handler-under-an-ostrel-handle-span.md)
+- Status: Accepted. Amends [0454](0454-the-sdk-sends-the-current-context-under-an-ostrel-call-span-and-runs-a-handler-under-an-ostrel-handle-span.md). Amended by [0638](0638-the-span-of-a-streaming-call-lasts-as-long-as-its-stream-and-a-plain-attach-carries-the-current-context.md)
 - Date: 2026-12-17
 
 ## Context
