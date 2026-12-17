@@ -227,8 +227,12 @@ impl PolicyLayer {
                 .enumeration(PolicyField::GroupSelectionMode, group_selection.mode),
             group_selection_preferred: reader.group_names(&group_selection.preferred),
             group_selection_target: group_selection.target.map(CelExpression::new),
-            group_selection_prefer_labels: Vec::new(),
-            group_selection_prefer_wait: None,
+            group_selection_prefer_labels: reader
+                .instance_labels(group_selection.prefer_instance_labels),
+            group_selection_prefer_wait: reader.duration(
+                PolicyField::GroupSelectionPreferInstanceWait,
+                group_selection.prefer_instance_wait.as_deref(),
+            ),
             collect_policy: reader.enumeration(PolicyField::CollectPolicy, collect.policy),
             collect_quorum: collect.quorum,
             stream_window_items: stream.window_items,
@@ -299,8 +303,13 @@ impl PolicyLayer {
             group_selection_mode: defaults.group_selection.mode,
             group_selection_preferred: defaults.group_selection.preferred.clone(),
             group_selection_target: defaults.group_selection.target.clone(),
-            group_selection_prefer_labels: Vec::new(),
-            group_selection_prefer_wait: None,
+            group_selection_prefer_labels: defaults
+                .group_selection
+                .prefer_instance_labels
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            group_selection_prefer_wait: defaults.group_selection.prefer_instance_wait,
             collect_policy: defaults.collect.policy,
             collect_quorum: defaults.collect.quorum,
             stream_window_items: defaults.stream.window_items,
@@ -411,6 +420,29 @@ impl OptionReader {
                 None
             }
         }
+    }
+
+    /// The labels by name, in name order; a label with an empty name or value is reported and left out.
+    fn instance_labels(
+        &mut self,
+        labels: std::collections::HashMap<String, String>,
+    ) -> Vec<(String, String)> {
+        let mut named: Vec<(String, String)> = labels.into_iter().collect();
+        named.sort();
+        named.retain(|(name, value)| {
+            let empty = name.is_empty() || value.is_empty();
+            if empty {
+                self.report(
+                    PolicyField::GroupSelectionPreferInstanceLabels,
+                    OptionErrorKind::EmptyInstanceLabel {
+                        name: name.clone(),
+                        value: value.clone(),
+                    },
+                );
+            }
+            !empty
+        });
+        named
     }
 
     fn group_names(&mut self, texts: &[String]) -> Vec<GroupName> {
