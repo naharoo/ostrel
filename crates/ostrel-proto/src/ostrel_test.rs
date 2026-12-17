@@ -350,8 +350,8 @@ fn invoke_server_final_frame_round_trips_with_its_outcome() {
 #[test]
 fn session_invocation_frame_round_trips() {
     use gateway::v1::{
-        AttemptRef, ExchangePattern, Identity, Invocation, SessionServerFrame,
-        session_server_frame::Frame,
+        AttemptRef, AttributeValue, ExchangePattern, Identity, Invocation, SessionServerFrame,
+        attribute_value, session_server_frame::Frame,
     };
 
     let frame = SessionServerFrame {
@@ -370,7 +370,17 @@ fn session_invocation_frame_round_trips() {
             }),
             client: Some(Identity {
                 id: "orders-api".to_owned(),
-                attributes: Some(prost_types::Struct::default()),
+                attributes: [("team".to_owned(), "orders".to_owned())]
+                    .into_iter()
+                    .map(|(name, text)| {
+                        (
+                            name,
+                            AttributeValue {
+                                kind: Some(attribute_value::Kind::StringValue(text)),
+                            },
+                        )
+                    })
+                    .collect(),
                 labels: [("team".to_owned(), "orders".to_owned())].into(),
             }),
             ..Invocation::default()
@@ -1186,4 +1196,36 @@ fn a_forward_blob_written_with_the_retired_token_field_decodes_without_it_and_en
 
     assert_eq!(decoded, internal::v1::ForwardBlob::default());
     assert_eq!(Message::encode_to_vec(&decoded), Vec::<u8>::new());
+}
+
+#[test]
+fn an_identity_keeps_every_kind_of_attribute_value_exactly_including_the_extremes_of_a_64_bit_integer()
+ {
+    use gateway::v1::{AttributeValue, Identity, StringList, attribute_value::Kind};
+
+    let identity = Identity {
+        id: "alice".to_owned(),
+        attributes: [
+            ("uid".to_owned(), Kind::IntValue(i64::MAX)),
+            ("floor".to_owned(), Kind::IntValue(i64::MIN)),
+            (
+                "above_a_double".to_owned(),
+                Kind::IntValue(9_007_199_254_740_993),
+            ),
+            ("admin".to_owned(), Kind::BoolValue(true)),
+            ("name".to_owned(), Kind::StringValue("Alice".to_owned())),
+            (
+                "groups".to_owned(),
+                Kind::StringListValue(StringList {
+                    values: vec!["a".to_owned(), "b".to_owned()],
+                }),
+            ),
+        ]
+        .into_iter()
+        .map(|(name, kind)| (name, AttributeValue { kind: Some(kind) }))
+        .collect(),
+        ..Identity::default()
+    };
+
+    round_trip(&identity);
 }
