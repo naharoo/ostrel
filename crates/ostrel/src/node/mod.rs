@@ -771,7 +771,8 @@ async fn starting(
     warming.stop().await;
     let drain_timeout = config.node.drain_timeout.as_duration();
     let shutdown_grace = config.node.shutdown_grace.as_duration();
-    let ends_by = tokio::time::Instant::now() + drain_timeout + shutdown_grace;
+    let ready_grace = config.node.ready_grace.as_duration();
+    let ends_by = tokio::time::Instant::now() + ready_grace + drain_timeout + shutdown_grace;
     let taken_steps = drain(DrainOf {
         readiness: &readiness,
         streams: &streams,
@@ -787,6 +788,7 @@ async fn starting(
         },
         spans: &spans,
         writes_idle: write_tasks.idle(),
+        ready_grace,
         timeout: drain_timeout,
         ends_by,
     })

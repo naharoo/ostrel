@@ -124,6 +124,10 @@ pub const QUEUE_WAKE_HOLD_LABEL: &str = "queue-wake-hold";
 /// The kind of the loops that time one retry each: an instance is `retry-timer:<call id>/<branch>`.
 pub const RETRY_TIMER_KIND: &str = "retry-timer";
 
+/// The label of the wait a draining node makes while it still accepts connections after it marked itself not
+/// ready (`node.ready_grace`).
+pub const READY_GRACE_LABEL: &str = "ready-grace";
+
 /// The label of the wait a draining node makes for the grace its streams are given before they are interrupted.
 pub const STREAM_DRAIN_GRACE_LABEL: &str = "stream-drain-grace";
 

@@ -49,6 +49,7 @@ pub struct Timing {
     pub drain_timeout: Duration,
     pub stream_drain_grace: Duration,
     pub shutdown_grace: Duration,
+    pub ready_grace: Duration,
     pub sweep_interval: Duration,
     pub invoke_keepalive_interval: Duration,
     /// Unset leaves the config's own interval.
@@ -70,6 +71,7 @@ impl Default for Timing {
             drain_timeout: Duration::from_secs(8),
             stream_drain_grace: Duration::from_secs(1),
             shutdown_grace: Duration::from_secs(1),
+            ready_grace: Duration::ZERO,
             sweep_interval: Duration::from_secs(1),
             invoke_keepalive_interval: Duration::from_secs(2),
             wait_recheck_interval: None,
@@ -161,6 +163,7 @@ impl NodeConfig {
             drain_timeout,
             stream_drain_grace,
             shutdown_grace,
+            ready_grace,
             sweep_interval,
             invoke_keepalive_interval,
             wait_recheck_interval,
@@ -175,6 +178,7 @@ node:
   drain_timeout: {drain}
   stream_drain_grace: {stream_drain_grace}
   shutdown_grace: {shutdown_grace}
+  ready_grace: {ready_grace}
 backend:
   kind: redis
   redis:
@@ -218,6 +222,7 @@ housekeeping:
             drain = millis(drain_timeout),
             stream_drain_grace = millis(stream_drain_grace),
             shutdown_grace = millis(shutdown_grace),
+            ready_grace = millis(ready_grace),
             lease = millis(lease_ttl),
             heartbeat = millis(heartbeat_interval),
             reaper = millis(reaper_interval),

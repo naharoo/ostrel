@@ -388,6 +388,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         streams_end: streams_end(node.backend, node.synced, node.id),
         spans: &node.spans,
         writes_idle: std::future::ready(()),
+        ready_grace: Duration::ZERO,
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -435,6 +436,7 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         streams_end: streams_end(node.backend, node.synced, node.id),
         spans: &node.spans,
         writes_idle: std::future::ready(()),
+        ready_grace: Duration::ZERO,
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -673,6 +675,7 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         streams_end: streams_end(node.backend, node.synced, node.id),
         spans: &node.spans,
         writes_idle: std::future::ready(()),
+        ready_grace: Duration::ZERO,
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -955,6 +958,7 @@ async fn drained_with<L: Future<Output = ()>>(
             streams_end: streams_end(node.backend, node.synced, node.id),
             spans: &node.spans,
             writes_idle: std::future::ready(()),
+            ready_grace: Duration::ZERO,
             timeout: Duration::from_secs(30),
             ends_by: ends_after(Duration::from_secs(30)),
         }),
