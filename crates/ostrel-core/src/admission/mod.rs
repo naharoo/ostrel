@@ -78,7 +78,7 @@ use crate::payload_log::{PayloadLine, log_payload, shown};
 use crate::payload_seal::PayloadSeal;
 use crate::policy_snapshot::policy_snapshot;
 use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
-use crate::quotas::definition::applicable_quotas;
+use crate::quotas::definition::{QuotaTerms, applicable_quotas};
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
@@ -871,7 +871,7 @@ impl<'a> AdmissionPipeline<'a> {
         .await
         {
             Ok(answer) => Ok(answer),
-            Err(failure) => Err(refused_admission(failure, new_call.call_id)),
+            Err(failure) => Err(refused_admission(failure, new_call.call_id, quotas)),
         }
     }
 
@@ -1206,11 +1206,20 @@ fn dedup_result(answer: AdmitAnswer, claims_key: bool) -> Option<DedupResult> {
 
 /// How a call whose admission did not succeed ends: the outcome its caller gets. `Ambiguous` and `Contradicted`
 /// leave `call_id` in the error, as the call may exist and the caller attaches to it with that id.
-fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
+fn refused_admission(
+    failure: AdmitFailure,
+    call_id: CallId,
+    quotas: &[AppliedQuota],
+) -> AdmissionError {
     match failure {
         AdmitFailure::Unavailable => AdmissionError::Unavailable,
         AdmitFailure::Throttled { quota, retry_after } => {
-            AdmissionError::Throttled { quota, retry_after }
+            let terms = terms_of(quotas, &quota);
+            AdmissionError::Throttled {
+                quota,
+                retry_after,
+                terms,
+            }
         }
         AdmitFailure::ShareUnenforceable { detail } => Rejection::AdmissionInvalid(detail).into(),
         AdmitFailure::Invalid { detail } => {
@@ -1220,6 +1229,14 @@ fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
         AdmitFailure::Ambiguous => AdmissionError::BackendAmbiguous { call_id },
         AdmitFailure::Contradicted(_) => AdmissionError::BackendContradicted { call_id },
     }
+}
+
+/// The terms of the quota named `name` among the ones the call was admitted under.
+fn terms_of(quotas: &[AppliedQuota], name: &str) -> Option<QuotaTerms> {
+    quotas
+        .iter()
+        .find(|quota| quota.name == name)
+        .map(|quota| quota.terms)
 }
 
 /// What the call opens its streams with, from the header's payload as the first item where the pattern has one.

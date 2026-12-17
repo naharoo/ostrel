@@ -12,7 +12,7 @@ use ostrel_proto::detail_code::{PATTERN_UNSUPPORTED, USER_AUTH_NOT_ACCEPTED};
 use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
-    ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason,
+    ExchangePattern, Executed, Outcome, OutcomeCode, QuotaLimit, RejectReason,
 };
 use ostrel_registry::op_policy::PolicyField;
 use ostrel_registry::schema_validation::PayloadError;
@@ -23,7 +23,7 @@ use crate::attachments::result_expired_outcome;
 use crate::capabilities::StreamsNotListed;
 use crate::json_transcoding::TranscodeError;
 use crate::policy_snapshot::UnrepresentableDuration;
-use crate::quotas::definition::QuotaDefinitionError;
+use crate::quotas::definition::{QuotaDefinitionError, QuotaTerms};
 
 /// What a caller whose SDK this release of Ostrel no longer serves is told. Which SDK it was reaches the
 /// node's log, not the caller, which sent it.
@@ -339,6 +339,8 @@ pub enum AdmissionError {
     Throttled {
         quota: String,
         retry_after: Duration,
+        /// What the quota allows, when the admission knows it.
+        terms: Option<QuotaTerms>,
     },
     #[error("the backend did not confirm the admission")]
     BackendAmbiguous { call_id: CallId },
@@ -420,11 +422,16 @@ impl AdmissionError {
                 detail: "the backend is unavailable".to_owned(),
                 ..Outcome::default()
             },
-            Self::Throttled { quota, retry_after } => Outcome {
+            Self::Throttled {
+                quota,
+                retry_after,
+                terms,
+            } => Outcome {
                 code: OutcomeCode::Throttled.into(),
                 executed: Executed::No.into(),
                 detail: format!("the quota {quota} is used up"),
                 retry_after: prost_types::Duration::try_from(*retry_after).ok(),
+                quota_limit: terms.map(|terms| quota_limit(quota, terms)),
                 ..Outcome::default()
             },
             Self::BackendAmbiguous { call_id } => Outcome {
@@ -476,3 +483,25 @@ impl AdmissionError {
 #[cfg(test)]
 #[path = "rejection_test.rs"]
 mod rejection_test;
+
+/// What a quota allows, as the caller of a throttled call is told: a rate quota's burst with the time that
+/// burst takes to refill, and a concurrency quota's maximum with no window.
+fn quota_limit(quota: &str, terms: QuotaTerms) -> QuotaLimit {
+    let (limit, window) = match terms {
+        QuotaTerms::Rate {
+            rate_per_second,
+            burst,
+        } => (
+            burst,
+            Duration::try_from_secs_f64(f64::from(burst) / rate_per_second)
+                .ok()
+                .and_then(|window| prost_types::Duration::try_from(window).ok()),
+        ),
+        QuotaTerms::Concurrency { max_in_flight } => (max_in_flight, None),
+    };
+    QuotaLimit {
+        quota: quota.to_owned(),
+        limit,
+        window,
+    }
+}

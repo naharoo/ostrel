@@ -251,6 +251,7 @@ mod stored_structure {
             attempts: _,
             retry_after: _,
             call_id: _,
+            quota_limit: _,
         } = outcome;
         vec![
             ("Outcome.code", Exempt(A_FACT)),
@@ -265,6 +266,7 @@ mod stored_structure {
             ("Outcome.attempts", Exempt(A_FACT)),
             ("Outcome.retry_after", Exempt(A_TIME)),
             ("Outcome.call_id", Exempt(A_FACT)),
+            ("Outcome.quota_limit", Exempt(A_FACT)),
         ]
     }
 

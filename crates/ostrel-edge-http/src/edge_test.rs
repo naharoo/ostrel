@@ -3,6 +3,7 @@ use ostrel_core::admission::PayloadForm;
 use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::auth_failures::AuthFailureReason;
+use ostrel_core::quotas::definition::QuotaTerms;
 use ostrel_core::capabilities::{Party, StreamsCapability, StreamsNotListed};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use serde_json::json;
@@ -795,6 +796,21 @@ async fn a_call_throttled_by_a_rate_quota_carries_its_policy_and_what_is_left_of
     assert_eq!(
         header(&response, "ratelimit").as_deref(),
         Some("\"per-sku\";r=0;t=2")
+    );
+}
+
+#[tokio::test]
+async fn a_window_under_a_second_is_told_as_one_second() {
+    let node = Node::default().programmed(Err(throttled_by(Some(QuotaTerms::Rate {
+        rate_per_second: 10.0,
+        burst: 1,
+    }))));
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(
+        header(&response, "ratelimit-policy").as_deref(),
+        Some("\"per-sku\";q=1;w=1")
     );
 }
 

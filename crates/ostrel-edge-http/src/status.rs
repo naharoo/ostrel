@@ -116,10 +116,41 @@ pub(crate) fn problem(outcome: &Outcome, extras: &ProblemExtras) -> Response {
     if status == StatusCode::UNAUTHORIZED {
         headers.insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     }
-    if let Some(seconds) = retry_after_ms.map(|millis| millis.div_ceil(1_000).max(1)) {
+    let retry_after_seconds = retry_after_ms.map(|millis| millis.div_ceil(1_000).max(1));
+    if let Some(seconds) = retry_after_seconds {
         headers.insert(RETRY_AFTER, HeaderValue::from(seconds));
     }
+    if let Some(limit) = &outcome.quota_limit {
+        set_rate_limit_headers(headers, limit, retry_after_seconds.unwrap_or(0));
+    }
     response
+}
+
+/// The `RateLimit-Policy` and `RateLimit` fields of the IETF draft for the quota that refused a call: the quota
+/// is named, its limit and window are the policy, and none of it is left until the retry the answer names.
+fn set_rate_limit_headers(
+    headers: &mut HeaderMap,
+    limit: &ostrel_proto::ostrel::gateway::v1::QuotaLimit,
+    reset_seconds: u64,
+) {
+    let name = limit.quota.replace('\\', "\\\\").replace('"', "\\\"");
+    let window = limit
+        .window
+        .as_ref()
+        .and_then(|window| {
+            u64::try_from(window.seconds)
+                .ok()
+                .map(|seconds| (seconds + u64::from(window.nanos > 0)).max(1))
+        })
+        .map(|seconds| format!(";w={seconds}"))
+        .unwrap_or_default();
+    let policy = format!("\"{name}\";q={}{window}", limit.limit);
+    let remaining = format!("\"{name}\";r=0;t={reset_seconds}");
+    for (header, value) in [(RATE_LIMIT_POLICY, policy), (RATE_LIMIT, remaining)] {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(header, value);
+        }
+    }
 }
 
 /// The header that names a call, which is all an answer says of a call that has no outcome.
@@ -184,6 +215,8 @@ fn title_of(code: &str) -> String {
 }
 
 const OSTREL_CALL_ID: HeaderName = HeaderName::from_static("ostrel-call-id");
+const RATE_LIMIT_POLICY: HeaderName = HeaderName::from_static("ratelimit-policy");
+const RATE_LIMIT: HeaderName = HeaderName::from_static("ratelimit");
 const OSTREL_OUTCOME: HeaderName = HeaderName::from_static("ostrel-outcome");
 const OSTREL_ATTEMPTS: HeaderName = HeaderName::from_static("ostrel-attempts");
 

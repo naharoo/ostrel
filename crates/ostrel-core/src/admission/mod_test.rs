@@ -13,7 +13,7 @@ use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason, TraceContext,
+    ExchangePattern, Executed, Outcome, OutcomeCode, QuotaLimit, RejectReason, TraceContext,
 };
 use ostrel_registry::latest_revisions::LatestRevisions;
 use prost_reflect::{DynamicMessage, Value};
@@ -3317,6 +3317,14 @@ async fn a_throttled_call_ends_throttled_naming_the_quota_the_backend_named_and_
                 seconds: 1,
                 nanos: 500_000_000
             }),
+            quota_limit: Some(QuotaLimit {
+                quota: "per-client".to_owned(),
+                limit: 1,
+                window: Some(prost_types::Duration {
+                    seconds: 0,
+                    nanos: 100_000_000
+                }),
+            }),
             ..Outcome::default()
         }
     );
@@ -3361,6 +3369,14 @@ async fn a_local_quota_is_enforced_by_the_node_before_the_backend_and_is_not_sen
             retry_after: Some(prost_types::Duration {
                 seconds: 0,
                 nanos: 100_000_000
+            }),
+            quota_limit: Some(QuotaLimit {
+                quota: "local-rate".to_owned(),
+                limit: 2,
+                window: Some(prost_types::Duration {
+                    seconds: 0,
+                    nanos: 200_000_000
+                }),
             }),
             ..Outcome::default()
         }
