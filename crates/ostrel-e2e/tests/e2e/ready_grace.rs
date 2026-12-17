@@ -44,3 +44,46 @@ async fn a_node_with_a_ready_grace_is_not_ready_at_once_accepts_at_one_second_an
     assert_eq!(exit.code(), Some(0));
     Ok(())
 }
+
+/// How long the node stays in its grace in [`a_draining_node_is_listed_as_draining_by_the_nodes_route`]: longer
+/// than any move the scenario makes.
+const A_LONG_GRACE: Duration = Duration::from_hours(1);
+
+/// What the node's lease heartbeat waits between renewals.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The mutation that fails it: the heartbeat does not publish the flag, and the list shows the node as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_node_is_listed_as_draining_by_the_nodes_route_and_the_other_node_is_not() -> Test {
+    let mut options = on_a_manual_clock(2);
+    options.timing.ready_grace = A_LONG_GRACE;
+    let mut cluster = cluster_with(options).await?;
+    let id_of = |text: String| {
+        ostrel_e2e::node_records::node_id_of(&text).ok_or("a scrape names no node")
+    };
+    let draining_id = id_of(cluster.nodes[1].metrics().await?)?;
+    let steady_id = id_of(cluster.nodes[0].metrics().await?)?;
+
+    cluster.nodes[1].terminate()?;
+    cluster.until_asleep(1, READY_GRACE_LABEL).await?;
+    cluster
+        .until_asleep(1, ostrel_core::armed_waits::NODE_LEASE_HEARTBEAT_LABEL)
+        .await?;
+    cluster.advance_clock(HEARTBEAT_INTERVAL).await?;
+
+    let listed = until("the draining node listed as draining", GRACE, || async {
+        let nodes = cluster.admin_get(0, "/nodes").await.ok()?;
+        let draining_of = |id: &str| {
+            nodes.body["items"]
+                .as_array()?
+                .iter()
+                .find(|node| node["nodeId"] == id)
+                .map(|node| node["draining"].clone())
+        };
+        (draining_of(&draining_id)? == true).then(|| draining_of(&steady_id))
+    })
+    .await?;
+
+    assert_eq!(listed, Some(serde_json::Value::Bool(false)));
+    Ok(())
+}

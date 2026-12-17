@@ -318,14 +318,13 @@ async fn starting(
     );
     late_seal.set(Arc::clone(&seal));
     let write_tasks = WriteTasks::default();
-    let streams = Drain::new();
     let published: &'static (dyn Fn() -> NodeCounts + Send + Sync) = Box::leak(Box::new({
         let metrics = Arc::clone(&metrics);
-        let draining = streams.signal();
+        let readiness = Arc::clone(&readiness);
         move || NodeCounts {
             connections: metrics.open_connections(),
             sessions: u64::try_from(metrics.sessions().current()).unwrap_or_default(),
-            draining: draining.is_draining(),
+            draining: readiness.is_draining(),
         }
     }));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(
@@ -388,6 +387,7 @@ async fn starting(
 
     let warming = warmup.start(warmup_clock(clock));
 
+    let streams = Drain::new();
     let switch = Switch::new();
     let stops = StopNotices::new();
     let kinds_report = Arc::new(KindsReport::new(Arc::clone(&metrics)));
