@@ -436,6 +436,33 @@ async fn a_grant_the_backend_failed_is_in_the_total_the_next_credits_grant() {
 }
 
 #[tokio::test]
+async fn a_grant_the_backend_failed_is_granted_again_by_credits_of_nothing_and_only_once_it_is_taken()
+ {
+    let (backend, call_id) = channel_call((4, 100)).await;
+    let mut grants = ChannelGrants::new(call_id, StreamDirection::Down);
+    backend.fail(FailingMethod::Grant, 1);
+    let failed = grants.add(&backend, 2, 10).await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(grants.is_unconfirmed());
+
+    let again = grants.add(&backend, 0, 0).await;
+    let nothing_more = grants.add(&backend, 0, 0).await;
+
+    assert!(again.is_ok(), "{again:?}");
+    assert!(nothing_more.is_ok(), "{nothing_more:?}");
+    assert!(!grants.is_unconfirmed());
+    assert_eq!(
+        backend.take_calls(),
+        [
+            state_call(call_id),
+            grant_call(call_id, 6, 110),
+            grant_call(call_id, 6, 110)
+        ],
+        "the whole total is granted again, once"
+    );
+}
+
+#[tokio::test]
 async fn credits_whose_state_the_backend_failed_to_read_are_part_of_the_next_grant() {
     let (backend, call_id) = channel_call((4, 100)).await;
     let mut grants = ChannelGrants::new(call_id, StreamDirection::Down);

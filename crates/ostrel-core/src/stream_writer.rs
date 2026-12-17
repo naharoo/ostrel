@@ -176,6 +176,8 @@ pub struct ChannelGrants {
     total: Option<GrantTotal>,
     /// Credits asked for that no grant carries yet, because the Backend's total could not be read.
     pending: GrantTotal,
+    /// The last grant of the total was not taken: it is granted again by the next call, even one that adds nothing.
+    unconfirmed: bool,
 }
 
 impl ChannelGrants {
@@ -184,6 +186,7 @@ impl ChannelGrants {
             stream: StreamRef { call_id, direction },
             total: None,
             pending: GrantTotal { items: 0, bytes: 0 },
+            unconfirmed: false,
         }
     }
 
@@ -195,6 +198,12 @@ impl ChannelGrants {
     /// The grant of what the Responder sends to the caller, which the caller's conversation keeps.
     pub fn down(call_id: CallId) -> Self {
         Self::new(call_id, StreamDirection::Down)
+    }
+
+    /// Whether the last grant of the total was not taken, so that the receiver may wait for credit the Backend does
+    /// not yet hold: the next [`ChannelGrants::add`], of nothing too, grants the total again.
+    pub fn is_unconfirmed(&self) -> bool {
+        self.unconfirmed
     }
 
     /// Adds `items` and `bytes` to the total and grants the whole total. The total is the Backend's grant at the
