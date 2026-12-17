@@ -2,7 +2,6 @@
 //! paused, so a wait that is bounded ends as soon as everything else is idle, and every request is written before
 //! the listener is read, so no outcome depends on the order the runtime runs things in.
 
-use tokio::io::AsyncWriteExt as _;
 use tokio::net::{TcpListener, TcpStream};
 
 use super::*;

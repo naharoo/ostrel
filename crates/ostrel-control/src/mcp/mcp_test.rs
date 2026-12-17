@@ -600,14 +600,14 @@ async fn a_tool_name_or_an_argument_name_of_any_length_is_recorded_and_echoed_cl
     let (app, _queries) = listing();
     let log = CapturedLog::default();
     let _guard = log.guard();
-    let long = "x".repeat(200_000);
+    let oversized = "x".repeat(200_000);
 
-    let unknown = call_tool(&app, &viewer_token(), &long, json!({})).await;
+    let unknown = call_tool(&app, &viewer_token(), &oversized, json!({})).await;
     let argument = call_tool(
         &app,
         &viewer_token(),
         "list_calls",
-        json!({ long.clone(): 1 }),
+        json!({ oversized.clone(): 1 }),
     )
     .await;
 
@@ -738,7 +738,7 @@ async fn a_cancel_whose_client_went_away_still_has_its_tool_call_recorded() {
     hold.entered().await;
 
     asking.abort();
-    let _ = asking.await;
+    assert!(asking.await.is_err_and(|error| error.is_cancelled()));
     hold.release();
 
     tokio::time::timeout(std::time::Duration::from_secs(10), async {

@@ -124,7 +124,11 @@ impl Tool {
     pub(super) fn plan(&self, args: &Args) -> Result<Plan, String> {
         for name in args.keys() {
             if !self.params.iter().any(|param| param.name == name) {
-                return Err(format!("`{}` takes no argument `{name}`", self.name));
+                return Err(format!(
+                    "`{}` takes no argument `{}`",
+                    self.name,
+                    clip(name)
+                ));
             }
         }
         for param in self.params {
@@ -160,6 +164,20 @@ impl Tool {
         }
         (self.plan)(args)
     }
+}
+
+/// `text` cut to at most 128 bytes with a marker where it was cut: what a client names is never carried whole into
+/// a record of the audit log or an answer.
+pub(super) fn clip(text: &str) -> String {
+    const LIMIT: usize = 128;
+    if text.len() <= LIMIT {
+        return text.to_owned();
+    }
+    let end = (0..=LIMIT)
+        .rev()
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or(0);
+    format!("{}…(truncated)", text.get(..end).unwrap_or(""))
 }
 
 fn arg<'a>(args: &'a Args, name: &str) -> Option<&'a str> {

@@ -1,6 +1,6 @@
 //! The MCP endpoint of a node: whether it is served, and what it tells a client about itself.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -34,17 +34,15 @@ fn writes(config: &ClusterConfig) -> bool {
     config.control.mcp.allow_writes
 }
 
-/// The URL clients reach the control port at: `control.public_url`, or the address the port bound.
-pub(super) fn resource_base(config: &ClusterConfig, bound: SocketAddr) -> String {
-    if let Some(url) = &config.control.public_url {
-        return url.trim_end_matches('/').to_owned();
-    }
-    let host = if bound.ip().is_unspecified() {
-        IpAddr::from([127, 0, 0, 1])
-    } else {
-        bound.ip()
-    };
-    format!("http://{}", SocketAddr::new(host, bound.port()))
+/// The URL clients reach the control port at, which is `control.public_url`; none where the file names none,
+/// since the address a port bound is not one a client elsewhere can reach, and a resource metadata that names it
+/// would point a client at itself.
+pub(super) fn resource_base(config: &ClusterConfig) -> Option<String> {
+    config
+        .control
+        .public_url
+        .as_ref()
+        .map(|url| url.trim_end_matches('/').to_owned())
 }
 
 fn authorization_servers(config: &ClusterConfig) -> Vec<String> {
@@ -102,6 +100,11 @@ pub(super) fn mcp_routes(mount: Mount<'_>) -> Option<Router> {
     if !serves(config) {
         return None;
     }
+    if signs_in && resource_base(config).is_none() {
+        tracing::warn!(
+            "MCP is served and `control.public_url` is not set: clients are not told where the protected resource is, so no resource metadata is served and a 401 names none"
+        );
+    }
     Some(routes(McpParts {
         auth: control_auth,
         now,
@@ -110,7 +113,7 @@ pub(super) fn mcp_routes(mount: Mount<'_>) -> Option<Router> {
         source,
         admin,
         allow_writes: writes(config),
-        resource_base: Some(resource_base(config, bound)),
+        resource_base: resource_base(config),
         authorization_servers: authorization_servers(config),
         allowed_hosts: if signs_in {
             allowed_hosts(config, bound)

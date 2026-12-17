@@ -14,3 +14,7 @@ Decision 5 names `rmcp` for MCP and asks for the revision it negotiates to be re
 ## Consequences
 
 One more dependency tree (`schemars`, `sse-stream`, `uuid`, `rand` among them). The tests speak JSON-RPC over the router and do not use `rmcp`'s client; the acceptance scenario of stage 8 does, so a change of `rmcp`'s wire behaviour is seen by a client of its own.
+
+## Amendment (round F1)
+
+The endpoint takes a request body of at most 16 MiB and 64 KiB (the largest body the Admin API takes, a contract, and the JSON-RPC envelope round it), set explicitly instead of rmcp's default of 4 MiB; a larger body is answered 413. rmcp runs a stateless handler in a task its client's disconnect does not cancel, which is why a call whose client went away still ends with its record (a test holds the race open).

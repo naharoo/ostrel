@@ -51,8 +51,10 @@ pub(crate) fn authenticate_request<'a>(
 pub(crate) enum ToolOutcome {
     /// The tool ran and the route answered, with this status.
     Answered(u16),
-    /// The tool was refused before its route was asked, or the route refused the caller.
+    /// The tool was refused before its route was asked.
     Refused,
+    /// The route refused the call, with this 4xx status: the caller lacks the role, or what it asked is wrong.
+    RouteRefused(u16),
     /// A write the Backend may have applied.
     Unconfirmed,
 }
@@ -73,6 +75,7 @@ pub(crate) fn record_tool_call(
     let (outcome, status) = match call.outcome {
         ToolOutcome::Answered(status) => (AuditOutcome::Accepted, status.to_string()),
         ToolOutcome::Refused => (AuditOutcome::Denied, String::new()),
+        ToolOutcome::RouteRefused(status) => (AuditOutcome::Denied, status.to_string()),
         ToolOutcome::Unconfirmed => (AuditOutcome::Unconfirmed, "503".to_owned()),
     };
     let mut details = Vec::new();

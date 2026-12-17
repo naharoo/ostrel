@@ -14,3 +14,7 @@ The node mounts the endpoint while `control.mcp.enabled` holds and `cancel_call`
 ## Consequences
 
 MCP is served by default, as the spec's default says; its tools are read-only and every one needs a token the control port accepts. A node with no `control.public_url` names its bound address in the metadata, which is wrong behind a proxy: `config check` is the place to say so, in the stage that owns the defaults.
+
+## Amendment (round F1)
+
+Where `control.public_url` is not set the node names no resource: it serves no `/.well-known/oauth-protected-resource` (404) and a 401 names no `resource_metadata`, since the address the port bound is not one a client elsewhere can reach and the metadata would point a client at itself. The node logs a warning at startup, as `ostrel config check` warns.

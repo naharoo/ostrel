@@ -14,3 +14,7 @@ A tool is a name, a description of what its answer holds, a schema whose every a
 ## Consequences
 
 A write is audited twice, as the route's own record (`call.cancelled`) and the tool call's. Arguments are checked by the tool before any route is asked, which duplicates the route's own checks for the arguments a tool names.
+
+## Amendment (round F1)
+
+A tool the route refuses with any 4xx is audited `outcome=denied` with the route's status as `status` and its text as `detail`, not `accepted`: the record says the call did not do what it was asked. A tool name or an argument name a client gave is cut to 128 bytes with a marker, in the record and in the answer, so that a record is never made as large as a request.

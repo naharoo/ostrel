@@ -514,13 +514,9 @@ async fn starting(
             )),
             _ => admin_api,
         };
-        let admin_api = if serving_mcp {
-            ostrel_control::mcp::challenging_with_resource_metadata(
-                admin_api,
-                &mcp_mount::resource_base(&config, control_listener.local_addr()),
-            )
-        } else {
-            admin_api
+        let admin_api = match mcp_mount::resource_base(&config).filter(|_named| serving_mcp) {
+            Some(base) => ostrel_control::mcp::challenging_with_resource_metadata(admin_api, &base),
+            None => admin_api,
         };
         Some((control_listener, admin_api))
     } else {

@@ -19,7 +19,7 @@ use rmcp::service::{RequestContext, RoleServer};
 use serde_json::Value;
 use tower::ServiceExt;
 
-use super::tools::{Args, CANCEL_CALL, Plan, TOOLS, Tool, WRITE_TOOLS};
+use super::tools::{Args, CANCEL_CALL, Plan, TOOLS, Tool, WRITE_TOOLS, clip};
 use crate::admin_api::{
     Authenticated, InProcess, MCP_SURFACE, ToolCall, ToolOutcome, record_tool_call,
 };
@@ -168,16 +168,17 @@ impl ServerHandler for Server {
             ));
         };
         let name = request.name.as_ref();
+        let shown = clip(name);
         if name == CANCEL_CALL && !self.shared.allow_writes {
             let detail = "`cancel_call` is not available: `control.mcp.allow_writes` is false";
             self.shared
-                .record(&caller, name, ToolOutcome::Refused, Some(detail));
+                .record(&caller, &shown, ToolOutcome::Refused, Some(detail));
             return Ok(refusal(detail));
         }
         let Some(tool) = self.shared.offered().find(|tool| tool.name == name) else {
-            let detail = format!("there is no tool `{name}`");
+            let detail = format!("there is no tool `{shown}`");
             self.shared
-                .record(&caller, name, ToolOutcome::Refused, Some(&detail));
+                .record(&caller, &shown, ToolOutcome::Refused, Some(&detail));
             return Err(ErrorData::invalid_params(detail, None));
         };
         let args: Args = request.arguments.unwrap_or_default();
@@ -200,7 +201,7 @@ impl ServerHandler for Server {
             str::to_owned,
         );
         let outcome = match status {
-            StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => ToolOutcome::Refused,
+            refused if refused.is_client_error() => ToolOutcome::RouteRefused(refused.as_u16()),
             StatusCode::SERVICE_UNAVAILABLE
                 if body.get("type").and_then(Value::as_str)
                     == Some("urn:ostrel:control:unconfirmed") =>

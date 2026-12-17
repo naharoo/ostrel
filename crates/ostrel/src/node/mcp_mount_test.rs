@@ -54,17 +54,41 @@ fn the_resource_is_named_by_the_public_url_without_a_trailing_slash() {
     let config = config("control:\n  public_url: https://ostrel.acme.example/\n");
 
     assert_eq!(
-        resource_base(&config, bound()),
-        "https://ostrel.acme.example"
+        resource_base(&config).as_deref(),
+        Some("https://ostrel.acme.example")
     );
 }
 
 #[test]
-fn without_a_public_url_the_resource_is_the_address_the_control_port_bound() {
-    assert_eq!(resource_base(&config(""), bound()), "http://127.0.0.1:7790");
+fn without_a_public_url_no_resource_is_named_not_the_address_the_port_bound() {
+    assert_eq!(resource_base(&config("")), None);
+}
+
+#[tokio::test]
+async fn the_challenge_of_a_401_names_the_resource_metadata_under_the_public_url() {
+    use axum::http::{StatusCode, header::WWW_AUTHENTICATE};
+    use tower::ServiceExt as _;
+    let config = config("control:\n  public_url: https://ostrel.acme.example/\n");
+    let base = resource_base(&config).unwrap();
+    let refusing = Router::new().route(
+        "/x",
+        axum::routing::get(|| async { (StatusCode::UNAUTHORIZED, [(WWW_AUTHENTICATE, "Bearer")]) }),
+    );
+    let router = ostrel_control::mcp::challenging_with_resource_metadata(refusing, &base);
+
+    let answered = router
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/x")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
     assert_eq!(
-        resource_base(&config(""), SocketAddr::from(([10, 1, 2, 3], 7790))),
-        "http://10.1.2.3:7790"
+        answered.headers()[WWW_AUTHENTICATE],
+        "Bearer resource_metadata=\"https://ostrel.acme.example/.well-known/oauth-protected-resource\""
     );
 }
 

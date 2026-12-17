@@ -58,8 +58,11 @@ struct Endpoint {
     failures: AuthFailures,
     source: ClientSource,
     service: StreamableHttpService<Server, NeverSessionManager>,
-    metadata: Arc<serde_json::Value>,
+    metadata: Option<Arc<serde_json::Value>>,
 }
+
+/// The most a request to `/mcp` may carry: the Admin API's largest body, a contract, and the envelope around it.
+const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024 + 64 * 1024;
 
 /// The routes of the endpoint and of its resource metadata.
 pub fn routes(parts: McpParts) -> Router {
@@ -81,6 +84,7 @@ pub fn routes(parts: McpParts) -> Router {
         allow_writes,
     });
     let mut config = StreamableHttpServerConfig::default()
+        .with_max_request_body_bytes(MAX_REQUEST_BYTES)
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_sse_keep_alive(None);
@@ -98,11 +102,12 @@ pub fn routes(parts: McpParts) -> Router {
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    let resource_base = resource_base.unwrap_or_default();
-    let metadata = json!({
-        "resource": format!("{resource_base}{MCP_PATH}"),
-        "authorization_servers": authorization_servers,
-        "bearer_methods_supported": ["header"],
+    let metadata = resource_base.as_ref().map(|resource_base| {
+        json!({
+            "resource": format!("{resource_base}{MCP_PATH}"),
+            "authorization_servers": authorization_servers,
+            "bearer_methods_supported": ["header"],
+        })
     });
     let endpoint = Endpoint {
         auth,
@@ -111,19 +116,21 @@ pub fn routes(parts: McpParts) -> Router {
         failures,
         source,
         service,
-        metadata: Arc::new(metadata),
+        metadata: metadata.map(Arc::new),
     };
-    Router::new()
-        .route(
-            MCP_PATH,
-            axum::routing::any(serve).layer(middleware::from_fn(no_store)),
-        )
-        .route(RESOURCE_METADATA_PATH, get(resource_metadata))
-        .route(
-            &format!("{RESOURCE_METADATA_PATH}{MCP_PATH}"),
-            get(resource_metadata),
-        )
-        .with_state(endpoint)
+    let mut router = Router::new().route(
+        MCP_PATH,
+        axum::routing::any(serve).layer(middleware::from_fn(no_store)),
+    );
+    if endpoint.metadata.is_some() {
+        router = router
+            .route(RESOURCE_METADATA_PATH, get(resource_metadata))
+            .route(
+                &format!("{RESOURCE_METADATA_PATH}{MCP_PATH}"),
+                get(resource_metadata),
+            );
+    }
+    router.with_state(endpoint)
 }
 
 async fn no_store(request: Request, next: middleware::Next) -> Response {
@@ -135,7 +142,10 @@ async fn no_store(request: Request, next: middleware::Next) -> Response {
 }
 
 async fn resource_metadata(State(endpoint): State<Endpoint>) -> Response {
-    Json(endpoint.metadata.as_ref().clone()).into_response()
+    match &endpoint.metadata {
+        Some(metadata) => Json(metadata.as_ref().clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn serve(State(endpoint): State<Endpoint>, mut request: Request) -> Response {
