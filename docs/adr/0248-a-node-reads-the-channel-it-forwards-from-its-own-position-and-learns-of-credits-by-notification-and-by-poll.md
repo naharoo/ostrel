@@ -1,6 +1,6 @@
 # 0248. A node reads the channel it forwards from its own position, and learns of credits by notification and by poll
 
-- Status: Accepted; the open question of decision 5 (how the SDK learns the initial grant of `up`) is answered by [0254](0254-accepted-carries-the-initial-grant-of-up-so-a-caller-can-count-its-items-against-it.md)
+- Status: Accepted; the open question of decision 5 (how the SDK learns the initial grant of `up`) is answered by [0254](0254-accepted-carries-the-initial-grant-of-up-so-a-caller-can-count-its-items-against-it.md). Amended by [0630](0630-a-gap-in-a-streams-channel-ends-the-call-interrupted-with-seq-gap.md), [0631](0631-a-client-with-fewer-bytes-than-its-largest-item-is-read-at-each-poll.md)
 - Date: 2026-12-12
 
 ## Context

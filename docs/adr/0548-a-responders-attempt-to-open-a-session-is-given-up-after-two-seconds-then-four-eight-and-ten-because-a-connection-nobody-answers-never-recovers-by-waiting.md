@@ -1,6 +1,6 @@
 # 0548. A Responder's attempt to open a session is given up after two seconds, then four, eight and ten, because a connection nobody answers never recovers by waiting
 
-- Status: Accepted. Amends [0539](0539-every-channel-has-a-connect-timeout-and-one-attempt-to-re-attach-or-to-open-a-session-has-a-bound-of-its-own.md). Amended by [0554](0554-the-token-fetch-is-outside-the-bound-of-opening-a-session-or-a-re-attach-and-an-abandoned-open-on-a-slow-backend-costs-one-more-resume.md)
+- Status: Accepted. Amends [0539](0539-every-channel-has-a-connect-timeout-and-one-attempt-to-re-attach-or-to-open-a-session-has-a-bound-of-its-own.md). Amended by [0554](0554-the-token-fetch-is-outside-the-bound-of-opening-a-session-or-a-re-attach-and-an-abandoned-open-on-a-slow-backend-costs-one-more-resume.md); [0627](0627-the-bounds-of-a-client-are-settings-and-a-first-rpc-a-node-does-not-answer-is-bounded.md)
 - Date: 2026-12-16
 
 ## Context
