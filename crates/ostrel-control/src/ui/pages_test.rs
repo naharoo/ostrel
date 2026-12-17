@@ -52,7 +52,7 @@ pub(super) fn unary() -> ostrel_core::call_listing::CallRecord {
     record
 }
 
-fn audit_record() -> AuditRecord {
+pub(super) fn audit_record() -> AuditRecord {
     AuditRecord {
         id: "0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01".to_owned(),
         at_unix_us: 1_800_000_000_000_000,
@@ -1084,7 +1084,7 @@ async fn the_contracts_list_gives_each_contracts_content_hash_shortened_with_the
 }
 
 /// Where the element opened at `from` ends, counting the `div`s inside it.
-fn end_of_div(body: &str, from: usize) -> usize {
+pub(super) fn end_of_div(body: &str, from: usize) -> usize {
     let mut depth = 0_usize;
     let mut at = from;
     while let Some(next) = body.get(at..).and_then(|rest| rest.find("div")) {

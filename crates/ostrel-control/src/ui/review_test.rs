@@ -328,3 +328,45 @@ impl futures_core::Stream for Endless {
         }
     }
 }
+
+#[tokio::test]
+async fn the_regions_that_hold_what_a_person_did_survive_a_poll_and_the_reveal_buttons_aim_at_the_one_that_does()
+ {
+    let mut running = unary();
+    running.state = CallState::Running;
+    running.outcome = None;
+    let reads = AdminReads {
+        call: scripted_read(move || Ok(Some(running.clone()))).0,
+        ..everything()
+    };
+
+    let (_h, page) = page_as(reads, admin(), &format!("/ui/calls/{CALL}")).await;
+
+    let live_end = {
+        let from = page.body.find("<div id=\"live\"").expect("the live region");
+        super::pages_test::end_of_div(&page.body, from)
+    };
+    for kept in [
+        "id=\"reveal-out\"",
+        "id=\"dlg-cancel\"",
+        "id=\"action-result\"",
+    ] {
+        let at = page.body.find(kept).unwrap_or_else(|| panic!("no {kept}"));
+        assert!(at > live_end, "{kept} is replaced by a poll");
+    }
+    let buttons = page
+        .body
+        .matches("hx-post=\"/ui/calls/")
+        .filter(|_| true)
+        .count();
+    assert!(
+        buttons >= 2,
+        "the cancel form and the reveal form: {buttons}"
+    );
+    assert!(
+        page.body.contains("name=\"part\" value=\"request\""),
+        "{}",
+        page.body
+    );
+    assert_eq!(page.body.matches("hx-target=\"#reveal-out\"").count(), 1);
+}
