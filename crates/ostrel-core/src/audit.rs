@@ -39,6 +39,7 @@ pub enum AuditAction {
     ContractDeleted,
     DekCreated,
     PayloadViewed,
+    McpToolCalled,
 }
 
 impl AuditAction {
@@ -56,6 +57,7 @@ impl AuditAction {
             Self::ContractDeleted => "contract.deleted",
             Self::DekCreated => "crypto.dek_created",
             Self::PayloadViewed => "payload.viewed",
+            Self::McpToolCalled => "mcp.tool_called",
         }
     }
 }
