@@ -72,6 +72,22 @@ fn assertion(claims: &Value) -> ClientAssertion {
     signed_by(&partner_key(), claims)
 }
 
+const ARRIVED_AT: &str = "https://ostrel.acme.com:8443/oauth2/token";
+
+async fn authenticate_arrived(
+    claims: &Value,
+    arrived_at: Option<&str>,
+) -> Result<String, PrivateKeyJwtError> {
+    let registry = clients();
+    let verifier = verifier_over(&registry);
+    let verified = verifier
+        .verify(&assertion(claims), None, &registry, arrived_at, at(NOW))
+        .await?;
+    verifier
+        .admit(verified, at(NOW))
+        .map(|client| client.id().to_owned())
+}
+
 async fn authenticate_at(
     verifier: &PrivateKeyJwt,
     registry: &ClientRegistry,
@@ -672,5 +688,69 @@ async fn once_the_cache_holds_one_hundred_thousand_live_jtis_a_new_assertion_is_
         )
         .await,
         Ok(PARTNER.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn the_url_the_request_arrived_at_is_as_good_an_audience_as_the_token_endpoint() {
+    assert_eq!(
+        authenticate_arrived(&with("aud", json!(ARRIVED_AT)), Some(ARRIVED_AT)).await,
+        Ok(PARTNER.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_audience_list_holding_the_url_the_request_arrived_at_is_accepted() {
+    assert_eq!(
+        authenticate_arrived(
+            &with("aud", json!(["https://other.example", ARRIVED_AT])),
+            Some(ARRIVED_AT)
+        )
+        .await,
+        Ok(PARTNER.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn the_configured_endpoint_and_issuer_are_still_accepted_where_the_arrival_url_is_known() {
+    assert_eq!(
+        authenticate_arrived(&claims(), Some(ARRIVED_AT)).await,
+        Ok(PARTNER.to_owned())
+    );
+    assert_eq!(
+        authenticate_arrived(&with("aud", json!(ISSUER)), Some(ARRIVED_AT)).await,
+        Ok(PARTNER.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_audience_naming_a_url_the_request_did_not_arrive_at_is_refused() {
+    assert_eq!(
+        authenticate_arrived(
+            &with("aud", json!("https://ostrel.acme.com:8444/oauth2/token")),
+            Some(ARRIVED_AT)
+        )
+        .await,
+        Err(PrivateKeyJwtError::Claims(ClaimError::AudienceMismatch))
+    );
+}
+
+#[tokio::test]
+async fn the_arrival_url_is_no_audience_where_the_listener_does_not_know_it() {
+    assert_eq!(
+        authenticate_arrived(&with("aud", json!(ARRIVED_AT)), None).await,
+        Err(PrivateKeyJwtError::Claims(ClaimError::AudienceMismatch))
+    );
+}
+
+#[tokio::test]
+async fn a_prefix_of_the_arrival_url_is_not_an_audience() {
+    assert_eq!(
+        authenticate_arrived(
+            &with("aud", json!("https://ostrel.acme.com:8443")),
+            Some(ARRIVED_AT)
+        )
+        .await,
+        Err(PrivateKeyJwtError::Claims(ClaimError::AudienceMismatch))
     );
 }

@@ -21,7 +21,7 @@ use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 
 use crate::oauth::test_support::{
     NOW, PARTNER, PARTNER_SEED, at, client_auth, client_auth_config, client_auth_replaying,
-    expected_jwks, partner_assertion,
+    expected_jwks, partner_assertion, partner_assertion_for,
 };
 
 const FORM: &str = "application/x-www-form-urlencoded";
@@ -253,6 +253,27 @@ async fn a_private_key_jwt_assertion_buys_an_access_token_of_its_client() {
         .validate_access_token(answer.body["access_token"].as_str().unwrap(), at(NOW))
         .unwrap();
     assert_eq!(client.identity.id, PARTNER);
+}
+
+const SERVED_AT: &str = "https://ostrel.acme.com:8443/oauth2/token";
+
+#[tokio::test]
+async fn an_assertion_addressed_to_the_url_the_listener_serves_the_endpoint_at_is_served() {
+    let node = Node::limited_by(TrustedProxies::default(), |routes| {
+        routes.arriving_at(SERVED_AT)
+    });
+    let form = assertion_form(&partner_assertion_for(SERVED_AT, "jti-1", PARTNER_SEED));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_assertion_addressed_to_a_url_a_listener_never_told_of_is_an_invalid_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion_for(SERVED_AT, "jti-1", PARTNER_SEED));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.body, json!({"error": "invalid_client"}));
 }
 
 #[tokio::test]

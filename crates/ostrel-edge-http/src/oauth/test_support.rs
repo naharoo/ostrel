@@ -75,12 +75,17 @@ fn partner_client() -> ClientEntry {
 
 /// An assertion of `PARTNER` for the token endpoint, signed with the key of `seed`, valid for a minute at `NOW`.
 pub(crate) fn partner_assertion(jti: &str, seed: u8) -> String {
+    partner_assertion_for(TOKEN_ENDPOINT, jti, seed)
+}
+
+/// As [`partner_assertion`], addressed to `audience`.
+pub(crate) fn partner_assertion_for(audience: &str, jti: &str, seed: u8) -> String {
     let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
     let input = format!(
         "{}.{}",
         part(json!({"alg": "EdDSA", "kid": "pk-1"})),
         part(
-            json!({"iss": PARTNER, "sub": PARTNER, "aud": TOKEN_ENDPOINT, "exp": NOW + 60, "jti": jti})
+            json!({"iss": PARTNER, "sub": PARTNER, "aud": audience, "exp": NOW + 60, "jti": jti})
         ),
     );
     let signature = partner_key(seed).sign(input.as_bytes());
