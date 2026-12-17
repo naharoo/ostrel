@@ -103,6 +103,7 @@ impl ResponderArgs {
         let mut clock_ahead_ms = 0;
         let mut second_group = None;
         let mut group_label_key = None;
+        let mut instance_label = None;
         let mut clock_file = None;
         let mut clock_token = None;
         let mut args = args.into_iter();
@@ -127,6 +128,15 @@ impl ResponderArgs {
                 "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
                 "--second-group" => second_group = Some(value),
                 "--group-label-key" => group_label_key = Some(value),
+                "--instance-label" => {
+                    let (name, label) = value
+                        .split_once('=')
+                        .filter(|(name, label)| !name.is_empty() && !label.is_empty())
+                        .ok_or_else(|| ArgsError::NotALabel {
+                            value: value.clone(),
+                        })?;
+                    instance_label = Some((name.to_owned(), label.to_owned()));
+                }
                 "--clock-file" => clock_file = Some(value),
                 "--clock-token" => clock_token = Some(value),
                 _unknown => return Err(ArgsError::Unknown(flag)),
@@ -153,7 +163,7 @@ impl ResponderArgs {
             clock_ahead_ms,
             second_group,
             group_label_key,
-            instance_label: None,
+            instance_label,
         };
         Ok((parsed, clock))
     }
@@ -196,6 +206,9 @@ impl ResponderArgs {
         }
         if let Some(key) = &self.group_label_key {
             args.extend(["--group-label-key".to_owned(), key.clone()]);
+        }
+        if let Some((name, value)) = &self.instance_label {
+            args.extend(["--instance-label".to_owned(), format!("{name}={value}")]);
         }
         args
     }

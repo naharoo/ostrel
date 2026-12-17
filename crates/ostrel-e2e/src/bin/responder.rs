@@ -107,7 +107,10 @@ async fn run(
             .group(&args.group)
             .capacity(args.capacity)
             .drain_timeout(drain_timeout);
-        labelled_by_group(shipping, args.group_label_key.as_deref(), &args.group)
+        labelled_by_instance(
+            labelled_by_group(shipping, args.group_label_key.as_deref(), &args.group),
+            args.instance_label.as_ref(),
+        )
     } else {
         serving
     };
@@ -273,6 +276,13 @@ fn following(manual: &FollowedClock) -> Result<Time, Box<dyn std::error::Error>>
 }
 
 /// The registration just declared, labelled with the name of its group under `key` when the scenario asks for it.
+fn labelled_by_instance(serving: Serve, label: Option<&(String, String)>) -> Serve {
+    match label {
+        Some((name, value)) => serving.label(name, value),
+        None => serving,
+    }
+}
+
 fn labelled_by_group(serving: Serve, key: Option<&str>, group: &str) -> Serve {
     match key {
         Some(key) => serving.label(key, group),

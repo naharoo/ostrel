@@ -822,6 +822,7 @@ impl ConfigOptions {
             && self.retry.is_none()
             && self.wait_for_responder.is_none()
             && self.group_max_in_flight.is_none()
+            && self.instance_preference.is_none()
             && !self.retry_throttled
             && !self.encrypt_payloads
         {
@@ -871,6 +872,22 @@ impl ConfigOptions {
         }
         if self.encrypt_payloads {
             push_line(&mut yaml, 4, "encrypt_payloads: true");
+        }
+        if let Some(preference) = &self.instance_preference {
+            push_line(&mut yaml, 4, "group_selection:");
+            push_line(&mut yaml, 6, "prefer_instance_labels:");
+            for (name, value) in &preference.labels {
+                push_line(
+                    &mut yaml,
+                    8,
+                    &format!("{}: {}", yaml_string(name), yaml_string(value)),
+                );
+            }
+            push_line(
+                &mut yaml,
+                6,
+                &format!("prefer_instance_wait: {}ms", preference.wait.as_millis()),
+            );
         }
         if let Some(retry) = &self.retry {
             retry.lines(&mut yaml);
