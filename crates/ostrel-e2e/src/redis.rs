@@ -26,6 +26,28 @@ pub enum RedisUnavailable {
     UnreadableType { key: String, kind: String },
 }
 
+/// The command that reads a key of a type, in full.
+#[derive(Debug, PartialEq, Eq)]
+enum KeyRead {
+    Command(&'static str, &'static [&'static str]),
+    Vanished,
+    Unreadable,
+}
+
+impl KeyRead {
+    fn of(kind: &str) -> Self {
+        match kind {
+            "string" => Self::Command("GET", &[]),
+            "hash" => Self::Command("HGETALL", &[]),
+            "list" => Self::Command("LRANGE", &["0", "-1"]),
+            "set" => Self::Command("SMEMBERS", &[]),
+            "zset" => Self::Command("ZRANGE", &["0", "-1", "WITHSCORES"]),
+            "stream" => Self::Command("XRANGE", &["-", "+"]),
+            _ => Self::Unreadable,
+        }
+    }
+}
+
 /// Where a replica that gave up its primary points: nothing listens there.
 const NOWHERE: [&str; 2] = ["127.0.0.1", "1"];
 
@@ -606,14 +628,8 @@ impl Redis {
             dump.extend_from_slice(key.as_bytes());
             let kind = self.cli_output(["TYPE", &key]).await?;
             let kind = String::from_utf8_lossy(&kind).trim().to_owned();
-            let (command, trailing): (&str, &[&str]) = match kind.as_str() {
-                "string" => ("GET", &[]),
-                "hash" => ("HGETALL", &[]),
-                "list" => ("LRANGE", &["0", "-1"]),
-                "set" => ("SMEMBERS", &[]),
-                "zset" => ("ZRANGE", &["0", "-1", "WITHSCORES"]),
-                "stream" => ("XRANGE", &["-", "+"]),
-                _ => return Err(RedisUnavailable::UnreadableType { key, kind }),
+            let KeyRead::Command(command, trailing) = KeyRead::of(&kind) else {
+                return Err(RedisUnavailable::UnreadableType { key, kind });
             };
             let mut full = vec![command, key.as_str()];
             full.extend_from_slice(trailing);
@@ -687,3 +703,7 @@ impl Redis {
             .collect())
     }
 }
+
+#[cfg(test)]
+#[path = "redis_test.rs"]
+mod redis_test;
