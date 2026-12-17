@@ -1159,6 +1159,23 @@ mod session {
         store
     }
 
+    /// A login that holds no refresh token, so that logging out of it has nothing to revoke at the issuer.
+    fn access_only(home: &Path, server: &str) -> CredentialStore {
+        let store = store_in(home);
+        store
+            .put(
+                server,
+                &Credential {
+                    access: Token::new(CACHED.to_owned()),
+                    expires_at_unix: Some(LATER),
+                    issuer: "https://idp.example".to_owned(),
+                    refresh: None,
+                },
+            )
+            .unwrap();
+        store
+    }
+
     const LATER: i64 = NOW_UNIX_US / 1_000_000 + 60;
     const EARLIER: i64 = NOW_UNIX_US / 1_000_000 - 60;
 
@@ -1323,8 +1340,8 @@ tokenSource  environment
     async fn logout_forgets_the_server_and_keeps_the_others_without_a_request() {
         let home = tempfile::tempdir().unwrap();
         let control = ScriptedControl::start(vec![]).await;
-        login(home.path(), &control.url, LATER);
-        let store = login(home.path(), "http://elsewhere.example", LATER);
+        access_only(home.path(), &control.url);
+        let store = access_only(home.path(), "http://elsewhere.example");
 
         let ran = ctl(
             &["--server", &control.url, "ctl", "logout"],
@@ -1345,7 +1362,7 @@ tokenSource  environment
     async fn logout_removes_the_file_with_the_last_login() {
         let home = tempfile::tempdir().unwrap();
         let control = ScriptedControl::start(vec![]).await;
-        let store = login(home.path(), &control.url, LATER);
+        let store = access_only(home.path(), &control.url);
 
         let ran = ctl(
             &["--server", &format!("{}/", control.url), "ctl", "logout"],
@@ -1407,7 +1424,7 @@ tokenSource  environment
     async fn logout_refuses_a_file_others_can_read_and_leaves_it() {
         let home = tempfile::tempdir().unwrap();
         let control = ScriptedControl::start(vec![]).await;
-        let store = login(home.path(), &control.url, LATER);
+        let store = access_only(home.path(), &control.url);
         std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
 
         let ran = ctl(
