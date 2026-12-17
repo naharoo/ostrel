@@ -8,7 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom as _, SystemRandom};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{Issued, LoginError, Polled, exchange, say};
@@ -18,6 +18,8 @@ use crate::terminal;
 const CALLBACK_PATH: &str = "/callback";
 const CALLBACK_WAIT: Duration = Duration::from_mins(5);
 const REQUEST_HEAD_LIMIT: usize = 8 * 1024;
+/// How long one connection may take to send its request line and read the answer.
+const CONNECTION_WAIT: Duration = Duration::from_secs(10);
 const STRAY_REQUESTS: usize = 20;
 const SECRET_BYTES: usize = 32;
 const AUTHORIZATION_CODE: &str = "authorization_code";
@@ -128,12 +130,10 @@ fn authorization_url(
 /// Reads the head of one request and answers it. A request for the callback path gives what it carries; any other
 /// path is answered 404 and gives nothing, as does a request that cannot be read.
 async fn serve(stream: TcpStream, state: &str) -> Option<Callback> {
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream.take(REQUEST_HEAD_LIMIT as u64));
     let mut line = String::new();
-    let mut head = 0_usize;
     let read = reader.read_line(&mut line).await.ok()?;
-    head += read;
-    if read == 0 || head > REQUEST_HEAD_LIMIT {
+    if read == 0 || !line.ends_with('\n') {
         return None;
     }
     let mut parts = line.split_whitespace();
@@ -149,7 +149,7 @@ async fn serve(stream: TcpStream, state: &str) -> Option<Callback> {
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
         body.len()
     );
-    let stream = reader.get_mut();
+    let stream = reader.get_mut().get_mut();
     if stream.write_all(response.as_bytes()).await.is_ok() {
         let closed = stream.shutdown().await;
         if closed.is_err() {
@@ -182,7 +182,9 @@ async fn await_callback(listener: &TcpListener, state: &str) -> Result<Callback,
             let Ok((stream, _peer)) = listener.accept().await else {
                 continue;
             };
-            if let Some(callback) = serve(stream, state).await {
+            if let Ok(Some(callback)) =
+                tokio::time::timeout(CONNECTION_WAIT, serve(stream, state)).await
+            {
                 return Ok(callback);
             }
         }
