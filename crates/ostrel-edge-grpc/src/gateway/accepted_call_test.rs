@@ -719,11 +719,14 @@ fn polled(branches: Vec<BranchResult>, waiting: Waiting) -> Polled {
 }
 
 fn final_with(branches: Vec<BranchResult>) -> InvokeServerFrame {
-    finished_frame(Finished {
-        outcome: ok_outcome(),
-        response: Vec::new().into(),
-        branches,
-    })
+    finished_frame(
+        Finished {
+            outcome: ok_outcome(),
+            response: Vec::new().into(),
+            branches,
+        },
+        usize::MAX,
+    )
 }
 
 async fn closed(conversation: JoinHandle<()>) {

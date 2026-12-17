@@ -88,6 +88,14 @@ pub fn server(service: GatewayService) -> GatewayServer<GatewayService> {
         .max_encoding_message_size(largest)
 }
 
+impl GatewayService {
+    /// The largest message this Listener sends or takes: its `max_message_bytes`.
+    pub(crate) fn largest_message(&self) -> usize {
+        usize::try_from(self.authentication.listener().max_message_bytes.bytes())
+            .unwrap_or(usize::MAX)
+    }
+}
+
 /// The capability a caller lists to be sent a frame per branch of a Broadcast.
 const BROADCAST_CAPABILITY: &str = "broadcast";
 

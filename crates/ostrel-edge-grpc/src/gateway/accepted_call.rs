@@ -116,7 +116,9 @@ impl<F: Send> PartyLink for GrpcLink<'_, F> {
     }
 
     async fn end_finished(&mut self, finished: Finished) {
-        self.sink.end_with(finished_frame(finished)).await;
+        self.sink
+            .end_with(finished_frame(finished, self.service.largest_message()))
+            .await;
     }
 
     async fn end_refused(&mut self, outcome: Outcome) {

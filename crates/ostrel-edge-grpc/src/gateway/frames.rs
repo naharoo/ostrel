@@ -56,7 +56,8 @@ pub fn final_outcome(outcome: Outcome, response: &[u8]) -> InvokeServerFrame {
 }
 
 /// The last frame of a call that finished: its outcome, its response and the branches of a Broadcast.
-pub fn finished_frame(finished: Finished) -> InvokeServerFrame {
+pub fn finished_frame(finished: Finished, largest: usize) -> InvokeServerFrame {
+    let _ = largest;
     frame(Frame::Final(Final {
         outcome: Some(finished.outcome),
         payload: finished.response.to_vec(),
