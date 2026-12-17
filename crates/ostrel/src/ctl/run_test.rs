@@ -984,7 +984,53 @@ async fn cancel_bulk_with_all_that_meets_an_unconfirmed_write_stops_with_its_cod
     .await;
 
     assert_eq!((ran.exit, ran.out.as_str()), (Exit::Unconfirmed, ""));
+    assert!(
+        ran.err.starts_with("cancelled 1000 calls before the next request failed: "),
+        "{}",
+        ran.err
+    );
     assert_eq!(control.seen().len(), 2);
+}
+
+fn cancel_bulk_all(url: &str) -> Vec<String> {
+    ["--server", url, "ctl", "calls", "cancel-bulk", "--op", "a.b/C", "--reason", "drain", "--all"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+#[tokio::test]
+async fn cancel_bulk_with_all_that_is_refused_after_two_requests_says_the_sum_it_cancelled() {
+    let refusal = "{\"type\":\"urn:ostrel:control:forbidden\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"no\"}";
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"cancelled\":1000,\"more\":true}"),
+        Answer::json(200, "{\"cancelled\":400,\"more\":true}"),
+        Answer::problem(403, refusal),
+    ])
+    .await;
+    let arguments = cancel_bulk_all(&control.url);
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+
+    let ran = ctl(&arguments, &environment(None)).await;
+
+    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
+    assert!(
+        ran.err.starts_with("cancelled 1400 calls before the next request failed: "),
+        "{}",
+        ran.err
+    );
+}
+
+#[tokio::test]
+async fn cancel_bulk_with_all_whose_first_request_fails_says_nothing_of_a_count() {
+    let refusal = "{\"type\":\"urn:ostrel:control:forbidden\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"no\"}";
+    let control = ScriptedControl::start(vec![Answer::problem(403, refusal)]).await;
+    let arguments = cancel_bulk_all(&control.url);
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+
+    let ran = ctl(&arguments, &environment(None)).await;
+
+    assert_eq!(ran.exit, Exit::Failed);
+    assert!(!ran.err.contains("cancelled"), "{}", ran.err);
 }
 
 #[tokio::test]
