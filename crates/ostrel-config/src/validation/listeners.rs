@@ -186,8 +186,8 @@ mod listeners_test;
 const MESSAGE_FRAMING_BYTES: u64 = 5 + 2 * (1 + 5);
 
 /// What sealing a payload adds to it, at most: the envelope's 3 bytes of header, a DEK id of at most 255 bytes,
-/// the 12-byte nonce and the 16-byte tag.
-/// The floor of `max_message_bytes` counts it, and `ostrel-crypto` pins that a sealed payload never grows by more.
+/// the 12-byte nonce and the 16-byte tag. The floor of `max_message_bytes` counts it, and `ostrel-crypto` pins that
+/// a sealed payload never grows by more.
 pub const SEALED_PAYLOAD_OVERHEAD_BYTES: u64 = 3 + 255 + 12 + 16;
 
 /// The names an op's frame carries beside its payload, at most: a contract whose op, request, response and declared
