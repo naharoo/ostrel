@@ -331,19 +331,23 @@ async fn an_op_the_revision_does_not_declare_is_unreadable_and_never_read_in_ano
 }
 
 #[tokio::test]
-async fn an_op_that_is_not_valid_in_its_revision_is_unreadable_though_the_revision_is_held() {
+async fn an_op_that_is_not_valid_in_its_revision_is_told_by_the_method_the_revision_declares_for_it()
+ {
     let node = node_of_two_revisions().await;
     let revisions = CallRevisions::new(&node.backend, &node.latest);
     let garbled = op("acme.orders.v1.Orders/Garbled");
 
-    let unread = revisions
-        .of_op(&garbled, 1)
-        .await
-        .expect_err("the options of Garbled do not read into a policy");
+    let revision = revisions.of_op(&garbled, 1).await.expect(
+        "the options of Garbled do not read into a policy, but its method is in the revision",
+    );
+    let decoded = revision
+        .result_json(&order_of_revision_one("o-9", "kept"))
+        .expect("the result decodes by the response type of the method");
 
-    assert!(
-        matches!(&unread, RevisionUnread::Unreadable { op: unread_op, revision: 1 } if *unread_op == garbled),
-        "{unread:?}"
+    assert_eq!(
+        json(&decoded),
+        serde_json::json!({"id": "o-9", "legacy": "kept"}),
+        "told by the revision the call ran under, as for a valid op"
     );
     revisions
         .of_op(&op(CREATE), 1)
