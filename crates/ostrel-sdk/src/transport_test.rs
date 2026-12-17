@@ -1823,7 +1823,11 @@ struct Identity {
 }
 
 fn identity_of_loopback() -> Identity {
-    let issued = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])
+    identity_named("127.0.0.1")
+}
+
+fn identity_named(name: &str) -> Identity {
+    let issued = rcgen::generate_simple_self_signed(vec![name.to_owned()])
         .expect("a certificate for the test's own gateway");
     Identity {
         cert_pem: issued.cert.pem(),
@@ -1833,11 +1837,20 @@ fn identity_of_loopback() -> Identity {
 
 /// A node that serves the Gateway service over TLS with `identity`.
 async fn served_over_tls(node: FakeNode, identity: &Identity) -> SocketAddr {
+    served_over_tls_offering(node, identity, vec![b"h2".to_vec()]).await
+}
+
+/// [`served_over_tls`], offering `alpn` as the protocols it speaks.
+async fn served_over_tls_offering(
+    node: FakeNode,
+    identity: &Identity,
+    alpn: Vec<Vec<u8>>,
+) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the test's own port");
     let address = listener.local_addr().expect("the test's own address");
-    let acceptor = tls_acceptor(identity);
+    let acceptor = tls_acceptor(identity, alpn);
     let (decrypted, incoming) = unbounded_channel();
     tokio::spawn(async move {
         loop {
@@ -1868,7 +1881,7 @@ async fn served_over_tls(node: FakeNode, identity: &Identity) -> SocketAddr {
 
 /// The gateway of a test terminates TLS with the `ring` provider named explicitly and hands the server the
 /// decrypted bytes, since the server's own TLS builds its configuration from the process default provider.
-fn tls_acceptor(identity: &Identity) -> TlsAcceptor {
+fn tls_acceptor(identity: &Identity, alpn: Vec<Vec<u8>>) -> TlsAcceptor {
     let chain: Vec<CertificateDer<'static>> =
         CertificateDer::pem_slice_iter(identity.cert_pem.as_bytes())
             .collect::<Result<_, _>>()
@@ -1883,7 +1896,7 @@ fn tls_acceptor(identity: &Identity) -> TlsAcceptor {
     .with_no_client_auth()
     .with_single_cert(chain, key)
     .expect("the test's own material");
-    config.alpn_protocols = vec![b"h2".to_vec()];
+    config.alpn_protocols = alpn;
     TlsAcceptor::from(Arc::new(config))
 }
 
@@ -2178,6 +2191,59 @@ async fn a_dialer_does_not_connect_to_a_tls_node_its_authority_did_not_sign() {
 
     assert!(
         refused.to_string().contains("certificate"),
+        "{refused}: {:?}",
+        std::error::Error::source(&refused)
+    );
+    assert!(received.lock().expect("the test's own requests").is_empty());
+}
+
+#[tokio::test]
+async fn a_dialer_does_not_connect_to_a_tls_node_that_does_not_negotiate_http2() {
+    for (what, alpn, said) in [
+        (
+            "http/1.1",
+            vec![b"http/1.1".to_vec()],
+            "NoApplicationProtocol",
+        ),
+        ("no protocol", Vec::new(), "did not negotiate HTTP/2"),
+    ] {
+        let (node, _detaches) = FakeNode::new();
+        let received = Arc::clone(&node.received);
+        let gateway = identity_of_loopback();
+        let address = served_over_tls_offering(node, &gateway, alpn).await;
+
+        let refused = dialer(
+            &format!("https://{address}"),
+            Some(gateway.cert_pem.as_bytes()),
+        )
+        .dial()
+        .await
+        .expect_err("the node does not speak HTTP/2");
+
+        assert!(refused.to_string().contains(said), "{what}: {refused}");
+        assert!(received.lock().expect("the test's own requests").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_dialer_does_not_connect_to_a_tls_node_whose_certificate_the_authority_signed_for_another_name()
+ {
+    let (node, _detaches) = FakeNode::new();
+    let received = Arc::clone(&node.received);
+    let gateway = identity_named("another.example");
+    let address = served_over_tls(node, &gateway).await;
+
+    let refused = dialer(
+        &format!("https://{address}"),
+        Some(gateway.cert_pem.as_bytes()),
+    )
+    .dial()
+    .await
+    .expect_err("the certificate names another host");
+
+    assert!(
+        refused.to_string().contains("TLS handshake failed")
+            && format!("{:?}", std::error::Error::source(&refused)).contains("NotValidForName"),
         "{refused}: {:?}",
         std::error::Error::source(&refused)
     );
@@ -2587,9 +2653,9 @@ async fn severable_proxy(
     let counted = Arc::clone(&accepted);
     tokio::spawn(async move {
         while let Ok((mut downstream, _peer)) = listener.accept().await {
-            counted.fetch_add(1, Ordering::SeqCst);
             let mut cut = cut.clone();
             let born = *cut.borrow();
+            counted.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 let Ok(mut towards) = tokio::net::TcpStream::connect(upstream).await else {
                     return;
@@ -2668,9 +2734,11 @@ impl Held {
 /// and writes the socket and the one that takes the queued requests.
 async fn closed_under_a_queued_request(
     held: &Arc<Held>,
+    connections: &Arc<AtomicUsize>,
     severed: &tokio::sync::watch::Sender<u32>,
 ) {
     held.until(2).await;
+    until_accepted(connections, 1).await;
     held.stop_holding();
     severed.send_replace(1);
     crate::test_support::within_real_time("the socket's end", held.release(0))
@@ -2686,7 +2754,7 @@ async fn a_request_queued_on_a_connection_that_closes_before_it_is_taken_comes_b
     let (node, _detaches) = FakeNode::new();
     let received = Arc::clone(&node.received);
     let (_received, upstream) = served(node).await;
-    let (_connections, severed, address) = severable_proxy(upstream).await;
+    let (connections, severed, address) = severable_proxy(upstream).await;
     let held = Held::new();
     let channel = OwnedChannel::new(
         Dialer::new(
@@ -2699,7 +2767,7 @@ async fn a_request_queued_on_a_connection_that_closes_before_it_is_taken_comes_b
     );
     let asking = tokio::spawn(read_status(channel.clone()));
 
-    closed_under_a_queued_request(&held, &severed).await;
+    closed_under_a_queued_request(&held, &connections, &severed).await;
 
     let refused = asking
         .await
@@ -2710,6 +2778,11 @@ async fn a_request_queued_on_a_connection_that_closes_before_it_is_taken_comes_b
         "hyper handed the request back: {refused:?}"
     );
     assert_eq!(refused.code(), tonic::Code::Unavailable);
+    assert!(
+        refused.message().contains("before the request reached it"),
+        "the request was handed back by the connection that closed under it, not refused at the readiness check: {}",
+        refused.message()
+    );
     assert!(received.lock().expect("the test's own requests").is_empty());
 }
 
@@ -2728,7 +2801,7 @@ async fn a_call_started_as_its_connection_breaks_is_submitted_again_and_served_o
         let client = client_over(rpcs);
         let starting = tokio::spawn(async move { client.call(call).await });
 
-        closed_under_a_queued_request(&held, &severed).await;
+        closed_under_a_queued_request(&held, &connections, &severed).await;
 
         let completion = crate::test_support::within_real_time("the call", starting)
             .await
