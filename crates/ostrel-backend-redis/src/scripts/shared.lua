@@ -939,8 +939,9 @@ end
 
 -- Queues the invocation of `attempt` in the group's queue until `queue_expires_at`, as the call's current attempt;
 -- the group `*` is the op's unassigned queue, which only the registrations of `allowed_groups` (a JSON list, if
--- any) may claim from. A session to avoid may not claim it for a second.
-local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span)
+-- any) may claim from. A session to avoid may not claim it for a second, and a registration without the labels of
+-- `prefer_labels` (a flat JSON list of names and values) may not claim it for `prefer_wait` microseconds.
+local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span, prefer_labels, prefer_wait)
   redis.call('HSET', call.key, dispatched_field(call.branch, attempt), span, queued_field(call.branch, attempt),
     digits(now))
   redis.call('HDEL', call.key, branch_field(call.branch, 'passed'))
@@ -950,6 +951,9 @@ local function enqueue_invocation(call, group, attempt, queue_expires_at, now, a
     'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid_session', avoid or '')
   if allowed_groups and allowed_groups ~= '' then
     redis.call('HSET', keys.inv(inv_id), 'allowed_groups', allowed_groups)
+  end
+  if prefer_labels and prefer_labels ~= '' then
+    redis.call('HSET', keys.inv(inv_id), 'prefer_labels', prefer_labels, 'prefer_wait', prefer_wait)
   end
   redis.call('ZADD', keys.queue(call.op, group), now, inv_id)
   index_queue(call.op, group)

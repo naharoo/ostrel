@@ -305,6 +305,7 @@ impl QueuesState {
             ops,
             group,
             session,
+            labels: &BTreeMap::new(),
             now,
         };
         let room = usize::try_from(max.get()).unwrap_or(usize::MAX);

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::{AttemptRef, NodeId};
 
-use super::broadcast::broadcast_to;
+use super::broadcast::{broadcast_call, broadcast_to};
 use super::retrying::{ONE_MICROSECOND, create};
 use super::samples::{
     claim_request, dispatch_to, earlier, group, later, new_call, registration, session,
@@ -224,7 +224,7 @@ pub async fn f420_a_broadcast_dispatch_with_a_preference_is_invalid_and_writes_n
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let refused = new_call(&create(), backend.now().await?);
+    let refused = broadcast_call(backend.now().await?);
     backend.admit(refused.clone()).await?;
     let spec = broadcast_to(&["a", "b"], Some(CollectRule::All), refused.deadline);
 

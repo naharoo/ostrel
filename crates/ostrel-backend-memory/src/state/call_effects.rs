@@ -186,7 +186,7 @@ impl State {
             },
         );
         self.queues
-            .enqueue(invocation, expires_at, None, None, enqueued_at);
+            .enqueue(invocation, expires_at, None, None, None, enqueued_at);
     }
 
     fn remove_attempt_entries(&mut self, attempt_ref: &AttemptRef, kinds: &[ExpiryKind]) {

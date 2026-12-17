@@ -21,7 +21,7 @@ if mode == 'one' then
   redis.call('ZREM', keys.expiry('Dispatch'), call_id)
   stop_waiting(call_id, call.op)
   cancel_retry(call)
-  enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, ARGV[10])
+  enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, ARGV[10], ARGV[11], ARGV[12])
   return {'applied', moved_call_row('new', left, 'QUEUED', nil, call, {})}
 end
 

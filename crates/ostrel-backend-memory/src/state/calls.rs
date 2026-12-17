@@ -87,6 +87,10 @@ pub(crate) enum QueueCallError {
     CollectOnBranch { call_id: CallId },
     #[error("call {call_id} is unicast: it has no Broadcast target")]
     BroadcastTarget { call_id: CallId },
+    #[error(
+        "a Broadcast of call {call_id} dispatches to every group and takes no instance preference"
+    )]
+    PreferenceOnBroadcast { call_id: CallId },
     #[error("call {call_id} is unicast: it has no branch {branch}")]
     BroadcastBranch { call_id: CallId, branch: Branch },
     #[error("call {call_id} is unicast: it takes no Collect Policy")]

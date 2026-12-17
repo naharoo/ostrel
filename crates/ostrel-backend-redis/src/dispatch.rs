@@ -1,5 +1,6 @@
 use ostrel_backend::types::{
-    BranchTarget, CollectRule, DispatchSpec, QueueGroup, SessionId, SpanId, Target, Transition,
+    BranchTarget, CollectRule, DispatchSpec, InstancePreference, QueueGroup, SessionId, SpanId,
+    Target, Transition,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, Ts};
@@ -42,6 +43,10 @@ pub(crate) enum DispatchError {
         call_id: CallId,
         queue_expires_at: Ts,
     },
+    #[error(
+        "a Broadcast of call {call_id} dispatches to every group and takes no instance preference"
+    )]
+    PreferenceOnBroadcast { call_id: CallId },
 }
 
 impl From<DispatchError> for BackendError {
@@ -79,6 +84,10 @@ pub(crate) struct Dispatching {
     queue_expires_at: Ts,
     /// The Session of the previous attempt, which may not claim the invocation for a second.
     avoid_session: Option<SessionId>,
+    /// The labels an invocation prefers its claimer to carry as a flat JSON list of names and values, and how long a
+    /// claimer without them is kept from it, in microseconds; empty and zero for no preference.
+    prefer_labels: String,
+    prefer_wait: u64,
     mode: Mode,
 }
 
@@ -90,6 +99,14 @@ impl Dispatching {
                 call_id,
                 queue_expires_at: spec.queue_expires_at,
             });
+        }
+        let to_every_group = match &spec.target {
+            Target::Broadcast { .. } => true,
+            Target::Group { branch, .. } => *branch != Branch::Unicast,
+            Target::Unassigned { .. } => false,
+        };
+        if spec.prefer.is_some() && to_every_group {
+            return Err(DispatchError::PreferenceOnBroadcast { call_id });
         }
         if spec.collect.is_some() && !matches!(spec.target, Target::Broadcast { .. }) {
             return Err(DispatchError::Collect { call_id });
@@ -157,6 +174,14 @@ impl Dispatching {
             attempt: spec.attempt,
             queue_expires_at: spec.queue_expires_at,
             avoid_session: spec.avoid_session.clone(),
+            prefer_labels: spec
+                .prefer
+                .as_ref()
+                .filter(|prefer| !prefer.labels.is_empty())
+                .map_or_else(String::new, encode_labels),
+            prefer_wait: spec.prefer.as_ref().map_or(0, |prefer| {
+                u64::try_from(prefer.wait.as_micros()).unwrap_or(u64::MAX)
+            }),
             mode,
         })
     }
@@ -179,7 +204,12 @@ impl Dispatching {
             )
             .text(&self.allowed_groups);
         match &self.mode {
-            Mode::One { span_id } => args.text("one").text("").text(span_id),
+            Mode::One { span_id } => args
+                .text("one")
+                .text("")
+                .text(span_id)
+                .text(&self.prefer_labels)
+                .text(self.prefer_wait),
             Mode::Branch { span_id, .. } => args.text("branch").text("").text(span_id),
             Mode::Every { branches, collect } => {
                 let named = branches.iter().fold(
@@ -249,6 +279,17 @@ fn every_group(
 }
 
 /// The groups as the JSON list the script reads, which is never empty text, so that a list of no group stays a list.
+fn encode_labels(prefer: &InstancePreference) -> String {
+    serde_json::Value::from(
+        prefer
+            .labels
+            .iter()
+            .flat_map(|(name, value)| [name.clone(), value.clone()])
+            .collect::<Vec<_>>(),
+    )
+    .to_string()
+}
+
 fn encode_groups(groups: &[GroupName]) -> String {
     serde_json::Value::from(groups.iter().map(ToString::to_string).collect::<Vec<_>>()).to_string()
 }
