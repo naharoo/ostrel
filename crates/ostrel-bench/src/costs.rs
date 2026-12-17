@@ -255,6 +255,26 @@ pub(crate) async fn finish_one<T: Send + 'static>(
 /// The read of a Broadcast's branches that a watcher makes on each wake, for `BRANCHES` groups: with no branch
 /// ended, with every branch but one ended and each of those already known to the reader (nothing new), and with
 /// the same branches and none known (what the exclusion saves).
+/// The dispatch of a Broadcast to `groups` that every branch of collects the results of.
+fn broadcast_spec(groups: &[GroupName], queue_expires_at: Ts) -> DispatchSpec {
+    DispatchSpec {
+        prefer: None,
+        target: Target::Broadcast {
+            branches: groups
+                .iter()
+                .map(|group| BranchTarget {
+                    group: group.clone(),
+                    span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+                })
+                .collect(),
+        },
+        attempt: AttemptNumber::FIRST,
+        queue_expires_at,
+        avoid_session: None,
+        collect: Some(CollectRule::All),
+    }
+}
+
 pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
     let mut rows = Vec::new();
     for branches in BRANCHES {
@@ -274,25 +294,7 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
         let call = call_of(&op, backend.now().await?, Dispatch::Broadcast)?;
         backend.admit(call.clone()).await?;
         backend
-            .dispatch(
-                &call.call_id,
-                DispatchSpec {
-                    prefer: None,
-                    target: Target::Broadcast {
-                        branches: groups
-                            .iter()
-                            .map(|group| BranchTarget {
-                                group: group.clone(),
-                                span_id: SpanId::from_nonzero(NonZeroU64::MIN),
-                            })
-                            .collect(),
-                    },
-                    attempt: AttemptNumber::FIRST,
-                    queue_expires_at: call.deadline,
-                    avoid_session: None,
-                    collect: Some(CollectRule::All),
-                },
-            )
+            .dispatch(&call.call_id, broadcast_spec(&groups, call.deadline))
             .await?;
         let nothing_ended = BTreeSet::new();
         rows.push(

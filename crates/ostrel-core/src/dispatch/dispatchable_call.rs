@@ -119,6 +119,18 @@ pub enum NotDispatchable {
     NoCollectRule { call_id: CallId },
 }
 
+/// The instance preference a call dispatched under `plan` takes from its policy snapshot: a unicast call's, and none
+/// for a Broadcast or a branch of one, which the Backend refuses a preference for.
+pub(crate) fn preference_for(
+    plan: &DispatchPlan,
+    snapshot: &PolicySnapshot,
+) -> Option<InstancePreference> {
+    match plan {
+        DispatchPlan::Unicast => snapshot.group_selection.as_ref().and_then(preference_of),
+        DispatchPlan::Branch(_) | DispatchPlan::Broadcast(_) => None,
+    }
+}
+
 impl DispatchableCall {
     /// The call the node has just admitted, dispatched by that node. With no wait for a responder, the wait
     /// ends at the admission.
@@ -194,10 +206,7 @@ impl DispatchableCall {
             )
             .map_err(|error| NotDispatchable::GroupSelection { call_id, error })?,
         };
-        let prefer = match &plan {
-            DispatchPlan::Unicast => snapshot.group_selection.as_ref().and_then(preference_of),
-            DispatchPlan::Branch(_) | DispatchPlan::Broadcast(_) => None,
-        };
+        let prefer = preference_for(&plan, snapshot);
         let group_limits = GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
             .map_err(|error| NotDispatchable::GroupLimits { call_id, error })?;
         let branch = branch_of(call_id, record, &plan)?;

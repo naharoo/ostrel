@@ -31,11 +31,11 @@ fn labels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn preferring(pairs: &[(&str, &str)]) -> Option<InstancePreference> {
-    Some(InstancePreference {
+fn preferring(pairs: &[(&str, &str)]) -> InstancePreference {
+    InstancePreference {
         labels: labels(pairs),
         wait: WAIT,
-    })
+    }
 }
 
 fn refs(claimed: &Claimed) -> Vec<AttemptRef> {
@@ -102,7 +102,7 @@ pub async fn f417_a_registration_without_the_preferred_labels_passes_an_invocati
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let call = queue_preferring(backend, preferring(&[("zone", "b")])).await?;
+    let call = queue_preferring(backend, Some(preferring(&[("zone", "b")]))).await?;
     let elsewhere = labelled(backend, "zone-a", &[("zone", "a")]).await?;
 
     let at_once = claim_all(backend, &elsewhere, "at-once").await?;
@@ -138,7 +138,7 @@ pub async fn f418_a_registration_carrying_every_preferred_label_takes_the_invoca
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let wanted = [("zone", "b"), ("tier", "gold")];
-    let _call = queue_preferring(backend, preferring(&wanted)).await?;
+    let _call = queue_preferring(backend, Some(preferring(&wanted))).await?;
 
     for (name, own) in [
         ("lacks-tier", vec![("zone", "b")]),
@@ -189,7 +189,7 @@ pub async fn f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_an
         .dispatch(
             &unassigned.call_id,
             DispatchSpec {
-                prefer: preferring(&[("zone", "b")]),
+                prefer: Some(preferring(&[("zone", "b")])),
                 target: Target::Unassigned {
                     allowed_groups: None,
                     span_id: super::samples::attempt_span_id(),
@@ -232,7 +232,7 @@ pub async fn f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_in
         .dispatch(
             &refused.call_id,
             DispatchSpec {
-                prefer: preferring(&[("zone", "b")]),
+                prefer: Some(preferring(&[("zone", "b")])),
                 ..spec.clone()
             },
         )
@@ -254,7 +254,7 @@ pub async fn f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_in
     );
 
     let (retry_with, retry_without) =
-        retry_of_a_branch_answers(factory, preferring(&[("zone", "b")])).await?;
+        retry_of_a_branch_answers(factory, Some(preferring(&[("zone", "b")]))).await?;
     assert!(
         matches!(retry_with, Err(BackendError::Invalid { .. })),
         "a branch of a Broadcast is retried in its own group and takes no preference: {retry_with:?}"

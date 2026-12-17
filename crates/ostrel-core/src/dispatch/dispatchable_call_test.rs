@@ -679,7 +679,7 @@ fn the_record_of_a_unicast_call_that_prefers_labels_dispatches_with_the_preferen
 
     let mut broadcast = two_branches_of_different_sessions(false);
     broadcast.init.policy = Some(PolicySnapshot {
-        group_selection: preferring.group_selection.clone(),
+        group_selection: preferring.group_selection,
         ..broadcast.init.policy.expect("the record has a policy")
     });
     let branch = Branch::Group("east".parse().expect("the test group name is valid"));

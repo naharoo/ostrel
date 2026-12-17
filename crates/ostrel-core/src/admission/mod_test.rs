@@ -6,8 +6,8 @@ use ostrel_auth::cel::{AttributeValue, CelCompiler};
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, AppendResult, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec,
-    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Made, NewCall, RevisionNumber, StreamDirection,
-    StreamItem, StreamRef, Target,
+    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, InstancePreference, Made, NewCall,
+    RevisionNumber, StreamDirection, StreamItem, StreamRef, Target,
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
@@ -5953,7 +5953,7 @@ async fn an_admitted_call_carries_the_instance_preference_of_its_op_and_one_of_a
 
     assert_eq!(
         preferred.prefer,
-        Some(ostrel_backend::types::InstancePreference {
+        Some(InstancePreference {
             labels: BTreeMap::from([("zone".to_owned(), "b".to_owned())]),
             wait: Duration::from_secs(3),
         })
