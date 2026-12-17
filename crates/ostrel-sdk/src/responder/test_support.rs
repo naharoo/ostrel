@@ -125,6 +125,8 @@ pub(crate) fn details() -> CallDetails {
         deadline: at(DEADLINE),
         attempt_deadline: None,
         declared_errors: Vec::new(),
+        request_type: String::new(),
+        response_type: String::new(),
         idempotency_key: None,
         metadata: BTreeMap::new(),
         client: identity("billing-worker"),
@@ -976,6 +978,8 @@ pub(crate) fn stream_invoked(
             first_item_carried: kind != StreamKind::RequestStream && payload.is_some(),
             credits,
             credit_bytes,
+            max_item_bytes: u64::MAX,
+            max_items: None,
         }),
         ..invoked(call, number)
     }

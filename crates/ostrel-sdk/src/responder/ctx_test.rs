@@ -9,6 +9,27 @@ use crate::responder::test_support::{CALL, DEADLINE, attempt, built, captured, d
 use crate::test_support::at;
 
 #[test]
+fn a_context_exposes_the_types_of_the_call() {
+    let details = CallDetails {
+        request_type: "acme.orders.v1.CreateOrder".to_owned(),
+        response_type: "acme.orders.v1.Order".to_owned(),
+        ..details()
+    };
+
+    let ctx = built(details).ctx;
+
+    assert_eq!(ctx.request_type(), "acme.orders.v1.CreateOrder");
+    assert_eq!(ctx.response_type(), "acme.orders.v1.Order");
+}
+
+#[test]
+fn a_context_of_a_call_whose_types_the_node_could_not_read_has_empty_type_names() {
+    let ctx = built(details()).ctx;
+
+    assert_eq!((ctx.request_type(), ctx.response_type()), ("", ""));
+}
+
+#[test]
 fn a_context_tells_a_handler_what_the_invocation_told_the_runtime() {
     let details = CallDetails {
         attempt: attempt(CALL, 3),

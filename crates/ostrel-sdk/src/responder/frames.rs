@@ -596,6 +596,14 @@ fn invoked(invocation: wire::Invocation) -> Served {
                     && invocation.payload.is_some(),
                 credits: invocation.initial_credits,
                 credit_bytes: invocation.initial_credit_bytes,
+                max_item_bytes: invocation
+                    .stream
+                    .as_ref()
+                    .map_or(u64::MAX, |limits| limits.max_item_bytes),
+                max_items: invocation
+                    .stream
+                    .as_ref()
+                    .and_then(|limits| Some(limits.max_items).filter(|limit| *limit > 0)),
             })
         }
     };
@@ -612,6 +620,8 @@ fn invoked(invocation: wire::Invocation) -> Served {
             deadline,
             attempt_deadline,
             declared_errors: invocation.declared_errors,
+            request_type: invocation.request_type,
+            response_type: invocation.response_type,
             idempotency_key: non_empty(invocation.idempotency_key),
             metadata: invocation.metadata.into_iter().collect::<BTreeMap<_, _>>(),
             client: identity_of(client),

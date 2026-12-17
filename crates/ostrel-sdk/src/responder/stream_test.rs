@@ -14,6 +14,16 @@ struct Ends {
 }
 
 fn open(kind: StreamKind, first_item: Option<&[u8]>, credits: u32, credit_bytes: u64) -> Ends {
+    open_limited(kind, first_item, (credits, credit_bytes), (u64::MAX, None))
+}
+
+/// [`open`] for an op whose items may be `max_item_bytes` long, and `max_items` in all.
+fn open_limited(
+    kind: StreamKind,
+    first_item: Option<&[u8]>,
+    (credits, credit_bytes): (u32, u64),
+    (max_item_bytes, max_items): (u64, Option<u64>),
+) -> Ends {
     let (stop, stopped) = watch::channel(None);
     let wake = Arc::new(Notify::new());
     let port = Port::open(
@@ -22,6 +32,8 @@ fn open(kind: StreamKind, first_item: Option<&[u8]>, credits: u32, credit_bytes:
             first_item_carried: first_item.is_some(),
             credits,
             credit_bytes,
+            max_item_bytes,
+            max_items,
         },
         first_item.map(<[u8]>::to_vec),
         stopped,
@@ -509,4 +521,61 @@ async fn the_session_takes_no_more_frames_than_it_has_room_for_and_the_rest_wait
         vec![item(3, b"c"), Outbound::Credits { items: 1, bytes: 7 }]
     );
     assert!(!ends.port.has_outbound());
+}
+
+#[tokio::test]
+async fn an_item_over_the_largest_the_op_allows_is_refused_before_it_waits_for_credit_and_writes_nothing()
+ {
+    let ends = open_limited(StreamKind::Channel, None, (0, 0), (10, None));
+    let sender = ends.sender();
+
+    let refused = within_real_time("the refusal", sender.send(vec![0; 11])).await;
+
+    assert_eq!(
+        refused,
+        Err(SendError::ItemTooLarge {
+            size: 11,
+            limit: 10
+        })
+    );
+    assert_eq!(ends.port.take_outbound(10), Vec::new());
+    assert!(!ends.port.has_outbound());
+}
+
+#[tokio::test]
+async fn an_item_of_exactly_the_largest_the_op_allows_is_sent_and_a_refused_one_costs_no_credit() {
+    let ends = open_limited(StreamKind::Channel, None, (1, 10), (10, None));
+    let sender = ends.sender();
+
+    let refused = sender.send(vec![0; 11]).await;
+    let sent = within_real_time("the send", sender.send(vec![1; 10])).await;
+
+    assert_eq!(
+        refused,
+        Err(SendError::ItemTooLarge {
+            size: 11,
+            limit: 10
+        })
+    );
+    assert_eq!(sent, Ok(()));
+    assert_eq!(ends.port.take_outbound(10), vec![item(1, &[1; 10])]);
+}
+
+#[tokio::test]
+async fn an_item_past_the_items_the_op_allows_is_refused_and_does_not_count() {
+    let ends = open_limited(StreamKind::Channel, None, (9, 900), (100, Some(2)));
+    let sender = ends.sender();
+
+    let first = sender.send(b"a".to_vec()).await;
+    let second = sender.send(b"b".to_vec()).await;
+    let third = sender.send(b"c".to_vec()).await;
+    let fourth = sender.send(b"d".to_vec()).await;
+
+    assert_eq!((first, second), (Ok(()), Ok(())));
+    assert_eq!(third, Err(SendError::TooManyItems { limit: 2 }));
+    assert_eq!(fourth, Err(SendError::TooManyItems { limit: 2 }));
+    assert_eq!(
+        ends.port.take_outbound(10),
+        vec![item(1, b"a"), item(2, b"b")]
+    );
 }

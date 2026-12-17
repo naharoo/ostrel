@@ -24,6 +24,8 @@ pub(crate) struct CallDetails {
     pub(crate) deadline: SystemTime,
     pub(crate) attempt_deadline: Option<SystemTime>,
     pub(crate) declared_errors: Vec<String>,
+    pub(crate) request_type: String,
+    pub(crate) response_type: String,
     pub(crate) idempotency_key: Option<String>,
     pub(crate) metadata: BTreeMap<String, String>,
     pub(crate) client: Identity,
@@ -249,6 +251,17 @@ impl Ctx {
     /// The fully-qualified protobuf names of the errors the op declares, in the order the contract lists them.
     pub fn declared_errors(&self) -> &[String] {
         &self.details.declared_errors
+    }
+
+    /// The fully-qualified protobuf name of the op's request message, as the node read it from the revision the
+    /// call was admitted under; empty where the node could not read it.
+    pub fn request_type(&self) -> &str {
+        &self.details.request_type
+    }
+
+    /// The fully-qualified protobuf name of the op's response message, empty where the node could not read it.
+    pub fn response_type(&self) -> &str {
+        &self.details.response_type
     }
 
     pub fn client(&self) -> &Identity {
