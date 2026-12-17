@@ -121,6 +121,7 @@ mod token_endpoint;
 mod token_limits;
 mod tokens;
 mod undeclared_errors;
+mod user_attributes;
 mod user_identity;
 mod user_scoping;
 mod user_support;
