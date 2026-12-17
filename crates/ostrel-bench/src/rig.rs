@@ -312,6 +312,7 @@ impl Rig {
             Node::Dev(dev) => ResponderProcess::start(
                 &self.responder_binary,
                 &ResponderArgs {
+                    instance_label: None,
                     endpoint: dev.data_endpoint(),
                     client_id: "bench".to_owned(),
                     secret: "bench-secret".to_owned(),

@@ -1291,3 +1291,29 @@ fn the_encryption_a_scenario_asks_for_is_the_op_policy_default_of_the_config() {
     assert_eq!(unset.encrypt_payloads, None);
     assert_eq!(set.encrypt_payloads, Some(true));
 }
+
+#[test]
+fn the_instance_preference_a_scenario_sets_is_the_group_selection_default_of_the_config() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        instance_preference: Some(InstancePreferenceOption {
+            labels: vec![("zone".to_owned(), "b".to_owned())],
+            wait: Duration::from_secs(2),
+        }),
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.group_selection.prefer_instance_labels.len(), 0);
+    assert_eq!(
+        set.group_selection.prefer_instance_labels,
+        std::collections::BTreeMap::from([("zone".to_owned(), "b".to_owned())])
+    );
+    assert_eq!(
+        set.group_selection.prefer_instance_wait,
+        Some(ConfigDuration::from_secs(2))
+    );
+}

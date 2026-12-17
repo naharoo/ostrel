@@ -150,6 +150,7 @@ pub(crate) fn calling_client() -> Caller {
 
 pub(crate) fn admitted_call() -> AdmittedCall {
     AdmittedCall {
+        prefer: None,
         plan: DispatchPlan::Unicast,
         call_id: CallId::generate(),
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),

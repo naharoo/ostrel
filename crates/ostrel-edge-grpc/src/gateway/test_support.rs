@@ -286,6 +286,7 @@ pub(crate) fn deadline() -> Ts {
 /// A call the admission admitted, with the policy of the fixtures.
 pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
     AdmittedCall {
+        prefer: None,
         plan: DispatchPlan::Unicast,
         call_id,
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),

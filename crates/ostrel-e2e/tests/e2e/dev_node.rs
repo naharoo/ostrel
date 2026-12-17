@@ -40,6 +40,7 @@ async fn a_dev_node_warns_before_it_listens_and_serves_a_call_from_a_caller_and_
     let responder = ResponderProcess::start(
         &responder_binary(),
         &ResponderArgs {
+            instance_label: None,
             endpoint: dev.data_endpoint(),
             client_id: "anyone".to_owned(),
             secret: "no-secret-is-checked".to_owned(),

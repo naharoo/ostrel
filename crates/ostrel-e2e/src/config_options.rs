@@ -414,6 +414,13 @@ impl RetrySpec {
 /// names its lifetime itself.
 pub const TOKENS_OUT_OF_REACH_OF_THE_CLOCK: Duration = Duration::from_hours(12);
 
+/// The instance preference of the cluster defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstancePreferenceOption {
+    pub labels: Vec<(String, String)>,
+    pub wait: Duration,
+}
+
 /// What a scenario sets on the config of a cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigOptions {
@@ -461,6 +468,9 @@ pub struct ConfigOptions {
     /// How many attempts of one op run at once in one group, for every op that sets none. Unset leaves the
     /// config's own, which is no limit.
     pub group_max_in_flight: Option<u32>,
+    /// The instance labels every op that sets none prefers its claimer to carry, and how long a registration
+    /// without them waits. Unset leaves the config's own, which prefers none.
+    pub instance_preference: Option<InstancePreferenceOption>,
     /// Whether every op that sets no `retry_on` retries a `THROTTLED` admission, up to ten attempts half a second
     /// apart.
     /// It cannot be set beside `retry`, which has its own `retry` block.
@@ -494,6 +504,7 @@ impl Default for ConfigOptions {
             retry: None,
             wait_for_responder: None,
             group_max_in_flight: None,
+            instance_preference: None,
             retry_throttled: false,
             retry_throttled_attempts: 10,
             encrypt_payloads: false,

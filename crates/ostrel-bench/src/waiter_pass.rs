@@ -111,6 +111,7 @@ async fn make_wait(
     let admitted_at = backend.now().await?;
     backend.admit(new.clone()).await?;
     let admitted = AdmittedCall {
+        prefer: None,
         call_id: new.call_id,
         op: op.clone(),
         revision: 1,

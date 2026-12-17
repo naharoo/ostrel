@@ -11,6 +11,8 @@ pub enum ArgsError {
     NotANumber { flag: &'static str, value: String },
     #[error("`{flag}` is {value}, which is neither true nor false")]
     NotABoolean { flag: &'static str, value: String },
+    #[error("`{value}` is not a label written as name=value")]
+    NotALabel { value: String },
     #[error("the responder needs `{0}`")]
     Missing(&'static str),
 }
@@ -49,6 +51,9 @@ pub struct ResponderArgs {
     /// The label key each registration of the shipping contract declares, with the name of its group as the value:
     /// one key with a value for each registration of the Session.
     pub group_label_key: Option<String>,
+    /// A label, with its name and value, that the registration of the shipping contract in the responder's own group
+    /// declares: the instance a call may prefer.
+    pub instance_label: Option<(String, String)>,
 }
 
 /// The manual clock of a cluster, as a responder process follows it: the offset file its timers read instead of
@@ -148,6 +153,7 @@ impl ResponderArgs {
             clock_ahead_ms,
             second_group,
             group_label_key,
+            instance_label: None,
         };
         Ok((parsed, clock))
     }

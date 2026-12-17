@@ -504,6 +504,7 @@ fn the_caller() -> Caller {
 
 fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
     Ok(AdmittedCall {
+        prefer: None,
         plan: DispatchPlan::Unicast,
         call_id,
         op: OP.parse()?,
