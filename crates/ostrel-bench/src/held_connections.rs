@@ -94,6 +94,16 @@ pub(crate) async fn connections(
     }
     let resident_bytes = resident_of(pid)?;
     let opened = holders.len();
+    if let Some(stats) = rig.redis_info("stats").await? {
+        let channels = stats
+            .lines()
+            .find_map(|line| line.strip_prefix("pubsub_channels:"))
+            .map_or("unknown", str::trim);
+        drop(writeln!(
+            std::io::stdout(),
+            "redis pubsub channels with every call held: {channels} for {opened} held calls"
+        ));
+    }
     rig_responder.release(HELD_GATE).await?;
     for responder in &mut responders {
         responder.release(HELD_GATE).await?;

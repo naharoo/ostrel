@@ -225,6 +225,7 @@ node:
   drain_timeout: 8000ms
   stream_drain_grace: 1000ms
   shutdown_grace: 1000ms
+  ready_grace: 0ms
 backend:
   kind: redis
   redis:
