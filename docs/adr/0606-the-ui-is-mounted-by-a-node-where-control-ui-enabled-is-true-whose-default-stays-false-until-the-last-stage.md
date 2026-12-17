@@ -1,6 +1,6 @@
 # 0606. The UI is mounted by a node where `control.ui.enabled` is true, whose default stays false until the last stage
 
-- Status: Accepted. Amends [0600](0600-the-ui-is-built-and-tested-at-the-router-but-not-mounted-by-a-node-until-the-milestone-s-last-stage-and-ostrel.md)
+- Status: Accepted. Its default is amended by [0678](0678-the-ui-is-on-by-default-and-config-check-refuses-a-node-that-serves-it-without-the-keys-it-needs.md). Amends [0600](0600-the-ui-is-built-and-tested-at-the-router-but-not-mounted-by-a-node-until-the-milestone-s-last-stage-and-ostrel.md)
 - Date: 2026-12-17
 
 ## Context

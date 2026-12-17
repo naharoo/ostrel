@@ -1,6 +1,6 @@
 # 0678. The UI is on by default, and config check refuses a node that serves it without the keys it needs
 
-- Status: Accepted
+- Status: Accepted. Amends [0606](0606-the-ui-is-mounted-by-a-node-where-control-ui-enabled-is-true-whose-default-stays-false-until-the-last-stage.md): the default of `control.ui.enabled` is true.
 - Date: 2026-12-17
 
 ## Context
