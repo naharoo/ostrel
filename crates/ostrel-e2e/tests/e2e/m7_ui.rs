@@ -998,3 +998,135 @@ mod a11y {
         Ok(())
     }
 }
+
+mod reference {
+    use super::*;
+    use crate::ui_rig::Populated;
+
+    /// Where the reference pages are, which a static server of the scenario hands the browser.
+    fn reference_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/ui")
+    }
+
+    async fn serve_reference()
+    -> Result<(u16, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+        use axum::http::{StatusCode, Uri, header};
+        use axum::response::IntoResponse as _;
+        let handler = |uri: Uri| async move {
+            let name = uri.path().trim_start_matches('/');
+            let name = if name.is_empty() { "index.html" } else { name };
+            if name.contains("..") || name.contains('/') {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let kind = match name.rsplit('.').next() {
+                Some("html") => "text/html; charset=utf-8",
+                Some("css") => "text/css",
+                Some("js") => "text/javascript",
+                _other => "application/octet-stream",
+            };
+            match std::fs::read(reference_dir().join(name)) {
+                Ok(bytes) => ([(header::CONTENT_TYPE, kind)], bytes).into_response(),
+                Err(_missing) => StatusCode::NOT_FOUND.into_response(),
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let task = tokio::spawn(async move {
+            let served = axum::serve(listener, axum::Router::new().fallback(handler)).await;
+            drop(served);
+        });
+        Ok((port, task))
+    }
+
+    fn review_dir() -> PathBuf {
+        screens().join("reference-review")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_page_is_shown_beside_its_reference_page_in_both_themes_for_each_role() -> Test {
+        let fixture = Populated::start().await?;
+        let rig = &fixture.rig;
+        let (port, _server) = serve_reference().await?;
+        let mut shots: Vec<(String, String, &'static str, &'static str)> = Vec::new();
+        let browser = &rig.browser;
+
+        for role in ["viewer", "operator", "admin"] {
+            rig.sign_in_as(role).await?;
+            for page in fixture.pages() {
+                if !page.by_role && role != "admin" {
+                    continue;
+                }
+                for (theme, dark) in [("light", false), ("dark", true)] {
+                    browser
+                        .goto(&format!(
+                            "http://127.0.0.1:{port}/{}?role={role}",
+                            page.reference
+                        ))
+                        .await?;
+                    browser
+                        .until_true(
+                            "the reference",
+                            WAIT,
+                            "return !!document.querySelector('main, #main');",
+                        )
+                        .await?;
+                    browser.theme(dark).await?;
+                    let base = review_dir().join(page.name);
+                    browser
+                        .screenshot(&base.join(format!("{role}-{theme}-reference.png")))
+                        .await?;
+                    browser.goto(&format!("{}{}", rig.base, page.path)).await?;
+                    browser
+                        .until_true(
+                            "the built page",
+                            WAIT,
+                            "return !!document.querySelector('main#main h1');",
+                        )
+                        .await?;
+                    browser.theme(dark).await?;
+                    browser
+                        .screenshot(&base.join(format!("{role}-{theme}-built.png")))
+                        .await?;
+                    shots.push((page.name.to_owned(), role.to_owned(), theme, page.reference));
+                }
+            }
+        }
+        // The pages with no role of their own: the sign-in page and the state a problem page shows.
+        browser.forget_cookies().await?;
+        for (name, reference, built) in [("signin", "signin.html", format!("{}/ui/", rig.base))] {
+            for (theme, dark) in [("light", false), ("dark", true)] {
+                browser
+                    .goto(&format!("http://127.0.0.1:{port}/{reference}"))
+                    .await?;
+                browser.theme(dark).await?;
+                browser
+                    .screenshot(
+                        &review_dir()
+                            .join(name)
+                            .join(format!("none-{theme}-reference.png")),
+                    )
+                    .await?;
+                browser.goto(&built).await?;
+                browser
+                    .until_true(
+                        "the sign-in page",
+                        WAIT,
+                        "return !!document.querySelector('main#main h1, main h1');",
+                    )
+                    .await?;
+                browser.theme(dark).await?;
+                browser
+                    .screenshot(
+                        &review_dir()
+                            .join(name)
+                            .join(format!("none-{theme}-built.png")),
+                    )
+                    .await?;
+                shots.push((name.to_owned(), "none".to_owned(), theme, "signin.html"));
+            }
+        }
+
+        assert!(shots.len() >= 17 * 2 + 2, "{}", shots.len());
+        Ok(())
+    }
+}

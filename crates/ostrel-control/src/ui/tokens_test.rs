@@ -14,7 +14,10 @@ fn tokens(css: &str) -> Vec<String> {
     let text = squeezed(css);
     let mut found = Vec::new();
     let mut rest = text.as_str();
-    while let Some(start) = rest.find(" --").or_else(|| rest.strip_prefix("--").map(|_| 0)) {
+    while let Some(start) = rest
+        .find(" --")
+        .or_else(|| rest.strip_prefix("--").map(|_| 0))
+    {
         let tail = &rest[start..];
         let Some(end) = tail.find(';') else { break };
         let declaration = tail[..=end].trim();
@@ -36,7 +39,11 @@ fn every_design_token_of_the_reference_is_in_the_product_stylesheet_with_the_sam
         .filter(|declaration| !product.contains(declaration.as_str()))
         .collect();
 
-    assert!(reference.len() > 100, "the reference holds {} tokens", reference.len());
+    assert!(
+        reference.len() > 100,
+        "the reference holds {} tokens",
+        reference.len()
+    );
     assert_eq!(missing, Vec::<&String>::new());
 }
 
@@ -45,7 +52,9 @@ fn the_reference_tokens_are_found_where_both_themes_are_defined() {
     let reference = tokens(REFERENCE);
 
     assert!(
-        reference.iter().any(|declaration| declaration.contains("light-dark(")),
+        reference
+            .iter()
+            .any(|declaration| declaration.contains("light-dark(")),
         "the themes are the two arms of light-dark()"
     );
 }
