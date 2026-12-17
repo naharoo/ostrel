@@ -388,6 +388,7 @@ impl CallsState {
         Ok(match (stored, plan) {
             (Stored::Unicast(stored), Plan::One { group, span_id }) => {
                 stored.accepts_dispatch_of(spec.attempt).then(|| {
+                    stored.dispatched_preferring(spec.prefer.clone());
                     vec![stored.queue(spec.attempt, group, spec.queue_expires_at, span_id, now)]
                 })
             }

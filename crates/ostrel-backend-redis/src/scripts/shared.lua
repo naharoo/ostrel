@@ -973,7 +973,8 @@ local function redeliver(call, group, queue_expires_at, now, span)
   local redeliveries = call.redeliveries + 1
   redis.call('HSET', call.key, branch_field(call.branch, 'redeliveries'), digits(redeliveries))
   call.redeliveries = redeliveries
-  enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now, nil, nil, span)
+  local prefer = redis.call('HMGET', call.key, 'prefer_labels', 'prefer_wait')
+  enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now, nil, nil, span, prefer[1] or '', prefer[2])
 end
 
 -- What follows the end of an attempt, as the adapter sends it: `final`, `retry` at a time, or `redeliver` until a

@@ -2,9 +2,9 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef,
-    DispatchedAttempt, ForwardedToken, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect,
-    ReportId, ReportedProgress, ScheduledRetry, SessionId, SpanId, StoppingMark, StoredResult,
-    UnclaimedEnd, is_sampled, sampled_trace_id,
+    DispatchedAttempt, ForwardedToken, InstancePreference, LedTo, Made, Moved, NewCall, Next,
+    QueueGroup, RecordEffect, ReportId, ReportedProgress, ScheduledRetry, SessionId, SpanId,
+    StoppingMark, StoredResult, UnclaimedEnd, is_sampled, sampled_trace_id,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -64,6 +64,9 @@ pub(crate) struct StoredCall {
     retry_due: Option<Ts>,
     /// What the latest retry or redelivery the call made was, for the move of the transition that made it.
     latest_led_to: LedTo,
+    /// The instance preference the call was last dispatched with, which an invocation the Backend queues again
+    /// (a redelivery, a reselection) keeps.
+    prefer: Option<InstancePreference>,
 }
 
 /// When a waiting call stops waiting, and when its `Wait` entry is due.
@@ -323,6 +326,7 @@ impl StoredCall {
             begun: 0,
             retry_due: None,
             latest_led_to: LedTo::Nothing,
+            prefer: None,
         }
     }
 
@@ -824,6 +828,11 @@ impl StoredCall {
         effects.changed = Some(CallState::Backoff);
     }
 
+    /// Remembers the instance preference the call is dispatched with, for the invocations the Backend queues again.
+    pub(crate) fn dispatched_preferring(&mut self, prefer: Option<InstancePreference>) {
+        self.prefer = prefer;
+    }
+
     /// Queues the next attempt at once in `group` until `queue_expires_at`.
     fn redeliver(
         &mut self,
@@ -849,6 +858,7 @@ impl StoredCall {
             invocation,
             expires_at: queue_expires_at,
             enqueued_at: now,
+            prefer: self.prefer.clone(),
         });
         effects.changed = Some(CallState::Queued);
     }
@@ -927,6 +937,7 @@ impl StoredCall {
                 },
                 expires_at: queue_expires_at,
                 enqueued_at: now,
+                prefer: self.prefer.clone(),
             }),
             ..CallEffects::default()
         }))

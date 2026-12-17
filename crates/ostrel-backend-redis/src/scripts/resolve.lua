@@ -196,6 +196,10 @@ if kind == 'reselect' then
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(number),
     'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid_session', '')
+  local prefer = redis.call('HMGET', call.key, 'prefer_labels', 'prefer_wait')
+  if prefer[1] then
+    redis.call('HSET', keys.inv(inv_id), 'prefer_labels', prefer[1], 'prefer_wait', prefer[2])
+  end
   redis.call('ZADD', keys.queue(call.op, to), now, inv_id)
   index_queue(call.op, to)
   schedule_expiry('Queue', queue_expires_at, attempt_id(call.id, call.branch, number))

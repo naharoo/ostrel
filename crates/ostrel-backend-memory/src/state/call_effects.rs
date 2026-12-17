@@ -1,4 +1,4 @@
-use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind};
+use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, InstancePreference};
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, Ts};
 
 use super::State;
@@ -38,6 +38,7 @@ pub(crate) struct Enqueue {
     pub(crate) invocation: QueuedInvocation,
     pub(crate) expires_at: Ts,
     pub(crate) enqueued_at: Ts,
+    pub(crate) prefer: Option<InstancePreference>,
 }
 
 impl CallEffects {
@@ -169,6 +170,7 @@ impl State {
             invocation,
             expires_at,
             enqueued_at,
+            prefer,
         } = enqueue;
         self.expiry.schedule(
             attempt_entry(ExpiryKind::Queue, &invocation.attempt_ref),
@@ -186,7 +188,7 @@ impl State {
             },
         );
         self.queues
-            .enqueue(invocation, expires_at, None, None, None, enqueued_at);
+            .enqueue(invocation, expires_at, None, None, prefer, enqueued_at);
     }
 
     fn remove_attempt_entries(&mut self, attempt_ref: &AttemptRef, kinds: &[ExpiryKind]) {

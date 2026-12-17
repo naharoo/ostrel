@@ -2182,6 +2182,7 @@ fn a_redelivery_queues_the_next_attempt_in_the_group_of_the_lost_attempt() {
                 },
                 expires_at: ts(900),
                 enqueued_at: ts(200),
+                prefer: None,
             }),
             changed: Some(CallState::Queued),
             ..CallEffects::default()
