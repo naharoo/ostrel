@@ -393,7 +393,7 @@ impl Reason {
             } => Ok(Self::QueueReselected(group.clone(), *queue_expires_at)),
             ResolveReason::WaitExpired => Ok(Self::WaitExpired),
             ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
-            ResolveReason::StreamInterrupted => Ok(Self::StreamEnded(
+            ResolveReason::StreamInterrupted { .. } => Ok(Self::StreamEnded(
                 StreamEnd::Interrupted,
                 StreamEnd::Interrupted.outcome(),
             )),

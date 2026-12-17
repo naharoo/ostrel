@@ -38,6 +38,7 @@ mod faulty_backend;
 mod fixture;
 mod forwarded_token;
 mod group_concurrency;
+mod inflight_sweep;
 mod invocation_fields;
 mod membership;
 mod meta;
@@ -211,6 +212,10 @@ pub use contracts::{
     f106_deleting_a_deleted_contract_is_unchanged_and_an_unknown_one_is_invalid,
     f107_a_contract_pushed_after_its_deletion_continues_its_revision_numbers,
     f111_contract_changes_are_published_on_the_contracts_channel,
+    f412_a_contract_whose_op_has_a_live_registration_is_not_deleted_and_the_ops_in_use_are_named,
+    f413_a_contract_whose_op_has_a_call_that_is_not_terminal_is_not_deleted_until_the_call_ends,
+    f414_a_registration_that_was_deregistered_or_whose_lease_ended_is_no_use_and_the_use_is_read_at_the_deletion,
+    f415_a_stale_sequence_a_deleted_contract_or_an_unknown_one_is_answered_before_use_is_looked_at,
 };
 pub use dedup::{
     f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
@@ -284,6 +289,11 @@ pub use group_concurrency::{
     f171_the_next_attempt_ending_without_winning_while_an_older_one_stops_keeps_every_place_truthful,
     f201_members_reports_how_many_attempts_of_the_op_run_in_each_group,
 };
+pub use inflight_sweep::{
+    f408_a_sweep_deletes_the_in_flight_records_of_calls_that_are_gone_up_to_its_batch,
+    f409_a_sweep_keeps_the_in_flight_record_of_a_call_that_lives_however_many_come_before_a_gone_one,
+    f410_a_sweep_keeps_the_in_flight_record_that_a_later_call_claimed_after_its_call_was_lost,
+};
 pub use membership::{
     f10_register_is_idempotent_by_reg_id,
     f11_registering_again_rebinds_the_registration_to_its_new_session_and_node,
@@ -298,6 +308,7 @@ pub use membership::{
     f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
     f372_a_registrations_listing_filtered_by_node_lists_that_nodes_registrations_only,
     f373_a_registration_keeps_the_sdk_its_session_declared,
+    f411_a_deregistration_says_whether_it_removed_a_live_registration,
 };
 pub use meta::{
     f1_now_is_monotonic_non_decreasing, f114_migrate_sets_the_layout_version_idempotently,
@@ -548,6 +559,7 @@ pub use streams::{
     f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
     f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the_call,
     f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_holds,
+    f416_a_stream_interrupted_resolve_with_a_detail_code_ends_the_call_with_it_and_an_empty_one_is_invalid,
 };
 pub use superseding::{
     f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
@@ -1014,6 +1026,15 @@ macro_rules! run_conformance {
             f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim,
             f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
             f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_holds,
+            f408_a_sweep_deletes_the_in_flight_records_of_calls_that_are_gone_up_to_its_batch,
+            f409_a_sweep_keeps_the_in_flight_record_of_a_call_that_lives_however_many_come_before_a_gone_one,
+            f410_a_sweep_keeps_the_in_flight_record_that_a_later_call_claimed_after_its_call_was_lost,
+            f412_a_contract_whose_op_has_a_live_registration_is_not_deleted_and_the_ops_in_use_are_named,
+            f413_a_contract_whose_op_has_a_call_that_is_not_terminal_is_not_deleted_until_the_call_ends,
+            f414_a_registration_that_was_deregistered_or_whose_lease_ended_is_no_use_and_the_use_is_read_at_the_deletion,
+            f415_a_stale_sequence_a_deleted_contract_or_an_unknown_one_is_answered_before_use_is_looked_at,
+            f411_a_deregistration_says_whether_it_removed_a_live_registration,
+            f416_a_stream_interrupted_resolve_with_a_detail_code_ends_the_call_with_it_and_an_empty_one_is_invalid,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION};
 use ostrel_backend::{BoxError, ManualClock};
 use ostrel_backend_redis::RedisBackend;
+use ostrel_proto::identifiers::CallId;
 use support::{Pki, RunningServer, Server, certificate_for};
 use tokio::sync::Mutex;
 
@@ -74,6 +75,10 @@ impl BackendFactory for RedisFactory {
         )
         .await?;
         Ok(backend)
+    }
+
+    async fn lose_call(&self, backend: &RedisBackend, call_id: &CallId) -> Result<(), BoxError> {
+        Ok(backend.lose_call(call_id).await?)
     }
 }
 

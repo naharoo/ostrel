@@ -510,6 +510,10 @@ fn delete_contract_write(
                     ops.iter().map(ToString::to_string).collect(),
                 )),
                 Err(DeleteError::Conflict { .. }) => Ok(ContractDeletion::Conflict),
+                Err(DeleteError::UnreadableRevision { .. }) => Err(WriteError::Internal(
+                    "the deletion could not be made: a revision of the contract cannot be read"
+                        .to_owned(),
+                )),
                 Err(DeleteError::Backend(error)) => Err(write_failure(&error, "the deletion")),
             }
         })

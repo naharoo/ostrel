@@ -1491,7 +1491,7 @@ pub async fn f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_ca
         matches!(
             backend
                 .resolve(stream_end(
-                    ResolveReason::StreamInterrupted,
+                    ResolveReason::StreamInterrupted { detail_code: None },
                     running.call_id()
                 ))
                 .await?,
@@ -1522,7 +1522,7 @@ pub async fn f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_ca
     assert_eq!(
         backend
             .resolve(stream_end(
-                ResolveReason::StreamInterrupted,
+                ResolveReason::StreamInterrupted { detail_code: None },
                 running.call_id()
             ))
             .await?,
@@ -1562,12 +1562,79 @@ pub async fn f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_ca
     assert_eq!(
         backend
             .resolve(stream_end(
-                ResolveReason::StreamInterrupted,
+                ResolveReason::StreamInterrupted { detail_code: None },
                 running.call_id()
             ))
             .await?,
         Transition::Stale,
         "a call that ended is not interrupted"
+    );
+    Ok(())
+}
+
+pub async fn f416_a_stream_interrupted_resolve_with_a_detail_code_ends_the_call_with_it_and_an_empty_one_is_invalid<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = running_stream(&fixture).await?;
+    let unclaimed = admitted_channel_call(backend).await?;
+    let gap = || ResolveReason::StreamInterrupted {
+        detail_code: Some("SEQ_GAP".to_owned()),
+    };
+
+    assert!(
+        matches!(
+            backend
+                .resolve(stream_end(
+                    ResolveReason::StreamInterrupted {
+                        detail_code: Some(String::new())
+                    },
+                    unclaimed.call_id
+                ))
+                .await,
+            Err(BackendError::Invalid { .. })
+        ),
+        "a detail code that is empty names nothing"
+    );
+    assert_eq!(
+        record_of(backend, &unclaimed.call_id).await?.state,
+        CallState::Admitted,
+        "and the refusal ended nothing"
+    );
+
+    assert!(matches!(
+        backend
+            .resolve(stream_end(gap(), unclaimed.call_id))
+            .await?,
+        Transition::Applied(_)
+    ));
+    assert_eq!(
+        record_of(backend, &unclaimed.call_id)
+            .await?
+            .outcome
+            .map(|outcome| (outcome.code(), outcome.detail_code)),
+        Some((OutcomeCode::StreamInterrupted, "SEQ_GAP".to_owned())),
+        "a call nobody claimed ends with the detail code"
+    );
+
+    assert!(matches!(
+        backend
+            .resolve(stream_end(gap(), running.call_id()))
+            .await?,
+        Transition::Applied(_)
+    ));
+    let pending = record_of(backend, &running.call_id()).await?;
+    assert_eq!(
+        pending
+            .branches
+            .first()
+            .and_then(|branch| branch.pending_outcome.as_ref())
+            .map(|outcome| (outcome.code(), outcome.detail_code.clone())),
+        Some((OutcomeCode::StreamInterrupted, "SEQ_GAP".to_owned())),
+        "a running call keeps the outcome with its detail code pending while its attempt stops"
     );
     Ok(())
 }
@@ -1583,7 +1650,10 @@ pub async fn f339_a_stream_interrupted_resolve_completes_a_call_nobody_claimed_a
 
     assert!(matches!(
         backend
-            .resolve(stream_end(ResolveReason::StreamInterrupted, call.call_id))
+            .resolve(stream_end(
+                ResolveReason::StreamInterrupted { detail_code: None },
+                call.call_id
+            ))
             .await?,
         Transition::Applied(_)
     ));
@@ -1604,7 +1674,10 @@ pub async fn f339_a_stream_interrupted_resolve_completes_a_call_nobody_claimed_a
         ),
         "a call that has no attempt ends at once"
     );
-    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+    for reason in [
+        ResolveReason::StreamInterrupted { detail_code: None },
+        ResolveReason::StreamIdle,
+    ] {
         assert_eq!(
             backend
                 .resolve(stream_end(reason.clone(), call.call_id))
@@ -1635,7 +1708,10 @@ pub async fn f340_the_stream_resolves_refuse_a_target_a_continuation_and_a_call_
     backend.admit(plain.clone()).await?;
     let before = record_of(backend, &running.call_id()).await?;
 
-    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+    for reason in [
+        ResolveReason::StreamInterrupted { detail_code: None },
+        ResolveReason::StreamIdle,
+    ] {
         for (what, resolve) in [
             (
                 "an attempt",
@@ -1720,7 +1796,10 @@ pub async fn f9_a_node_whose_lease_ended_has_its_streaming_calls_interrupted_thr
     for call_id in streams {
         assert!(matches!(
             backend
-                .resolve(stream_end(ResolveReason::StreamInterrupted, call_id))
+                .resolve(stream_end(
+                    ResolveReason::StreamInterrupted { detail_code: None },
+                    call_id
+                ))
                 .await?,
             Transition::Applied(_)
         ));
@@ -1859,7 +1938,7 @@ pub async fn f342_a_stream_violated_resolve_stops_the_attempt_of_a_running_call_
     assert_eq!(
         backend
             .resolve(stream_end(
-                ResolveReason::StreamInterrupted,
+                ResolveReason::StreamInterrupted { detail_code: None },
                 running.call_id()
             ))
             .await?,

@@ -37,8 +37,8 @@ pub use calls::{
 };
 pub use capabilities::Capabilities;
 pub use contracts::{
-    ContractChange, ContractChanges, PutRevision, Revision, RevisionMeta, RevisionNumber,
-    RevisionNumberError, RevisionWrite, Seq, SeqError,
+    ContractChange, ContractChanges, ContractDeletion, PutRevision, Revision, RevisionMeta,
+    RevisionNumber, RevisionNumberError, RevisionWrite, Seq, SeqError,
 };
 pub use dedup::{DedupTerms, RecordEffect, dedup_hash};
 pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubjectKind, SweepKind};
@@ -46,7 +46,7 @@ pub use forwarded_token::ForwardedToken;
 pub use group_limits::{GroupLimits, GroupLimitsError};
 pub use listing::{AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditFilter, Page, Paged};
 pub use membership::{
-    GroupInfo, LeaseState, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Deregistration, GroupInfo, LeaseState, RegFilter, RegRenewal, Registration, RegistrationInfo,
 };
 pub use moved::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
 pub use nodes::{NodeCounts, NodeInfo};

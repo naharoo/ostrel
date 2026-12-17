@@ -217,3 +217,21 @@ F405 a heartbeat publishes the counts of its node (connections and Sessions, eac
 F406 a claim uses one credit of its registration for each invocation it takes (a replay uses none, a claim of more than the credits left leaves none, a claim that takes nothing uses nothing), a renewal sets the credits again, and what dispatch reads is what the registration last advertised ([ADR 0508](../adr/0508-the-free-credits-of-a-group-are-what-its-registrations-advertised-less-what-claims-have-used-since.md)).
 
 F407 an item is charged the bytes it says and not the length of its payload, so that an item sealed larger than what the caller and the Responder see is taken where the plaintext fits the bytes granted: the bytes appended are the bytes charged, an item charged one byte past the bytes granted is refused `NoCredit`, an item charged nothing is taken where the bytes granted are used up, and a read returns each item with the bytes it was charged.
+
+F408 a sweep of the Dedup Records deletes an `IN_FLIGHT` record whose call record is gone, as after a failover that lost it, up to its batch: the record reads as absent before any sweep, a sweep deletes no more than its batch and the next deletes what is left.
+
+F409 a sweep of the Dedup Records never deletes the `IN_FLIGHT` record of a call that lives, however many such records come before a record whose call is gone: the sweeps that look at every record delete the gone one and no other, and nothing is left for the next.
+
+F410 a sweep of the Dedup Records keeps the `IN_FLIGHT` record that a later call claimed after the call that held it was lost: the record is the later call's and stays.
+
+F411 a deregistration says whether it removed a live registration: the first of a live one removed it, a second, one of an unknown id and one of a registration whose lease has ended removed nothing.
+
+F412 the deletion of a contract names the ops of it that a registration with a live lease serves and deletes nothing, leaving the change sequence where it was; an op the caller does not name is not looked at.
+
+F413 the deletion of a contract names the ops of it that have a call that is not terminal, and deletes once the call has ended.
+
+F414 a registration that was deregistered, or whose lease has ended, is no use of an op for the deletion of a contract, which reads use at the step that deletes.
+
+F415 the deletion of a contract answers a stale change sequence as a mismatch, a contract that was deleted already as unchanged and an unknown contract as invalid, each before it looks at the use of any op.
+
+F416 a resolution that interrupts a stream with a detail code ends the call with it, for a call nobody claimed at once and for a running one as the outcome pending while its attempt stops; a detail code that is empty is invalid and ends nothing.

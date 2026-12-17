@@ -3,7 +3,9 @@ use std::num::NonZeroU32;
 
 use bytes::Bytes;
 use ostrel_proto::canonical_descriptor_set::ContentHash;
-use ostrel_proto::identifiers::{ContractPackage, Ts};
+use std::collections::BTreeSet;
+
+use ostrel_proto::identifiers::{ContractPackage, OpId, Ts};
 
 /// The global contracts change sequence: 0 before the first change, advanced by one by every revision write
 /// and contract deletion.
@@ -127,6 +129,17 @@ pub enum PutRevision {
     SeqMismatch {
         current: Seq,
     },
+}
+
+/// What `delete_contract` did: the deletion, or why the contract was left as it is because of its ops' use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractDeletion {
+    /// The deletion was decided as a revision write is, by the sequence the caller expected.
+    Decided(PutRevision),
+    /// Ops named by the caller have a live registration or a call that is not terminal; nothing was deleted and
+    /// the sequence did not move. The Backend answers it only for a deletion that would otherwise have been
+    /// written.
+    InUse { ops: BTreeSet<OpId> },
 }
 
 /// What changed after a given sequence: the latest state of every contract that changed.

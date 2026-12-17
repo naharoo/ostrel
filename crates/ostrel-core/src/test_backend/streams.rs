@@ -298,7 +298,7 @@ pub(super) fn resolve_end_of(
 ) -> Option<Result<Transition>> {
     let end = if matches!(resolve.reason, ResolveReason::StreamIdle) {
         End::Idle
-    } else if matches!(resolve.reason, ResolveReason::StreamInterrupted) {
+    } else if matches!(resolve.reason, ResolveReason::StreamInterrupted { .. }) {
         End::Interrupted
     } else if matches!(resolve.reason, ResolveReason::StreamViolated { .. }) {
         End::Violated

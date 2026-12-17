@@ -256,7 +256,10 @@ fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
 fn a_stream_end_resolution_of_an_unknown_call_is_stale() {
     let mut state = State::default();
 
-    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+    for reason in [
+        ResolveReason::StreamInterrupted { detail_code: None },
+        ResolveReason::StreamIdle,
+    ] {
         assert_eq!(
             state.resolve(&of_call(reason, CallId::generate(), Next::Final), ts(0)),
             Ok(Transition::Stale)
@@ -270,7 +273,10 @@ fn a_stream_end_resolution_takes_a_call_and_no_continuation_but_final() {
     let call_id = CallId::generate();
 
     for (reason, name) in [
-        (ResolveReason::StreamInterrupted, "StreamInterrupted"),
+        (
+            ResolveReason::StreamInterrupted { detail_code: None },
+            "StreamInterrupted",
+        ),
         (ResolveReason::StreamIdle, "StreamIdle"),
     ] {
         assert_eq!(

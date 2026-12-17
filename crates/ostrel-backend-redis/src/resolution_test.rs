@@ -542,7 +542,10 @@ fn a_stream_end_brings_its_outcome_and_the_reason_its_attempts_stop_for() {
         )
     );
     assert_eq!(
-        args_of(&of_call(ResolveReason::StreamInterrupted, Next::Final)),
+        args_of(&of_call(
+            ResolveReason::StreamInterrupted { detail_code: None },
+            Next::Final
+        )),
         expected_args(
             "stream_interrupted",
             ("", ""),
@@ -555,7 +558,10 @@ fn a_stream_end_brings_its_outcome_and_the_reason_its_attempts_stop_for() {
 #[test]
 fn a_stream_end_takes_a_call_and_no_continuation_but_final() {
     for (reason, name) in [
-        (ResolveReason::StreamInterrupted, "StreamInterrupted"),
+        (
+            ResolveReason::StreamInterrupted { detail_code: None },
+            "StreamInterrupted",
+        ),
         (ResolveReason::StreamIdle, "StreamIdle"),
     ] {
         assert_eq!(

@@ -35,14 +35,14 @@ use ostrel_backend::types::{
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts, CollectRule,
-    Completion, ContractChange, ContractChanges, Cursor, DecidedOutcome, DedupRecord,
-    DedupRecordState, DedupTerms, DispatchSpec, DispatchedAttempt, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
-    StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
-    WrappedDek, dedup_hash, expires_at,
+    Completion, ContractChange, ContractChanges, ContractDeletion, Cursor, DecidedOutcome,
+    DedupRecord, DedupRecordState, DedupTerms, Deregistration, DispatchSpec, DispatchedAttempt,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation,
+    LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo, ReportId, Resolve,
+    ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef,
+    StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -4291,7 +4291,8 @@ impl Backend for FakeBackend {
         &self,
         _package: &ContractPackage,
         _expect_seq: Seq,
-    ) -> Result<PutRevision> {
+        _ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         self.refused("delete_contract")
     }
 
@@ -4445,14 +4446,17 @@ impl Backend for FakeBackend {
         self.apply_renew(session, regs)
     }
 
-    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         self.record(FakeCall::Deregister { reg_id: *reg_id });
         let mut state = self.state();
         if failing(&mut state, FailingMethod::Deregister) {
             return scripted(|source| BackendError::NotExecuted { source });
         }
-        state.registrations.remove(reg_id);
-        Ok(())
+        Ok(if state.registrations.remove(reg_id).is_some() {
+            Deregistration::Removed
+        } else {
+            Deregistration::Absent
+        })
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {

@@ -427,7 +427,7 @@ async fn the_streams_of_a_lost_node_are_interrupted_before_its_lease_is_acknowle
                 node_id: streaming.node_id
             },
             FakeCall::Resolve(Resolve {
-                reason: ResolveReason::StreamInterrupted,
+                reason: ResolveReason::StreamInterrupted { detail_code: None },
                 target: ResolveTarget::Call(streaming.call_id),
                 next: Next::Final,
             }),

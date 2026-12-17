@@ -562,6 +562,7 @@ impl<'a> ResponderSessions<'a> {
         self.backend
             .deregister(reg_id)
             .await
+            .map(|_removed| ())
             .map_err(RegistrationError::Backend)
     }
 

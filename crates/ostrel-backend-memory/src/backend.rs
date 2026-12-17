@@ -7,11 +7,11 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
-    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Retention, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_proto::identifiers::{
@@ -54,6 +54,17 @@ impl MemoryBackend {
         state.audit.keep_for(retention.audit);
         state.contracts.keep(retention);
         self
+    }
+
+    /// Loses the record of `call_id` and nothing else, as a failover that lost its write would. For tests that
+    /// need a call that is gone where other records still name it.
+    ///
+    /// # Errors
+    ///
+    /// When the state is unusable after a panic.
+    pub fn lose_call(&self, call_id: &CallId) -> Result<()> {
+        self.lock()?.calls.lose(call_id);
+        Ok(())
     }
 
     /// A transition that panicked while holding the lock may have left the state half-changed, so the state is
@@ -127,11 +138,13 @@ impl Backend for MemoryBackend {
         &self,
         package: &ContractPackage,
         expect_seq: Seq,
-    ) -> Result<PutRevision> {
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         let mut state = self.lock()?;
+        let _ = ops;
         let put = state.contracts.delete(package, expect_seq)?;
         publish_contract_change(&mut state, put);
-        Ok(put)
+        Ok(ContractDeletion::Decided(put))
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -207,11 +220,11 @@ impl Backend for MemoryBackend {
         Ok(state.membership.renew(session, regs, now)?)
     }
 
-    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         let (mut state, now) = self.lock_at_now()?;
         let ops = state.membership.deregister(reg_id, now).unwrap_or_default();
         publish_membership_change(&mut state, ops);
-        Ok(())
+        Ok(Deregistration::Removed)
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {

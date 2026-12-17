@@ -94,7 +94,10 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, layout_version());
     refuses!(backend, migrate(1));
     refuses!(backend, put_revision(write, Seq::ZERO));
-    refuses!(backend, delete_contract(&package, Seq::ZERO));
+    refuses!(
+        backend,
+        delete_contract(&package, Seq::ZERO, &BTreeSet::new())
+    );
     refuses!(backend, put_dek(WrappedDek::default()));
     refuses!(backend, dek(&DekId::generate()));
     refuses!(backend, audit(AuditFilter::default(), page()));
@@ -7536,7 +7539,10 @@ async fn the_fake_interrupts_a_running_stream_by_stopping_its_attempt_with_the_o
 
     assert!(matches!(
         backend
-            .resolve(stream_end_of(ResolveReason::StreamInterrupted, &call))
+            .resolve(stream_end_of(
+                ResolveReason::StreamInterrupted { detail_code: None },
+                &call
+            ))
             .await
             .unwrap(),
         Transition::Applied(_)
@@ -7581,7 +7587,10 @@ async fn the_fake_refuses_to_end_a_call_that_is_not_a_stream() {
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
 
-    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+    for reason in [
+        ResolveReason::StreamInterrupted { detail_code: None },
+        ResolveReason::StreamIdle,
+    ] {
         assert!(
             matches!(
                 backend.resolve(stream_end_of(reason, &call)).await,

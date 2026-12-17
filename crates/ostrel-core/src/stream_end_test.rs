@@ -257,7 +257,10 @@ async fn the_streams_of_a_lost_node_are_interrupted_one_by_one() {
             FakeCall::StreamingCallsOf {
                 node_id: fixture.node_id
             },
-            FakeCall::Resolve(end_of(ResolveReason::StreamInterrupted, fixture.call_id)),
+            FakeCall::Resolve(end_of(
+                ResolveReason::StreamInterrupted { detail_code: None },
+                fixture.call_id
+            )),
         ]
     );
     assert_eq!(

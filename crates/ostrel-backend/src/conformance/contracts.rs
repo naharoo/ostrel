@@ -1,13 +1,16 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::Ts;
+use ostrel_proto::identifiers::{ContractPackage, NodeId, OpId, Ts};
 
 use super::events::next_event;
-use super::samples::{package, rev, revision_write, seq};
+use super::samples::{
+    LEASE_TTL, group, new_call, op, package, registration, rev, revision_write, seq, session,
+};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Channel, ContractChange, ContractChanges, Event, PutRevision, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite,
+    CallSelector, CancelRequest, Channel, ContractChange, ContractChanges, ContractDeletion, Event,
+    PutRevision, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
 };
 use crate::{Backend, BackendError};
 
@@ -24,6 +27,23 @@ fn stored(write: &RevisionWrite, revision: RevisionNumber, pushed_at: Ts) -> Rev
             change_summary: write.change_summary.clone(),
         },
         descriptor_set: write.descriptor_set.clone(),
+    }
+}
+
+/// A deletion of `package` expecting `expect_seq` that checks no op's use, as a caller with no ops to check does.
+async fn delete_unchecked<B: Backend>(
+    backend: &B,
+    package: &ContractPackage,
+    expect_seq: Seq,
+) -> Result<PutRevision, ConformanceError> {
+    match backend
+        .delete_contract(package, expect_seq, &BTreeSet::new())
+        .await?
+    {
+        ContractDeletion::Decided(put) => Ok(put),
+        ContractDeletion::InUse { .. } => Err(ConformanceError::Setup {
+            what: "a deletion that names no op was refused as in use",
+        }),
     }
 }
 
@@ -260,7 +280,7 @@ pub async fn f6_delete_contract_removes_its_revisions_and_reports_it_deleted<F: 
     let billing_1 = revision_write(&billing, "billing-1");
     backend.put_revision(billing_1.clone(), seq(2)).await?;
 
-    let deleted = backend.delete_contract(&orders, seq(3)).await?;
+    let deleted = delete_unchecked(backend, &orders, seq(3)).await?;
 
     assert_eq!(
         deleted,
@@ -305,7 +325,7 @@ pub async fn f6_delete_contract_removes_its_revisions_and_reports_it_deleted<F: 
         "a deleted contract is listed as deleted"
     );
 
-    let stale = backend.delete_contract(&billing, seq(3)).await?;
+    let stale = delete_unchecked(backend, &billing, seq(3)).await?;
 
     assert_eq!(
         stale,
@@ -316,6 +336,226 @@ pub async fn f6_delete_contract_removes_its_revisions_and_reports_it_deleted<F: 
         backend.revisions(&billing).await?.len(),
         1,
         "a mismatched deletion deletes nothing"
+    );
+    Ok(())
+}
+
+/// The ops the contract `acme.orders.v1` has over its revisions: `Create` of every revision, `Ship` of the first
+/// only. A deletion names all of them.
+fn orders_ops() -> (OpId, OpId, BTreeSet<OpId>) {
+    let create = op("acme.orders.v1.Orders/Create");
+    let ship = op("acme.orders.v1.Orders/Ship");
+    let all = BTreeSet::from([create.clone(), ship.clone()]);
+    (create, ship, all)
+}
+
+/// A contract of two revisions at sequence 2.
+async fn two_revisions<B: Backend>(
+    backend: &B,
+    orders: &ContractPackage,
+) -> Result<(), ConformanceError> {
+    backend
+        .put_revision(revision_write(orders, "orders-1"), seq(0))
+        .await?;
+    backend
+        .put_revision(revision_write(orders, "orders-2"), seq(1))
+        .await?;
+    Ok(())
+}
+
+/// Whether the contract is still stored whole at sequence 2.
+async fn is_untouched<B: Backend>(
+    backend: &B,
+    orders: &ContractPackage,
+) -> Result<bool, ConformanceError> {
+    Ok(backend.revisions(orders).await?.len() == 2
+        && backend.contracts(seq(0)).await?.seq == seq(2))
+}
+
+pub async fn f412_a_contract_whose_op_has_a_live_registration_is_not_deleted_and_the_ops_in_use_are_named<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = package("acme.orders.v1");
+    two_revisions(backend, &orders).await?;
+    let (create, ship, all) = orders_ops();
+    let responder = registration(
+        &session("s1"),
+        NodeId::generate(),
+        &group("default"),
+        std::slice::from_ref(&ship),
+    );
+    backend.register(responder.clone()).await?;
+
+    let refused = backend.delete_contract(&orders, seq(2), &all).await?;
+
+    assert_eq!(
+        refused,
+        ContractDeletion::InUse {
+            ops: BTreeSet::from([ship.clone()])
+        },
+        "Ship, an op of the first revision only, is served: the deletion names it and not Create"
+    );
+    assert!(
+        is_untouched(backend, &orders).await?,
+        "a refused deletion deletes nothing and does not move the sequence"
+    );
+    assert_eq!(
+        backend
+            .delete_contract(&orders, seq(2), &BTreeSet::from([create.clone()]))
+            .await?,
+        ContractDeletion::Decided(PutRevision::Written {
+            seq: seq(3),
+            revision: rev(2)
+        }),
+        "an op the caller does not name is not looked at, so the deletion that names only Create is written"
+    );
+    Ok(())
+}
+
+pub async fn f413_a_contract_whose_op_has_a_call_that_is_not_terminal_is_not_deleted_until_the_call_ends<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = package("acme.orders.v1");
+    two_revisions(backend, &orders).await?;
+    let (create, _ship, all) = orders_ops();
+    let call = new_call(&create, backend.now().await?);
+    backend.admit(call.clone()).await?;
+
+    let refused = backend.delete_contract(&orders, seq(2), &all).await?;
+
+    assert_eq!(
+        refused,
+        ContractDeletion::InUse {
+            ops: BTreeSet::from([create.clone()])
+        },
+        "an admitted call is a use of its op"
+    );
+    assert!(
+        is_untouched(backend, &orders).await?,
+        "a refused deletion deletes nothing and does not move the sequence"
+    );
+
+    backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "caller gave up".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await?;
+
+    assert_eq!(
+        backend.delete_contract(&orders, seq(2), &all).await?,
+        ContractDeletion::Decided(PutRevision::Written {
+            seq: seq(3),
+            revision: rev(2)
+        }),
+        "a call that ended is no use, whatever it keeps of its result"
+    );
+    Ok(())
+}
+
+pub async fn f414_a_registration_that_was_deregistered_or_whose_lease_ended_is_no_use_and_the_use_is_read_at_the_deletion<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = package("acme.orders.v1");
+    two_revisions(backend, &orders).await?;
+    let (create, ship, all) = orders_ops();
+    let node_id = NodeId::generate();
+    let leaving = registration(
+        &session("s1"),
+        node_id,
+        &group("default"),
+        std::slice::from_ref(&create),
+    );
+    let lapsing = registration(
+        &session("s2"),
+        node_id,
+        &group("default"),
+        std::slice::from_ref(&ship),
+    );
+    backend.register(leaving.clone()).await?;
+    backend.register(lapsing).await?;
+    assert_eq!(
+        backend.delete_contract(&orders, seq(2), &all).await?,
+        ContractDeletion::InUse { ops: all.clone() },
+        "both ops are served"
+    );
+
+    backend.deregister(&leaving.reg_id).await?;
+    assert_eq!(
+        backend.delete_contract(&orders, seq(2), &all).await?,
+        ContractDeletion::InUse {
+            ops: BTreeSet::from([ship])
+        },
+        "a deregistration is seen by the next deletion"
+    );
+    fixture.clock().advance(LEASE_TTL)?;
+
+    assert_eq!(
+        backend.delete_contract(&orders, seq(2), &all).await?,
+        ContractDeletion::Decided(PutRevision::Written {
+            seq: seq(3),
+            revision: rev(2)
+        }),
+        "a registration whose lease has ended is no use, swept or not"
+    );
+    Ok(())
+}
+
+pub async fn f415_a_stale_sequence_a_deleted_contract_or_an_unknown_one_is_answered_before_use_is_looked_at<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = package("acme.orders.v1");
+    two_revisions(backend, &orders).await?;
+    let (create, _ship, all) = orders_ops();
+    let responder = registration(
+        &session("s1"),
+        NodeId::generate(),
+        &group("default"),
+        std::slice::from_ref(&create),
+    );
+    backend.register(responder.clone()).await?;
+
+    assert_eq!(
+        backend.delete_contract(&orders, seq(1), &all).await?,
+        ContractDeletion::Decided(PutRevision::SeqMismatch { current: seq(2) }),
+        "the ops the caller read are those of another sequence: it reads them again before use matters"
+    );
+    assert!(
+        matches!(
+            backend
+                .delete_contract(&package("acme.billing.v1"), seq(2), &all)
+                .await,
+            Err(BackendError::Invalid { .. })
+        ),
+        "an unknown contract is invalid, whatever its ops' use"
+    );
+
+    backend.deregister(&responder.reg_id).await?;
+    backend.delete_contract(&orders, seq(2), &all).await?;
+    backend.register(responder).await?;
+    assert_eq!(
+        backend.delete_contract(&orders, seq(3), &all).await?,
+        ContractDeletion::Decided(PutRevision::Unchanged { revision: rev(2) }),
+        "a contract that was deleted stays deleted, and an op that is served is no refusal of that"
     );
     Ok(())
 }
@@ -418,12 +658,12 @@ pub async fn f106_deleting_a_deleted_contract_is_unchanged_and_an_unknown_one_is
     backend
         .put_revision(revision_write(&orders, "orders-1"), seq(0))
         .await?;
-    backend.delete_contract(&orders, seq(1)).await?;
+    delete_unchecked(backend, &orders, seq(1)).await?;
 
-    let again = backend.delete_contract(&orders, seq(2)).await?;
-    let replayed = backend.delete_contract(&orders, seq(1)).await?;
+    let again = delete_unchecked(backend, &orders, seq(2)).await?;
+    let replayed = delete_unchecked(backend, &orders, seq(1)).await?;
     let unknown = backend
-        .delete_contract(&package("acme.billing.v1"), seq(2))
+        .delete_contract(&package("acme.billing.v1"), seq(2), &BTreeSet::new())
         .await;
 
     assert_eq!(
@@ -458,7 +698,7 @@ pub async fn f107_a_contract_pushed_after_its_deletion_continues_its_revision_nu
     let orders = package("acme.orders.v1");
     let orders_1 = revision_write(&orders, "orders-1");
     backend.put_revision(orders_1.clone(), seq(0)).await?;
-    backend.delete_contract(&orders, seq(1)).await?;
+    delete_unchecked(backend, &orders, seq(1)).await?;
 
     let pushed_again = backend.put_revision(orders_1.clone(), seq(2)).await?;
 
@@ -505,7 +745,7 @@ pub async fn f111_contract_changes_are_published_on_the_contracts_channel<F: Bac
     backend
         .put_revision(revision_write(&orders, "orders-2"), seq(0))
         .await?;
-    backend.delete_contract(&orders, seq(1)).await?;
+    delete_unchecked(backend, &orders, seq(1)).await?;
     let deleted = next_event(&mut events).await?;
 
     assert_eq!(

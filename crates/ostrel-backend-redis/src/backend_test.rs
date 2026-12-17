@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use bytes::Bytes;
@@ -569,7 +569,7 @@ async fn delete_contract_removes_every_revision_and_descriptor_set_but_keeps_the
         .unwrap();
 
     backend
-        .delete_contract(&orders(), Seq::from(1))
+        .delete_contract(&orders(), Seq::from(1), &BTreeSet::new())
         .await
         .unwrap();
 
@@ -917,7 +917,7 @@ async fn argument_errors_are_detailed() {
         .unwrap_err();
     let no_channels = backend.subscribe(&[]).await.err().unwrap();
     let unknown_contract = backend
-        .delete_contract(&orders(), Seq::ZERO)
+        .delete_contract(&orders(), Seq::ZERO, &BTreeSet::new())
         .await
         .unwrap_err();
 

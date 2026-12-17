@@ -24,6 +24,16 @@ pub struct Registration {
     pub sdk: Option<String>,
 }
 
+/// What a `deregister` did to the registration it named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deregistration {
+    /// The registration was live and is gone.
+    Removed,
+    /// There was no live registration of that id: it never existed, was removed already, or its lease had ended
+    /// (a lapsed registration that was still stored is deleted all the same).
+    Absent,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegRenewal {
     pub reg_id: RegId,

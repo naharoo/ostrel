@@ -53,7 +53,9 @@ async fn call_meta_and_contract_methods(backend: &dyn Backend, s: &Samples) -> V
         ),
         outcome(
             "delete_contract",
-            backend.delete_contract(&s.package, Seq::ZERO).await,
+            backend
+                .delete_contract(&s.package, Seq::ZERO, &BTreeSet::new())
+                .await,
         ),
         outcome("contracts", backend.contracts(Seq::ZERO).await),
         outcome(

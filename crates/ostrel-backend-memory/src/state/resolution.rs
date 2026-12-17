@@ -282,7 +282,7 @@ fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
         } => Ok(Reason::QueueReselected(group.clone(), *queue_expires_at)),
         ResolveReason::WaitExpired => Ok(Reason::WaitExpired),
         ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
-        ResolveReason::StreamInterrupted => Ok(Reason::StreamEnded(StreamEnd::Interrupted)),
+        ResolveReason::StreamInterrupted { .. } => Ok(Reason::StreamEnded(StreamEnd::Interrupted)),
         ResolveReason::StreamIdle => Ok(Reason::StreamEnded(StreamEnd::Idle)),
         ResolveReason::StreamViolated { outcome } => {
             let code = decided(outcome)?.code();

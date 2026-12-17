@@ -302,6 +302,11 @@ impl CallsState {
             .filter(|stored| !stored.is_expired(now))
     }
 
+    /// Drops the record of `call_id` without any of what its end does.
+    pub(crate) fn lose(&mut self, call_id: &CallId) {
+        self.calls.remove(call_id);
+    }
+
     /// Removes up to `batch` calls that have expired by `now`; how many it removed.
     pub(crate) fn sweep(&mut self, now: Ts, batch: NonZeroU32) -> u64 {
         let expired: Vec<CallId> = self

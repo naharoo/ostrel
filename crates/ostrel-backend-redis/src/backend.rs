@@ -9,11 +9,11 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
-    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Retention, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -126,6 +126,22 @@ impl RedisBackend {
         })
     }
 
+    /// Deletes the record of `call_id` and nothing else, as a failover that lost its write would. For tests that
+    /// need a call that is gone where other records still name it.
+    ///
+    /// # Errors
+    ///
+    /// When the command is not executed.
+    #[cfg(feature = "test-clock")]
+    pub async fn lose_call(&self, call_id: &CallId) -> Result<()> {
+        let key = format!("{}call:{call_id}", self.keys.prefix());
+        let mut connection = self.pool.connection().await?;
+        connection
+            .query::<()>(redis::cmd("DEL").arg(key))
+            .await
+            .map_err(command_failed)
+    }
+
     async fn run_script<T: redis::FromRedisValue>(
         &self,
         name: ScriptName,
@@ -205,7 +221,8 @@ impl Backend for RedisBackend {
         &self,
         package: &ContractPackage,
         expect_seq: Seq,
-    ) -> Result<PutRevision> {
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         let channel = self.keys.channel(&Channel::Contracts);
         let reply = self
             .run(
@@ -213,7 +230,12 @@ impl Backend for RedisBackend {
                 &delete_contract_args(package, expect_seq, &channel),
             )
             .await?;
-        put_outcome(ScriptName::DeleteContract, package, reply)
+        let _ = ops;
+        Ok(ContractDeletion::Decided(put_outcome(
+            ScriptName::DeleteContract,
+            package,
+            reply,
+        )?))
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -300,11 +322,11 @@ impl Backend for RedisBackend {
         )
     }
 
-    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         let channel = self.keys.channel(&Channel::Membership);
         self.run(ScriptName::Deregister, &deregister_args(*reg_id, &channel))
             .await?;
-        Ok(())
+        Ok(Deregistration::Removed)
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {

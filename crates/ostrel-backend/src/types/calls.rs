@@ -493,8 +493,11 @@ pub enum ResolveReason {
     CollectSatisfied,
     /// Ends the streaming call `STREAM_INTERRUPTED`: a call with no live attempt completes, a running one keeps
     /// the outcome pending while its attempts stop for `STREAM_INTERRUPTED`. Targets a call, takes `Next::Final`,
-    /// and is `Stale` for a call that ended or is ending.
-    StreamInterrupted,
+    /// and is `Stale` for a call that ended or is ending. `detail_code` is the outcome's detail code when the
+    /// core says why the stream was interrupted (`SEQ_GAP`); a code that is empty is `Invalid`.
+    StreamInterrupted {
+        detail_code: Option<String>,
+    },
     /// Ends the streaming call `DEADLINE_EXCEEDED` with detail code `IDLE_TIMEOUT` as `StreamInterrupted` does,
     /// stopping its attempts for `IDLE_TIMEOUT`; `Stale` unless the call's `StreamIdle` entry is due or held by a
     /// claim, so an item that moved it after a reaper claimed it keeps the call going.
