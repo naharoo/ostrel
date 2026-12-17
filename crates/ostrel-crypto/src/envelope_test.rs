@@ -327,3 +327,20 @@ fn a_dek_id_length_of_zero_is_refused() {
         Err(EnvelopeError::EmptyDekId)
     );
 }
+
+#[test]
+fn a_payload_grows_by_at_most_286_bytes_when_sealed_which_is_what_a_listeners_message_floor_counts()
+{
+    let longest_id = "d".repeat(255);
+
+    let bytes = seal(
+        &key(),
+        ProviderId::Static,
+        &longest_id,
+        &request(),
+        b"payload",
+    )
+    .expect("seals");
+
+    assert_eq!(bytes.len() - b"payload".len(), 286);
+}

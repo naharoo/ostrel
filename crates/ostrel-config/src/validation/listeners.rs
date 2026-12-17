@@ -185,6 +185,14 @@ mod listeners_test;
 /// field), each a one-byte tag and a length of at most 5 bytes.
 const MESSAGE_FRAMING_BYTES: u64 = 5 + 2 * (1 + 5);
 
+/// What sealing a payload adds to it, at most: the envelope's 3 bytes of header, a DEK id of at most 255 bytes,
+/// the 12-byte nonce and the 16-byte tag.
+const SEALED_PAYLOAD_OVERHEAD_BYTES: u64 = 3 + 255 + 12 + 16;
+
+/// The names an op's frame carries beside its payload, at most: a contract whose op, request, response and declared
+/// error names total more is refused (`OP_NAMES_TOO_LONG`).
+const OP_NAMES_BYTES: u64 = ostrel_proto::identifiers::MAX_OP_NAMES_BYTES as u64;
+
 fn check_message_limit(
     key: &str,
     listener: &ListenerConfig,
@@ -202,7 +210,9 @@ fn check_message_limit(
         .max_request_bytes
         .bytes()
         .max(config.caps.max_response_bytes.bytes())
-        .saturating_add(MESSAGE_FRAMING_BYTES);
+        .saturating_add(MESSAGE_FRAMING_BYTES)
+        .saturating_add(SEALED_PAYLOAD_OVERHEAD_BYTES)
+        .saturating_add(OP_NAMES_BYTES);
     if largest < least {
         report.push(key, ViolationKind::TooSmallForCaps { least });
     }
