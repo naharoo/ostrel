@@ -536,8 +536,8 @@ enum Booked {
     Over,
 }
 
-/// Lets the claim in flight of a registration end and books it, before the registration is given up: the
-/// invocations it took are written first, and nothing is booked into a registration that is gone.
+/// Lets the claim in flight of a registration end and books it, and lets the invocations it took be opened and
+/// written, before the registration is given up: the invocations it took are written first, and nothing is booked into a registration that is gone.
 async fn settle_claim_of(
     service: &GatewayService,
     mut session: Session,
@@ -545,7 +545,7 @@ async fn settle_claim_of(
     reg_id: &RegId,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
-    while flight.is_claiming(reg_id) {
+    while flight.is_claiming(reg_id) || flight.is_opening_for(reg_id) {
         let Some(ended) = flight.next_ended().await else {
             break;
         };

@@ -330,7 +330,7 @@ pub(crate) struct Flight {
     /// The attempts whose invocations the node is opening for delivery, one entry for each: they wait for what
     /// the node waits for and never for a slot of the Session, which they would otherwise take for as long as a
     /// key is awaited. A responder's credits bound them.
-    opening: Vec<AttemptRef>,
+    opening: Vec<(RegId, AttemptRef)>,
     /// Stops that arrived for an attempt while its invocation was being opened, each told once the invocation
     /// is written, so that the Responder never hears of the stop of an invocation it has not been sent.
     stops_while_opening: HashSet<AttemptRef>,
@@ -657,7 +657,7 @@ impl Flight {
         let streams = Arc::clone(&service.responders.streams);
         let watch = Arc::clone(&service.calls.watch);
         let waits = service.waits.clone();
-        self.opening.push(attempt.clone());
+        self.opening.push((reg_id, attempt.clone()));
         self.steps.spawn(async move {
             let delivery = prepare(open, types, streams, watch, waits, claimed).await;
             Done::Delivery(reg_id, attempt, delivery)
@@ -666,7 +666,17 @@ impl Flight {
 
     /// Whether the node is opening the invocation of `attempt`, which the Responder has not been sent.
     pub(crate) fn is_opening(&self, attempt: &AttemptRef) -> bool {
-        self.opening.contains(attempt)
+        self.opening
+            .iter()
+            .any(|(_reg_id, opening)| opening == attempt)
+    }
+
+    /// Whether the node is opening an invocation that the claim of `reg_id` took, which the Responder has not
+    /// been sent: the registration is not given up before it is.
+    pub(crate) fn is_opening_for(&self, reg_id: &RegId) -> bool {
+        self.opening
+            .iter()
+            .any(|(opening_for, _attempt)| opening_for == reg_id)
     }
 
     /// Keeps a stop of `attempt`, whose invocation is being opened, to be told once the invocation is written.
@@ -780,9 +790,10 @@ impl Flight {
             .collect()
     }
 
-    /// Whether the Session holds a stream whose attempt has not ended: it is not over while it does.
+    /// Whether the Session holds a stream whose attempt has not ended, or is opening an invocation that may
+    /// declare one: it is not over while it does.
     pub(crate) fn holds_a_stream(&self) -> bool {
-        !self.streams.is_empty()
+        !self.streams.is_empty() || !self.opening.is_empty()
     }
 
     /// The calls whose streams the Session still holds and was not told to stop: their Responder is gone with
@@ -830,7 +841,11 @@ impl Flight {
             }
             Done::Heartbeat(..) => self.heartbeating = None,
             Done::Delivery(_reg_id, attempt, _delivery) => {
-                if let Some(index) = self.opening.iter().position(|running| running == attempt) {
+                if let Some(index) = self
+                    .opening
+                    .iter()
+                    .position(|(_reg_id, running)| running == attempt)
+                {
                     self.opening.remove(index);
                 }
             }
