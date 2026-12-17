@@ -71,6 +71,7 @@ mod m7_acceptance;
 mod m7_mcp;
 mod m7_roles;
 mod m7_ui;
+mod mcp_client;
 mod observability;
 mod op_quotas;
 mod operations;
@@ -110,6 +111,7 @@ mod stream_items;
 mod stream_opening;
 mod stream_window;
 mod streaming_attach_refused;
+mod ui_rig;
 
 mod sdk_streams;
 mod sealed_duplicate;

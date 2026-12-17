@@ -250,6 +250,11 @@ impl DevNode {
         format!("http://127.0.0.1:{}", self.ports.control)
     }
 
+    /// What the node logged on its standard output, one line each.
+    pub fn log_lines(&self) -> Vec<String> {
+        self.logs.lines()
+    }
+
     /// What the node printed on its standard error, which is where the banner goes.
     pub fn banner(&self) -> String {
         self.errors.lines().join("\n")

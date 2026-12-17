@@ -2004,3 +2004,134 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
     );
     Ok(())
 }
+
+/// A responder of the `warehouse` group that serves the billing and orders contracts of `rig`'s node.
+pub(crate) async fn warehouse_of(
+    rig: &crate::ui_rig::Rig,
+) -> Result<ostrel_e2e::responder_process::ResponderProcess, Box<dyn std::error::Error>> {
+    let responder = ostrel_e2e::responder_process::ResponderProcess::start(
+        &crate::support::responder_binary(),
+        &ostrel_e2e::responder_args::ResponderArgs {
+            endpoint: rig.data_endpoint(),
+            client_id: ostrel_e2e::node_config::CLIENT_ID.to_owned(),
+            secret: ostrel_e2e::node_config::CLIENT_SECRET.to_owned(),
+            group: "warehouse".to_owned(),
+            capacity: 4,
+            drain_timeout_ms: 3_000,
+            shipping: false,
+            broadcast: false,
+            notices: false,
+            feed: false,
+            token_endpoint: None,
+            clock_ahead_ms: 0,
+            second_group: None,
+            group_label_key: None,
+        },
+    )?;
+    responder.until_ready(GRACE).await?;
+    Ok(responder)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_client_lists_calls_and_can_neither_read_a_payload_nor_push_a_contract_nor_cancel_with_writes_off()
+-> Test {
+    use rmcp::ServiceExt as _;
+    use rmcp::model::CallToolRequestParams;
+
+    let rig = crate::ui_rig::Rig::start("").await?;
+    rig.push_what_the_warehouse_serves(ostrel_testkit::billing_contract::DESCRIPTOR_SET)
+        .await?;
+    let responder = warehouse_of(&rig).await?;
+    let caller = rig.caller().await?;
+    let order = Behaviour::Hang.order_id("held-by-mcp");
+    let running = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    let call_id = running.call_id().to_string();
+    responder
+        .event("the call starting", &format!("started {order}"), GRACE)
+        .await?;
+    let url = format!("{}/mcp", rig.node.control_url());
+    let operator = rig.bearer("operator").await?;
+
+    let client = ().serve(crate::mcp_client::transport(&url, &operator)).await?;
+    let tools = client.list_all_tools().await?;
+    let listed = client
+        .call_tool(CallToolRequestParams::new("list_calls").with_arguments(
+            serde_json::Map::from_iter([("state".to_owned(), json!("NON_TERMINAL"))]),
+        ))
+        .await?;
+    let cancelled = client
+        .call_tool(CallToolRequestParams::new("cancel_call").with_arguments(
+            serde_json::Map::from_iter([
+                ("call_id".to_owned(), json!(call_id)),
+                ("reason".to_owned(), json!("an agent tried")),
+            ]),
+        ))
+        .await?;
+
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(
+        names.len(),
+        11,
+        "an operator is offered eleven read tools: {names:?}"
+    );
+    for withheld in [
+        "cancel_call",
+        "get_call_payload",
+        "get_payload",
+        "push_contract",
+        "contracts_push",
+    ] {
+        assert!(!names.contains(&withheld), "{withheld} is offered");
+    }
+    assert!(
+        names
+            .iter()
+            .all(|name| !name.contains("payload") && !name.contains("push"))
+    );
+    let items = listed
+        .structured_content
+        .as_ref()
+        .and_then(|content| content.pointer("/items"))
+        .and_then(serde_json::Value::as_array)
+        .ok_or("list_calls answered no items")?;
+    let ids: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item["callId"].as_str())
+        .collect();
+    assert_eq!(ids, [call_id.as_str()]);
+    assert_eq!(cancelled.is_error, Some(true));
+    let said = cancelled
+        .content
+        .first()
+        .and_then(|block| block.as_text())
+        .map(|text| text.text.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        said,
+        "`cancel_call` is not available: `control.mcp.allow_writes` is false"
+    );
+    let still = reqwest::Client::new()
+        .get(format!("{}/api/v1/calls/{call_id}", rig.node.control_url()))
+        .bearer_auth(rig.bearer("viewer").await?)
+        .send()
+        .await?
+        .json::<serde_json::Value>()
+        .await?;
+    assert_eq!(still["state"], json!("RUNNING"), "{still}");
+    let refused = reqwest::Client::new()
+        .post(&url)
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        .send()
+        .await?;
+    assert_eq!(refused.status().as_u16(), 401);
+    assert!(
+        refused.headers()["www-authenticate"]
+            .to_str()?
+            .contains("resource_metadata="),
+        "{:?}",
+        refused.headers()
+    );
+    drop(running);
+    Ok(())
+}

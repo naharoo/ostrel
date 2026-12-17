@@ -1,0 +1,341 @@
+//! A node of a cluster that serves the UI, the fake issuer people sign in through, a TLS relay in front of its
+//! control port as an ingress is, and a Firefox that accepts the relay's certificate: what the scenarios of the UI
+//! in Firefox share.
+//!
+//! The control port serves plain http; the relay is the address of `control.public_url`. The scenarios take the
+//! browser's ports one at a time: run them with `--test-threads 1`.
+
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
+use ostrel_e2e::browser::Browser;
+use ostrel_e2e::dev_node::DevNode;
+use ostrel_e2e::node_config::{
+    CLIENT_ID as CALLER_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, signing_keys,
+};
+use ostrel_testkit::oidc::{FakeOidcIssuer, OidcClient, percent_encode, query_of};
+use ring::digest::{SHA256, digest};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
+
+use crate::m7_ui::WAIT;
+use crate::support::node_binary;
+
+pub(crate) type Failure = Box<dyn std::error::Error>;
+
+pub(crate) const UI_CLIENT_ID: &str = "ostrel-ui";
+const UI_CLIENT_SECRET: &str = "ui-secret";
+const COOKIE_KEY: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const SESSION_COOKIE: &str = "__Host-ostrel_session";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+/// A TLS relay in front of the control port: what an ingress does.
+pub(crate) struct TlsFront {
+    port: u16,
+    listener: Option<TcpListener>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl TlsFront {
+    async fn bind() -> Result<Self, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        Ok(Self {
+            port: listener.local_addr()?.port(),
+            listener: Some(listener),
+            task: None,
+        })
+    }
+
+    /// Starts relaying to the control port `upstream`.
+    fn relay_to(&mut self, upstream: u16) -> Result<(), Box<dyn std::error::Error>> {
+        let issued = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])?;
+        let certificate = CertificateDer::from(issued.cert.der().to_vec());
+        let key =
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()));
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)?;
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = self.listener.take().ok_or("the relay already runs")?;
+        self.task = Some(tokio::spawn(async move {
+            while let Ok((client, _peer)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut client) = acceptor.accept(client).await else {
+                        return;
+                    };
+                    let Ok(mut node) = TcpStream::connect(("127.0.0.1", upstream)).await else {
+                        return;
+                    };
+                    let relayed = tokio::io::copy_bidirectional(&mut client, &mut node).await;
+                    drop(relayed);
+                });
+            }
+        }));
+        Ok(())
+    }
+}
+
+impl Drop for TlsFront {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
+fn config(front: u16, issuer: &str, sections: &str) -> String {
+    format!(
+        "\
+cluster:
+  name: roles
+backend:
+  kind: memory
+listeners:
+  - name: dev
+    kind: grpc
+    bind: 127.0.0.1:0
+    expose: [internal]
+control:
+  bind: 127.0.0.1:0
+  public_url: https://127.0.0.1:{front}
+  session:
+    cookie_key_env: OSTREL_COOKIE_KEY
+ops:
+  bind: 127.0.0.1:0
+housekeeping:
+  contracts_poll_interval: 250ms
+auth:
+  client:
+    issuer: https://ostrel.e2e.invalid
+    signing_keys_env: OSTREL_SIGNING_KEYS
+    clients:
+      - id: {CALLER_ID}
+        methods:
+          client_secret:
+            hash: '{CLIENT_SECRET_HASH}'
+  authz:
+    default_call: 'true'
+    default_serve: 'true'
+  control:
+    issuers:
+      - name: corp
+        issuer: {issuer}
+        audiences: [{UI_CLIENT_ID}]
+        attributes:
+          subject: claims.sub
+          email: claims.email
+          groups: claims.groups
+    roles:
+      viewer: \"has(control.email)\"
+      operator: \"'ostrel-operators' in control.groups\"
+      admin: \"'ostrel-admins' in control.groups\"
+    ui:
+      issuer: corp
+      client_id: {UI_CLIENT_ID}
+      client_secret_env: OSTREL_UI_SECRET
+{sections}"
+    )
+}
+
+/// What the scenarios of the UI in Firefox share: a node, an issuer, an ingress and a browser.
+pub(crate) struct Rig {
+    pub(crate) issuer: FakeOidcIssuer,
+    pub(crate) node: DevNode,
+    _front: TlsFront,
+    pub(crate) browser: Browser,
+    pub(crate) base: String,
+}
+
+pub(crate) fn person(role: &str) -> Value {
+    match role {
+        "admin" => {
+            json!({"sub": "root", "email": "root@acme.example", "groups": ["ostrel-admins", "ostrel-operators"]})
+        }
+        "operator" => {
+            json!({"sub": "olga", "email": "olga@acme.example", "groups": ["ostrel-operators"]})
+        }
+        _viewer => json!({"sub": "ann", "email": "ann@acme.example", "groups": []}),
+    }
+}
+
+impl Rig {
+    /// A node that serves the UI and the Admin API, with `sections` more top-level sections in its config.
+    pub(crate) async fn start(sections: &str) -> Result<Self, Failure> {
+        let mut front = TlsFront::bind().await?;
+        let base = format!("https://127.0.0.1:{}", front.port);
+        let issuer = FakeOidcIssuer::start(
+            OidcClient {
+                client_id: UI_CLIENT_ID.to_owned(),
+                client_secret: Some(UI_CLIENT_SECRET.to_owned()),
+                redirect_uri: format!("{base}/ui/auth/callback"),
+            },
+            SystemTime::now(),
+        )
+        .await;
+        let node = DevNode::serve(
+            &node_binary(),
+            config(front.port, &issuer.issuer(), sections),
+            vec![
+                ("OSTREL_COOKIE_KEY".to_owned(), COOKIE_KEY.to_owned()),
+                ("OSTREL_UI_SECRET".to_owned(), UI_CLIENT_SECRET.to_owned()),
+                ("OSTREL_SIGNING_KEYS".to_owned(), signing_keys()),
+            ],
+        )
+        .await?;
+        front.relay_to(node.control_port())?;
+        let browser = Browser::start_accepting_insecure_certs().await?;
+        Ok(Self {
+            issuer,
+            node,
+            _front: front,
+            browser,
+            base,
+        })
+    }
+
+    pub(crate) fn data_endpoint(&self) -> String {
+        self.node.data_endpoint()
+    }
+
+    /// Leaves the browser and signs `role` in through the issuer, ending on the overview.
+    pub(crate) async fn sign_in_as(&self, role: &str) -> Result<(), Failure> {
+        self.issuer.sign_in_as(&person(role));
+        self.browser.forget_cookies().await?;
+        self.browser.goto(&format!("{}/ui/", self.base)).await?;
+        self.browser
+            .until_true(
+                "the sign-in page",
+                WAIT,
+                "return !!document.querySelector('a.btn-primary[href*=\"/ui/auth/login\"]');",
+            )
+            .await?;
+        self.browser.click("a.btn-primary").await?;
+        self.browser
+            .until_true(
+                "the overview",
+                WAIT,
+                "return location.pathname === '/ui/' && !!document.querySelector('main#main h1');",
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// An ID token the issuer gives `role`, which the control port takes as a bearer token: the authorization
+    /// code flow made without a browser.
+    pub(crate) async fn bearer(&self, role: &str) -> Result<String, Failure> {
+        self.issuer.sign_in_as(&person(role));
+        let redirect = format!("{}/ui/auth/callback", self.base);
+        let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, VERIFIER.as_bytes()));
+        let url = format!(
+            "{}/authorize?response_type=code&client_id={UI_CLIENT_ID}&redirect_uri={}&scope=openid&state=s&nonce=n&code_challenge={challenge}&code_challenge_method=S256",
+            self.issuer.issuer(),
+            percent_encode(&redirect)
+        );
+        let back = self.issuer.sign_in(&url);
+        let code = query_of(&back)
+            .remove("code")
+            .ok_or_else(|| format!("the issuer sent no code: {back}"))?;
+        let answer: Value = reqwest::Client::new()
+            .post(format!("{}/token", self.issuer.issuer()))
+            .basic_auth(UI_CLIENT_ID, Some(UI_CLIENT_SECRET))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("redirect_uri", redirect.as_str()),
+                ("code_verifier", VERIFIER),
+            ])
+            .send()
+            .await?
+            .json()
+            .await?;
+        Ok(answer["id_token"]
+            .as_str()
+            .ok_or_else(|| format!("the issuer gave no ID token: {answer}"))?
+            .to_owned())
+    }
+
+    /// Pushes a contract as an admin and gives the status of the answer.
+    pub(crate) async fn push(&self, package: &str, descriptor_set: &[u8]) -> Result<u16, Failure> {
+        let bearer = self.bearer("admin").await?;
+        let answer = reqwest::Client::new()
+            .post(format!("{}/api/v1/contracts:push", self.node.control_url()))
+            .bearer_auth(bearer)
+            .json(&json!({
+                "package": package,
+                "descriptor_set": BASE64.encode(descriptor_set),
+                "force": false,
+            }))
+            .send()
+            .await?;
+        Ok(answer.status().as_u16())
+    }
+
+    /// Pushes what the warehouse responder serves: `billing` (as the scenario shapes it) and the orders contract.
+    pub(crate) async fn push_what_the_warehouse_serves(
+        &self,
+        billing: &[u8],
+    ) -> Result<(), Failure> {
+        for (package, set) in [
+            (crate::support::BILLING_PACKAGE, billing),
+            (
+                ostrel_testkit::example_contract::PACKAGE,
+                ostrel_testkit::example_contract::DESCRIPTOR_SET,
+            ),
+        ] {
+            let status = self.push(package, set).await?;
+            if status != 200 {
+                return Err(format!("pushing {package} answered {status}").into());
+            }
+        }
+        let bearer = self.bearer("viewer").await?;
+        let url = format!("{}/api/v1/ops?limit=500", self.node.control_url());
+        ostrel_e2e::wait::until(
+            "the node serving both contracts",
+            ostrel_e2e::wait::GRACE * 3,
+            || async {
+                let answer: Value = reqwest::Client::new()
+                    .get(&url)
+                    .bearer_auth(&bearer)
+                    .send()
+                    .await
+                    .ok()?
+                    .json()
+                    .await
+                    .ok()?;
+                let ops = answer["items"].as_array()?;
+                let serves = |package: &str| {
+                    ops.iter().any(|op| {
+                        op["op"]
+                            .as_str()
+                            .is_some_and(|name| name.starts_with(package))
+                    })
+                };
+                (serves("acme.orders.v1") && serves("acme.billing.v1")).then_some(())
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The SDK client of the node's one registered caller.
+    pub(crate) async fn caller(&self) -> Result<ostrel_sdk::Client, Failure> {
+        let endpoint: ostrel_sdk::Endpoint = self.data_endpoint().parse()?;
+        Ok(ostrel_sdk::Client::connect(&ostrel_sdk::Config::new(
+            endpoint,
+            ostrel_sdk::Credentials::ClientSecret {
+                client_id: CALLER_ID.parse::<ostrel_sdk::ClientId>()?,
+                secret: ostrel_sdk::ClientSecret::try_from(CLIENT_SECRET.to_owned())?,
+            },
+        ))
+        .await?)
+    }
+}
