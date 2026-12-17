@@ -1007,6 +1007,56 @@ async fn a_client_whose_gateway_and_token_endpoint_both_answer_is_built() {
     assert_eq!(format!("{client:?}"), "Client");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_is_not_built_with_a_bound_that_cannot_hold() {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, gateway) = served(node).await;
+    let tokens = issuing_tokens().await;
+    let minute = Duration::from_mins(1);
+    let illegal = [
+        (
+            "a connect bound of nothing",
+            Bounds::default().connect(Duration::ZERO),
+        ),
+        (
+            "an attempt bound of nothing",
+            Bounds::default().attempt(Duration::ZERO),
+        ),
+        (
+            "a first Session opening that waits for nothing",
+            Bounds::default().session_open(Duration::ZERO, minute),
+        ),
+        (
+            "a first Session opening that waits longer than the cap",
+            Bounds::default().session_open(minute, Duration::from_secs(1)),
+        ),
+        (
+            "a decoding limit of nothing",
+            Bounds::default().max_decoding_message_bytes(0),
+        ),
+    ];
+    for (what, bounds) in illegal {
+        let config = Config {
+            endpoint: format!("http://{gateway}")
+                .parse()
+                .expect("the test's own endpoint"),
+            token_endpoint: format!("http://{tokens}/oauth2/token")
+                .parse()
+                .expect("the test's own endpoint"),
+            credentials: Credentials::ClientSecret {
+                client_id: "legacy-batch".parse().expect("a client id"),
+                secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+            },
+            certificate_authority: None,
+            bounds,
+        };
+
+        let built = Client::connect(&config).await;
+
+        assert!(built.is_err(), "{what} is refused when the client is built");
+    }
+}
+
 #[tokio::test]
 async fn an_endpoint_tonic_cannot_connect_to_is_reported() {
     let endpoint: Endpoint = "http://ostrel.ostrel.svc:7700"
