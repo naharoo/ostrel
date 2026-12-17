@@ -14,3 +14,7 @@ A pass over the channels says whether it found a gap, on that pass and every lat
 ## Consequences
 
 A stream whose entry a Backend lost ends at once instead of at its idle timeout.
+
+## Amendment (2026-12-17)
+
+The Responder side asks again as the caller side does: a request to interrupt the call for a gap that the Backend did not take is owed by the stream and asked again at each claim tick of the Session until it is taken. A stream that ended for the gap is no longer passed over, so the next pass of its channels is not where the request is repeated.

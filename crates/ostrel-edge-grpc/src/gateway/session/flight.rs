@@ -227,6 +227,9 @@ struct StreamOfAttempt {
     forwarding: Forwarding,
     /// Set once the attempt was told to stop: the stream takes and forwards nothing more.
     ended: Option<StreamEnding>,
+    /// The Backend did not take the interruption of the call for a gap in a channel: it is asked again at each
+    /// claim tick until it does, whatever else the stream has ended for.
+    gap_interrupt_owed: bool,
 }
 
 /// Whether the Backend took the last credits of a stream's `up` channel.
@@ -527,6 +530,7 @@ impl Flight {
                     due: Some(Cause::Woken),
                 },
                 ended: None,
+                gap_interrupt_owed: false,
             },
         );
     }
@@ -758,6 +762,22 @@ impl Flight {
         }
         self.end_stream(attempt, reason);
         true
+    }
+
+    /// The Backend did not take the interruption of the attempt's call for a gap, or did, as `owed` says.
+    pub(crate) fn set_gap_interrupt_owed(&mut self, attempt: &AttemptRef, owed: bool) {
+        if let Some(stream) = self.streams.get_mut(attempt) {
+            stream.gap_interrupt_owed = owed;
+        }
+    }
+
+    /// The attempts whose calls the Backend still has to be asked to interrupt for a gap.
+    pub(crate) fn gap_interrupts_owed(&self) -> Vec<AttemptRef> {
+        self.streams
+            .iter()
+            .filter(|(_attempt, stream)| stream.gap_interrupt_owed)
+            .map(|(attempt, _stream)| attempt.clone())
+            .collect()
     }
 
     /// Whether the Session holds a stream whose attempt has not ended: it is not over while it does.

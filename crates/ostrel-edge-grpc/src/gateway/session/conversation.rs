@@ -207,6 +207,7 @@ async fn exchange(
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
                 claim_tick = ticks.sleep(service.claim_interval);
+                ask_again_to_interrupt_for_gaps(service, flight).await;
                 Woke::ClaimDue
             }
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
@@ -747,13 +748,30 @@ async fn end_for_a_gap(service: &GatewayService, flight: &mut Flight, attempt: &
     if !flight.end_stream_once(attempt, STREAM_INTERRUPTED) {
         return;
     }
-    if let Err(error) =
+    ask_to_interrupt_for_a_gap(service, flight, attempt).await;
+}
+
+/// Asks the Backend to end the call of the attempt for a gap, and owes the request until it is taken: it is asked
+/// again at each claim tick, so that one failed request does not leave the call to its idle timeout.
+async fn ask_to_interrupt_for_a_gap(
+    service: &GatewayService,
+    flight: &mut Flight,
+    attempt: &AttemptRef,
+) {
+    let asked =
         (service.calls.interrupt_stream)(attempt.call_id, Some(ostrel_proto::detail_code::SEQ_GAP))
-            .await
-    {
+            .await;
+    flight.set_gap_interrupt_owed(attempt, asked.is_err());
+    if let Err(error) = asked {
         flight.log_context(attempt).span().in_scope(
-            || tracing::warn!(%error, "the stream that holds a gap could not be interrupted; its idle timeout ends it"),
+            || tracing::warn!(%error, "the stream that holds a gap could not be interrupted; it is asked again at the next claim tick"),
         );
+    }
+}
+
+async fn ask_again_to_interrupt_for_gaps(service: &GatewayService, flight: &mut Flight) {
+    for attempt in flight.gap_interrupts_owed() {
+        ask_to_interrupt_for_a_gap(service, flight, &attempt).await;
     }
 }
 
