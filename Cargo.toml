@@ -33,6 +33,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "1.0.105"
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
+askama = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
 async-trait = "0.1.92"
 aws-config = { version = "1.15.0", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
 aws-sdk-kms = { version = "1.137.0", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }

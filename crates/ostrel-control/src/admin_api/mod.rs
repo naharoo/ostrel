@@ -30,7 +30,7 @@ mod revisions;
 mod writes;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 use std::future::Future;
 use std::net::SocketAddr;

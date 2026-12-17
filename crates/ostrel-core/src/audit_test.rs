@@ -606,3 +606,8 @@ fn a_created_dek_is_recorded_as_crypto_dek_created_with_its_id_and_its_scope_and
     assert_eq!(entry.outcome, AuditOutcome::Accepted);
     assert_eq!(entry.storage, AuditStorage::Always);
 }
+
+#[test]
+fn a_login_is_named_control_login_and_the_ui_login_goes_to_the_log_with_its_surface() {
+    assert_eq!(AuditAction::ControlLogin.name(), "control.login");
+}

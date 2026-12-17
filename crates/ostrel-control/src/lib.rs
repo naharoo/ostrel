@@ -1,3 +1,4 @@
 //! The control plane of Ostrel: the Admin API the control port serves.
 
 pub mod admin_api;
+pub mod ui;
