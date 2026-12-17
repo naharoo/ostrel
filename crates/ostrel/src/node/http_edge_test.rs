@@ -69,3 +69,25 @@ fn a_listener_that_sets_the_cap_and_the_body_read_timeout_is_held_to_them() {
     assert_eq!(event_streams_per_user(&http), 3);
     assert_eq!(body_read_timeout(&http), Duration::from_secs(20));
 }
+
+#[test]
+fn a_token_request_body_has_the_body_read_timeout_of_the_listener_that_sets_it() {
+    let http = HttpListenerConfig {
+        body_read_timeout: ConfigDuration::from_secs(20),
+        ..HttpListenerConfig::default()
+    };
+
+    assert_eq!(
+        token_body_read_timeout(Some(&http)),
+        Duration::from_secs(20)
+    );
+}
+
+#[test]
+fn a_token_request_body_has_the_default_where_no_listener_sets_one() {
+    assert_eq!(token_body_read_timeout(None), Duration::from_secs(60));
+    assert_eq!(
+        token_body_read_timeout(Some(&HttpListenerConfig::default())),
+        Duration::from_secs(60)
+    );
+}

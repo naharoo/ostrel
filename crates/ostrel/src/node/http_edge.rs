@@ -103,6 +103,12 @@ fn body_read_timeout(http: &HttpListenerConfig) -> Duration {
     http.body_read_timeout.as_duration()
 }
 
+/// The time a token request body has on a port: the `http.body_read_timeout` of a listener that sets it, the
+/// default for a listener that sets no `http` and for the control port, which has none.
+pub(super) fn token_body_read_timeout(http: Option<&HttpListenerConfig>) -> Duration {
+    body_read_timeout(&http.cloned().unwrap_or_default())
+}
+
 /// Reads the revision a call ran under, from the Backend and the registry: never the latest in its place.
 fn telling(backend: &'static dyn Backend, latest: &'static LatestRevisions) -> ReadTelling {
     Arc::new(move |of| {

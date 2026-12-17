@@ -13,8 +13,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
+use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -25,6 +24,8 @@ use ostrel_auth::client::{
     TrustedProxies,
 };
 use serde_json::Value;
+
+use crate::body::{BodyRefusal, read_body};
 
 use self::forwarded_for::forwarded_for;
 use self::response::{OAuthErrorResponse, token_response};
@@ -46,9 +47,7 @@ pub struct OAuthRoutes {
     limited_at: WallClock,
     failures: AuthFailures,
     arrived_at: Option<Arc<str>>,
-    #[expect(dead_code, reason = "read by the token handler in the next commit")]
     body_read_timeout: Duration,
-    #[expect(dead_code, reason = "read by the token handler in the next commit")]
     body_read: Wait,
 }
 
@@ -130,7 +129,7 @@ async fn token(
     State(routes): State<OAuthRoutes>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Response {
     let now = (routes.now)();
     let limited_at = (routes.limited_at)();
@@ -139,9 +138,14 @@ async fn token(
     if let Err(limited) = routes.limits.admit_source(source, limited_at) {
         return OAuthErrorResponse::from(&TokenEndpointError::from(limited)).into_response();
     }
-    let request = body
-        .map_err(|_unreadable| TokenFormError::UnreadableBody)
-        .and_then(|body| parse_token_request(&headers, &body));
+    let timeout = routes.body_read.sleep(routes.body_read_timeout);
+    let request = match read_body(body, TOKEN_REQUEST_BODY_LIMIT, timeout).await {
+        Ok(body) => parse_token_request(&headers, &body),
+        Err(BodyRefusal::TooSlow) => Err(TokenFormError::BodyTooSlow),
+        Err(BodyRefusal::OverTheLimit | BodyRefusal::Unreadable) => {
+            Err(TokenFormError::UnreadableBody)
+        }
+    };
     let request = match request {
         Ok(request) => request,
         Err(malformed) => return OAuthErrorResponse::from(&malformed).into_response(),

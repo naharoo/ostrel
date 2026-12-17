@@ -20,6 +20,8 @@ const BASIC_SCHEME: &str = "Basic";
 pub(super) enum TokenFormError {
     #[error("the request body could not be read within {TOKEN_REQUEST_BODY_LIMIT} bytes")]
     UnreadableBody,
+    #[error("the request body did not arrive within the body read timeout of the listener")]
+    BodyTooSlow,
     #[error("the request body must be {FORM_MEDIA_TYPE}")]
     NotFormEncoded,
     #[error("parameter `{name}` is repeated")]
@@ -36,6 +38,7 @@ impl TokenFormError {
     pub(super) fn oauth_error(&self) -> OAuthError {
         match self {
             Self::UnreadableBody
+            | Self::BodyTooSlow
             | Self::NotFormEncoded
             | Self::RepeatedParameter { .. }
             | Self::NotUtf8 => OAuthError::InvalidRequest,

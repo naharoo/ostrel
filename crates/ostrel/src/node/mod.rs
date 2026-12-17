@@ -30,6 +30,7 @@ mod writes_end;
 use std::future::Future;
 use std::io::Write;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use kind_tasks::{KindLoop, run_kinds};
@@ -80,9 +81,9 @@ use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Housekeeping, Stopper, StreamsEnd, Switch, drain};
 use self::draws::Draws;
-use self::edge_waits::edge_waits;
+use self::edge_waits::{body_read_wait, edge_waits};
 use self::embedding::Port;
-use self::http_edge::{HttpParts, http_routes};
+use self::http_edge::{HttpParts, http_routes, token_body_read_timeout};
 use self::key_sets::warmed_key_sets;
 use self::metered_backend::MeteredBackend;
 use self::payload_seal::{PayloadSealUnavailable, payload_seal};
@@ -465,6 +466,7 @@ async fn starting(
                     config.control.bind.host(),
                     config.control.bind.port(),
                 ),
+                token_body_read_timeout(None),
                 metrics.auth_failures(),
             )),
             _ => admin_api,
@@ -637,6 +639,7 @@ async fn starting(
                         listener.bind.host(),
                         listener.bind.port(),
                     ),
+                    token_body_read_timeout(listener.http.as_ref()),
                     metrics.auth_failures(),
                 )),
                 None => routes,
@@ -906,13 +909,15 @@ fn grpc_routes(service: GatewayService) -> Router {
 /// port would double what one source may spend against the token endpoint. Token time and the time the
 /// limits are decided at both come from the node's clock. `trusted_proxies` are the proxies whose
 /// `X-Forwarded-For` names the client; the control port trusts none. `token_endpoint_url` is where the port
-/// serves the token endpoint, which an assertion may name as its audience.
+/// serves the token endpoint, which an assertion may name as its audience; a token request body has
+/// `body_read_timeout` to arrive, the one of the port's `http.body_read_timeout`.
 fn oauth_routes(
     client: &ClientAuthentication,
     clock: &'static NodeClock,
     client_config: &ClientAuthConfig,
     trusted_proxies: Vec<Cidr>,
     token_endpoint_url: String,
+    body_read_timeout: Duration,
     failures: AuthFailures,
 ) -> Router {
     OAuthRoutes::new(
@@ -924,6 +929,7 @@ fn oauth_routes(
     )
     .limited_at(steady_clock(clock))
     .arriving_at(&token_endpoint_url)
+    .reading_bodies_within(body_read_timeout, body_read_wait(clock))
     .counting(failures)
     .into_router()
 }
