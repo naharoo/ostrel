@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
 use ostrel_config::ListenerKind;
@@ -246,16 +247,12 @@ async fn converse<L: PartyLink>(
         given: Given::of(branches),
         feed: Feed::of(progress),
     };
-    let watch = match open_watch_while_reading(seams, &attachment, &mut sent, link).await {
-        Ok(watch) => watch,
+    let (watch, mut opening) = match open_watch_while_reading(seams, &attachment, &mut sent, link).await
+    {
+        Ok(opening) => opening,
         Err(over) => return over,
     };
-    let mut watch = match &seams.waits.call_watch {
-        Some(call_watch) => {
-            watch.marked_while_subscribed(|| call_watch.for_instance(attachment.call_id()))
-        }
-        None => watch,
-    };
+    let mut watch = marked(seams, attachment.call_id(), watch);
     let mut poll_due = None;
     let initial = stream_poll.forward(link, Cause::Woken);
     if let Open::No = initial.await {
@@ -280,6 +277,16 @@ async fn converse<L: PartyLink>(
                 if let Open::No = due.await {
                     return Over::PartyLeft;
                 }
+            }
+            opened = async {
+                match opening.as_mut() {
+                    Some(opening) => opening.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                opening = None;
+                watch = marked(seams, attachment.call_id(), opened);
+                poll_due = None;
             }
             woken = watch.woken() => match woken {
                 Woken::Call => poll_due = None,
@@ -332,28 +339,40 @@ async fn answer<L: PartyLink>(
 }
 
 /// Opens the watch of the call and reads it meanwhile, so the bound on opening a watch never delays an answer
-/// that is already there. How the conversation ended where the read ended it. The loop that follows reads once more, which
-/// closes the window between the first read and the open watch.
+/// that is already there. It answers when the first read has, with the watch if it opened by then and otherwise
+/// with the opening still to finish, and a call that is not over is not held for it: its poll reads it
+/// meanwhile, and the read the opening makes when it ends closes the window between the first read and the open
+/// watch.
 async fn open_watch_while_reading<L: PartyLink>(
     seams: Seams<'_>,
     attachment: &Attachment,
     sent: &mut Sent,
     link: &mut L,
-) -> Result<CallWatch, Over> {
-    let mut opening = std::pin::pin!((seams.calls.watch)(attachment.call_id()));
-    let mut reading = std::pin::pin!(read(seams, attachment, sent, link));
+) -> Result<(CallWatch, Option<Pin<Box<dyn Future<Output = CallWatch> + Send>>>), Over> {
+    let mut opening = (seams.calls.watch)(attachment.call_id());
     let mut opened = None;
-    let mut first_read_done = false;
-    while opened.is_none() || !first_read_done {
+    let mut reading = std::pin::pin!(read(seams, attachment, sent, link));
+    loop {
         tokio::select! {
+            biased;
             watch = &mut opening, if opened.is_none() => opened = Some(watch),
-            read = &mut reading, if !first_read_done => match read {
-                Read::Over(over) => return Err(over),
-                Read::Again { .. } => first_read_done = true,
+            read = &mut reading => return match read {
+                Read::Over(over) => Err(over),
+                Read::Again { .. } => Ok(match opened {
+                    Some(watch) => (watch, None),
+                    None => (CallWatch::unwatched(attachment.call_id()), Some(opening)),
+                }),
             },
         }
     }
-    opened.ok_or(Over::Settled)
+}
+
+/// The watch with the mark the node counts open watches by, which only a watch that holds a subscription takes.
+fn marked(seams: Seams<'_>, call_id: CallId, watch: CallWatch) -> CallWatch {
+    match &seams.waits.call_watch {
+        Some(call_watch) => watch.marked_while_subscribed(|| call_watch.for_instance(call_id)),
+        None => watch,
+    }
 }
 
 /// What one read of the attachment's call left to do.

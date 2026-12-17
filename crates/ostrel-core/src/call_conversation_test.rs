@@ -1134,6 +1134,9 @@ async fn a_call_that_ends_by_its_poll_is_answered_while_its_watch_is_still_openi
             Waiting::Poll {
                 after: Duration::from_secs(5),
             },
+            Waiting::Poll {
+                after: Duration::from_secs(5),
+            },
             Waiting::Answered(finished(Vec::new())),
         ],
         &reads,
@@ -1168,6 +1171,7 @@ async fn a_watch_that_opens_late_reads_the_call_again_the_moment_it_opens() {
     calls.poll = polling_at(
         vec![
             Waiting::Poll { after: LONG },
+            Waiting::Poll { after: LONG },
             Waiting::Answered(finished(Vec::new())),
         ],
         &reads,
@@ -1192,7 +1196,7 @@ async fn a_watch_that_opens_late_reads_the_call_again_the_moment_it_opens() {
     .await;
 
     assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
-    assert_eq!(reads.lock().unwrap().len(), 2);
+    assert_eq!(reads.lock().unwrap().len(), 3);
     assert_eq!(
         started.elapsed(),
         Duration::from_secs(2),
