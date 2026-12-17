@@ -2215,6 +2215,31 @@ fn the_control_port_and_the_ops_port_set_no_idle_bound() {
     );
 }
 
+/// Once a request has reached the service, the idle bound is the gap before the next one even where it is shorter
+/// than the first request bound: only a first request whose header is incomplete is stretched to the latter.
+#[tokio::test]
+async fn an_http1_connection_that_answered_a_request_idles_at_the_idle_bound_though_it_is_shorter_than_the_first_request_bound()
+ {
+    let clock = manual();
+    let shorter = Duration::from_secs(5);
+    let node = Serving::start(
+        Transport {
+            first_request_bound: Some(FIRST_REQUEST_BOUND),
+            ..idling_at_most(shorter)
+        },
+        clock,
+    )
+    .await;
+    let mut idle = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, shorter).await;
+
+    assert_eq!(ends_without_an_answer(&mut idle).await, Vec::<u8>::new());
+    node.finish().await;
+}
+
 /// A first request whose header is incomplete has `FIRST_REQUEST_BOUND`, whatever the idle bound of the port is: the
 /// idle bound is the gap between two requests.
 #[tokio::test]
