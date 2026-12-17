@@ -744,6 +744,7 @@ async fn a_refusal_of_the_admission_is_told_by_the_one_status_table() {
             AdmissionError::Throttled {
                 quota: "per-sku".to_owned(),
                 retry_after: std::time::Duration::from_millis(1_500),
+                terms: None,
             },
             429,
             "THROTTLED",
@@ -760,16 +761,71 @@ async fn a_refusal_of_the_admission_is_told_by_the_one_status_table() {
     }
 }
 
-#[tokio::test]
-async fn a_throttled_call_says_when_to_retry() {
-    let node = Node::default().programmed(Err(AdmissionError::Throttled {
+fn throttled_by(terms: Option<QuotaTerms>) -> AdmissionError {
+    AdmissionError::Throttled {
         quota: "per-sku".to_owned(),
         retry_after: std::time::Duration::from_millis(1_500),
-    }));
+        terms,
+    }
+}
+
+#[tokio::test]
+async fn a_throttled_call_says_when_to_retry() {
+    let node = Node::default().programmed(Err(throttled_by(None)));
 
     let response = call(&node, &[], b"{}").await;
 
     assert_eq!(header(&response, "retry-after").as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn a_call_throttled_by_a_rate_quota_carries_its_policy_and_what_is_left_of_it() {
+    let node = Node::default().programmed(Err(throttled_by(Some(QuotaTerms::Rate {
+        rate_per_second: 2.0,
+        burst: 10,
+    }))));
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(response.status().as_u16(), 429);
+    assert_eq!(
+        header(&response, "ratelimit-policy").as_deref(),
+        Some("\"per-sku\";q=10;w=5")
+    );
+    assert_eq!(
+        header(&response, "ratelimit").as_deref(),
+        Some("\"per-sku\";r=0;t=2")
+    );
+}
+
+#[tokio::test]
+async fn a_call_throttled_by_a_concurrency_quota_carries_its_limit_and_no_window() {
+    let node = Node::default().programmed(Err(throttled_by(Some(QuotaTerms::Concurrency {
+        max_in_flight: 4,
+    }))));
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(
+        header(&response, "ratelimit-policy").as_deref(),
+        Some("\"per-sku\";q=4")
+    );
+    assert_eq!(
+        header(&response, "ratelimit").as_deref(),
+        Some("\"per-sku\";r=0;t=2")
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_names_no_quota_carries_no_ratelimit_header() {
+    for refused in [throttled_by(None), AdmissionError::Unavailable] {
+        let node = Node::default().programmed(Err(refused));
+
+        let response = call(&node, &[], b"{}").await;
+
+        assert_eq!(header(&response, "ratelimit-policy"), None);
+        assert_eq!(header(&response, "ratelimit"), None);
+    }
 }
 
 #[tokio::test]

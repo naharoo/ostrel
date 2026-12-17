@@ -9,7 +9,9 @@ use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_config::{ByteSize, ConfigDuration};
 use ostrel_proto::identifiers::{CallId, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode, RejectReason};
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, OutcomeCode, QuotaLimit, RejectReason,
+};
 use ostrel_registry::op_policy::PolicyField;
 use ostrel_registry::schema_validation::PayloadError;
 
@@ -18,7 +20,7 @@ use crate::admission::custom_metadata::MetadataViolation;
 use crate::admission::idempotency_key::KeyError;
 use crate::capabilities::{Party, StreamsNotListed};
 use crate::policy_snapshot::UnrepresentableDuration;
-use crate::quotas::definition::QuotaDefinitionError;
+use crate::quotas::definition::{QuotaDefinitionError, QuotaTerms};
 
 fn missing_value() -> EvaluationError {
     EvaluationError::MissingValue {
@@ -313,14 +315,19 @@ fn an_unexecuted_admission_ends_the_call_unavailable_without_a_call_id() {
     );
 }
 
+fn throttled(terms: Option<QuotaTerms>) -> Outcome {
+    AdmissionError::Throttled {
+        quota: "per-tenant".to_owned(),
+        retry_after: Duration::from_millis(1500),
+        terms,
+    }
+    .outcome()
+}
+
 #[test]
 fn a_throttled_admission_ends_the_call_throttled_with_its_retry_after_and_no_call_id() {
     assert_eq!(
-        AdmissionError::Throttled {
-            quota: "per-tenant".to_owned(),
-            retry_after: Duration::from_millis(1500),
-        }
-        .outcome(),
+        throttled(None),
         Outcome {
             code: OutcomeCode::Throttled.into(),
             executed: Executed::No.into(),
@@ -331,6 +338,40 @@ fn a_throttled_admission_ends_the_call_throttled_with_its_retry_after_and_no_cal
             }),
             ..Outcome::default()
         }
+    );
+}
+
+#[test]
+fn a_throttled_rate_quota_tells_its_burst_and_the_time_that_burst_takes_to_refill() {
+    let outcome = throttled(Some(QuotaTerms::Rate {
+        rate_per_second: 2.0,
+        burst: 10,
+    }));
+
+    assert_eq!(
+        outcome.quota_limit,
+        Some(QuotaLimit {
+            quota: "per-tenant".to_owned(),
+            limit: 10,
+            window: Some(prost_types::Duration {
+                seconds: 5,
+                nanos: 0
+            }),
+        })
+    );
+}
+
+#[test]
+fn a_throttled_concurrency_quota_tells_its_limit_and_no_window() {
+    let outcome = throttled(Some(QuotaTerms::Concurrency { max_in_flight: 4 }));
+
+    assert_eq!(
+        outcome.quota_limit,
+        Some(QuotaLimit {
+            quota: "per-tenant".to_owned(),
+            limit: 4,
+            window: None,
+        })
     );
 }
 
