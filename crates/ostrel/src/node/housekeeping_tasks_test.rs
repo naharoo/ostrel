@@ -1,6 +1,7 @@
 //! The loops of a node on a runtime with several workers: a pass of one reaper or sweeper kind that holds its
 //! thread is no reason for any other loop of the node to wait.
 
+use ostrel_config::UserTokens;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -131,7 +132,12 @@ impl World {
         )));
         lease.renew().await.expect("the lease is taken");
         let mut checked =
-            CheckedConfig::of(DevSettings::built_in().config, Secrets::Skip, &nothing())
+            CheckedConfig::of_reading(
+            DevSettings::built_in().config,
+            UserTokens::ReadUnverified,
+            Secrets::Skip,
+            &nothing(),
+        )
                 .expect("the dev config holds");
         checked.config.housekeeping.sweep_interval = ConfigDuration::from_secs(1);
         let rules = Arc::new(ContractRules::new(

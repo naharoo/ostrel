@@ -176,6 +176,7 @@ impl DevSettings {
         };
         config.auth.client = Some(client_auth_config());
         config.auth.control = None;
+        config.control.ui.enabled = true;
         config.auth.authz = AuthzDefaults::allow_all();
         Self {
             config,

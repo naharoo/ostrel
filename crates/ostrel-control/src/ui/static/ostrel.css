@@ -655,3 +655,11 @@ details.more[open] summary { margin-bottom: var(--sp-2); }
 .sprite { position: absolute; }
 .menu-form { display: contents; }
 button.menu-item { width: 100%; background: none; border: 0; font: inherit; text-align: left; cursor: pointer; }
+
+.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--sp-1); }
+.problem-forbidden { border-style: solid; }
+.reveal-out { max-height: 24rem; overflow: auto; }
+.callout .callout-link { white-space: nowrap; }
+dialog.dlg .form-stack { display: grid; gap: var(--sp-3); }
+.form-stack { display: grid; gap: var(--sp-3); }
+progress { width: 100%; }

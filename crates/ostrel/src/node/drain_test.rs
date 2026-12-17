@@ -1,3 +1,4 @@
+use ostrel_config::UserTokens;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -114,7 +115,12 @@ impl Node {
             },
         )));
         lease.renew().await.expect("the lease is taken");
-        let checked = CheckedConfig::of(DevSettings::built_in().config, Secrets::Skip, &nothing())
+        let checked = CheckedConfig::of_reading(
+            DevSettings::built_in().config,
+            UserTokens::ReadUnverified,
+            Secrets::Skip,
+            &nothing(),
+        )
             .expect("the dev config holds");
         let rules = Arc::new(ContractRules::new(
             checked.policy,

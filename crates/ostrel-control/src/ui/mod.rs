@@ -292,7 +292,7 @@ pub fn router(parts: UiParts) -> Router {
     }
     router = pages_and_actions(router);
     router
-        .fallback(|State(state): State<UiState>, request: Request| serve(state, request, fallback))
+        .route("/ui/{*rest}", page(fallback))
         .method_not_allowed_fallback(|State(state): State<UiState>, request: Request| {
             serve(state, request, not_allowed)
         })

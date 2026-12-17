@@ -201,7 +201,7 @@ impl ClusterConfig {
         backend::check(&self.backend, &mut report);
         listeners::check_listeners(self, user_tokens, &mut report);
         listeners::check_client_auth_section(self, &mut report);
-        control::check(&self.control, &mut report);
+        control::check(&self.control, user_tokens, &mut report);
         timing::check_responders(&self.responders, &mut report);
         listeners::check_default_expose(self, &mut report);
         groups::check(&self.groups, &mut report);

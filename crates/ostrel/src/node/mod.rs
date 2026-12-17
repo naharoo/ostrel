@@ -3,6 +3,7 @@
 mod audit_log;
 pub mod auth;
 pub mod control_port;
+mod ui_mount;
 pub mod drain;
 pub mod draws;
 pub mod edge_waits;
@@ -129,6 +130,8 @@ pub enum StartupAbort {
     Bind(#[from] BindFailed),
     #[error("{0}")]
     Listen(#[from] ListenFailed),
+    #[error("{0}")]
+    Ui(#[from] ui_mount::UiMountError),
     #[error("{0}")]
     Dev(#[from] DevRefused),
     #[error("{0}")]
@@ -435,23 +438,25 @@ async fn starting(
         )?));
         unless_asked_to_stop!(checkpoints, StartStep::Control);
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
+        let source = ClientSource::new(
+            TrustedProxies::new(config.control.trusted_proxies.clone()),
+            Arc::clone(&authenticated.limits),
+            steady_clock(clock),
+        );
+        let control_auth = Arc::new(control_auth);
         let admin_api = control_port::admin_api(
             control_port::ContractParts {
                 pipeline,
                 backend,
                 latest,
             },
-            Arc::new(control_auth),
+            Arc::clone(&control_auth),
             wall_clock(clock),
             control_port::Recording {
                 audit: Arc::clone(&audit),
                 tasks: write_tasks.clone(),
                 failures: metrics.auth_failures(),
-                source: ClientSource::new(
-                    TrustedProxies::new(config.control.trusted_proxies.clone()),
-                    Arc::clone(&authenticated.limits),
-                    steady_clock(clock),
-                ),
+                source: source.clone(),
             },
             control_port::Shown {
                 canonical_config: Arc::clone(&canonical_config),
@@ -460,6 +465,21 @@ async fn starting(
                 seal: Arc::clone(&seal),
             },
         );
+        let ui = ui_mount::ui_routes(ui_mount::Mount {
+            config: &config,
+            secrets,
+            control_auth,
+            admin: admin_api.clone(),
+            bound: control_listener.local_addr(),
+            now: wall_clock(clock),
+            audit: Arc::clone(&audit),
+            source,
+            signs_in: start.signs_in_people(),
+        })?;
+        let admin_api = match ui {
+            Some(ui) => admin_api.merge(ui),
+            None => admin_api,
+        };
         let admin_api = admin_api.merge(login_route(control_port::login_discovery(&config.auth)));
         let admin_api = match (&client, config.auth.client.as_ref()) {
             (Some(client), Some(client_config)) => admin_api.merge(oauth_routes(

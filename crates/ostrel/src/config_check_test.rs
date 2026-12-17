@@ -618,9 +618,9 @@ const INERT: &str = "SECTION_INERT: this release accepts the section and does no
 
 #[test]
 fn a_section_the_file_sets_and_no_code_reads_is_a_warning_naming_it() {
-    let yaml = format!("{OPEN_LISTENERS}control:\n  session:\n    ttl: 1h\n");
+    let yaml = format!("{OPEN_LISTENERS}control:\n  mcp:\n    allow_writes: true\n");
 
-    assert_eq!(warnings(&yaml), [format!("control.session: {INERT}")]);
+    assert_eq!(warnings(&yaml), [format!("control.mcp: {INERT}")]);
 }
 
 #[test]
@@ -632,7 +632,7 @@ fn a_file_that_sets_no_inert_section_warns_of_none() {
 fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_the_order_of_the_list()
  {
     let yaml = format!(
-        "{OPEN_LISTENERS}quotas:\n{}control:\n  session:\n    ttl: 1h\n  mcp:\n    allow_writes: true\n",
+        "{OPEN_LISTENERS}quotas:\n{}control:\n  mcp:\n    allow_writes: true\n",
         quota("per-client", "client.id")
     );
 
@@ -642,7 +642,6 @@ fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_t
             anonymous(0, "per-client", "edge-a"),
             anonymous(0, "per-client", "edge-b"),
             format!("control.mcp: {INERT}"),
-            format!("control.session: {INERT}"),
         ]
     );
 }
