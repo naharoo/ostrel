@@ -755,6 +755,14 @@ mod refusal_records_test;
 mod unconfirmed_write_test;
 
 #[cfg(test)]
+#[path = "proxies_test.rs"]
+mod proxies_test;
+
+#[cfg(test)]
+#[path = "audit_trace_test.rs"]
+mod audit_trace_test;
+
+#[cfg(test)]
 #[path = "registration_removal_test.rs"]
 mod registration_removal_test;
 

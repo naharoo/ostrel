@@ -2,3 +2,7 @@
 
 pub mod admin_api;
 pub mod ui;
+
+mod client_source;
+
+pub use client_source::ClientSource;

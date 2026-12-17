@@ -407,6 +407,8 @@ mod dev_test;
 #[cfg(test)]
 mod headers_test;
 #[cfg(test)]
+mod login_limit_test;
+#[cfg(test)]
 mod login_test;
 #[cfg(test)]
 mod session_test;

@@ -144,8 +144,17 @@ pub(crate) async fn harness() -> Harness {
     harness_with(|_params| {}).await
 }
 
+/// A harness whose sources may send `burst` refused sign-ins, with `networks` trusted as proxies.
+pub(crate) async fn harness_limited(burst: u32, networks: &[&str]) -> Harness {
+    build(|_params| {}, crate::admin_api::test_support::source(burst, networks)).await
+}
+
 /// A harness whose sign-in parameters the test changes before the UI is built.
 pub(crate) async fn harness_with(change: impl FnOnce(&mut SignInParams)) -> Harness {
+    build(change, crate::admin_api::test_support::source(1_000, &[])).await
+}
+
+async fn build(change: impl FnOnce(&mut SignInParams), source: crate::ClientSource) -> Harness {
     let clock = Clock::new();
     let issuer = FakeOidcIssuer::start(
         OidcClient {
@@ -158,7 +167,7 @@ pub(crate) async fn harness_with(change: impl FnOnce(&mut SignInParams)) -> Harn
     .await;
     let mut params = sign_in_params(&issuer.issuer());
     change(&mut params);
-    let app = app_over(&issuer, &clock, &roles(), params);
+    let app = app_over(&issuer, &clock, &roles(), params, source);
     Harness {
         issuer,
         app,
@@ -172,6 +181,7 @@ fn app_over(
     clock: &Clock,
     roles: &ControlRoles,
     params: SignInParams,
+    source: crate::ClientSource,
 ) -> Router {
     router(UiParts {
         auth: Arc::new(control_auth(&issuer.issuer(), roles)),
@@ -180,6 +190,7 @@ fn app_over(
         cluster_name: CLUSTER.to_owned(),
         now: clock.wall(),
         audit: audit_log(clock),
+        source,
     })
 }
 
@@ -192,6 +203,7 @@ impl Harness {
             &self.clock,
             roles,
             sign_in_params(&self.issuer.issuer()),
+            crate::admin_api::test_support::source(1_000, &[]),
         )
     }
 

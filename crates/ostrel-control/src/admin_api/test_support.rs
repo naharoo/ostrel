@@ -471,6 +471,33 @@ pub(crate) fn app_writing(writes: AdminWrites) -> axum::Router {
 }
 
 fn app_over_all(reads: AdminReads, writes: AdminWrites) -> axum::Router {
+    app_with_source(source(1_000, &[]), reads, writes)
+}
+
+/// The sources the tests of one request see: refusals of `burst`, at one a second, by a clock that stands still,
+/// and `networks` trusted as proxies.
+pub(crate) fn source(burst: u32, networks: &[&str]) -> crate::ClientSource {
+    let limits = Arc::new(ostrel_auth::client::TokenEndpointLimits::new(
+        ostrel_auth::client::RateLimit::new(
+            std::num::NonZeroU32::new(1).unwrap(),
+            std::num::NonZeroU32::new(burst).unwrap(),
+        )
+        .unwrap(),
+    ));
+    let proxies = ostrel_auth::client::TrustedProxies::new(
+        networks
+            .iter()
+            .map(|network| network.parse::<ostrel_config::Cidr>().unwrap())
+            .collect(),
+    );
+    crate::ClientSource::new(proxies, limits, Arc::new(now))
+}
+
+pub(crate) fn app_with_source(
+    source: crate::ClientSource,
+    reads: AdminReads,
+    writes: AdminWrites,
+) -> axum::Router {
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     crate::admin_api::router(crate::admin_api::AdminApiState {
@@ -484,7 +511,31 @@ fn app_over_all(reads: AdminReads, writes: AdminWrites) -> axum::Router {
         }))),
         reads,
         writes,
+        source,
     })
+}
+
+/// A request with the headers given and from `peer`: the status, the headers and the body as text.
+pub(crate) async fn send_raw(
+    app: axum::Router,
+    method: axum::http::Method,
+    path: &str,
+    headers: &[(&str, &str)],
+    peer: [u8; 4],
+) -> (axum::http::StatusCode, axum::http::HeaderMap, String) {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let mut request = request.body(axum::body::Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((peer, 40_000))));
+    let response = app.oneshot(request).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    (parts.status, parts.headers, String::from_utf8(body.to_vec()).unwrap())
 }
 
 /// A GET of `path` bearing `token`: the status and the body as text.

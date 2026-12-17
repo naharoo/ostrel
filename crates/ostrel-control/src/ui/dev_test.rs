@@ -21,6 +21,7 @@ fn dev_app(clock: &Clock) -> Router {
         cluster_name: CLUSTER.to_owned(),
         now: clock.wall(),
         audit: audit_log(clock),
+        source: crate::admin_api::test_support::source(1_000, &[]),
     })
 }
 
