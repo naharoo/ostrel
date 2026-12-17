@@ -14,3 +14,7 @@ axe-core 4.14.1 (licence MPL-2.0, sha256 `29348999450cdf2849a8e70b7912fc2da85a84
 ## Consequences
 
 MPL-2.0 file-level terms apply to the vendored file only. Updating axe is one file and one digest.
+
+## Amendment (round F1)
+
+The file is included by the e2e test binary (`crates/ostrel-e2e/tests/e2e/axe.rs`) and handed to `Browser::axe`, not compiled into the `ostrel-e2e` library: that library is a normal target other crates depend on, and `cargo deny` sees none of an included file's licence. MPL-2.0 is not in `deny.toml`'s allow list; the maintainer is asked to approve the vendored file's licence explicitly in the pull request.

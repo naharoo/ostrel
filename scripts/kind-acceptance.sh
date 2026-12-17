@@ -139,9 +139,12 @@ for manifest in "$examples"/*.yaml; do
     case "$name" in
         00-*)
             keys=$(docker run --rm "$local_image" keygen --kind signing --alg ES256)
+            cookie_key=$(head -c 48 /dev/urandom | base64)
             k -n ostrel create secret generic ostrel-secrets \
                 --from-literal=OSTREL_SIGNING_KEYS="$keys" \
-                --from-literal=OSTREL_REDIS_URL=redis://ostrel-redis.ostrel.svc:6379 >/dev/null
+                --from-literal=OSTREL_REDIS_URL=redis://ostrel-redis.ostrel.svc:6379 \
+                --from-literal=OSTREL_COOKIE_KEY="$cookie_key" \
+                --from-literal=OSTREL_UI_CLIENT_SECRET=kind-acceptance-has-no-ui-login >/dev/null
             ;;
         10-*) wait_rollout ostrel-redis ;;
         30-*)

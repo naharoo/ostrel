@@ -53,23 +53,6 @@ fn the_element_key_of_the_w3c_protocol_is_the_one_read() {
 }
 
 #[test]
-fn the_vendored_axe_core_is_the_file_its_record_names() {
-    let digest = ring::digest::digest(&ring::digest::SHA256, AXE_CORE.as_bytes());
-    let pairs: Vec<String> = digest
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let hex = pairs.concat();
-
-    assert_eq!(
-        hex,
-        "29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c"
-    );
-    assert!(AXE_CORE.starts_with("/*! axe v4.14.1"));
-}
-
-#[test]
 fn the_run_asks_for_every_rule_of_wcag_two_point_two_double_a_and_the_best_practices() {
     let script = axe_run_script();
 

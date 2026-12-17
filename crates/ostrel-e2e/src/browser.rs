@@ -19,9 +19,6 @@ const ELEMENT_KEY: &str = "element-6066-11e4-a52e-4f735466cecf";
 const SHARED_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The axe-core the accessibility checks inject, whose version, digest and licence the README beside it records.
-pub const AXE_CORE: &str = include_str!("../assets/axe-core/axe.min.js");
-
 /// The script that runs axe over the page and gives the violations: the rules of WCAG 2.0 to 2.2 at levels A and AA
 /// and axe's best practices.
 fn axe_run_script() -> String {
@@ -322,9 +319,10 @@ impl Browser {
         Ok(())
     }
 
-    /// Runs axe-core over the page as it is now and gives the violations it finds, each told by its rule.
-    pub async fn axe(&self) -> Result<Vec<String>, BrowserError> {
-        self.run(AXE_CORE, Vec::new()).await?;
+    /// Injects `axe_core` (the source of axe-core, which a test holds: it is not compiled into this library) and runs
+    /// it over the page as it is now, giving the violations it finds, each told by its rule.
+    pub async fn axe(&self, axe_core: &str) -> Result<Vec<String>, BrowserError> {
+        self.run(axe_core, Vec::new()).await?;
         let found = self
             .command(
                 "POST",

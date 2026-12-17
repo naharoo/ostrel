@@ -648,7 +648,7 @@ mod a11y {
                     .await?;
                 for (theme, dark) in [("light", false), ("dark", true)] {
                     rig.browser.theme(dark).await?;
-                    for violation in rig.browser.axe().await? {
+                    for violation in rig.browser.axe(crate::axe::AXE_CORE).await? {
                         found.push(format!("{role} {} {theme}: {violation}", page.name));
                     }
                 }
@@ -946,7 +946,10 @@ mod a11y {
             .await?;
         for (theme, dark) in [("light", false), ("dark", true)] {
             rig.browser.theme(dark).await?;
-            check(&format!("sign-in {theme}"), rig.browser.axe().await?);
+            check(
+                &format!("sign-in {theme}"),
+                rig.browser.axe(crate::axe::AXE_CORE).await?,
+            );
         }
         rig.sign_in_as("admin").await?;
         rig.browser
@@ -964,7 +967,10 @@ mod a11y {
             .await?;
         for (theme, dark) in [("light", false), ("dark", true)] {
             rig.browser.theme(dark).await?;
-            check(&format!("not found {theme}"), rig.browser.axe().await?);
+            check(
+                &format!("not found {theme}"),
+                rig.browser.axe(crate::axe::AXE_CORE).await?,
+            );
         }
         for (name, path, trigger, dialog) in [
             (
@@ -1004,7 +1010,10 @@ mod a11y {
                 .await?;
             for (theme, dark) in [("light", false), ("dark", true)] {
                 rig.browser.theme(dark).await?;
-                check(&format!("{name} dialog {theme}"), rig.browser.axe().await?);
+                check(
+                    &format!("{name} dialog {theme}"),
+                    rig.browser.axe(crate::axe::AXE_CORE).await?,
+                );
             }
         }
 
