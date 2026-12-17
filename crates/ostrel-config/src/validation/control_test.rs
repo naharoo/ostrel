@@ -26,12 +26,92 @@ fn disabled_ui_needs_no_public_url() {
 }
 
 #[test]
-fn a_config_that_says_nothing_of_the_ui_needs_no_public_url() {
+fn a_config_that_says_nothing_of_the_ui_serves_it() {
     let mut config = valid_config();
     config.control = crate::test_support::parse_section("{}");
-    assert!(!config.control.ui.enabled);
+    assert!(config.control.ui.enabled);
     assert_eq!(config.control.public_url, None);
+}
+
+const CONTROL_ISSUERS: &str = "control:\n  issuers:\n    - name: corp\n      issuer: https://login.acme.com\n      audiences: [ostrel-control]\n";
+
+fn with_control_auth(extra: &str, control: &str) -> crate::ClusterConfig {
+    let mut config = valid_config();
+    config.control = crate::test_support::parse_section(control);
+    config.auth = crate::test_support::parse_section(&format!(
+        "client:\n  issuer: https://ostrel.example.com\n  signing_keys_env: OSTREL_SIGNING_KEYS\ncontrol:\n  issuers:\n    - name: corp\n      issuer: https://login.acme.com\n      audiences: [ostrel-control]\n{extra}"
+    ));
+    config
+}
+
+fn required_by_the_ui(key: &str) -> (String, ViolationKind) {
+    (
+        key.to_owned(),
+        ViolationKind::Required {
+            when: Condition::UiEnabled,
+        },
+    )
+}
+
+#[test]
+fn a_node_whose_control_port_asks_a_token_and_says_nothing_of_the_ui_is_refused_for_each_key_the_ui_needs() {
+    let config = with_control_auth("", "{}");
+
+    assert_eq!(
+        violations(&config),
+        [
+            required_by_the_ui("control.public_url"),
+            required_by_the_ui("control.session.cookie_key"),
+            required_by_the_ui("auth.control.ui"),
+        ]
+    );
+}
+
+#[test]
+fn a_node_that_turns_the_ui_off_needs_none_of_those_keys() {
+    let config = with_control_auth("", "ui: { enabled: false }\n");
+
     assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn a_node_with_all_three_keys_is_valid() {
+    let config = with_control_auth(
+        "  ui: { issuer: corp, client_id: ostrel-ui }\n",
+        "public_url: https://ostrel.example.com\nsession: { cookie_key_env: OSTREL_COOKIE_KEY }\n",
+    );
+
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn the_keys_the_ui_needs_are_named_one_at_a_time() {
+    let only_session_missing = with_control_auth(
+        "  ui: { issuer: corp, client_id: ostrel-ui }\n",
+        "public_url: https://ostrel.example.com\n",
+    );
+    let only_login_missing = with_control_auth(
+        "",
+        "public_url: https://ostrel.example.com\nsession: { cookie_key_env: OSTREL_COOKIE_KEY }\n",
+    );
+
+    assert_eq!(violations(&only_session_missing), [required_by_the_ui("control.session.cookie_key")]);
+    assert_eq!(violations(&only_login_missing), [required_by_the_ui("auth.control.ui")]);
+}
+
+#[test]
+fn a_dev_node_that_asks_no_sign_in_needs_none_of_them() {
+    let config = with_control_auth("", "{}");
+
+    assert!(config.validate_for(crate::UserTokens::ReadUnverified).is_ok());
+}
+
+#[test]
+fn the_condition_says_the_way_out() {
+    assert_eq!(
+        Condition::UiEnabled.to_string(),
+        "`control.ui.enabled` is true, which is its default: set it to false to serve no UI"
+    );
 }
 
 #[test]

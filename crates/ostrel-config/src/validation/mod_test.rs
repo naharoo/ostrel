@@ -135,7 +135,10 @@ fn every_condition_names_its_key_and_value_as_written_in_config() {
             Condition::ListenerKindIs(ListenerKind::Http),
             "the listener's `kind` is http",
         ),
-        (Condition::UiEnabled, "`control.ui.enabled` is true"),
+        (
+            Condition::UiEnabled,
+            "`control.ui.enabled` is true, which is its default: set it to false to serve no UI",
+        ),
         (
             Condition::QuotaKindIs(QuotaKind::Rate),
             "the quota's `kind` is rate",
