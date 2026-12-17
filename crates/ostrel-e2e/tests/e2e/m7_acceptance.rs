@@ -914,14 +914,34 @@ async fn a_disabled_tenant_key_makes_only_that_tenants_calls_end_key_unavailable
     let cluster = kms_support::cluster_sealing_with_kms(1, &idp, &kms).await?;
     let launch = cluster.node(0).launch_token().to_owned();
     let mut session = open(&cluster.raw_client(0).await?).await?;
-    let Answer::Registered(registered) =
-        register(&mut session, passports_registration("pass", "pass", 8)).await?
+    let Answer::Registered(registered) = register(
+        &mut session,
+        Register {
+            ops: vec![Passports::VOUCH.to_owned()],
+            ..passports_registration("pass", "pass", 8)
+        },
+    )
+    .await?
     else {
         return Err("the registration was refused".into());
+    };
+    let mut greeter = open(&cluster.raw_client(0).await?).await?;
+    let Answer::Registered(greeter_registered) = register(
+        &mut greeter,
+        Register {
+            ops: vec![Passports::GREET.to_owned()],
+            ..passports_registration("greeter", "greeter", 1)
+        },
+    )
+    .await?
+    else {
+        return Err("the registration of the second Responder was refused".into());
     };
 
     let mut first_acme =
         kms_support::vouch(&cluster, &idp, 0, kms_support::ACME, "acme-before").await?;
+    let mut read_late =
+        kms_support::greet(&cluster, &idp, 0, kms_support::ACME, "acme-read-late").await?;
     kms.disable_key("key-acme");
     assert_eq!(
         kms.requests(&launch, KmsOperation::Decrypt),
@@ -948,6 +968,24 @@ async fn a_disabled_tenant_key_makes_only_that_tenants_calls_end_key_unavailable
         .advance_clock(kms_support::DEK_CACHE_TTL.saturating_sub(std::time::Duration::from_secs(1)))
         .await?;
     heartbeat_acked(&mut session).await?;
+    heartbeat_acked(&mut greeter).await?;
+    grant_credits(&mut greeter, &greeter_registered.reg_id, 1).await?;
+    let session_server_frame::Frame::Invocation(read_late_served) = next_frame(&mut greeter).await?
+    else {
+        return Err("the second Responder was given no invocation".into());
+    };
+    greeter
+        .send(pass_result(
+            read_late_served.r#ref.as_ref().ok_or("no attempt")?,
+            "late-answer",
+        ))
+        .await?;
+    let read_late_done = final_of(&mut read_late.stream).await?;
+    assert_eq!(
+        kms.requests(&launch, KmsOperation::Decrypt),
+        0,
+        "a second short of the TTL, a payload sealed at the start is opened with the cached key"
+    );
     let sealed_just_before =
         kms_support::vouch(&cluster, &idp, 0, kms_support::ACME, "acme-sealed-late").await?;
     assert_eq!(
@@ -975,6 +1013,16 @@ async fn a_disabled_tenant_key_makes_only_that_tenants_calls_end_key_unavailable
         "before the TTL passes, the cached data key still serves the disabled tenant"
     );
     assert_eq!(first.payload, Some(visit("acme-before")));
+    assert_eq!(
+        read_late_served.payload,
+        Some(visit("acme-read-late")),
+        "a payload is opened intact with the cached data key a second short of the TTL"
+    );
+    assert_eq!(
+        read_late_done.outcome.ok_or("no outcome")?.code(),
+        OutcomeCode::Ok,
+        "the disabled tenant's call is answered a second short of the TTL"
+    );
     let (code, _executed, detail_code) = ended_with(&held_done)?;
     assert_eq!(
         (code, detail_code.as_str()),

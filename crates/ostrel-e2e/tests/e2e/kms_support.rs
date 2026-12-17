@@ -116,14 +116,15 @@ pub(crate) fn call_header(
     }))
 }
 
-/// The header of a `Vouch` call of a user of `tenant` that carries `marker`.
-fn vouch_header(
+/// The header of a call of `op` by a user of `tenant` that carries `marker`.
+fn tenant_header(
+    op: &str,
     idp: &Issuer,
     tenant: &str,
     marker: &str,
 ) -> Result<InvokeClientFrame, Box<dyn Error>> {
     let token = user_token_in(idp, &format!("user-of-{tenant}"), tenant)?;
-    call_header(Passports::VOUCH, &token, marker)
+    call_header(op, &token, marker)
 }
 
 /// A token of a user of `tenant`.
@@ -140,7 +141,9 @@ pub(crate) async fn refused_vouch(
 ) -> Result<Final, Box<dyn Error>> {
     let caller = cluster.raw_client(0).await?;
     let mut stream = caller.invoke();
-    stream.send(vouch_header(idp, tenant, marker)?).await?;
+    stream
+        .send(tenant_header(Passports::VOUCH, idp, tenant, marker)?)
+        .await?;
     final_of(&mut stream).await
 }
 
@@ -152,9 +155,33 @@ pub(crate) async fn vouch(
     tenant: &str,
     marker: &str,
 ) -> Result<Sent, Box<dyn Error>> {
+    sent(Passports::VOUCH, cluster, idp, node, tenant, marker).await
+}
+
+/// As [`vouch`], a `Greet` call: an op whose data keys are those of its own scope.
+pub(crate) async fn greet(
+    cluster: &Cluster,
+    idp: &Issuer,
+    node: usize,
+    tenant: &str,
+    marker: &str,
+) -> Result<Sent, Box<dyn Error>> {
+    sent(Passports::GREET, cluster, idp, node, tenant, marker).await
+}
+
+async fn sent(
+    op: &str,
+    cluster: &Cluster,
+    idp: &Issuer,
+    node: usize,
+    tenant: &str,
+    marker: &str,
+) -> Result<Sent, Box<dyn Error>> {
     let caller = cluster.raw_client(node).await?;
     let mut stream = caller.invoke();
-    stream.send(vouch_header(idp, tenant, marker)?).await?;
+    stream
+        .send(tenant_header(op, idp, tenant, marker)?)
+        .await?;
     let id = accepted_call_id(&mut stream).await?.to_string();
     Ok(Sent {
         _caller: caller,
