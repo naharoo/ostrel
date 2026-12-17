@@ -907,6 +907,10 @@ async fn serve_only_the_other_tenant(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in the order it happens: its calls share the cluster, the Sessions and the clock"
+)]
 async fn a_disabled_tenant_key_makes_only_that_tenants_calls_end_key_unavailable_within_the_dek_cache_ttl()
 -> Test {
     let idp = Issuer::start().await?;
@@ -1441,17 +1445,38 @@ struct EveryPattern {
     notice_done: ostrel_proto::ostrel::gateway::v1::Final,
 }
 
-#[tokio::test(flavor = "multi_thread")]
+/// The user tokens of the calls of every pattern.
+struct Tokens {
+    vouch: String,
+    book: String,
+    chat: String,
+    notice: String,
+}
+
+/// A run of the call of every pattern: what each was handed and told, the answer of the HTTP stream, and what
+/// Redis held at the end.
+struct EveryRun {
+    observed: EveryPattern,
+    answer: ostrel_e2e::http_client::HttpAnswer,
+    body: String,
+    kept: Vec<u8>,
+    tokens: Tokens,
+}
+
+/// A call of every pattern on a cluster that encrypts under the key file `keys`, or encrypts nothing where there
+/// is none, driven as the scenarios below tell it.
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario told in the order it happens: its calls share the cluster, the Sessions and the held streams"
 )]
-async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_request_result_declared_error_stream_item_metadata_forwarded_token()
--> Test {
-    let keys = key_file("every-pattern")?;
+async fn run_every_pattern(
+    keys: Option<&std::path::Path>,
+) -> Result<EveryRun, Box<dyn std::error::Error>> {
     let idp = Issuer::start().await?;
-    let (cluster, contracts) = sealed_patterns::cluster_of_every_pattern(&keys, &idp).await?;
-    std::fs::remove_file(&keys)?;
+    let (cluster, contracts) = sealed_patterns::cluster_of_every_pattern(keys, &idp).await?;
+    if let Some(keys) = keys {
+        std::fs::remove_file(keys)?;
+    }
     let vouch_token = user_token(&idp, &marked(VOUCH_SUBJECT))?;
     let book_token = user_token(&idp, &marked(BOOK_SUBJECT))?;
     let chat_token = user_token(&idp, &marked(CHAT_SUBJECT))?;
@@ -1715,14 +1740,23 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
     .await??;
     let body = String::from_utf8(answer.body.clone())?;
     let kept = cluster.redis.keyspace_dump().await?;
+    Ok(EveryRun {
+        observed,
+        answer,
+        body,
+        kept,
+        tokens: Tokens {
+            vouch: vouch_token,
+            book: book_token,
+            chat: chat_token,
+            notice: notice_token,
+        },
+    })
+}
 
-    for id in &observed.ids {
-        assert!(
-            contains(&observed.held, id.as_bytes()),
-            "the scan reads the record of the call {id}"
-        );
-    }
-    let fields = [
+/// Every protected field of the call of every pattern, as the scan names it.
+fn every_field(tokens: &Tokens) -> Result<Vec<Field>, Box<dyn std::error::Error>> {
+    Ok(vec![
         Field::new("the request of the unary call", &marked(VOUCH_REQUEST)),
         Field::new("the result of the unary call", &marked(VOUCH_RESULT)),
         Field::new("the metadata of the unary call", &marked(VOUCH_NOTE)),
@@ -1730,7 +1764,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
             "the user attribute of the unary call",
             plain_subject_attribute(&marked(VOUCH_SUBJECT))?,
         ),
-        Field::token("the forwarded token of the unary call", &vouch_token),
+        Field::token("the forwarded token of the unary call", &tokens.vouch),
         Field::new(
             "the request of the declared-error call",
             &marked(BOOK_REQUEST),
@@ -1746,7 +1780,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
         ),
         Field::token(
             "the forwarded token of the declared-error call",
-            &book_token,
+            &tokens.book,
         ),
         Field::new("the request of the request stream", &marked(WATCH_REQUEST)),
         Field::new(
@@ -1775,7 +1809,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
             "the user attribute of the channel",
             plain_subject_attribute(&marked(CHAT_SUBJECT))?,
         ),
-        Field::token("the forwarded token of the channel", &chat_token),
+        Field::token("the forwarded token of the channel", &tokens.chat),
         Field::new("the request of the Broadcast", &marked(NOTICE_REQUEST)),
         Field::new("the result of the Broadcast", &marked(NOTICE_RESULT)),
         Field::new("the metadata of the Broadcast", &marked(NOTICE_NOTE)),
@@ -1783,8 +1817,54 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
             "the user attribute of the Broadcast",
             plain_subject_attribute(&marked(NOTICE_SUBJECT))?,
         ),
-        Field::token("the forwarded token of the Broadcast", &notice_token),
-    ];
+        Field::token("the forwarded token of the Broadcast", &tokens.notice),
+    ])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_key_provider_the_scan_finds_every_protected_field_of_every_pattern_in_the_clear()
+-> Test {
+    let run = Box::pin(run_every_pattern(None)).await?;
+    let seen = [run.observed.held.as_slice(), run.kept.as_slice()].concat();
+
+    let mut not_found = Vec::new();
+    for field in every_field(&run.tokens)? {
+        if sealed_patterns::readable_of(&seen, &field).is_empty() {
+            not_found.push(field.what);
+        }
+    }
+    assert_eq!(
+        not_found,
+        ["the request of the channel"],
+        "the scan finds each field of the encrypting run but the request of the channel, which is the first item of \
+         its up stream and is read out of Redis, and trimmed, when the Responder is handed it"
+    );
+    assert_eq!(run.answer.status, 200, "{}", run.body);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in the order it happens: its calls share the cluster, the Sessions and the held streams"
+)]
+async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_request_result_declared_error_stream_item_metadata_forwarded_token()
+-> Test {
+    let keys = key_file("every-pattern")?;
+    let EveryRun {
+        observed,
+        answer,
+        body,
+        kept,
+        tokens,
+    } = Box::pin(run_every_pattern(Some(&keys))).await?;
+    for id in &observed.ids {
+        assert!(
+            contains(&observed.held, id.as_bytes()),
+            "the scan reads the record of the call {id}"
+        );
+    }
+    let fields = every_field(&tokens)?;
     let mut readable = Vec::new();
     for (when, dump) in [
         ("while every call is in flight", &observed.held),
@@ -1804,7 +1884,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
         observed.vouch_invocation.payload,
         Some(visit(&marked(VOUCH_REQUEST)))
     );
-    assert_eq!(observed.vouch_invocation.forwarded_token, vouch_token);
+    assert_eq!(observed.vouch_invocation.forwarded_token, tokens.vouch);
     assert_eq!(
         observed.vouch_invocation.metadata,
         [(sealed_patterns::METADATA_KEY.to_owned(), marked(VOUCH_NOTE))].into()
@@ -1827,7 +1907,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
         observed.book_invocation.payload,
         Some(booking(&marked(BOOK_REQUEST)).encode_to_vec())
     );
-    assert_eq!(observed.book_invocation.forwarded_token, book_token);
+    assert_eq!(observed.book_invocation.forwarded_token, tokens.book);
     assert_eq!(
         observed.book_invocation.metadata,
         [(sealed_patterns::METADATA_KEY.to_owned(), marked(BOOK_NOTE))].into()
@@ -1874,7 +1954,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
         observed.chat_invocation.payload,
         Some(item(&marked(CHAT_REQUEST)))
     );
-    assert_eq!(observed.chat_invocation.forwarded_token, chat_token);
+    assert_eq!(observed.chat_invocation.forwarded_token, tokens.chat);
     assert_eq!(
         observed.chat_invocation.metadata,
         [(sealed_patterns::METADATA_KEY.to_owned(), marked(CHAT_NOTE))].into()
@@ -1901,7 +1981,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
             .encode_to_vec()
         )
     );
-    assert_eq!(observed.notice_invocation.forwarded_token, notice_token);
+    assert_eq!(observed.notice_invocation.forwarded_token, tokens.notice);
     assert_eq!(
         observed.notice_invocation.metadata,
         [(

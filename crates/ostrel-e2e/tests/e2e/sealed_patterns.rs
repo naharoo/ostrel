@@ -18,6 +18,7 @@ use ostrel_testkit::passport_contract;
 use crate::http_support::{PRIVATE_LISTENER, Web, http_listener};
 use crate::m7_acceptance::{SAMPLED_TRACE, contains, crypto_section, encrypted_window};
 use crate::stream_capability::streaming_billing;
+use crate::stream_invocation::windowed;
 use crate::support::{
     BILLING_PACKAGE, LONGEST_CALL, cluster_with, on_a_manual_clock,
     with_tokens_out_of_reach_of_the_clock,
@@ -165,22 +166,32 @@ pub(crate) struct Contracts {
     pub(crate) notices: Contract,
 }
 
+fn windowed_encrypting(options: &mut OpOptions, encrypting: bool) {
+    if encrypting {
+        encrypted_window(options);
+    } else {
+        windowed(options);
+    }
+}
+
 fn forwarding_token(options: &mut OpOptions) {
     options.forward_token = Some(true);
 }
 
 /// Three nodes on a manual clock whose every op encrypts under the static key provider with the key file `keys`,
-/// serving over gRPC and HTTP, with the contracts of Passports, Bookings, Notices and the streaming billing ops.
+/// or encrypts nothing where there is none, serving over gRPC and HTTP, with the contracts of Passports,
+/// Bookings, Notices and the streaming billing ops.
 pub(crate) async fn cluster_of_every_pattern(
-    keys: &Path,
+    keys: Option<&Path>,
     idp: &Issuer,
 ) -> Result<(Cluster, Contracts), Box<dyn Error>> {
     let mut options = on_a_manual_clock(3);
-    options.extra.options.encrypt_payloads = true;
-    options.extra.sections = vec![
-        crypto_section(keys),
-        "observability:\n  trace_user_attributes: [subject]\n".to_owned(),
-    ];
+    options.extra.options.encrypt_payloads = keys.is_some();
+    options.extra.sections = keys
+        .map(crypto_section)
+        .into_iter()
+        .chain(["observability:\n  trace_user_attributes: [subject]\n".to_owned()])
+        .collect();
     options.extra.auth_lines = user_auth_lines(idp, &["subject"]);
     options.extra.listener_require_client_auth = Some(true);
     options.extra.interference = true;
@@ -191,9 +202,11 @@ pub(crate) async fn cluster_of_every_pattern(
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
     let contracts = Contracts {
         billing: streaming_billing()?
-            .with_op_options("Invoices", "Watch", encrypted_window)?
+            .with_op_options("Invoices", "Watch", |options| {
+                windowed_encrypting(options, keys.is_some());
+            })?
             .with_op_options("Invoices", "Chat", |options| {
-                encrypted_window(options);
+                windowed_encrypting(options, keys.is_some());
                 forwarding_token(options);
             })?,
         forms: Contract::of(forms_contract::DESCRIPTOR_SET)?.with_op_options(
