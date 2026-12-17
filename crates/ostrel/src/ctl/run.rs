@@ -183,7 +183,16 @@ async fn bulk(
     let mut total = 0_u64;
     let mut idle = false;
     loop {
-        let answered = api.call(Method::Post, path, &[], Some(body)).await?;
+        let answered = match api.call(Method::Post, path, &[], Some(body)).await {
+            Ok(answered) => answered,
+            Err(cause) if total > 0 => {
+                return Err(CtlError::BulkInterrupted {
+                    cancelled: total,
+                    cause: Box::new(cause),
+                });
+            }
+            Err(cause) => return Err(cause),
+        };
         let cancelled = answered.get("cancelled").and_then(Value::as_u64);
         let more = answered.get("more").and_then(Value::as_bool);
         let (Some(cancelled), Some(more)) = (cancelled, more) else {

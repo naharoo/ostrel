@@ -39,6 +39,11 @@ pub(crate) enum CtlError {
         "two requests running cancelled no call and the control plane says more remain: stopping instead of asking again"
     )]
     NoProgress,
+    #[error("cancelled {cancelled} calls before the next request failed: {cause}")]
+    BulkInterrupted {
+        cancelled: u64,
+        cause: Box<CtlError>,
+    },
     #[error(
         "the control plane gave the cursor `{}` again: stopping instead of reading the same page again",
         terminal::safe(cursor)
@@ -100,6 +105,7 @@ impl CtlError {
     /// What the process leaves with.
     pub(crate) fn exit(&self) -> Exit {
         match self {
+            Self::BulkInterrupted { cause, .. } => cause.exit(),
             Self::Problem {
                 status: 503,
                 kind: Some(kind),
