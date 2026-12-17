@@ -292,6 +292,8 @@ pub(super) struct OpsPage<'a> {
     pub(super) data: J,
     /// How many ops the cluster has, and in how many contracts, before the filter.
     pub(super) total: usize,
+    /// Whether the cluster has more ops than the UI read.
+    pub(super) truncated: bool,
     pub(super) contracts: usize,
     pub(super) q: String,
     pub(super) invalid_only: bool,
@@ -342,6 +344,7 @@ pub(super) struct RevisionPage<'a> {
     pub(super) shell: Shell,
     pub(super) contract: J,
     pub(super) package: String,
+    pub(super) package_href: String,
     pub(super) number: String,
     pub(super) previous: Option<u32>,
 }
@@ -353,6 +356,7 @@ pub(super) struct DiffPage<'a> {
     pub(super) shell: Shell,
     pub(super) diff: J,
     pub(super) package: String,
+    pub(super) package_href: String,
 }
 
 #[derive(Template)]

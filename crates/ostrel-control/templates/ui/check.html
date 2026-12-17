@@ -3,7 +3,7 @@
 {% block content %}
 <header class="page-head"><nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/ui/contracts">Contracts</a></li><li aria-current="page">Check</li></ol></nav><div class="page-head-row"><div class="page-titles"><h1>Check a contract</h1><p class="page-sub">A dry run: the contract is validated and compared with the latest revision, and nothing is written.</p></div></div></header>
 <section class="panel" aria-labelledby="p-check"><header class="panel-head"><div class="panel-titles"><h2 id="p-check">Descriptor set</h2></div></header><div class="panel-body">
-<form class="form-stack" hx-post="/ui/contracts/check" hx-encoding="multipart/form-data" hx-target="#check-result" hx-swap="innerHTML" method="post" action="/ui/contracts/check" enctype="multipart/form-data">
+<form class="form-stack" hx-post="/ui/contracts/check" hx-encoding="multipart/form-data" hx-target="#check-result" hx-swap="innerHTML" enctype="multipart/form-data">
 <label class="field"><span class="field-label">Package</span><input name="package" placeholder="acme.orders.v1" required></label>
 <label class="field"><span class="field-label">Descriptor set (a <code class="mono">FileDescriptorSet</code>)</span><input type="file" name="descriptor_set" required></label>
 <div class="form-actions"><button type="submit" class="btn btn-primary"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>Check the contract</span></button></div>

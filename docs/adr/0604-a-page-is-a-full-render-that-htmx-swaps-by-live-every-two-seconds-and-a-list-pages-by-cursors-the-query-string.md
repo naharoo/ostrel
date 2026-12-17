@@ -14,3 +14,7 @@ A live page (Overview, a call that has not ended, a calls list that is not only 
 ## Consequences
 
 A poll costs a whole page's reads. A list that changes between two polls can move a row across a page boundary.
+
+## Amendment (round F1)
+
+Where the session has ended, a poll (an `HX-Request`) is answered `200` with `HX-Redirect` to the sign-in page, since a `303` would be followed by the request itself and its sign-in card would replace the live region. A payload the Reveal action shows is put in `#reveal-out`, which is outside `#live`, so the poll does not wipe it. A list the UI reads whole (ops, nodes, listeners) follows its cursors through at most eight pages of 500 and a page tells its reader where the cluster has more.

@@ -14,3 +14,7 @@ Each action is a `POST` of `/ui/...` (cancel, bulk cancel, force removal, contra
 ## Consequences
 
 A result is shown once; reading it again is a reveal again, audited again. The dialogs need the browser's `<dialog>`; where a browser has no invoker commands the product script supplies the two (`show-modal`, `close`).
+
+## Amendment (round F1)
+
+An action reads its body only after its origin, its header token and its role are checked, at most 64 KiB (16 MiB for the contract check, whose descriptor set is the largest thing a form sends); a body over its limit is answered 413 and nothing is done. A form whose token is in its body is read first, at the same limit. The "Cancel matching" dialog says where the `since` window of the list is not applied, since the route cancels by op, client, tenant and state alone.

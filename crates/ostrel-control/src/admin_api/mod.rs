@@ -197,7 +197,7 @@ where
         let in_process = request.extensions().get::<InProcess>().cloned();
         let arrival = Arrival {
             source: state.source.locate(&request),
-            trace: audit::Trace::of(request.headers()),
+            trace: Trace::of(request.headers()),
             surface: audit::SURFACE,
         };
         async move {
@@ -535,7 +535,7 @@ pub(crate) struct InProcess {
 /// Where a request came from, which trace it belongs to and the surface its records name.
 struct Arrival {
     source: Source,
-    trace: audit::Trace,
+    trace: Trace,
     surface: &'static str,
 }
 

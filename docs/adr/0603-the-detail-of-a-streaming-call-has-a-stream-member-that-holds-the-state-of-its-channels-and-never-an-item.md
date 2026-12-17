@@ -14,3 +14,7 @@ Decision 44 has the streaming call page show each channel's last sequence, bytes
 ## Consequences
 
 A streaming call's page costs one Backend read per channel. `bytesSent` is what the channel's accounting holds (`cum_bytes`), not what crossed a network.
+
+## Amendment (round F1)
+
+A streaming call's detail also names `idleTimeoutUs`, the idle timeout of its policy snapshot (absent where the policy sets none), which the call page shows with the channels.

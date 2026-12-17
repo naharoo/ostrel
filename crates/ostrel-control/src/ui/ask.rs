@@ -14,6 +14,9 @@ use super::access::Signed;
 use super::view::J;
 use crate::admin_api::InProcess;
 
+/// How many pages of 500 a list shown whole is followed through.
+const WHOLE_PAGES: usize = 8;
+
 /// What a route answered.
 pub(super) struct Answer {
     pub(super) status: StatusCode,
@@ -110,6 +113,55 @@ impl UiState {
 
     pub(super) async fn get(&self, signed: &Signed, from: &Via, target: &str) -> Answer {
         self.ask(signed, from, Method::GET, target, None).await
+    }
+
+    /// A list the UI shows whole: its pages of at most 500 followed by their cursors, up to `WHOLE_PAGES` of them.
+    /// Where the list goes on past that, the answer still names the `next` cursor, which a page tells its reader.
+    pub(super) async fn get_whole(&self, signed: &Signed, from: &Via, path: &str) -> Answer {
+        let mut cursor: Option<String> = None;
+        let mut combined: Option<Answer> = None;
+        for _ in 0..WHOLE_PAGES {
+            let target = match &cursor {
+                None => format!("{path}?limit=500"),
+                Some(cursor) => format!("{path}?limit=500&cursor={}", super::form::encode(cursor)),
+            };
+            let answer = self.get(signed, from, &target).await;
+            if !answer.is_ok() {
+                return answer;
+            }
+            let next = answer
+                .body
+                .get("next")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let page: Vec<Value> = answer
+                .body
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut so_far = match combined.take() {
+                None => answer,
+                Some(mut so_far) => {
+                    if let Some(Value::Array(items)) = so_far.body.get_mut("items") {
+                        items.extend(page);
+                    }
+                    so_far
+                }
+            };
+            if let Some(object) = so_far.body.as_object_mut() {
+                object.remove("next");
+            }
+            let Some(more) = next else {
+                return so_far;
+            };
+            if let Some(object) = so_far.body.as_object_mut() {
+                object.insert("next".to_owned(), Value::String(more.clone()));
+            }
+            cursor = Some(more);
+            combined = Some(so_far);
+        }
+        combined.unwrap_or_else(|| self.unanswered("the list could not be read"))
     }
 
     fn unanswered(&self, detail: &str) -> Answer {

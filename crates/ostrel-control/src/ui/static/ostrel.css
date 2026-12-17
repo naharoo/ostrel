@@ -276,11 +276,12 @@ main:focus { outline: none; }
 .oc-ok { color: var(--ok-text); background: var(--ok-bg); border-color: var(--ok-line); }
 .oc-bad { color: var(--bad-text); background: var(--bad-bg); border-color: var(--bad-line); }
 .oc-warn { color: var(--warn-text); background: var(--warn-bg); border-color: var(--warn-line); }
-.oc-neutral { color: var(--text-muted); background: var(--surface-2); border-color: var(--border); }
+.oc-neutral, .oc-unknown { color: var(--text-muted); background: var(--surface-2); border-color: var(--border); }
 .st { color: var(--text); background: var(--surface-2); border-color: var(--border); }
 .st-running { color: var(--info-text); background: var(--info-bg); border-color: var(--info-line); }
 .st-queued, .st-backoff, .st-waiting { color: var(--warn-text); background: var(--warn-bg); border-color: var(--warn-line); }
 .st-completed { color: var(--text-muted); }
+.st-unknown { color: var(--text-muted); background: var(--surface-2); border-color: var(--border); }
 .tag {
   display: inline-block; padding: 0 0.45em; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
   font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.5; white-space: nowrap;
@@ -676,3 +677,5 @@ progress { width: 100%; }
 .status-strip .fact { color: var(--text); font-size: var(--fs-sm); }
 .tbl-policy { width: 100%; }
 .tbl-policy td .mono { white-space: normal; overflow-wrap: anywhere; }
+.reveal-region:empty { display: none; }
+.reveal-region { margin-top: var(--sp-5); }

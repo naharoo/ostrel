@@ -9,13 +9,16 @@ use axum::response::Response;
 use ostrel_auth::control::ControlRole;
 use serde_json::{Map, Value};
 
-use super::access::{Signed, Turn};
+use super::access::{CSRF_HEADER, Signed, Turn};
 use super::ask::{Answer, Sent, Via};
 use super::pages::{ActionResult, Repeat, count_of, html};
 use super::{UiState, audit, form};
 
-/// The most an action's body may be: a descriptor set is the largest thing a form sends.
+/// The most the body of a contract check may be: a descriptor set is the largest thing a form sends.
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
+
+/// The most the body of any other action may be: a token, a reason and a few filters.
+const ACTION_BODY_LIMIT: usize = 64 * 1024;
 
 /// A request that passed the token, the origin and the role of its action.
 struct Acted {
@@ -60,8 +63,15 @@ fn respond(signed: Signed, (status, result): (StatusCode, ActionResult)) -> Resp
 }
 
 impl UiState {
-    /// Reads the body of an action's request and holds it to the token, the origin and the role it needs.
-    async fn acted(&self, request: Request, needs: ControlRole) -> Result<Acted, Response> {
+    /// Holds an action's request to the origin, the token and the role it needs, and then reads its body, which is
+    /// at most `limit` bytes. A token in a header and a role are known before the body is read; a form that carries
+    /// its token in its body is read first, at the same limit.
+    async fn acted_within(
+        &self,
+        request: Request,
+        needs: ControlRole,
+        limit: usize,
+    ) -> Result<Acted, Response> {
         let (parts, body) = request.into_parts();
         let bare = Request::from_parts(parts, axum::body::Body::empty());
         let signed = match self.identify(&bare) {
@@ -76,12 +86,28 @@ impl UiState {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_owned();
-        let bytes = axum::body::to_bytes(body, BODY_LIMIT)
-            .await
-            .unwrap_or_default()
-            .to_vec();
+        let too_large = |signed: Signed| {
+            respond(
+                signed,
+                fragment(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "bad",
+                    "Not done",
+                    "The request is larger than this action takes, or could not be read. Nothing was changed.",
+                ),
+            )
+        };
+        let token_in_header = bare.headers().contains_key(CSRF_HEADER);
+        let mut body = Some(body);
+        let mut bytes = Vec::new();
+        if !token_in_header && let Some(body) = body.take() {
+            bytes = match axum::body::to_bytes(body, limit).await {
+                Ok(bytes) => bytes.to_vec(),
+                Err(_unreadable) => return Err(too_large(signed)),
+            };
+        }
         let urlencoded = content_type.starts_with("application/x-www-form-urlencoded");
-        let fields = if urlencoded {
+        let mut fields = if urlencoded {
             form::pairs(&String::from_utf8_lossy(&bytes))
         } else {
             Vec::new()
@@ -116,6 +142,15 @@ impl UiState {
             result.1.needs = Some(needs.name());
             return Err(respond(signed, result));
         }
+        if let Some(body) = body {
+            bytes = match axum::body::to_bytes(body, limit).await {
+                Ok(bytes) => bytes.to_vec(),
+                Err(_unreadable) => return Err(too_large(signed)),
+            };
+            if urlencoded {
+                fields = form::pairs(&String::from_utf8_lossy(&bytes));
+            }
+        }
         Ok(Acted {
             via: self.via(&bare),
             signed,
@@ -124,6 +159,10 @@ impl UiState {
             body: bytes,
             content_type,
         })
+    }
+
+    async fn acted(&self, request: Request, needs: ControlRole) -> Result<Acted, Response> {
+        self.acted_within(request, needs, ACTION_BODY_LIMIT).await
     }
 }
 
@@ -384,7 +423,10 @@ pub(super) async fn delete_contract(state: UiState, request: Request) -> Respons
 }
 
 pub(super) async fn check_contract(state: UiState, request: Request) -> Response {
-    let acted = match state.acted(request, ControlRole::Viewer).await {
+    let acted = match state
+        .acted_within(request, ControlRole::Viewer, BODY_LIMIT)
+        .await
+    {
         Ok(acted) => acted,
         Err(response) => return response,
     };

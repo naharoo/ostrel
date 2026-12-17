@@ -285,23 +285,34 @@ pub(super) fn state_class(state: &str) -> &'static str {
         "BACKOFF" => "st-backoff",
         "WAITING" => "st-waiting",
         "QUEUED" | "ADMITTED" => "st-queued",
-        _other => "st-queued",
+        _unknown => "st-unknown",
     }
 }
 
-/// The tone of the badge of an outcome code.
+/// The tone of the badge of an outcome code; a code this UI does not know is neutral, never the colour of a known one.
 pub(super) fn outcome_tone(code: &str) -> &'static str {
-    match code {
-        "OK" => "oc-ok",
-        "CANCELLED" | "NOT_EXECUTED" => "oc-neutral",
-        "DEADLINE_EXCEEDED" | "RETRIES_EXHAUSTED" | "APP_ERROR" => "oc-warn",
-        _other => "oc-bad",
+    use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+    let Some(known) = OutcomeCode::from_str_name(code) else {
+        return "oc-unknown";
+    };
+    match known {
+        OutcomeCode::Ok => "oc-ok",
+        OutcomeCode::Cancelled | OutcomeCode::Unspecified => "oc-neutral",
+        OutcomeCode::DeadlineExceeded | OutcomeCode::AppError => "oc-warn",
+        OutcomeCode::Rejected
+        | OutcomeCode::Throttled
+        | OutcomeCode::Overloaded
+        | OutcomeCode::NoResponders
+        | OutcomeCode::Unavailable
+        | OutcomeCode::ResponderLost
+        | OutcomeCode::ResponderFailed
+        | OutcomeCode::StreamInterrupted
+        | OutcomeCode::Incomplete
+        | OutcomeCode::IdempotencyConflict
+        | OutcomeCode::ResultExpired
+        | OutcomeCode::Internal => "oc-bad",
     }
 }
-
-#[cfg(test)]
-#[path = "view_test.rs"]
-mod view_test;
 
 /// An id shortened to its first and last characters with an ellipsis between, as the reference shows a trace.
 fn short_id_middle(id: &str) -> String {
@@ -332,23 +343,5 @@ fn span_text(micros: i64) -> String {
 }
 
 #[cfg(test)]
-mod span_tests {
-    use super::*;
-
-    #[test]
-    fn a_span_is_told_in_milliseconds_seconds_or_minutes() {
-        assert_eq!(span_text(250_000), "250 ms");
-        assert_eq!(span_text(5_000_000), "5 s");
-        assert_eq!(span_text(60_000_000), "1 min");
-        assert_eq!(span_text(125_000_000), "2 min 5 s");
-    }
-
-    #[test]
-    fn a_trace_id_is_shortened_to_its_ends() {
-        assert_eq!(
-            short_id_middle("0af7651916cd43dd8448eb211c80319c"),
-            "0af765…319c"
-        );
-        assert_eq!(short_id_middle("abc"), "abc");
-    }
-}
+#[path = "view_test.rs"]
+mod view_test;

@@ -21,9 +21,6 @@ use super::pages::{
 use super::view::J;
 use super::{UiState, audit, form};
 
-/// The most of a list the UI reads at once for a table that is not paged and for a menu.
-const WHOLE: &str = "limit=500";
-
 /// What every page's chrome is told from: the counts and the ops, which feed the rail's badges.
 pub(super) struct Chrome {
     pub(super) counts: J,
@@ -82,9 +79,7 @@ impl UiState {
     /// The counts and the ops, once per page, and what the rail's badges make of them.
     pub(super) async fn chrome(&self, signed: &Signed, request: &Via) -> Chrome {
         let counts = self.get(signed, request, "/api/v1/counts").await;
-        let ops = self
-            .get(signed, request, &format!("/api/v1/ops?{WHOLE}"))
-            .await;
+        let ops = self.get_whole(signed, request, "/api/v1/ops").await;
         let (counts, ops) = (counts.j(), ops.j());
         let badges = Badges {
             queued: u64::try_from(counts.at("totals").n("queueDepth")).unwrap_or(0),
@@ -428,9 +423,7 @@ pub(super) async fn ops(state: UiState, request: Request) -> Response {
     };
     let via = state.via(&request);
     let chrome = state.chrome(&signed, &via).await;
-    let answer = state
-        .get(&signed, &via, &format!("/api/v1/ops?{WHOLE}"))
-        .await;
+    let answer = state.get_whole(&signed, &via, "/api/v1/ops").await;
     if !answer.is_ok() {
         return state.problem(signed, "Ops", &answer);
     }
@@ -448,6 +441,7 @@ pub(super) async fn ops(state: UiState, request: Request) -> Response {
     let page = OpsPage {
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/ops", chrome.badges),
+        truncated: all.has("next"),
         total: all.list("items").len(),
         contracts: all.distinct_in_items("contract"),
         q,
@@ -592,6 +586,7 @@ pub(super) async fn revision(state: UiState, request: Request) -> Response {
     let [package, "revisions", number] = parts.as_slice() else {
         return not_found(&state, signed);
     };
+    let (package, number) = (form::decode_segment(package), form::decode_segment(number));
     let chrome = state.chrome(&signed, &via).await;
     let answer = state
         .get(
@@ -599,8 +594,8 @@ pub(super) async fn revision(state: UiState, request: Request) -> Response {
             &via,
             &format!(
                 "/api/v1/contracts/{}/revisions/{}",
-                form::encode(package),
-                form::encode(number)
+                form::encode(&package),
+                form::encode(&number)
             ),
         )
         .await;
@@ -611,9 +606,10 @@ pub(super) async fn revision(state: UiState, request: Request) -> Response {
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/contracts", chrome.badges),
         contract: answer.j(),
-        package: (*package).to_owned(),
-        number: (*number).to_owned(),
+        package_href: form::encode(&package),
         previous: number.parse::<u32>().ok().filter(|n| *n > 1).map(|n| n - 1),
+        package,
+        number,
     };
     signed.answer(html(StatusCode::OK, &page))
 }
@@ -651,6 +647,7 @@ pub(super) async fn diff(state: UiState, request: Request) -> Response {
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/contracts", chrome.badges),
         diff: answer.j(),
+        package_href: form::encode(&package),
         package,
     };
     signed.answer(html(StatusCode::OK, &page))
@@ -747,15 +744,11 @@ pub(super) async fn nodes(state: UiState, request: Request) -> Response {
     };
     let via = state.via(&request);
     let chrome = state.chrome(&signed, &via).await;
-    let nodes = state
-        .get(&signed, &via, &format!("/api/v1/nodes?{WHOLE}"))
-        .await;
+    let nodes = state.get_whole(&signed, &via, "/api/v1/nodes").await;
     if !nodes.is_ok() {
         return state.problem(signed, "Nodes", &nodes);
     }
-    let listeners = state
-        .get(&signed, &via, &format!("/api/v1/listeners?{WHOLE}"))
-        .await;
+    let listeners = state.get_whole(&signed, &via, "/api/v1/listeners").await;
     let page = NodesPage {
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/nodes", chrome.badges),

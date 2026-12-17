@@ -133,3 +133,20 @@ fn every_outcome_code_of_the_wire_has_a_tone_of_its_own_kind() {
     assert_eq!(outcome_tone("CANCELLED"), "oc-neutral");
     assert_eq!(outcome_tone("APP_ERROR"), "oc-warn");
 }
+
+#[test]
+fn a_span_is_told_in_milliseconds_seconds_or_minutes() {
+    assert_eq!(span_text(250_000), "250 ms");
+    assert_eq!(span_text(5_000_000), "5 s");
+    assert_eq!(span_text(60_000_000), "1 min");
+    assert_eq!(span_text(125_000_000), "2 min 5 s");
+}
+
+#[test]
+fn a_trace_id_is_shortened_to_its_ends() {
+    assert_eq!(
+        short_id_middle("0af7651916cd43dd8448eb211c80319c"),
+        "0af765…319c"
+    );
+    assert_eq!(short_id_middle("abc"), "abc");
+}

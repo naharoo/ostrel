@@ -238,7 +238,11 @@ async fn the_contract_check_form_is_for_the_page_that_runs_scripts_and_has_no_po
         "{}",
         page.body
     );
-    assert!(!page.body.contains("method=\"post\""), "{}", page.body);
+    assert!(
+        !page.body.contains("action=\"/ui/contracts/check\""),
+        "{}",
+        page.body
+    );
 }
 
 #[tokio::test]

@@ -59,6 +59,9 @@ struct CallDetailBody {
     traceparent: String,
     caller_node: String,
     stop_grace_us: u64,
+    /// How long a streaming call may be idle before it ends; none for any other call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idle_timeout_us: Option<u64>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pinned_group: String,
     admitted_at_unix_us: i64,
@@ -417,7 +420,7 @@ impl From<CallRecord> for CallDetailBody {
             revision,
             content_hash,
             exchange_pattern,
-            policy: _,
+            policy,
             tenant,
             scope,
             client_id,
@@ -463,6 +466,11 @@ impl From<CallRecord> for CallDetailBody {
             traceparent,
             caller_node,
             stop_grace_us: stop_grace_ms.saturating_mul(1000),
+            idle_timeout_us: policy
+                .and_then(|policy| policy.stream)
+                .map(|stream| stream.idle_timeout_ms)
+                .filter(|idle_timeout_ms| *idle_timeout_ms > 0)
+                .map(|idle_timeout_ms| idle_timeout_ms.saturating_mul(1000)),
             pinned_group,
             admitted_at_unix_us: admitted_at.unix_micros(),
             deadline_unix_us: deadline.unix_micros(),

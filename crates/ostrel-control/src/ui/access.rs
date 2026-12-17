@@ -12,7 +12,7 @@ use super::pages::{NoRolePage, RefusedPage, html};
 use super::{Inner, Mode, UiState, audit, form, redirect, with_cookies};
 
 const DEV_SUBJECT: &str = "dev";
-const CSRF_HEADER: &str = "x-csrf-token";
+pub(super) const CSRF_HEADER: &str = "x-csrf-token";
 
 /// A person signed in, as the request shows them.
 pub(super) struct Signed {
@@ -149,11 +149,13 @@ impl UiState {
                     .path_and_query()
                     .map_or(super::HOME, |target| target.as_str());
                 let cause = if ended { "error=session_ended&" } else { "" };
-                let response = redirect(&format!(
-                    "{}?{cause}return={}",
-                    super::SIGN_IN,
-                    form::encode(to)
-                ));
+                let target = format!("{}?{cause}return={}", super::SIGN_IN, form::encode(to));
+                let polled = request.headers().contains_key("hx-request");
+                let response = if polled {
+                    htmx_redirect(&target)
+                } else {
+                    redirect(&target)
+                };
                 with_cookies(response, clear.then(|| self.ends(self.session_cookie())))
             }
             Turn::NoRole { subject, .. } => {
@@ -234,4 +236,14 @@ impl UiState {
             Some(_) => None,
         }
     }
+}
+
+/// What an htmx request is answered where its session is gone: the whole page goes to `target`, since a 303 would
+/// be followed by the request itself and its answer would replace a region of the page with a sign-in card.
+fn htmx_redirect(target: &str) -> Response {
+    let mut response = Response::new(axum::body::Body::empty());
+    if let Ok(value) = HeaderValue::from_str(target) {
+        response.headers_mut().insert("hx-redirect", value);
+    }
+    response
 }

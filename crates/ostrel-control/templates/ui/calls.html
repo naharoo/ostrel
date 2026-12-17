@@ -25,6 +25,7 @@
 <form class="dlg-form" hx-post="/ui/calls/cancel" hx-target="#bulk-result" hx-swap="innerHTML">
 <h2 id="dlg-bulk-title" class="dlg-title">Cancel every call that matches?</h2>
 <p class="dlg-text">Every call the filter below matches will be cancelled with the reason you give, up to the cap of one request. The count and whether more remain are shown, and the request can be repeated.</p>
+{% if !filter.since.is_empty() %}<p class="callout callout-warn" role="note">The time window ({{ filter.since }}) is not applied: every call this filter matches is cancelled, however long ago it was admitted.</p>{% endif %}
 <dl class="kv kv-compact"><div class="kv-row"><dt>Op</dt><dd><span class="mono">{{ filter.op }}</span></dd></div><div class="kv-row"><dt>State</dt><dd><span class="mono">{{ filter.state }}</span></dd></div><div class="kv-row"><dt>Tenant</dt><dd><span class="mono">{{ filter.tenant }}</span></dd></div><div class="kv-row"><dt>Client</dt><dd><span class="mono">{{ filter.client_id }}</span></dd></div></dl>
 <input type="hidden" name="op" value="{{ filter.op }}"><input type="hidden" name="state" value="{{ filter.state }}"><input type="hidden" name="tenant" value="{{ filter.tenant }}"><input type="hidden" name="client_id" value="{{ filter.client_id }}">
 <label class="field"><span class="field-label">Reason (recorded in the audit log)</span><textarea name="reason" rows="3" maxlength="256" required></textarea></label>
