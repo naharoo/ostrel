@@ -573,6 +573,7 @@ pub fn login_discovery(auth: &AuthConfig) -> Option<LoginDiscovery> {
         issuer: issuer.issuer.clone(),
         client_id: cli.client_id.clone(),
         scopes: cli.scopes.clone(),
+        audience: cli.audience.clone(),
     })
 }
 

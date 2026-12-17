@@ -234,6 +234,10 @@ pub struct ControlCliLogin {
     /// The scopes the device authorization asks for.
     #[serde(default = "default_cli_scopes")]
     pub scopes: Vec<String>,
+    /// The audience an issuer takes as a request parameter (Auth0's `audience`), which the CLI sends with the
+    /// device authorization or the authorization request. Absent where the audience comes with a scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
 }
 
 fn default_cli_scopes() -> Vec<String> {

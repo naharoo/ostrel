@@ -115,6 +115,9 @@ fn check_control(control: &ControlAuthConfig, report: &mut Report) {
             control.cli.as_ref().map(|cli| &cli.issuer),
         ),
     ];
+    if let Some(audience) = control.cli.as_ref().and_then(|cli| cli.audience.as_deref()) {
+        report.non_empty("auth.control.cli.audience", audience);
+    }
     for (key, issuer) in logins {
         if let Some(issuer) = issuer
             && !issuers.contains(issuer)
