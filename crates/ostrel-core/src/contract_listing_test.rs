@@ -226,7 +226,10 @@ async fn a_contract_found_by_its_package_carries_the_source_of_its_latest_revisi
     let proto = found.proto.expect("the source of the revision is rendered");
     assert!(proto.starts_with("syntax = \"proto3\";\n"), "{proto}");
     assert!(proto.contains("package acme.orders.v1;"), "{proto}");
-    assert!(proto.contains("  rpc Create(CreateOrder) returns (Order);"), "{proto}");
+    assert!(
+        proto.contains("  rpc Create(CreateOrder) returns (Order);"),
+        "{proto}"
+    );
     assert!(!proto.contains("rpc Legacy"), "{proto}");
 }
 
@@ -240,7 +243,10 @@ async fn a_revision_found_by_its_number_carries_the_source_of_that_revision() {
         .unwrap();
 
     let proto = older.proto.expect("the source of the revision is rendered");
-    assert!(proto.contains("rpc Legacy(CreateOrder) returns (Order)"), "{proto}");
+    assert!(
+        proto.contains("rpc Legacy(CreateOrder) returns (Order)"),
+        "{proto}"
+    );
     assert!(proto.contains("option deprecated = true;"), "{proto}");
 }
 

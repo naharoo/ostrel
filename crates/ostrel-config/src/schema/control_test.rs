@@ -113,7 +113,9 @@ fn a_trusted_proxy_that_is_not_a_network_is_refused_naming_what_is_expected() {
     let error = section_error::<ControlConfig>("trusted_proxies: [10.0.0.0]\n");
 
     assert!(
-        error.message().contains("has no prefix length; expected an IP network such as 10.0.0.0/8"),
+        error
+            .message()
+            .contains("has no prefix length; expected an IP network such as 10.0.0.0/8"),
         "{}",
         error.message()
     );
