@@ -110,6 +110,15 @@ struct Seen {
     refused: Option<TlsUnusable>,
 }
 
+/// Clears the flag of a look that is going on when it is dropped, however the look ended.
+struct GoingOn<'a>(&'a AtomicBool);
+
+impl Drop for GoingOn<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// What a look at the files of a [`Reloadable`] came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reload {
@@ -191,8 +200,9 @@ impl Reloadable {
         if self.shared.looking.swap(true, Ordering::AcqRel) {
             return None;
         }
+        let _going_on = GoingOn(&self.shared.looking);
         let looked = look();
-        self.shared.looking.store(false, Ordering::Release);
+        drop(_going_on);
         let _before = self.shared.looks.fetch_add(1, Ordering::AcqRel);
         Some(looked)
     }

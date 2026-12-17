@@ -599,7 +599,14 @@ fn on_blocking_thread(
     look: impl FnOnce() -> Option<Reload> + Send + 'static,
 ) -> tokio::task::JoinHandle<Option<Reload>> {
     let logging = tracing::dispatcher::get_default(Clone::clone);
-    tokio::task::spawn_blocking(move || tracing::dispatcher::with_default(&logging, look))
+    tokio::task::spawn_blocking(move || {
+        tracing::dispatcher::with_default(&logging, || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(look)).unwrap_or_else(|_panic| {
+                tracing::error!("a look at the TLS files of a port panicked; the port keeps the material it serves");
+                None
+            })
+        })
+    })
 }
 
 /// How the connections of a port speak HTTP: the streams HTTP/2 allows, the PING that ends a silent peer and
