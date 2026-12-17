@@ -48,6 +48,7 @@ prost = { workspace = true }
 prost-types = { workspace = true }
 protox = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
+ring = { workspace = true }
 rustls = { workspace = true, features = ["ring", "tls12"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -66,7 +67,6 @@ mimalloc = { workspace = true }
 [dev-dependencies]
 ostrel-sdk = { path = "../ostrel-sdk" }
 rcgen = { workspace = true }
-ring = { workspace = true }
 serde-saphyr = { workspace = true }
 tempfile = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }

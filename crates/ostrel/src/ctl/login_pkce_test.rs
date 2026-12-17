@@ -54,12 +54,17 @@ impl Browser for Person {
                 vec![back.replace("state=", "state=forged-")]
             }
             Does::AsksForTheIconFirst => {
-                let origin = back.split_once("/callback").map_or("", |(origin, _rest)| origin);
+                let origin = back
+                    .split_once("/callback")
+                    .map_or("", |(origin, _rest)| origin);
                 vec![format!("{origin}/favicon.ico"), back]
             }
             Does::ReturnsNoCode => {
-                let origin = back.split_once("/callback").map_or("", |(origin, _rest)| origin);
-                vec![format!("{origin}/callback?state=whatever")]
+                let origin = back
+                    .split_once("/callback")
+                    .map_or("", |(origin, _rest)| origin);
+                let state = query_of(&back)["state"].clone();
+                vec![format!("{origin}/callback?state={state}")]
             }
         };
         tokio::spawn(async move {
@@ -128,18 +133,28 @@ async fn an_issuer_without_the_device_grant_is_logged_in_to_by_the_code_flow_wit
 
     let (ran, person) = login_as(&issuer, &control, &home, Does::SignsIn).await;
 
-    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Ok, format!("logged in to {}\n", control.url).as_str()));
+    assert_eq!(
+        (ran.exit, ran.out.as_str()),
+        (Exit::Ok, format!("logged in to {}\n", control.url).as_str())
+    );
     let opened = person.opened();
     assert_eq!(opened.len(), 1);
     let query = query_of(&opened[0]);
-    assert!(opened[0].starts_with(&format!("{}/authorize?", issuer.issuer())), "{}", opened[0]);
+    assert!(
+        opened[0].starts_with(&format!("{}/authorize?", issuer.issuer())),
+        "{}",
+        opened[0]
+    );
     assert_eq!(query["response_type"], "code");
     assert_eq!(query["client_id"], CLIENT);
     assert_eq!(query["scope"], "openid offline_access");
     assert_eq!(query["code_challenge_method"], "S256");
     assert!(query["code_challenge"].len() >= 43, "{query:?}");
     assert!(query["state"].len() >= 22, "{query:?}");
-    assert!(query["redirect_uri"].starts_with("http://127.0.0.1:"), "{query:?}");
+    assert!(
+        query["redirect_uri"].starts_with("http://127.0.0.1:"),
+        "{query:?}"
+    );
     assert!(query["redirect_uri"].ends_with("/callback"), "{query:?}");
     assert!(!query.contains_key("audience"), "{query:?}");
     let exchanged = issuer.token_requests();
@@ -150,13 +165,17 @@ async fn an_issuer_without_the_device_grant_is_logged_in_to_by_the_code_flow_wit
     assert!(exchanged[0].form["code_verifier"].len() >= 43);
     let login = store(&home).find(&control.url).unwrap().unwrap();
     assert_eq!(login.access.bearer(), "fake-access-token");
-    assert_eq!(login.refresh.as_ref().map(RefreshToken::secret), Some("fake-refresh-token"));
+    assert_eq!(
+        login.refresh.as_ref().map(RefreshToken::secret),
+        Some("fake-refresh-token")
+    );
     assert_eq!(login.issuer, issuer.issuer());
     assert_eq!(login.expires_at_unix, Some(NOW_UNIX + 300));
 }
 
 #[tokio::test]
-async fn the_login_says_which_server_and_issuer_and_prints_the_address_whether_or_not_a_browser_opens() {
+async fn the_login_says_which_server_and_issuer_and_prints_the_address_whether_or_not_a_browser_opens()
+ {
     let issuer = issuer().await;
     let control = control_naming(&issuer, None).await;
     let home = tempfile::tempdir().unwrap();
@@ -176,7 +195,8 @@ async fn the_login_says_which_server_and_issuer_and_prints_the_address_whether_o
 }
 
 #[tokio::test]
-async fn the_address_the_issuer_sends_the_browser_to_is_the_loopback_of_this_machine_and_only_that() {
+async fn the_address_the_issuer_sends_the_browser_to_is_the_loopback_of_this_machine_and_only_that()
+{
     let issuer = issuer().await;
     let control = control_naming(&issuer, None).await;
     let home = tempfile::tempdir().unwrap();
@@ -201,7 +221,10 @@ async fn an_audience_the_control_plane_names_goes_with_the_authorization_request
     let (ran, person) = login_as(&issuer, &control, &home, Does::SignsIn).await;
 
     assert_eq!(ran.exit, Exit::Ok);
-    assert_eq!(query_of(&person.opened()[0])["audience"], "https://ostrel.acme.example/api");
+    assert_eq!(
+        query_of(&person.opened()[0])["audience"],
+        "https://ostrel.acme.example/api"
+    );
 }
 
 #[tokio::test]
@@ -226,7 +249,11 @@ async fn a_person_who_denies_the_login_at_the_issuer_ends_it_and_nothing_is_cach
     let (ran, _person) = login_as(&issuer, &control, &home, Does::SignsIn).await;
 
     assert_eq!(ran.exit, Exit::Failed);
-    assert!(ran.err.ends_with("the login was denied at the issuer\n"), "{}", ran.err);
+    assert!(
+        ran.err.ends_with("the login was denied at the issuer\n"),
+        "{}",
+        ran.err
+    );
     assert_eq!(issuer.token_requests().len(), 0);
     assert!(store(&home).find(&control.url).unwrap().is_none());
 }
@@ -241,7 +268,9 @@ async fn a_callback_that_carries_another_state_ends_the_login_and_exchanges_no_c
 
     assert_eq!(ran.exit, Exit::Failed);
     assert!(
-        ran.err.ends_with("the browser came back with a state this login did not send: nothing was exchanged\n"),
+        ran.err.ends_with(
+            "the browser came back with a state this login did not send: nothing was exchanged\n"
+        ),
         "{}",
         ran.err
     );
@@ -259,7 +288,12 @@ async fn a_callback_with_no_code_and_no_error_ends_the_login() {
 
     assert_eq!(person.opened().len(), 1);
     assert_eq!(ran.exit, Exit::Failed);
-    assert!(ran.err.ends_with("the browser came back with no code and no error\n"), "{}", ran.err);
+    assert!(
+        ran.err
+            .ends_with("the browser came back with no code and no error\n"),
+        "{}",
+        ran.err
+    );
 }
 
 #[tokio::test]
@@ -272,12 +306,18 @@ async fn a_code_the_token_endpoint_refuses_is_refused_by_the_issuers_reason() {
     let (ran, _person) = login_as(&issuer, &control, &home, Does::SignsIn).await;
 
     assert_eq!(ran.exit, Exit::Failed);
-    assert!(ran.err.ends_with("the issuer refused the login: invalid_grant\n"), "{}", ran.err);
+    assert!(
+        ran.err
+            .ends_with("the issuer refused the login: invalid_grant\n"),
+        "{}",
+        ran.err
+    );
     assert!(store(&home).find(&control.url).unwrap().is_none());
 }
 
 #[tokio::test]
-async fn an_authorization_endpoint_that_is_plain_http_to_another_machine_is_refused_before_a_browser_opens() {
+async fn an_authorization_endpoint_that_is_plain_http_to_another_machine_is_refused_before_a_browser_opens()
+ {
     let issuer = ScriptedControl::start_with(|url| {
         vec![Answer::json(
             200,
@@ -317,7 +357,9 @@ async fn an_audience_the_control_plane_names_goes_with_the_device_authorization_
         "{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\",\"audience\":\"https://ostrel.acme.example/api\"}}",
         issuer.url
     );
-    let control = ScriptedControl::start_by_path(|_url| vec![("/api/v1/login", Answer::json(200, &named))]).await;
+    let control =
+        ScriptedControl::start_by_path(|_url| vec![("/api/v1/login", Answer::json(200, &named))])
+            .await;
     let home = tempfile::tempdir().unwrap();
 
     let ran = ctl(
@@ -345,7 +387,9 @@ async fn a_discovery_whose_audience_is_not_text_is_refused_by_the_field() {
         "{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\",\"audience\":7}}",
         issuer.url
     );
-    let control = ScriptedControl::start_by_path(|_url| vec![("/api/v1/login", Answer::json(200, &named))]).await;
+    let control =
+        ScriptedControl::start_by_path(|_url| vec![("/api/v1/login", Answer::json(200, &named))])
+            .await;
     let home = tempfile::tempdir().unwrap();
 
     let ran = ctl(
@@ -355,5 +399,8 @@ async fn a_discovery_whose_audience_is_not_text_is_refused_by_the_field() {
     .await;
 
     assert_eq!(ran.exit, Exit::Failed);
-    assert_eq!(ran.err, "the issuer's login discovery answer has no `audience`\n");
+    assert_eq!(
+        ran.err,
+        "the issuer's login discovery answer has no `audience`\n"
+    );
 }

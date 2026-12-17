@@ -575,11 +575,15 @@ fn cli_authorize_url(issuer: &FakeOidcIssuer, redirect: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_client_registered_on_a_loopback_address_is_sent_back_to_whatever_port_the_cli_listens_on() {
+async fn a_client_registered_on_a_loopback_address_is_sent_back_to_whatever_port_the_cli_listens_on()
+ {
     let issuer = cli_issuer().await;
 
     let response = browser()
-        .get(cli_authorize_url(&issuer, "http://127.0.0.1:43211/callback"))
+        .get(cli_authorize_url(
+            &issuer,
+            "http://127.0.0.1:43211/callback",
+        ))
         .send()
         .await
         .unwrap();
@@ -614,7 +618,8 @@ async fn a_loopback_registration_does_not_admit_another_host_path_or_a_port_that
 }
 
 #[tokio::test]
-async fn the_code_of_a_loopback_login_is_exchanged_by_a_public_client_for_tokens_with_a_refresh_token() {
+async fn the_code_of_a_loopback_login_is_exchanged_by_a_public_client_for_tokens_with_a_refresh_token()
+ {
     let issuer = cli_issuer().await;
     let redirect = "http://127.0.0.1:43211/callback";
     let response = browser()

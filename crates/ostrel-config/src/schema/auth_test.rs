@@ -244,7 +244,10 @@ fn control_cli_login_reads_its_audience() {
         "issuer: corp\nclient_id: ostrel-cli\naudience: https://ostrel.acme.example/api\n",
     );
 
-    assert_eq!(cli.audience.as_deref(), Some("https://ostrel.acme.example/api"));
+    assert_eq!(
+        cli.audience.as_deref(),
+        Some("https://ostrel.acme.example/api")
+    );
 }
 
 #[test]

@@ -537,7 +537,9 @@ fn redirect_allowed(registered: &str, asked: &str) -> bool {
 
 fn revoke(state: &mut State, request: &Request) -> Reply {
     let form = parse_pairs(&String::from_utf8_lossy(&request.body));
-    state.revocations.push(RevocationRequest { form: form.clone() });
+    state
+        .revocations
+        .push(RevocationRequest { form: form.clone() });
     if let Some(status) = state.refuse_next_revocation.take() {
         return Reply::text(status, "the fake issuer was told to refuse this revocation");
     }

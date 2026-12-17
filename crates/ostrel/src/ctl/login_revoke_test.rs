@@ -60,11 +60,19 @@ async fn logout_revokes_the_refresh_token_at_the_issuer_and_forgets_the_login() 
     let issuer = issuer().await;
     let control = control_naming(&issuer.issuer()).await;
     let home = tempfile::tempdir().unwrap();
-    let store = logged_in(&home, &control.url, &issuer.issuer(), Some("fake-refresh-token"));
+    let store = logged_in(
+        &home,
+        &control.url,
+        &issuer.issuer(),
+        Some("fake-refresh-token"),
+    );
 
     let ran = logout(&control, &home).await;
 
-    assert_eq!((ran.exit, ran.out.as_str(), ran.err.as_str()), (Exit::Ok, "", ""));
+    assert_eq!(
+        (ran.exit, ran.out.as_str(), ran.err.as_str()),
+        (Exit::Ok, "", "")
+    );
     let asked = issuer.revocation_requests();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].form["token"], "fake-refresh-token");
@@ -82,7 +90,10 @@ async fn a_login_with_no_refresh_token_has_nothing_long_lived_to_revoke_and_asks
 
     let ran = logout(&control, &home).await;
 
-    assert_eq!((ran.exit, ran.out.as_str(), ran.err.as_str()), (Exit::Ok, "", ""));
+    assert_eq!(
+        (ran.exit, ran.out.as_str(), ran.err.as_str()),
+        (Exit::Ok, "", "")
+    );
     assert_eq!(issuer.revocation_requests().len(), 0);
     assert_eq!(control.seen().len(), 0);
     assert!(store.find(&control.url).unwrap().is_none());
@@ -94,7 +105,12 @@ async fn a_revocation_the_issuer_refuses_still_forgets_the_login_says_so_and_fai
     issuer.refuse_next_revocation(503);
     let control = control_naming(&issuer.issuer()).await;
     let home = tempfile::tempdir().unwrap();
-    let store = logged_in(&home, &control.url, &issuer.issuer(), Some("fake-refresh-token"));
+    let store = logged_in(
+        &home,
+        &control.url,
+        &issuer.issuer(),
+        Some("fake-refresh-token"),
+    );
 
     let ran = logout(&control, &home).await;
 
@@ -130,7 +146,8 @@ async fn an_issuer_that_cannot_be_reached_leaves_the_login_forgotten_and_says_so
 }
 
 #[tokio::test]
-async fn a_control_plane_that_cannot_say_who_the_issuer_is_leaves_the_login_forgotten_and_says_so() {
+async fn a_control_plane_that_cannot_say_who_the_issuer_is_leaves_the_login_forgotten_and_says_so()
+{
     let control = ScriptedControl::start_by_path(|_url| {
         vec![(
             "/api/v1/login",
@@ -218,7 +235,12 @@ async fn a_revocation_endpoint_that_is_plain_http_to_another_machine_is_not_sent
     let ran = logout(&control, &home).await;
 
     assert_eq!(ran.exit, Exit::Failed);
-    assert!(ran.err.contains("the endpoint `http://idp.example/revoke` is not https"), "{}", ran.err);
+    assert!(
+        ran.err
+            .contains("the endpoint `http://idp.example/revoke` is not https"),
+        "{}",
+        ran.err
+    );
     assert_eq!(issuer.seen().len(), 1);
     assert!(store.find(&control.url).unwrap().is_none());
 }
@@ -229,7 +251,12 @@ async fn the_refresh_token_is_never_in_what_logout_prints() {
     issuer.refuse_next_revocation(500);
     let control = control_naming(&issuer.issuer()).await;
     let home = tempfile::tempdir().unwrap();
-    logged_in(&home, &control.url, &issuer.issuer(), Some("secret-refresh-value"));
+    logged_in(
+        &home,
+        &control.url,
+        &issuer.issuer(),
+        Some("secret-refresh-value"),
+    );
 
     let ran = logout(&control, &home).await;
 

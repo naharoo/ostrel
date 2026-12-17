@@ -6,7 +6,11 @@ use serde_json::{Value, json};
 
 use crate::support::{Test, node_binary};
 
-async fn rpc(node: &DevNode, method: &str, params: Value) -> Result<Value, Box<dyn std::error::Error>> {
+async fn rpc(
+    node: &DevNode,
+    method: &str,
+    params: Value,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let answer = reqwest::Client::new()
         .post(format!("{}/mcp", node.control_url()))
         .header("accept", "application/json, text/event-stream")
@@ -42,7 +46,12 @@ async fn a_dev_node_lists_the_read_tools_and_offers_no_payload_push_or_cancel() 
 async fn a_dev_node_answers_a_read_tool_and_refuses_the_cancel_by_name() -> Test {
     let node = DevNode::start(&node_binary()).await?;
 
-    let called = rpc(&node, "tools/call", json!({"name": "list_calls", "arguments": {}})).await?;
+    let called = rpc(
+        &node,
+        "tools/call",
+        json!({"name": "list_calls", "arguments": {}}),
+    )
+    .await?;
     let cancelled = rpc(
         &node,
         "tools/call",
@@ -50,7 +59,11 @@ async fn a_dev_node_answers_a_read_tool_and_refuses_the_cancel_by_name() -> Test
     )
     .await?;
 
-    assert_eq!(called["result"]["structuredContent"]["items"], json!([]), "{called}");
+    assert_eq!(
+        called["result"]["structuredContent"]["items"],
+        json!([]),
+        "{called}"
+    );
     assert_eq!(cancelled["result"]["isError"], json!(true));
     assert_eq!(
         cancelled["result"]["content"][0]["text"],
