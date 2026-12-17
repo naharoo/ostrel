@@ -781,3 +781,100 @@ async fn a_cancel_of_a_finished_call_a_party_may_not_attach_to_answers_how_it_en
         })
     );
 }
+
+const SMALL_LISTENER: u64 = 4 * 1024;
+
+/// A finished Broadcast of two branches that each answered 3 KiB: together over a listener of 4 KiB.
+fn finished_broadcast_over_a_small_listener() -> CallLookup {
+    let branch = |group: &str| ostrel_proto::ostrel::gateway::v1::BranchResult {
+        group: group.to_owned(),
+        outcome: Some(ok_outcome()),
+        payload: vec![7; 3 * 1024],
+    };
+    CallLookup::Finished {
+        op: op(),
+        cancel_requested: false,
+        finished: Finished {
+            outcome: ok_outcome(),
+            response: Vec::new().into(),
+            branches: vec![branch("east"), branch("west")],
+        },
+    }
+}
+
+fn small_service(node: &FakeNode) -> GatewayService {
+    node.service_authenticating(crate::gateway::test_support::authentication_limited_to(
+        ostrel_config::ByteSize::from_bytes(SMALL_LISTENER),
+    ))
+}
+
+fn assert_told_too_large(status: &CallStatus) {
+    assert!(
+        prost::Message::encoded_len(status) <= usize::try_from(SMALL_LISTENER).expect("fits"),
+        "the status fits the largest message of the listener: {} bytes",
+        prost::Message::encoded_len(status)
+    );
+    let outcome = status.outcome.as_ref().expect("an outcome");
+    assert_eq!(
+        (outcome.code(), outcome.detail_code.as_str()),
+        (OutcomeCode::ResponderFailed, "PAYLOAD_TOO_LARGE")
+    );
+    assert_eq!(
+        status
+            .branches
+            .iter()
+            .map(|branch| (branch.group.as_str(), branch.payload.len()))
+            .collect::<Vec<_>>(),
+        vec![("east", 0), ("west", 0)],
+        "each branch keeps its outcome and tells no payload"
+    );
+}
+
+#[tokio::test]
+async fn a_status_read_of_a_broadcast_whose_branches_together_pass_the_largest_message_tells_how_it_ended_and_not_the_branches()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_look_up(Ok(finished_broadcast_over_a_small_listener()));
+
+    let status = small_service(&node)
+        .get_call(
+            authenticated(GetCallRequest {
+                call_id: call_id.to_string(),
+                include_result: true,
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("the status is answered")
+        .into_inner();
+
+    assert_told_too_large(&status);
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_broadcast_whose_branches_together_pass_the_largest_message_answers_how_it_ended_and_not_the_branches()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_stopping(call_id)))
+        .will_look_up_after_cancel(Ok(CancelAnswer::Status(
+            finished_broadcast_over_a_small_listener(),
+        )));
+
+    let answer = small_service(&node)
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "no longer needed".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("the cancel is answered")
+        .into_inner();
+
+    assert_told_too_large(&answer.status.expect("a status"));
+}

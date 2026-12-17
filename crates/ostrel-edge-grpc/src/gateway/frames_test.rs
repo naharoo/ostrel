@@ -353,6 +353,31 @@ fn a_broadcast_final_over_the_largest_message_ends_responder_failed_with_the_out
 }
 
 #[test]
+fn a_final_whose_outcomes_of_branches_alone_pass_the_largest_message_tells_the_outcome_of_the_call_and_no_branch()
+ {
+    let finished = broadcast_of(&["east", "west", "north"], 400);
+    let whole = finished_frame(finished.clone(), usize::MAX);
+    let without_payloads = finished_frame(finished.clone(), encoded_size(&whole) - 1);
+    let limit = encoded_size(&without_payloads) - 1;
+
+    let told = finished_frame(finished, limit);
+
+    assert!(
+        encoded_size(&told) <= limit,
+        "the frame fits the largest message: {} bytes over a limit of {limit}",
+        encoded_size(&told)
+    );
+    let Some(Frame::Final(told)) = told.frame else {
+        panic!("a Final");
+    };
+    assert_eq!(
+        told.outcome.expect("an outcome").detail_code,
+        "PAYLOAD_TOO_LARGE"
+    );
+    assert_eq!(told.branches, Vec::new(), "no branch is told");
+}
+
+#[test]
 fn a_final_without_branches_is_sent_as_it_is_whatever_the_limit() {
     let finished = Finished {
         outcome: outcome(),

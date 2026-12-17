@@ -199,6 +199,18 @@ pub(crate) fn authentication() -> CallerAuthentication {
     CallerAuthentication::new(listener(), caller_auth(), fixed_clock())
 }
 
+/// The authentication of the fixtures' listener, which sends and takes no message over `largest` bytes.
+pub(crate) fn authentication_limited_to(largest: ostrel_config::ByteSize) -> CallerAuthentication {
+    CallerAuthentication::new(
+        ListenerConfig {
+            max_message_bytes: largest,
+            ..listener()
+        },
+        caller_auth(),
+        fixed_clock(),
+    )
+}
+
 /// The authentication of a listener that requires no client auth: its callers hold a user token, and the
 /// issuer of the fixtures' tokens is the one issuer it trusts, so [`access_token`] is also a user token.
 pub(crate) fn public_authentication() -> CallerAuthentication {
