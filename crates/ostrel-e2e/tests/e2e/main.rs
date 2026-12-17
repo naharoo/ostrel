@@ -68,6 +68,7 @@ mod live_responder_renews;
 mod lost_stop_notice;
 mod m6_acceptance;
 mod m7_acceptance;
+mod m7_mcp;
 mod m7_ui;
 mod observability;
 mod op_quotas;
