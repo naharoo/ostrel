@@ -565,3 +565,35 @@ async fn a_restart_is_counted_and_a_kind_that_never_failed_counts_nothing() {
         0.0
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_kind_that_never_failed_has_both_of_its_series_at_zero_from_the_start() {
+    let switch = Switch::new();
+    let report = a_report();
+    let steady = Arc::new(AtomicUsize::new(0));
+    let running = run_kinds(
+        vec![counted("steady", &steady, &switch.stopper())],
+        switch.stopper(),
+        a_ready_node(),
+        a_clock(),
+        &report,
+    );
+    let mut running = std::pin::pin!(running);
+
+    tokio::select! {
+        () = &mut running => panic!("the kinds ended before they were stopped"),
+        () = until(|| steady.load(Ordering::SeqCst) == 1) => {}
+    }
+    let exposition = report.metrics().render();
+    switch.flip();
+    ended(running).await;
+
+    for family in ["restarts", "given_up"] {
+        let series = format!("ostrel_housekeeping_{family}_total{{kind=\"steady\"");
+        let line = exposition
+            .lines()
+            .find(|line| line.starts_with(&series))
+            .unwrap_or_else(|| panic!("no series {series} in {exposition}"));
+        assert!(line.ends_with(" 0"), "{line}");
+    }
+}
