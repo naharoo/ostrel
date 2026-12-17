@@ -7,7 +7,9 @@ use std::path::Path;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use ostrel_e2e::cluster::Cluster;
+use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::issuer::Issuer;
+use ostrel_proto::ostrel::OpOptions;
 use ostrel_proto::ostrel::gateway::v1::{CallHeader, TraceContext};
 use ostrel_testkit::broadcast_contract;
 use ostrel_testkit::forms_contract;
@@ -155,12 +157,24 @@ pub(crate) fn sealed(header: CallHeader, note: &str) -> Result<CallHeader, Box<d
     })
 }
 
+/// The contracts the cluster serves whose ops the scenario changed: every op that takes a user's call forwards
+/// the token of its call.
+pub(crate) struct Contracts {
+    pub(crate) billing: Contract,
+    pub(crate) forms: Contract,
+    pub(crate) notices: Contract,
+}
+
+fn forwarding_token(options: &mut OpOptions) {
+    options.forward_token = Some(true);
+}
+
 /// Three nodes on a manual clock whose every op encrypts under the static key provider with the key file `keys`,
 /// serving over gRPC and HTTP, with the contracts of Passports, Bookings, Notices and the streaming billing ops.
 pub(crate) async fn cluster_of_every_pattern(
     keys: &Path,
     idp: &Issuer,
-) -> Result<(Cluster, ostrel_e2e::descriptors::Contract), Box<dyn Error>> {
+) -> Result<(Cluster, Contracts), Box<dyn Error>> {
     let mut options = on_a_manual_clock(3);
     options.extra.options.encrypt_payloads = true;
     options.extra.sections = vec![
@@ -175,23 +189,41 @@ pub(crate) async fn cluster_of_every_pattern(
         PRIVATE_LISTENER.to_owned(),
     ];
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
-    let contract = streaming_billing()?
-        .with_op_options("Invoices", "Watch", encrypted_window)?
-        .with_op_options("Invoices", "Chat", encrypted_window)?;
+    let contracts = Contracts {
+        billing: streaming_billing()?
+            .with_op_options("Invoices", "Watch", encrypted_window)?
+            .with_op_options("Invoices", "Chat", |options| {
+                encrypted_window(options);
+                forwarding_token(options);
+            })?,
+        forms: Contract::of(forms_contract::DESCRIPTOR_SET)?.with_op_options(
+            "Bookings",
+            "Hold",
+            forwarding_token,
+        )?,
+        notices: Contract::of(broadcast_contract::DESCRIPTOR_SET)?.with_op_options(
+            "Notices",
+            "Announce",
+            forwarding_token,
+        )?,
+    };
     for (package, descriptor_set) in [
         (
             passport_contract::PACKAGE,
             passport_contract::DESCRIPTOR_SET,
         ),
-        (forms_contract::PACKAGE, forms_contract::DESCRIPTOR_SET),
+        (
+            forms_contract::PACKAGE,
+            contracts.forms.descriptor_set.as_slice(),
+        ),
         (
             broadcast_contract::PACKAGE,
-            broadcast_contract::DESCRIPTOR_SET,
+            contracts.notices.descriptor_set.as_slice(),
         ),
-        (BILLING_PACKAGE, contract.descriptor_set.as_slice()),
+        (BILLING_PACKAGE, contracts.billing.descriptor_set.as_slice()),
     ] {
         let pushed = cluster.push_everywhere(0, package, descriptor_set).await?;
         assert_eq!(pushed.status, 200, "{package}: {:?}", pushed.body);
     }
-    Ok((cluster, contract))
+    Ok((cluster, contracts))
 }

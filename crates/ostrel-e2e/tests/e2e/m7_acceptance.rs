@@ -970,7 +970,8 @@ async fn a_disabled_tenant_key_makes_only_that_tenants_calls_end_key_unavailable
     heartbeat_acked(&mut session).await?;
     heartbeat_acked(&mut greeter).await?;
     grant_credits(&mut greeter, &greeter_registered.reg_id, 1).await?;
-    let session_server_frame::Frame::Invocation(read_late_served) = next_frame(&mut greeter).await?
+    let session_server_frame::Frame::Invocation(read_late_served) =
+        next_frame(&mut greeter).await?
     else {
         return Err("the second Responder was given no invocation".into());
     };
@@ -1449,7 +1450,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
 -> Test {
     let keys = key_file("every-pattern")?;
     let idp = Issuer::start().await?;
-    let (cluster, contract) = sealed_patterns::cluster_of_every_pattern(&keys, &idp).await?;
+    let (cluster, contracts) = sealed_patterns::cluster_of_every_pattern(&keys, &idp).await?;
     std::fs::remove_file(&keys)?;
     let vouch_token = user_token(&idp, &marked(VOUCH_SUBJECT))?;
     let book_token = user_token(&idp, &marked(BOOK_SUBJECT))?;
@@ -1457,7 +1458,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
     let notice_token = user_token(&idp, &marked(NOTICE_SUBJECT))?;
 
     let streaming = cluster.raw_client(0).await?;
-    let mut watch_session = serving(&streaming, &contract, WATCH).await?;
+    let mut watch_session = serving(&streaming, &contracts.billing, WATCH).await?;
     cluster.until_credits_advertised(WATCH, 1).await?;
     let url = web_url(&cluster)?;
     let client = client_token(&cluster).await?;
@@ -1489,7 +1490,14 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
             .await?;
         let vouch_id = accepted_call_id(&mut vouch).await?;
 
-        let mut forms = HoldingResponder::serving_on(&cluster, 2, &[Bookings::HOLD], 1).await?;
+        let mut forms = HoldingResponder::serving_contract_on(
+            &cluster,
+            2,
+            &[Bookings::HOLD],
+            1,
+            &contracts.forms,
+        )
+        .await?;
         cluster.until_credits_advertised(Bookings::HOLD, 1).await?;
         let mut book = caller.invoke();
         book.send(header_frame(sealed_patterns::sealed(
@@ -1516,7 +1524,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
             .until_exactly_instances_asleep(0, &instance_label(HTTP_POLL_LABEL, &watch_id), 2)
             .await?;
 
-        let mut chat_session = serving(&streaming, &contract, CHAT).await?;
+        let mut chat_session = serving(&streaming, &contracts.billing, CHAT).await?;
         cluster.until_credits_advertised(CHAT, 1).await?;
         let mut chat = caller.invoke_listing(crate::stream_capability::CALLER_WITH_STREAMS);
         let mut chat_header = sealed_patterns::sealed(
@@ -1557,8 +1565,8 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
                 group: "east".to_owned(),
                 ops: vec![Notices::ANNOUNCE.to_owned()],
                 capacity: 1,
-                descriptor_set: broadcast_contract::DESCRIPTOR_SET.to_vec(),
-                descriptor_hash: broadcast_contract::CONTENT_HASH.to_owned(),
+                descriptor_set: contracts.notices.descriptor_set.clone(),
+                descriptor_hash: contracts.notices.content_hash.clone(),
                 ..Register::default()
             },
         )

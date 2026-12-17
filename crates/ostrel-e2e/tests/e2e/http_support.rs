@@ -5,6 +5,7 @@ use std::error::Error;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
+use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::RawClient;
@@ -181,14 +182,14 @@ pub(crate) struct HoldingResponder {
     session: Session,
 }
 
-fn forms_registration(ops: &[&str]) -> Register {
+fn forms_registration(ops: &[&str], contract: &Contract) -> Register {
     Register {
         reg_ref: "forms".to_owned(),
         group: "forms".to_owned(),
         ops: ops.iter().map(|op| (*op).to_owned()).collect(),
         capacity: 64,
-        descriptor_set: forms_contract::DESCRIPTOR_SET.to_vec(),
-        descriptor_hash: forms_contract::CONTENT_HASH.to_owned(),
+        descriptor_set: contract.descriptor_set.clone(),
+        descriptor_hash: contract.content_hash.clone(),
         ..Register::default()
     }
 }
@@ -210,9 +211,24 @@ impl HoldingResponder {
         ops: &[&str],
         credits: u32,
     ) -> Result<Self, Box<dyn Error>> {
+        let contract = Contract {
+            descriptor_set: forms_contract::DESCRIPTOR_SET.to_vec(),
+            content_hash: forms_contract::CONTENT_HASH.to_owned(),
+        };
+        Self::serving_contract_on(cluster, node, ops, credits, &contract).await
+    }
+
+    /// As [`HoldingResponder::serving_on`], registering the revision `contract` of the forms contract.
+    pub(crate) async fn serving_contract_on(
+        cluster: &Cluster,
+        node: usize,
+        ops: &[&str],
+        credits: u32,
+        contract: &Contract,
+    ) -> Result<Self, Box<dyn Error>> {
         let mut session = open(&cluster.raw_client(node).await?).await?;
         let Answer::Registered(registered) =
-            register(&mut session, forms_registration(ops)).await?
+            register(&mut session, forms_registration(ops, contract)).await?
         else {
             return Err("the registration of the forms Responder was refused".into());
         };

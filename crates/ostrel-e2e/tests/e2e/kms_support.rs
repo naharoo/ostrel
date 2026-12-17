@@ -179,9 +179,7 @@ async fn sent(
 ) -> Result<Sent, Box<dyn Error>> {
     let caller = cluster.raw_client(node).await?;
     let mut stream = caller.invoke();
-    stream
-        .send(tenant_header(op, idp, tenant, marker)?)
-        .await?;
+    stream.send(tenant_header(op, idp, tenant, marker)?).await?;
     let id = accepted_call_id(&mut stream).await?.to_string();
     Ok(Sent {
         _caller: caller,

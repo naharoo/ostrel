@@ -10,7 +10,11 @@ fn every_type_a_scan_reads_has_its_command() {
         ("zset", "ZRANGE", &["0", "-1", "WITHSCORES"][..]),
         ("stream", "XRANGE", &["-", "+"][..]),
     ] {
-        assert_eq!(KeyRead::of(kind), KeyRead::Command(command, trailing), "{kind}");
+        assert_eq!(
+            KeyRead::of(kind),
+            KeyRead::Command(command, trailing),
+            "{kind}"
+        );
     }
 }
 
