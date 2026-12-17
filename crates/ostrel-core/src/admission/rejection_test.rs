@@ -739,23 +739,6 @@ fn a_user_token_that_is_not_valid_never_tells_the_caller_which_check_it_failed()
 }
 
 #[test]
-fn a_user_attribute_that_cannot_be_delivered_exactly_tells_the_caller_the_code_of_the_refusal() {
-    assert_eq!(
-        AdmissionError::from(Rejection::UserAttributeNotRepresentable {
-            attribute: "uid".to_owned()
-        })
-        .outcome(),
-        Outcome {
-            detail_code: "USER_ATTRIBUTE_NOT_REPRESENTABLE".to_owned(),
-            ..rejected(
-                RejectReason::InvalidArgument,
-                "the user attribute `uid` is an integer that cannot be delivered to a Responder exactly"
-            )
-        }
-    );
-}
-
-#[test]
 fn a_listener_that_cannot_carry_the_pattern_tells_the_caller_the_code_of_the_refusal() {
     assert_eq!(
         AdmissionError::from(Rejection::ListenerUnsupported {

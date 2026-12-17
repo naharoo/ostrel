@@ -5708,55 +5708,31 @@ fn user_auth_whose_users_have_the_uid(uid: &str) -> Arc<ostrel_auth::user_auth::
 }
 
 #[tokio::test]
-async fn a_user_attribute_a_value_cannot_hold_exactly_rejects_the_call_and_creates_none() {
-    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
-    fixture.user_auth = user_auth_whose_users_have_the_uid("9007199254740993");
-    fixture.backend.take_calls();
+async fn a_user_attribute_above_the_integers_a_double_holds_is_admitted_and_delivered_exactly() {
+    for (uid, expected) in [
+        ("9007199254740992", 9_007_199_254_740_992_i64),
+        ("9007199254740993", 9_007_199_254_740_993),
+        ("9223372036854775807", i64::MAX),
+    ] {
+        let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+        fixture.user_auth = user_auth_whose_users_have_the_uid(uid);
 
-    let outcome = refusal_of(&fixture).await;
+        pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
 
-    assert_eq!(
-        outcome,
-        Outcome {
-            detail_code: "USER_ATTRIBUTE_NOT_REPRESENTABLE".to_owned(),
-            ..rejected(
-                OutcomeCode::Rejected,
-                RejectReason::InvalidArgument,
-                "the user attribute `uid` is an integer that cannot be delivered to a Responder exactly"
-            )
-        }
-    );
-    assert_eq!(
-        fixture.backend.take_calls(),
-        Vec::new(),
-        "nothing is written"
-    );
-    assert_eq!(fixture.backend.admitted(), Vec::new(), "no call exists");
-}
-
-#[tokio::test]
-async fn a_user_attribute_a_value_holds_exactly_is_admitted_and_delivered() {
-    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
-    fixture.user_auth = user_auth_whose_users_have_the_uid("9007199254740992");
-
-    pipeline(&fixture)
-        .admit(fixture.request.clone())
-        .await
-        .expect("the call is admitted");
-
-    let user = forwarded(&stored_call(&fixture))
-        .user
-        .expect("the user reaches the invocation");
-    assert_eq!(
-        user.attributes
-            .expect("attributes")
-            .fields
-            .get("uid")
-            .and_then(|value| value.kind.clone()),
-        Some(prost_types::value::Kind::NumberValue(
-            9_007_199_254_740_992.0
-        ))
-    );
+        let user = forwarded(&stored_call(&fixture))
+            .user
+            .expect("the user reaches the invocation");
+        assert_eq!(
+            user.attributes
+                .get("uid")
+                .and_then(|value| value.kind.clone()),
+            Some(ostrel_proto::ostrel::gateway::v1::attribute_value::Kind::IntValue(expected)),
+            "{uid}"
+        );
+    }
 }
 
 fn json_request(fixture: &mut Fixture, body: &str) {
