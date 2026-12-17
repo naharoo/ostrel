@@ -686,6 +686,8 @@ struct FakeState {
     /// The calls whose record `call` no longer finds, as one a Backend purged after it listed it.
     lost_records: BTreeSet<CallId>,
     registrations: BTreeMap<RegId, StoredRegistration>,
+    /// Registrations another operator removes just before the next `deregister` of each.
+    removed_by_another_operator: BTreeSet<RegId>,
     /// The invocations each claim handed out, so a replay by claim id returns them again.
     claim_replays: BTreeMap<ClaimId, (ClaimRequest, Claimed)>,
     admit_replies: VecDeque<AdmitReply>,
@@ -1008,6 +1010,11 @@ impl FakeBackend {
     /// What `cluster_counts` answers from now on.
     pub(crate) fn set_cluster_counts(&self, counts: ClusterCounts) {
         self.state().cluster_counts = counts;
+    }
+
+    /// Another operator removes `reg_id` just before the next `deregister` of it, as a removal racing this one does.
+    pub(crate) fn remove_before_the_next_deregister(&self, reg_id: RegId) {
+        self.state().removed_by_another_operator.insert(reg_id);
     }
 
     pub(crate) fn fail(&self, method: FailingMethod, calls: u32) {
@@ -4451,6 +4458,9 @@ impl Backend for FakeBackend {
         let mut state = self.state();
         if failing(&mut state, FailingMethod::Deregister) {
             return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if state.removed_by_another_operator.remove(reg_id) {
+            state.registrations.remove(reg_id);
         }
         Ok(if state.registrations.remove(reg_id).is_some() {
             Deregistration::Removed
