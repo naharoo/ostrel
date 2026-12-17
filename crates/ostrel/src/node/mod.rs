@@ -23,6 +23,7 @@ pub mod serving;
 mod start;
 mod startup;
 pub mod tls;
+mod mcp_mount;
 mod ui_mount;
 pub mod use_cases;
 mod wall_clock;
