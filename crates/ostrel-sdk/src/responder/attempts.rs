@@ -487,7 +487,7 @@ impl Attempts {
                     delivery: Delivery::Retry { due },
                     ..
                 } => Some(*due),
-                _ => None,
+                State::Running | State::Held | State::Reported { .. } => None,
             })
             .min()
     }

@@ -184,7 +184,12 @@ async fn a_status_read_of_a_call_that_finished_answers_its_end(
     assert_eq!(over_http.status, 200, "{op}: {over_http:?}");
     let body = over_http.json()?;
     assert_eq!(
-        (body["state"].as_str(), body["outcome"]["code"].as_str()),
+        (
+            body.get("state").and_then(serde_json::Value::as_str),
+            body.get("outcome")
+                .and_then(|outcome| outcome.get("code"))
+                .and_then(serde_json::Value::as_str)
+        ),
         (Some("COMPLETED"), Some("OK")),
         "{op}: the status of a call that finished over HTTP: {body}"
     );

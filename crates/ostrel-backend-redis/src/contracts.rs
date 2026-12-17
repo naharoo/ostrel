@@ -42,7 +42,7 @@ pub(crate) fn delete_contract_args(
             .text(package)
             .text(expect_seq)
             .text(channel),
-        |args, op| args.text(op),
+        ScriptArgs::text,
     )
 }
 
@@ -55,10 +55,7 @@ pub(crate) fn deletion_outcome(
     let tag = reply.text()?;
     if tag != "in_use" {
         return Ok(ContractDeletion::Decided(decided_write(
-            ScriptName::DeleteContract,
-            package,
-            &tag,
-            reply,
+            package, &tag, reply,
         )?));
     }
     let mut ops = BTreeSet::new();
@@ -79,16 +76,11 @@ pub(crate) fn put_outcome(
 ) -> Result<PutRevision> {
     let mut reply = Fields::new(script, reply)?;
     let tag = reply.text()?;
-    decided_write(script, package, &tag, reply)
+    decided_write(package, &tag, reply)
 }
 
 /// The write `tag` and the rest of `reply` say a `put_revision` or `delete_contract` script decided.
-fn decided_write(
-    script: ScriptName,
-    package: &ContractPackage,
-    tag: &str,
-    mut reply: Fields,
-) -> Result<PutRevision> {
+fn decided_write(package: &ContractPackage, tag: &str, mut reply: Fields) -> Result<PutRevision> {
     let outcome = match tag {
         "written" => PutRevision::Written {
             seq: Seq::from(reply.number::<u64>()?),
