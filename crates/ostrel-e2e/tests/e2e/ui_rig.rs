@@ -379,3 +379,147 @@ impl Rig {
         .await?)
     }
 }
+
+/// A node with what every page has something to show of: two contracts with a second revision of one, a Responder
+/// in a group, a call that completed and a call a Responder holds.
+pub(crate) struct Populated {
+    pub(crate) rig: Rig,
+    _responder: ostrel_e2e::responder_process::ResponderProcess,
+    _caller: ostrel_sdk::Client,
+    _holding: ostrel_sdk::CallHandle,
+    pub(crate) running: String,
+    pub(crate) done: String,
+}
+
+pub(crate) const PACKAGE: &str = crate::support::BILLING_PACKAGE;
+pub(crate) const OP: &str = "acme.billing.v1.Invoices/Issue";
+
+impl Populated {
+    pub(crate) async fn start() -> Result<Self, Failure> {
+        use ostrel_e2e::warehouse::Behaviour;
+        let rig = Rig::start("").await?;
+        rig.push_what_the_warehouse_serves(ostrel_testkit::billing_contract::DESCRIPTOR_SET)
+            .await?;
+        let responder = rig.responder("warehouse", false, false).await?;
+        let caller = rig.caller().await?;
+        let finished = crate::support::accepted(
+            &caller,
+            crate::support::issue_call(
+                &Behaviour::Answer.order_id("answered"),
+                std::time::Duration::from_secs(50),
+            )?,
+        )
+        .await?;
+        let done = finished.call_id().to_string();
+        finished.result().await;
+        let order = Behaviour::Hang.order_id("held");
+        let holding = crate::support::accepted(
+            &caller,
+            crate::support::issue_call(&order, std::time::Duration::from_secs(55))?,
+        )
+        .await?;
+        responder
+            .event(
+                "the call starting",
+                &format!("started {order}"),
+                ostrel_e2e::wait::GRACE,
+            )
+            .await?;
+        let second = ostrel_e2e::descriptors::Contract::of(
+            ostrel_testkit::billing_contract::DESCRIPTOR_SET,
+        )?
+        .with_rpc("Invoices", "Void")?;
+        let pushed = rig.push(PACKAGE, &second.descriptor_set).await?;
+        if pushed != 200 {
+            return Err(format!("the second revision answered {pushed}").into());
+        }
+        Ok(Self {
+            running: holding.call_id().to_string(),
+            done,
+            _holding: holding,
+            _caller: caller,
+            _responder: responder,
+            rig,
+        })
+    }
+
+    /// Each page of the UI with the reference file it is built after, the path it has here, and whether it
+    /// differs by role.
+    pub(crate) fn pages(&self) -> Vec<Page> {
+        let op = OP.replace('/', "%2F");
+        let page =
+            |name: &'static str, reference: &'static str, path: String, by_role: bool| Page {
+                name,
+                reference,
+                path,
+                by_role,
+            };
+        vec![
+            page("overview", "index.html", "/ui/".to_owned(), false),
+            page("calls", "calls.html", "/ui/calls".to_owned(), true),
+            page(
+                "calls-empty",
+                "calls-empty.html",
+                "/ui/calls?tenant=nobody".to_owned(),
+                false,
+            ),
+            page(
+                "call-running",
+                "call.html",
+                format!("/ui/calls/{}", self.running),
+                true,
+            ),
+            page(
+                "call-done",
+                "call-done.html",
+                format!("/ui/calls/{}", self.done),
+                true,
+            ),
+            page("ops", "ops.html", "/ui/ops".to_owned(), false),
+            page("op", "op.html", format!("/ui/ops/{op}"), false),
+            page(
+                "registrations",
+                "registrations.html",
+                "/ui/registrations".to_owned(),
+                true,
+            ),
+            page(
+                "contracts",
+                "contracts.html",
+                "/ui/contracts".to_owned(),
+                false,
+            ),
+            page(
+                "contract",
+                "contract.html",
+                format!("/ui/contracts/{PACKAGE}"),
+                true,
+            ),
+            page(
+                "contract-diff",
+                "contract-diff.html",
+                format!("/ui/contracts/{PACKAGE}/diff?from=1&to=2"),
+                false,
+            ),
+            page(
+                "contract-check",
+                "contract-check.html",
+                "/ui/contracts/check".to_owned(),
+                false,
+            ),
+            page("dedup", "dedup.html", "/ui/dedup".to_owned(), true),
+            page("clients", "clients.html", "/ui/clients".to_owned(), false),
+            page("nodes", "nodes.html", "/ui/nodes".to_owned(), true),
+            page("config", "config.html", "/ui/config".to_owned(), true),
+            page("audit", "audit.html", "/ui/audit".to_owned(), true),
+        ]
+    }
+}
+
+/// A page of the UI beside the reference page it is built after.
+pub(crate) struct Page {
+    pub(crate) name: &'static str,
+    pub(crate) reference: &'static str,
+    pub(crate) path: String,
+    pub(crate) by_role: bool,
+}

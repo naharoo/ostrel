@@ -55,7 +55,11 @@ fn the_element_key_of_the_w3c_protocol_is_the_one_read() {
 #[test]
 fn the_vendored_axe_core_is_the_file_its_record_names() {
     let digest = ring::digest::digest(&ring::digest::SHA256, AXE_CORE.as_bytes());
-    let hex: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex: String = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
 
     assert_eq!(
         hex,
@@ -68,7 +72,14 @@ fn the_vendored_axe_core_is_the_file_its_record_names() {
 fn the_run_asks_for_every_rule_of_wcag_two_point_two_double_a_and_the_best_practices() {
     let script = axe_run_script();
 
-    for tag in ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] {
+    for tag in [
+        "wcag2a",
+        "wcag2aa",
+        "wcag21a",
+        "wcag21aa",
+        "wcag22aa",
+        "best-practice",
+    ] {
         assert!(script.contains(&format!("\"{tag}\"")), "{tag}: {script}");
     }
     assert!(script.contains("axe.run(document"));
@@ -78,9 +89,6 @@ fn the_run_asks_for_every_rule_of_wcag_two_point_two_double_a_and_the_best_pract
 fn a_violation_is_told_by_its_rule_impact_and_the_elements_it_names() {
     let found = json!([{"id": "color-contrast", "impact": "serious", "nodes": [{"target": ["#a"]}, {"target": ["#b"]}]}]);
 
-    assert_eq!(
-        violations_of(&found),
-        ["color-contrast (serious): #a, #b"]
-    );
+    assert_eq!(violations_of(&found), ["color-contrast (serious): #a, #b"]);
     assert_eq!(violations_of(&json!([])), Vec::<String>::new());
 }

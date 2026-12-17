@@ -607,3 +607,45 @@ async fn a_broadcast_call_shows_one_branch_per_group_and_a_streaming_call_shows_
     drop(watching);
     Ok(())
 }
+
+mod a11y {
+    use super::*;
+    use crate::ui_rig::Populated;
+
+    /// The roles a person may sign in with, which the pages answer each in their own way.
+    const ROLES: [&str; 3] = ["viewer", "operator", "admin"];
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_page_has_no_axe_violation_in_either_theme_for_each_role() -> Test {
+        let fixture = Populated::start().await?;
+        let rig = &fixture.rig;
+        let mut found = Vec::new();
+        for role in ROLES {
+            rig.sign_in_as(role).await?;
+            for page in fixture.pages() {
+                rig.browser
+                    .goto(&format!("{}{}", rig.base, page.path))
+                    .await?;
+                rig.browser
+                    .until_true(
+                        "the page",
+                        WAIT,
+                        "return !!document.querySelector('main#main h1');",
+                    )
+                    .await?;
+                for (theme, dark) in [("light", false), ("dark", true)] {
+                    rig.browser.theme(dark).await?;
+                    for violation in rig.browser.axe().await? {
+                        found.push(format!("{role} {} {theme}: {violation}", page.name));
+                    }
+                }
+                let problems = rig.browser.problems().await?;
+                if !problems.is_empty() {
+                    found.push(format!("{role} {}: {problems:?}", page.name));
+                }
+            }
+        }
+        assert_eq!(found, Vec::<String>::new());
+        Ok(())
+    }
+}

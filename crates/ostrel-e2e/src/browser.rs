@@ -19,6 +19,49 @@ const ELEMENT_KEY: &str = "element-6066-11e4-a52e-4f735466cecf";
 const SHARED_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The axe-core the accessibility checks inject, whose version, digest and licence the README beside it records.
+pub const AXE_CORE: &str = include_str!("../assets/axe-core/axe.min.js");
+
+/// The script that runs axe over the page and gives the violations: the rules of WCAG 2.0 to 2.2 at levels A and AA
+/// and axe's best practices.
+fn axe_run_script() -> String {
+    "const done = arguments[arguments.length - 1]; \
+     axe.run(document, {runOnly: {type: 'tag', values: [\"wcag2a\", \"wcag2aa\", \"wcag21a\", \"wcag21aa\", \"wcag22aa\", \"best-practice\"]}}) \
+       .then(result => done(result.violations), error => done({failed: String(error)}));"
+        .to_owned()
+}
+
+/// Each violation as `rule (impact): the elements it names`.
+fn violations_of(found: &Value) -> Vec<String> {
+    found
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|violation| {
+            let targets: Vec<String> = violation["nodes"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(|node| {
+                    node["target"]
+                        .as_array()
+                        .map_or(&[][..], Vec::as_slice)
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            format!(
+                "{} ({}): {}",
+                violation["id"].as_str().unwrap_or("?"),
+                violation["impact"].as_str().unwrap_or("?"),
+                targets.join(", ")
+            )
+        })
+        .collect()
+}
+
 /// Why the browser could not be had or did not do what a scenario asked.
 #[derive(Debug, thiserror::Error)]
 pub enum BrowserError {
@@ -277,6 +320,24 @@ impl Browser {
             {"type": "keyDown", "value": "\u{e004}"}, {"type": "keyUp", "value": "\u{e004}"}]}]});
         self.command("POST", "/actions", Some(actions)).await?;
         Ok(())
+    }
+
+    /// Runs axe-core over the page as it is now and gives the violations it finds, each told by its rule.
+    pub async fn axe(&self) -> Result<Vec<String>, BrowserError> {
+        self.run(AXE_CORE, Vec::new()).await?;
+        let found = self
+            .command(
+                "POST",
+                "/execute/async",
+                Some(json!({"script": axe_run_script(), "args": []})),
+            )
+            .await?;
+        if let Some(failed) = found.get("failed") {
+            return Err(BrowserError::Refused(format!(
+                "axe could not run: {failed}"
+            )));
+        }
+        Ok(violations_of(&found))
     }
 
     /// Presses Escape, which closes a popover or a dialog that is open.
