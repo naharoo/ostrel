@@ -58,7 +58,10 @@ listeners:
         let one = with_clients(&[("a", "sha256:1")]);
 
         assert_ne!(one.hash(), with_clients(&[("a", "sha256:2")]).hash());
-        assert_ne!(one.hash(), with_clients(&[("a", "sha256:1"), ("b", "sha256:1")]).hash());
+        assert_ne!(
+            one.hash(),
+            with_clients(&[("a", "sha256:1"), ("b", "sha256:1")]).hash()
+        );
         assert_eq!(one.hash(), with_clients(&[("a", "sha256:1")]).hash());
     }
 

@@ -216,7 +216,9 @@ impl Node {
             &metrics,
         );
         let loops = housekeeping_loops(Loops {
-            kinds_report: Arc::new(crate::node::kind_tasks::KindsReport::new(Arc::clone(&metrics))),
+            kinds_report: Arc::new(crate::node::kind_tasks::KindsReport::new(Arc::clone(
+                &metrics,
+            ))),
             backend: self.backend,
             clock: self.synced,
             latest: self.latest,
@@ -1502,7 +1504,10 @@ async fn a_node_with_a_ready_grace_marks_itself_not_ready_at_once_and_stops_acce
             DrainStep::LeftTheCluster { given_up: true },
         ]
     );
-    assert_eq!(drained.readiness.failing(), vec![ReadinessCheck::NotDraining]);
+    assert_eq!(
+        drained.readiness.failing(),
+        vec![ReadinessCheck::NotDraining]
+    );
 }
 
 #[tokio::test(start_paused = true)]

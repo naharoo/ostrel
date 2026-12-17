@@ -1284,7 +1284,10 @@ fn the_memory_of_compiled_expressions_is_bounded_and_a_full_one_still_compiles()
         .compile_contract_expression::<String>(CelEnvironment::Scope, "'0'")
         .unwrap();
     compiler
-        .compile_contract_expression::<String>(CelEnvironment::Scope, &format!("'{}'", distinct - 1))
+        .compile_contract_expression::<String>(
+            CelEnvironment::Scope,
+            &format!("'{}'", distinct - 1),
+        )
         .unwrap();
 
     let remembered = u64::try_from(CelCompiler::MEMOIZED_EXPRESSIONS).unwrap();

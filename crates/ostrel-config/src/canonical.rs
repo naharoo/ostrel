@@ -39,7 +39,10 @@ impl CanonicalConfig {
         if !loaded_clients.is_empty()
             && let Value::Object(members) = &mut document
         {
-            members.insert("loaded_clients".to_owned(), serde_json::to_value(loaded_clients)?);
+            members.insert(
+                "loaded_clients".to_owned(),
+                serde_json::to_value(loaded_clients)?,
+            );
         }
         let mut bytes = Vec::new();
         write_sorted(&Node::from(document), &mut bytes)?;

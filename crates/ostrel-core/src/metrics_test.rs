@@ -1347,8 +1347,20 @@ fn a_restart_and_a_give_up_of_a_housekeeping_kind_are_counted_under_its_name() {
 
     let node = node.to_string();
     let value = |name: &str, kind: &str| read.value(name, &[("kind", kind), ("node", &node)]);
-    assert_eq!(value("ostrel_housekeeping_restarts_total", "reaper:dispatch"), Some(2.0));
-    assert_eq!(value("ostrel_housekeeping_restarts_total", "sweeper:calls"), Some(1.0));
-    assert_eq!(value("ostrel_housekeeping_given_up_total", "sweeper:calls"), Some(1.0));
-    assert_eq!(value("ostrel_housekeeping_given_up_total", "reaper:dispatch"), None);
+    assert_eq!(
+        value("ostrel_housekeeping_restarts_total", "reaper:dispatch"),
+        Some(2.0)
+    );
+    assert_eq!(
+        value("ostrel_housekeeping_restarts_total", "sweeper:calls"),
+        Some(1.0)
+    );
+    assert_eq!(
+        value("ostrel_housekeeping_given_up_total", "sweeper:calls"),
+        Some(1.0)
+    );
+    assert_eq!(
+        value("ostrel_housekeeping_given_up_total", "reaper:dispatch"),
+        None
+    );
 }

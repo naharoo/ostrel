@@ -349,8 +349,8 @@ fn a_throttled_rate_quota_tells_its_burst_and_the_time_that_burst_takes_to_refil
     }));
 
     assert_eq!(
-        outcome.quota_limit,
-        Some(QuotaLimit {
+        outcome.quota_limit.as_deref(),
+        Some(&QuotaLimit {
             quota: "per-tenant".to_owned(),
             limit: 10,
             window: Some(prost_types::Duration {
@@ -366,8 +366,8 @@ fn a_throttled_concurrency_quota_tells_its_limit_and_no_window() {
     let outcome = throttled(Some(QuotaTerms::Concurrency { max_in_flight: 4 }));
 
     assert_eq!(
-        outcome.quota_limit,
-        Some(QuotaLimit {
+        outcome.quota_limit.as_deref(),
+        Some(&QuotaLimit {
             quota: "per-tenant".to_owned(),
             limit: 4,
             window: None,

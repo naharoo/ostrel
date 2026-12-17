@@ -431,7 +431,7 @@ impl AdmissionError {
                 executed: Executed::No.into(),
                 detail: format!("the quota {quota} is used up"),
                 retry_after: prost_types::Duration::try_from(*retry_after).ok(),
-                quota_limit: terms.map(|terms| quota_limit(quota, terms)),
+                quota_limit: terms.map(|terms| Box::new(quota_limit(quota, terms))),
                 ..Outcome::default()
             },
             Self::BackendAmbiguous { call_id } => Outcome {

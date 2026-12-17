@@ -985,7 +985,8 @@ async fn cancel_bulk_with_all_that_meets_an_unconfirmed_write_stops_with_its_cod
 
     assert_eq!((ran.exit, ran.out.as_str()), (Exit::Unconfirmed, ""));
     assert!(
-        ran.err.starts_with("cancelled 1000 calls before the next request failed: "),
+        ran.err
+            .starts_with("cancelled 1000 calls before the next request failed: "),
         "{}",
         ran.err
     );
@@ -993,9 +994,20 @@ async fn cancel_bulk_with_all_that_meets_an_unconfirmed_write_stops_with_its_cod
 }
 
 fn cancel_bulk_all(url: &str) -> Vec<String> {
-    ["--server", url, "ctl", "calls", "cancel-bulk", "--op", "a.b/C", "--reason", "drain", "--all"]
-        .map(str::to_owned)
-        .to_vec()
+    [
+        "--server",
+        url,
+        "ctl",
+        "calls",
+        "cancel-bulk",
+        "--op",
+        "a.b/C",
+        "--reason",
+        "drain",
+        "--all",
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 #[tokio::test]
@@ -1014,7 +1026,8 @@ async fn cancel_bulk_with_all_that_is_refused_after_two_requests_says_the_sum_it
 
     assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
     assert!(
-        ran.err.starts_with("cancelled 1400 calls before the next request failed: "),
+        ran.err
+            .starts_with("cancelled 1400 calls before the next request failed: "),
         "{}",
         ran.err
     );

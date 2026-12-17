@@ -43,11 +43,9 @@ impl<'node> Heartbeat<'node> {
                     .counts
                     .map_or(String::new(), |counts| counts.sessions.to_string()),
             )
-            .text(
-                self.node
-                    .counts
-                    .map_or(String::new(), |counts| u8::from(counts.draining).to_string()),
-            )
+            .text(self.node.counts.map_or(String::new(), |counts| {
+                u8::from(counts.draining).to_string()
+            }))
     }
 
     pub(crate) fn outcome(&self, reply: Value) -> Result<()> {

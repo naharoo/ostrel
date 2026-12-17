@@ -1,10 +1,10 @@
 //! A call an HTTP caller makes past a quota is `429` and says which quota refused it, what it allows and when it
 //! allows the next call, in the `RateLimit-Policy` and `RateLimit` fields.
 
-use ostrel_e2e::config_options::ConfigOptions;
 use crate::http_support::{JSON, Request, Web, client_token, http_listener, web_url};
 use crate::quotas::{CALL_TIMEOUT, CREATE, SLOW_RATE, quota_options, rate_quota};
 use crate::support::{Test, accepted, cluster_with, create_call};
+use ostrel_e2e::config_options::ConfigOptions;
 
 /// The mutations that fail it: the quota is not named in the headers, or the headers are written for a call
 /// no quota refused.
@@ -31,7 +31,12 @@ async fn a_call_refused_by_a_rate_quota_over_http_carries_the_policy_and_the_res
         .send()
         .await?;
 
-    assert_eq!(answer.status, 429, "{}", String::from_utf8_lossy(&answer.body));
+    assert_eq!(
+        answer.status,
+        429,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
     assert_eq!(answer.header("ostrel-outcome"), Some("THROTTLED"));
     assert_eq!(
         answer.header("ratelimit-policy"),

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -116,10 +115,10 @@ impl ClientAuth {
     }
 
     /// The digest of every registered Client's entry, by id, which the config hash covers.
-    pub fn client_digests(&self) -> BTreeMap<String, String> {
+    pub fn client_digests(&self) -> std::collections::BTreeMap<String, String> {
         match &self.clients {
             Clients::Registered { registry, .. } => registry.digests(),
-            Clients::Anyone => BTreeMap::new(),
+            Clients::Anyone => std::collections::BTreeMap::new(),
         }
     }
 

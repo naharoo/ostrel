@@ -17,8 +17,8 @@ const THEN_TO_THREE_SECONDS: Duration = Duration::from_secs(2);
 /// The mutations that fail it: no grace at all (the connection at one second is refused), and a grace that
 /// does not end (the connection at three seconds is accepted, and the node never exits).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_with_a_ready_grace_is_not_ready_at_once_accepts_at_one_second_and_refuses_at_three() -> Test
-{
+async fn a_node_with_a_ready_grace_is_not_ready_at_once_accepts_at_one_second_and_refuses_at_three()
+-> Test {
     let mut options = on_a_manual_clock(1);
     options.timing.ready_grace = READY_GRACE;
     let mut cluster = cluster_with(options).await?;
@@ -31,16 +31,25 @@ async fn a_node_with_a_ready_grace_is_not_ready_at_once_accepts_at_one_second_an
     })
     .await?;
     cluster.advance_clock(ONE_SECOND_IN).await?;
-    let held = bounded("a connection one second into the grace", GRACE, TcpStream::connect(data)).await?;
+    let held = bounded(
+        "a connection one second into the grace",
+        GRACE,
+        TcpStream::connect(data),
+    )
+    .await?;
     held?;
 
     cluster.advance_clock(THEN_TO_THREE_SECONDS).await?;
-    until("the connection three seconds in being refused", GRACE, || async {
-        TcpStream::connect(data).await.err().map(|_refused| ())
-    })
+    until(
+        "the connection three seconds in being refused",
+        GRACE,
+        || async { TcpStream::connect(data).await.err().map(|_refused| ()) },
+    )
     .await?;
     let drain_timeout = cluster.timing().drain_timeout;
-    let exit = cluster.nodes[0].exited_within(drain_timeout + GRACE).await?;
+    let exit = cluster.nodes[0]
+        .exited_within(drain_timeout + GRACE)
+        .await?;
     assert_eq!(exit.code(), Some(0));
     Ok(())
 }
@@ -54,13 +63,13 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The mutation that fails it: the heartbeat does not publish the flag, and the list shows the node as it was.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_draining_node_is_listed_as_draining_by_the_nodes_route_and_the_other_node_is_not() -> Test {
+async fn a_draining_node_is_listed_as_draining_by_the_nodes_route_and_the_other_node_is_not() -> Test
+{
     let mut options = on_a_manual_clock(2);
     options.timing.ready_grace = A_LONG_GRACE;
-    let mut cluster = cluster_with(options).await?;
-    let id_of = |text: String| {
-        ostrel_e2e::node_records::node_id_of(&text).ok_or("a scrape names no node")
-    };
+    let cluster = cluster_with(options).await?;
+    let id_of =
+        |text: String| ostrel_e2e::node_records::node_id_of(&text).ok_or("a scrape names no node");
     let draining_id = id_of(cluster.nodes[1].metrics().await?)?;
     let steady_id = id_of(cluster.nodes[0].metrics().await?)?;
 

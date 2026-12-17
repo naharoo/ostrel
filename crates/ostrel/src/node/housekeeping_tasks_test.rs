@@ -214,7 +214,9 @@ impl World {
         let sampler =
             ClusterSampler::new(self.metered, self.synced.local(), self.id, &self.metrics);
         let loops = housekeeping_loops(Loops {
-            kinds_report: Arc::new(crate::node::kind_tasks::KindsReport::new(Arc::clone(&self.metrics))),
+            kinds_report: Arc::new(crate::node::kind_tasks::KindsReport::new(Arc::clone(
+                &self.metrics,
+            ))),
             backend: self.metered,
             clock: self.synced,
             latest: self.latest,

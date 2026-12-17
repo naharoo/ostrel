@@ -225,7 +225,15 @@ impl CelCompiler {
             CelEnvironment::Scope => Some(0),
             CelEnvironment::AuthzServe => Some(1),
             CelEnvironment::AuthzCancel => Some(2),
-            _ => None,
+            CelEnvironment::AttributeMapping
+            | CelEnvironment::FederationCondition
+            | CelEnvironment::FederationClientId
+            | CelEnvironment::Tenant
+            | CelEnvironment::AuthzCall(_)
+            | CelEnvironment::GroupTarget(_)
+            | CelEnvironment::QuotaKey(_)
+            | CelEnvironment::ControlRole
+            | CelEnvironment::RegistryOwnership => None,
         }
     }
 
@@ -269,9 +277,12 @@ impl CelCompiler {
         environment: CelEnvironment,
         source: &str,
     ) -> Result<CompiledExpression<T>, CompileError> {
-        self.memoized(ExpressionOrigin::Config, environment, source, |environment| {
-            self.compile(environment, source)
-        })
+        self.memoized(
+            ExpressionOrigin::Config,
+            environment,
+            source,
+            |environment| self.compile(environment, source),
+        )
     }
 
     /// Compiles an expression from a contract's IDL options: checks it like a config expression, then evaluates it
@@ -285,11 +296,16 @@ impl CelCompiler {
         if !environment.is_contract_environment() {
             return Err(CompileError::NotAContractEnvironment { environment });
         }
-        self.memoized(ExpressionOrigin::Contract, environment, source, |environment| {
-            let expression = self.compile(environment, source)?;
-            expression.probe()?;
-            Ok(expression)
-        })
+        self.memoized(
+            ExpressionOrigin::Contract,
+            environment,
+            source,
+            |environment| {
+                let expression = self.compile(environment, source)?;
+                expression.probe()?;
+                Ok(expression)
+            },
+        )
     }
 
     /// `build`'s answer, or the one kept for the same origin, environment, result type and text. A failure is

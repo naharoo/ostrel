@@ -254,8 +254,7 @@ async fn starting(
     warmed.extend(client.iter().flat_map(ClientAuthentication::warmup_targets));
     let loaded_clients = client
         .as_ref()
-        .map(ClientAuthentication::client_digests)
-        .unwrap_or_default();
+        .map_or_else(Default::default, ClientAuthentication::client_digests);
     let canonical_config = Arc::new(CanonicalConfig::of_with_clients(&config, &loaded_clients)?);
     let warmup = JwksWarmup::new(warmed);
     unless_asked_to_stop!(checkpoints, StartStep::Backend);

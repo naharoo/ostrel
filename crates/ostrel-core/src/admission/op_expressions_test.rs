@@ -270,7 +270,8 @@ fn the_scope_expression_of_an_op_is_compiled_once_however_many_calls_resolve_it(
     let compiler = cel_compiler();
     let mut policy = cluster_policy();
     policy.idempotency.scope = Sourced::new(CelExpression::new("tenant"), SourceLayer::Op);
-    policy.idempotency.key_source = Sourced::new(Some(IdempotencyKeySource::Header), SourceLayer::Op);
+    policy.idempotency.key_source =
+        Sourced::new(Some(IdempotencyKeySource::Header), SourceLayer::Op);
     let caller = caller("orders-app", "acme");
 
     for _ in 0..3 {

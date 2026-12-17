@@ -42,8 +42,16 @@ fn counted_of(report: &KindsReport, name: &str, kind: &str) -> f64 {
         .metrics()
         .render()
         .lines()
-        .filter(|line| line.starts_with(&format!("{name}{{")) && line.contains(&format!("kind=\"{kind}\"")))
-        .map(|line| line.rsplit_once(' ').expect("a series ends in its value").1.parse::<f64>().expect("a number"))
+        .filter(|line| {
+            line.starts_with(&format!("{name}{{")) && line.contains(&format!("kind=\"{kind}\""))
+        })
+        .map(|line| {
+            line.rsplit_once(' ')
+                .expect("a series ends in its value")
+                .1
+                .parse::<f64>()
+                .expect("a number")
+        })
         .sum()
 }
 
@@ -86,7 +94,7 @@ async fn ended(running: impl Future<Output = ()>) {
 #[tokio::test(start_paused = true)]
 async fn every_kind_runs_on_a_task_of_its_own() {
     let switch = Switch::new();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let kinds: Vec<KindLoop> = ["a", "b", "c"]
         .into_iter()
         .map(|name| {
@@ -142,7 +150,8 @@ async fn a_kind_that_panics_is_started_again_and_no_other_kind_is_touched() {
         vec![flaky, counted("steady", &steady, &switch.stopper())],
         switch.stopper(),
         Arc::clone(&readiness),
-        a_clock(), &report,
+        a_clock(),
+        &report,
     );
     let mut running = std::pin::pin!(running);
 
@@ -191,7 +200,8 @@ async fn a_kind_that_keeps_panicking_is_given_up_and_the_node_is_not_ready_while
         ],
         switch.stopper(),
         Arc::clone(&readiness),
-        a_clock(), &report,
+        a_clock(),
+        &report,
     );
     let mut running = std::pin::pin!(running);
 
@@ -294,7 +304,8 @@ async fn a_sixth_panic_within_a_minute_of_the_nodes_clock_gives_the_kind_up() {
         vec![moving],
         switch.stopper(),
         Arc::clone(&readiness),
-        clock, &report,
+        clock,
+        &report,
     );
     tokio::time::timeout(Duration::from_secs(10), running)
         .await
@@ -322,7 +333,8 @@ async fn restarts_older_than_a_minute_of_the_nodes_clock_do_not_count_against_a_
         vec![moving],
         switch.stopper(),
         Arc::clone(&readiness),
-        clock, &report,
+        clock,
+        &report,
     );
     let mut running = std::pin::pin!(running);
 
@@ -366,7 +378,8 @@ async fn a_minute_the_nodes_clock_did_not_see_does_not_clear_the_restarts_of_a_k
         vec![slow],
         switch.stopper(),
         Arc::clone(&readiness),
-        a_clock(), &report,
+        a_clock(),
+        &report,
     );
     tokio::time::timeout(Duration::from_secs(600), running)
         .await
@@ -399,7 +412,8 @@ async fn a_kind_that_panics_once_the_node_is_stopping_is_not_started_again() {
         vec![finishing],
         switch.stopper(),
         Arc::clone(&readiness),
-        a_clock(), &report,
+        a_clock(),
+        &report,
     );
     let mut running = std::pin::pin!(running);
     tokio::select! {
@@ -438,7 +452,8 @@ async fn a_kind_that_ends_while_the_node_serves_is_not_started_again_and_the_nod
         vec![ending],
         switch.stopper(),
         Arc::clone(&readiness),
-        a_clock(), &report,
+        a_clock(),
+        &report,
     )
     .await;
 
@@ -458,7 +473,8 @@ async fn dropping_the_kinds_drops_their_tasks() {
         vec![counted("held", &starts, &switch.stopper())],
         switch.stopper(),
         a_ready_node(),
-        a_clock(), &report,
+        a_clock(),
+        &report,
     );
     let mut running = Box::pin(running);
     tokio::select! {

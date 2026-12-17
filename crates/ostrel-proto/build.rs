@@ -27,6 +27,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     tonic_prost_build::configure()
         .build_transport(false)
+        .boxed(".ostrel.gateway.v1.Outcome.quota_limit")
         .compile_fds(compiler.file_descriptor_set())?;
     Ok(())
 }

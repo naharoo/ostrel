@@ -142,8 +142,7 @@ fn set_rate_limit_headers(
                 .ok()
                 .map(|seconds| (seconds + u64::from(window.nanos > 0)).max(1))
         })
-        .map(|seconds| format!(";w={seconds}"))
-        .unwrap_or_default();
+        .map_or_else(String::new, |seconds| format!(";w={seconds}"));
     let policy = format!("\"{name}\";q={}{window}", limit.limit);
     let remaining = format!("\"{name}\";r=0;t={reset_seconds}");
     for (header, value) in [(RATE_LIMIT_POLICY, policy), (RATE_LIMIT, remaining)] {

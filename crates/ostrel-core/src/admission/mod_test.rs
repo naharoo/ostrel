@@ -3317,14 +3317,14 @@ async fn a_throttled_call_ends_throttled_naming_the_quota_the_backend_named_and_
                 seconds: 1,
                 nanos: 500_000_000
             }),
-            quota_limit: Some(QuotaLimit {
+            quota_limit: Some(Box::new(QuotaLimit {
                 quota: "per-client".to_owned(),
                 limit: 1,
                 window: Some(prost_types::Duration {
                     seconds: 0,
                     nanos: 100_000_000
                 }),
-            }),
+            })),
             ..Outcome::default()
         }
     );
@@ -3370,14 +3370,14 @@ async fn a_local_quota_is_enforced_by_the_node_before_the_backend_and_is_not_sen
                 seconds: 0,
                 nanos: 100_000_000
             }),
-            quota_limit: Some(QuotaLimit {
+            quota_limit: Some(Box::new(QuotaLimit {
                 quota: "local-rate".to_owned(),
                 limit: 2,
                 window: Some(prost_types::Duration {
                     seconds: 0,
                     nanos: 200_000_000
                 }),
-            }),
+            })),
             ..Outcome::default()
         }
     );

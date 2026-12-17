@@ -741,7 +741,10 @@ fn every_loaded_client_has_a_digest_by_its_id_inline_or_from_a_file() {
         digests.keys().map(String::as_str).collect::<Vec<_>>(),
         ["from-a", "inline"]
     );
-    assert!(digests.values().all(|digest| digest.starts_with("sha256:")), "{digests:?}");
+    assert!(
+        digests.values().all(|digest| digest.starts_with("sha256:")),
+        "{digests:?}"
+    );
 }
 
 #[test]
