@@ -16,6 +16,7 @@ ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
+rmcp = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

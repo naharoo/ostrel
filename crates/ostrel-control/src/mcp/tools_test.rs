@@ -1,13 +1,14 @@
+use axum::http::Method;
 use ostrel_auth::control::ControlRole;
 use serde_json::{Value, json};
 
 use super::*;
 
 fn args(value: Value) -> Args {
-    match value {
-        Value::Object(args) => args,
-        other => panic!("{other} is not an object"),
-    }
+    let Value::Object(args) = value else {
+        panic!("the arguments are not an object")
+    };
+    args
 }
 
 fn tool(name: &str) -> &'static Tool {
@@ -73,10 +74,29 @@ fn no_tool_reads_a_payload_or_pushes_a_contract() {
     for tool in TOOLS.iter().chain(WRITE_TOOLS) {
         let plan = tool.plan(&sample_for(tool)).unwrap();
 
-        assert!(!tool.name.contains("payload") && !tool.name.contains("push"), "{}", tool.name);
-        assert!(!plan.target.contains("payload"), "{}: {}", tool.name, plan.target);
-        assert!(!plan.target.contains(":push"), "{}: {}", tool.name, plan.target);
-        assert!(!plan.target.contains("force"), "{}: {}", tool.name, plan.target);
+        assert!(
+            !tool.name.contains("payload") && !tool.name.contains("push"),
+            "{}",
+            tool.name
+        );
+        assert!(
+            !plan.target.contains("payload"),
+            "{}: {}",
+            tool.name,
+            plan.target
+        );
+        assert!(
+            !plan.target.contains(":push"),
+            "{}: {}",
+            tool.name,
+            plan.target
+        );
+        assert!(
+            !plan.target.contains("force"),
+            "{}: {}",
+            tool.name,
+            plan.target
+        );
     }
 }
 
@@ -84,22 +104,30 @@ fn no_tool_reads_a_payload_or_pushes_a_contract() {
 fn only_the_cancel_changes_anything() {
     for tool in TOOLS {
         let plan = tool.plan(&sample_for(tool)).unwrap();
-        let reads = plan.method == axum::http::Method::GET;
-        let check = tool.name == "check_contract" && plan.method == axum::http::Method::POST;
+        let reads = plan.method == Method::GET;
+        let check = tool.name == "check_contract" && plan.method == Method::POST;
 
         assert!(reads || check, "{} asks {:?}", tool.name, plan.method);
     }
-    let cancel = tool("cancel_call").plan(&sample_for(tool("cancel_call"))).unwrap();
-    assert_eq!(cancel.method, axum::http::Method::POST);
+    let cancel = tool("cancel_call")
+        .plan(&sample_for(tool("cancel_call")))
+        .unwrap();
+    assert_eq!(cancel.method, Method::POST);
 }
 
 #[test]
 fn every_tool_and_every_argument_says_what_it_is_for() {
     for tool in TOOLS.iter().chain(WRITE_TOOLS) {
-        assert!(tool.description().len() > 40, "{} has too short a description", tool.name);
+        assert!(
+            tool.description().len() > 40,
+            "{} has too short a description",
+            tool.name
+        );
         let schema = tool.input_schema();
         for (name, property) in schema["properties"].as_object().unwrap() {
-            let described = property["description"].as_str().is_some_and(|text| text.len() > 10);
+            let described = property["description"]
+                .as_str()
+                .is_some_and(|text| text.len() > 10);
             assert!(described, "{}.{name} is not described", tool.name);
         }
     }
@@ -136,7 +164,9 @@ fn each_tool_has_the_role_of_its_route() {
 #[test]
 fn list_calls_turns_its_filters_into_the_routes_query() {
     let plan = tool("list_calls")
-        .plan(&args(json!({"op": "acme.orders.v1.Orders/Create", "state": "NON_TERMINAL", "limit": 5})))
+        .plan(&args(
+            json!({"op": "acme.orders.v1.Orders/Create", "state": "NON_TERMINAL", "limit": 5}),
+        ))
         .unwrap();
 
     assert_eq!(
@@ -157,23 +187,35 @@ fn an_op_id_in_a_path_is_percent_encoded() {
 #[test]
 fn diff_revisions_asks_the_route_for_the_newer_revision_against_the_older() {
     let plan = tool("diff_revisions")
-        .plan(&args(json!({"package": "acme.billing.v1", "from": "1", "to": "3"})))
+        .plan(&args(
+            json!({"package": "acme.billing.v1", "from": "1", "to": "3"}),
+        ))
         .unwrap();
 
-    assert_eq!(plan.target, "/api/v1/contracts/acme.billing.v1/revisions/3/diff?against=1");
+    assert_eq!(
+        plan.target,
+        "/api/v1/contracts/acme.billing.v1/revisions/3/diff?against=1"
+    );
 }
 
 #[test]
 fn check_contract_never_asks_for_a_force() {
     let plan = tool("check_contract")
-        .plan(&args(json!({"package": "acme.billing.v1", "descriptor_set": "AAAA"})))
+        .plan(&args(
+            json!({"package": "acme.billing.v1", "descriptor_set": "AAAA"}),
+        ))
         .unwrap();
 
     assert_eq!(plan.target, "/api/v1/contracts:check");
-    assert_eq!(plan.body, Some(json!({"package": "acme.billing.v1", "descriptor_set": "AAAA"})));
+    assert_eq!(
+        plan.body,
+        Some(json!({"package": "acme.billing.v1", "descriptor_set": "AAAA"}))
+    );
     assert_eq!(
         tool("check_contract")
-            .plan(&args(json!({"package": "p", "descriptor_set": "AAAA", "force": true})))
+            .plan(&args(
+                json!({"package": "p", "descriptor_set": "AAAA", "force": true})
+            ))
             .unwrap_err(),
         "`check_contract` takes no argument `force`"
     );
@@ -182,17 +224,24 @@ fn check_contract_never_asks_for_a_force() {
 #[test]
 fn cancel_call_posts_the_cancel_of_the_call_with_its_reason() {
     let plan = tool("cancel_call")
-        .plan(&args(json!({"call_id": "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01", "reason": "stuck"})))
+        .plan(&args(
+            json!({"call_id": "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01", "reason": "stuck"}),
+        ))
         .unwrap();
 
-    assert_eq!(plan.target, "/api/v1/calls/c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01:cancel");
+    assert_eq!(
+        plan.target,
+        "/api/v1/calls/c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01:cancel"
+    );
     assert_eq!(plan.body, Some(json!({"reason": "stuck"})));
 }
 
 #[test]
 fn an_argument_the_tool_does_not_take_is_refused_naming_it() {
     assert_eq!(
-        tool("list_nodes").plan(&args(json!({"colour": "red"}))).unwrap_err(),
+        tool("list_nodes")
+            .plan(&args(json!({"colour": "red"})))
+            .unwrap_err(),
         "`list_nodes` takes no argument `colour`"
     );
 }
@@ -208,19 +257,27 @@ fn a_missing_required_argument_is_refused_naming_it() {
 #[test]
 fn an_argument_of_the_wrong_type_or_empty_is_refused_naming_it() {
     assert_eq!(
-        tool("list_nodes").plan(&args(json!({"limit": "ten"}))).unwrap_err(),
+        tool("list_nodes")
+            .plan(&args(json!({"limit": "ten"})))
+            .unwrap_err(),
         "the argument `limit` is not a whole number"
     );
     assert_eq!(
-        tool("list_nodes").plan(&args(json!({"limit": -1}))).unwrap_err(),
+        tool("list_nodes")
+            .plan(&args(json!({"limit": -1})))
+            .unwrap_err(),
         "the argument `limit` is not a count"
     );
     assert_eq!(
-        tool("get_call").plan(&args(json!({"call_id": 7}))).unwrap_err(),
+        tool("get_call")
+            .plan(&args(json!({"call_id": 7})))
+            .unwrap_err(),
         "the argument `call_id` is not text"
     );
     assert_eq!(
-        tool("get_call").plan(&args(json!({"call_id": ""}))).unwrap_err(),
+        tool("get_call")
+            .plan(&args(json!({"call_id": ""})))
+            .unwrap_err(),
         "the argument `call_id` is empty"
     );
 }

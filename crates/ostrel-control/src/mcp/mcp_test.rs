@@ -97,7 +97,10 @@ fn result_of(reply: &Reply) -> Value {
 }
 
 fn text_of(result: &Value) -> String {
-    result["content"][0]["text"].as_str().unwrap_or_default().to_owned()
+    result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn lines(log: &CapturedLog, action: &str) -> Vec<String> {
@@ -110,7 +113,10 @@ fn lines(log: &CapturedLog, action: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn a_viewer_is_offered_the_tools_of_the_viewer_role_and_no_other() {
-    assert_eq!(tool_names(&nothing_to_reach(), &viewer_token()).await, VIEWER_TOOLS);
+    assert_eq!(
+        tool_names(&nothing_to_reach(), &viewer_token()).await,
+        VIEWER_TOOLS
+    );
 }
 
 #[tokio::test]
@@ -133,7 +139,12 @@ async fn no_role_is_offered_a_tool_that_reads_a_payload_or_pushes_a_contract() {
 
     let names = tool_names(&app, &admin_token()).await;
 
-    assert!(names.iter().all(|name| !name.contains("payload") && !name.contains("push")), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .all(|name| !name.contains("payload") && !name.contains("push")),
+        "{names:?}"
+    );
     assert_eq!(names.len(), 14);
 }
 
@@ -150,7 +161,13 @@ async fn cancel_call_is_refused_by_name_with_writes_off_and_no_cancel_is_made() 
     let log = CapturedLog::default();
     let _guard = log.guard();
 
-    let reply = call_tool(&app, &admin_token(), "cancel_call", json!({"call_id": CALL, "reason": "x"})).await;
+    let reply = call_tool(
+        &app,
+        &admin_token(),
+        "cancel_call",
+        json!({"call_id": CALL, "reason": "x"}),
+    )
+    .await;
 
     let result = result_of(&reply);
     assert_eq!(result["isError"], json!(true));
@@ -158,45 +175,85 @@ async fn cancel_call_is_refused_by_name_with_writes_off_and_no_cancel_is_made() 
         text_of(&result),
         "`cancel_call` is not available: `control.mcp.allow_writes` is false"
     );
-    assert!(commands.received().is_empty());
+    assert_eq!(commands.received().len(), 0);
     let refused = lines(&log, "mcp.tool_called");
     assert_eq!(refused.len(), 1, "{refused:?}");
-    assert!(refused[0].contains(" surface=mcp ") && refused[0].contains(" target=cancel_call ") && refused[0].contains(" outcome=denied "), "{}", refused[0]);
+    assert!(
+        refused[0].contains(" surface=mcp ")
+            && refused[0].contains(" target=cancel_call ")
+            && refused[0].contains(" outcome=denied "),
+        "{}",
+        refused[0]
+    );
 }
 
 #[tokio::test]
 async fn cancel_call_is_listed_for_an_operator_and_an_admin_with_writes_on_and_not_for_a_viewer() {
     let app = app(&writes_on(), unreachable_reads(), unreachable_writes());
 
-    assert!(tool_names(&app, &operator_token()).await.contains(&"cancel_call".to_owned()));
-    assert!(tool_names(&app, &admin_token()).await.contains(&"cancel_call".to_owned()));
-    assert!(!tool_names(&app, &viewer_token()).await.contains(&"cancel_call".to_owned()));
+    assert!(
+        tool_names(&app, &operator_token())
+            .await
+            .contains(&"cancel_call".to_owned())
+    );
+    assert!(
+        tool_names(&app, &admin_token())
+            .await
+            .contains(&"cancel_call".to_owned())
+    );
+    assert!(
+        !tool_names(&app, &viewer_token())
+            .await
+            .contains(&"cancel_call".to_owned())
+    );
 }
 
 #[tokio::test]
-async fn cancel_call_is_refused_to_a_viewer_with_writes_on_and_audited_as_denied_on_the_mcp_surface() {
+async fn cancel_call_is_refused_to_a_viewer_with_writes_on_and_audited_as_denied_on_the_mcp_surface()
+ {
     let (app, commands) = cancelling(&writes_on());
     let log = CapturedLog::default();
     let _guard = log.guard();
 
-    let reply = call_tool(&app, &viewer_token(), "cancel_call", json!({"call_id": CALL, "reason": "x"})).await;
+    let reply = call_tool(
+        &app,
+        &viewer_token(),
+        "cancel_call",
+        json!({"call_id": CALL, "reason": "x"}),
+    )
+    .await;
 
     let result = result_of(&reply);
     assert_eq!(result["isError"], json!(true));
-    assert!(text_of(&result).starts_with("403 Forbidden"), "{}", text_of(&result));
-    assert!(commands.received().is_empty());
+    assert!(
+        text_of(&result).starts_with("403 Forbidden"),
+        "{}",
+        text_of(&result)
+    );
+    assert_eq!(commands.received().len(), 0);
     let denied = lines(&log, "control.denied");
     assert_eq!(denied.len(), 1, "{denied:?}");
-    assert!(denied[0].contains(" surface=mcp subject=ann "), "{}", denied[0]);
+    assert!(
+        denied[0].contains(" surface=mcp subject=ann "),
+        "{}",
+        denied[0]
+    );
 }
 
 #[tokio::test]
-async fn an_operator_cancels_a_call_with_writes_on_and_both_the_cancel_and_the_tool_call_are_audited_as_mcp() {
+async fn an_operator_cancels_a_call_with_writes_on_and_both_the_cancel_and_the_tool_call_are_audited_as_mcp()
+ {
     let (app, commands) = cancelling(&writes_on());
     let log = CapturedLog::default();
     let _guard = log.guard();
 
-    let reply = call_tool(&app, &operator_token(), "cancel_call", json!({"call_id": CALL, "reason": "stuck"})).await;
+    let reply = call_tool(
+        &app,
+        &operator_token(),
+        "cancel_call",
+        json!({"call_id": CALL, "reason": "stuck"}),
+    )
+    .await;
 
     let result = result_of(&reply);
     assert_ne!(result["isError"], json!(true), "{result}");
@@ -204,13 +261,26 @@ async fn an_operator_cancels_a_call_with_writes_on_and_both_the_cancel_and_the_t
     let received = commands.received();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].1, "control:olga");
-    assert!(format!("{:?}", received[0].2).contains("stuck"), "{:?}", received[0].2);
+    assert!(
+        format!("{:?}", received[0].2).contains("stuck"),
+        "{:?}",
+        received[0].2
+    );
     let cancelled = lines(&log, "call.cancelled");
     assert_eq!(cancelled.len(), 1, "{cancelled:?}");
-    assert!(cancelled[0].contains(" surface=mcp subject=olga "), "{}", cancelled[0]);
+    assert!(
+        cancelled[0].contains(" surface=mcp subject=olga "),
+        "{}",
+        cancelled[0]
+    );
     let called = lines(&log, "mcp.tool_called");
     assert_eq!(called.len(), 1, "{called:?}");
-    assert!(called[0].contains(" surface=mcp subject=olga ") && called[0].contains(" outcome=accepted "), "{}", called[0]);
+    assert!(
+        called[0].contains(" surface=mcp subject=olga ")
+            && called[0].contains(" outcome=accepted "),
+        "{}",
+        called[0]
+    );
 }
 
 #[tokio::test]
@@ -219,12 +289,24 @@ async fn a_read_tool_answers_what_its_route_answers_and_is_audited_with_the_surf
     let log = CapturedLog::default();
     let _guard = log.guard();
 
-    let reply = call_tool(&app, &viewer_token(), "list_calls", json!({"state": "NON_TERMINAL", "limit": 3})).await;
+    let reply = call_tool(
+        &app,
+        &viewer_token(),
+        "list_calls",
+        json!({"state": "NON_TERMINAL", "limit": 3}),
+    )
+    .await;
 
     let result = result_of(&reply);
     assert_ne!(result["isError"], json!(true), "{result}");
-    assert_eq!(result["structuredContent"]["items"][0]["callId"], json!(CALL));
-    assert_eq!(serde_json::from_str::<Value>(&text_of(&result)).unwrap(), result["structuredContent"]);
+    assert_eq!(
+        result["structuredContent"]["items"][0]["callId"],
+        json!(CALL)
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&text_of(&result)).unwrap(),
+        result["structuredContent"]
+    );
     let asked = queries.received();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].1.limit.get(), 3);
@@ -254,7 +336,11 @@ async fn every_tool_call_is_audited_whether_it_was_answered_refused_or_unknown()
         .map(|line| {
             let (_, after) = line.split_once(" target=").unwrap();
             let (target, rest) = after.split_once(' ').unwrap();
-            let (outcome, _) = rest.strip_prefix("outcome=").unwrap().split_once(' ').unwrap();
+            let (outcome, _) = rest
+                .strip_prefix("outcome=")
+                .unwrap()
+                .split_once(' ')
+                .unwrap();
             format!("{target}:{outcome}")
         })
         .collect();
@@ -279,16 +365,29 @@ async fn a_tool_the_role_lacks_is_refused_by_its_route_and_audited_as_a_denial()
 
     let result = result_of(&reply);
     assert_eq!(result["isError"], json!(true));
-    assert!(text_of(&result).starts_with("403 Forbidden"), "{}", text_of(&result));
+    assert!(
+        text_of(&result).starts_with("403 Forbidden"),
+        "{}",
+        text_of(&result)
+    );
     assert_eq!(lines(&log, "control.denied").len(), 1);
 }
 
 #[tokio::test]
 async fn an_unknown_tool_is_a_protocol_error_naming_it() {
-    let reply = call_tool(&nothing_to_reach(), &viewer_token(), "get_call_payload", json!({})).await;
+    let reply = call_tool(
+        &nothing_to_reach(),
+        &viewer_token(),
+        "get_call_payload",
+        json!({}),
+    )
+    .await;
 
     assert_eq!(reply.json()["error"]["code"], json!(-32602));
-    assert_eq!(reply.json()["error"]["message"], json!("there is no tool `get_call_payload`"));
+    assert_eq!(
+        reply.json()["error"]["message"],
+        json!("there is no tool `get_call_payload`")
+    );
 }
 
 #[tokio::test]
@@ -320,7 +419,12 @@ async fn a_forged_token_is_a_401_that_names_the_resource_metadata_too() {
     let reply = rpc(&app, Some(&forged_token()), "tools/list", json!({})).await;
 
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    assert!(reply.headers["www-authenticate"].to_str().unwrap().contains("resource_metadata="));
+    assert!(
+        reply.headers["www-authenticate"]
+            .to_str()
+            .unwrap()
+            .contains("resource_metadata=")
+    );
 }
 
 #[tokio::test]
@@ -332,7 +436,12 @@ async fn a_401_of_the_admin_api_carries_the_resource_metadata_once_the_challenge
     let reply = send(&admin, Method::GET, "/api/v1/me", &[], None, [10, 0, 0, 1]).await;
 
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    assert!(reply.headers["www-authenticate"].to_str().unwrap().contains("resource_metadata="));
+    assert!(
+        reply.headers["www-authenticate"]
+            .to_str()
+            .unwrap()
+            .contains("resource_metadata=")
+    );
     drop(app);
 }
 
@@ -347,7 +456,10 @@ async fn without_the_challenge_a_401_says_only_bearer() {
 async fn the_resource_metadata_names_the_resource_and_the_issuers_and_asks_no_token() {
     let app = nothing_to_reach();
 
-    for path in ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"] {
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+    ] {
         let reply = send(&app, Method::GET, path, &[], None, [10, 0, 0, 1]).await;
 
         assert_eq!(reply.status, StatusCode::OK, "{path}");
@@ -364,7 +476,13 @@ async fn the_resource_metadata_names_the_resource_and_the_issuers_and_asks_no_to
 
 #[tokio::test]
 async fn the_endpoint_is_never_cached() {
-    let reply = rpc(&nothing_to_reach(), Some(&viewer_token()), "tools/list", json!({})).await;
+    let reply = rpc(
+        &nothing_to_reach(),
+        Some(&viewer_token()),
+        "tools/list",
+        json!({}),
+    )
+    .await;
 
     assert_eq!(reply.headers["cache-control"], "no-store");
 }
@@ -372,25 +490,59 @@ async fn the_endpoint_is_never_cached() {
 #[tokio::test]
 async fn an_address_in_x_forwarded_for_is_believed_only_from_a_trusted_peer() {
     let (calls, _q) = scripted_read::<(CallFilter, Page), Paged<CallSummary>>(|| {
-        Ok(Paged { items: Vec::new(), next: None })
+        Ok(Paged {
+            items: Vec::new(),
+            next: None,
+        })
     });
     let setup = Setup {
         networks: vec!["10.0.0.0/8"],
         ..Setup::default()
     };
-    let app = app(&setup, AdminReads { calls, ..unreachable_reads() }, unreachable_writes());
+    let app = app(
+        &setup,
+        AdminReads {
+            calls,
+            ..unreachable_reads()
+        },
+        unreachable_writes(),
+    );
     let log = CapturedLog::default();
     let _guard = log.guard();
     let token = viewer_token();
     let forwarded = [("x-forwarded-for", "203.0.113.9".to_owned())];
     let params = json!({"name": "list_calls", "arguments": {}});
 
-    rpc_from(&app, Some(&token), "tools/call", params.clone(), &forwarded, [10, 0, 0, 1]).await;
-    rpc_from(&app, Some(&token), "tools/call", params, &forwarded, [198, 51, 100, 7]).await;
+    rpc_from(
+        &app,
+        Some(&token),
+        "tools/call",
+        params.clone(),
+        &forwarded,
+        [10, 0, 0, 1],
+    )
+    .await;
+    rpc_from(
+        &app,
+        Some(&token),
+        "tools/call",
+        params,
+        &forwarded,
+        [198, 51, 100, 7],
+    )
+    .await;
 
     let ips: Vec<String> = lines(&log, "mcp.tool_called")
         .iter()
-        .map(|line| line.split_once(" ip=").unwrap().1.split(' ').next().unwrap().to_owned())
+        .map(|line| {
+            line.split_once(" ip=")
+                .unwrap()
+                .1
+                .split(' ')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
         .collect();
     assert_eq!(ips, ["203.0.113.9", "198.51.100.7"]);
 }
@@ -403,7 +555,15 @@ async fn a_host_the_endpoint_does_not_answer_to_is_refused() {
     };
     let app = app(&setup, unreachable_reads(), unreachable_writes());
 
-    let rebound = rpc_from(&app, Some(&viewer_token()), "tools/list", json!({}), &[("host", "evil.example".to_owned())], [10, 0, 0, 1]).await;
+    let rebound = rpc_from(
+        &app,
+        Some(&viewer_token()),
+        "tools/list",
+        json!({}),
+        &[("host", "evil.example".to_owned())],
+        [10, 0, 0, 1],
+    )
+    .await;
     let proper = rpc(&app, Some(&viewer_token()), "tools/list", json!({})).await;
 
     assert_eq!(rebound.status, StatusCode::FORBIDDEN);
@@ -423,5 +583,10 @@ async fn the_server_names_itself_and_says_it_offers_tools() {
     let result = result_of(&reply);
     assert_eq!(result["serverInfo"]["name"], json!("ostrel"));
     assert!(result["capabilities"]["tools"].is_object());
-    assert!(result["instructions"].as_str().unwrap().contains("never available"));
+    assert!(
+        result["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("never available")
+    );
 }

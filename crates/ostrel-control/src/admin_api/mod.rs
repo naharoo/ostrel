@@ -15,9 +15,9 @@ mod counts;
 mod dedup;
 mod diff;
 mod identity;
-mod mcp_gate;
 mod listeners;
 mod login;
+mod mcp_gate;
 mod nodes;
 mod ops;
 mod path;
@@ -57,10 +57,10 @@ use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 use crate::{ClientSource, Source};
 
+pub use self::login::{LoginDiscovery, login_route};
 pub(crate) use self::mcp_gate::{
     Authenticated, MCP_SURFACE, ToolCall, ToolOutcome, authenticate_request, record_tool_call,
 };
-pub use self::login::{LoginDiscovery, login_route};
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
 pub use self::writes::{
     AdminWrites, BulkCancelled, BulkProgress, CancelAnswer, ContractDeletion, RemovedRegistration,

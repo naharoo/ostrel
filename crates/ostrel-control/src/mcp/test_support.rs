@@ -15,20 +15,11 @@ use crate::admin_api::{AdminReads, AdminWrites};
 pub(crate) const BASE: &str = "https://ostrel.acme.example";
 
 /// What a test changes of the endpoint.
+#[derive(Default)]
 pub(crate) struct Setup {
     pub(crate) allow_writes: bool,
     pub(crate) allowed_hosts: Vec<String>,
     pub(crate) networks: Vec<&'static str>,
-}
-
-impl Default for Setup {
-    fn default() -> Self {
-        Self {
-            allow_writes: false,
-            allowed_hosts: Vec::new(),
-            networks: Vec::new(),
-        }
-    }
 }
 
 /// The endpoint over an Admin API that answers `reads` and `writes`.
