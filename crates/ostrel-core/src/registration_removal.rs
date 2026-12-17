@@ -1,13 +1,13 @@
 //! The operator's forced removal of a registration.
 //!
-//! The Backend removes a registration by its id and says nothing of one it does not hold, so the removal
-//! first finds the registration in the live listing: a removal that answered "removed" for an id nobody
-//! holds would tell an operator something false. Nothing here bars the Session that held the registration
-//! from registering again.
+//! The removal first finds the registration in the live listing, to answer what it was, and then asks the
+//! Backend to remove it, which says whether it removed a live registration: of two operators who race one
+//! removal only the one the Backend answers `Removed` has removed it. Nothing here bars the Session that held
+//! the registration from registering again.
 
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{Page, RegFilter, Registration};
+use ostrel_backend::types::{Deregistration, Page, RegFilter, Registration};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::RegId;
 
@@ -28,14 +28,16 @@ impl<'a> RegistrationRemovals<'a> {
     }
 
     /// Removes the live registration `reg_id` and answers what it was; none when no live registration has that
-    /// id. Its Session learns at its next heartbeat that the lease is gone. A registration that ended between
-    /// the listing and the removal is removed as the Backend removes any: the removal is idempotent.
+    /// id, and none when the registration ended, or another removal took it, between the listing and this
+    /// removal. Its Session learns at its next heartbeat that the lease is gone.
     pub async fn remove(&self, reg_id: RegId) -> Result<Option<Registration>, BackendError> {
         let Some(held) = self.find(reg_id).await? else {
             return Ok(None);
         };
-        self.backend.deregister(&reg_id).await?;
-        Ok(Some(held))
+        Ok(match self.backend.deregister(&reg_id).await? {
+            Deregistration::Removed => Some(held),
+            Deregistration::Absent => None,
+        })
     }
 
     async fn find(&self, reg_id: RegId) -> Result<Option<Registration>, BackendError> {
