@@ -108,7 +108,7 @@ async fn upload_whose_caller_sent(
     })
 }
 
-fn lose_stream_activity(cluster: &Cluster) -> Result<(), Box<dyn std::error::Error>> {
+fn lose_stream_activity(cluster: &Cluster) -> Result<String, Box<dyn std::error::Error>> {
     let launch = cluster
         .nodes
         .first()
@@ -117,7 +117,7 @@ fn lose_stream_activity(cluster: &Cluster) -> Result<(), Box<dyn std::error::Err
         .to_owned();
     Interventions::in_dir(cluster.dir().to_path_buf())
         .drop_notifications(&launch, "StreamActivity")?;
-    Ok(())
+    Ok(launch)
 }
 
 impl Upload {
@@ -128,7 +128,7 @@ impl Upload {
     /// Has the first node lose every notification of stream activity from now on, and the Responder grant its
     /// caller more credit: the grant is in the Backend, and its notification is lost.
     async fn grants_with_the_notification_lost(&self) -> Test {
-        lose_stream_activity(&self.cluster)?;
+        let launch = lose_stream_activity(&self.cluster)?;
         self.session
             .send(crate::session::frame(
                 session_client_frame::Frame::StreamCredits(SessionCredits {
@@ -149,6 +149,9 @@ impl Upload {
             },
         )
         .await?;
+        Interventions::in_dir(self.cluster.dir().to_path_buf())
+            .until_acknowledged(&launch, "dropped StreamActivity")
+            .await?;
         Ok(())
     }
 }
