@@ -74,6 +74,7 @@ mod operations_guide;
 mod options;
 mod otlp_trace;
 mod party_wakes;
+mod payload_caps;
 mod payload_limits;
 mod progress;
 mod protocol;
