@@ -2302,7 +2302,7 @@ async fn a_call_of_a_streaming_op_cannot_be_attached_to_whatever_its_pattern() {
 }
 
 #[tokio::test]
-async fn a_call_of_a_streaming_op_cannot_be_looked_up_whatever_its_pattern() {
+async fn a_call_of_a_streaming_op_that_has_not_ended_cannot_be_looked_up_whatever_its_pattern() {
     for pattern in STREAMING_PATTERNS {
         let node =
             Node::of(CallFixture::admitted_stream_of(pattern, CallSettings::default()).await).await;
@@ -2312,6 +2312,94 @@ async fn a_call_of_a_streaming_op_cannot_be_looked_up_whatever_its_pattern() {
             .look_up(&calling_client(), node.call_id(), &listener("internal"))
             .await
             .expect_err("the status of a stream is not read");
+
+        assert_eq!(
+            refused,
+            CallRefused::NotAttachable {
+                call_id: node.call_id()
+            },
+            "{pattern:?}"
+        );
+    }
+}
+
+/// Ends the call of `node` at once: nobody claimed it, so its cancel completes it.
+async fn cancelled(node: &Node) {
+    node.fixture
+        .backend
+        .cancel(
+            ostrel_backend::types::CallSelector::CallId(node.call_id()),
+            ostrel_backend::types::CancelRequest {
+                reason: "the caller gave up".to_owned(),
+                by: "orders-app".to_owned(),
+            },
+        )
+        .await
+        .expect("the cancel completes a call nobody claimed");
+}
+
+#[tokio::test]
+async fn the_status_of_a_streaming_call_that_ended_is_read_as_its_outcome_alone_whatever_its_pattern()
+ {
+    for pattern in STREAMING_PATTERNS {
+        let node =
+            Node::of(CallFixture::admitted_stream_of(pattern, CallSettings::default()).await).await;
+        cancelled(&node).await;
+
+        let looked_up = node
+            .attachments()
+            .look_up(&calling_client(), node.call_id(), &listener("internal"))
+            .await
+            .expect("a caller who lost its stream learns how its call ended");
+
+        let CallLookup::Finished {
+            finished,
+            cancel_requested,
+            ..
+        } = looked_up
+        else {
+            panic!("{pattern:?}: the call ended: {looked_up:?}");
+        };
+        assert_eq!(
+            (
+                finished.outcome.code(),
+                finished.outcome.call_id,
+                finished.response,
+                finished.branches,
+                cancel_requested
+            ),
+            (
+                OutcomeCode::Cancelled,
+                node.call_id().to_string(),
+                Bytes::new(),
+                Vec::new(),
+                true
+            ),
+            "{pattern:?}: the outcome, and no item and no response"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_of_a_streaming_op_that_ended_is_still_not_attached_to_whatever_its_pattern() {
+    for pattern in STREAMING_PATTERNS {
+        let node =
+            Node::of(CallFixture::admitted_stream_of(pattern, CallSettings::default()).await).await;
+        cancelled(&node).await;
+
+        let refused = node
+            .attachments()
+            .attach(
+                &calling_client(),
+                node.call_id(),
+                None,
+                None,
+                &listener("internal"),
+            )
+            .await
+            .expect_err(
+                "an attach follows a call to its end and a stream is followed by its party alone",
+            );
 
         assert_eq!(
             refused,
