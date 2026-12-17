@@ -56,7 +56,7 @@ pub enum SessionError {
 }
 
 /// A person signed in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Session {
     pub subject: String,
     /// The `iss` of the issuer that signed the person in.
@@ -70,7 +70,7 @@ pub struct Session {
 
 /// A login begun and not yet answered: what the callback is checked against. It travels in a cookie of its own
 /// so that no node keeps it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PendingLogin {
     pub state: String,
     pub nonce: String,
@@ -78,6 +78,29 @@ pub struct PendingLogin {
     /// A path of the UI the person is sent to once signed in.
     pub return_to: String,
     pub expires: SystemTime,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Session")
+            .field("subject", &self.subject)
+            .field("issuer", &self.issuer)
+            .field("attributes", &self.attributes)
+            .field("started", &self.started)
+            .field("ends", &self.ends)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PendingLogin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingLogin")
+            .field("return_to", &self.return_to)
+            .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Serialize, Deserialize)]

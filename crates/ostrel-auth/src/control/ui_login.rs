@@ -20,7 +20,7 @@ const MAX_RETURN_BYTES: usize = 512;
 const RANDOM_BYTES: usize = 32;
 
 /// `auth.control.ui`, as the login reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UiLoginSettings {
     /// The configured name of the control issuer the UI signs in with.
     pub issuer_name: String,
@@ -30,6 +30,22 @@ pub struct UiLoginSettings {
     pub scopes: Vec<String>,
     /// `control.public_url` and `auth.control.ui.redirect_path`, the address the issuer sends the person back to.
     pub redirect_url: String,
+}
+
+impl std::fmt::Debug for UiLoginSettings {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UiLoginSettings")
+            .field("issuer_name", &self.issuer_name)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[redacted]"),
+            )
+            .field("scopes", &self.scopes)
+            .field("redirect_url", &self.redirect_url)
+            .finish()
+    }
 }
 
 /// The two endpoints of the issuer a login uses.
@@ -51,10 +67,21 @@ pub enum DiscoveryError {
 }
 
 /// A login begun: where to send the person, and what to keep until they return.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Begun {
     pub url: String,
     pub pending: PendingLogin,
+}
+
+impl std::fmt::Debug for Begun {
+    /// The URL carries the state and the nonce of the login, so it is not printed.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Begun")
+            .field("url", &"[redacted]")
+            .field("pending", &self.pending)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

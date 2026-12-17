@@ -28,7 +28,7 @@ pub(super) struct Actor {
 
 /// The trace and span a request's `traceparent` names, or empty ones.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Trace {
+pub(crate) struct Trace {
     pub trace_id: String,
     pub span_id: String,
 }
@@ -37,7 +37,7 @@ impl Trace {
     /// Reads W3C Trace Context's `traceparent`: `version-trace_id-parent_id-flags` in lower-case hex, the ids
     /// not all zero, version `ff` never, and version `00` with no field after the four. A header that is not
     /// one, or that is sent more than once, names no trace.
-    pub(super) fn of(headers: &HeaderMap) -> Self {
+    pub(crate) fn of(headers: &HeaderMap) -> Self {
         let mut values = headers.get_all("traceparent").iter();
         let (Some(value), None) = (values.next(), values.next()) else {
             return Self::default();

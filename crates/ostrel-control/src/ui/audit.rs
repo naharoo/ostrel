@@ -10,6 +10,7 @@ const SURFACE: &str = "ui";
 pub(super) struct Actor {
     pub(super) subject: String,
     pub(super) ip: Option<String>,
+    pub(super) trace: crate::admin_api::Trace,
 }
 
 impl Actor {
@@ -22,6 +23,7 @@ impl Actor {
         Self {
             subject: subject.to_owned(),
             ip: source.locate(request).text(),
+            trace: crate::admin_api::Trace::of(request.headers()),
         }
     }
 }
@@ -44,8 +46,8 @@ fn record(
         target: String::new(),
         details,
         outcome,
-        trace_id: String::new(),
-        span_id: String::new(),
+        trace_id: actor.trace.trace_id.clone(),
+        span_id: actor.trace.span_id.clone(),
         storage: if actor.subject.is_empty() {
             AuditStorage::OncePerPeer
         } else {

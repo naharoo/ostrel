@@ -139,7 +139,8 @@ fn a_header_that_is_not_a_list_of_addresses_counts_as_absent() {
 }
 
 #[test]
-fn what_a_client_wrote_that_is_not_an_address_to_the_left_of_the_first_untrusted_hop_is_never_read() {
+fn what_a_client_wrote_that_is_not_an_address_to_the_left_of_the_first_untrusted_hop_is_never_read()
+{
     let (source, _limits) = limited(2, proxies(&["10.0.0.0/8"]), &Moved::new());
 
     for forwarded in [
@@ -161,7 +162,11 @@ fn a_hop_a_trusted_proxy_wrote_that_is_not_an_address_voids_the_header() {
     let (source, _limits) = limited(2, proxies(&["10.0.0.0/8"]), &Moved::new());
 
     assert_eq!(
-        source_of(&source, &request("10.0.0.1", &["203.0.113.9, 10.0.0.7, junk"])).as_deref(),
+        source_of(
+            &source,
+            &request("10.0.0.1", &["203.0.113.9, 10.0.0.7, junk"])
+        )
+        .as_deref(),
         Some("10.0.0.1")
     );
 }

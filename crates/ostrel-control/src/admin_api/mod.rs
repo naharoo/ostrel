@@ -1,6 +1,7 @@
 //! The Admin API of the control port: the contract check and push endpoints and the reads.
 
 mod audit;
+pub(crate) use self::audit::Trace;
 mod audit_events;
 mod bulk_cancel;
 mod call_cancel;

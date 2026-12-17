@@ -14,3 +14,7 @@ A key `control.trusted_proxies: [cidr]`, empty by default, which keeps ADR 0322'
 ## Consequences
 
 Behind a proxy that is not listed, every request is the proxy. An operator who lists a proxy that does not overwrite the header lets a client choose its source.
+
+## Amendment (round F1)
+
+The walk reads a hop only after the hop to its right proved to be a trusted proxy, so what a client wrote to the left of the first untrusted hop is never parsed, and junk there no longer voids the header. A hop a trusted proxy wrote that is not an address still voids it, and the peer is the source.

@@ -32,6 +32,10 @@ pub enum UiMountError {
     CookieKey(#[from] SessionKeyError),
     #[error("`auth.control.ui.client_secret` cannot be read: {0}")]
     ClientSecretUnreadable(#[source] SecretResolutionError),
+    #[error(
+        "`auth.control.ui.client_secret` is not text: a node that cannot read it would sign in as a public client, so it does not start"
+    )]
+    ClientSecretNotText,
     #[error("the UI cannot be set up: {0}")]
     Setup(#[from] UiSetupError),
 }
@@ -98,7 +102,13 @@ pub(super) fn ui_routes(mount: Mount<'_>) -> Result<Option<Router>, UiMountError
             .map(|secret| secret.resolve(secrets))
             .transpose()
             .map_err(UiMountError::ClientSecretUnreadable)?
-            .and_then(|secret| secret.expose_str().ok().map(|text| text.trim().to_owned()));
+            .map(|secret| {
+                secret
+                    .expose_str()
+                    .map(|text| text.trim().to_owned())
+                    .map_err(|_not_text| UiMountError::ClientSecretNotText)
+            })
+            .transpose()?;
         let access = UiAccess::sign_in(SignInParams {
             public_url,
             redirect_path: ui.redirect_path.clone(),

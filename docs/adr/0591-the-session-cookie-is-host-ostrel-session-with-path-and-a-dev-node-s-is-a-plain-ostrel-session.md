@@ -14,3 +14,7 @@ The session cookie is `__Host-ostrel_session=<value>; Path=/; Max-Age=<control.s
 ## Consequences
 
 A browser keeps the cookie; a cookie planted from a sibling host cannot replace it. The cookie travels on requests to the Admin API, where it is ignored. A config that puts the control port under plain http on a non-loopback address is a config error `config check` will refuse in the change that serves the UI.
+
+## Amendment (round F1)
+
+`config check` and the node refuse a plain-http `control.public_url` whose host is not this machine where the UI serves sign-in (`PlainHttpOffThisMachine`), as this ADR meant; a callback `auth.control.ui.redirect_path` that a page, an action or an asset of the UI serves, or that holds `{`, `}` or `*`, is refused as well (`UnservableRedirectPath`), since a clash would panic the router. A session is valid only for the issuer `auth.control.ui` names now: a session whose issuer is another is treated as no session and its cookie is cleared. A person who holds no role can still sign out, with the same origin and token check as anyone.

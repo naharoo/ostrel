@@ -174,5 +174,8 @@ fn a_client_secret_that_is_not_text_stops_the_node_instead_of_signing_in_as_a_pu
 
     let shown = refusal(&with_ui(&login), Some(GOOD_KEY));
 
-    assert!(shown.starts_with("`auth.control.ui.client_secret` is not text"), "{shown}");
+    assert!(
+        shown.starts_with("`auth.control.ui.client_secret` is not text"),
+        "{shown}"
+    );
 }

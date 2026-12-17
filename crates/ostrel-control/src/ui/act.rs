@@ -88,7 +88,7 @@ impl UiState {
         };
         let actor = audit::Actor::of(&self.source, &signed.principal.subject, &bare);
         if let Err(refusal) = self.check_unsafe(
-            &signed,
+            signed.session(),
             bare.headers(),
             bare.method(),
             form::first(&fields, "csrf_token"),

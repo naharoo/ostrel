@@ -314,7 +314,10 @@ fn a_session_does_not_print_its_csrf_secret() {
 
     let shown = format!("{session:?}");
 
-    assert!(!shown.contains(&format!("{:?}", session.csrf_secret)), "{shown}");
+    assert!(
+        !shown.contains(&format!("{:?}", session.csrf_secret)),
+        "{shown}"
+    );
     assert!(!shown.contains("csrf_secret"), "{shown}");
     assert!(shown.contains("ann"), "{shown}");
 }

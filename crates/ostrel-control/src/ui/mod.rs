@@ -39,7 +39,6 @@ const SIGN_IN: &str = "/ui/signin";
 const LOGIN: &str = "/ui/auth/login";
 const LOGOUT: &str = "/ui/logout";
 const ASSETS: &str = "/ui/assets";
-const RESERVED_PATHS: [&str; 5] = [HOME, SIGN_IN, LOGIN, LOGOUT, "/ui/assets/"];
 const LOGIN_WINDOW: Duration = Duration::from_mins(10);
 const DEV_SESSION_TTL: Duration = Duration::from_hours(8);
 const ISSUER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -84,7 +83,7 @@ struct Dev {
 }
 
 /// The control port's `control.public_url`, `control.session.ttl` and `auth.control.ui`, as the UI reads them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SignInParams {
     pub public_url: String,
     pub redirect_path: String,
@@ -96,6 +95,25 @@ pub struct SignInParams {
     pub client_id: String,
     pub client_secret: Option<String>,
     pub scopes: Vec<String>,
+}
+
+impl std::fmt::Debug for SignInParams {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SignInParams")
+            .field("public_url", &self.public_url)
+            .field("redirect_path", &self.redirect_path)
+            .field("session_ttl", &self.session_ttl)
+            .field("issuer_name", &self.issuer_name)
+            .field("issuer_url", &self.issuer_url)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[redacted]"),
+            )
+            .field("scopes", &self.scopes)
+            .finish()
+    }
 }
 
 /// Why the UI cannot be set up from what it was given.
@@ -124,11 +142,7 @@ impl UiAccess {
             return Err(UiSetupError::PublicUrl(params.public_url));
         }
         let path = &params.redirect_path;
-        let printable = path
-            .bytes()
-            .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'?' && byte != b'#');
-        let reserved = RESERVED_PATHS.contains(&path.as_str()) || path.starts_with("/ui/assets/");
-        if !path.starts_with("/ui/") || !printable || reserved {
+        if !ostrel_config::redirect_path_is_servable(path) {
             return Err(UiSetupError::RedirectPath(params.redirect_path));
         }
         let issuer_host = params

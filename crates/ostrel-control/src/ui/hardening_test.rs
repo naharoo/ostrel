@@ -54,11 +54,16 @@ async fn a_session_whose_issuer_is_no_longer_the_one_the_ui_signs_in_with_ends()
     assert_eq!(before.status, StatusCode::OK);
     assert_eq!(after.status, StatusCode::SEE_OTHER);
     assert!(
-        after.location().is_some_and(|to| to.starts_with("/ui/signin")),
+        after
+            .location()
+            .is_some_and(|to| to.starts_with("/ui/signin")),
         "{:?}",
         after.location()
     );
-    assert!(browser.cookie(SESSION_COOKIE).is_none(), "the cookie is cleared");
+    assert!(
+        browser.cookie(SESSION_COOKIE).is_none(),
+        "the cookie is cleared"
+    );
 }
 
 #[tokio::test]
@@ -109,7 +114,12 @@ async fn a_person_whose_role_was_removed_can_still_sign_out() {
 
     let page = browser.get(&nobody, "/ui/").await;
     let out = browser
-        .post_form(&nobody, "/ui/logout", Some(PUBLIC_URL), &[("csrf_token", &token)])
+        .post_form(
+            &nobody,
+            "/ui/logout",
+            Some(PUBLIC_URL),
+            &[("csrf_token", &token)],
+        )
         .await;
 
     assert_eq!(page.status, StatusCode::FORBIDDEN);

@@ -57,8 +57,34 @@ impl ClientSource {
 
     pub(crate) fn address(&self, request: &Request) -> Option<IpAddr> {
         let ConnectInfo(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>()?;
-        let hops = forwarded_for(request.headers()).unwrap_or_default();
-        Some(self.proxies.client_address(peer.ip(), &hops))
+        let peer = peer.ip().to_canonical();
+        Some(self.walk(peer, request.headers()).unwrap_or(peer))
+    }
+
+    /// From the peer leftwards through the hops, each trusted address hands over to the hop it forwarded for and
+    /// the first address that is not trusted is the client; the hops left of it, which the client may have written,
+    /// are never read. None where a hop a trusted proxy wrote is not an address, which voids the header.
+    fn walk(&self, peer: IpAddr, headers: &HeaderMap) -> Option<IpAddr> {
+        let mut hops = Vec::new();
+        for line in headers.get_all(X_FORWARDED_FOR) {
+            let Ok(text) = line.to_str() else {
+                hops.push("");
+                continue;
+            };
+            hops.extend(text.split(','));
+        }
+        let mut client = peer;
+        for hop in hops.into_iter().rev() {
+            if !self.proxies.trusts(client) {
+                break;
+            }
+            client = hop
+                .trim_matches([' ', '\t'])
+                .parse::<IpAddr>()
+                .ok()?
+                .to_canonical();
+        }
+        Some(client)
     }
 
     /// Spends one of the refusals `source` may send. A source nobody can name is never limited.
@@ -73,18 +99,6 @@ impl ClientSource {
     pub fn charge_refusal(&self, request: &Request) -> Result<(), RateLimited> {
         self.charge(self.locate(request))
     }
-}
-
-/// The `X-Forwarded-For` hops, left-most first, across every line of the header; none where one is not an
-/// address, since a header that cannot be read in full cannot be believed in part.
-fn forwarded_for(headers: &HeaderMap) -> Option<Vec<IpAddr>> {
-    let mut hops = Vec::new();
-    for line in headers.get_all(X_FORWARDED_FOR) {
-        for hop in line.to_str().ok()?.split(',') {
-            hops.push(hop.trim_matches([' ', '\t']).parse().ok()?);
-        }
-    }
-    Some(hops)
 }
 
 #[cfg(test)]

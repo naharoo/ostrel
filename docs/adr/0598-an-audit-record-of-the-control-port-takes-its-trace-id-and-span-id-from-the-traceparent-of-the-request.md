@@ -14,3 +14,7 @@ The Admin API reads W3C Trace Context's `traceparent`: four fields (`version-tra
 ## Consequences
 
 A write that is not about a call can be cross-referenced to the trace of the request that made it. A client that sends no `traceparent` leaves the fields empty as before.
+
+## Amendment (round F1)
+
+The UI's own audit records (`control.login`, and `control.denied` of the UI) take the trace and span ids of the request's `traceparent` by the same rule.

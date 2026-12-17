@@ -288,24 +288,31 @@ const FORM_LIMIT: usize = 16 * 1024;
 pub(super) async fn logout(state: UiState, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let rebuilt = Request::from_parts(parts, axum::body::Body::empty());
-    let signed = match state.identify(&rebuilt) {
-        Ok(signed) => signed,
+    let (subject, session, signed) = match state.identify(&rebuilt) {
+        Ok(signed) => (
+            signed.principal.subject.clone(),
+            signed.session().clone(),
+            Some(signed),
+        ),
         Err(Turn::Anonymous { .. }) => return redirect(SIGN_IN),
-        Err(turn @ Turn::NoRole { .. }) => return state.turn_away(turn, &rebuilt),
+        Err(Turn::NoRole { subject, session }) => (subject, *session, None),
     };
     let bytes = axum::body::to_bytes(body, FORM_LIMIT)
         .await
         .unwrap_or_default();
     let pairs = form::pairs(&String::from_utf8_lossy(&bytes));
-    let actor = audit::Actor::of(&state.source, &signed.principal.subject, &rebuilt);
+    let actor = audit::Actor::of(&state.source, &subject, &rebuilt);
     if let Err(refusal) = state.check_unsafe(
-        &signed,
+        &session,
         rebuilt.headers(),
         rebuilt.method(),
         form::first(&pairs, "csrf_token"),
         &actor,
     ) {
-        return signed.answer(refusal);
+        return match signed {
+            Some(signed) => signed.answer(refusal),
+            None => refusal,
+        };
     }
     let after = match state.mode {
         Mode::SignIn(_) => SIGN_IN,

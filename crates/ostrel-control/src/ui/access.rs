@@ -27,7 +27,11 @@ pub(super) enum Turn {
     /// No session, or one that does not open.
     Anonymous { ended: bool, clear: bool },
     /// A session whose stored attributes give no role now.
-    NoRole { subject: String },
+    NoRole {
+        subject: String,
+        /// The session that gives no role, which can still be ended.
+        session: Box<Session>,
+    },
 }
 
 impl Signed {
@@ -87,6 +91,14 @@ impl UiState {
     }
 
     fn signed(&self, session: Session, fresh_cookie: Option<HeaderValue>) -> Result<Signed, Turn> {
+        if let Mode::SignIn(sign_in) = &self.mode
+            && session.issuer != sign_in.issuer_url
+        {
+            return Err(Turn::Anonymous {
+                ended: false,
+                clear: true,
+            });
+        }
         match self.auth.principal_of(&session.attributes, (self.now)()) {
             Ok(principal) => Ok(Signed {
                 csrf_token: self.key.csrf_token(&session),
@@ -99,7 +111,8 @@ impl UiState {
                 | ControlAuthError::MissingSubject
                 | ControlAuthError::Token(_),
             ) => Err(Turn::NoRole {
-                subject: session.subject,
+                subject: session.subject.clone(),
+                session: Box::new(session),
             }),
         }
     }
@@ -143,7 +156,7 @@ impl UiState {
                 ));
                 with_cookies(response, clear.then(|| self.ends(self.session_cookie())))
             }
-            Turn::NoRole { subject } => {
+            Turn::NoRole { subject, .. } => {
                 audit::denied(
                     &self.audit,
                     &audit::Actor::of(&self.source, &subject, request),
@@ -164,7 +177,7 @@ impl UiState {
     /// from an origin it serves and carrying the token of the session, in a header or in the form.
     pub(super) fn check_unsafe(
         &self,
-        signed: &Signed,
+        session: &Session,
         request_headers: &HeaderMap,
         method: &Method,
         form_token: Option<&str>,
@@ -173,7 +186,7 @@ impl UiState {
         if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
             return Ok(());
         }
-        let refusal = self.refusal_of(signed, request_headers, form_token);
+        let refusal = self.refusal_of(session, request_headers, form_token);
         match refusal {
             None => Ok(()),
             Some(reason) => {
@@ -194,7 +207,7 @@ impl UiState {
 
     fn refusal_of(
         &self,
-        signed: &Signed,
+        session: &Session,
         headers: &HeaderMap,
         form_token: Option<&str>,
     ) -> Option<String> {
@@ -215,7 +228,7 @@ impl UiState {
             .and_then(|value| value.to_str().ok());
         match header_token.or(form_token) {
             None => Some("the request carries no csrf token".to_owned()),
-            Some(token) if !self.key.csrf_matches(signed.session(), token) => {
+            Some(token) if !self.key.csrf_matches(session, token) => {
                 Some("the csrf token of the request is not the one of the session".to_owned())
             }
             Some(_) => None,
