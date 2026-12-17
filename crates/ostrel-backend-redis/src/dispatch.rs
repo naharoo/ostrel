@@ -9,7 +9,7 @@ use redis::Value;
 use crate::moved::moved;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
-use crate::ttl::is_within_time_range;
+use crate::ttl::{TtlError, is_within_time_range};
 
 /// Why a dispatch cannot apply to a call, whatever the call and its state.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -47,6 +47,8 @@ pub(crate) enum DispatchError {
         "a Broadcast of call {call_id} dispatches to every group and takes no instance preference"
     )]
     PreferenceOnBroadcast { call_id: CallId },
+    #[error("the instance preference of call {call_id} cannot wait: {source}")]
+    PreferenceWait { call_id: CallId, source: TtlError },
 }
 
 impl From<DispatchError> for BackendError {
@@ -99,6 +101,11 @@ impl Dispatching {
                 call_id,
                 queue_expires_at: spec.queue_expires_at,
             });
+        }
+        if let Some(prefer) = &spec.prefer {
+            prefer
+                .check_wait()
+                .map_err(|source| DispatchError::PreferenceWait { call_id, source })?;
         }
         let to_every_group = match &spec.target {
             Target::Broadcast { .. } => true,

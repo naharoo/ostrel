@@ -12,6 +12,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
+use super::admission::{Ttl, TtlError};
 use super::contracts::RevisionNumber;
 use super::forwarded_token::ForwardedToken;
 use super::moved::{Made, Moved};
@@ -179,6 +180,12 @@ pub struct InstancePreference {
 impl InstancePreference {
     /// Whether a registration with `labels` is one this preference prefers: it carries every label with its value.
     /// A preference of no labels prefers every registration.
+    /// Whether the wait is one the Backend can count: above zero, whole microseconds and within the time range.
+    /// Every adapter refuses a dispatch whose preference is not.
+    pub fn check_wait(&self) -> Result<(), TtlError> {
+        Ttl::within_range(self.wait, MAX_BACKEND_TIME_MICROS.unsigned_abs().into()).map(drop)
+    }
+
     pub fn prefers(&self, labels: &BTreeMap<String, String>) -> bool {
         self.labels
             .iter()

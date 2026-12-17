@@ -8,7 +8,7 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, BranchTarget, CallFilter, CallRecord, CallState, CallSummary, CollectRule,
     Cursor, DispatchSpec, ForwardedToken, Invocation, Moved, NewCall, Page, Paged, QueueGroup,
-    SpanId, StoredResult, Target, check_time_range,
+    SpanId, StoredResult, Target, TtlError, check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
@@ -102,6 +102,8 @@ pub(crate) enum QueueCallError {
         call_id: CallId,
         queue_expires_at: Ts,
     },
+    #[error("the instance preference of call {call_id} cannot wait: {source}")]
+    PreferenceWait { call_id: CallId, source: TtlError },
 }
 
 impl From<QueueCallError> for BackendError {
@@ -627,6 +629,11 @@ fn every_branch(
 }
 
 fn check_expiry(call_id: CallId, spec: &DispatchSpec) -> Result<(), QueueCallError> {
+    if let Some(prefer) = &spec.prefer {
+        prefer
+            .check_wait()
+            .map_err(|source| QueueCallError::PreferenceWait { call_id, source })?;
+    }
     check_time_range(spec.queue_expires_at).map_err(|beyond| {
         QueueCallError::QueueExpiryBeyondRange {
             call_id,
