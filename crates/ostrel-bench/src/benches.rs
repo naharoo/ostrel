@@ -99,6 +99,63 @@ pub(crate) async fn storm(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchErro
     Ok(vec![calls_in_flight(rig, calls).await?])
 }
 
+/// The calls of `storm` over an HTTP Listener, with the CPU the node spent for each of them.
+pub(crate) async fn http(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+    let (url, token) = rig.http_endpoint_and_token().await?;
+    let http = reqwest::Client::new();
+    let call = |order: String| {
+        let http = http.clone();
+        let (url, token) = (url.clone(), token.clone());
+        async move {
+            let began = Instant::now();
+            let answered = http
+                .post(format!("{url}/v1/ops/{}", Invoices::ISSUE))
+                .bearer_auth(token)
+                .json(&serde_json::json!({ "orderId": order }))
+                .send()
+                .await?;
+            let status = answered.status();
+            let _body = answered.bytes().await?;
+            if status != reqwest::StatusCode::OK {
+                return Err(BenchError::from(format!("a call was answered {status}")));
+            }
+            Ok(began.elapsed())
+        }
+    };
+    for warm in 0..WARM_UP_CALLS {
+        call(Behaviour::Answer.order_id(&format!("http-warm-{warm}"))).await?;
+    }
+    let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
+    let mut tasks = JoinSet::new();
+    let cpu_before = rig.node_cpu_ticks()?;
+    let began = Instant::now();
+    for number in 0..calls {
+        let permit = Arc::clone(&in_flight).acquire_owned().await?;
+        let issuing = call(Behaviour::Answer.order_id(&format!("http-{number}")));
+        tasks.spawn(async move {
+            let _permit = permit;
+            issuing.await
+        });
+    }
+    let mut taken = Vec::with_capacity(calls);
+    while let Some(done) = tasks.join_next().await {
+        taken.push(done??);
+    }
+    let took = began.elapsed();
+    let cpu_ticks = rig.node_cpu_ticks()?.saturating_sub(cpu_before);
+    writeln!(
+        std::io::stdout(),
+        "node CPU per call over HTTP: {:.1} us ({cpu_ticks} ticks of {} a second over {calls} calls)",
+        cpu_ticks as f64 * 1_000_000.0 / rig.clock_ticks_per_second()? as f64 / calls as f64,
+        rig.clock_ticks_per_second()?
+    )?;
+    Ok(vec![summarize(
+        &format!("http call, {CALLS_IN_FLIGHT} in flight"),
+        &taken,
+        Some(took),
+    )?])
+}
+
 async fn warm_up(client: &Client) -> Result<(), BenchError> {
     for call in 0..WARM_UP_CALLS {
         timed(

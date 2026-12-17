@@ -78,6 +78,7 @@ fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
             Some("it is measured on Redis, where a claim and a read cost round trips")
         }
         (Backend::Memory, "decomposition") => Some("it counts what Redis ran and used"),
+        (Backend::Memory, "http") => Some("a dev node has no HTTP Listener to add"),
         _else => None,
     }
 }
@@ -238,6 +239,7 @@ async fn measure(
     let settings = Settings {
         retry: (name == "retry").then(benches::retry_policy),
         op_timeout: (name == "connections").then_some(HELD_CALL_TIMEOUT),
+        http: name == "http",
         profile: options
             .profile
             .as_deref()
@@ -266,6 +268,7 @@ async fn measure(
     let measured = match name {
         "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
         "storm" => Measured::Rows(benches::storm(&rig, options.calls).await?),
+        "http" => Measured::Rows(benches::http(&rig, options.calls).await?),
         "streams" => Measured::Rows(stream_benches::streams(&rig).await?),
         "stream-window" => Measured::Told(vec![
             stream_benches::slow_consumer(&rig, backend.name()).await?,

@@ -247,11 +247,11 @@ async fn converse<L: PartyLink>(
         given: Given::of(branches),
         feed: Feed::of(progress),
     };
-    let (watch, mut opening) = match open_watch_while_reading(seams, &attachment, &mut sent, link).await
-    {
-        Ok(opening) => opening,
-        Err(over) => return over,
-    };
+    let (watch, mut opening) =
+        match open_watch_while_reading(seams, &attachment, &mut sent, link).await {
+            Ok(opening) => opening,
+            Err(over) => return over,
+        };
     let mut watch = marked(seams, attachment.call_id(), watch);
     let mut poll_due = None;
     let initial = stream_poll.forward(link, Cause::Woken);
@@ -348,7 +348,13 @@ async fn open_watch_while_reading<L: PartyLink>(
     attachment: &Attachment,
     sent: &mut Sent,
     link: &mut L,
-) -> Result<(CallWatch, Option<Pin<Box<dyn Future<Output = CallWatch> + Send>>>), Over> {
+) -> Result<
+    (
+        CallWatch,
+        Option<Pin<Box<dyn Future<Output = CallWatch> + Send>>>,
+    ),
+    Over,
+> {
     let mut opening = (seams.calls.watch)(attachment.call_id());
     let mut opened = None;
     let mut reading = std::pin::pin!(read(seams, attachment, sent, link));
