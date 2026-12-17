@@ -2,7 +2,7 @@
 {% import "ui/macros.html" as m %}
 {% block title %}Overview{% endblock %}
 {% block content %}
-<div id="live"{% if live %} hx-get="/ui/" hx-trigger="every 2s" hx-select="#live" hx-target="this" hx-swap="outerHTML"{% endif %}>
+<div id="live"{% if live %} hx-get="/ui/" hx-trigger="every 2s" hx-select="#live" hx-target="this" hx-swap="outerHTML" hx-disinherit="hx-select hx-swap"{% endif %}>
 <header class="page-head"><div class="page-head-row"><div class="page-titles"><h1>Overview</h1><p class="page-sub">Everything happening in <span class="mono">{{ cluster }}</span> right now</p></div><div class="page-actions"><div class="live" data-live><span class="live-dot" aria-hidden="true"></span><span class="live-text"><span class="live-label">Live</span> · updated <span data-live-age>0 s</span> ago</span><button type="button" class="btn btn-ghost btn-sm" data-live-toggle aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-pause"/></svg><span>Pause</span></button></div></div></div></header>
 <div class="stats stats-row">
 <a class="stat" href="/ui/calls?state=NON_TERMINAL"><span class="stat-label">Calls in flight</span><span class="stat-value">{{ counts.at("totals").n("callsInFlight") }}</span></a>

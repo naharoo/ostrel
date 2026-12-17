@@ -2,7 +2,7 @@
 {% import "ui/macros.html" as m %}
 {% block title %}Call {{ call.short("callId") }}{% endblock %}
 {% block content %}
-<div id="live"{% if live %} hx-get="{{ live_href }}" hx-trigger="every 2s" hx-select="#live" hx-target="this" hx-swap="outerHTML"{% endif %}>
+<div id="live"{% if live %} hx-get="{{ live_href }}" hx-trigger="every 2s" hx-select="#live" hx-target="this" hx-swap="outerHTML" hx-disinherit="hx-select hx-swap"{% endif %}>
 <header class="page-head"><nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/ui/calls">Calls</a></li><li aria-current="page">{{ call.short("callId") }}</li></ol></nav>
 <div class="page-head-row"><div class="page-titles"><h1>{{ m::id(call.s("callId"), call.s("callId"), "".to_owned()) }}</h1><p class="page-sub">{{ call.op_svc("op") }} · admitted {{ call.ago("admittedAtUnixUs") }}</p></div>
 <div class="page-actions">{% if !terminal %}<span class="gate"><button type="button" class="btn btn-danger" command="show-modal" commandfor="dlg-cancel"{% if !shell.can_operate %} disabled aria-describedby="role-note-cancel"{% endif %}><svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg><span>Cancel call…</span></button>{{ m::gate(shell.can_operate, "operator", "cancel") }}</span>{% endif %}

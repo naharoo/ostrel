@@ -14,3 +14,7 @@ The milestone asks that every built page be shown beside its reference page and 
 ## Consequences
 
 The `[NEW]` departures are the maintainer's to accept or ask for; they are small and visual.
+
+## Amendment (round F2)
+
+The review beside the reference was made by eye; the index is the record of it, and its test checks only that every departure carries a kind and that every page of the review has a section, which may say there is no departure. The number of screenshots the review writes is asserted exactly.

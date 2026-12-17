@@ -370,3 +370,28 @@ async fn the_regions_that_hold_what_a_person_did_survive_a_poll_and_the_reveal_b
     );
     assert_eq!(page.body.matches("hx-target=\"#reveal-out\"").count(), 1);
 }
+
+#[tokio::test]
+async fn what_a_live_region_polls_with_is_not_inherited_by_the_forms_inside_it() {
+    let mut running = unary();
+    running.state = CallState::Running;
+    running.outcome = None;
+    let reads = AdminReads {
+        call: scripted_read(move || Ok(Some(running.clone()))).0,
+        ..everything()
+    };
+
+    let (_h, page) = page_as(reads, admin(), &format!("/ui/calls/{CALL}")).await;
+
+    let live_tag = page
+        .body
+        .split_once("<div id=\"live\"")
+        .and_then(|(_before, after)| after.split_once('>'))
+        .map(|(tag, _rest)| tag)
+        .expect("the live region");
+    assert!(live_tag.contains("hx-select=\"#live\""), "{live_tag}");
+    assert!(
+        live_tag.contains("hx-disinherit=\"hx-select hx-swap\""),
+        "a form inside would select #live out of its own answer and swap nothing: {live_tag}"
+    );
+}

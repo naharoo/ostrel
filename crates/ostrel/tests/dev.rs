@@ -1022,6 +1022,9 @@ const BIND_LOGGER: &str = "ostrel/src/node/start.rs";
 /// authorization code flow. It is the CLI's, not a port of a node, so it is the one other file that binds.
 const CLI_LOGIN_LISTENER: &str = "ostrel/src/ctl/login/pkce.rs";
 
+/// The single binding that file may make, which the guard removes before it scans the rest of the file.
+const CLI_LOGIN_BIND: &str = "TcpListener::bind((\"127.0.0.1\", 0))";
+
 /// Whether `text` reaches `bound` or `Bound` of the module that holds them, however the `use` is written: on
 /// one line or several, in braces, renamed, or with a glob, or by a path in the code.
 fn imports_bound(text: &str) -> bool {
@@ -1092,7 +1095,14 @@ const NOT_LINKED_BY_THE_NODE: [&str; 5] = [
 /// function that takes one without the code that logs the address.
 fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
     let mut offenders = Vec::new();
-    for (relative, text) in files {
+    for (relative, whole) in files {
+        let stripped;
+        let text = if relative == CLI_LOGIN_LISTENER {
+            stripped = whole.replacen(CLI_LOGIN_BIND, "", 1);
+            &stripped
+        } else {
+            whole
+        };
         if is_test_code(relative)
             || relative.starts_with("ostrel-e2e/")
             || relative.starts_with("ostrel-testkit/")
@@ -1100,7 +1110,6 @@ fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
             continue;
         }
         if relative != SOCKET_OWNER
-            && relative != CLI_LOGIN_LISTENER
             && let Some(name) = BINDING_NAMES.iter().find(|name| text.contains(**name))
         {
             offenders.push(format!("{relative}: binds a socket by `{name}`"));
@@ -1162,6 +1171,32 @@ fn the_login_of_the_cli_may_listen_on_loopback_and_no_other_file_of_the_cli_may_
             "ostrel/src/ctl/login/revoke.rs: takes a port without logging it".to_owned(),
         ]
     );
+}
+
+#[test]
+fn the_login_of_the_cli_is_held_to_the_one_loopback_bind_and_to_nothing_else() {
+    let files = [
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"0.0.0.0\", 0))",
+        ),
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0)) and TcpListener::bind(&other)",
+        ),
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0)) and use ostrel::node::serving::bound",
+        ),
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0)) and TcpSocket::new_v4()",
+        ),
+    ];
+
+    let found = unlogged_binds_of(&files);
+
+    assert_eq!(found.len(), 4, "{found:?}");
 }
 
 #[test]

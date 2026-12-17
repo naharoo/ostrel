@@ -18,3 +18,4 @@ failure-output = "final"
 
 [profile.ci.junit]
 path = "junit.xml"
+store-failure-output = true

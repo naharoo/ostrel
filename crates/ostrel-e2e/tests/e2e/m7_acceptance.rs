@@ -2013,6 +2013,10 @@ pub(crate) async fn warehouse_of(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in the order it happens: the client's calls, the node's answers and the audit share one cluster"
+)]
 async fn an_mcp_client_lists_calls_and_can_neither_read_a_payload_nor_push_a_contract_nor_cancel_with_writes_off()
 -> Test {
     use rmcp::ServiceExt as _;
@@ -2048,6 +2052,43 @@ async fn an_mcp_client_lists_calls_and_can_neither_read_a_payload_nor_push_a_con
         ))
         .await?;
 
+    let mut by_name = Vec::new();
+    for withheld in ["get_call_payload", "push_contract"] {
+        by_name.push(
+            client
+                .call_tool(CallToolRequestParams::new(withheld))
+                .await
+                .is_err(),
+        );
+    }
+    let recorded = rig.audit_records("mcp.tool_called", 4).await?;
+    let mut tried: Vec<(String, String, String)> = recorded
+        .iter()
+        .map(|record| {
+            (
+                text_at(record, "/target"),
+                text_at(record, "/outcome"),
+                text_at(record, "/actor/surface"),
+            )
+        })
+        .collect();
+    tried.sort();
+
+    assert_eq!(
+        by_name,
+        [true, true],
+        "a tool that is not offered is a protocol error by name"
+    );
+    assert_eq!(
+        tried,
+        [
+            ("cancel_call", "denied"),
+            ("get_call_payload", "denied"),
+            ("list_calls", "accepted"),
+            ("push_contract", "denied"),
+        ]
+        .map(|(tool, outcome)| (tool.to_owned(), outcome.to_owned(), "mcp".to_owned()))
+    );
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     assert_eq!(
         names.len(),
@@ -2172,6 +2213,24 @@ async fn the_ui_reveal_of_a_payload_is_refused_for_an_op_not_inspectable_and_for
             Vec::new(),
         )
         .await?;
+    rig.browser
+        .run(
+            "const token = JSON.parse(document.querySelector('[hx-headers]').getAttribute('hx-headers'))['X-CSRF-Token']; fetch(location.pathname + '/payload', {method: 'POST', headers: {'X-CSRF-Token': token, 'Content-Type': 'application/x-www-form-urlencoded'}, body: 'part=result'}).then(r => { window.__posted = r.status; }); return true;",
+            Vec::new(),
+        )
+        .await?;
+    rig.browser
+        .until_true(
+            "the operator's forced reveal answered",
+            WAIT,
+            "return window.__posted !== undefined;",
+        )
+        .await?;
+    let forced = rig
+        .browser
+        .run("return window.__posted;", Vec::new())
+        .await?;
+    let denied = rig.audit_records("control.denied", 1).await?;
     rig.sign_in_as("admin").await?;
     reveal(moves_id.clone()).await?;
     rig.browser
@@ -2196,19 +2255,6 @@ async fn the_ui_reveal_of_a_payload_is_refused_for_an_op_not_inspectable_and_for
             "return document.querySelector('#reveal-out').textContent.includes('number');",
         )
         .await?;
-    rig.browser
-        .run(
-            "document.getElementById('live').dataset.beforePoll = '1'; return true;",
-            Vec::new(),
-        )
-        .await?;
-    rig.browser
-        .until_true(
-            "the live region replaced by a poll",
-            WAIT,
-            "const live = document.getElementById('live'); return !!live && !live.dataset.beforePoll;",
-        )
-        .await?;
     let shown = rig.browser.text("#reveal-out").await?.unwrap_or_default();
     let audited = rig.audit_records("payload.viewed", 2).await?;
 
@@ -2216,6 +2262,19 @@ async fn the_ui_reveal_of_a_payload_is_refused_for_an_op_not_inspectable_and_for
         offered_to_an_operator,
         json!(true),
         "an operator's Reveal button is disabled"
+    );
+    assert_eq!(
+        forced,
+        json!(403),
+        "the server refuses an operator's reveal whatever the button says"
+    );
+    assert!(
+        denied
+            .iter()
+            .any(|record| text_at(record, "/actor/subject") == "olga"
+                && text_at(record, "/actor/surface") == "ui"
+                && text_at(record, "/details/detail").contains("needs the `admin` role")),
+        "the refusal is audited as a denial of olga: {denied:?}"
     );
     assert!(shown.contains(&invoice_number(order)), "{shown}");
     assert!(!refused.contains("number"), "{refused}");

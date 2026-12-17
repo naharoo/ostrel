@@ -1,6 +1,9 @@
 //! The product's stylesheet starts from the reference's design tokens, unchanged in name and value, in both themes:
 //! the reference's contrast check (`docs/design/ui/_generator/contrast.py`, which finds every text and UI colour
-//! pair of its tokens meeting WCAG AA in both themes) therefore holds for the product.
+//! pair of its tokens meeting WCAG AA in both themes) therefore holds for the product, as far as a declaration of
+//! the product stylesheet is the one in force: this test finds each declaration, it does not follow the cascade, so
+//! a later override would pass it. The proof that the pages as rendered meet contrast is axe's `color-contrast`
+//! rule, which runs over every page in both themes (`m7_ui::a11y`); `contrast.py` is run by hand.
 
 const REFERENCE: &str = include_str!("../../../../docs/design/ui/styles.css");
 const PRODUCT: &str = include_str!("static/ostrel.css");

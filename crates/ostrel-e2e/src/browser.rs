@@ -30,11 +30,20 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 fn axe_run_script() -> String {
     "const done = arguments[arguments.length - 1]; \
      axe.run(document, {runOnly: {type: 'tag', values: [\"wcag2a\", \"wcag2aa\", \"wcag21a\", \"wcag21aa\", \"wcag22aa\", \"best-practice\"]}}) \
-       .then(result => done(result.violations), error => done({failed: String(error)}));"
+       .then(result => done({violations: result.violations, incomplete: result.incomplete}), error => done({failed: String(error)}));"
         .to_owned()
 }
 
 /// Each violation as `rule (impact): the elements it names`.
+/// What axe found on a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AxeReport {
+    /// Rules the page breaks.
+    pub violations: Vec<String>,
+    /// Rules axe could not decide for the page.
+    pub incomplete: Vec<String>,
+}
+
 fn violations_of(found: &Value) -> Vec<String> {
     found
         .as_array()
@@ -334,6 +343,12 @@ impl Browser {
     /// Injects `axe_core` (the source of axe-core, which a test holds: it is not compiled into this library) and runs
     /// it over the page as it is now, giving the violations it finds, each told by its rule.
     pub async fn axe(&self, axe_core: &str) -> Result<Vec<String>, BrowserError> {
+        Ok(self.axe_report(axe_core).await?.violations)
+    }
+
+    /// As [`Browser::axe`], with the rules axe could not decide for the page (`incomplete`) as well, which a
+    /// person has to look at.
+    pub async fn axe_report(&self, axe_core: &str) -> Result<AxeReport, BrowserError> {
         self.run(axe_core, Vec::new()).await?;
         let found = self
             .command(
@@ -347,7 +362,10 @@ impl Browser {
                 "axe could not run: {failed}"
             )));
         }
-        Ok(violations_of(&found))
+        Ok(AxeReport {
+            violations: violations_of(found.get("violations").unwrap_or(&Value::Null)),
+            incomplete: violations_of(found.get("incomplete").unwrap_or(&Value::Null)),
+        })
     }
 
     /// Presses Enter on what has focus.

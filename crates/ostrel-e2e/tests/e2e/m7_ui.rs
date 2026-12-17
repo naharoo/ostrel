@@ -639,6 +639,66 @@ mod a11y {
     const ROLES: [&str; 3] = ["viewer", "operator", "admin"];
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn what_a_reveal_showed_is_still_there_after_the_page_polled() -> Test {
+        let fixture = Populated::start().await?;
+        let rig = &fixture.rig;
+        rig.sign_in_as("admin").await?;
+        rig.browser
+            .goto(&format!("{}/ui/calls/{}", rig.base, fixture.running))
+            .await?;
+        rig.browser
+            .until_true(
+                "the reveal offered",
+                WAIT,
+                "return !!document.querySelector('form[hx-post$=\"/payload\"] button');",
+            )
+            .await?;
+        rig.browser
+            .click("form[hx-post$=\"/payload\"] button")
+            .await?;
+        rig.browser
+            .until_true(
+                "the answer of the reveal in place",
+                WAIT,
+                "return document.querySelector('#reveal-out').textContent.trim().length > 0;",
+            )
+            .await?;
+        let shown = rig.browser.text("#reveal-out").await?.unwrap_or_default();
+        rig.browser
+            .run(
+                "document.getElementById('live').dataset.beforePoll = '1'; return true;",
+                Vec::new(),
+            )
+            .await?;
+        rig.browser
+            .until_true(
+                "the live region replaced by a poll",
+                WAIT,
+                "const live = document.getElementById('live'); return !!live && !live.dataset.beforePoll;",
+            )
+            .await?;
+        let after = rig.browser.text("#reveal-out").await?.unwrap_or_default();
+
+        assert_eq!(after, shown, "the poll left the reveal as it was");
+        Ok(())
+    }
+
+    /// Whether `rule` is one axe may leave undecided, each for the reason it was settled by other means.
+    ///
+    /// The avatar's text sits on a gradient axe cannot measure, whose lighter stop (#4f60e6) holds white at
+    /// 5.06:1 and whose darker (#2f3db0) at 8.69:1, both above the 4.5:1 of WCAG AA for text. A detail of an
+    /// audit event is the text colour on the surface over a muted key, both pairs of `contrast.py`'s tokens, and
+    /// axe cannot settle the cell's overlap with its scrolling row.
+    fn may_stay_undecided(rule: &str) -> bool {
+        let Some(targets) = rule.strip_prefix("color-contrast (serious): ") else {
+            return false;
+        };
+        targets.split(", ").all(|target| {
+            target == ".avatar" || target.contains("td[data-label=\"Details\"] > div")
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn every_page_has_no_axe_violation_in_either_theme_for_each_role() -> Test {
         let fixture = Populated::start().await?;
         let rig = &fixture.rig;
@@ -658,8 +718,17 @@ mod a11y {
                     .await?;
                 for (theme, dark) in [("light", false), ("dark", true)] {
                     rig.browser.theme(dark).await?;
-                    for violation in rig.browser.axe(crate::axe::AXE_CORE).await? {
+                    let report = rig.browser.axe_report(crate::axe::AXE_CORE).await?;
+                    for violation in report.violations {
                         found.push(format!("{role} {} {theme}: {violation}", page.name));
+                    }
+                    for rule in report.incomplete {
+                        if !may_stay_undecided(&rule) {
+                            found.push(format!(
+                                "{role} {} {theme}: axe could not decide {rule}",
+                                page.name
+                            ));
+                        }
                     }
                 }
                 let problems = rig.browser.problems().await?;
@@ -744,9 +813,6 @@ mod a11y {
             }
             visited.push(at);
         }
-        let mut ordered: Vec<i64> = visited.iter().copied().take_while(|at| *at >= 0).collect();
-        ordered.sort_unstable();
-        ordered.dedup();
         for index in 0..i64::try_from(count)? {
             if !visited.contains(&index) {
                 found.push(format!(
@@ -1201,12 +1267,7 @@ mod reference {
                 "[NEW] Action is a text box and Since is not offered (the route takes `since`); the Details cell is `name: value` text where the reference lays the pairs out; the Trace column is not shown (the route answers `traceId`); Who and Surface are columns where the reference stacks them.",
             ],
         ),
-        (
-            "signin",
-            &[
-                "[NEW] None: the page is the reference's as corrected by decision 45; only the issuer's host and the cluster's name differ, which are this cluster's.",
-            ],
-        ),
+        ("signin", &[]),
     ];
 
     fn index_of(shots: &[(String, String, &'static str, &'static str)]) -> String {
@@ -1220,6 +1281,9 @@ mod reference {
             parts.push(format!(
                 "## {name}\n\nReference: `{reference}`.\n\nDepartures:\n\n"
             ));
+            if departures.is_empty() {
+                parts.push("- None: the page is the reference's as decision 45 corrected it; only the issuer's host and the cluster's name differ, which are this cluster's.\n".to_owned());
+            }
             for departure in *departures {
                 parts.push(format!("- {departure}\n"));
             }
@@ -1241,10 +1305,6 @@ mod reference {
     #[test]
     fn every_departure_of_the_review_says_which_kind_it_is_and_every_page_has_its_say() {
         for (name, departures) in DEPARTURES {
-            assert!(
-                !departures.is_empty(),
-                "{name} has no departure written down"
-            );
             for departure in *departures {
                 assert!(
                     ["[list] ", "[0608] ", "[NEW] "]
@@ -1366,7 +1426,13 @@ mod reference {
             }
         }
 
-        assert!(shots.len() >= 17 * 2 + 2, "{}", shots.len());
+        let expected: usize = fixture
+            .pages()
+            .iter()
+            .map(|page| if page.by_role { 3 } else { 1 } * 2)
+            .sum::<usize>()
+            + 2;
+        assert_eq!(shots.len(), expected);
         let index = index_of(&shots);
         std::fs::write(review_dir().join("INDEX.md"), index)?;
         Ok(())
