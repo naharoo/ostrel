@@ -333,3 +333,137 @@ mod actions {
         Ok(())
     }
 }
+
+fn text_of(record: &serde_json::Value, pointer: &str) -> String {
+    record
+        .pointer(pointer)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_sources_and_cancels_a_running_call()
+-> Test {
+    use crate::ui_rig::Rig;
+    use ostrel_e2e::warehouse::Behaviour;
+    use ostrel_sdk::{Completion, OutcomeCode};
+
+    const OP: &str = "acme.billing.v1.Invoices/Issue";
+    let rig = Rig::start(&format!(
+        "defaults:\n  op_policy:\n    attempt_timeout: 20s\n    progress_interval: 6s\ngroups:\n  overrides:\n    - ops: [\"{OP}\"]\n      group: warehouse\n      group_max_in_flight: 4\n"
+    ))
+    .await?;
+    let layered =
+        ostrel_e2e::descriptors::Contract::of(ostrel_testkit::billing_contract::DESCRIPTOR_SET)?
+            .with_service_defaults("Invoices", |defaults| {
+                defaults.progress_interval = Some("8s".to_owned());
+            })?
+            .with_op_options("Invoices", "Issue", |op| {
+                op.timeout = Some("60s".to_owned());
+            })?;
+    rig.push_what_the_warehouse_serves(&layered.descriptor_set)
+        .await?;
+    let responder = crate::m7_acceptance::warehouse_of(&rig).await?;
+    let caller = rig.caller().await?;
+    let order = Behaviour::Hang.order_id("held-for-the-operator");
+    let running = accepted(&caller, issue_call(&order, Duration::from_secs(50))?).await?;
+    responder
+        .event("the call starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    rig.sign_in_as("operator").await?;
+    rig.browser
+        .goto(&format!(
+            "{}/ui/ops/acme.billing.v1.Invoices%2FIssue",
+            rig.base
+        ))
+        .await?;
+    rig.browser
+        .until_true(
+            "the op page",
+            WAIT,
+            "return !!document.querySelector('main#main h1');",
+        )
+        .await?;
+    let mut sources = Vec::new();
+    for source in ["builtin", "cluster", "service", "op", "group_override"] {
+        sources.push((
+            source,
+            rig.browser.count(&format!(".ly-{source}")).await? > 0,
+        ));
+    }
+    rig.browser
+        .screenshot(
+            &screens()
+                .join("operator")
+                .join("light")
+                .join("op-policy-sources.png"),
+        )
+        .await?;
+    let page = format!("{}/ui/calls/{}", rig.base, running.call_id());
+    rig.browser.goto(&page).await?;
+    rig.browser
+        .until_true(
+            "the call page",
+            WAIT,
+            "return !!document.querySelector('[commandfor=dlg-cancel]');",
+        )
+        .await?;
+    rig.browser.click("[commandfor=dlg-cancel]").await?;
+    rig.browser
+        .until_true(
+            "the dialog open",
+            WAIT,
+            "return document.querySelector('#dlg-cancel').open;",
+        )
+        .await?;
+    rig.browser
+        .type_into(
+            "#dlg-cancel textarea[name=reason]",
+            "an operator from the issuer",
+        )
+        .await?;
+    rig.browser.click("#dlg-cancel button.btn-danger").await?;
+    rig.browser
+        .until_true(
+            "the cancel answered in place",
+            GRACE,
+            "const r = document.querySelector('#action-result'); return !!r && r.textContent.includes('Cancel');",
+        )
+        .await?;
+    let told = running.result().await;
+
+    assert_eq!(
+        sources,
+        ["builtin", "cluster", "service", "op", "group_override"].map(|source| (source, true))
+    );
+    let Completion::Failed(failure) = told else {
+        return Err(format!("the caller was not told CANCELLED: {told:?}").into());
+    };
+    assert_eq!(failure.code(), OutcomeCode::Cancelled);
+    let admin = rig.bearer("admin").await?;
+    let audited: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{}/api/v1/audit?action=call.cancelled",
+            rig.node.control_url()
+        ))
+        .bearer_auth(admin)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let records = audited["items"]
+        .as_array()
+        .ok_or("the audit lists no items")?;
+    assert_eq!(records.len(), 1, "{audited}");
+    assert_eq!(text_of(&records[0], "/actor/surface"), "ui");
+    assert_eq!(text_of(&records[0], "/actor/subject"), "olga");
+    assert_eq!(
+        text_of(&records[0], "/details/reason"),
+        "an operator from the issuer"
+    );
+    assert_eq!(text_of(&records[0], "/outcome"), "accepted");
+    assert_eq!(rig.browser.problems().await?, Vec::<String>::new());
+    Ok(())
+}

@@ -279,18 +279,55 @@ impl Rig {
         Ok(answer.status().as_u16())
     }
 
+    /// A responder of `group` that serves the billing and orders contracts, and the broadcast contract where
+    /// `broadcast` says so, and waits until the node holds its registrations.
+    pub(crate) async fn responder(
+        &self,
+        group: &str,
+        broadcast: bool,
+        feed: bool,
+    ) -> Result<ostrel_e2e::responder_process::ResponderProcess, Failure> {
+        let responder = ostrel_e2e::responder_process::ResponderProcess::start(
+            &crate::support::responder_binary(),
+            &ostrel_e2e::responder_args::ResponderArgs {
+                endpoint: self.data_endpoint(),
+                client_id: CALLER_ID.to_owned(),
+                secret: CLIENT_SECRET.to_owned(),
+                group: group.to_owned(),
+                capacity: 4,
+                drain_timeout_ms: 3_000,
+                shipping: false,
+                broadcast,
+                notices: false,
+                feed,
+                token_endpoint: None,
+                clock_ahead_ms: 0,
+                second_group: None,
+                group_label_key: None,
+            },
+        )?;
+        responder.until_ready(ostrel_e2e::wait::GRACE).await?;
+        Ok(responder)
+    }
+
     /// Pushes what the warehouse responder serves: `billing` (as the scenario shapes it) and the orders contract.
     pub(crate) async fn push_what_the_warehouse_serves(
         &self,
         billing: &[u8],
     ) -> Result<(), Failure> {
-        for (package, set) in [
+        self.push_all(&[
             (crate::support::BILLING_PACKAGE, billing),
             (
                 ostrel_testkit::example_contract::PACKAGE,
                 ostrel_testkit::example_contract::DESCRIPTOR_SET,
             ),
-        ] {
+        ])
+        .await
+    }
+
+    /// Pushes each contract and waits until the node lists the ops of each.
+    pub(crate) async fn push_all(&self, contracts: &[(&str, &[u8])]) -> Result<(), Failure> {
+        for (package, set) in contracts.iter().copied() {
             let status = self.push(package, set).await?;
             if status != 200 {
                 return Err(format!("pushing {package} answered {status}").into());
@@ -319,7 +356,10 @@ impl Rig {
                             .is_some_and(|name| name.starts_with(package))
                     })
                 };
-                (serves("acme.orders.v1") && serves("acme.billing.v1")).then_some(())
+                contracts
+                    .iter()
+                    .all(|(package, _set)| serves(package))
+                    .then_some(())
             },
         )
         .await?;

@@ -2009,27 +2009,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
 pub(crate) async fn warehouse_of(
     rig: &crate::ui_rig::Rig,
 ) -> Result<ostrel_e2e::responder_process::ResponderProcess, Box<dyn std::error::Error>> {
-    let responder = ostrel_e2e::responder_process::ResponderProcess::start(
-        &crate::support::responder_binary(),
-        &ostrel_e2e::responder_args::ResponderArgs {
-            endpoint: rig.data_endpoint(),
-            client_id: ostrel_e2e::node_config::CLIENT_ID.to_owned(),
-            secret: ostrel_e2e::node_config::CLIENT_SECRET.to_owned(),
-            group: "warehouse".to_owned(),
-            capacity: 4,
-            drain_timeout_ms: 3_000,
-            shipping: false,
-            broadcast: false,
-            notices: false,
-            feed: false,
-            token_endpoint: None,
-            clock_ahead_ms: 0,
-            second_group: None,
-            group_label_key: None,
-        },
-    )?;
-    responder.until_ready(GRACE).await?;
-    Ok(responder)
+    rig.responder("warehouse", false, false).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2133,5 +2113,130 @@ async fn an_mcp_client_lists_calls_and_can_neither_read_a_payload_nor_push_a_con
         refused.headers()
     );
     drop(running);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ui_reveal_of_a_payload_is_refused_for_an_op_not_inspectable_and_for_an_operator_and_audited_when_an_admin_sees_one()
+-> Test {
+    use crate::m7_ui::WAIT;
+
+    let rig = crate::ui_rig::Rig::start("").await?;
+    let inspectable =
+        ostrel_e2e::descriptors::Contract::of(ostrel_testkit::billing_contract::DESCRIPTOR_SET)?
+            .with_op_options("Invoices", "Issue", |options| {
+                options.inspectable = Some(true);
+            })?;
+    rig.push_what_the_warehouse_serves(&inspectable.descriptor_set)
+        .await?;
+    let _responder = warehouse_of(&rig).await?;
+    let caller = rig.caller().await?;
+    let order = "inspected-order";
+    let issued = accepted(&caller, issue_call(order, LONG_CALL)?).await?;
+    let invoices_id = issued.call_id().to_string();
+    let issued_result = issued.result().await;
+    let moved = accepted(
+        &caller,
+        move_call(&Behaviour::Answer, "not-inspectable", LONG_CALL)?,
+    )
+    .await?;
+    let moves_id = moved.call_id().to_string();
+    let moved_result = moved.result().await;
+    assert_eq!(invoice_of(issued_result)?, invoice_number(order));
+    assert!(matches!(moved_result, ostrel_sdk::Completion::Response(_)));
+    let reveal = |call: String| {
+        let browser = &rig.browser;
+        let base = rig.base.clone();
+        async move {
+            browser.goto(&format!("{base}/ui/calls/{call}")).await?;
+            browser
+                .until_true(
+                    "the reveal offered",
+                    WAIT,
+                    "return !!document.querySelector('#reveal-out');",
+                )
+                .await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        }
+    };
+
+    rig.sign_in_as("operator").await?;
+    reveal(invoices_id.clone()).await?;
+    let offered_to_an_operator = rig
+        .browser
+        .run(
+            "const b = document.querySelector('form[hx-post$=\"/payload\"] button'); return b ? b.disabled : null;",
+            Vec::new(),
+        )
+        .await?;
+    rig.sign_in_as("admin").await?;
+    reveal(moves_id.clone()).await?;
+    rig.browser
+        .click("form[hx-post$=\"/payload\"] button")
+        .await?;
+    rig.browser
+        .until_true(
+            "the refusal shown in place",
+            WAIT,
+            "return document.querySelector('#reveal-out').textContent.trim().length > 0;",
+        )
+        .await?;
+    let refused = rig.browser.text("#reveal-out").await?.unwrap_or_default();
+    reveal(invoices_id.clone()).await?;
+    rig.browser
+        .click("form[hx-post$=\"/payload\"] button")
+        .await?;
+    rig.browser
+        .until_true(
+            "the payload shown in place",
+            WAIT,
+            "return document.querySelector('#reveal-out').textContent.includes('number');",
+        )
+        .await?;
+    let shown = rig.browser.text("#reveal-out").await?.unwrap_or_default();
+    let admin = rig.bearer("admin").await?;
+    let audited: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{}/api/v1/audit?action=payload.viewed",
+            rig.node.control_url()
+        ))
+        .bearer_auth(admin)
+        .send()
+        .await?
+        .json()
+        .await?;
+
+    assert_eq!(
+        offered_to_an_operator,
+        json!(true),
+        "an operator's Reveal button is disabled"
+    );
+    assert!(shown.contains(&invoice_number(order)), "{shown}");
+    assert!(!refused.contains("number"), "{refused}");
+    assert!(refused.to_lowercase().contains("inspect"), "{refused}");
+    let mut records: Vec<(String, String, String, String, String)> = audited["items"]
+        .as_array()
+        .ok_or("the audit lists no items")?
+        .iter()
+        .map(|record| {
+            (
+                text_at(record, "/target"),
+                text_at(record, "/outcome"),
+                text_at(record, "/details/part"),
+                text_at(record, "/actor/subject"),
+                text_at(record, "/actor/surface"),
+            )
+        })
+        .collect();
+    records.sort();
+    let mut expected = vec![
+        (moves_id, "denied", "result", "root", "ui"),
+        (invoices_id, "accepted", "result", "root", "ui"),
+    ]
+    .into_iter()
+    .map(|(a, b, c, d, e)| (a, b.to_owned(), c.to_owned(), d.to_owned(), e.to_owned()))
+    .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(records, expected);
     Ok(())
 }
