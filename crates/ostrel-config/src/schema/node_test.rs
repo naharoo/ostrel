@@ -9,6 +9,16 @@ fn node_defaults_match_the_spec() {
     assert_eq!(node.drain_timeout, ConfigDuration::from_secs(30));
     assert_eq!(node.stream_drain_grace, ConfigDuration::from_secs(5));
     assert_eq!(node.shutdown_grace, ConfigDuration::from_secs(5));
+    assert_eq!(node.ready_grace, ConfigDuration::from_secs(0));
+}
+
+#[test]
+fn the_ready_grace_is_read_from_its_key_and_leaves_the_other_node_keys_alone() {
+    let node: NodeConfig = parse_section("ready_grace: 2s\n");
+
+    assert_eq!(node.ready_grace, ConfigDuration::from_secs(2));
+    assert_eq!(node.drain_timeout, ConfigDuration::from_secs(30));
+    assert_eq!(node.shutdown_grace, ConfigDuration::from_secs(5));
 }
 
 #[test]
