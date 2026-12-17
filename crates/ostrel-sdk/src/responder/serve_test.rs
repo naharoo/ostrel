@@ -341,6 +341,29 @@ async fn each_session_no_node_answers_in_a_row_is_given_up_after_twice_the_bound
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_bounds_of_a_session_no_node_answers_are_the_client_settings_not_the_defaults() {
+    let node = FakeNode::new();
+    node.ignores_the_next_opens(3);
+    let started = Instant::now();
+    let bounds = crate::bounds::Bounds::default()
+        .session_open(Duration::from_secs(1), Duration::from_secs(3));
+    let _running = running(
+        crate::responder::test_support::client_bounded(&node, bounds)
+            .serve(handlers(vec![echoing(CREATE)]))
+            .group("billing")
+            .capacity(2),
+    );
+
+    node.session().await;
+
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(1 + 2 + 3) + Duration::from_millis(100 + 200 + 400),
+        "bounds of 1, 2 and 3 seconds (the third held at the cap of 3), and the three backoff windows between"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_bound_of_a_session_no_node_answers_starts_over_once_a_node_answered() {
     let node = FakeNode::new();
     node.ignores_the_next_open();

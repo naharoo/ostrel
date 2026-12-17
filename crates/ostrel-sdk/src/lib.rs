@@ -39,6 +39,7 @@
 
 mod assertion;
 pub mod backoff;
+pub mod bounds;
 pub mod call;
 pub mod client;
 mod codes;

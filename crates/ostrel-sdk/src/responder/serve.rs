@@ -8,8 +8,9 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{ContractPackage, GroupName};
 use tokio::sync::oneshot;
 
+use crate::bounds::Bounds;
 use crate::codes::RejectReason;
-use crate::gateway::{ATTEMPT_TIMEOUT, Gateway, RpcFailed};
+use crate::gateway::{Gateway, RpcFailed};
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{Handlers, HandlersError, IntoHandlers};
 use crate::responder::registration::{Draft, RegistrationError};
@@ -23,7 +24,6 @@ use crate::token::TokenError;
 /// token: a Session that ends `UNAUTHENTICATED` sooner, after a renewal, ends the responder.
 const RENEWED_TOKEN_HELD: Duration = Duration::from_secs(60);
 /// How long the first attempt to open a session, after one that was answered, may take.
-const FIRST_SESSION_OPEN_BOUND: Duration = Duration::from_secs(2);
 
 /// Why a responder stopped serving.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -280,7 +280,7 @@ async fn drive(
                 if let Err(failed) = gateway.hold_token().await {
                     return Ok(Err(failed));
                 }
-                time.timeout(waits::SESSION_OPEN, session_open_bound(unanswered), gateway.session(hello)).await
+                time.timeout(waits::SESSION_OPEN, session_open_bound(unanswered, gateway.bounds()), gateway.session(hello)).await
             } => opened,
             () = shutdown.requested() => continue,
             () = time.sleep_until(waits::RECONNECT_DEADLINE, deadline.unwrap_or(Moment::START)), if deadline.is_some() => continue,
@@ -357,10 +357,11 @@ async fn drive(
 /// A connection nobody answers never recovers by waiting, and a responder without a session serves nothing, so
 /// the first attempt is given up early; each one after it waits twice as long, up to the bound of an attempt on
 /// a call, so that a link that is only slow is eventually given the time it needs.
-fn session_open_bound(unanswered: u32) -> Duration {
-    FIRST_SESSION_OPEN_BOUND
+fn session_open_bound(unanswered: u32, bounds: &Bounds) -> Duration {
+    bounds
+        .session_open_start
         .saturating_mul(2_u32.saturating_pow(unanswered))
-        .min(ATTEMPT_TIMEOUT)
+        .min(bounds.session_open_cap)
 }
 
 /// Whether a responder that shut down has no attempt left to wait for, so that nothing is gained by waiting

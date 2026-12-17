@@ -20,6 +20,7 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use tonic::{Request, Status};
 
+use crate::bounds::Bounds;
 use crate::client::{
     BROADCAST_CAPABILITIES, CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
     STREAM_CAPABILITIES,
@@ -78,6 +79,8 @@ pub(crate) struct Connection {
 #[derive(Debug)]
 struct Current {
     parts: RwLock<Parts>,
+    /// The largest message a stub of this connection decodes.
+    decoding_limit: usize,
     /// What the authority file held when the channel in use was made.
     loaded: Mutex<Vec<u8>>,
     /// How many times a reload replaced the channel.
@@ -93,7 +96,8 @@ struct Parts {
 
 /// How long one attempt to connect to a node may take before it fails, so that a node that never answers the
 /// connection's first packet cannot hold every rpc of a client for as long as the system's own timeout.
-pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+pub(crate) const CONNECT_TIMEOUT: Duration = Bounds::DEFAULT_CONNECT;
 
 /// How often a client that verifies its gateway against a named authority reads the file of that authority
 /// again.
@@ -159,16 +163,26 @@ impl Current {
 impl Connection {
     /// The connection to `endpoint`, verified against `authority` when the endpoint is a TLS one and the
     /// authority was named, and against the system roots otherwise.
+    #[cfg(test)]
     pub(crate) async fn to(
         endpoint: &Endpoint,
         authority: Option<&Path>,
+    ) -> Result<Self, ConnectError> {
+        Self::to_within(endpoint, authority, &Bounds::default()).await
+    }
+
+    /// [`Connection::to`], waiting and decoding as `bounds` say.
+    pub(crate) async fn to_within(
+        endpoint: &Endpoint,
+        authority: Option<&Path>,
+        bounds: &Bounds,
     ) -> Result<Self, ConnectError> {
         let unusable = || ConnectError::EndpointUnusable {
             endpoint: endpoint.clone(),
         };
         let mut channel = tonic::transport::Endpoint::from_shared(endpoint.as_str().to_owned())
             .map_err(|_no_endpoint| unusable())?
-            .connect_timeout(CONNECT_TIMEOUT);
+            .connect_timeout(bounds.connect);
         let mut loaded = Vec::new();
         let mut named = None;
         if endpoint.is_tls() {
@@ -181,6 +195,7 @@ impl Connection {
         }
         Ok(Self {
             current: Arc::new(Current {
+                decoding_limit: bounds.max_decoding_message_bytes,
                 parts: RwLock::new(Parts {
                     shared: channel.connect_lazy(),
                     endpoint: channel,
@@ -244,10 +259,14 @@ impl Connection {
                 let current = Arc::clone(&invoking);
                 Box::pin(async move {
                     let parts = current.parts();
-                    let mut client = GatewayClient::new(match link {
-                        Link::Shared => parts.shared,
-                        Link::Fresh => parts.endpoint.connect_lazy(),
-                    });
+                    let limit = current.decoding_limit;
+                    let mut client = gateway_client(
+                        match link {
+                            Link::Shared => parts.shared,
+                            Link::Fresh => parts.endpoint.connect_lazy(),
+                        },
+                        limit,
+                    );
                     let (detach, signals) = channel(DETACHES);
                     let frames = ClientFrames::new(
                         invoke_frame(invoke_client_frame::Frame::Header(header)),
@@ -267,7 +286,7 @@ impl Connection {
             stream: streaming_rpc(streaming),
             attach: Arc::new(move |header: AttachHeader, token, following| {
                 let time = attach_time.clone();
-                let mut client = GatewayClient::new(attaching.channel());
+                let mut client = gateway_client(attaching.channel(), attaching.decoding_limit);
                 Box::pin(async move {
                     let (detach, signals) = channel(DETACHES);
                     let frames = ClientFrames::new(
@@ -286,7 +305,7 @@ impl Connection {
                 })
             }),
             cancel: Arc::new(move |request: CancelRequest, token| {
-                let mut client = GatewayClient::new(cancelling.channel());
+                let mut client = gateway_client(cancelling.channel(), cancelling.decoding_limit);
                 Box::pin(async move {
                     let answer = client
                         .cancel(identified(request, &token, CAPABILITIES)?)
@@ -298,7 +317,7 @@ impl Connection {
                 })
             }),
             call_status: Arc::new(move |request: GetCallRequest, token| {
-                let mut client = GatewayClient::new(reading.channel());
+                let mut client = gateway_client(reading.channel(), reading.decoding_limit);
                 Box::pin(async move {
                     let answer = client
                         .get_call(identified(request, &token, CAPABILITIES)?)
@@ -308,7 +327,7 @@ impl Connection {
             }),
             abandon: Arc::new(move || abandoning.replace_channel()),
             session: Arc::new(move |hello, token| {
-                let mut client = GatewayClient::new(sessioning.channel());
+                let mut client = gateway_client(sessioning.channel(), sessioning.decoding_limit);
                 Box::pin(async move {
                     let (outgoing, frames) = channel(SESSION_FRAMES);
                     let capabilities = RESPONDER_CAPABILITIES.join(",");
@@ -330,9 +349,14 @@ impl Connection {
 }
 
 /// The rpc that opens the `Invoke` stream of a streaming call, over the channel in use when it starts.
+/// A stub of the Gateway service that decodes messages up to `limit` bytes.
+fn gateway_client(channel: Channel, limit: usize) -> GatewayClient<Channel> {
+    GatewayClient::new(channel).max_decoding_message_size(limit)
+}
+
 fn streaming_rpc(current: Arc<Current>) -> Streaming {
     Arc::new(move |header, token| {
-        let mut client = GatewayClient::new(current.channel());
+        let mut client = gateway_client(current.channel(), current.decoding_limit);
         Box::pin(async move {
             let (up, frames) = unbounded_channel();
             let request = UpFrames {

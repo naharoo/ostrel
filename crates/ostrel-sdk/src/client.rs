@@ -182,8 +182,12 @@ impl Client {
     /// made from it, the renewal of its tokens and the deadlines it measures read `time` instead of the
     /// runtime's clock.
     pub async fn connect_with_time(config: &Config, time: Time) -> Result<Self, ClientError> {
-        let connection =
-            Connection::to(&config.endpoint, config.certificate_authority.as_deref()).await?;
+        let connection = Connection::to_within(
+            &config.endpoint,
+            config.certificate_authority.as_deref(),
+            &config.bounds,
+        )
+        .await?;
         let credentials = config.credentials.clone();
         let source = crate::transport::token_source_trusting(
             &config.token_endpoint,
@@ -192,12 +196,15 @@ impl Client {
         );
         let tokens = ClientTokens::new(credentials, source, &time)
             .with_token_endpoint(config.token_endpoint.clone());
-        let client = Self::over(Arc::new(Gateway::new(
-            connection.rpcs(&time),
-            tokens,
-            ReconnectBackoff::uniform(),
-            time,
-        )));
+        let client = Self::over(Arc::new(
+            Gateway::new(
+                connection.rpcs(&time),
+                tokens,
+                ReconnectBackoff::uniform(),
+                time,
+            )
+            .with_bounds(config.bounds),
+        ));
         client.gateway.authenticate().await?;
         Ok(client)
     }

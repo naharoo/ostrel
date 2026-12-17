@@ -8,6 +8,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::bounds::Bounds;
+
 pub use crate::assertion::{PrivateKey, PrivateKeyError};
 
 /// Names the gateway a caller reaches, such as `http://ostrel.ostrel.svc:7700`.
@@ -51,6 +53,8 @@ pub struct Config {
     /// cannot be used then leaves the authority in use. A file that holds no PEM certificate is refused when
     /// the client starts.
     pub certificate_authority: Option<PathBuf>,
+    /// How long the client waits for a node and the largest message it takes from one.
+    pub bounds: Bounds,
 }
 
 impl Config {
@@ -62,7 +66,13 @@ impl Config {
             endpoint,
             credentials,
             certificate_authority: None,
+            bounds: Bounds::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_bounds(self, bounds: Bounds) -> Self {
+        Self { bounds, ..self }
     }
 
     #[must_use]
@@ -101,6 +111,7 @@ pub struct Settings {
     pub private_key_file: Option<PathBuf>,
     pub key_id: Option<String>,
     pub certificate_authority: Option<PathBuf>,
+    pub bounds: Option<Bounds>,
 }
 
 /// Where the settings that were not given in code are read from; the process's own environment in
@@ -240,6 +251,7 @@ impl Settings {
             token_endpoint,
             credentials: self.credentials(environment)?,
             certificate_authority,
+            bounds: self.bounds.unwrap_or_default(),
         })
     }
 

@@ -600,6 +600,23 @@ pub(crate) fn client_of(node: &Arc<FakeNode>, tokens: TokenSource) -> Client {
     )))
 }
 
+/// [`client_of`] waiting as `bounds` say.
+pub(crate) fn client_bounded(node: &Arc<FakeNode>, bounds: crate::bounds::Bounds) -> Client {
+    let credentials = Credentials::ClientSecret {
+        client_id: "billing-worker".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    };
+    Client::over(Arc::new(
+        Gateway::new(
+            node.rpcs(),
+            ClientTokens::new(credentials, issuing_tokens(), &Time::runtime()),
+            ReconnectBackoff::drawn_by(Arc::new(|window| window)),
+            Time::runtime().with_wall(|| at(NOW)),
+        )
+        .with_bounds(bounds),
+    ))
+}
+
 /// [`client_of`] whose timers read `time`, the renewal of its tokens among them.
 pub(crate) fn client_on(node: &Arc<FakeNode>, tokens: TokenSource, time: Time) -> Client {
     let credentials = Credentials::ClientSecret {

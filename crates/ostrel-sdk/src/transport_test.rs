@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::bounds::Bounds;
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
     CallStatus, CancelResponse, InvokeServerFrame, Item, Outcome, SessionClientFrame,
@@ -73,6 +74,8 @@ struct FakeNode {
     written_after_the_header:
         Option<tokio::sync::mpsc::UnboundedSender<invoke_client_frame::Frame>>,
     ending_session_with: Option<(Status, Mutex<Option<tokio::sync::oneshot::Receiver<()>>>)>,
+    /// How many bytes the response of a status read carries.
+    status_payload: Option<usize>,
 }
 
 impl FakeNode {
@@ -91,6 +94,7 @@ impl FakeNode {
                 refusing_invoke: None,
                 written_after_the_header: None,
                 ending_session_with: None,
+                status_payload: None,
             },
             reported,
         )
@@ -234,7 +238,11 @@ impl Gateway for FakeNode {
         received.call_id = read.call_id;
         received.include_result = read.include_result;
         self.remember(received);
-        Ok(Response::new(ok_status()))
+        let mut status = ok_status();
+        if let Some(size) = self.status_payload {
+            status.payload = vec![7; size];
+        }
+        Ok(Response::new(status))
     }
 
     async fn session(
@@ -770,6 +778,61 @@ async fn a_cancel_names_the_call_and_the_reason_and_answers_where_it_stands() {
     assert!(status.cancel_requested);
 }
 
+/// A status read of a node whose answer carries `size` bytes, over a connection bounded by `bounds`.
+async fn status_of_a_response_of(size: usize, bounds: Bounds) -> Result<CallStatus, Status> {
+    let (mut node, _detaches) = FakeNode::new();
+    node.status_payload = Some(size);
+    let (_received, address) = served(node).await;
+    let endpoint: Endpoint = format!("http://{address}")
+        .parse()
+        .expect("the test's own endpoint");
+    let rpcs = Connection::to_within(&endpoint, None, &bounds)
+        .await
+        .expect("a lazy connection needs no node yet")
+        .rpcs(&Time::runtime());
+
+    (rpcs.call_status)(
+        GetCallRequest {
+            call_id: CALL.to_owned(),
+            include_result: true,
+            on_behalf_of: String::new(),
+        },
+        token(),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_response_of_five_mebibytes_is_decoded_under_the_default_limit() {
+    let status = status_of_a_response_of(5 * 1024 * 1024, Bounds::default())
+        .await
+        .expect("a message the node may send and tonic's own limit would refuse");
+
+    assert_eq!(status.payload.len(), 5 * 1024 * 1024);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_decoding_limit_is_the_client_setting_and_a_message_over_it_is_refused() {
+    let limit = 1024 * 1024;
+
+    let within = status_of_a_response_of(
+        limit - 1024,
+        Bounds::default().max_decoding_message_bytes(limit),
+    )
+    .await;
+    let over = status_of_a_response_of(
+        limit + 1024,
+        Bounds::default().max_decoding_message_bytes(limit),
+    )
+    .await;
+
+    assert!(within.is_ok(), "{within:?}");
+    assert_eq!(
+        over.expect_err("a message over the setting").code(),
+        tonic::Code::OutOfRange
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_read_names_the_call_and_whether_it_wants_the_result() {
     let (node, _detaches) = FakeNode::new();
@@ -937,6 +1000,7 @@ async fn a_client_whose_gateway_and_token_endpoint_both_answer_is_built() {
             secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
         },
         certificate_authority: None,
+        bounds: Bounds::default(),
     };
 
     let client = Client::connect(&config)

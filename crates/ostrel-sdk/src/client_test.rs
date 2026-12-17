@@ -9,6 +9,7 @@ use tonic::Code;
 
 use super::*;
 use crate::backoff::ReconnectBackoff;
+use crate::bounds::Bounds;
 use crate::codes::{Executed, OutcomeCode};
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ProgressReport};
@@ -628,6 +629,7 @@ async fn a_client_of_a_gateway_whose_certificate_authority_cannot_be_read_cannot
             secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
         },
         certificate_authority: Some(PathBuf::from("/no/such/authority.pem")),
+        bounds: Bounds::default(),
     };
 
     let error = Client::connect(&config)
@@ -790,6 +792,7 @@ async fn a_client_whose_token_endpoint_cannot_be_reached_cannot_be_built() {
             secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
         },
         certificate_authority: None,
+        bounds: Bounds::default(),
     };
 
     let error = Client::connect(&config)

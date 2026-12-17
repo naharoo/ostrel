@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 
+use std::time::Duration;
+
 use super::*;
 
 /// An environment a test programs: the variables it sets and the files it projects.
@@ -606,6 +608,7 @@ fn every_setting_of_the_environment_loses_to_the_one_given_in_code() -> Result<(
         private_key_file: None,
         key_id: None,
         certificate_authority: Some(PathBuf::from("/chosen/ca.pem")),
+        bounds: Some(Bounds::default().attempt(Duration::from_secs(3))),
     };
 
     let config = with_a_secret()
@@ -628,6 +631,11 @@ fn every_setting_of_the_environment_loses_to_the_one_given_in_code() -> Result<(
     assert_eq!(
         config.certificate_authority,
         Some(PathBuf::from("/chosen/ca.pem"))
+    );
+    assert_eq!(
+        config.bounds,
+        Bounds::default().attempt(Duration::from_secs(3)),
+        "the bounds given in code are the client's"
     );
     Ok(())
 }
@@ -783,6 +791,7 @@ fn a_config_built_in_code_asks_the_endpoint_for_tokens_and_has_no_certificate_au
             token_endpoint: endpoint("https://ostrel.example:7700/oauth2/token"),
             credentials: secret_credentials(),
             certificate_authority: None,
+            bounds: Bounds::default(),
         }
     );
 }

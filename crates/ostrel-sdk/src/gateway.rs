@@ -17,6 +17,7 @@ use tonic::{Code, Status};
 use crate::rpc_code::RpcCode;
 
 use crate::backoff::ReconnectBackoff;
+use crate::bounds::Bounds;
 use crate::conversation::{Conversation, ServerFrames};
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::resubmission::proves_never_written;
@@ -66,10 +67,6 @@ pub(crate) struct StreamLink {
     pub(crate) frames: ServerFrames,
     pub(crate) up: UnboundedSender<InvokeClientFrame>,
 }
-
-/// How long one attempt to open a stream on a call that Ostrel accepted, or a Responder's session, may take
-/// before its connection is given up and the attempt is made again on a new one.
-pub(crate) const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Which connection an `Invoke` is written on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +161,7 @@ pub(crate) struct Gateway {
     tokens: ClientTokens,
     backoff: ReconnectBackoff,
     time: Time,
+    bounds: Bounds,
     /// Guards the one renewal of a token the gateway refused, so two racing rpcs renew once.
     renewing: Mutex<()>,
 }
@@ -180,8 +178,19 @@ impl Gateway {
             tokens,
             backoff,
             time,
+            bounds: Bounds::default(),
             renewing: Mutex::new(()),
         }
+    }
+
+    /// The same gateway waiting as `bounds` say.
+    #[must_use]
+    pub(crate) fn with_bounds(self, bounds: Bounds) -> Self {
+        Self { bounds, ..self }
+    }
+
+    pub(crate) fn bounds(&self) -> &Bounds {
+        &self.bounds
     }
 
     pub(crate) fn time(&self) -> &Time {

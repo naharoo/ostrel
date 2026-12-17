@@ -20,7 +20,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use crate::call::{CancelReason, CancelReasonError};
 use crate::conversation::Ended;
 use crate::conversation::{AcceptedCall, Conversation, ProgressReport, Read};
-use crate::gateway::{ATTEMPT_TIMEOUT, Following, Gateway, RpcFailed, remaining};
+use crate::gateway::{Following, Gateway, RpcFailed, remaining};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
@@ -642,7 +642,7 @@ async fn re_attach(
             Ok(()) => {
                 time.timeout(
                     waits::REATTACH_ATTEMPT,
-                    ATTEMPT_TIMEOUT,
+                    gateway.bounds().attempt,
                     gateway.attach(header, following),
                 )
                 .await
