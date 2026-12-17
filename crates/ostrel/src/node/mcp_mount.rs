@@ -110,7 +110,7 @@ pub(super) fn mcp_routes(mount: Mount<'_>) -> Option<Router> {
         source,
         admin,
         allow_writes: writes(config),
-        resource_base: resource_base(config, bound),
+        resource_base: Some(resource_base(config, bound)),
         authorization_servers: authorization_servers(config),
         allowed_hosts: if signs_in {
             allowed_hosts(config, bound)

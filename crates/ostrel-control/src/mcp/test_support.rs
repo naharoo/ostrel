@@ -20,6 +20,8 @@ pub(crate) struct Setup {
     pub(crate) allow_writes: bool,
     pub(crate) allowed_hosts: Vec<String>,
     pub(crate) networks: Vec<&'static str>,
+    /// Whether the node has no `control.public_url`, so that the resource is not named.
+    pub(crate) unnamed: bool,
 }
 
 /// The endpoint over an Admin API that answers `reads` and `writes`.
@@ -35,7 +37,7 @@ pub(crate) fn app(setup: &Setup, reads: AdminReads, writes: AdminWrites) -> Rout
         source: source(1_000, &setup.networks),
         admin,
         allow_writes: setup.allow_writes,
-        resource_base: BASE.to_owned(),
+        resource_base: (!setup.unnamed).then(|| BASE.to_owned()),
         authorization_servers: vec![crate::admin_api::test_support::CORP.to_owned()],
         allowed_hosts: setup.allowed_hosts.clone(),
     })

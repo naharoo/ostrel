@@ -2196,6 +2196,19 @@ async fn the_ui_reveal_of_a_payload_is_refused_for_an_op_not_inspectable_and_for
             "return document.querySelector('#reveal-out').textContent.includes('number');",
         )
         .await?;
+    rig.browser
+        .run(
+            "document.getElementById('live').dataset.beforePoll = '1'; return true;",
+            Vec::new(),
+        )
+        .await?;
+    rig.browser
+        .until_true(
+            "the live region replaced by a poll",
+            WAIT,
+            "const live = document.getElementById('live'); return !!live && !live.dataset.beforePoll;",
+        )
+        .await?;
     let shown = rig.browser.text("#reveal-out").await?.unwrap_or_default();
     let admin = rig.bearer("admin").await?;
     let audited: serde_json::Value = reqwest::Client::new()

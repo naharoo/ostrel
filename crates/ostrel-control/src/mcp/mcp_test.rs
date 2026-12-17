@@ -13,8 +13,8 @@ use super::challenging_with_resource_metadata;
 use super::test_support::{BASE, Reply, Setup, app, rpc, rpc_from, send, tool_names};
 use crate::admin_api::calls_test::summary;
 use crate::admin_api::test_support::{
-    CapturedLog, Commands, Queries, admin_token, forged_token, operator_token, scripted_read,
-    scripted_write, unreachable_reads, unreachable_writes, viewer_token,
+    CapturedLog, Commands, Queries, admin_token, forged_token, held_write, operator_token,
+    scripted_read, scripted_write, unreachable_reads, unreachable_writes, viewer_token,
 };
 use crate::admin_api::{AdminReads, AdminWrites, CancelAnswer};
 
@@ -589,4 +589,163 @@ async fn the_server_names_itself_and_says_it_offers_tools() {
             .unwrap()
             .contains("never available")
     );
+}
+
+fn recorded_tool_calls(log: &CapturedLog) -> Vec<String> {
+    lines(log, "mcp.tool_called")
+}
+
+#[tokio::test]
+async fn a_tool_name_or_an_argument_name_of_any_length_is_recorded_and_echoed_clipped() {
+    let (app, _queries) = listing();
+    let log = CapturedLog::default();
+    let _guard = log.guard();
+    let long = "x".repeat(200_000);
+
+    let unknown = call_tool(&app, &viewer_token(), &long, json!({})).await;
+    let argument = call_tool(
+        &app,
+        &viewer_token(),
+        "list_calls",
+        json!({ long.clone(): 1 }),
+    )
+    .await;
+
+    for line in recorded_tool_calls(&log) {
+        assert!(line.len() < 1_000, "{} bytes in a record", line.len());
+    }
+    assert_eq!(recorded_tool_calls(&log).len(), 2);
+    assert!(
+        unknown.body.len() < 1_000,
+        "{} bytes answered",
+        unknown.body.len()
+    );
+    assert!(
+        argument.body.len() < 1_000,
+        "{} bytes answered",
+        argument.body.len()
+    );
+    assert!(recorded_tool_calls(&log)[0].contains("truncated"));
+}
+
+#[tokio::test]
+async fn a_tool_the_route_refuses_with_a_4xx_is_audited_as_denied_with_the_status() {
+    let app = nothing_to_reach();
+    let log = CapturedLog::default();
+    let _guard = log.guard();
+
+    let reply = call_tool(
+        &app,
+        &viewer_token(),
+        "get_call",
+        json!({"call_id": "not-a-call"}),
+    )
+    .await;
+
+    assert_eq!(result_of(&reply)["isError"], json!(true));
+    let records = recorded_tool_calls(&log);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(records[0].contains("outcome=denied "), "{}", records[0]);
+    assert!(records[0].contains("status=404"), "{}", records[0]);
+}
+
+#[tokio::test]
+async fn a_request_body_is_taken_up_to_sixteen_mebibytes_and_refused_beyond() {
+    let (app, _queries) = listing();
+    let token = viewer_token();
+
+    let within = call_tool(
+        &app,
+        &token,
+        "list_calls",
+        json!({"op": "x".repeat(5 * 1024 * 1024)}),
+    )
+    .await;
+    let beyond = call_tool(
+        &app,
+        &token,
+        "list_calls",
+        json!({"op": "x".repeat(17 * 1024 * 1024)}),
+    )
+    .await;
+
+    assert_eq!(
+        within.status,
+        StatusCode::OK,
+        "a body the Admin API would take is taken"
+    );
+    assert_eq!(beyond.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn without_a_public_url_no_resource_metadata_is_served() {
+    let app = app(
+        &Setup {
+            unnamed: true,
+            ..Setup::default()
+        },
+        unreachable_reads(),
+        unreachable_writes(),
+    );
+
+    let metadata = send(
+        &app,
+        Method::GET,
+        "/.well-known/oauth-protected-resource",
+        &[],
+        None,
+        [10, 0, 0, 1],
+    )
+    .await;
+
+    assert_eq!(metadata.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_cancel_whose_client_went_away_still_has_its_tool_call_recorded() {
+    let (cancel, hold) = held_write(|| {
+        Ok(Some(CancelAnswer {
+            call_id: CALL.parse().unwrap(),
+            outcome: None,
+            made: true,
+            trace_id: String::new(),
+            span_id: String::new(),
+        }))
+    });
+    let app = app(
+        &writes_on(),
+        unreachable_reads(),
+        AdminWrites {
+            cancel,
+            ..unreachable_writes()
+        },
+    );
+    let log = CapturedLog::default();
+    let _guard = log.guard();
+    let token = operator_token();
+    let asking = tokio::spawn({
+        let app = app.clone();
+        async move {
+            call_tool(
+                &app,
+                &token,
+                "cancel_call",
+                json!({"call_id": CALL, "reason": "stuck"}),
+            )
+            .await
+        }
+    });
+    hold.entered().await;
+
+    asking.abort();
+    let _ = asking.await;
+    hold.release();
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while recorded_tool_calls(&log).is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the record of the call is written though its client went away");
 }

@@ -43,7 +43,7 @@ pub struct McpParts {
     /// Whether `cancel_call` is offered (`control.mcp.allow_writes`).
     pub allow_writes: bool,
     /// The URL clients reach the control port at, with no trailing slash.
-    pub resource_base: String,
+    pub resource_base: Option<String>,
     /// The issuers of the tokens the control port takes, named in the resource metadata.
     pub authorization_servers: Vec<String>,
     /// The `Host` values the endpoint answers to; any when empty.
@@ -98,6 +98,7 @@ pub fn routes(parts: McpParts) -> Router {
         Arc::new(NeverSessionManager::default()),
         config,
     );
+    let resource_base = resource_base.unwrap_or_default();
     let metadata = json!({
         "resource": format!("{resource_base}{MCP_PATH}"),
         "authorization_servers": authorization_servers,
