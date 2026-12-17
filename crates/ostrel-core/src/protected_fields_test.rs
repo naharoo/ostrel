@@ -124,11 +124,13 @@ mod stored_structure {
 
     use Kept::{Exempt, Sealed};
 
-    const A_FACT: &str = "an identifier or a fact about the call that the Backend reads to serve it";
+    const A_FACT: &str =
+        "an identifier or a fact about the call that the Backend reads to serve it";
     const THE_POLICY: &str = "the effective policy of the call, which every later decision reads";
     const A_HASH: &str = "a digest the Backend compares, never the value";
     const A_TIME: &str = "an instant or a span the Backend schedules by";
-    const DIAGNOSTIC: &str = "diagnostic text of the outcome, which the spec does not list as user data";
+    const DIAGNOSTIC: &str =
+        "diagnostic text of the outcome, which the spec does not list as user data";
 
     /// Every field of the record an admission writes, each with how it is kept. The destructuring names every
     /// field, so a field added to the record stops this from compiling until it is listed here.
@@ -167,21 +169,48 @@ mod stored_structure {
             ("CallRecordInit.exchange_pattern", Exempt(A_FACT)),
             ("CallRecordInit.policy", Exempt(THE_POLICY)),
             ("CallRecordInit.tenant", Exempt(A_FACT)),
-            ("CallRecordInit.scope", Exempt("the dedup scope, which the Backend compares; not on the spec's list")),
+            (
+                "CallRecordInit.scope",
+                Exempt("the dedup scope, which the Backend compares; not on the spec's list"),
+            ),
             ("CallRecordInit.client_id", Exempt(A_FACT)),
-            ("CallRecordInit.user_subject", Exempt("the identity of the user, which listings and authorization read; not on the spec's list")),
-            ("CallRecordInit.user_issuer", Exempt("the identity of the user, which listings and authorization read; not on the spec's list")),
-            ("CallRecordInit.idempotency_key", Exempt("the key the caller chose, which the record names to tell a duplicate; not on the spec's list")),
+            (
+                "CallRecordInit.user_subject",
+                Exempt(
+                    "the identity of the user, which listings and authorization read; not on the spec's list",
+                ),
+            ),
+            (
+                "CallRecordInit.user_issuer",
+                Exempt(
+                    "the identity of the user, which listings and authorization read; not on the spec's list",
+                ),
+            ),
+            (
+                "CallRecordInit.idempotency_key",
+                Exempt(
+                    "the key the caller chose, which the record names to tell a duplicate; not on the spec's list",
+                ),
+            ),
             ("CallRecordInit.request", Sealed(&["request"])),
             ("CallRecordInit.forward", Sealed(&["forward blob"])),
             ("CallRecordInit.metadata", Sealed(&["custom metadata"])),
-            ("CallRecordInit.trace", Exempt("the trace context of the call span: ids and flags")),
+            (
+                "CallRecordInit.trace",
+                Exempt("the trace context of the call span: ids and flags"),
+            ),
             ("CallRecordInit.caller_node", Exempt(A_FACT)),
             ("CallRecordInit.stop_grace_ms", Exempt(A_TIME)),
             ("CallRecordInit.pinned_group", Exempt(A_FACT)),
             ("CallRecordInit.first_item_carried", Exempt(A_FACT)),
-            ("CallRecordInit.trace_user_attributes", Sealed(&["span user attributes"])),
-            ("CallRecordInit.sealed_trace_user_attributes", Sealed(&["span user attributes"])),
+            (
+                "CallRecordInit.trace_user_attributes",
+                Sealed(&["span user attributes"]),
+            ),
+            (
+                "CallRecordInit.sealed_trace_user_attributes",
+                Sealed(&["span user attributes"]),
+            ),
         ]
     }
 
@@ -227,7 +256,10 @@ mod stored_structure {
             ("Outcome.code", Exempt(A_FACT)),
             ("Outcome.executed", Exempt(A_FACT)),
             ("Outcome.reject_reason", Exempt(A_FACT)),
-            ("Outcome.app_error", Exempt("its payload is sealed, see AppError.payload")),
+            (
+                "Outcome.app_error",
+                Exempt("its payload is sealed, see AppError.payload"),
+            ),
             ("Outcome.detail", Exempt(DIAGNOSTIC)),
             ("Outcome.detail_code", Exempt(A_FACT)),
             ("Outcome.attempts", Exempt(A_FACT)),
@@ -244,8 +276,14 @@ mod stored_structure {
             message: _,
         } = error;
         vec![
-            ("AppError.type", Exempt("the name of the declared error type, which the contract publishes")),
-            ("AppError.payload", Sealed(&["app error payload", "cached dedup error"])),
+            (
+                "AppError.type",
+                Exempt("the name of the declared error type, which the contract publishes"),
+            ),
+            (
+                "AppError.payload",
+                Sealed(&["app error payload", "cached dedup error"]),
+            ),
             ("AppError.retryable", Exempt(A_FACT)),
             ("AppError.message", Exempt(DIAGNOSTIC)),
         ]
@@ -272,8 +310,14 @@ mod stored_structure {
         } = stored;
         vec![
             ("StoredResult.outcome", Exempt("an Outcome, see Outcome")),
-            ("StoredResult.payload", Sealed(&["result", "cached dedup result"])),
-            ("StoredResult.branches", Exempt("BranchResults, see BranchResult")),
+            (
+                "StoredResult.payload",
+                Sealed(&["result", "cached dedup result"]),
+            ),
+            (
+                "StoredResult.branches",
+                Exempt("BranchResults, see BranchResult"),
+            ),
         ]
     }
 
@@ -286,7 +330,10 @@ mod stored_structure {
             } => vec![
                 ("StreamItem::Item.seq", Exempt(A_FACT)),
                 ("StreamItem::Item.payload", Sealed(&["stream item"])),
-                ("StreamItem::Item.charged", Exempt("the size of the plaintext, which the credit window counts")),
+                (
+                    "StreamItem::Item.charged",
+                    Exempt("the size of the plaintext, which the credit window counts"),
+                ),
             ],
             StreamItem::End { seq: _ } => vec![("StreamItem::End.seq", Exempt(A_FACT))],
         }
@@ -301,7 +348,10 @@ mod stored_structure {
                 err: _,
                 retryable: _,
             } => vec![
-                ("AttemptResult::AppError.err", Exempt("an AppError, see AppError")),
+                (
+                    "AttemptResult::AppError.err",
+                    Exempt("an AppError, see AppError"),
+                ),
                 ("AttemptResult::AppError.retryable", Exempt(A_FACT)),
             ],
             AttemptResult::Failed {

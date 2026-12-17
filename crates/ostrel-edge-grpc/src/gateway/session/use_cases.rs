@@ -9,10 +9,10 @@ use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendChannel, BackendError, BegunClaim,
     BegunHeartbeat, Claimed, FeedTicket, Heartbeated, Invocation, InvocationStream,
-    InvocationTypes, LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest,
-    Reopened, ReportId, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
-    RevisionNumber, SessionId, SessionRegistrations, SessionTerms, SessionToken, StreamUnreadable,
-    NotDelivered, Unauthenticated,
+    InvocationTypes, LeaseState, NotDelivered, RegisterError, Registered, RegistrationError,
+    RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResultRefused,
+    ResumeRequest, Resumed, RevisionNumber, SessionId, SessionRegistrations, SessionTerms,
+    SessionToken, StreamUnreadable, Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 

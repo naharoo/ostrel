@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use ostrel_core::responders::{
     AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation,
-    ForwardedToken, Invocation, InvocationStream, LeaseState, ProgressReport, RegisterError,
-    RegisterRefused, RegistrationError, ReportId, ReportedResult, ResultRefused, RevisionNumber,
-    NotDelivered, Unauthenticated, Undeliverable, UnknownRegistration, place_of,
+    ForwardedToken, Invocation, InvocationStream, LeaseState, NotDelivered, ProgressReport,
+    RegisterError, RegisterRefused, RegistrationError, ReportId, ReportedResult, ResultRefused,
+    RevisionNumber, Unauthenticated, Undeliverable, UnknownRegistration, place_of,
 };
 use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
@@ -4105,7 +4105,10 @@ async fn an_invocation_the_node_cannot_open_is_not_sent_and_the_next_invocation_
         claimed(attempt_of(unopenable)),
         claimed(attempt_of(openable)),
     ]));
-    node.will_open(unopenable, Err(NotDelivered::Ended(Undeliverable::KeyUnavailable)));
+    node.will_open(
+        unopenable,
+        Err(NotDelivered::Ended(Undeliverable::KeyUnavailable)),
+    );
     let mut session = session_listing(&node, &["resume"]).await;
 
     session.send(grant(2)).await;
@@ -4236,7 +4239,8 @@ async fn the_items_and_the_half_close_of_a_responder_are_written_to_the_down_cha
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_items_of_one_attempt_are_written_through_one_writer_so_a_resend_finds_what_was_sealed() {
+async fn the_items_of_one_attempt_are_written_through_one_writer_so_a_resend_finds_what_was_sealed()
+{
     let node = FakeNode::new();
     let call_id = CallId::generate();
     let other = CallId::generate();
@@ -4262,9 +4266,9 @@ async fn the_items_of_one_attempt_are_written_through_one_writer_so_a_resend_fin
                 ChannelWrite::Item {
                     channel, payload, ..
                 } if payload == wanted.as_bytes() => Some(channel.clone()),
-                ChannelWrite::Item { .. } | ChannelWrite::End { .. } | ChannelWrite::Grant { .. } => {
-                    None
-                }
+                ChannelWrite::Item { .. }
+                | ChannelWrite::End { .. }
+                | ChannelWrite::Grant { .. } => None,
             })
             .collect()
     };

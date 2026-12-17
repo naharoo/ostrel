@@ -2122,17 +2122,10 @@ impl FakeBackend {
             drop(state);
             return self.refused("resolve with a continuation other than Final or RetryAt");
         }
+        if let Some(failed) = resolve_failure_of_a_live_attempt(&mut state, resolve, now) {
+            return Ok(failed);
+        }
         let (outcome, queued_attempt) = match (&resolve.reason, &resolve.target) {
-            (ResolveReason::Fail { outcome }, ResolveTarget::Attempt(attempt)) => {
-                return Ok(resolve_failed_attempt(&mut state, attempt, outcome, now));
-            }
-            (ResolveReason::Fail { outcome }, ResolveTarget::Call(call_id))
-                if has_live_attempt(&mut state, *call_id) =>
-            {
-                return Ok(resolve_failed_call_of_a_live_attempt(
-                    &mut state, *call_id, outcome, now,
-                ));
-            }
             (
                 ResolveReason::Fail { outcome },
                 ResolveTarget::Unclaimed { .. } | ResolveTarget::Call(_),
@@ -2153,33 +2146,13 @@ impl FakeBackend {
                 );
             }
         };
-        let call_id = match &resolve.target {
-            ResolveTarget::Attempt(attempt) => attempt.call_id,
-            ResolveTarget::Call(call_id)
-            | ResolveTarget::Branch { call_id, .. }
-            | ResolveTarget::Unclaimed { call_id, .. } => *call_id,
-        };
-        let Some(stored) = state
-            .admitted
-            .get_mut(&call_id)
-            .filter(|stored| !stored.state.is_terminal())
-        else {
-            return Ok(Transition::Stale);
-        };
-        if let Some(attempt) = queued_attempt {
-            let queued = stored.state == CallState::Queued
-                && attempt.attempt == stored.current_attempt
-                && now < stored.call.deadline;
-            if !queued {
-                return Ok(Transition::Stale);
-            }
-        }
-        let attempt = attempt_ref(call_id, stored.current_attempt);
-        let left = stored.state;
-        stored.complete(outcome.clone(), &Bytes::new(), now);
-        let ended = moved(left, CallState::Completed, stored.outcome.clone());
-        forget_completed(&mut state, call_id, attempt);
-        Ok(Transition::Applied(ended))
+        Ok(complete_by_resolve(
+            &mut state,
+            &resolve.target,
+            outcome,
+            queued_attempt,
+            now,
+        ))
     }
 
     /// The call as the port returns it: the record a test set, else the admitted call's, which has exactly one
@@ -2928,6 +2901,44 @@ fn stop_branch_attempt(
     }
 }
 
+/// Completes the call `target` names with `outcome`, as a `Final` resolve of an unclaimed call or of a queued
+/// attempt does; a call that ended, or a queued attempt that no longer is the queued one, is stale.
+fn complete_by_resolve(
+    state: &mut FakeState,
+    target: &ResolveTarget,
+    outcome: &Outcome,
+    queued_attempt: Option<&AttemptRef>,
+    now: Ts,
+) -> Transition {
+    let call_id = match target {
+        ResolveTarget::Attempt(attempt) => attempt.call_id,
+        ResolveTarget::Call(call_id)
+        | ResolveTarget::Branch { call_id, .. }
+        | ResolveTarget::Unclaimed { call_id, .. } => *call_id,
+    };
+    let Some(stored) = state
+        .admitted
+        .get_mut(&call_id)
+        .filter(|stored| !stored.state.is_terminal())
+    else {
+        return Transition::Stale;
+    };
+    if let Some(attempt) = queued_attempt {
+        let queued = stored.state == CallState::Queued
+            && attempt.attempt == stored.current_attempt
+            && now < stored.call.deadline;
+        if !queued {
+            return Transition::Stale;
+        }
+    }
+    let attempt = attempt_ref(call_id, stored.current_attempt);
+    let left = stored.state;
+    stored.complete(outcome.clone(), &Bytes::new(), now);
+    let ended = moved(left, CallState::Completed, stored.outcome.clone());
+    forget_completed(state, call_id, attempt);
+    Transition::Applied(ended)
+}
+
 /// Why the fake refuses a resolution it cannot model, if it does.
 fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
     let stops = matches!(resolve.next, Next::Stop { .. } | Next::StopAndRetryAt(_));
@@ -2944,6 +2955,29 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
         return Some("resolve of a stopping timer with a continuation that ends the attempt");
     }
     None
+}
+
+/// `resolve(Fail)` of an attempt, or of a call whose attempt is live: what the Backend does with a failure that
+/// reaches a running attempt.
+fn resolve_failure_of_a_live_attempt(
+    state: &mut FakeState,
+    resolve: &Resolve,
+    now: Ts,
+) -> Option<Transition> {
+    let ResolveReason::Fail { outcome } = &resolve.reason else {
+        return None;
+    };
+    match &resolve.target {
+        ResolveTarget::Attempt(attempt) => {
+            Some(resolve_failed_attempt(state, attempt, outcome, now))
+        }
+        ResolveTarget::Call(call_id) if has_live_attempt(state, *call_id) => Some(
+            resolve_failed_call_of_a_live_attempt(state, *call_id, outcome, now),
+        ),
+        ResolveTarget::Call(_) | ResolveTarget::Branch { .. } | ResolveTarget::Unclaimed { .. } => {
+            None
+        }
+    }
 }
 
 fn has_live_attempt(state: &mut FakeState, call_id: CallId) -> bool {

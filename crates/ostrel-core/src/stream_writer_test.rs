@@ -566,12 +566,15 @@ mod sealed_items {
         backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::Append {
+            .filter_map(|call| {
+                let FakeCall::Append {
                     item: StreamItem::Item { payload, .. },
                     ..
-                } => Some(payload),
-                _ => None,
+                } = call
+                else {
+                    return None;
+                };
+                Some(payload)
             })
             .collect()
     }
@@ -683,7 +686,10 @@ mod sealed_items {
             .await
             .expect("item 1 is taken");
         let refused = send_sealed(&writer, &backend, &sealing, 2, PLAINTEXT).await;
-        assert!(matches!(refused, Err(WriteRefused::NoCredit)), "{refused:?}");
+        assert!(
+            matches!(refused, Err(WriteRefused::NoCredit)),
+            "{refused:?}"
+        );
         backend
             .grant(&stream(call_id, StreamDirection::Up), 4, 100)
             .await

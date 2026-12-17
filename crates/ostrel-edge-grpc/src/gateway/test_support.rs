@@ -33,10 +33,10 @@ use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity, ClaimContinuation,
     ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation, InvocationStream,
-    InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
-    RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions,
-    ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    SpanId, NotDelivered, StreamUnreadable, Unauthenticated, UnknownRegistration,
+    InvocationTypes, LeaseState, NotDelivered, PendingClaim, RegisterError, Registered,
+    RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
+    ResponderSessions, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
+    SessionTerms, SessionToken, SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;

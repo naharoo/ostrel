@@ -6,8 +6,8 @@ use bytes::Bytes;
 use ostrel_backend::types::{AppErrorBlob, AttemptResult, CallRecord};
 use ostrel_crypto::Purpose;
 use ostrel_proto::detail_code::INVALID_RESPONSE;
-use ostrel_proto::ostrel::gateway::v1::{AppError, BranchResult, Outcome, OutcomeCode};
 use ostrel_proto::identifiers::Ts;
+use ostrel_proto::ostrel::gateway::v1::{AppError, BranchResult, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
@@ -94,7 +94,11 @@ impl ResultHome {
         stored: Bytes,
     ) -> Result<Bytes, SealFailure> {
         let place = self.place(call_id, purpose);
-        let open = || opening.seal.open(self.encrypt_payloads, &place, stored.clone());
+        let open = || {
+            opening
+                .seal
+                .open(self.encrypt_payloads, &place, stored.clone())
+        };
         match opening.clock {
             Some(clock) => retried_for_a_key(clock, self.deadline, open)
                 .await

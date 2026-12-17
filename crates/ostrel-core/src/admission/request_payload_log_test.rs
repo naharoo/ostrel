@@ -207,7 +207,8 @@ fn reservation_item() -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_first_item_a_caller_sends_after_a_header_without_it_is_logged_when_the_judge_takes_it() {
+async fn the_first_item_a_caller_sends_after_a_header_without_it_is_logged_when_the_judge_takes_it()
+{
     for op in ["LoudUpload", "LoudChat"] {
         let (logs, _guard) = logging();
         let mut fixture = fixture_of(op).await;
@@ -218,10 +219,18 @@ async fn the_first_item_a_caller_sends_after_a_header_without_it_is_logged_when_
             .await
             .expect("the call is admitted");
         let mut judge = admitted.up_judge.expect("the caller sends items");
-        assert_eq!(logs.lines_with(FIRST_ITEM_LINE), Vec::<String>::new(), "{op}");
+        assert_eq!(
+            logs.lines_with(FIRST_ITEM_LINE),
+            Vec::<String>::new(),
+            "{op}"
+        );
 
-        judge.judge(&reservation_item()).expect("the first item passes");
-        judge.judge(&reservation_item()).expect("the second item passes");
+        judge
+            .judge(&reservation_item())
+            .expect("the first item passes");
+        judge
+            .judge(&reservation_item())
+            .expect("the second item passes");
 
         let lines = logs.lines_with(FIRST_ITEM_LINE);
         assert_eq!(lines.len(), 1, "{op}: {lines:?}");
@@ -253,7 +262,9 @@ async fn the_first_item_a_header_carried_is_logged_once_and_not_again_by_the_jud
         .expect("the call is admitted");
     let mut judge = admitted.up_judge.expect("the caller sends items");
 
-    judge.judge(&reservation_item()).expect("the next item passes");
+    judge
+        .judge(&reservation_item())
+        .expect("the next item passes");
 
     assert_eq!(logs.lines_with(FIRST_ITEM_LINE).len(), 1);
 }
@@ -270,7 +281,9 @@ async fn the_first_item_of_an_op_without_the_flag_is_logged_by_no_line_when_the_
         .expect("the call is admitted");
     let mut judge = admitted.up_judge.expect("the caller sends items");
 
-    judge.judge(&reservation_item()).expect("the first item passes");
+    judge
+        .judge(&reservation_item())
+        .expect("the first item passes");
 
     let everything = logs.lines_with("");
     assert!(

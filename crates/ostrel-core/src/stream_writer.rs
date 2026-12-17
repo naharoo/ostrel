@@ -122,12 +122,7 @@ impl ChannelWriter {
             return Ok(envelope);
         }
         let envelope = sealer
-            .seal_item(
-                &self.place,
-                self.stream.direction,
-                seq,
-                plaintext.clone(),
-            )
+            .seal_item(&self.place, self.stream.direction, seq, plaintext.clone())
             .await?;
         let mut last = self
             .last_item

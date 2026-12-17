@@ -76,7 +76,13 @@ async fn a_response_a_call_kept_empty_is_no_envelope_and_opens_as_none() {
     let rig = seal_rig();
 
     assert_eq!(
-        open_response(&Opening::once(&rig.seal), &home(true), "call-1", Bytes::new()).await,
+        open_response(
+            &Opening::once(&rig.seal),
+            &home(true),
+            "call-1",
+            Bytes::new()
+        )
+        .await,
         Ok(Bytes::new())
     );
     assert_eq!(rig.provider.asked(), 0);
@@ -126,7 +132,6 @@ async fn a_declared_error_with_an_empty_payload_is_sealed_and_opens_empty() {
     .expect("the stored payload opens");
     assert_eq!(opened.app_error, Some(error));
 }
-
 
 mod a_key_that_comes_late {
     use std::sync::Arc;
@@ -234,7 +239,10 @@ mod a_key_that_comes_late {
         )
         .await;
 
-        assert_eq!(opened.expect("the response opens"), Bytes::from_static(RESPONSE));
+        assert_eq!(
+            opened.expect("the response opens"),
+            Bytes::from_static(RESPONSE)
+        );
         assert_eq!(reading.provider.unwrapped(), 3);
     }
 
@@ -296,9 +304,7 @@ mod a_key_that_comes_late {
             let sealing = seal_rig();
             let reading = reading_rig(&sealing);
             let stored = stored_response(&sealing).await;
-            reading
-                .provider
-                .fail_next_unwraps(vec![unavailable(); 100]);
+            reading.provider.fail_next_unwraps(vec![unavailable(); 100]);
             let (clock, now) = node_clock().await;
 
             let failed = open_response(
@@ -320,9 +326,7 @@ mod a_key_that_comes_late {
         let sealing = seal_rig();
         let reading = reading_rig(&sealing);
         let payload = stored_response(&sealing).await;
-        reading
-            .provider
-            .fail_next_unwraps(vec![unavailable(); 100]);
+        reading.provider.fail_next_unwraps(vec![unavailable(); 100]);
         let (clock, now) = node_clock().await;
 
         let opened = open_branch(
@@ -375,14 +379,9 @@ mod a_key_that_comes_late {
         let stored = stored_response(&sealing).await;
         reading.provider.fail_next_unwraps([unavailable()]);
 
-        let failed = open_response(
-            &Opening::once(&reading.seal),
-            &home(true),
-            "call-1",
-            stored,
-        )
-        .await
-        .expect_err("the key is not there at the one try");
+        let failed = open_response(&Opening::once(&reading.seal), &home(true), "call-1", stored)
+            .await
+            .expect_err("the key is not there at the one try");
 
         assert!(failed.is_transient());
         assert_eq!(reading.provider.unwrapped(), 1);

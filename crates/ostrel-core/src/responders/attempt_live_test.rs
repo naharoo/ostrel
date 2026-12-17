@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use ostrel_backend::ManualClock;
 use ostrel_backend::types::Next;
 use ostrel_backend::types::{Resolve, ResolveReason, ResolveTarget};
-use ostrel_backend::ManualClock;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
@@ -42,7 +42,9 @@ async fn an_attempt_is_live_up_to_the_instant_before_its_lease_runs_out_and_not_
     let (running, clock) = running().await;
     let lease = lease_of(&running);
 
-    clock.set(before(lease, 1)).expect("the clock moves forward");
+    clock
+        .set(before(lease, 1))
+        .expect("the clock moves forward");
     let one_before = attempt_is_live(&running.fixture.backend, &running.attempt).await;
     clock.set(lease).expect("the clock moves forward");
     let at_it = attempt_is_live(&running.fixture.backend, &running.attempt).await;

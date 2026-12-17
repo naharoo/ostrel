@@ -659,14 +659,14 @@ mod first_item_log {
 }
 
 mod sealed_first_item {
-    use std::sync::Arc;
+    use ostrel_backend::ManualClock;
     use ostrel_backend::types::{
         CallState, Next, Resolve, ResolveReason, ResolveTarget, StreamItem,
     };
-    use ostrel_backend::ManualClock;
     use ostrel_crypto::{ProviderError, Purpose};
     use ostrel_proto::identifiers::{AttemptRef, Ts};
     use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+    use std::sync::Arc;
 
     use super::*;
     use crate::payload_seal::Place;
@@ -704,8 +704,8 @@ mod sealed_first_item {
         claimed.attempt_ref = running.attempt.clone();
         claimed.op = op(OP);
         claimed.encrypt_payloads = true;
-        claimed.deadline = Ts::try_from(backend_time.now().unix_micros() + 3_600_000_000)
-            .expect("a deadline");
+        claimed.deadline =
+            Ts::try_from(backend_time.now().unix_micros() + 3_600_000_000).expect("a deadline");
         let call_id = running.call_id.to_string();
         let envelope = sealing
             .seal
@@ -722,7 +722,13 @@ mod sealed_first_item {
             )
             .await
             .expect("the item seals");
-        grant(&running.fixture.backend, &claimed, StreamDirection::Up, (4, 1000)).await;
+        grant(
+            &running.fixture.backend,
+            &claimed,
+            StreamDirection::Up,
+            (4, 1000),
+        )
+        .await;
         append(
             &running.fixture.backend,
             &claimed,
@@ -743,9 +749,11 @@ mod sealed_first_item {
             .backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::Resolve(resolve) => Some(resolve),
-                _ => None,
+            .filter_map(|call| {
+                let FakeCall::Resolve(resolve) = call else {
+                    return None;
+                };
+                Some(resolve)
             })
             .collect()
     }
@@ -774,11 +782,12 @@ mod sealed_first_item {
         reading.provider.fail_next_unwraps([unavailable()]);
         let (running, _backend_time, claimed) = live_streaming_claim(&sealing).await;
 
-        let told = with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
-            sessions.invocation_stream(&claimed).await
-        })
-        .expect("the stream is read")
-        .expect("the call streams");
+        let told =
+            with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+                sessions.invocation_stream(&claimed).await
+            })
+            .expect("the stream is read")
+            .expect("the call streams");
 
         assert_eq!(told.first_item.as_deref(), Some(ITEM));
         assert_eq!(reading.provider.unwrapped(), 2);
@@ -796,24 +805,25 @@ mod sealed_first_item {
         let attempt = running.attempt.clone();
         let lease = lease_of(&running);
 
-        let refused = with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
-            let reading = sessions.invocation_stream(&claimed);
-            let meanwhile = async {
-                hold.reached
-                    .await
-                    .expect("the provider is asked a second time");
-                backend_time.set(lease).expect("the clock moves forward");
-                running
-                    .fixture
-                    .backend
-                    .resolve(lease_lost(attempt.clone()))
-                    .await
-                    .expect("the Backend gives the attempt up");
-                hold.release.send(()).expect("the opening still waits");
-            };
-            tokio::join!(reading, meanwhile).0
-        })
-        .expect_err("the attempt is gone");
+        let refused =
+            with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+                let reading = sessions.invocation_stream(&claimed);
+                let meanwhile = async {
+                    hold.reached
+                        .await
+                        .expect("the provider is asked a second time");
+                    backend_time.set(lease).expect("the clock moves forward");
+                    running
+                        .fixture
+                        .backend
+                        .resolve(lease_lost(attempt.clone()))
+                        .await
+                        .expect("the Backend gives the attempt up");
+                    hold.release.send(()).expect("the opening still waits");
+                };
+                tokio::join!(reading, meanwhile).0
+            })
+            .expect_err("the attempt is gone");
 
         assert!(
             matches!(&refused, StreamUnreadable::AttemptGone { call_id } if *call_id == running.call_id),
@@ -832,18 +842,19 @@ mod sealed_first_item {
         let (running, backend_time, claimed) = live_streaming_claim(&sealing).await;
         let lease = lease_of(&running);
 
-        let refused = with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
-            let reading = sessions.invocation_stream(&claimed);
-            let meanwhile = async {
-                hold.reached
-                    .await
-                    .expect("the provider is asked a second time");
-                backend_time.set(lease).expect("the clock moves forward");
-                hold.release.send(()).expect("the opening still waits");
-            };
-            tokio::join!(reading, meanwhile).0
-        })
-        .expect_err("the lease ran out");
+        let refused =
+            with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+                let reading = sessions.invocation_stream(&claimed);
+                let meanwhile = async {
+                    hold.reached
+                        .await
+                        .expect("the provider is asked a second time");
+                    backend_time.set(lease).expect("the clock moves forward");
+                    hold.release.send(()).expect("the opening still waits");
+                };
+                tokio::join!(reading, meanwhile).0
+            })
+            .expect_err("the lease ran out");
 
         assert!(
             matches!(&refused, StreamUnreadable::AttemptGone { .. }),
@@ -861,10 +872,11 @@ mod sealed_first_item {
         }]);
         let (running, _backend_time, claimed) = live_streaming_claim(&sealing).await;
 
-        let refused = with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
-            sessions.invocation_stream(&claimed).await
-        })
-        .expect_err("the first item cannot be opened");
+        let refused =
+            with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+                sessions.invocation_stream(&claimed).await
+            })
+            .expect_err("the first item cannot be opened");
 
         assert!(
             matches!(&refused, StreamUnreadable::FirstItemUnopenable { .. }),

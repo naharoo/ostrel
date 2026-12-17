@@ -287,14 +287,13 @@ impl<'a> Inspection<'a> {
         if response_is_stream(call.pattern) {
             return Err(InspectionRefused::StreamItems);
         }
-        let response =
-            open_response(
-                &Opening::once(self.seal),
-                &call.home,
-                &id,
-                Bytes::from(stored.payload),
-            )
-            .await?;
+        let response = open_response(
+            &Opening::once(self.seal),
+            &call.home,
+            &id,
+            Bytes::from(stored.payload),
+        )
+        .await?;
         Ok(Inspected {
             part: PayloadPart::Result,
             error_type: None,

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -24,9 +24,9 @@ use ostrel_core::stream_writer::{ChannelWriter, WriteRefused};
 use ostrel_crypto::{DekManager, DekPolicy, DekStore, KeyProvider, StaticKeyProvider};
 use ostrel_e2e::redis::Redis;
 use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::{Dispatch, group_selection};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
+use ostrel_proto::ostrel::{Dispatch, group_selection};
 use serde_json::json;
 
 use crate::support::Test;
@@ -43,7 +43,7 @@ impl DekStore for Deks {
     async fn put_dek(&self, dek: WrappedDek) -> Result<(), BackendError> {
         self.0
             .lock()
-            .expect("not poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(dek.dek_id.clone(), dek);
         Ok(())
     }
@@ -52,7 +52,7 @@ impl DekStore for Deks {
         Ok(self
             .0
             .lock()
-            .expect("not poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&id.to_string())
             .cloned())
     }
@@ -63,7 +63,8 @@ fn seal(clock: &Arc<ManualClock>) -> Result<PayloadSeal, Box<dyn std::error::Err
         json!({"keys": [{"id": "pk-1", "status": "active", "key": BASE64.encode([7u8; 32])}]});
     let provider: Arc<dyn KeyProvider> =
         Arc::new(StaticKeyProvider::from_document(&document.to_string())?);
-    let policy = DekPolicy::from_config(&PayloadEncryptionConfig::default(), &CapsConfig::default())?;
+    let policy =
+        DekPolicy::from_config(&PayloadEncryptionConfig::default(), &CapsConfig::default())?;
     let manager = DekManager::new(
         provider,
         Arc::new(Deks::default()),
@@ -150,11 +151,13 @@ async fn a_sealed_item_sent_twice_is_taken_once(
         (1, u64::try_from(PLAINTEXT.len())?)
     );
     let held = backend.read(&up, 1, 10).await?;
-    let [StreamItem::Item {
-        seq: 1,
-        payload,
-        charged,
-    }] = held.as_slice()
+    let [
+        StreamItem::Item {
+            seq: 1,
+            payload,
+            charged,
+        },
+    ] = held.as_slice()
     else {
         return Err(format!("the channel holds one item, not {held:?}").into());
     };
@@ -167,12 +170,14 @@ async fn a_sealed_item_sent_twice_is_taken_once(
     );
 
     let other = writer
-        .item(backend, &sealer, 1, Bytes::from_static(b"another item at seq 1"))
+        .item(
+            backend,
+            &sealer,
+            1,
+            Bytes::from_static(b"another item at seq 1"),
+        )
         .await;
-    assert!(
-        matches!(other, Err(WriteRefused::OutOfOrder)),
-        "{other:?}"
-    );
+    assert!(matches!(other, Err(WriteRefused::OutOfOrder)), "{other:?}");
     Ok(())
 }
 
