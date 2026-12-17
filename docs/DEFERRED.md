@@ -71,6 +71,8 @@ Cheap now and breaking afterwards, because each changes a public type that users
 | SSO profiles for the KMS credentials | `aws-config` is built without `sso` and `credentials-process`: a node reads the environment, EKS Pod Identity and IRSA, as §27.3 asks, and an AWS profile that needs SSO does not work. Enabling the feature is one word in the workspace manifest if an operator needs it. |
 | The UI | Nothing to enable without a login in `ostrel dev`. |
 | A throttled token request is not counted | It is a `temporarily_unavailable` refusal by a limit of the node that concerns no credential, so `ostrel_auth_failures_total` does not count it, and the token endpoint has no metric for its limits. A metric of its own for the limits (per source, per Client) is a decision of the maintainer. Owner: the maintainer. Waiting costs an operator not seeing a Client that is throttled.
+| A call started as its connection breaks is not proven against a real node | The SDK submits it again and the node serves it once, proven by the transport's unit scenario (`transport_test`, ADR 0639, ADR 0675); an end-to-end scenario needs a hook that breaks a connection between a request's last byte and its answer, which the `Proxy` does not offer. Owner: maintainer. Waiting costs the proof of the keyed once-only path through a real node. |
+| A call whose revision the sweep deleted is not read end to end | `Unreadable` is proven by `call_revision_test` and the edge handler tests (ADR 0622); an end-to-end scenario needs the sweep's retention to pass on a manual clock with a call that outlived it, which no scenario sets up. Owner: maintainer. Waiting costs the proof through a running cluster. |
 
 ## Not in any milestone
 
