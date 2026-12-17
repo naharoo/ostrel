@@ -290,7 +290,11 @@ pub(super) struct OpsPage<'a> {
     pub(super) cluster: &'a str,
     pub(super) shell: Shell,
     pub(super) data: J,
-    pub(super) pager: Pager,
+    /// How many ops the cluster has, and in how many contracts, before the filter.
+    pub(super) total: usize,
+    pub(super) contracts: usize,
+    pub(super) q: String,
+    pub(super) invalid_only: bool,
 }
 
 #[derive(Template)]

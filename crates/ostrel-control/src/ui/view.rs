@@ -120,6 +120,58 @@ impl J {
         outcome_tone(&self.s(key))
     }
 
+    /// This answer with the items of its list that `keep` holds, in order.
+    pub(super) fn keeping_items(&self, keep: impl Fn(&Self) -> bool) -> Self {
+        let kept: Vec<Value> = self
+            .list("items")
+            .into_iter()
+            .filter(|item| keep(item))
+            .map(|item| item.value)
+            .collect();
+        self.child(serde_json::json!({"items": kept}))
+    }
+
+    /// How many distinct values the member `key` has among the items of this answer's list.
+    pub(super) fn distinct_in_items(&self, key: &str) -> usize {
+        let mut seen: Vec<String> = self.list("items").iter().map(|item| item.s(key)).collect();
+        seen.sort();
+        seen.dedup();
+        seen.len()
+    }
+
+    /// A content hash shortened to its algorithm and first twelve digits, whole in a tooltip.
+    pub(super) fn short_hash(&self, key: &str) -> String {
+        let value = self.s(key);
+        let shown: String = value.chars().take(19).collect();
+        if shown.len() < value.len() {
+            format!("{shown}…")
+        } else {
+            shown
+        }
+    }
+
+    /// `1 attempt` or `n attempts`, for an outcome.
+    pub(super) fn attempts_text(&self) -> String {
+        match self.n("attempts") {
+            1 => "1 attempt".to_owned(),
+            count => format!("{count} attempts"),
+        }
+    }
+
+    /// The trace id of a W3C `traceparent` the member holds, shortened as an id is; empty where it holds none.
+    pub(super) fn trace_id(&self, key: &str) -> String {
+        let value = self.s(key);
+        value
+            .split('-')
+            .nth(1)
+            .map_or_else(String::new, short_id_middle)
+    }
+
+    /// A span of microseconds the member holds, in the largest unit that holds it whole or to a tenth.
+    pub(super) fn span_us(&self, key: &str) -> String {
+        span_text(self.n(key))
+    }
+
     pub(super) fn op_pkg(&self, key: &str) -> String {
         op_parts(&self.s(key)).0
     }
@@ -250,3 +302,53 @@ pub(super) fn outcome_tone(code: &str) -> &'static str {
 #[cfg(test)]
 #[path = "view_test.rs"]
 mod view_test;
+
+/// An id shortened to its first and last characters with an ellipsis between, as the reference shows a trace.
+fn short_id_middle(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    if chars.len() <= 12 {
+        return id.to_owned();
+    }
+    let head: String = chars.iter().take(6).collect();
+    let tail: String = chars.iter().skip(chars.len() - 4).collect();
+    format!("{head}…{tail}")
+}
+
+/// A span of microseconds as `250 ms`, `5 s` or `2 min 5 s`.
+fn span_text(micros: i64) -> String {
+    let seconds = micros / MICROS;
+    if micros < MICROS {
+        return format!("{} ms", micros / 1_000);
+    }
+    if seconds < MINUTE {
+        return format!("{seconds} s");
+    }
+    let (minutes, rest) = (seconds / MINUTE, seconds % MINUTE);
+    if rest == 0 {
+        format!("{minutes} min")
+    } else {
+        format!("{minutes} min {rest} s")
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::*;
+
+    #[test]
+    fn a_span_is_told_in_milliseconds_seconds_or_minutes() {
+        assert_eq!(span_text(250_000), "250 ms");
+        assert_eq!(span_text(5_000_000), "5 s");
+        assert_eq!(span_text(60_000_000), "1 min");
+        assert_eq!(span_text(125_000_000), "2 min 5 s");
+    }
+
+    #[test]
+    fn a_trace_id_is_shortened_to_its_ends() {
+        assert_eq!(
+            short_id_middle("0af7651916cd43dd8448eb211c80319c"),
+            "0af765…319c"
+        );
+        assert_eq!(short_id_middle("abc"), "abc");
+    }
+}

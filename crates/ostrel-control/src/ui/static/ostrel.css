@@ -668,3 +668,9 @@ progress { width: 100%; }
 .p-product .node-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
 .node-row .tag { white-space: nowrap; }
 .p-product .node-row .muted { flex-basis: 100%; }
+.sub { display: block; font-size: var(--fs-xs); color: var(--text-muted); margin-top: var(--sp-1); }
+.stack { display: grid; gap: var(--sp-5); min-width: 0; }
+.legend { display: grid; gap: var(--sp-3); margin: 0; }
+.legend > div { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); gap: var(--sp-3); align-items: baseline; }
+.legend dt, .legend dd { margin: 0; }
+.status-strip .fact { color: var(--text); font-size: var(--fs-sm); }

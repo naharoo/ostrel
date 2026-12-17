@@ -7,8 +7,8 @@
 <div class="stats stats-row">
 <a class="stat" href="/ui/calls?state=NON_TERMINAL"><span class="stat-label">Calls in flight</span><span class="stat-value">{{ counts.at("totals").n("callsInFlight") }}</span></a>
 <a class="stat{% if counts.at("totals").n("queueDepth") > 0 %} stat-warn{% endif %}" href="/ui/calls?state=QUEUED"><span class="stat-label">Queue depth</span><span class="stat-value">{{ counts.at("totals").n("queueDepth") }}</span></a>
-<a class="stat" href="/ui/registrations"><span class="stat-label">Registrations</span><span class="stat-value">{{ counts.at("totals").n("registrations") }}</span></a>
 <a class="stat" href="/ui/registrations"><span class="stat-label">Free credits</span><span class="stat-value">{{ counts.at("totals").n("freeCredits") }}</span></a>
+<a class="stat" href="/ui/registrations"><span class="stat-label">Registrations</span><span class="stat-value">{{ counts.at("totals").n("registrations") }}</span></a>
 </div>
 <section class="panel" aria-labelledby="p-attention"><header class="panel-head"><div class="panel-titles"><h2 id="p-attention">Needs attention</h2></div></header><div class="panel-body">
 {% if attention.is_empty() %}<p class="muted">Nothing needs attention.</p>{% else %}<ul class="issues">{% for item in attention %}<li class="issue issue-{{ item.tone }}"><svg class="ico issue-icon" aria-hidden="true"><use href="#i-alert"/></svg><div class="issue-body"><p class="issue-title">{% if item.is_op %}<a href="{{ item.href }}"><span class="mono">{{ item.subject }}</span></a> {{ item.text }}{% else %}<code class="mono">{{ item.subject }}</code> {{ item.text }} <a class="callout-link" href="{{ item.href }}">Details</a>{% endif %}</p></div></li>{% endfor %}</ul>{% endif %}
@@ -20,7 +20,7 @@
 </tbody></table></div>{% endif %}
 </div></section>
 <section class="panel" aria-labelledby="p-nodes"><header class="panel-head"><div class="panel-titles"><h2 id="p-nodes">Nodes</h2></div><div class="panel-actions"><a class="btn btn-ghost btn-sm" href="/ui/nodes">All nodes</a></div></header><div class="panel-body">
-<ul class="node-rows">{% for node in nodes.list("items") %}<li class="node-row"><span class="node-id mono" title="{{ node.s("nodeId") }}">{{ node.short("nodeId") }}</span><span>{{ node.s("version") }}</span>{% if node.has("health") %}<span class="tag">{{ node.s("health") }}</span>{% endif %}{% if node.has("connections") %}<span class="muted">{{ node.n("connections") }} connections · {{ node.n("sessions") }} sessions</span>{% endif %}</li>{% endfor %}</ul>
+<ul class="node-rows">{% for node in nodes.list("items") %}<li class="node-row"><span class="node-id mono" title="{{ node.s("nodeId") }}">{{ node.short("nodeId") }}</span><span>{{ node.s("version") }}</span>{% if node.has("health") %}{{ m::health(node.s("health")) }}{% endif %}{% if node.has("connections") %}<span class="muted">{{ node.n("connections") }} connections · {{ node.n("sessions") }} sessions</span>{% endif %}</li>{% endfor %}</ul>
 </div></section>
 </div>
 <section class="panel" aria-labelledby="p-cap"><header class="panel-head"><div class="panel-titles"><h2 id="p-cap">Free credits per group</h2></div></header><div class="panel-body">

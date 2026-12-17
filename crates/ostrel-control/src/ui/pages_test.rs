@@ -848,16 +848,39 @@ fn at_index(body: &str, needle: &str) -> usize {
 async fn the_four_counts_of_the_overview_come_in_the_order_the_reference_shows_them() {
     let page = viewer_page("/ui/").await;
 
-    let order: Vec<usize> = ["Calls in flight", "Queue depth", "Free credits", "Registrations"]
-        .map(|label| at_index(&page.body, &format!("<span class=\"stat-label\">{label}</span>")))
-        .to_vec();
+    let order: Vec<usize> = [
+        "Calls in flight",
+        "Queue depth",
+        "Free credits",
+        "Registrations",
+    ]
+    .map(|label| {
+        at_index(
+            &page.body,
+            &format!("<span class=\"stat-label\">{label}</span>"),
+        )
+    })
+    .to_vec();
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
 }
 
 #[tokio::test]
 async fn a_nodes_health_is_a_badge_with_an_icon_on_the_nodes_page_and_the_overview() {
+    let mut alive = nodes_test::node();
+    alive.lease_ends_at = Some(Ts::try_from(1_800_000_200_000_000).unwrap());
     for path in ["/ui/nodes", "/ui/"] {
-        let page = viewer_page(path).await;
+        let alive = alive.clone();
+        let reads = AdminReads {
+            nodes: scripted_read(move || {
+                Ok(ostrel_core::membership_listing::NodesAt {
+                    at: Ts::try_from(1_800_000_100_000_000).unwrap(),
+                    nodes: paged(vec![alive.clone()]),
+                })
+            })
+            .0,
+            ..everything()
+        };
+        let (_h, page) = page_as(reads, viewer(), path).await;
 
         assert!(
             page.body.contains("<span class=\"badge oc oc-ok\"><svg class=\"ico\" aria-hidden=\"true\"><use href=\"#i-check\"/></svg>alive</span>"),
@@ -879,7 +902,8 @@ async fn the_outcome_of_an_audit_record_is_a_badge_that_tells_it_by_its_word_and
 }
 
 #[tokio::test]
-async fn the_call_panel_gives_the_pattern_the_user_the_idempotency_key_the_trace_and_the_stop_grace() {
+async fn the_call_panel_gives_the_pattern_the_user_the_idempotency_key_the_trace_and_the_stop_grace()
+ {
     let page = viewer_page(&format!("/ui/calls/{CALL}")).await;
 
     for (label, shown) in [
@@ -919,55 +943,97 @@ async fn a_finished_call_in_the_list_says_how_many_attempts_it_took_and_whether_
 
     let (_h, page) = page_as(reads, viewer(), "/ui/calls").await;
 
-    assert!(page.body.contains("2 attempts · executed YES"), "{}", page.body);
+    assert!(
+        page.body.contains("2 attempts · executed YES"),
+        "{}",
+        page.body
+    );
 }
 
 #[tokio::test]
 async fn an_op_page_has_the_legend_of_the_layers_the_facts_of_the_op_and_a_link_to_its_calls() {
     let page = viewer_page("/ui/ops/acme.orders.v1.Orders%2FCreate").await;
 
-    assert!(page.body.contains("<h2 id=\"p-layers\">Layers</h2>"), "{}", page.body);
+    assert!(
+        page.body.contains("<h2 id=\"p-layers\">Layers</h2>"),
+        "{}",
+        page.body
+    );
     for layer in ["builtin", "cluster", "service", "op", "group_override"] {
-        assert!(page.body.contains(&format!("<span class=\"ly ly-{layer}\">{layer}</span>")), "{layer}");
+        assert!(
+            page.body
+                .contains(&format!("<span class=\"ly ly-{layer}\">{layer}</span>")),
+            "{layer}"
+        );
     }
     assert!(page.body.contains("live groups"), "{}", page.body);
     assert!(page.body.contains("registrations"), "{}", page.body);
     assert!(
-        page.body.contains("href=\"/ui/calls?op=acme.orders.v1.Orders%2FCreate\""),
+        page.body
+            .contains("href=\"/ui/calls?op=acme.orders.v1.Orders%2FCreate\""),
         "{}",
         page.body
     );
-    assert!(page.body.contains("cols cols-detail"), "the policy is the wide column");
+    assert!(
+        page.body.contains("cols cols-detail"),
+        "the policy is the wide column"
+    );
 }
 
 #[tokio::test]
-async fn the_ops_list_counts_its_ops_names_where_each_is_exposed_and_filters_by_text_and_by_validity() {
+async fn the_ops_list_counts_its_ops_names_where_each_is_exposed_and_filters_by_text_and_by_validity()
+ {
     let page = viewer_page("/ui/ops").await;
     let invalid = viewer_page("/ui/ops?invalid=1").await;
     let found = viewer_page("/ui/ops?q=Orders%2FCreate").await;
     let none = viewer_page("/ui/ops?q=nothing-is-called-this").await;
 
     assert!(page.body.contains("ops in"), "{}", page.body);
-    assert!(page.body.contains("<th scope=\"col\">Expose</th>"), "{}", page.body);
-    assert!(page.body.contains("<label for=\"f-q\">Find</label>"), "{}", page.body);
+    assert!(
+        page.body.contains("<th scope=\"col\">Expose</th>"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("<label for=\"f-q\">Find</label>"),
+        "{}",
+        page.body
+    );
     assert!(page.body.contains("INVALID only"), "{}", page.body);
-    assert!(invalid.body.contains("INVALID") && !invalid.body.contains("class=\"badge oc oc-ok\">valid"), "{}", invalid.body);
+    assert!(
+        invalid.body.contains("INVALID")
+            && !invalid.body.contains("class=\"badge oc oc-ok\">valid"),
+        "{}",
+        invalid.body
+    );
     assert!(found.body.contains("Orders%2FCreate"), "{}", found.body);
     assert!(!none.body.contains("href=\"/ui/ops/"), "{}", none.body);
 }
 
 #[tokio::test]
-async fn a_contract_page_offers_the_diff_against_the_revision_before_and_lists_its_revisions_with_their_hashes() {
+async fn a_contract_page_offers_the_diff_against_the_revision_before_and_lists_its_revisions_with_their_hashes()
+ {
     let page = viewer_page("/ui/contracts/acme.orders.v1").await;
 
     assert!(
-        page.body.contains("href=\"/ui/contracts/acme.orders.v1/diff?from=1&amp;to=2\"")
-            || page.body.contains("href=\"/ui/contracts/acme.orders.v1/diff?from=1&to=2\""),
+        page.body
+            .contains("href=\"/ui/contracts/acme.orders.v1/diff?from=1&amp;to=2\"")
+            || page
+                .body
+                .contains("href=\"/ui/contracts/acme.orders.v1/diff?from=1&to=2\""),
         "{}",
         page.body
     );
-    assert!(page.body.contains("<th scope=\"col\">Content hash</th>"), "{}", page.body);
-    assert!(page.body.contains("<th scope=\"col\">Pushed by</th>"), "{}", page.body);
+    assert!(
+        page.body.contains("<th scope=\"col\">Content hash</th>"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("<th scope=\"col\">Pushed by</th>"),
+        "{}",
+        page.body
+    );
     assert!(page.body.contains("diff vs 1"), "{}", page.body);
 }
 
@@ -975,8 +1041,27 @@ async fn a_contract_page_offers_the_diff_against_the_revision_before_and_lists_i
 async fn the_diff_page_tells_each_change_by_a_sign_the_kind_of_element_and_a_word() {
     let page = viewer_page("/ui/contracts/acme.orders.v1/diff?from=1&to=2").await;
 
-    assert!(page.body.contains("class=\"chg chg-removed\""), "{}", page.body);
-    assert!(page.body.contains("class=\"chg chg-changed\""), "{}", page.body);
-    assert!(page.body.contains("FIELD</span>") || page.body.contains(">FIELD<"), "{}", page.body);
-    assert!(!page.body.contains("removedFIELD"), "{}", page.body);
+    assert!(
+        page.body.contains("class=\"chg chg-removed\""),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("class=\"chg chg-changed\""),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .to_lowercase()
+            .contains("<span class=\"chg-el\">field</span>"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("<span class=\"chg-word\">removed</span>"),
+        "{}",
+        page.body
+    );
 }

@@ -3,5 +3,7 @@
 {% macro when(abs, rel) %}<time title="{{ abs }}">{{ rel }}</time>{% endmacro %}
 {% macro state(name, class) %}<span class="badge st {{ class }}"><svg class="ico" aria-hidden="true"><use href="#i-dot"/></svg>{{ name }}</span>{% endmacro %}
 {% macro outcome(code, tone) %}<span class="badge oc {{ tone }}"><svg class="ico" aria-hidden="true"><use href="#i-dot"/></svg>{{ code }}</span>{% endmacro %}
+{% macro health(name) %}<span class="badge oc {% if name == "alive" %}oc-ok{% else %}oc-warn{% endif %}"><svg class="ico" aria-hidden="true"><use href="#i-{% if name == "alive" %}check{% else %}alert{% endif %}"/></svg>{{ name }}</span>{% endmacro %}
+{% macro verdict(name) %}<span class="badge oc {% if name == "accepted" %}oc-ok{% else if name == "denied" %}oc-bad{% else %}oc-warn{% endif %}"><svg class="ico" aria-hidden="true"><use href="#i-{% if name == "accepted" %}check{% else if name == "denied" %}x{% else %}alert{% endif %}"/></svg>{{ name }}</span>{% endmacro %}
 {% macro pager(previous, next) %}{% if previous.is_some() || next.is_some() %}<nav class="pager" aria-label="Pages">{% if let Some(href) = previous %}<a class="btn btn-ghost btn-sm" href="{{ href }}">Previous</a>{% else %}<span></span>{% endif %}{% if let Some(href) = next %}<a class="btn btn-ghost btn-sm" href="{{ href }}">Next</a>{% endif %}</nav>{% endif %}{% endmacro %}
 {% macro gate(allowed, role, id) %}{% if !allowed %}<span class="role-note" id="role-note-{{ id }}"><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg>Needs the {{ role }} role</span>{% endif %}{% endmacro %}

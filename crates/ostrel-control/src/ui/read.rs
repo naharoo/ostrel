@@ -429,20 +429,29 @@ pub(super) async fn ops(state: UiState, request: Request) -> Response {
     let via = state.via(&request);
     let chrome = state.chrome(&signed, &via).await;
     let answer = state
-        .get(
-            &signed,
-            &via,
-            &target("/api/v1/ops", &request, &[], PAGE_LIMIT),
-        )
+        .get(&signed, &via, &format!("/api/v1/ops?{WHOLE}"))
         .await;
     if !answer.is_ok() {
         return state.problem(signed, "Ops", &answer);
     }
-    let data = answer.j();
+    let pairs = query_pairs(&request);
+    let q = param(&pairs, "q");
+    let invalid_only = param(&pairs, "invalid") == "1";
+    let all = answer.j();
+    let needle = q.to_lowercase();
+    let data = all.keeping_items(|op| {
+        (!invalid_only || !op.b("valid"))
+            && (needle.is_empty()
+                || op.s("op").to_lowercase().contains(&needle)
+                || op.s("contract").to_lowercase().contains(&needle))
+    });
     let page = OpsPage {
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/ops", chrome.badges),
-        pager: pager_of(&request, &data, "/ui/ops"),
+        total: all.list("items").len(),
+        contracts: all.distinct_in_items("contract"),
+        q,
+        invalid_only,
         data,
     };
     signed.answer(html(StatusCode::OK, &page))

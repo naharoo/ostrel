@@ -11,22 +11,14 @@ fn squeezed(css: &str) -> String {
 
 /// The `--name: value;` declarations of `css`, each squeezed to one line.
 fn tokens(css: &str) -> Vec<String> {
-    let text = squeezed(css);
-    let mut found = Vec::new();
-    let mut rest = text.as_str();
-    while let Some(start) = rest
-        .find(" --")
-        .or_else(|| rest.strip_prefix("--").map(|_| 0))
-    {
-        let tail = &rest[start..];
-        let Some(end) = tail.find(';') else { break };
-        let declaration = tail[..=end].trim();
-        if declaration.starts_with("--") && declaration.contains(':') {
-            found.push(declaration.to_owned());
-        }
-        rest = &tail[end + 1..];
-    }
-    found
+    squeezed(css)
+        .split(';')
+        .filter_map(|piece| {
+            let declaration = piece.rsplit(['{', '}']).next().unwrap_or(piece).trim();
+            (declaration.starts_with("--") && declaration.contains(':'))
+                .then(|| format!("{declaration};"))
+        })
+        .collect()
 }
 
 #[test]
