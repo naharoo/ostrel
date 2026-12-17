@@ -25,6 +25,7 @@ File names are `NNNN-kebab-case-title.md`.
 ## Index
 
 ADR 0675 was taken after 0674 by the owned connection of work package 7c of M7, since 0639 is the one number of 0591 to 0669 that package had left. ADRs 0670 to 0674 were taken by the fix round of the auth and the edges of work package 7a of M7, because 0591 to 0669 are reserved for the later work packages of M7 and 0700 is on `master`.
+ADRs 0670 to 0674 were taken by the fix round of the auth and the edges of work package 7a of M7, because 0591 to 0669 are reserved for the later work packages of M7 and 0700 is on `master`. ADRs 0615 to 0677 were taken by the later work packages and fix rounds of M7 (7a and 7c); 7b's last stage continues at 0678.
 
 ADR 0272 was reserved during milestone M4 and never written; the number is unused and is not to be reused. ADRs 0334 and 0335 were reserved during milestone M5 and never written; the numbers are unused and are not to be reused.
 
@@ -661,4 +662,10 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0675](0675-a-request-the-connection-handed-back-or-never-made-is-unwritten-and-is-sent-once-more-on-a-fresh-connection.md) | A request the connection handed back or never made is unwritten, and is sent once more on a fresh connection | Accepted. Amends [0229](0229-the-session-reads-its-status-without-waiting-and-a-canceled-request-is-not-trusted-as-unwritten.md) |
 | [0676](0676-an-invocation-that-prefers-instance-labels-is-kept-from-the-registrations-without-them-for-a-wait-and-then-taken-by-any.md) | An invocation that prefers instance labels is kept from the registrations without them for a wait, and then taken by any | Accepted. Amends [0211](0211-a-registration-declares-its-own-labels-in-its-register.md) |
 | [0677](0677-the-instance-preference-is-a-field-of-the-group-selection-with-a-wait-of-two-seconds-and-two-rules.md) | The instance preference is a field of the group selection, with a wait of two seconds and two rules | Accepted |
+| [0678](0678-the-ui-is-on-by-default-and-config-check-refuses-a-node-that-serves-it-without-the-keys-it-needs.md) | The UI is on by default, and config check refuses a node that serves it without the keys it needs | Accepted |
+| [0679](0679-the-mcp-acceptance-drives-a-real-rmcp-client-over-a-thin-reqwest-adapter-as-a-dev-dependency-only.md) | The MCP acceptance drives a real rmcp client over a thin reqwest adapter, as a dev-dependency only | Accepted |
+| [0680](0680-axe-core-is-vendored-for-the-accessibility-scenarios-and-injected-through-webdriver-never-embedded-in-the-prod.md) | axe-core is vendored for the accessibility scenarios and injected through WebDriver, never embedded in the product | Accepted |
+| [0681](0681-the-review-of-each-page-beside-its-reference-page-is-indexed-and-a-departure-is-either-already-decided-or-writ.md) | The review of each page beside its reference page is indexed, and a departure is either already decided or written as new | Accepted |
+| [0682](0682-a-finished-broadcast-call-offers-no-reveal-of-a-result.md) | A finished Broadcast call offers no reveal of a result | Accepted |
+| [0683](0683-ostrel-dev-has-no-control-bind.md) | ostrel dev has no --control-bind | Accepted |
 | [0700](0700-the-roadmap-gains-m8-same-node-locality-and-the-polyglot-sdks-become-m9.md) | The roadmap gains M8, same-node locality, and the polyglot SDKs become M9 | Accepted |

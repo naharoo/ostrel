@@ -37,8 +37,6 @@ fn a_config_that_says_nothing_of_the_ui_serves_it() {
     assert_eq!(config.control.public_url, None);
 }
 
-const CONTROL_ISSUERS: &str = "control:\n  issuers:\n    - name: corp\n      issuer: https://login.acme.com\n      audiences: [ostrel-control]\n";
-
 fn with_control_auth(extra: &str, control: &str) -> crate::ClusterConfig {
     let mut config = valid_config();
     config.control = crate::test_support::parse_section(control);

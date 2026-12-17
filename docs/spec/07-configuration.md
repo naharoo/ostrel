@@ -92,7 +92,7 @@ listeners:                           # REQUIRED, ≥1 data listener
 control:
   bind: "host:port"                  # [SD] 0.0.0.0:7790
   public_url: url                    # REQUIRED if ui.enabled (OIDC redirect base)
-  ui: { enabled: bool }              # [SD] false until a release serves a UI
+  ui: { enabled: bool }              # [SD] true; a node that asks a token of its control port and serves the UI REQUIRES public_url, session.cookie_key_* and auth.control.ui (config check)
   mcp: { enabled: bool, allow_writes: bool }   # [SD] true, false
   session: { cookie_key_env|cookie_key_file, ttl: duration }   # [SD] ttl 8h
   trusted_proxies: [cidr]            # [SD] proxies whose X-Forwarded-For names the client of a control port request; none by default (§25.2.1)

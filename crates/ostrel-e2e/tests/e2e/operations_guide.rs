@@ -11,6 +11,7 @@ use crate::spec_metrics::{EXPECTED, KMS};
 use crate::support::Test;
 
 const GUIDE: &str = include_str!("../../../../docs/guide/operations.md");
+const UI_GUIDE: &str = include_str!("../../../../docs/guide/ui.md");
 const INDEX: &str = include_str!("../../../../docs/guide/README.md");
 const APPENDIX_B: &str = include_str!("../../../../docs/spec/b-example-config.md");
 
@@ -42,6 +43,21 @@ fn the_guide_cites_only_config_keys_the_example_config_has() -> Test {
 
     assert_eq!(unknown_keys(GUIDE, &paths), Vec::<String>::new());
     assert!(cited_keys(GUIDE).len() >= 10, "{:?}", cited_keys(GUIDE));
+    Ok(())
+}
+
+#[test]
+fn the_ui_page_of_the_guide_cites_only_keys_the_effective_config_has_and_links_from_the_index()
+-> Result<(), Box<dyn std::error::Error>> {
+    let paths = config_paths(&effective_config_of_the_example()?);
+
+    assert_eq!(unknown_keys(UI_GUIDE, &paths), Vec::<String>::new());
+    assert!(
+        cited_keys(UI_GUIDE).len() >= 6,
+        "{:?}",
+        cited_keys(UI_GUIDE)
+    );
+    assert!(INDEX.contains("](ui.md)"), "{INDEX}");
     Ok(())
 }
 

@@ -7,12 +7,13 @@ How to use Ostrel: deploy it, connect to it, write contracts, and call and serve
 | [Features](features.md) | The feature set, at a glance. |
 | [Deployment](deployment.md) | Deployment strategies: dev mode, a single node, a Kubernetes cluster on Redis. |
 | [Operating a cluster](operations.md) | Redis, a failover, upgrades and rolling restarts, what to alert on, key rotation, the release and what a node costs. |
+| [The web UI, its login and MCP](ui.md) | The pages of the UI, turning it on, signing in, `ostrel ctl login` and the MCP tools. |
 | [Connecting](connecting.md) | How Callers and Responders reach Ostrel: edges, authentication, the HTTP API. |
 | [Contracts, calling and serving](contracts.md) | Writing, checking and pushing a contract; code generation; the Caller and Responder sides in Rust. |
 
 ## Five-minute tour
 
-Run a dev node — in-memory Backend, permissive auth, every listener on localhost, no login (this release has no UI):
+Run a dev node — in-memory Backend, permissive auth, every listener on localhost, no login, with the [web UI](ui.md) at `http://localhost:7790/ui/`:
 
 ```sh
 ostrel dev
