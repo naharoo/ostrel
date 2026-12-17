@@ -297,6 +297,7 @@ pub use inflight_sweep::{
     f409_a_sweep_keeps_the_in_flight_record_of_a_call_that_lives_however_many_come_before_a_gone_one,
     f410_a_sweep_keeps_the_in_flight_record_that_a_later_call_claimed_after_its_call_was_lost,
     f424_a_sweep_deletes_no_more_than_its_batch_of_expired_and_in_flight_records_together,
+    f426_a_record_a_sweep_looked_at_while_its_call_lived_is_deleted_by_a_later_sweep_once_the_call_is_lost,
 };
 pub use membership::{
     f10_register_is_idempotent_by_reg_id,
@@ -1042,6 +1043,7 @@ macro_rules! run_conformance {
             f409_a_sweep_keeps_the_in_flight_record_of_a_call_that_lives_however_many_come_before_a_gone_one,
             f410_a_sweep_keeps_the_in_flight_record_that_a_later_call_claimed_after_its_call_was_lost,
             f424_a_sweep_deletes_no_more_than_its_batch_of_expired_and_in_flight_records_together,
+            f426_a_record_a_sweep_looked_at_while_its_call_lived_is_deleted_by_a_later_sweep_once_the_call_is_lost,
             f425_a_deletion_removes_the_index_entries_of_calls_that_are_gone_as_it_reads_them,
             f412_a_contract_whose_op_has_a_live_registration_is_not_deleted_and_the_ops_in_use_are_named,
             f413_a_contract_whose_op_has_a_call_that_is_not_terminal_is_not_deleted_until_the_call_ends,

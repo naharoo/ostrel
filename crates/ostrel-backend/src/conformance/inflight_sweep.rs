@@ -212,3 +212,29 @@ pub async fn f424_a_sweep_deletes_no_more_than_its_batch_of_expired_and_in_fligh
     );
     Ok(())
 }
+
+pub async fn f426_a_record_a_sweep_looked_at_while_its_call_lived_is_deleted_by_a_later_sweep_once_the_call_is_lost<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = claim(&fixture, 1).await?;
+    assert_eq!(
+        backend.sweep(SweepKind::Dedup, 2).await?,
+        0,
+        "the call lives, so its record is looked at and kept"
+    );
+    factory
+        .lose_call(backend.inner(), &call.call_id)
+        .await
+        .map_err(|source| ConformanceError::Factory { source })?;
+
+    assert_eq!(
+        backend.sweep(SweepKind::Dedup, 2).await?,
+        1,
+        "a record that was looked at while its call lived is not forgotten: the call is lost and the next sweep deletes it"
+    );
+    Ok(())
+}

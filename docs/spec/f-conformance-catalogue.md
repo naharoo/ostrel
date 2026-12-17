@@ -253,3 +253,5 @@ F423 a preference whose wait is zero, not whole microseconds or beyond the time 
 F424 a sweep deletes no more than its batch of expired and `IN_FLIGHT` records together: with an expired record, a stored answer and three records of calls that are gone, and a batch of 2, no sweep deletes more than 2 and all five are deleted by the sweeps that follow.
 
 F425 a deletion removes the index entries of calls that are gone as it reads them: the calls in flight of an op whose three calls were lost no longer count them once the contract that declares it is deleted.
+
+F426 a record a sweep looked at while its call lived is deleted by a later sweep once the call is lost: looking at a live call's `IN_FLIGHT` record neither deletes nor forgets it.
