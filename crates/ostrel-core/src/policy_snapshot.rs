@@ -125,8 +125,31 @@ fn retry(policy: &EffectiveOpPolicy) -> Result<policy_snapshot::Retry, Unreprese
 
 fn group_selection(policy: &EffectiveOpPolicy) -> policy_snapshot::GroupSelection {
     policy_snapshot::GroupSelection {
-        prefer_instance_labels: std::collections::HashMap::new(),
-        prefer_instance_wait_ms: 0,
+        prefer_instance_labels: policy
+            .group_selection
+            .prefer_instance_labels
+            .value
+            .iter()
+            .cloned()
+            .collect(),
+        prefer_instance_wait_ms: if policy
+            .group_selection
+            .prefer_instance_labels
+            .value
+            .is_empty()
+        {
+            0
+        } else {
+            u64::try_from(
+                policy
+                    .group_selection
+                    .prefer_instance_wait
+                    .value
+                    .as_duration()
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX)
+        },
         mode: policy.group_selection.mode.value.into(),
         preferred: policy
             .group_selection

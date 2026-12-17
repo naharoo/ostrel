@@ -1,6 +1,7 @@
 //! Group selection: which group of an op's membership a unicast call goes to.
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use ostrel_backend::types::{GroupInfo, GroupLimits, InstancePreference};
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
@@ -48,8 +49,15 @@ pub enum GroupSelectionError {
 pub(crate) fn preference_of(
     selection: &policy_snapshot::GroupSelection,
 ) -> Option<InstancePreference> {
-    let _ = selection;
-    None
+    let wait = Duration::from_millis(selection.prefer_instance_wait_ms);
+    (!selection.prefer_instance_labels.is_empty() && !wait.is_zero()).then(|| InstancePreference {
+        labels: selection
+            .prefer_instance_labels
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect(),
+        wait,
+    })
 }
 
 impl GroupSelection {

@@ -68,6 +68,7 @@ use crate::auth_failures::AuthSurface;
 use crate::call_log::{CallLogContext, LogTrace};
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
+use crate::dispatch::group_selection::preference_of;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
 use crate::json_transcoding::json_to_protobuf;
@@ -630,8 +631,11 @@ impl<'a> AdmissionPipeline<'a> {
             effective_attempt_timeout: snapshot.attempt_timeout_ms.map(Duration::from_millis),
             attached: matches!(waits_on, WaitsOn::Joined(_)),
             deprecated: op.deprecated,
+            prefer: match &plan {
+                DispatchPlan::Unicast => snapshot.group_selection.as_ref().and_then(preference_of),
+                DispatchPlan::Branch(_) | DispatchPlan::Broadcast(_) => None,
+            },
             selection,
-            prefer: None,
             group_limits,
             plan,
             exchange_pattern: op.exchange_pattern,

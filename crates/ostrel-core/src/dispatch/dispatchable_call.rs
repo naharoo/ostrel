@@ -13,7 +13,7 @@ use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::group_selection::{GroupSelection, GroupSelectionError};
+use super::group_selection::{GroupSelection, GroupSelectionError, preference_of};
 use super::op_of;
 use crate::admission::AdmittedCall;
 use crate::call_log::{CallLogContext, LogTrace};
@@ -194,6 +194,10 @@ impl DispatchableCall {
             )
             .map_err(|error| NotDispatchable::GroupSelection { call_id, error })?,
         };
+        let prefer = match &plan {
+            DispatchPlan::Unicast => snapshot.group_selection.as_ref().and_then(preference_of),
+            DispatchPlan::Branch(_) | DispatchPlan::Broadcast(_) => None,
+        };
         let group_limits = GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
             .map_err(|error| NotDispatchable::GroupLimits { call_id, error })?;
         let branch = branch_of(call_id, record, &plan)?;
@@ -223,8 +227,8 @@ impl DispatchableCall {
             plan,
             call_id,
             op,
+            prefer,
             selection,
-            prefer: None,
             group_limits,
             attempt,
             wait_until: if first_attempt {
