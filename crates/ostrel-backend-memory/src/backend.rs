@@ -62,6 +62,7 @@ impl MemoryBackend {
     /// # Errors
     ///
     /// When the state is unusable after a panic.
+    #[doc(hidden)]
     pub fn lose_call(&self, call_id: &CallId) -> Result<()> {
         self.lock()?.calls.lose(call_id);
         Ok(())
