@@ -239,7 +239,9 @@ impl ChannelGrants {
         self.total = Some(total);
         self.pending = GrantTotal { items: 0, bytes: 0 };
         self.unconfirmed = true;
-        backend.grant(&self.stream, total.items, total.bytes).await?;
+        backend
+            .grant(&self.stream, total.items, total.bytes)
+            .await?;
         self.unconfirmed = false;
         Ok(())
     }

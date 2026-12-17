@@ -4520,6 +4520,41 @@ async fn the_credits_of_a_responder_are_granted_on_the_up_channel() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_grant_the_backend_refused_is_granted_again_at_the_next_poll_of_the_stream_and_no_more_than_once()
+ {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_refuse_a_write(WriteRefused::Backend(
+        ostrel_core::responders::BackendError::NotExecuted {
+            source: "the Backend is unavailable".into(),
+        },
+    ));
+    let session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+
+    session.send(stream_credits(call_id, 2, 20)).await;
+    node.until_writes(1).await;
+    node.until_writes(2).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    assert_eq!(
+        node.asked().written,
+        [
+            ChannelWrite::Grant {
+                grants: ChannelGrants::up(call_id),
+                items: 2,
+                bytes: 20
+            },
+            ChannelWrite::Grant {
+                grants: ChannelGrants::up(call_id),
+                items: 0,
+                bytes: 0
+            }
+        ],
+        "the credits the Responder is waiting on are granted again, of nothing, once the Backend took them"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_stream_frame_for_a_direction_the_pattern_does_not_have_closes_the_session_by_name() {
     let not_served = "the exchange pattern of the call takes no such item, credit or half-close frame from its responder";
     let cases: [(ExchangePattern, FrameOf); 3] = [
