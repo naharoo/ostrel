@@ -206,6 +206,20 @@ fn a_streaming_op_whose_window_of_bytes_is_below_its_largest_item_breaks_stream_
 }
 
 #[test]
+fn a_window_of_none_breaks_the_rule_even_when_the_largest_item_is_none_too() {
+    assert_eq!(
+        coded(&op_violations(
+            "Chat",
+            &window_of_bytes(0, 0, SourceLayer::Op)
+        ))
+        .iter()
+        .map(|(code, _, _)| *code)
+        .collect::<Vec<_>>(),
+        ["STREAM_WINDOW_BYTES"]
+    );
+}
+
+#[test]
 fn a_window_of_bytes_exactly_the_largest_item_passes_and_a_window_of_none_does_not() {
     assert_eq!(
         coded(&op_violations(
