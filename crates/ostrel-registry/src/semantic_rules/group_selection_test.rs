@@ -189,7 +189,7 @@ fn a_wait_of_zero_or_above_a_minute_breaks_instance_preference_wait_and_the_boun
             described(&create_violations(&policy)),
             [(
                 SemanticRule::InstancePreferenceWait,
-                "acme.orders.v1.Orders/Create#ostrel.service_defaults.group_selection.prefer_instance_wait",
+                "acme.orders.v1.Orders#ostrel.service_defaults.group_selection.prefer_instance_wait",
                 format!(
                     "the wait of an instance preference must be above zero and at most 1m, not {message}"
                 )
