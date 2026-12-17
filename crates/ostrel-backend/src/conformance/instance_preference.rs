@@ -1,0 +1,256 @@
+//! An invocation that prefers registrations carrying certain labels: a registration that lacks them passes it over
+//! for a wait of Backend time and takes it after that, so no call is stranded by a preference.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{AttemptRef, NodeId};
+
+use super::broadcast::broadcast_to;
+use super::retrying::{ONE_MICROSECOND, create};
+use super::samples::{
+    claim_request, dispatch_to, earlier, group, later, new_call, registration, session,
+    unicast_attempt,
+};
+use super::scenarios::{GROUP, record_of};
+use super::{
+    BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
+};
+use crate::types::{
+    CallState, Claimed, CollectRule, DispatchSpec, InstancePreference, NewCall, Registration,
+    Target, Transition,
+};
+use crate::{Backend, BackendError};
+
+const WAIT: Duration = Duration::from_secs(3);
+
+fn labels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+fn preferring(pairs: &[(&str, &str)]) -> Option<InstancePreference> {
+    Some(InstancePreference {
+        labels: labels(pairs),
+        wait: WAIT,
+    })
+}
+
+fn refs(claimed: &Claimed) -> Vec<AttemptRef> {
+    claimed
+        .invocations
+        .iter()
+        .map(|invocation| invocation.attempt_ref.clone())
+        .collect()
+}
+
+/// A registration of the group's op in a Session of its own, carrying `own` as its labels.
+async fn labelled<B: Backend>(
+    backend: &FaultyBackend<B>,
+    session_name: &str,
+    own: &[(&str, &str)],
+) -> Result<Registration, ConformanceError> {
+    let responder = Registration {
+        labels: labels(own),
+        ..registration(
+            &session(session_name),
+            NodeId::generate(),
+            &group(GROUP),
+            &[create()],
+        )
+    };
+    backend.register(responder.clone()).await?;
+    Ok(responder)
+}
+
+async fn claim_all<B: Backend>(
+    backend: &FaultyBackend<B>,
+    responder: &Registration,
+    claim_id: &str,
+) -> Result<Claimed, ConformanceError> {
+    Ok(backend
+        .claim_invocations(claim_request(responder, claim_id, 5))
+        .await?)
+}
+
+/// Queues a new call of [`create`] in the group with the preference.
+async fn queue_preferring<B: Backend>(
+    backend: &FaultyBackend<B>,
+    prefer: Option<InstancePreference>,
+) -> Result<NewCall, ConformanceError> {
+    let call = new_call(&create(), backend.now().await?);
+    backend.admit(call.clone()).await?;
+    let queued = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                prefer,
+                ..dispatch_to(&group(GROUP), call.deadline)
+            },
+        )
+        .await?;
+    assert!(matches!(queued, Transition::Applied(_)), "{queued:?}");
+    Ok(call)
+}
+
+pub async fn f417_a_registration_without_the_preferred_labels_passes_an_invocation_over_for_the_wait_and_takes_it_after<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = queue_preferring(backend, preferring(&[("zone", "b")])).await?;
+    let elsewhere = labelled(backend, "zone-a", &[("zone", "a")]).await?;
+
+    let at_once = claim_all(backend, &elsewhere, "at-once").await?;
+    assert_eq!(
+        (refs(&at_once), at_once.passed_over),
+        (Vec::new(), true),
+        "a registration of another zone passes the invocation over, and the claim says so"
+    );
+    fixture
+        .clock()
+        .set(earlier(later(conformance_start(), WAIT), ONE_MICROSECOND))?;
+    let just_before = claim_all(backend, &elsewhere, "just-before").await?;
+    assert_eq!(
+        (refs(&just_before), just_before.passed_over),
+        (Vec::new(), true),
+        "and so it does one microsecond before the wait has passed"
+    );
+    fixture.clock().set(later(conformance_start(), WAIT))?;
+    let after = claim_all(backend, &elsewhere, "after-the-wait").await?;
+    assert_eq!(
+        (refs(&after), after.passed_over),
+        (vec![unicast_attempt(call.call_id, 1)], false),
+        "once the wait has passed it takes the invocation, so the preference strands no call"
+    );
+    Ok(())
+}
+
+pub async fn f418_a_registration_carrying_every_preferred_label_takes_the_invocation_at_once_and_one_missing_any_does_not<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let wanted = [("zone", "b"), ("tier", "gold")];
+    let _call = queue_preferring(backend, preferring(&wanted)).await?;
+
+    for (name, own) in [
+        ("lacks-tier", vec![("zone", "b")]),
+        ("other-value", vec![("zone", "b"), ("tier", "silver")]),
+        ("lacks-zone", vec![("tier", "gold")]),
+        ("no-labels", vec![]),
+        (
+            "same-name-other-case",
+            vec![("zone", "B"), ("tier", "gold")],
+        ),
+    ] {
+        let responder = labelled(backend, name, &own).await?;
+        let claimed = claim_all(backend, &responder, name).await?;
+        assert_eq!(
+            (refs(&claimed), claimed.passed_over),
+            (Vec::new(), true),
+            "{name} does not carry every label with its value"
+        );
+    }
+
+    let matching = labelled(
+        backend,
+        "matches",
+        &[("zone", "b"), ("tier", "gold"), ("extra", "x")],
+    )
+    .await?;
+    let taken = claim_all(backend, &matching, "matches").await?;
+    assert_eq!(
+        (taken.invocations.len(), taken.passed_over),
+        (1, false),
+        "a registration that carries every label, and others, takes it at once"
+    );
+    Ok(())
+}
+
+pub async fn f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_and_a_claim_takes_what_it_may_while_passing_over_the_rest<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let elsewhere = labelled(backend, "zone-a", &[("zone", "a")]).await?;
+
+    let unassigned = new_call(&create(), backend.now().await?);
+    backend.admit(unassigned.clone()).await?;
+    let queued = backend
+        .dispatch(
+            &unassigned.call_id,
+            DispatchSpec {
+                prefer: preferring(&[("zone", "b")]),
+                target: Target::Unassigned {
+                    allowed_groups: None,
+                    span_id: super::samples::attempt_span_id(),
+                },
+                ..dispatch_to(&group(GROUP), unassigned.deadline)
+            },
+        )
+        .await?;
+    assert!(matches!(queued, Transition::Applied(_)), "{queued:?}");
+    let plain = queue_preferring(backend, None).await?;
+
+    let first = claim_all(backend, &elsewhere, "mixed").await?;
+    assert_eq!(
+        (refs(&first), first.passed_over),
+        (vec![unicast_attempt(plain.call_id, 1)], true),
+        "the registration takes the invocation without a preference and passes the preferring one over"
+    );
+    fixture.clock().set(later(conformance_start(), WAIT))?;
+    let after = claim_all(backend, &elsewhere, "after").await?;
+    assert_eq!(
+        (after.invocations.len(), after.passed_over),
+        (1, false),
+        "the unassigned invocation is taken once the wait has passed"
+    );
+    Ok(())
+}
+
+pub async fn f420_a_broadcast_dispatch_with_a_preference_is_invalid_and_writes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let refused = new_call(&create(), backend.now().await?);
+    backend.admit(refused.clone()).await?;
+    let spec = broadcast_to(&["a", "b"], Some(CollectRule::All), refused.deadline);
+
+    let answered = backend
+        .dispatch(
+            &refused.call_id,
+            DispatchSpec {
+                prefer: preferring(&[("zone", "b")]),
+                ..spec.clone()
+            },
+        )
+        .await;
+
+    assert!(
+        matches!(answered, Err(BackendError::Invalid { .. })),
+        "{answered:?}"
+    );
+    assert_eq!(
+        record_of(backend, &refused.call_id).await?.state,
+        CallState::Admitted,
+        "and it queued nothing"
+    );
+    let allowed = backend.dispatch(&refused.call_id, spec).await?;
+    assert!(
+        matches!(allowed, Transition::Applied(_)),
+        "the same dispatch without the preference is applied: {allowed:?}"
+    );
+    Ok(())
+}

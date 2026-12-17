@@ -39,6 +39,7 @@ mod fixture;
 mod forwarded_token;
 mod group_concurrency;
 mod inflight_sweep;
+mod instance_preference;
 mod invocation_fields;
 mod membership;
 mod meta;
@@ -501,6 +502,12 @@ pub use forwarded_token::{
     f354_an_ended_call_stays_without_its_token_when_its_admission_its_result_or_its_ending_is_sent_again,
     f355_a_claim_sent_again_hands_out_the_token_while_its_call_runs_and_none_once_the_call_ended,
     f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicted_with_it_stores_no_call_and_is_answered_the_same_when_sent_again,
+};
+pub use instance_preference::{
+    f417_a_registration_without_the_preferred_labels_passes_an_invocation_over_for_the_wait_and_takes_it_after,
+    f418_a_registration_carrying_every_preferred_label_takes_the_invocation_at_once_and_one_missing_any_does_not,
+    f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_and_a_claim_takes_what_it_may_while_passing_over_the_rest,
+    f420_a_broadcast_dispatch_with_a_preference_is_invalid_and_writes_nothing,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -1035,6 +1042,10 @@ macro_rules! run_conformance {
             f415_a_stale_sequence_a_deleted_contract_or_an_unknown_one_is_answered_before_use_is_looked_at,
             f411_a_deregistration_says_whether_it_removed_a_live_registration,
             f416_a_stream_interrupted_resolve_with_a_detail_code_ends_the_call_with_it_and_an_empty_one_is_invalid,
+            f417_a_registration_without_the_preferred_labels_passes_an_invocation_over_for_the_wait_and_takes_it_after,
+            f418_a_registration_carrying_every_preferred_label_takes_the_invocation_at_once_and_one_missing_any_does_not,
+            f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_and_a_claim_takes_what_it_may_while_passing_over_the_rest,
+            f420_a_broadcast_dispatch_with_a_preference_is_invalid_and_writes_nothing,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

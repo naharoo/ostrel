@@ -235,3 +235,11 @@ F414 a registration that was deregistered, or whose lease has ended, is no use o
 F415 the deletion of a contract answers a stale change sequence as a mismatch, a contract that was deleted already as unchanged and an unknown contract as invalid, each before it looks at the use of any op.
 
 F416 a resolution that interrupts a stream with a detail code ends the call with it, for a call nobody claimed at once and for a running one as the outcome pending while its attempt stops; a detail code that is empty is invalid and ends nothing.
+
+F417 an invocation dispatched with an instance preference is passed over by a registration that lacks the preferred labels, which says so, until the preference's wait has passed in Backend time, and is taken by it from the instant the wait has passed, one microsecond before which it is still passed over.
+
+F418 a registration that carries every preferred label with its value takes a preferring invocation at once, whatever other labels it has, and one that lacks any label, has it with another value or has none is passed over, each by name and by value exactly.
+
+F419 an invocation in the unassigned queue is preferred in the same way, and a claim that takes an invocation without a preference passes over one that prefers other labels and says so.
+
+F420 a Broadcast dispatch with an instance preference is invalid and queues nothing, and the same dispatch without it is applied.
