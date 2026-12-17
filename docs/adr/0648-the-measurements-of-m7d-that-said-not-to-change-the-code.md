@@ -6,7 +6,7 @@
 ## Context
 
 The performance stage of M7d asked for each of its items to be measured before anything was changed, and for a
-change to be made only where the measurement supported it. Five were measured and not changed. This records why, so
+change to be made only where the measurement supported it. Five were measured and not changed here, and a sixth, the user token verified once per HTTP call, has its own ADR ([0647](0647-an-http-calls-tokens-are-verified-twice-and-stay-so.md)). This records why, so
 that a review does not reopen them without the numbers. Every number is in `docs/benchmarks/m7.md`.
 
 ## Decision

@@ -298,7 +298,6 @@ async fn admitting_a_call_of_an_op_no_contract_declares_is_refused() {
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
         streams: StreamsCapability::NotListed,
-        identified: None,
     })
     .await;
 
