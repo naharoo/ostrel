@@ -7,6 +7,7 @@ mod contract_rules;
 pub mod latest_revisions;
 pub mod op_policy;
 pub mod pipeline;
+pub mod render;
 pub mod schema_validation;
 pub mod semantic_rules;
 pub mod servability;
