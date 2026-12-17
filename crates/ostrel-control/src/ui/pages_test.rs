@@ -428,6 +428,44 @@ async fn a_broadcast_call_shows_its_collect_policy_and_one_branch_per_group_with
     assert_eq!(page.body.matches("class=\"panel branch\"").count(), 3);
 }
 
+fn broadcast_record(running: bool) -> ostrel_core::call_listing::CallRecord {
+    let mut record = call_detail_test::record();
+    record.collect = Some(CollectRule::All);
+    if running {
+        record.state = CallState::Running;
+        record.outcome = None;
+    }
+    record
+}
+
+#[tokio::test]
+async fn a_finished_broadcast_offers_no_reveal_since_the_results_of_a_broadcast_are_never_shown() {
+    let record = broadcast_record(false);
+    let reads = AdminReads {
+        call: scripted_read(move || Ok(Some(record.clone()))).0,
+        ..everything()
+    };
+
+    let (_h, page) = page_as(reads, admin(), &format!("/ui/calls/{CALL}")).await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(!page.body.contains("Reveal result"), "{}", page.body);
+    assert!(!page.body.contains("id=\"p-reveal\""), "{}", page.body);
+}
+
+#[tokio::test]
+async fn a_running_broadcast_offers_the_reveal_of_its_request() {
+    let record = broadcast_record(true);
+    let reads = AdminReads {
+        call: scripted_read(move || Ok(Some(record.clone()))).0,
+        ..everything()
+    };
+
+    let (_h, page) = page_as(reads, admin(), &format!("/ui/calls/{CALL}")).await;
+
+    assert!(page.body.contains("Reveal request"), "{}", page.body);
+}
+
 #[tokio::test]
 async fn a_streaming_call_shows_the_sequence_bytes_grant_and_close_of_each_channel_and_no_item() {
     let mut record = unary();
