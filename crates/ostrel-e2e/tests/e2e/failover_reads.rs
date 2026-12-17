@@ -1,59 +1,42 @@
 //! What a party is told while a node is still on connections to a primary Sentinel replaced (M7c, decision 31): a
-//! read the node makes is made once more on a fresh connection and the party is never told `INTERNAL` for it, and a
-//! result a Responder reports while the primary is lost is delivered again after the backoff of the Responder and
-//! not at its next heartbeat.
+//! read the node makes is made once more on the next connection of its pool, and a result a Responder reports while
+//! the primary is lost is delivered again after the backoff of the Responder and not at its next heartbeat.
 //!
-//! The scenarios of `m6_acceptance` allow a refusal on each connection of the pool; the first of these allows none
-//! for a read.
+//! The scenarios of `m6_acceptance` allow a refusal on each connection of the pool; the first of these allows one
+//! for every two connections, which is what the repeat of a read can achieve (ADR 0623: a repeat that lands on
+//! another replaced connection fails too). The repeat itself is pinned by the unit tests of `backend_read` and
+//! `attachments`: the connections of the nodes of this harness are replaced before the first probe, so removing the
+//! repeat does not change what a scenario here sees.
 
 use std::time::Duration;
 
-use ostrel_e2e::wait::GRACE;
-use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
-
 use crate::m6_acceptance::{
-    a_result_reported_in_an_outage_is_recorded_once, cluster_behind_sentinels, read_call,
+    POOL, Probe, a_result_reported_in_an_outage_is_recorded_once, probes_after_a_failover,
 };
 use crate::support::Test;
-use crate::support::{LONG_CALL, accepted, issue_call};
 
-/// The first read of the call each node is asked for after the Sentinels promoted the replica of a primary that was
-/// killed is answered, by every node. The node's own repeat of a failed read is pinned by the unit tests of
-/// `backend_read`: in this harness the nodes' connections have been replaced by the time the promotion is seen, so
-/// removing the repeat does not change what this scenario sees, and it asserts what the done-when asks of a party
-/// (no `INTERNAL` for a read right after a failover) and not the mechanism.
+/// What a party asking for the status of a call is told by a node whose connections to the primary a failover
+/// replaced. A node makes the read once more on the connection the pool takes next, and a pool of `POOL` slots that
+/// all point at the replaced primary can fail that one too: a refused read has spent two slots, so at most
+/// `POOL / 2` of the first `POOL` reads of a node are refused, and none after them. Without the repeat each of the
+/// first `POOL` reads is refused.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_of_a_call_right_after_the_sentinels_promote_the_replica_is_answered_at_the_first_asking_by_every_node()
+async fn a_read_of_a_call_after_a_failover_is_refused_at_most_once_for_every_two_connections_of_the_pool_and_never_after_them()
 -> Test {
-    let cluster = cluster_behind_sentinels().await?;
-    let replica = cluster.replica.as_ref().ok_or("a replica")?;
-    let sentinels = cluster.sentinels.as_ref().ok_or("Sentinels")?;
-    let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let caller = cluster.client(0).await?;
-    responder.until_ready(GRACE).await?;
-    let order = Behaviour::Gate("held".to_owned()).order_id("read-after-the-promotion");
-    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
-    let call_id = handle.call_id();
-    handle.detach().await;
-    responder
-        .event("the handler starting", &format!("started {order}"), GRACE)
-        .await?;
-    cluster.redis.until_replicated(GRACE).await?;
+    let answers = probes_after_a_failover(Probe::GetCall).await?;
 
-    cluster.redis.kill().await?;
-    sentinels
-        .until_primary_is(replica.bridge_address().await?, GRACE * 3)
-        .await?;
-
-    for node in 0..cluster.nodes.len() {
-        let read = read_call(&cluster, node, call_id).await?;
-        let status = read.map_err(|refused| {
-            format!("node {node} refused the first read after the promotion: {refused:?}")
-        })?;
-        assert_eq!(status.state(), WireState::Running, "node {node}");
+    for (node, node_answers) in answers.iter().enumerate() {
+        let (first, last) = node_answers.split_at(POOL as usize);
+        assert!(
+            first.iter().flatten().count() <= POOL as usize / 2,
+            "node {node}: {node_answers:?}"
+        );
+        assert_eq!(
+            last.iter().flatten().collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "node {node}: {node_answers:?}"
+        );
     }
-    responder.release("held").await?;
     Ok(())
 }
 

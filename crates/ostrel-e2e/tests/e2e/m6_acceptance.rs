@@ -1658,9 +1658,18 @@ pub(crate) async fn attached_ending(
     client: &ostrel_sdk::Client,
     call_id: ostrel_proto::identifiers::CallId,
 ) -> Result<ostrel_sdk::Completion, Box<dyn std::error::Error>> {
+    attached_ending_within(client, call_id, GRACE * 3).await
+}
+
+/// [`attached_ending`], waiting `within` for a call that goes on.
+pub(crate) async fn attached_ending_within(
+    client: &ostrel_sdk::Client,
+    call_id: ostrel_proto::identifiers::CallId,
+    within: Duration,
+) -> Result<ostrel_sdk::Completion, Box<dyn std::error::Error>> {
     match client.attach(call_id, None).await {
         Ok(ostrel_sdk::Attachment::Running(handle)) => {
-            Ok(bounded("the attached call ending", GRACE * 3, handle.result()).await?)
+            Ok(bounded("the attached call ending", within, handle.result()).await?)
         }
         Ok(ostrel_sdk::Attachment::Ended(completion)) => Ok(completion),
         Err(failure) => Ok(ostrel_sdk::Completion::Failed(failure)),
@@ -1905,6 +1914,7 @@ pub(crate) async fn a_result_reported_in_an_outage_is_recorded_once(heartbeat: D
     cluster.redis.until_replicated(GRACE).await?;
 
     cluster.redis.kill().await?;
+    let lost_at = std::time::Instant::now();
     responder.release("held").await?;
     until(
         "a node refusing the result for a Backend it cannot reach",
@@ -1915,8 +1925,12 @@ pub(crate) async fn a_result_reported_in_an_outage_is_recorded_once(heartbeat: D
     sentinels
         .until_primary_is(replica.bridge_address().await?, GRACE * 3)
         .await?;
+    // The Responder asks again after waits that double from 100 ms and never past its heartbeat, so the ask that
+    // follows the promotion comes at most twice the time the outage lasted after it: the wait for the result is
+    // what the outage measured makes of that, and not a guess of how long an outage lasts.
+    let outage = lost_at.elapsed();
 
-    let invoice = attached_ending(&caller, call_id).await?;
+    let invoice = attached_ending_within(&caller, call_id, GRACE * 3 + outage * 2).await?;
     assert_eq!(invoice_of(invoice)?, invoice_number(&order));
     let read = read_call(&cluster, 0, call_id).await?;
     let read =
