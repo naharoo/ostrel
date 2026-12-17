@@ -152,6 +152,7 @@ async fn stream_start(
             u64::from(stream.initial_credits),
             stream.initial_credit_bytes,
         ),
+        max_item_bytes: stream.max_item_bytes,
         watch,
         wait: waits.stream_poll.for_instance(&instance),
     }
@@ -294,6 +295,8 @@ pub(crate) struct StreamStart {
     pub(crate) up_from: u64,
     /// What the Responder was told of the grant of `down` to begin with, in items and in bytes.
     pub(crate) down_told: (u64, u64),
+    /// The largest item the Responder may send, which the node reads its grant for while fewer bytes are left.
+    pub(crate) max_item_bytes: u64,
     pub(crate) watch: CallWatch,
     pub(crate) wait: Wait,
 }
@@ -483,12 +486,15 @@ impl Flight {
             judge,
             up_from,
             down_told: (items, bytes),
+            max_item_bytes,
             watch,
             wait,
         } = start;
         let forward = StreamForward::new(
             reads_up.then(|| ChannelReader::up(place.clone(), up_from)),
-            writes_down.then(|| CreditForwarder::down(attempt.call_id, items, bytes)),
+            writes_down.then(|| {
+                CreditForwarder::down(attempt.call_id, items, bytes).with_item_bound(max_item_bytes)
+            }),
         );
         self.streams.insert(
             attempt,

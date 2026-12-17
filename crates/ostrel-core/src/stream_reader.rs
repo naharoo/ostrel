@@ -233,7 +233,10 @@ impl CreditForwarder {
         let items = u32::try_from(items).unwrap_or(u32::MAX);
         self.told_items = self.told_items.saturating_add(u64::from(items));
         self.told_bytes = self.told_bytes.saturating_add(bytes);
-        let used_all = state.last_seq >= self.told_items || state.cum_bytes >= self.told_bytes;
+        let used_all = state.last_seq >= self.told_items
+            || state.cum_bytes >= self.told_bytes
+            || (self.item_bound > 0
+                && self.told_bytes.saturating_sub(state.cum_bytes) < self.item_bound);
         Ok(Forward {
             credits: (items > 0 || bytes > 0).then_some(Credits { items, bytes }),
             blocked: used_all && !state.closed && !state.call_terminal,

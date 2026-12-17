@@ -19,6 +19,13 @@ pub struct ItemRules {
     pub schema: PayloadSchema,
 }
 
+impl ItemJudge {
+    /// The largest item the judged sender may send.
+    pub fn max_item_bytes(&self) -> u64 {
+        self.rules.max_item_bytes
+    }
+}
+
 impl PartialEq for ItemRules {
     /// The schemas are the same where they name the same message type, which is all a call's rules are told by.
     fn eq(&self, other: &Self) -> bool {

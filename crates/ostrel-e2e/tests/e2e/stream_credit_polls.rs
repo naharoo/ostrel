@@ -1,7 +1,7 @@
 //! What a node does for a client that waits for credit when the notification of the grant is lost. A node reads the
-//! grant of the channel a client writes at each poll only while the client has used all the items or all the bytes
-//! it was told: a client that has credit left in items and too few bytes for the item it wants to send is not
-//! polled for, so the credit it waits for reaches it with the next notification and no earlier.
+//! grant of the channel a client writes at each poll while the client has used all the items or all the bytes it
+//! was told, and while the bytes it has left are fewer than the largest item of the op: the node cannot know the
+//! size of the item such a client waits to send.
 
 use ostrel_core::armed_waits::{STREAM_POLL_LABEL, instance_label};
 use ostrel_e2e::cluster::Cluster;
@@ -191,24 +191,35 @@ async fn a_caller_that_has_used_all_its_items_is_polled_for_credit_and_served_wh
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_caller_that_has_credit_left_in_items_and_too_few_bytes_for_its_next_item_is_not_polled_for_credit()
+async fn a_caller_that_has_credit_left_in_items_and_fewer_bytes_than_its_largest_item_is_polled_for_credit_and_served_when_the_notification_is_lost()
 -> Test {
-    let upload = upload_whose_caller_sent(&["one", "two", "six"], true).await?;
-    let label = upload.poll_label();
+    let mut upload = upload_whose_caller_sent(&["one", "two", "six"], false).await?;
     upload
         .cluster
-        .until_exactly_instances_live(0, &label, 1)
+        .until_exactly_instances_asleep(0, &upload.poll_label(), 1)
         .await?;
-    let before_the_grant = upload.cluster.instances_sleeping(0, &label).await?;
 
     upload.grants_with_the_notification_lost().await?;
     upload.cluster.advance_clock(STREAM_POLL).await?;
-    let after_the_move = upload.cluster.instances_sleeping(0, &label).await?;
+    let told = loop {
+        match upload
+            .call
+            .next(ostrel_e2e::wait::GRACE)
+            .await?
+            .and_then(|frame| frame.frame)
+        {
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => break other,
+        }
+    };
 
     assert_eq!(
-        (before_the_grant, after_the_move),
-        (vec![false], vec![false]),
-        "the node arms no poll for a caller that has an item left and five bytes of twenty, so the grant waits for a notification"
+        told,
+        Some(invoke_server_frame::Frame::Credits(Credits {
+            items: GRANT_ITEMS,
+            bytes: GRANT_BYTES
+        })),
+        "an item left and five bytes of twenty, under the op's largest item of ten: the poll read the grant"
     );
     Ok(())
 }

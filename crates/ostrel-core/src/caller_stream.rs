@@ -111,6 +111,12 @@ impl CallerStream {
                     .filter(|_window| takes.items())
                     .map(|window| {
                         CreditForwarder::up(admitted.call_id, window.items, window.bytes)
+                            .with_item_bound(
+                                admitted
+                                    .up_judge
+                                    .as_ref()
+                                    .map_or(0, crate::stream_items::ItemJudge::max_item_bytes),
+                            )
                     }),
             )),
         })
