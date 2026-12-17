@@ -200,10 +200,10 @@ pub trait Backend: Send + Sync + 'static {
         claim_id: &ClaimId,
         ids: &[ExpiryId],
     ) -> Result<()>;
-    /// Deletes up to `batch` expired records of `kind`; returns how many. For `Dedup` that includes an `IN_FLIGHT`
-    /// record whose call record is gone, as after a failover that lost it: the sweep looks at no more than `batch`
-    /// of them, so a record of a call that lives is never deleted and a gone one may need a later sweep to be
-    /// reached, and a record whose key a later call claimed holds that call and is kept.
+    /// Deletes up to `batch` expired records of `kind`; returns how many, never more than `batch`. For `Dedup` that
+    /// includes an `IN_FLIGHT` record whose call record is gone, as after a failover that lost it: the expired
+    /// records count first and the sweep looks at no more `IN_FLIGHT` records than the batch they left, so a record
+    /// of a call that lives is never deleted and a gone one may need a later sweep to be reached, and a record whose key a later call claimed holds that call and is kept.
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream>;
