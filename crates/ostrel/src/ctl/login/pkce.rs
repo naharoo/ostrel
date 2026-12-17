@@ -243,3 +243,7 @@ pub(super) async fn log_in(
         Polled::Refused(error) => Err(LoginError::Refused { error }),
     }
 }
+
+#[cfg(test)]
+#[path = "pkce_test.rs"]
+mod pkce_test;
