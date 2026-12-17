@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientSecretHash as ConfiguredHash, OPERATOR_BY_PREFIX,
-    ParseError, PrivateKeyJwtMethod, SecretResolutionError, SecretSource, parse_client_registry,
+    ParseError, PrivateKeyJwtMethod, SecretResolutionError, SecretSource, digest_of,
+    parse_client_registry,
 };
 
 use super::registry_files::RegistryFilesError;
@@ -18,6 +19,7 @@ use crate::jwt::{JwkError, KeySet};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientRegistry {
     clients: BTreeMap<String, RegisteredClient>,
+    digests: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +63,8 @@ pub enum ClientAuthMethod {
 pub enum ClientRegistryError {
     #[error(transparent)]
     Files(#[from] RegistryFilesError),
+    #[error("client `{client_id}` cannot be digested for the config hash: {detail}")]
+    Undigestible { client_id: String, detail: String },
     #[error("cannot read client registry file `{}`: {kind}", path.display())]
     FileUnreadable { path: PathBuf, kind: io::ErrorKind },
     #[error("client registry file `{}` is not a list of clients: {source}", path.display())]
@@ -156,17 +160,28 @@ impl ClientRegistry {
             .map(|entry| entry.name.as_str())
             .collect();
         let mut clients = BTreeMap::new();
+        let mut digests = BTreeMap::new();
         for (file, entry) in entries {
             refuse_operator_prefix(&entry.id, file)?;
+            let digest = digest_of(&entry).map_err(|error| ClientRegistryError::Undigestible {
+                client_id: entry.id.clone(),
+                detail: error.to_string(),
+            })?;
             let client = RegisteredClient::from_entry(entry, &federation_entries, secrets)?;
             if clients.contains_key(&client.id) {
                 return Err(ClientRegistryError::DuplicateClient {
                     client_id: client.id,
                 });
             }
+            digests.insert(client.id.clone(), digest);
             clients.insert(client.id.clone(), client);
         }
-        Ok(Self { clients })
+        Ok(Self { clients, digests })
+    }
+
+    /// The digest of every Client's entry, by id, whichever file or the inline list it came from.
+    pub fn digests(&self) -> BTreeMap<String, String> {
+        self.digests.clone()
     }
 
     /// The summary of every Client, by id.

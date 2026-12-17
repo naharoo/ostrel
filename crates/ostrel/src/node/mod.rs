@@ -246,13 +246,17 @@ async fn starting(
     let users = Arc::new(start.user_auth(checked.user_tokens, start.local_clock()));
     let mut warmed = warmed_key_sets(&checked.federation, checked.control.as_ref(), &users);
     let config = checked.config;
-    let canonical_config = Arc::new(CanonicalConfig::of(&config)?);
     let served_listeners: Vec<ListenerConfig> = config.listeners.clone();
     let tls_acceptors = tls::acceptors(&served_listeners)?;
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
     warmed.extend(client.iter().flat_map(ClientAuthentication::warmup_targets));
+    let loaded_clients = client
+        .as_ref()
+        .map(ClientAuthentication::client_digests)
+        .unwrap_or_default();
+    let canonical_config = Arc::new(CanonicalConfig::of_with_clients(&config, &loaded_clients)?);
     let warmup = JwksWarmup::new(warmed);
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 

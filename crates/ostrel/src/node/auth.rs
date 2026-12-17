@@ -38,6 +38,11 @@ pub struct ClientAuthentication {
 }
 
 impl ClientAuthentication {
+    /// The digest of every registered Client's entry, by id, which the config hash covers.
+    pub fn client_digests(&self) -> std::collections::BTreeMap<String, String> {
+        self.auth.client_digests()
+    }
+
     /// The key-set caches a node warms before it is ready: those of the Clients that registered a `jwks_uri`.
     pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
         self.auth.private_key_jwt_warmup_targets()

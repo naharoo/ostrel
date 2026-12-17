@@ -754,9 +754,14 @@ fn a_change_of_one_client_of_a_file_changes_its_digest_and_no_other() {
 }
 
 #[test]
-fn the_same_client_gives_the_same_digest_wherever_it_was_written() {
-    let in_a_file = digests_of_a_file_holding("- id: inline\n");
-    let inline = load(vec![client("inline")]).unwrap().digests();
+fn the_same_client_gives_the_same_digest_whichever_file_holds_it() {
+    let digest_in = |path: &str| {
+        let pattern = format!("{path}*");
+        let files = with_files(&[(&pattern, &[path])], &[(path, "- id: shared\n")]);
+        load_with_files(Vec::new(), &[&pattern], &files)
+            .unwrap()
+            .digests()
+    };
 
-    assert_eq!(in_a_file.get("inline"), inline.get("inline"));
+    assert_eq!(digest_in("/etc/one/a.yaml"), digest_in("/srv/two/b.yaml"));
 }
