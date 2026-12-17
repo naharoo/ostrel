@@ -1294,3 +1294,34 @@ fn the_memory_of_compiled_expressions_is_bounded_and_a_full_one_still_compiles()
         "the first of them is remembered and the last, past the bound, is compiled again ({remembered} are kept)"
     );
 }
+
+#[test]
+fn a_config_expression_compiled_twice_is_compiled_once() {
+    let compiler = compiler();
+
+    for _ in 0..2 {
+        compiler
+            .compile_config_expression::<String>(CelEnvironment::Scope, "tenant")
+            .unwrap();
+    }
+
+    assert_eq!(compiler.compilations(), 1);
+}
+
+#[test]
+fn a_config_expression_that_a_contract_would_refuse_is_still_refused_as_a_contract_expression() {
+    let compiler = compiler();
+    let source = "client.id + ':' + op";
+    compiler
+        .compile_config_expression::<String>(CelEnvironment::Scope, source)
+        .unwrap();
+
+    let refused = compiler
+        .compile_contract_expression::<String>(CelEnvironment::Scope, source)
+        .err();
+
+    assert!(
+        matches!(refused, Some(CompileError::ProbeFailed { .. })),
+        "{refused:?}"
+    );
+}
