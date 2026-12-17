@@ -8,7 +8,7 @@ mod call_detail;
 mod calls;
 mod clients;
 mod command_body;
-mod config;
+pub(crate) mod config;
 mod contract_deletion;
 mod counts;
 mod contracts;
@@ -766,47 +766,47 @@ mod reads_test;
 
 #[cfg(test)]
 #[path = "calls_test.rs"]
-mod calls_test;
+pub(crate) mod calls_test;
 
 #[cfg(test)]
 #[path = "call_detail_test.rs"]
-mod call_detail_test;
+pub(crate) mod call_detail_test;
 
 #[cfg(test)]
 #[path = "ops_test.rs"]
-mod ops_test;
+pub(crate) mod ops_test;
 
 #[cfg(test)]
 #[path = "dedup_test.rs"]
-mod dedup_test;
+pub(crate) mod dedup_test;
 
 #[cfg(test)]
 #[path = "clients_test.rs"]
-mod clients_test;
+pub(crate) mod clients_test;
 
 #[cfg(test)]
 #[path = "listeners_test.rs"]
-mod listeners_test;
+pub(crate) mod listeners_test;
 
 #[cfg(test)]
 #[path = "nodes_test.rs"]
-mod nodes_test;
+pub(crate) mod nodes_test;
 
 #[cfg(test)]
 #[path = "registrations_test.rs"]
-mod registrations_test;
+pub(crate) mod registrations_test;
 
 #[cfg(test)]
 #[path = "contracts_test.rs"]
-mod contracts_test;
+pub(crate) mod contracts_test;
 
 #[cfg(test)]
 #[path = "revisions_test.rs"]
-mod revisions_test;
+pub(crate) mod revisions_test;
 
 #[cfg(test)]
 #[path = "diff_test.rs"]
-mod diff_test;
+pub(crate) mod diff_test;
 
 #[cfg(test)]
 #[path = "call_cancel_test.rs"]
@@ -826,7 +826,7 @@ mod bulk_cancel_test;
 mod no_effect_test;
 #[cfg(test)]
 #[path = "payload_test.rs"]
-mod payload_test;
+pub(crate) mod payload_test;
 #[cfg(test)]
 #[path = "refusal_records_test.rs"]
 mod refusal_records_test;

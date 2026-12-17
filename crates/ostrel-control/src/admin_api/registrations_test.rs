@@ -23,7 +23,7 @@ const CANCEL: &str = "acme.orders.v1.Orders/Cancel";
 const PATH: &str = "/api/v1/registrations";
 const SESSION: &str = "session-planted-4f1c9a";
 
-fn info() -> RegistrationInfo {
+pub(crate) fn info() -> RegistrationInfo {
     RegistrationInfo {
         registration: Registration {
             reg_id: REG.parse().unwrap(),

@@ -16,7 +16,7 @@ const PACKAGE: &str = "acme.orders.v1";
 const PATH: &str = "/api/v1/contracts";
 const DETAIL_PATH: &str = "/api/v1/contracts/acme.orders.v1";
 
-fn view() -> ContractView {
+pub(crate) fn view() -> ContractView {
     ContractView {
         package: PACKAGE.parse().unwrap(),
         revision: RevisionNumber::try_from(3).unwrap(),

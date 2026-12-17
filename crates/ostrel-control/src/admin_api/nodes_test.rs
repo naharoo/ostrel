@@ -14,7 +14,7 @@ use crate::admin_api::test_support::{
 const NODE: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 const PATH: &str = "/api/v1/nodes";
 
-fn node() -> NodeInfo {
+pub(crate) fn node() -> NodeInfo {
     NodeInfo {
         node_id: NODE.parse().unwrap(),
         version: "1.4.2".to_owned(),
@@ -47,7 +47,7 @@ fn nothing() -> NodesAt {
     })
 }
 
-fn listed(items: Vec<NodeInfo>) -> NodesAt {
+pub(crate) fn listed(items: Vec<NodeInfo>) -> NodesAt {
     at(Paged { items, next: None })
 }
 

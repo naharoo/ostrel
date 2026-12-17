@@ -28,6 +28,8 @@ use ostrel_core::contract_listing::{
 };
 use ostrel_core::inspection::{Clearance, Inspected, Inspection, InspectionRefused, PayloadPart};
 use ostrel_core::key_paging::page_by_key;
+use ostrel_core::live_counts::{LiveCounts, live_counts};
+use ostrel_core::stream_view::{StreamView, stream_view};
 use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
 use ostrel_core::operator_cancel::OperatorCancels;
@@ -35,6 +37,7 @@ use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::registration_removal::RegistrationRemovals;
 use ostrel_core::trace_context::read_trace;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, DeleteError, delete_contract};
 
@@ -149,6 +152,32 @@ fn call_read(
                 .call(&call_id)
                 .await
                 .map_err(|error| read_failure(&error, "the call"))
+        })
+    }
+}
+
+/// The counts read of this node: what its Backend holds of the cluster now.
+fn counts_read(
+    backend: &'static dyn Backend,
+) -> impl Fn(()) -> ReadFuture<LiveCounts> + Send + Sync + 'static {
+    move |()| {
+        Box::pin(async move {
+            live_counts(backend)
+                .await
+                .map_err(|error| read_failure(&error, "the counts"))
+        })
+    }
+}
+
+/// The stream read of this node: what the channels of a streaming call hold, over its Backend.
+fn streams_read(
+    backend: &'static dyn Backend,
+) -> impl Fn((CallId, ExchangePattern)) -> ReadFuture<Option<StreamView>> + Send + Sync + 'static {
+    move |(call_id, pattern)| {
+        Box::pin(async move {
+            stream_view(backend, call_id, pattern)
+                .await
+                .map_err(|error| read_failure(&error, "the channels of the call"))
         })
     }
 }
@@ -582,6 +611,8 @@ pub fn admin_api(
         call: Read::new(call_read(parts.backend)),
         payload: Read::new(payload_read(parts.backend, parts.latest, seal)),
         config: Read::new(config_read(canonical_config)),
+        counts: Read::new(counts_read(parts.backend)),
+        streams: Read::new(streams_read(parts.backend)),
         ops: Read::new(ops_read(parts.backend, parts.latest)),
         op: Read::new(op_read(parts.backend, parts.latest)),
         registrations: Read::new(registrations_read(parts.backend)),

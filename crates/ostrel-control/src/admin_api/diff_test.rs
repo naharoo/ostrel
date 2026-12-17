@@ -18,7 +18,7 @@ fn number(number: u32) -> RevisionNumber {
     RevisionNumber::try_from(number).unwrap()
 }
 
-fn diff_of(new: u32, old: u32) -> RevisionDiff {
+pub(crate) fn diff_of(new: u32, old: u32) -> RevisionDiff {
     RevisionDiff {
         new: number(new),
         old: number(old),
@@ -44,7 +44,7 @@ fn diff_of(new: u32, old: u32) -> RevisionDiff {
     }
 }
 
-fn identical(revision: u32) -> RevisionDiff {
+pub(crate) fn identical(revision: u32) -> RevisionDiff {
     RevisionDiff {
         new: number(revision),
         old: number(revision),

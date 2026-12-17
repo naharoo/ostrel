@@ -29,7 +29,7 @@ const OTHER_CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e02";
 const OP: &str = "acme.orders.v1.Orders/Create";
 const SECRET: &[u8] = b"card-number-4111111111111111";
 
-fn summary(call_id: &str, state: CallState, outcome: Option<Outcome>) -> CallSummary {
+pub(crate) fn summary(call_id: &str, state: CallState, outcome: Option<Outcome>) -> CallSummary {
     CallSummary {
         call_id: call_id.parse::<CallId>().unwrap(),
         op: OP.parse::<OpId>().unwrap(),

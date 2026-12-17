@@ -28,4 +28,4 @@ pub(super) async fn config(state: &AdminApiState) -> Response {
 
 #[cfg(test)]
 #[path = "config_test.rs"]
-mod config_test;
+pub(crate) mod config_test;

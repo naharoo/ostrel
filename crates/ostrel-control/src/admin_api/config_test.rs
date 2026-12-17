@@ -44,7 +44,7 @@ impl Answer {
     }
 }
 
-fn canonical(yaml: &str) -> CanonicalConfig {
+pub(crate) fn canonical(yaml: &str) -> CanonicalConfig {
     CanonicalConfig::of(&ClusterConfig::from_yaml(yaml).unwrap()).unwrap()
 }
 

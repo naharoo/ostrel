@@ -8,6 +8,7 @@ mod form;
 mod headers;
 mod login;
 mod pages;
+mod view;
 
 use std::future::Future;
 use std::ops::Deref;
@@ -404,6 +405,8 @@ impl Inner {
 mod test_support;
 
 #[cfg(test)]
+mod actions_test;
+#[cfg(test)]
 mod assets_test;
 #[cfg(test)]
 mod csrf_test;
@@ -415,6 +418,8 @@ mod headers_test;
 mod login_limit_test;
 #[cfg(test)]
 mod login_test;
+#[cfg(test)]
+mod pages_test;
 #[cfg(test)]
 mod session_test;
 #[cfg(test)]

@@ -27,7 +27,7 @@ use crate::admin_api::test_support::{
 const OP: &str = "acme.orders.v1.Orders/Create";
 const OTHER_OP: &str = "acme.orders.v1.Orders/Cancel";
 
-fn view(op: &str) -> OpView {
+pub(crate) fn view(op: &str) -> OpView {
     OpView {
         id: op.parse::<OpId>().unwrap(),
         contract: "acme.orders.v1".parse().unwrap(),

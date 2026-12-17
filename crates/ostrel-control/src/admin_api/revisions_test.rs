@@ -16,11 +16,11 @@ use crate::admin_api::test_support::{
 const PACKAGE: &str = "acme.orders.v1";
 const PATH: &str = "/api/v1/contracts/acme.orders.v1/revisions";
 
-fn number(number: u32) -> RevisionNumber {
+pub(crate) fn number(number: u32) -> RevisionNumber {
     RevisionNumber::try_from(number).unwrap()
 }
 
-fn meta(revision: u32, forced: bool) -> RevisionMeta {
+pub(crate) fn meta(revision: u32, forced: bool) -> RevisionMeta {
     RevisionMeta {
         package: PACKAGE.parse().unwrap(),
         revision: number(revision),
@@ -32,7 +32,7 @@ fn meta(revision: u32, forced: bool) -> RevisionMeta {
     }
 }
 
-fn view() -> ContractView {
+pub(crate) fn view() -> ContractView {
     ContractView {
         package: PACKAGE.parse().unwrap(),
         revision: number(2),

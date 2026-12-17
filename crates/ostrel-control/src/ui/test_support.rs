@@ -159,6 +159,43 @@ pub(crate) async fn harness_with(change: impl FnOnce(&mut SignInParams)) -> Harn
 }
 
 async fn build(change: impl FnOnce(&mut SignInParams), source: crate::ClientSource) -> Harness {
+    build_over(change, source, unreachable_admin()).await
+}
+
+fn unreachable_admin() -> Router {
+    crate::admin_api::test_support::app_over(crate::admin_api::test_support::unreachable_reads())
+}
+
+/// A harness whose UI asks `reads` and `writes` of the Admin API, which a test scripts.
+pub(crate) async fn harness_over(
+    reads: crate::admin_api::AdminReads,
+    writes: crate::admin_api::AdminWrites,
+) -> Harness {
+    build_over(
+        |_params| {},
+        crate::admin_api::test_support::source(1_000, &[]),
+        crate::admin_api::test_support::app_over_all(reads, writes),
+    )
+    .await
+}
+
+/// A harness whose UI asks an Admin API that answers contract checks with `check`.
+pub(crate) async fn harness_with_check(check: crate::admin_api::ContractCheck) -> Harness {
+    let source = crate::admin_api::test_support::source(1_000, &[]);
+    let admin = crate::admin_api::test_support::app_with_check(
+        crate::admin_api::test_support::source(1_000, &[]),
+        check,
+        crate::admin_api::test_support::unreachable_reads(),
+        crate::admin_api::test_support::unreachable_writes(),
+    );
+    build_over(|_params| {}, source, admin).await
+}
+
+async fn build_over(
+    change: impl FnOnce(&mut SignInParams),
+    source: crate::ClientSource,
+    admin: Router,
+) -> Harness {
     let clock = Clock::new();
     let issuer = FakeOidcIssuer::start(
         OidcClient {
@@ -171,7 +208,7 @@ async fn build(change: impl FnOnce(&mut SignInParams), source: crate::ClientSour
     .await;
     let mut params = sign_in_params(&issuer.issuer());
     change(&mut params);
-    let app = app_over(&issuer, &clock, &roles(), params, source);
+    let app = app_over(&issuer, &clock, &roles(), params, source, admin);
     Harness {
         issuer,
         app,
@@ -186,6 +223,7 @@ fn app_over(
     roles: &ControlRoles,
     params: SignInParams,
     source: crate::ClientSource,
+    admin: Router,
 ) -> Router {
     router(UiParts {
         auth: Arc::new(control_auth(&issuer.issuer(), roles)),
@@ -195,6 +233,7 @@ fn app_over(
         now: clock.wall(),
         audit: audit_log(clock),
         source,
+        admin,
     })
 }
 
@@ -208,6 +247,7 @@ impl Harness {
             roles,
             sign_in_params(&self.issuer.issuer()),
             crate::admin_api::test_support::source(1_000, &[]),
+            unreachable_admin(),
         )
     }
 
@@ -353,6 +393,53 @@ impl Browser {
         origin: Option<&str>,
     ) -> Reply {
         self.send_with(app, method, path, form, origin, &[]).await
+    }
+
+    /// A request with a body the caller made, of the type it names.
+    pub(crate) async fn send_raw_body(
+        &mut self,
+        app: &Router,
+        method: Method,
+        path: &str,
+        origin: Option<&str>,
+        content_type: &str,
+        body: Vec<u8>,
+        headers: &[(&str, &str)],
+    ) -> Reply {
+        let mut request = Request::builder().method(method).uri(path).header(CONTENT_TYPE, content_type);
+        if !self.jar.is_empty() {
+            let cookies: Vec<String> = self.jar.iter().map(|(name, value)| format!("{name}={value}")).collect();
+            request = request.header(COOKIE, cookies.join("; "));
+        }
+        if let Some(origin) = origin {
+            request = request.header(ORIGIN, origin);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut request = request.body(Body::from(body)).unwrap();
+        request.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::from(([10, 0, 0, 1], 40_000))));
+        self.answer(app, request).await
+    }
+
+    async fn answer(&mut self, app: &Router, request: Request<Body>) -> Reply {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec();
+        let reply = Reply {
+            status: parts.status,
+            headers: parts.headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+            bytes,
+        };
+        for cookie in reply.cookies() {
+            if cookie.attributes.contains("Max-Age=0") {
+                self.jar.remove(&cookie.name);
+            } else {
+                self.jar.insert(cookie.name, cookie.value);
+            }
+        }
+        reply
     }
 
     pub(crate) async fn send_with(

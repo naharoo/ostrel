@@ -472,7 +472,7 @@ pub(crate) fn app_writing(writes: AdminWrites) -> axum::Router {
     app_over_all(unreachable_reads(), writes)
 }
 
-fn app_over_all(reads: AdminReads, writes: AdminWrites) -> axum::Router {
+pub(crate) fn app_over_all(reads: AdminReads, writes: AdminWrites) -> axum::Router {
     app_with_source(source(1_000, &[]), reads, writes)
 }
 
@@ -502,6 +502,16 @@ pub(crate) fn app_with_source(
     writes: AdminWrites,
 ) -> axum::Router {
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
+    app_with_check(source, check, reads, writes)
+}
+
+/// The Admin API whose contract check is `check`.
+pub(crate) fn app_with_check(
+    source: crate::ClientSource,
+    check: crate::admin_api::ContractCheck,
+    reads: AdminReads,
+    writes: AdminWrites,
+) -> axum::Router {
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     crate::admin_api::router(crate::admin_api::AdminApiState {
         failures: ostrel_core::auth_failures::AuthFailures::default(),

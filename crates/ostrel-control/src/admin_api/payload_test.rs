@@ -22,7 +22,7 @@ fn path(query: &str) -> String {
     format!("/api/v1/calls/{CALL}/payload{query}")
 }
 
-fn shown(part: PayloadPart, error_type: Option<&str>, json: &Value) -> Inspected {
+pub(crate) fn shown(part: PayloadPart, error_type: Option<&str>, json: &Value) -> Inspected {
     Inspected {
         part,
         error_type: error_type.map(str::to_owned),

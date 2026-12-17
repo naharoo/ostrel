@@ -13,7 +13,7 @@ use crate::admin_api::test_support::{
 
 const PATH: &str = "/api/v1/clients";
 
-fn summary() -> ClientSummary {
+pub(crate) fn summary() -> ClientSummary {
     ClientSummary {
         id: "orders-app".to_owned(),
         enabled: true,

@@ -17,7 +17,7 @@ const PLANTED_HASH: [u8; 32] = [0xab; 32];
 
 type DedupQuery = (OpId, String, String);
 
-fn record(state: DedupRecordState, expires_at: Option<i64>) -> DedupRecord {
+pub(crate) fn record(state: DedupRecordState, expires_at: Option<i64>) -> DedupRecord {
     DedupRecord {
         call_id: CALL.parse::<CallId>().unwrap(),
         request_hash: PLANTED_HASH,
