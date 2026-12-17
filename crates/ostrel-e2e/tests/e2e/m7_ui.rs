@@ -65,8 +65,10 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
 }
 
 pub(crate) fn screens() -> PathBuf {
-    std::env::var_os("OSTREL_SCREENSHOTS")
-        .map_or_else(|| PathBuf::from("/work/.brief/screens-7b"), PathBuf::from)
+    std::env::var_os("OSTREL_SCREENSHOTS").map_or_else(
+        || PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens-7b"),
+        PathBuf::from,
+    )
 }
 
 pub(crate) const WAIT: Duration = Duration::from_secs(20);

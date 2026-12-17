@@ -56,7 +56,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-nextest
+      # The runner runs the tests outside a container, so the browser's container joins the host's network.
       - run: just e2e --partition count:${{ matrix.shard }}/3
+        env:
+          OSTREL_E2E_BROWSER_NETWORK: host
       - run: just demo
         if: matrix.shard == 1
       - uses: actions/upload-artifact@v7

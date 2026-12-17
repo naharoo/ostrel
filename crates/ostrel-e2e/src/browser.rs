@@ -13,8 +13,14 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
 
 use crate::wait::{GRACE, Stalled, until};
 
-const IMAGE: &str = "selenium/standalone-firefox";
-const TAG: &str = "latest";
+/// Firefox 162 on Selenium, pinned by digest so that no result of the browser tests changes without a change here.
+/// The reference is `IMAGE:TAG`, which is `selenium/standalone-firefox@sha256:<digest>`.
+const IMAGE: &str = "selenium/standalone-firefox@sha256";
+const TAG: &str = "d421ca0bd99ec42f00a11bbf0a440b5427a1a1a912ab976c5f102c07453d04a6";
+
+/// Names the network namespace the browser joins: that of the container the tests run in (`HOSTNAME`), or, where
+/// this is `host`, the host's own, for a runner that runs the tests outside a container.
+const NETWORK_ENV: &str = "OSTREL_E2E_BROWSER_NETWORK";
 const ELEMENT_KEY: &str = "element-6066-11e4-a52e-4f735466cecf";
 const SHARED_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
@@ -144,7 +150,13 @@ impl Browser {
     }
 
     async fn start_with(accept_insecure_certs: bool) -> Result<Self, BrowserError> {
-        let hostname = std::env::var("HOSTNAME").map_err(|_missing| BrowserError::NoHostname)?;
+        let network = match std::env::var(NETWORK_ENV).ok().as_deref() {
+            Some("host") => "host".to_owned(),
+            _other => format!(
+                "container:{}",
+                std::env::var("HOSTNAME").map_err(|_missing| BrowserError::NoHostname)?
+            ),
+        };
         let (port, publish, subscribe) = (free_port()?, free_port()?, free_port()?);
         let options = format!(
             "--port {port} --host 127.0.0.1 --publish-events tcp://127.0.0.1:{publish} --subscribe-events tcp://127.0.0.1:{subscribe}"
@@ -152,7 +164,7 @@ impl Browser {
         let container = GenericImage::new(IMAGE, TAG)
             .with_wait_for(WaitFor::message_on_stdout("Started Selenium Standalone"))
             .with_host_config_modifier(move |host| {
-                host.network_mode = Some(format!("container:{hostname}"));
+                host.network_mode = Some(network.clone());
                 host.publish_all_ports = Some(false);
                 host.port_bindings = None;
             })
