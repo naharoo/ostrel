@@ -81,6 +81,6 @@ fn every_other_rule_is_an_error() {
             .into_iter()
             .filter(|rule| rule.severity() == Severity::Error)
             .count(),
-        23
+        24
     );
 }
