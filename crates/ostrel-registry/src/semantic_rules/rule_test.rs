@@ -36,6 +36,7 @@ fn every_rule_has_its_immutable_code_in_table_order() {
             "QUOTA_KEY_ANONYMOUS",
             "QUOTA_NAME_CLUSTER",
             "ENCRYPTION_WITHOUT_PROVIDER",
+            "OP_NAMES_TOO_LONG",
         ]
     );
 }

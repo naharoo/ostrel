@@ -529,6 +529,19 @@ fn rule_cases() -> Vec<RuleCase> {
                 )],
             )
         },
+        error_case(
+            R::OpNamesTooLong,
+            unary(""),
+            contract(&format!(
+                "rpc Create{0}(Req) returns (Res);",
+                "x".repeat(2048)
+            )),
+            vec![violation(
+                R::OpNamesTooLong,
+                &format!("acme.orders.v1.Orders/Create{}", "x".repeat(2048)),
+                "the names of the op, its request, its response and its declared errors total 2112 bytes, over the 2048 a frame may carry beside a payload",
+            )],
+        ),
     ]
 }
 

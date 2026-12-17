@@ -32,6 +32,7 @@ pub enum SemanticRule {
     QuotaKeyAnonymous,
     QuotaNameCluster,
     EncryptionWithoutProvider,
+    OpNamesTooLong,
 }
 
 /// Whether breaking a rule rejects the contract.
@@ -45,7 +46,7 @@ pub enum Severity {
 
 impl SemanticRule {
     /// Every rule, in the order of the rule table.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::AloRequiresUnary,
         Self::AloRequiresIdempotency,
         Self::IdempotencyRequiresUnary,
@@ -75,6 +76,7 @@ impl SemanticRule {
         Self::QuotaKeyAnonymous,
         Self::QuotaNameCluster,
         Self::EncryptionWithoutProvider,
+        Self::OpNamesTooLong,
     ];
 
     /// The immutable code reported in error responses: never renamed, renumbered or reused.
@@ -109,6 +111,7 @@ impl SemanticRule {
             Self::QuotaKeyAnonymous => "QUOTA_KEY_ANONYMOUS",
             Self::QuotaNameCluster => "QUOTA_NAME_CLUSTER",
             Self::EncryptionWithoutProvider => "ENCRYPTION_WITHOUT_PROVIDER",
+            Self::OpNamesTooLong => "OP_NAMES_TOO_LONG",
         }
     }
 
@@ -142,7 +145,8 @@ impl SemanticRule {
             | Self::StreamWindowItems
             | Self::ErrorsResolve
             | Self::QuotaDefinition
-            | Self::EncryptionWithoutProvider => Severity::Error,
+            | Self::EncryptionWithoutProvider
+            | Self::OpNamesTooLong => Severity::Error,
         }
     }
 }

@@ -10,7 +10,7 @@ mod ts;
 pub use crate::literals::OpIdLiteral;
 pub use attempt::{AttemptNumber, AttemptNumberError, AttemptRef};
 pub use group::{Branch, GroupName, GroupNameError};
-pub use op_id::{ContractPackage, ContractPackageError, OpId, OpIdError};
+pub use op_id::{ContractPackage, ContractPackageError, MAX_OP_NAMES_BYTES, OpId, OpIdError};
 pub use prefixed_id::{
     CallId, CallKind, DekId, DekKind, IdError, IdKind, NodeId, NodeKind, PrefixedId, RegId, RegKind,
 };

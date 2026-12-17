@@ -8,6 +8,7 @@ mod encryption_without_provider;
 mod group_selection;
 mod idempotency;
 mod key_field;
+mod op_names;
 mod quota_anonymous;
 mod quota_clash;
 mod quotas;
@@ -136,6 +137,7 @@ impl<'a> SemanticRules<'a> {
             self.anonymous_tenant,
         ));
         found.extend(quota_clash::violations(op, self.cluster_quotas));
+        found.extend(op_names::violations(op));
         found.sort_by_key(|violation| violation.rule);
         found
     }
