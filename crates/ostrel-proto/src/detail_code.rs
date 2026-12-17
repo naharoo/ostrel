@@ -12,6 +12,9 @@ pub const USER_AUTH_NOT_ACCEPTED: &str = "USER_AUTH_NOT_ACCEPTED";
 /// A call's user holds an integer attribute that the `Value` of an `Invocation` cannot carry exactly.
 pub const USER_ATTRIBUTE_NOT_REPRESENTABLE: &str = "USER_ATTRIBUTE_NOT_REPRESENTABLE";
 
+/// The payloads of a call, or of the items of its stream, are larger than a node carries.
+pub const PAYLOAD_TOO_LARGE: &str = "PAYLOAD_TOO_LARGE";
+
 /// A call asked a listener for an exchange pattern or a dispatch it cannot carry.
 pub const PATTERN_UNSUPPORTED: &str = "PATTERN_UNSUPPORTED";
 

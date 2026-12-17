@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::attachments::{Attachment, Finished};
+use ostrel_proto::detail_code::PAYLOAD_TOO_LARGE;
 use ostrel_proto::ostrel::gateway::v1::{
     Accepted, BranchResult, Credits, Final, InvokeServerFrame, Item, Keepalive, Moved, Outcome,
-    Progress, invoke_server_frame::Frame,
+    OutcomeCode, Progress, invoke_server_frame::Frame,
 };
 
 pub use ostrel_core::wire_time::{timestamp, wire_duration};
@@ -56,12 +57,42 @@ pub fn final_outcome(outcome: Outcome, response: &[u8]) -> InvokeServerFrame {
 }
 
 /// The last frame of a call that finished: its outcome, its response and the branches of a Broadcast.
+///
+/// The branches of a Broadcast answer in one frame, each bounded by `caps.max_response_bytes` and together by
+/// nothing, so a frame that would pass `largest`, the largest message of the listener, is not sent: the call ends
+/// `RESPONDER_FAILED/PAYLOAD_TOO_LARGE`, with the outcome of each of its branches and no payload, instead of the
+/// transport failing the stream with no word of how the call ended.
 pub fn finished_frame(finished: Finished, largest: usize) -> InvokeServerFrame {
-    let _ = largest;
-    frame(Frame::Final(Final {
-        outcome: Some(finished.outcome),
+    let whole = frame(Frame::Final(Final {
+        outcome: Some(finished.outcome.clone()),
         payload: finished.response.to_vec(),
-        branches: finished.branches,
+        branches: finished.branches.clone(),
+    }));
+    if finished.branches.is_empty() || prost::Message::encoded_len(&whole) <= largest {
+        return whole;
+    }
+    let outcome = Outcome {
+        code: OutcomeCode::ResponderFailed.into(),
+        executed: finished.outcome.executed,
+        detail:
+            "the answers of the branches together do not fit the largest message of the listener"
+                .to_owned(),
+        detail_code: PAYLOAD_TOO_LARGE.to_owned(),
+        attempts: finished.outcome.attempts,
+        call_id: finished.outcome.call_id,
+        ..Outcome::default()
+    };
+    frame(Frame::Final(Final {
+        outcome: Some(outcome),
+        payload: Vec::new(),
+        branches: finished
+            .branches
+            .into_iter()
+            .map(|branch| BranchResult {
+                payload: Vec::new(),
+                ..branch
+            })
+            .collect(),
     }))
 }
 
