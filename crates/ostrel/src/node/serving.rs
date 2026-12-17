@@ -25,7 +25,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tower::Service as _;
 
 use super::drain::Switch;
-use super::tls::Reloadable;
+use super::tls::{Reload, Reloadable};
 
 /// An address a node could not take, which is a start it must abort.
 #[derive(Debug, thiserror::Error)]
@@ -501,7 +501,7 @@ pub(super) async fn serving(
             () = &mut reload_due => {
                 reload_due = Box::pin(reload_wait(clock, reloading.is_some()));
                 if let Some(tls) = &reloading {
-                    begin_look(tls.clone());
+                    drop(begin_look(tls.clone()));
                 }
                 continue;
             }
@@ -591,11 +591,15 @@ async fn reload_wait(clock: &dyn Clock, reloads: bool) {
 /// Begins a look at the TLS files of a port on a blocking thread, so that a read that stalls holds up the look and
 /// never an accept. The wait for the next look is made at once, and a look that is still going on is not begun
 /// again. The look says what it refused on the subscriber of the task that began it.
-fn begin_look(tls: Reloadable) {
+fn begin_look(tls: Reloadable) -> tokio::task::JoinHandle<Option<Reload>> {
+    on_blocking_thread(move || tls.reload_unless_going_on())
+}
+
+fn on_blocking_thread(
+    look: impl FnOnce() -> Option<Reload> + Send + 'static,
+) -> tokio::task::JoinHandle<Option<Reload>> {
     let logging = tracing::dispatcher::get_default(Clone::clone);
-    drop(tokio::task::spawn_blocking(move || {
-        tracing::dispatcher::with_default(&logging, || tls.reload_unless_going_on())
-    }));
+    tokio::task::spawn_blocking(move || tracing::dispatcher::with_default(&logging, look))
 }
 
 /// How the connections of a port speak HTTP: the streams HTTP/2 allows, the PING that ends a silent peer and

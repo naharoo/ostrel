@@ -184,10 +184,14 @@ impl Reloadable {
     /// As [`Reloadable::reload`], unless a look is going on already: that one is not looked over, and none is begun
     /// behind a read that does not end.
     pub fn reload_unless_going_on(&self) -> Option<Reload> {
+        self.unless_going_on(|| self.look())
+    }
+
+    fn unless_going_on(&self, look: impl FnOnce() -> Reload) -> Option<Reload> {
         if self.shared.looking.swap(true, Ordering::AcqRel) {
             return None;
         }
-        let looked = self.look();
+        let looked = look();
         self.shared.looking.store(false, Ordering::Release);
         let _before = self.shared.looks.fetch_add(1, Ordering::AcqRel);
         Some(looked)

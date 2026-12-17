@@ -2546,6 +2546,45 @@ async fn a_look_at_the_files_that_is_held_open_and_ends_in_material_that_does_no
     rotating.node.finish().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_is_not_begun_while_one_is_still_going_on_and_is_again_once_it_ended() {
+    let rotating = Rotating::start().await;
+    let held = rotating.hold_the_next_look().await;
+    let looked = rotating.reloadable.looks();
+
+    let second = tokio::time::timeout(PATIENCE, begin_look(rotating.reloadable.clone()))
+        .await
+        .expect("a look that is going on is not waited behind")
+        .expect("the thread of the look ends");
+
+    assert_eq!(second, None);
+    assert_eq!(rotating.reloadable.looks(), looked);
+    rotating.end_the_look(held, rotating.served.as_bytes());
+    until_looks(&rotating.reloadable, looked + 1).await;
+    let third = tokio::time::timeout(PATIENCE, begin_look(rotating.reloadable.clone()))
+        .await
+        .expect("the look ends")
+        .expect("the thread of the look ends");
+    assert!(third.is_some());
+    assert_eq!(rotating.reloadable.looks(), looked + 2);
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn a_look_that_panics_is_said_in_the_log_and_ends_as_no_look() {
+    let (logs, _guard) = logging();
+
+    let ended = on_blocking_thread(|| panic!("the read of the files blew up")).await;
+
+    assert_eq!(ended.expect("the panic does not reach the task"), None);
+    let text = logs.text();
+    assert!(text.contains("ERROR"), "{text}");
+    assert!(
+        text.contains("a look at the TLS files of a port panicked"),
+        "{text}"
+    );
+}
+
 #[tokio::test]
 async fn material_that_cannot_be_loaded_keeps_the_old_material_serving_and_says_so_once() {
     let rotating = Rotating::start().await;
