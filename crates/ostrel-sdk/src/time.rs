@@ -133,6 +133,8 @@ pub mod waits {
     pub const SESSION_HEARTBEAT: Wait = Wait::named("sdk-session-heartbeat");
     /// The gap before a handler's next progress report is sent.
     pub const SESSION_PROGRESS: Wait = Wait::named("sdk-session-progress");
+    /// The backoff before a result the node asked for again is sent again.
+    pub const SESSION_RESULT_RETRY: Wait = Wait::named("sdk-session-result-retry");
     /// The drain timeout of a registration.
     pub const SESSION_DRAIN: Wait = Wait::named("sdk-session-drain");
     /// A drained Session waiting for the node to end its side.

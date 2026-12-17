@@ -599,7 +599,7 @@ impl Responder {
                 without_a_frame: silent,
             }));
         }
-        self.attempts.retry_due();
+        self.attempts.retry_due(self.gateway.time().now());
         live.link
             .send(frames::heartbeat(&self.attempts.in_flight()))
     }

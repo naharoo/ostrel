@@ -733,37 +733,6 @@ async fn an_attempt_the_node_says_is_gone_reaches_the_handler_and_its_result_is_
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_result_the_node_asks_for_again_is_sent_again_at_the_next_heartbeat_until_it_is_accepted()
-{
-    let node = FakeNode::new();
-    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
-    let mut session = node.session().await;
-    session.established().await;
-    session.send(invocation(CALL, 1, CREATE, b"one")).await;
-    let first = session.result().await;
-
-    session.send(result_ack(CALL, 1, false, true)).await;
-    settled().await;
-    assert_eq!(session.written(), Vec::new(), "not at once");
-    let beat = session.heartbeat().await;
-    let again = session.result().await;
-    session.send(result_ack(CALL, 1, false, true)).await;
-    session.send(heartbeat_ack(vec![])).await;
-    session.heartbeat().await;
-    let third = session.result().await;
-    session.send(result_ack(CALL, 1, true, false)).await;
-
-    assert_eq!(
-        beat.in_flight.len(),
-        1,
-        "the attempt is still listed in flight"
-    );
-    assert_eq!(again, first);
-    assert_eq!(third, first);
-    assert_eq!(session.grant().await.n, 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_result_is_not_sent_again_once_the_node_says_its_attempt_is_gone() {
     let node = FakeNode::new();
     let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
@@ -772,8 +741,8 @@ async fn a_result_is_not_sent_again_once_the_node_says_its_attempt_is_gone() {
     session.send(invocation(CALL, 1, CREATE, b"one")).await;
     session.result().await;
     session.send(result_ack(CALL, 1, false, true)).await;
-    session.heartbeat().await;
     session.result().await;
+    session.heartbeat().await;
 
     session.send(heartbeat_ack(vec![gone_state(CALL, 1)])).await;
     assert_eq!(
@@ -3937,6 +3906,59 @@ mod on_a_time_source {
 
         assert_eq!(session.hello().await.protocol, "ostrel.gateway.v1");
         assert_eq!(node.tokens().len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_the_node_asks_for_again_is_sent_again_after_a_backoff_that_doubles_and_not_at_the_next_heartbeat()
+     {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let _running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut session = node.session().await;
+        session
+            .established_with(welcome_with_lease(secs(3_600)))
+            .await;
+        session.send(invocation(CALL, 1, CREATE, b"one")).await;
+        let first = within_real_time("the result", session.result()).await;
+
+        session.send(result_ack(CALL, 1, false, true)).await;
+        within_real_time(
+            "the first backoff asleep",
+            manual.until_asleep(waits::SESSION_RESULT_RETRY, 1),
+        )
+        .await;
+        assert_eq!(
+            manual.due(waits::SESSION_RESULT_RETRY),
+            vec![Moment::START + Duration::from_millis(100)]
+        );
+        manual.advance(Duration::from_millis(100).saturating_sub(Duration::from_nanos(1)));
+        settled().await;
+        assert_eq!(session.written(), Vec::new(), "not before the backoff");
+        manual.advance(Duration::from_nanos(1));
+        let again = within_real_time("the result again", session.result()).await;
+
+        session.send(result_ack(CALL, 1, false, true)).await;
+        within_real_time(
+            "the second backoff asleep",
+            manual.until_asleep(waits::SESSION_RESULT_RETRY, 1),
+        )
+        .await;
+        assert_eq!(
+            manual.due(waits::SESSION_RESULT_RETRY),
+            vec![Moment::START + Duration::from_millis(300)],
+            "the second backoff is twice the first, counted from the second ask"
+        );
+        manual.advance(Duration::from_millis(200));
+        let third = within_real_time("the result a third time", session.result()).await;
+        session.send(result_ack(CALL, 1, true, false)).await;
+
+        assert_eq!(again, first);
+        assert_eq!(third, first);
+        assert_eq!(session.grant().await.n, 1);
     }
 }
 

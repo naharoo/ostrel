@@ -94,6 +94,8 @@ pub(crate) struct Attempts {
     by_task: HashMap<Id, AttemptRef>,
     progress_wake: Arc<Notify>,
     time: Time,
+    /// The longest a result the node asked for again waits to be sent.
+    resend_cap: Duration,
 }
 
 fn stop_with(stop: &watch::Sender<Option<Cancelled>>, why: Cancelled) {
@@ -153,6 +155,7 @@ impl Attempts {
             by_task: HashMap::new(),
             progress_wake: Arc::new(Notify::new()),
             time,
+            resend_cap: Duration::from_secs(10),
         }
     }
 
@@ -459,8 +462,19 @@ impl Attempts {
         }
     }
 
-    /// Makes due the results the node asked for again.
-    pub(crate) fn retry_due(&mut self) {
+    /// Keeps the backoff of a result the node asks for again within `cap`, which is the interval of the Session's
+    /// heartbeat.
+    pub(crate) fn resend_within(&mut self, cap: Duration) {
+        self.resend_cap = cap;
+    }
+
+    /// When the earliest result the node asked for again is due.
+    pub(crate) fn next_retry_due(&self) -> Option<Moment> {
+        None
+    }
+
+    /// Makes due the results the node asked for again whose backoff has passed at `now`.
+    pub(crate) fn retry_due(&mut self, _now: Moment) {
         for entry in self.running.values_mut() {
             if let State::Reported { delivery, .. } = &mut entry.state
                 && matches!(delivery, Delivery::Retry)
