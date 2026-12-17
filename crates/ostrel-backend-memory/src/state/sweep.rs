@@ -17,7 +17,11 @@ impl State {
             SweepKind::Registrations => self.sweep_registrations(batch, now),
             SweepKind::Nodes => self.nodes.sweep(now, batch),
             SweepKind::Revisions => count(self.contracts.sweep(now, batch_size(batch))),
-            SweepKind::Dedup => self.dedup.sweep(now, batch),
+            SweepKind::Dedup => {
+                let calls = &self.calls;
+                self.dedup
+                    .sweep(now, batch, |held| calls.live(held, now).is_some())
+            }
             SweepKind::Quotas => {
                 let calls = &self.calls;
                 self.quotas

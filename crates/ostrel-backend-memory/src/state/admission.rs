@@ -112,7 +112,13 @@ impl State {
         if let Some(terms) = snapshot.dedup {
             terms.expiry(now, now).map_err(AdmitError::DedupWindow)?;
         }
-        let Some(held) = self.dedup.record(&RecordKey::of(&call.op, &spec), now) else {
+        let calls = &self.calls;
+        let Some(held) = self
+            .dedup
+            .record(&RecordKey::of(&call.op, &spec), now, |held| {
+                calls.live(held, now).is_some()
+            })
+        else {
             return Ok(Claim::Holds(spec));
         };
         let call_id = held.call_id;

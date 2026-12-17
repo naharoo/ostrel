@@ -140,11 +140,21 @@ impl Backend for MemoryBackend {
         expect_seq: Seq,
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
-        let mut state = self.lock()?;
-        let _ = ops;
-        let put = state.contracts.delete(package, expect_seq)?;
-        publish_contract_change(&mut state, put);
-        Ok(ContractDeletion::Decided(put))
+        let (mut state, now) = self.lock_at_now()?;
+        let state = &mut *state;
+        let deletion = state.contracts.delete(package, expect_seq, || {
+            let calls = state.calls.in_flight_by_op(now);
+            ops.iter()
+                .filter(|op| {
+                    calls.contains_key(*op) || !state.membership.members(op, now).is_empty()
+                })
+                .cloned()
+                .collect()
+        })?;
+        if let ContractDeletion::Decided(put) = &deletion {
+            publish_contract_change(state, *put);
+        }
+        Ok(deletion)
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -222,9 +232,14 @@ impl Backend for MemoryBackend {
 
     async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         let (mut state, now) = self.lock_at_now()?;
-        let ops = state.membership.deregister(reg_id, now).unwrap_or_default();
-        publish_membership_change(&mut state, ops);
-        Ok(Deregistration::Removed)
+        let removed = state.membership.deregister(reg_id, now);
+        let answer = if removed.is_some() {
+            Deregistration::Removed
+        } else {
+            Deregistration::Absent
+        };
+        publish_membership_change(&mut state, removed.unwrap_or_default());
+        Ok(answer)
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
@@ -309,7 +324,11 @@ impl Backend for MemoryBackend {
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
         let (state, now) = self.lock_at_now()?;
-        Ok(state.dedup.record(&RecordKey::named(op, scope, key), now))
+        Ok(state
+            .dedup
+            .record(&RecordKey::named(op, scope, key), now, |held| {
+                state.calls.live(held, now).is_some()
+            }))
     }
 
     async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {

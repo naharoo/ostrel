@@ -131,7 +131,9 @@ fn deleting_an_unknown_contract_is_an_error_naming_it() {
     let mut contracts = ContractsState::default();
     let billing = package("acme.billing.v1");
 
-    let error = contracts.delete(&billing, seq(0)).unwrap_err();
+    let error = contracts
+        .delete(&billing, seq(0), BTreeSet::new)
+        .unwrap_err();
 
     assert_eq!(
         error,
@@ -182,7 +184,11 @@ fn a_deletion_past_the_largest_sequence_fails_and_keeps_the_revisions() {
     contracts.seq = Seq::from(u64::MAX);
 
     let error = contracts
-        .delete(&package("acme.orders.v1"), Seq::from(u64::MAX))
+        .delete(
+            &package("acme.orders.v1"),
+            Seq::from(u64::MAX),
+            BTreeSet::new,
+        )
         .unwrap_err();
 
     assert_eq!(error, ContractsError::SeqExhausted);
@@ -252,10 +258,10 @@ fn deleting_keeps_the_last_revision_number_for_the_next_push() {
         .unwrap();
 
     let deleted = contracts
-        .delete(&package("acme.orders.v1"), seq(2))
+        .delete(&package("acme.orders.v1"), seq(2), BTreeSet::new)
         .unwrap();
     let again = contracts
-        .delete(&package("acme.orders.v1"), seq(0))
+        .delete(&package("acme.orders.v1"), seq(0), BTreeSet::new)
         .unwrap();
     let pushed = contracts
         .put_revision(write("acme.orders.v1", "two"), seq(3), ts(1))
@@ -263,12 +269,15 @@ fn deleting_keeps_the_last_revision_number_for_the_next_push() {
 
     assert_eq!(
         deleted,
-        PutRevision::Written {
+        ContractDeletion::Decided(PutRevision::Written {
             seq: seq(3),
             revision: rev(2)
-        }
+        })
     );
-    assert_eq!(again, PutRevision::Unchanged { revision: rev(2) });
+    assert_eq!(
+        again,
+        ContractDeletion::Decided(PutRevision::Unchanged { revision: rev(2) })
+    );
     assert_eq!(
         pushed,
         PutRevision::Written {
@@ -286,8 +295,10 @@ fn deleting_at_another_sequence_is_a_mismatch_and_keeps_the_revisions() {
         .unwrap();
 
     assert_eq!(
-        contracts.delete(&package("acme.orders.v1"), seq(0)),
-        Ok(PutRevision::SeqMismatch { current: seq(1) })
+        contracts.delete(&package("acme.orders.v1"), seq(0), BTreeSet::new),
+        Ok(ContractDeletion::Decided(PutRevision::SeqMismatch {
+            current: seq(1)
+        }))
     );
     assert!(
         contracts
@@ -306,7 +317,7 @@ fn changes_list_contracts_in_the_order_of_their_last_change_with_deletions() {
         .put_revision(write("acme.billing.v1", "one"), seq(1), ts(1))
         .unwrap();
     contracts
-        .delete(&package("acme.orders.v1"), seq(2))
+        .delete(&package("acme.orders.v1"), seq(2), BTreeSet::new)
         .unwrap();
 
     let changes = contracts.changes(seq(0));
@@ -432,8 +443,54 @@ fn a_sweep_of_a_deleted_contract_deletes_nothing() {
     pushed(&mut contracts, "acme.orders.v1", &["one", "two"]);
     let current = contracts.changes(Seq::ZERO).seq;
     contracts
-        .delete(&package("acme.orders.v1"), current)
+        .delete(&package("acme.orders.v1"), current, BTreeSet::new)
         .unwrap();
 
     assert_eq!(contracts.sweep(ts(10_000), 10), 0);
+}
+
+fn op_of(text: &str) -> OpId {
+    text.parse().unwrap()
+}
+
+#[test]
+fn use_is_asked_only_of_a_deletion_that_would_be_written_and_the_ops_it_names_refuse_it() {
+    let mut contracts = ContractsState::default();
+    contracts
+        .put_revision(write("acme.orders.v1", "one"), seq(0), ts(1))
+        .unwrap();
+    let busy = BTreeSet::from([op_of("acme.orders.v1.Orders/Create")]);
+    let asked = std::cell::Cell::new(0);
+    let in_use = || {
+        asked.set(asked.get() + 1);
+        busy.clone()
+    };
+
+    let stale = contracts
+        .delete(&package("acme.orders.v1"), seq(0), in_use)
+        .unwrap();
+    let refused = contracts
+        .delete(&package("acme.orders.v1"), seq(1), in_use)
+        .unwrap();
+
+    assert_eq!(
+        stale,
+        ContractDeletion::Decided(PutRevision::SeqMismatch { current: seq(1) })
+    );
+    assert_eq!(refused, ContractDeletion::InUse { ops: busy });
+    assert_eq!(
+        asked.get(),
+        1,
+        "only the deletion that would be written asks"
+    );
+    assert_eq!(
+        contracts.revisions(&package("acme.orders.v1")).len(),
+        1,
+        "a refusal deletes nothing"
+    );
+    assert_eq!(
+        contracts.changes(seq(0)).seq,
+        seq(1),
+        "and does not move the sequence"
+    );
 }

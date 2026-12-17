@@ -58,6 +58,11 @@ impl StoredRecord {
     fn is_live(&self, now: Ts) -> bool {
         self.expires_at.is_none_or(|expires_at| expires_at > now)
     }
+
+    /// Whether the record is `IN_FLIGHT` for a call whose record is gone, as after a failover that lost it.
+    fn is_orphaned(&self, call_lives: &impl Fn(&CallId) -> bool) -> bool {
+        self.state == DedupRecordState::InFlight && !call_lives(&self.call_id)
+    }
 }
 
 /// The answer an `admit` that attached or conflicted gave, kept to replay it for the same call id.
@@ -76,11 +81,17 @@ pub(crate) struct DedupState {
 }
 
 impl DedupState {
-    /// The record under `key`, unless it has expired by `now`.
-    pub(crate) fn record(&self, key: &RecordKey, now: Ts) -> Option<DedupRecord> {
+    /// The record under `key`, unless it has expired by `now` or is `IN_FLIGHT` for a call that `call_lives` does
+    /// not know.
+    pub(crate) fn record(
+        &self,
+        key: &RecordKey,
+        now: Ts,
+        call_lives: impl Fn(&CallId) -> bool,
+    ) -> Option<DedupRecord> {
         self.records
             .get(key)
-            .filter(|record| record.is_live(now))
+            .filter(|record| record.is_live(now) && !record.is_orphaned(&call_lives))
             .map(|record| DedupRecord {
                 call_id: record.call_id,
                 request_hash: record.request_hash,
@@ -168,13 +179,19 @@ impl DedupState {
         );
     }
 
-    /// Deletes up to `batch` expired completed records and answers; how many it deleted.
-    pub(crate) fn sweep(&mut self, now: Ts, batch: NonZeroU32) -> u64 {
+    /// Deletes up to `batch` expired completed records, `IN_FLIGHT` records of calls that `call_lives` does not
+    /// know, and answers; how many it deleted.
+    pub(crate) fn sweep(
+        &mut self,
+        now: Ts,
+        batch: NonZeroU32,
+        call_lives: impl Fn(&CallId) -> bool,
+    ) -> u64 {
         let limit = batch_size(batch);
         let records: Vec<RecordKey> = self
             .records
             .iter()
-            .filter(|(_, record)| !record.is_live(now))
+            .filter(|(_, record)| !record.is_live(now) || record.is_orphaned(&call_lives))
             .map(|(key, _)| key.clone())
             .take(limit)
             .collect();

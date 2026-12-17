@@ -7,6 +7,11 @@ use ostrel_proto::identifiers::CallId;
 use super::*;
 use crate::state::test_support::{DEDUP_KEY, DEDUP_SCOPE, create, idempotent_call, op, ts};
 
+/// Every call lives.
+fn alive(_call_id: &CallId) -> bool {
+    true
+}
+
 fn batch(size: u32) -> NonZeroU32 {
     NonZeroU32::new(size).unwrap()
 }
@@ -64,7 +69,7 @@ fn a_record_is_named_by_its_op_its_scope_and_its_key() {
 fn a_key_nobody_claimed_has_no_record() {
     let state = DedupState::default();
 
-    assert_eq!(state.record(&key(), ts(0)), None);
+    assert_eq!(state.record(&key(), ts(0), alive), None);
 }
 
 #[test]
@@ -79,8 +84,8 @@ fn a_claimed_key_has_an_in_flight_record_that_never_expires_by_time() {
         admitted_at: ts(10),
         expires_at: None,
     });
-    assert_eq!(state.record(&key(), ts(10)), expected);
-    assert_eq!(state.record(&key(), ts(i64::MAX / 2)), expected);
+    assert_eq!(state.record(&key(), ts(10), alive), expected);
+    assert_eq!(state.record(&key(), ts(i64::MAX / 2), alive), expected);
 }
 
 #[test]
@@ -101,9 +106,9 @@ fn a_completed_record_is_live_until_its_expiry_and_absent_from_it_on() {
         admitted_at: ts(10),
         expires_at: Some(ts(500)),
     });
-    assert_eq!(state.record(&key(), ts(499)), completed);
-    assert_eq!(state.record(&key(), ts(500)), None);
-    assert_eq!(state.record(&key(), ts(501)), None);
+    assert_eq!(state.record(&key(), ts(499), alive), completed);
+    assert_eq!(state.record(&key(), ts(500), alive), None);
+    assert_eq!(state.record(&key(), ts(501), alive), None);
 }
 
 #[test]
@@ -118,7 +123,9 @@ fn a_completed_record_remembers_that_its_result_was_not_cached() {
     ));
 
     assert_eq!(
-        state.record(&key(), ts(20)).map(|record| record.state),
+        state
+            .record(&key(), ts(20), alive)
+            .map(|record| record.state),
         Some(DedupRecordState::Completed { cached: false })
     );
 }
@@ -130,7 +137,7 @@ fn releasing_a_record_deletes_it_so_the_key_is_free() {
 
     state.settle(&settlement(call_id, RecordEffect::Release, 500));
 
-    assert_eq!(state.record(&key(), ts(20)), None);
+    assert_eq!(state.record(&key(), ts(20), alive), None);
 }
 
 #[test]
@@ -147,7 +154,7 @@ fn a_settlement_of_a_call_that_does_not_own_the_record_changes_nothing() {
 
     assert_eq!(
         state
-            .record(&key(), ts(20))
+            .record(&key(), ts(20), alive)
             .map(|record| (record.call_id, record.state)),
         Some((owner, DedupRecordState::InFlight))
     );
@@ -172,7 +179,7 @@ fn a_settlement_of_a_record_that_is_no_longer_in_flight_changes_nothing() {
 
     assert_eq!(
         state
-            .record(&key(), ts(20))
+            .record(&key(), ts(20), alive)
             .map(|record| (record.state, record.expires_at)),
         Some((DedupRecordState::Completed { cached: true }, Some(ts(500))))
     );
@@ -184,7 +191,7 @@ fn a_settlement_of_an_unknown_key_changes_nothing() {
 
     state.settle(&settlement(CallId::generate(), RecordEffect::Release, 500));
 
-    assert_eq!(state.record(&key(), ts(20)), None);
+    assert_eq!(state.record(&key(), ts(20), alive), None);
 }
 
 #[test]
@@ -201,7 +208,7 @@ fn claiming_a_key_whose_record_expired_replaces_it() {
     state.claim(key(), second, [2; 32], ts(500));
 
     assert_eq!(
-        state.record(&key(), ts(500)).map(|record| (
+        state.record(&key(), ts(500), alive).map(|record| (
             record.call_id,
             record.request_hash,
             record.admitted_at
@@ -320,18 +327,26 @@ fn sweeping_deletes_expired_completed_records_and_expired_answers_up_to_the_batc
     let call = idempotent_call(&create(), ts(400), 1);
     state.remember(&call, &attached(call_id));
 
-    assert_eq!(state.sweep(ts(399), batch(10)), 0, "nothing has expired");
     assert_eq!(
-        state.sweep(ts(500), batch(1)),
+        state.sweep(ts(399), batch(10), alive),
+        0,
+        "nothing has expired"
+    );
+    assert_eq!(
+        state.sweep(ts(500), batch(1), alive),
         1,
         "a sweep stops at its batch"
     );
     assert_eq!(
-        state.sweep(ts(500), batch(10)),
+        state.sweep(ts(500), batch(10), alive),
         1,
         "and the next takes the rest"
     );
-    assert_eq!(state.sweep(ts(500), batch(10)), 0, "there is nothing more");
+    assert_eq!(
+        state.sweep(ts(500), batch(10), alive),
+        0,
+        "there is nothing more"
+    );
 }
 
 #[test]
@@ -339,6 +354,83 @@ fn sweeping_never_deletes_an_in_flight_record() {
     let mut state = DedupState::default();
     claimed(&mut state, 1);
 
-    assert_eq!(state.sweep(ts(i64::MAX / 2), batch(10)), 0);
-    assert!(state.record(&key(), ts(i64::MAX / 2)).is_some());
+    assert_eq!(state.sweep(ts(i64::MAX / 2), batch(10), alive), 0);
+    assert!(state.record(&key(), ts(i64::MAX / 2), alive).is_some());
+}
+
+fn only(call_id: CallId) -> impl Fn(&CallId) -> bool {
+    move |asked| *asked == call_id
+}
+
+#[test]
+fn an_in_flight_record_of_a_call_that_is_gone_reads_as_absent_and_a_completed_one_does_not() {
+    let mut state = DedupState::default();
+    let owner = claimed(&mut state, 1);
+
+    assert_eq!(
+        state
+            .record(&key(), ts(20), only(owner))
+            .map(|record| record.call_id),
+        Some(owner),
+        "its call lives"
+    );
+    assert_eq!(
+        state.record(&key(), ts(20), only(CallId::generate())),
+        None,
+        "its call is gone"
+    );
+
+    state.settle(&settlement(
+        owner,
+        RecordEffect::Complete { cached: true },
+        500,
+    ));
+
+    assert_eq!(
+        state
+            .record(&key(), ts(20), only(CallId::generate()))
+            .map(|record| record.state),
+        Some(DedupRecordState::Completed { cached: true }),
+        "a completed record outlives the record of its call"
+    );
+}
+
+#[test]
+fn a_sweep_deletes_the_in_flight_records_of_calls_that_are_gone_up_to_its_batch_and_no_other() {
+    let mut state = DedupState::default();
+    let lives = CallId::generate();
+    let kept = RecordKey::named(&create(), DEDUP_SCOPE, "kept");
+    state.claim(kept.clone(), lives, [1; 32], ts(10));
+    for number in 0..3 {
+        state.claim(
+            RecordKey::named(&create(), DEDUP_SCOPE, &format!("gone-{number}")),
+            CallId::generate(),
+            [2; 32],
+            ts(10),
+        );
+    }
+
+    assert_eq!(state.sweep(ts(20), batch(2), only(lives)), 2);
+    assert_eq!(state.sweep(ts(20), batch(2), only(lives)), 1);
+    assert_eq!(state.sweep(ts(20), batch(2), only(lives)), 0);
+    assert_eq!(
+        state
+            .record(&kept, ts(20), only(lives))
+            .map(|record| record.call_id),
+        Some(lives),
+        "the record of the call that lives stays"
+    );
+}
+
+#[test]
+fn a_sweep_deletes_no_completed_record_for_the_loss_of_its_call() {
+    let mut state = DedupState::default();
+    let owner = claimed(&mut state, 1);
+    state.settle(&settlement(
+        owner,
+        RecordEffect::Complete { cached: true },
+        500,
+    ));
+
+    assert_eq!(state.sweep(ts(20), batch(10), only(CallId::generate())), 0);
 }

@@ -917,3 +917,40 @@ fn a_wait_expiry_takes_a_call_and_next_final() {
     );
     assert_eq!(state_of(&state, &call.call_id), Some(CallState::Waiting));
 }
+
+#[test]
+fn a_stream_interruption_with_an_empty_detail_code_is_refused_before_its_call_is_looked_up() {
+    let mut state = State::default();
+
+    assert_eq!(
+        state.resolve(
+            &of_call(
+                ResolveReason::StreamInterrupted {
+                    detail_code: Some(String::new())
+                },
+                CallId::generate(),
+                Next::Final
+            ),
+            ts(0)
+        ),
+        Err(ResolveError::EmptyDetailCode)
+    );
+}
+
+#[test]
+fn a_stream_interruption_names_its_detail_code_in_the_outcome_it_decides() {
+    assert_eq!(
+        StreamEnd::Interrupted {
+            detail_code: Some("SEQ_GAP".to_owned())
+        }
+        .outcome()
+        .detail_code,
+        "SEQ_GAP"
+    );
+    assert_eq!(
+        StreamEnd::Interrupted { detail_code: None }
+            .outcome()
+            .detail_code,
+        ""
+    );
+}

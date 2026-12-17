@@ -1,13 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    ContractChange, ContractChanges, PutRevision, Retention, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, Seq,
+    ContractChange, ContractChanges, ContractDeletion, PutRevision, Retention, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, Seq,
 };
-use ostrel_proto::identifiers::{ContractPackage, Ts};
+use ostrel_proto::identifiers::{ContractPackage, OpId, Ts};
 
 /// Contract revisions and the global contracts change sequence.
 #[derive(Debug)]
@@ -159,12 +159,14 @@ impl ContractsState {
     }
 
     /// A deleted contract is checked before the sequence, so a replayed deletion is unchanged rather than a
-    /// mismatch. `Written` names the revision that was latest.
+    /// mismatch, and the sequence before use: `in_use` is asked only for a deletion that would be written, and
+    /// the ops it names refuse it. `Written` names the revision that was latest.
     pub(crate) fn delete(
         &mut self,
         package: &ContractPackage,
         expect_seq: Seq,
-    ) -> Result<PutRevision, ContractsError> {
+        in_use: impl FnOnce() -> BTreeSet<OpId>,
+    ) -> Result<ContractDeletion, ContractsError> {
         let current = self.seq;
         let contract = self
             .contracts
@@ -173,19 +175,28 @@ impl ContractsState {
                 package: package.clone(),
             })?;
         if contract.revisions.is_empty() {
-            return Ok(PutRevision::Unchanged {
+            return Ok(ContractDeletion::Decided(PutRevision::Unchanged {
                 revision: contract.last_revision,
-            });
+            }));
         }
         if expect_seq != current {
-            return Ok(PutRevision::SeqMismatch { current });
+            return Ok(ContractDeletion::Decided(PutRevision::SeqMismatch {
+                current,
+            }));
+        }
+        let ops = in_use();
+        if !ops.is_empty() {
+            return Ok(ContractDeletion::InUse { ops });
         }
         let seq = next_seq(current)?;
         contract.revisions.clear();
         contract.changed_at = seq;
         let revision = contract.last_revision;
         self.seq = seq;
-        Ok(PutRevision::Written { seq, revision })
+        Ok(ContractDeletion::Decided(PutRevision::Written {
+            seq,
+            revision,
+        }))
     }
 
     /// A `since` ahead of the sequence means the caller saw changes this Backend no longer has, so it gets
