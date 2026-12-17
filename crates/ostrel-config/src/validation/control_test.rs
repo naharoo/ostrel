@@ -172,3 +172,70 @@ fn a_dev_node_serves_the_ui_with_no_public_url_because_it_asks_no_sign_in() {
         Ok(())
     );
 }
+
+fn with_ui(public_url: &str, redirect_path: &str) -> crate::ClusterConfig {
+    with_control_auth(
+        &format!(
+            "  ui: {{ issuer: corp, client_id: ostrel-ui, redirect_path: \"{redirect_path}\" }}\n"
+        ),
+        &format!("public_url: {public_url}\nsession: {{ cookie_key_env: OSTREL_COOKIE_KEY }}\n"),
+    )
+}
+
+#[test]
+fn a_plain_http_public_url_off_this_machine_is_refused_where_people_sign_in() {
+    for url in ["http://ostrel.corp:9090", "http://10.0.0.5", "http://[2001:db8::1]:7790"] {
+        assert_eq!(
+            violations(&with_ui(url, "/ui/auth/callback")),
+            violation("control.public_url", ViolationKind::PlainHttpOffThisMachine),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn a_public_url_on_this_machine_or_over_https_is_accepted_for_sign_in() {
+    for url in [
+        "http://localhost:7790",
+        "http://127.0.0.1:7790",
+        "http://[::1]:7790",
+        "https://ostrel.corp",
+    ] {
+        assert_eq!(violations(&with_ui(url, "/ui/auth/callback")), [], "{url}");
+    }
+}
+
+#[test]
+fn a_plain_http_public_url_is_accepted_where_no_one_signs_in() {
+    let config = with_control_auth("", "public_url: http://ostrel.corp:9090\nui: { enabled: false }\n");
+
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn a_callback_path_the_ui_cannot_take_is_refused() {
+    for path in [
+        "/ui/calls",
+        "/ui/",
+        "/ui/signin",
+        "/ui/contracts/check",
+        "/ui/assets/x.js",
+        "/ui/{id}",
+        "/ui/a*",
+        "/elsewhere",
+        "/ui/a?b",
+    ] {
+        assert_eq!(
+            violations(&with_ui("https://ostrel.corp", path)),
+            violation("auth.control.ui.redirect_path", ViolationKind::UnservableRedirectPath),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_callback_path_of_its_own_under_the_ui_is_accepted() {
+    for path in ["/ui/auth/callback", "/ui/oidc/return"] {
+        assert_eq!(violations(&with_ui("https://ostrel.corp", path)), [], "{path}");
+    }
+}

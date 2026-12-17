@@ -93,6 +93,14 @@ pub enum ViolationKind {
     #[error("must be an absolute http:// or https:// URL")]
     InvalidUrl,
     #[error(
+        "is plain http on an address that is not this machine: the session cookie would travel in the clear and carry neither `Secure` nor the `__Host-` prefix; use https"
+    )]
+    PlainHttpOffThisMachine,
+    #[error(
+        "is not a path the UI can take as its callback: it must begin with `/ui/`, hold no `{{`, `}}`, `*`, `?` or `#`, and not be a page, an action or an asset the UI serves already"
+    )]
+    UnservableRedirectPath,
+    #[error(
         "must not carry credentials (`user:password@`): a secret is read from an `_env` or `_file` key, and a URL that is not one is shown in the effective config"
     )]
     CarriesCredentials,
