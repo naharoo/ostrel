@@ -749,3 +749,138 @@ async fn a_cancel_whose_client_went_away_still_has_its_tool_call_recorded() {
     .await
     .expect("the record of the call is written though its client went away");
 }
+
+#[tokio::test]
+async fn each_tool_a_role_lacks_is_refused_by_its_route_and_audited_as_denied() {
+    for (tool, arguments, role, token) in [
+        (
+            "get_dedup_record",
+            json!({"op": "acme.orders.v1.Orders/Create", "scope": "s", "key": "k"}),
+            "viewer",
+            viewer_token(),
+        ),
+        ("get_config", json!({}), "operator", operator_token()),
+        ("list_audit", json!({}), "viewer", viewer_token()),
+        ("list_audit", json!({}), "operator", operator_token()),
+    ] {
+        let app = nothing_to_reach();
+        let log = CapturedLog::default();
+        let _guard = log.guard();
+
+        let reply = call_tool(&app, &token, tool, arguments).await;
+
+        let result = result_of(&reply);
+        assert_eq!(result["isError"], json!(true), "{tool} as {role}");
+        assert!(
+            text_of(&result).starts_with("403"),
+            "{tool} as {role}: {}",
+            text_of(&result)
+        );
+        let records = recorded_tool_calls(&log);
+        assert_eq!(records.len(), 1, "{tool} as {role}");
+        assert!(
+            records[0].contains("outcome=denied "),
+            "{tool} as {role}: {}",
+            records[0]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_id_that_carries_a_path_or_a_query_reaches_only_the_route_the_tool_names() {
+    let app = nothing_to_reach();
+    let log = CapturedLog::default();
+    let _guard = log.guard();
+
+    for (tool, arguments) in [
+        ("get_call", json!({"call_id": "x/payload"})),
+        ("get_call", json!({"call_id": "../ops"})),
+        ("get_contract", json!({"package": "a?x=1&y"})),
+        ("get_contract", json!({"package": "a/revisions/1"})),
+        ("get_op_policy", json!({"op": "a/../../config"})),
+    ] {
+        let reply = call_tool(&app, &viewer_token(), tool, arguments.clone()).await;
+
+        let result = result_of(&reply);
+        assert_eq!(result["isError"], json!(true), "{tool} {arguments}");
+        assert!(
+            text_of(&result).starts_with("404"),
+            "{tool} {arguments}: {}",
+            text_of(&result)
+        );
+    }
+    assert_eq!(recorded_tool_calls(&log).len(), 5);
+}
+
+async fn post_raw(
+    app: &Router,
+    method: Method,
+    headers: &[(&str, String)],
+    body: Option<Value>,
+) -> Reply {
+    let mut all = vec![
+        ("content-type", "application/json".to_owned()),
+        ("accept", "application/json, text/event-stream".to_owned()),
+        ("host", "ostrel.acme.example".to_owned()),
+        (
+            "authorization",
+            format!("Bearer {}", viewer_token().expose()),
+        ),
+    ];
+    all.extend(headers.iter().cloned());
+    send(app, method, "/mcp", &all, body, [10, 0, 0, 1]).await
+}
+
+#[tokio::test]
+async fn the_endpoint_has_no_session_and_no_stream() {
+    let app = nothing_to_reach();
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}});
+
+    let get = post_raw(&app, Method::GET, &[], None).await;
+    let delete = post_raw(&app, Method::DELETE, &[], None).await;
+    let with_session = post_raw(
+        &app,
+        Method::POST,
+        &[("mcp-session-id", "a-session-nobody-opened".to_owned())],
+        Some(list.clone()),
+    )
+    .await;
+    let plain = post_raw(&app, Method::POST, &[], Some(list)).await;
+
+    assert_eq!(get.status, StatusCode::METHOD_NOT_ALLOWED, "{}", get.body);
+    assert!(
+        delete.status.is_client_error(),
+        "DELETE {}: {}",
+        delete.status,
+        delete.body
+    );
+    assert_eq!(with_session.status, plain.status, "{}", with_session.body);
+    assert!(
+        plain.headers.get("mcp-session-id").is_none(),
+        "no session is opened: {:?}",
+        plain.headers
+    );
+}
+
+#[tokio::test]
+async fn a_batch_is_refused_and_a_notification_is_accepted_with_nothing_to_say() {
+    let app = nothing_to_reach();
+    let batch = json!([
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+    ]);
+    let notification = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+
+    let batched = post_raw(&app, Method::POST, &[], Some(batch)).await;
+    let notified = post_raw(&app, Method::POST, &[], Some(notification)).await;
+
+    assert!(
+        batched.status.is_client_error(),
+        "{}: {}",
+        batched.status,
+        batched.body
+    );
+    assert!(!batched.body.contains("\"tools\""), "{}", batched.body);
+    assert_eq!(notified.status, StatusCode::ACCEPTED, "{}", notified.body);
+    assert_eq!(notified.body, "");
+}
