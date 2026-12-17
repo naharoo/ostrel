@@ -633,7 +633,14 @@ impl<'a> AdmissionPipeline<'a> {
             plan,
             exchange_pattern: op.exchange_pattern,
             up_window: trail.opening.as_ref().and_then(StreamOpening::up_window),
-            up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
+            up_judge: up_judge_of(
+                &op,
+                request,
+                matches!(waits_on, WaitsOn::Joined(_)),
+                snapshot
+                    .log_payloads
+                    .then(|| call_log_context(&op, &caller, request, call_id, new_call.span_id)),
+            ),
             log_trace: log_trace_of(&request.trace, new_call.span_id),
             tenant: caller.tenant.clone(),
             encrypt_payloads: snapshot.encrypt_payloads,
@@ -1086,8 +1093,14 @@ fn checked_payload(
 }
 
 /// The judge of the items a caller sends after admission: none for a call that joined another or has no `up`
-/// channel; the first item the header carried is counted already.
-fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> Option<ItemJudge> {
+/// channel; the first item the header carried is counted already. An op that logs payloads has the judge write
+/// the first item it takes, in `log_context`: a header that carried item 1 had it written at admission.
+fn up_judge_of(
+    op: &ResolvedOp,
+    request: &AdmissionRequest,
+    attached: bool,
+    log_context: Option<CallLogContext>,
+) -> Option<ItemJudge> {
     if attached
         || !matches!(
             op.exchange_pattern,
@@ -1097,7 +1110,7 @@ fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> O
         return None;
     }
     let stream = &op.policy.stream;
-    Some(ItemJudge::new(
+    let judge = ItemJudge::new(
         ItemRules {
             max_item_bytes: stream.max_item_bytes.value.bytes(),
             max_items: stream.max_items.value.filter(|limit| *limit > 0),
@@ -1106,7 +1119,11 @@ fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> O
         },
         Sender::Caller,
         u64::from(carries_first_item(op.exchange_pattern, request)),
-    ))
+    );
+    Some(match log_context {
+        Some(context) => judge.logging_its_first_item(context),
+        None => judge,
+    })
 }
 
 /// The limits of how many attempts each group may run at once, from the policy snapshot.
@@ -1236,12 +1253,24 @@ fn log_request_payload(
     let Some(bytes) = &request.payload else {
         return;
     };
+    let context = call_log_context(op, caller, request, call_id, call_span);
+    log_payload(&context, line, bytes.len(), || shown(decoded, bytes.len()));
+}
+
+/// Where the lines about the payloads of a call this admission created are written: its call, op, caller and the
+/// call's trace.
+fn call_log_context(
+    op: &ResolvedOp,
+    caller: &Caller,
+    request: &AdmissionRequest,
+    call_id: CallId,
+    call_span: SpanId,
+) -> CallLogContext {
     let context = CallLogContext::of(call_id).op(&op.id).caller(caller);
-    let context = match log_trace_of(&request.trace, call_span) {
+    match log_trace_of(&request.trace, call_span) {
         Some(trace) => context.in_call_trace(&trace),
         None => context,
-    };
-    log_payload(&context, line, bytes.len(), || shown(decoded, bytes.len()));
+    }
 }
 
 /// The trace a call is stored in and the call's own span: none where the context the call is stored with is
