@@ -71,3 +71,36 @@ async fn a_dev_node_answers_a_read_tool_and_refuses_the_cancel_by_name() -> Test
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_cross_site_form_post_of_a_tool_call_to_a_dev_node_is_refused_and_asks_nothing() -> Test {
+    let node = DevNode::start(&node_binary()).await?;
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_calls", "arguments": {}}});
+
+    for content_type in [
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=x",
+    ] {
+        let answer = reqwest::Client::new()
+            .post(format!("{}/mcp", node.control_url()))
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", content_type)
+            .header("origin", "https://evil.example")
+            .body(call.to_string())
+            .send()
+            .await?;
+        let status = answer.status().as_u16();
+        let body = answer.text().await?;
+
+        assert!(
+            (400..500).contains(&status),
+            "{content_type}: {status} {body}"
+        );
+        assert!(
+            !body.contains("structuredContent"),
+            "{content_type}: {body}"
+        );
+    }
+    Ok(())
+}
