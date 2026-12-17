@@ -80,6 +80,10 @@ impl StreamableHttpClient for Http {
         Ok(StreamableHttpPostResponse::Json(parsed, session))
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the trait's method is async; a stateless server has no session to end"
+    )]
     async fn delete_session(
         &self,
         _uri: Arc<str>,
@@ -90,6 +94,10 @@ impl StreamableHttpClient for Http {
         Ok(())
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the trait's method is async; a stateless server has no stream to open"
+    )]
     async fn get_stream(
         &self,
         _uri: Arc<str>,

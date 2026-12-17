@@ -55,11 +55,12 @@ fn the_element_key_of_the_w3c_protocol_is_the_one_read() {
 #[test]
 fn the_vendored_axe_core_is_the_file_its_record_names() {
     let digest = ring::digest::digest(&ring::digest::SHA256, AXE_CORE.as_bytes());
-    let hex: String = digest
+    let pairs: Vec<String> = digest
         .as_ref()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
+    let hex = pairs.concat();
 
     assert_eq!(
         hex,

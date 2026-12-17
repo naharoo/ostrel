@@ -257,8 +257,9 @@ impl Rig {
             .await?
             .json()
             .await?;
-        Ok(answer["id_token"]
-            .as_str()
+        Ok(answer
+            .get("id_token")
+            .and_then(Value::as_str)
             .ok_or_else(|| format!("the issuer gave no ID token: {answer}"))?
             .to_owned())
     }
@@ -348,7 +349,7 @@ impl Rig {
                     .json()
                     .await
                     .ok()?;
-                let ops = answer["items"].as_array()?;
+                let ops = answer.get("items")?.as_array()?;
                 let serves = |package: &str| {
                     ops.iter().any(|op| {
                         op["op"]

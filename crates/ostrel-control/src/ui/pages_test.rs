@@ -1067,9 +1067,14 @@ async fn the_diff_page_tells_each_change_by_a_sign_the_kind_of_element_and_a_wor
 }
 
 #[tokio::test]
-async fn the_contracts_list_gives_each_contracts_content_hash_shortened_with_the_whole_in_a_tooltip() {
+async fn the_contracts_list_gives_each_contracts_content_hash_shortened_with_the_whole_in_a_tooltip()
+ {
     let page = viewer_page("/ui/contracts").await;
 
-    assert!(page.body.contains("<th scope=\"col\">Content hash</th>"), "{}", page.body);
+    assert!(
+        page.body.contains("<th scope=\"col\">Content hash</th>"),
+        "{}",
+        page.body
+    );
     assert!(page.body.contains("title=\"sha256:"), "{}", page.body);
 }

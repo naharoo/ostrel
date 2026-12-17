@@ -15,7 +15,12 @@ use ostrel_e2e::dev_node::DevNode;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::waiting_billing::waiting_for_a_responder;
 use ostrel_sdk::{CallHandle, Client, ClientId, ClientSecret, Config, Credentials, Endpoint};
-use serde_json::json;
+use serde_json::{Value, json};
+
+/// The member `key` of `value`, null where it has none.
+fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or(&Value::Null)
+}
 
 use crate::support::{BILLING_PACKAGE, Test, accepted, issue_call, node_binary};
 
@@ -334,15 +339,19 @@ mod actions {
     }
 }
 
-fn text_of(record: &serde_json::Value, pointer: &str) -> String {
+fn text_of(record: &Value, pointer: &str) -> String {
     record
         .pointer(pointer)
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in the order it happens: the login, the pages read and the cancel share one browser session"
+)]
 async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_sources_and_cancels_a_running_call()
 -> Test {
     use crate::ui_rig::Rig;
@@ -443,7 +452,7 @@ async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_so
     };
     assert_eq!(failure.code(), OutcomeCode::Cancelled);
     let admin = rig.bearer("admin").await?;
-    let audited: serde_json::Value = reqwest::Client::new()
+    let audited: Value = reqwest::Client::new()
         .get(format!(
             "{}/api/v1/audit?action=call.cancelled",
             rig.node.control_url()
@@ -469,6 +478,10 @@ async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_so
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in the order it happens: both calls are held open on the same cluster and browser session"
+)]
 async fn a_broadcast_call_shows_one_branch_per_group_and_a_streaming_call_shows_its_channels()
 -> Test {
     use crate::ui_rig::Rig;
@@ -530,7 +543,7 @@ async fn a_broadcast_call_shows_one_branch_per_group_and_a_streaming_call_shows_
         .await?;
     let stream_id = {
         let bearer = rig.bearer("viewer").await?;
-        let listed: serde_json::Value = reqwest::Client::new()
+        let listed: Value = reqwest::Client::new()
             .get(format!(
                 "{}/api/v1/calls?op={}&limit=5",
                 rig.node.control_url(),
@@ -692,37 +705,36 @@ mod a11y {
         for _ in 0..count + 3 {
             rig.browser.press_tab().await?;
             let mut stop = rig.browser.run(TAB_STOP, Vec::new()).await?;
-            if stop["tag"] == json!("body") {
+            if *member(&stop, "tag") == json!("body") {
                 break;
             }
-            if stop["outlined"] != json!(true) {
+            if *member(&stop, "outlined") != json!(true) {
                 let settled = ostrel_e2e::wait::until("the focus shown", GRACE / 10, || async {
                     let now = rig.browser.run(TAB_STOP, Vec::new()).await.ok()?;
-                    (now["outlined"] == json!(true)).then_some(now)
+                    (*member(&now, "outlined") == json!(true)).then_some(now)
                 })
                 .await;
                 if let Ok(now) = settled {
                     stop = now;
                 }
             }
-            let at = stop["at"].as_i64().unwrap_or(-1);
-            let named = format!("{} {:?}", stop["tag"], stop["name"]);
+            let at = member(&stop, "at").as_i64().unwrap_or(-1);
+            let named = format!("{} {:?}", member(&stop, "tag"), member(&stop, "name"));
             if at < 0 {
                 found.push(format!(
                     "{path}: focus rests on something the survey did not list: {named}"
                 ));
                 continue;
             }
-            if stop["outlined"] != json!(true) {
+            if *member(&stop, "outlined") != json!(true) {
                 found.push(format!("{path}: {named} shows no focus"));
             }
-            if !stop["tabindex"].is_null() && stop["tabindex"] != json!("0") {
+            if !member(&stop, "tabindex").is_null() && *member(&stop, "tabindex") != json!("0") {
                 found.push(format!("{path}: {named} has a tabindex of its own"));
             }
             visited.push(at);
         }
-        let first_pass: Vec<i64> = visited.iter().copied().take_while(|at| *at >= 0).collect();
-        let mut ordered = first_pass.clone();
+        let mut ordered: Vec<i64> = visited.iter().copied().take_while(|at| *at >= 0).collect();
         ordered.sort_unstable();
         ordered.dedup();
         for index in 0..i64::try_from(count)? {
@@ -732,7 +744,10 @@ mod a11y {
                 ));
             }
         }
-        let backwards = visited.windows(2).filter(|pair| pair[1] <= pair[0]).count();
+        let backwards = visited
+            .windows(2)
+            .filter(|pair| matches!(pair, [before, after] if after <= before))
+            .count();
         if backwards > 0 {
             found.push(format!(
                 "{path}: Tab visits out of document order: {visited:?}"
@@ -1038,6 +1053,212 @@ mod reference {
         Ok((port, task))
     }
 
+    /// What each built page departs from its reference page in, each line saying which kind it is: `[list]` is a
+    /// row of the milestone's "What the prototype shows that the product will not, or not as shown", `[0608]` is
+    /// ADR 0608, and `[NEW]` is a departure the maintainer has not been told of before this review.
+    const DEPARTURES: &[(&str, &[&str])] = &[
+        (
+            "overview",
+            &[
+                "[list] The Traffic chart, the notes and sparklines under the counts, the per-node sparkline, \"the queue has grown for a minute\" are dropped; Recent calls is the calls in progress; nodes are named by id; the rail's badges and the problem pill come from current values and are absent while nothing is wrong.",
+                "[0608] \"Jump to…\" is a link to the calls, \"Find a call\"; free credits per group are text, not bars.",
+                "[NEW] The Capacity panel is \"Free credits per group\" and sits under the calls; the links of the panels read \"All calls in progress\" and \"All nodes\" where the reference says \"Details\".",
+            ],
+        ),
+        (
+            "calls",
+            &[
+                "[list] The canned answer of Cancel matching is the route's real one; Previous and Next go by the cursors visited.",
+                "[0608] The search box is a link.",
+                "[NEW] Since starts at \"Any time\" where the reference starts at 1 h: the Admin API has no default window, and a default would hide calls.",
+                "[NEW] Cancel matching is disabled until a filter is named, since the route refuses an empty filter; the reference shows it enabled.",
+                "[NEW] No \"Clear\" link beside Apply.",
+            ],
+        ),
+        (
+            "calls-empty",
+            &[
+                "[NEW] The empty state says \"No call matches\" with a generic sentence and no \"Clear the filters\" button, and its icon is the calls glyph, not a magnifier.",
+            ],
+        ),
+        (
+            "call-running",
+            &[
+                "[list] The cause of a lost lease in brackets is not shown; the progress bar and the deadline bar are text (\"Deadline in 7 s\") or absent until the Handler reports progress.",
+                "[0608] The attempts are a list with no time axis.",
+                "[NEW] The status strip does not say \"Attempt 2 of up to 4\" or the group; the Attempts panel says \"1 · 0 retries · 0 redeliveries\".",
+                "[NEW] An attempt shows its client and group where the reference shows the instance and the node by pod name; the instance label appears when the registration has one.",
+                "[NEW] The Payloads panel is \"Reveal\", naming the role it needs; it does not say that an op is not inspectable (the route says so on the reveal, in place).",
+            ],
+        ),
+        (
+            "call-done",
+            &[
+                "[list] Reveal request is not offered on a finished call (§27.5), only Reveal result.",
+                "[0608] The attempts are a list with no time axis.",
+                "[NEW] No \"took 2.7 s\" durations, no \"retry 1 scheduled after 1.84 s backoff\" or \"a different Responder\" lines, no \"Pinned group\" row and no \"look up\" link beside the idempotency key.",
+            ],
+        ),
+        (
+            "ops",
+            &[
+                "[list] \"Find INVALID only\" filters the whole listing the UI reads (the Find box and the INVALID-only box, here).",
+                "[NEW] The Queued column is not built on the list (the Overview and the rail show the queue); an INVALID row has no red mark at its start; the deprecated tag sits beside the name, not under Validity; the Pattern column follows Validity.",
+            ],
+        ),
+        (
+            "op",
+            &[
+                "[0608] The groups' free credits are numbers, not bars.",
+                "[list] Running is the sum of `runningAttempts` of the op's groups.",
+                "[NEW] The effective policy is one alphabetical table of the route's flat map, not grouped under ROUTING and TIME headings; the subtitle gives the raw pattern, dispatch and delivery names; the layer badges carry no glyph before the name.",
+                "[NEW] The Groups panel has no Queued row and the strip has no \"out of credits\" pill (the Overview's Needs attention names a group out of credits).",
+            ],
+        ),
+        (
+            "registrations",
+            &[
+                "[list] The Last minute column and \"leases renew every 5 s\" are dropped; Queued is from the counts.",
+                "[0608] Credits are text, not bars.",
+                "[NEW] No Contract, Running or Advertised-credits-bar column in the Groups table; no Op, Group or Node filters although the route takes them; no banner for a group without credits.",
+                "[NEW] The registrations table lists every op of a registration in full where the reference says \"3 ops\"; with many columns the Remove button needs the table's horizontal scroll at 1440 px.",
+            ],
+        ),
+        (
+            "contracts",
+            &[
+                "[NEW] The Revision column's \"forced\" tag is shown only when the revision was forced (as the reference does); the Deprecated count is folded into the Ops cell as \"(1 deprecated)\" rather than a column of its own.",
+            ],
+        ),
+        (
+            "contract",
+            &[
+                "[list] The `.proto` text is the output of 7b's renderer, not the sample, shown under Source with a note that comments are not kept.",
+                "[NEW] The in-page tabs (Ops, Revisions, .proto) are not built: the three panels are on the page; the \"Latest\" panel (hash, pushed by, forced) is folded into the revisions table; the revisions sit beside the ops, not under them.",
+            ],
+        ),
+        (
+            "contract-diff",
+            &[
+                "[NEW] No \"Revision / against\" pickers and Compare button (the revisions table links each diff); the verdict is a badge (\"compatible\" / \"breaking\") where the reference has a callout sentence naming the count; the structural changes read as the reference's but their count line and \"Breaking changes\" subtitle are not shown.",
+            ],
+        ),
+        (
+            "contract-check",
+            &[
+                "[list] No result is kept: \"Last result\" is replaced by the answer of the check just made, shown in place.",
+                "[NEW] One column, not two; Package is asked first and Descriptor set second (the reference asks the file first and the package as optional); the helper line for `buf build` / `protoc` and the note \"A check changes nothing. Pushing is done from CI\" are not shown.",
+            ],
+        ),
+        (
+            "dedup",
+            &[
+                "[NEW] Op is a text box where the reference has a select; the Key and Record panels are one row of a form, and the Record panel appears only after a lookup.",
+            ],
+        ),
+        (
+            "clients",
+            &[
+                "[NEW] Status is a badge where the reference has a check mark and the word; the subtitle is a sentence where the reference counts the clients.",
+            ],
+        ),
+        (
+            "nodes",
+            &[
+                "[list] Node names are ids; Calls / s and \"3 nodes on redis (sentinel)\" are dropped (the Backend's kind is the admin's, from the config); Started is relative.",
+                "[NEW] The \"previous\" version tag is not shown; the Listeners table folds user auth into the Client auth cell and tells TLS as yes/no, where the reference has a column each with marks.",
+            ],
+        ),
+        (
+            "config",
+            &[
+                "[list] \"Same on all 3 nodes\" is dropped: a node knows its own hash alone.",
+                "[NEW] The document is shown pretty-printed without line numbers, under its hash; the Read-only note is one sentence.",
+            ],
+        ),
+        (
+            "audit",
+            &[
+                "[NEW] Action is a text box and Since is not offered (the route takes `since`); the Details cell is `name: value` text where the reference lays the pairs out; the Trace column is not shown (the route answers `traceId`); Who and Surface are columns where the reference stacks them.",
+            ],
+        ),
+        (
+            "signin",
+            &[
+                "[NEW] None: the page is the reference's as corrected by decision 45; only the issuer's host and the cluster's name differ, which are this cluster's.",
+            ],
+        ),
+    ];
+
+    fn index_of(shots: &[(String, String, &'static str, &'static str)]) -> String {
+        let mut parts: Vec<String> = vec![String::from(
+            "# The built pages beside their reference pages\n\nEach row pairs the reference page of `docs/design/ui/` (left) with the built page (right), at one viewport (1440 x 1000), in both themes and, where a page differs by role, for each role. `[list]` marks a departure that the milestone's \"What the prototype shows that the product will not, or not as shown\" already lists, `[0608]` one that ADR 0608 records, and `[NEW]` one this review found and that the maintainer is told of here for the first time.\n\n",
+        )];
+        for (name, departures) in DEPARTURES {
+            let mine: Vec<&(String, String, &'static str, &'static str)> =
+                shots.iter().filter(|shot| shot.0 == *name).collect();
+            let reference = mine.first().map_or("", |shot| shot.3);
+            parts.push(format!(
+                "## {name}\n\nReference: `{reference}`.\n\nDepartures:\n\n"
+            ));
+            for departure in *departures {
+                parts.push(format!("- {departure}\n"));
+            }
+            parts.push("\n| reference | built |\n|---|---|\n".to_owned());
+            for (_name, role, theme, _reference) in mine {
+                parts.push(format!(
+                    "| ![{role} {theme} reference]({name}/{role}-{theme}-reference.png) | ![{role} {theme} built]({name}/{role}-{theme}-built.png) |\n"
+                ));
+            }
+            parts.push("\n".to_owned());
+        }
+        parts.push(NO_REFERENCE.to_owned());
+        parts.concat()
+    }
+
+    /// The two pages the reference has no page for, as they are built, for the maintainer's review.
+    const NO_REFERENCE: &str = "## A Broadcast call and a streaming call (no reference page)\n\nBoth are built in the reference's style (decision 44) and are shown here for the maintainer's review: [Broadcast, light](../viewer/light/call-broadcast.png), [Broadcast, dark](../viewer/dark/call-broadcast.png), [streaming, light](../viewer/light/call-streaming.png), [streaming, dark](../viewer/dark/call-streaming.png).\n\n**A Broadcast call** (`Notices/Announce` to three groups, one of which fails). The status strip gives the call's state, when it was admitted, its deadline and the decided outcome (`INCOMPLETE`). A *Collect* panel names the collect rule (`ALL`, or `QUORUM` with its number), the decided outcome and one line per group with that branch's outcome (`east OK`, `north OK`, `south RESPONDER_FAILED`). Below it is one panel per group, headed by the group's name and the branch's state, with its attempt number, retries and redeliveries, its outcome and its attempts (who claimed it and when). The *Call* panel on the right is the unary page's, and an *Outcome* panel gives the call's code, whether it executed and the attempts summed over the branches. A finished Broadcast offers no reveal, since the results of a Broadcast are never shown; a running one offers the request's reveal to an admin. The branches are not drawn on a time axis (ADR 0608).\n\n**A streaming call** (`Feed/Watch`, a request-stream, held open by its Responder). The strip gives the state and the deadline. A *Channels* panel holds one panel per channel the pattern has (`down` for a request-stream, `up` for a stream-request, both for a channel), each with its *open* or *half-closed* tag, its last sequence, the bytes sent, the granted sequence and the granted bytes, and never an item. An *Attempt* panel lists the attempt. No reveal is offered, since no payload of a stream is ever shown. The page polls while the call is not over.\n";
+
+    #[test]
+    fn every_departure_of_the_review_says_which_kind_it_is_and_every_page_has_its_say() {
+        for (name, departures) in DEPARTURES {
+            assert!(
+                !departures.is_empty(),
+                "{name} has no departure written down"
+            );
+            for departure in *departures {
+                assert!(
+                    ["[list] ", "[0608] ", "[NEW] "]
+                        .iter()
+                        .any(|kind| departure.starts_with(kind)),
+                    "{name}: {departure}"
+                );
+            }
+        }
+        let pages = [
+            "overview",
+            "calls",
+            "calls-empty",
+            "call-running",
+            "call-done",
+            "ops",
+            "op",
+            "registrations",
+            "contracts",
+            "contract",
+            "contract-diff",
+            "contract-check",
+            "dedup",
+            "clients",
+            "nodes",
+            "config",
+            "audit",
+            "signin",
+        ];
+        let written: Vec<&str> = DEPARTURES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(written, pages);
+    }
+
     fn review_dir() -> PathBuf {
         screens().join("reference-review")
     }
@@ -1127,6 +1348,8 @@ mod reference {
         }
 
         assert!(shots.len() >= 17 * 2 + 2, "{}", shots.len());
+        let index = index_of(&shots);
+        std::fs::write(review_dir().join("INDEX.md"), index)?;
         Ok(())
     }
 }

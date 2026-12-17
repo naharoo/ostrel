@@ -2084,8 +2084,7 @@ async fn an_mcp_client_lists_calls_and_can_neither_read_a_payload_nor_push_a_con
         .content
         .first()
         .and_then(|block| block.as_text())
-        .map(|text| text.text.clone())
-        .unwrap_or_default();
+        .map_or_else(String::new, |text| text.text.clone());
     assert_eq!(
         said,
         "`cancel_call` is not available: `control.mcp.allow_writes` is false"
@@ -2117,6 +2116,10 @@ async fn an_mcp_client_lists_calls_and_can_neither_read_a_payload_nor_push_a_con
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in the order it happens: its refusals and the audited reveal share one populated cluster"
+)]
 async fn the_ui_reveal_of_a_payload_is_refused_for_an_op_not_inspectable_and_for_an_operator_and_audited_when_an_admin_sees_one()
 -> Test {
     use crate::m7_ui::WAIT;
