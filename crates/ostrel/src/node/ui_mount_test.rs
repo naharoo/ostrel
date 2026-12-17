@@ -39,7 +39,7 @@ fn config(extra: &str, enabled: bool) -> ClusterConfig {
     let ui = if enabled {
         "control:\n  ui:\n    enabled: true\n"
     } else {
-        ""
+        "control:\n  ui:\n    enabled: false\n"
     };
     ClusterConfig::from_yaml(&format!("{BASE}{ui}{extra}")).expect("the fixture parses")
 }

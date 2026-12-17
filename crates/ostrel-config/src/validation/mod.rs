@@ -163,7 +163,9 @@ impl fmt::Display for Condition {
             Self::RedisModeIs(mode) => write!(f, "`backend.redis.mode` is {mode}"),
             Self::RedisTlsDisabled => f.write_str("`backend.redis.tls.enabled` is false"),
             Self::ListenerKindIs(kind) => write!(f, "the listener's `kind` is {kind}"),
-            Self::UiEnabled => f.write_str("`control.ui.enabled` is true"),
+            Self::UiEnabled => f.write_str(
+                "`control.ui.enabled` is true, which is its default: set it to false to serve no UI",
+            ),
             Self::QuotaKindIs(kind) => write!(f, "the quota's `kind` is {kind}"),
             Self::KeyProviderIs(provider) => {
                 write!(f, "`crypto.payload_encryption.provider` is {provider}")
@@ -201,7 +203,7 @@ impl ClusterConfig {
         backend::check(&self.backend, &mut report);
         listeners::check_listeners(self, user_tokens, &mut report);
         listeners::check_client_auth_section(self, &mut report);
-        control::check(&self.control, user_tokens, &mut report);
+        control::check(self, user_tokens, &mut report);
         timing::check_responders(&self.responders, &mut report);
         listeners::check_default_expose(self, &mut report);
         groups::check(&self.groups, &mut report);

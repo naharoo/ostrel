@@ -6,6 +6,10 @@ fn enabled_ui_requires_public_url() {
     let mut config = valid_config();
     config.control.public_url = None;
     config.control.ui.enabled = true;
+    config.auth.control = Some(crate::test_support::parse_section(
+        "issuers:\n  - name: corp\n    issuer: https://login.acme.com\n    audiences: [ostrel-control]\n    \nui: { issuer: corp, client_id: ostrel-ui }\n",
+    ));
+    config.control.session.cookie_key = Some(crate::SecretRef::Env("OSTREL_COOKIE_KEY".to_owned()));
     assert_eq!(
         violations(&config),
         violation(

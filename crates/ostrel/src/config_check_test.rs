@@ -178,6 +178,9 @@ auth:
   control:
     roles:
       admin: nonsense
+control:
+  ui:
+    enabled: false
 "
         )),
         vec![
@@ -187,6 +190,39 @@ auth:
             "registry.ownership[0].allow does not compile: unknown variable `nonsense`".to_owned(),
             "quotas[0].key: unknown variable `nonsense`".to_owned(),
         ]
+    );
+}
+
+const CONTROL_AUTH_ONLY: &str = "\
+auth:
+  control:
+    issuers:
+      - name: corp
+        issuer: https://login.acme.com
+        audiences: [ostrel-control]
+";
+
+#[test]
+fn a_node_that_asks_a_token_of_its_control_port_and_says_nothing_of_the_ui_is_refused_for_each_key_naming_the_way_out() {
+    let way_out = "required when `control.ui.enabled` is true, which is its default: set it to false to serve no UI";
+
+    assert_eq!(
+        problems(&format!("{OPEN_LISTENERS}{CONTROL_AUTH_ONLY}")),
+        [
+            format!("`control.public_url`: {way_out}"),
+            format!("`control.session.cookie_key`: {way_out}"),
+            format!("`auth.control.ui`: {way_out}"),
+        ]
+    );
+}
+
+#[test]
+fn the_same_node_with_the_ui_turned_off_is_not_refused() {
+    assert_eq!(
+        problems(&format!(
+            "{OPEN_LISTENERS}{CONTROL_AUTH_ONLY}control:\n  ui:\n    enabled: false\n"
+        )),
+        Vec::<String>::new()
     );
 }
 

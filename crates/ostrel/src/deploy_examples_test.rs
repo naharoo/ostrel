@@ -220,7 +220,44 @@ fn the_config_names_the_secrets_the_node_reads_and_the_secret_template_holds_the
 
     assert_eq!(text(&template[0], "/kind"), "Secret");
     assert_eq!(text(&template[0], "/metadata/name"), SECRET_NAME);
-    assert_eq!(held, BTreeSet::from([variable(&redis.url), signing_keys]));
+    let ui = config
+        .auth
+        .control
+        .as_ref()
+        .and_then(|control| control.ui.as_ref())
+        .expect("the example configures the UI's login");
+    let cookie_key = config
+        .control
+        .session
+        .cookie_key
+        .as_ref()
+        .expect("the example configures the session cookie's key");
+    let client_secret = ui
+        .client_secret
+        .as_ref()
+        .expect("the example configures the UI's client secret");
+    assert_eq!(
+        held,
+        BTreeSet::from([
+            variable(&redis.url),
+            signing_keys,
+            variable(cookie_key),
+            variable(client_secret)
+        ])
+    );
+}
+
+#[test]
+fn the_example_serves_the_ui_by_the_default_and_names_the_address_people_come_back_to() {
+    let config = embedded_config();
+
+    assert!(config.control.ui.enabled);
+    assert!(config.control.mcp.enabled);
+    assert!(!config.control.mcp.allow_writes);
+    assert_eq!(
+        config.control.public_url.as_deref(),
+        Some("https://ostrel-control.example.com")
+    );
 }
 
 #[test]

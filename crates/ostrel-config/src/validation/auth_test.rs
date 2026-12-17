@@ -6,6 +6,7 @@ fn with_auth(yaml: &str) -> ClusterConfig {
     let client = config.auth.client.take();
     config.auth = parse_section::<AuthConfig>(yaml);
     config.auth.client = config.auth.client.or(client);
+    config.control.ui.enabled = false;
     config
 }
 
