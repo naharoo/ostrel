@@ -905,6 +905,23 @@ impl CallFixture {
         fixture
     }
 
+    /// A call of a channel op whose attempt a responder claimed and still holds, whose policy snapshot `tweak`
+    /// changed after it made the op stream.
+    pub(crate) async fn running_stream_with(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let fixture = Self::built(settings, ExchangePattern::Channel, |policy| {
+            streaming_policy(policy);
+            tweak(policy);
+        })
+        .await;
+        fixture.enqueue().await;
+        fixture.claim("claim-1").await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
     /// A call whose attempt a responder claimed and still holds.
     pub(crate) async fn running(settings: CallSettings) -> Self {
         Self::running_with(settings, |_policy| {}).await

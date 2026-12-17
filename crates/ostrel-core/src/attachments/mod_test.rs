@@ -2908,6 +2908,38 @@ mod opened_results {
     }
 
     #[tokio::test]
+    async fn the_status_of_a_streaming_call_is_read_without_opening_a_response_that_cannot_be_opened()
+     {
+        let rig = seal_rig();
+        let node = Node::of(
+            CallFixture::running_stream_with(CallSettings::default(), |policy| {
+                policy.encrypt_payloads = true;
+            })
+            .await,
+        )
+        .await;
+        let rebound_from = CallId::generate();
+        let result = sealed(&rig, rebound_from, Purpose::Result, RESPONSE).await;
+        complete_with(&node, AttemptResult::Ok { result }).await;
+
+        let looked_up = node
+            .attachments()
+            .opening_by(Arc::clone(&rig.seal))
+            .look_up(&calling_client(), node.call_id(), &listener("internal"))
+            .await
+            .expect("a caller who lost its stream learns how its call ended");
+
+        let CallLookup::Finished { finished, .. } = looked_up else {
+            panic!("the call ended: {looked_up:?}");
+        };
+        assert_eq!(
+            (finished.outcome, finished.response),
+            (ok(node.call_id()), Bytes::new()),
+            "a response that is never told is never opened, whatever its bytes"
+        );
+    }
+
+    #[tokio::test]
     async fn an_answer_sealed_for_another_call_is_never_delivered() {
         let rig = seal_rig();
         let node = encrypting_node().await;
