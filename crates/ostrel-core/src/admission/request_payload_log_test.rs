@@ -202,6 +202,85 @@ async fn the_first_item_of_a_stream_a_caller_sends_is_logged_as_an_item_and_not_
     }
 }
 
+fn reservation_item() -> Vec<u8> {
+    prost::Message::encode_to_vec(&reservation_message("r-1"))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_item_a_caller_sends_after_a_header_without_it_is_logged_when_the_judge_takes_it() {
+    for op in ["LoudUpload", "LoudChat"] {
+        let (logs, _guard) = logging();
+        let mut fixture = fixture_of(op).await;
+        fixture.request.streams = StreamsCapability::Listed;
+        fixture.request.payload = None;
+        let admitted = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+        let mut judge = admitted.up_judge.expect("the caller sends items");
+        assert_eq!(logs.lines_with(FIRST_ITEM_LINE), Vec::<String>::new(), "{op}");
+
+        judge.judge(&reservation_item()).expect("the first item passes");
+        judge.judge(&reservation_item()).expect("the second item passes");
+
+        let lines = logs.lines_with(FIRST_ITEM_LINE);
+        assert_eq!(lines.len(), 1, "{op}: {lines:?}");
+        for expected in [
+            "DEBUG".to_owned(),
+            format!("call_id={}", admitted.call_id),
+            format!("op=acme.orders.v1.Keyed/{op}"),
+            "client_id=\"orders-app\"".to_owned(),
+            "trace_id=4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
+            r#"json={"reservationId":"r-1","sku":"A-1"}"#.to_owned(),
+        ] {
+            assert!(
+                lines[0].contains(&expected),
+                "{op}: {expected} is not in {}",
+                lines[0]
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_item_a_header_carried_is_logged_once_and_not_again_by_the_judge() {
+    let (logs, _guard) = logging();
+    let mut fixture = fixture_of("LoudChat").await;
+    fixture.request.streams = StreamsCapability::Listed;
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+    let mut judge = admitted.up_judge.expect("the caller sends items");
+
+    judge.judge(&reservation_item()).expect("the next item passes");
+
+    assert_eq!(logs.lines_with(FIRST_ITEM_LINE).len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_item_of_an_op_without_the_flag_is_logged_by_no_line_when_the_judge_takes_it() {
+    let (logs, _guard) = logging();
+    let mut fixture = fixture_of("QuietChat").await;
+    fixture.request.streams = StreamsCapability::Listed;
+    fixture.request.payload = None;
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+    let mut judge = admitted.up_judge.expect("the caller sends items");
+
+    judge.judge(&reservation_item()).expect("the first item passes");
+
+    let everything = logs.lines_with("");
+    assert!(
+        everything
+            .iter()
+            .all(|line| !line.contains("reservationId") && !line.contains("first item")),
+        "no line shows the item: {everything:?}"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn the_first_item_of_a_stream_of_an_op_without_the_flag_is_logged_by_no_line() {
     let (logs, _guard) = logging();
