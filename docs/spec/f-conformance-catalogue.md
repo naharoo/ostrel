@@ -249,3 +249,5 @@ F421 a registration or a call admitted while the deletion of a contract that nam
 F422 an invocation the Backend queues again for a redelivery keeps the instance preference its dispatch had: a registration without the preferred labels passes it over until the wait has passed since it was queued again, and takes it after.
 
 F423 a preference whose wait is zero, not whole microseconds or beyond the time range is invalid and writes nothing: the dispatch answers `Invalid` on every adapter, the call stays `ADMITTED`, and a whole wait is applied.
+
+F424 a sweep deletes no more than its batch of expired and `IN_FLIGHT` records together: with an expired record, a stored answer and three records of calls that are gone, and a batch of 2, no sweep deletes more than 2 and all five are deleted by the sweeps that follow.

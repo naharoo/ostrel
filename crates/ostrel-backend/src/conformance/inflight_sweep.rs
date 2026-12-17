@@ -5,9 +5,12 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::CallId;
 
-use super::dedup::{SCOPE, TERMS, admitted, create, in_flight, keyed_with};
-use super::{BackendFactory, ConformanceError, ConformanceFixture};
+use super::dedup::{SCOPE, TERMS, WINDOW, admitted, create, idempotent, in_flight, keyed_with};
+use super::samples::later;
+use super::scenarios::{ok_result, run};
+use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::Backend;
+use crate::types::Next;
 use crate::types::{NewCall, SweepKind};
 
 const ONE_SECOND: Duration = Duration::from_secs(1);
@@ -160,6 +163,52 @@ pub async fn f410_a_sweep_keeps_the_in_flight_record_that_a_later_call_claimed_a
         backend.sweep(SweepKind::Dedup, 10).await?,
         0,
         "and it stays however often the sweep looks"
+    );
+    Ok(())
+}
+
+pub async fn f424_a_sweep_deletes_no_more_than_its_batch_of_expired_and_in_flight_records_together<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let original = idempotent(conformance_start(), "request-a");
+    let running = run(&fixture, original.clone()).await?;
+    backend
+        .admit(idempotent(conformance_start(), "request-a"))
+        .await?;
+    backend
+        .complete(&running.attempt(), ok_result("ok"), Next::Final)
+        .await?;
+    for n in 1..=3 {
+        let call = claim(&fixture, n).await?;
+        factory
+            .lose_call(backend.inner(), &call.call_id)
+            .await
+            .map_err(|source| ConformanceError::Factory { source })?;
+    }
+    fixture.clock().set(later(conformance_start(), WINDOW))?;
+
+    let mut swept = Vec::new();
+    loop {
+        let deleted = backend.sweep(SweepKind::Dedup, 2).await?;
+        if deleted == 0 {
+            break;
+        }
+        swept.push(deleted);
+        assert!(swept.len() <= 5, "the sweeps never end: {swept:?}");
+    }
+
+    assert!(
+        swept.iter().all(|deleted| *deleted <= 2),
+        "no sweep deletes more than its batch whatever kinds of record it reaches: {swept:?}"
+    );
+    assert_eq!(
+        swept.iter().sum::<u64>(),
+        5,
+        "the expired record, the stored answer and the three records of calls that are gone are all deleted: {swept:?}"
     );
     Ok(())
 }

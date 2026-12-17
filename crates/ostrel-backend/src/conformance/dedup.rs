@@ -25,7 +25,7 @@ use crate::{Backend, BackendError};
 
 pub(super) const SCOPE: &str = "user:https://issuer.example|alice";
 pub(super) const KEY: &str = "order-17";
-const WINDOW: Duration = Duration::from_secs(3600);
+pub(super) const WINDOW: Duration = Duration::from_secs(3600);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
 /// A cached result may not be larger than this many bytes, unless a test says otherwise.
