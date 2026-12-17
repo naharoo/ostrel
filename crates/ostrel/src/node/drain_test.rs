@@ -208,6 +208,7 @@ impl Node {
             &metrics,
         );
         let loops = housekeeping_loops(Loops {
+            kinds_report: Arc::new(crate::node::kind_tasks::KindsReport::new(Arc::clone(&metrics))),
             backend: self.backend,
             clock: self.synced,
             latest: self.latest,

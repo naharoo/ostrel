@@ -61,17 +61,20 @@ impl KindsReport {
         self.given_up.notify_one();
     }
 
+    /// The first kind given up so far, if any.
+    pub(super) fn first_given_up_now(&self) -> Option<String> {
+        self.first_given_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Waits until a kind was given up, and names the first that was.
     pub(super) async fn first_given_up(&self) -> String {
         loop {
             let mut notified = std::pin::pin!(self.given_up.notified());
             notified.as_mut().enable();
-            if let Some(kind) = self
-                .first_given_up
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-            {
+            if let Some(kind) = self.first_given_up_now() {
                 return kind;
             }
             notified.await;

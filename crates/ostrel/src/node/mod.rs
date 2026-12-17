@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use kind_tasks::{KindLoop, run_kinds};
+use kind_tasks::{KindLoop, KindsReport, run_kinds};
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{
     AuthorizationServerMetadata, JwksWarmup, TrustedProxies, token_endpoint_url_of_listener,
@@ -123,6 +123,10 @@ pub enum StartupAbort {
     Layout(#[from] LayoutCheckError),
     #[error("the backend cannot be read: {0}")]
     BackendUnreadable(#[from] BackendError),
+    #[error(
+        "the node drained and ends: its housekeeping loop {kind} was given up, and nothing else repairs it"
+    )]
+    HousekeepingGivenUp { kind: String },
     #[error("registry.ownership: {0}")]
     Ownership(#[from] OwnershipRuleError),
     #[error("{0}")]
@@ -383,7 +387,9 @@ async fn starting(
 
     let switch = Switch::new();
     let stops = StopNotices::new();
+    let kinds_report = Arc::new(KindsReport::new(Arc::clone(&metrics)));
     let loops = housekeeping_loops(Loops {
+        kinds_report: Arc::clone(&kinds_report),
         backend,
         clock,
         latest,
@@ -741,18 +747,26 @@ async fn starting(
     taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
     let mut shutdown = checkpoints.into_shutdown();
+    let mut ending = std::pin::pin!(async {
+        tokio::select! {
+            () = shutdown.as_mut() => {}
+            kind = kinds_report.first_given_up() => {
+                tracing::error!(kind, "this node drains and ends: a housekeeping loop was given up");
+            }
+        }
+    });
     let stopped_before_ready = housekeeping
         .alongside(async {
             tokio::select! {
                 () = readiness.until_satisfied(ReadinessCheck::ContractsLoaded) => false,
-                () = shutdown.as_mut() => true,
+                () = ending.as_mut() => true,
             }
         })
         .await;
     if !stopped_before_ready {
         start.ready();
         tracing::info!(%node_id, "this node is ready");
-        housekeeping.alongside(shutdown).await;
+        housekeeping.alongside(ending).await;
     }
     warming.stop().await;
     let drain_timeout = config.node.drain_timeout.as_duration();
@@ -781,11 +795,15 @@ async fn starting(
     ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
         .await;
     writes_end::finish_audit(&audit, ends_by).await;
-    Ok(Started::Ran)
+    match kinds_report.first_given_up_now() {
+        Some(kind) => Err(StartupAbort::HousekeepingGivenUp { kind }),
+        None => Ok(Started::Ran),
+    }
 }
 
 /// The parts of a node its loops read.
 struct Loops<'a> {
+    kinds_report: Arc<KindsReport>,
     backend: &'static dyn Backend,
     clock: &'static NodeClock,
     latest: &'static LatestRevisions,
@@ -832,6 +850,7 @@ async fn follow_stop_notices(
 /// aborts them.
 async fn housekeeping_loops(loops: Loops<'_>) {
     let Loops {
+        kinds_report,
         backend,
         clock,
         latest,
@@ -896,7 +915,13 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     });
     let kinds = reaping.chain(sweeping).collect();
     tokio::join!(
-        run_kinds(kinds, stop.clone(), Arc::clone(&readiness), clock.local()),
+        run_kinds(
+            kinds,
+            stop.clone(),
+            Arc::clone(&readiness),
+            clock.local(),
+            &kinds_report
+        ),
         cluster_sampler.run_until(stop.clone().signal()),
         lease.hold(stop.clone().signal()),
         stopped(

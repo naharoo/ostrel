@@ -334,6 +334,8 @@ fn measured() -> (Metrics, NodeId) {
     metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
     metrics.reaper_pass_over(ExpiryKind::Dispatch);
     metrics.sweeper_pass_began(SweepKind::Quotas);
+    metrics.housekeeping_restarted("reaper:dispatch");
+    metrics.housekeeping_given_up("reaper:dispatch");
     metrics.kms_requested("generate_data_key", "ok");
     metrics.backend_request(
         "admit",

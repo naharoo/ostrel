@@ -553,8 +553,10 @@ async fn a_node_that_gave_a_housekeeping_kind_up_drains_and_exits_with_the_abort
     let serving = serve_decorated(
         &cli,
         &secrets,
-        Box::new(|opened| {
-            let faulty = FaultyBackend::new(opened);
+        Box::new(|_opened| {
+            let faulty = FaultyBackend::new(MemoryBackend::new(std::sync::Arc::new(
+                ostrel_backend::SystemClock,
+            )));
             faulty
                 .faults()
                 .panic_pass_of(PassOf::Sweeper(SweepKind::Audit), 1_000);
