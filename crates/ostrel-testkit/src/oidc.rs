@@ -45,6 +45,12 @@ pub struct TokenRequest {
     pub form: BTreeMap<String, String>,
 }
 
+/// A request the revocation endpoint served, with its form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevocationRequest {
+    pub form: BTreeMap<String, String>,
+}
+
 struct IssuedCode {
     challenge: String,
     nonce: Option<String>,
@@ -69,9 +75,11 @@ struct State {
     audience: Option<String>,
     nonce: NonceOverride,
     refuse_next: Option<&'static str>,
+    refuse_next_revocation: Option<u16>,
     codes: HashMap<String, IssuedCode>,
     authorizations: Vec<AuthorizationRequest>,
     tokens: Vec<TokenRequest>,
+    revocations: Vec<RevocationRequest>,
     base: String,
 }
 
@@ -112,9 +120,11 @@ impl FakeOidcIssuer {
             audience: None,
             nonce: NonceOverride::AsRequested,
             refuse_next: None,
+            refuse_next_revocation: None,
             codes: HashMap::new(),
             authorizations: Vec::new(),
             tokens: Vec::new(),
+            revocations: Vec::new(),
             base: format!("http://{address}"),
         }));
         let served = Arc::clone(&state);
@@ -165,6 +175,16 @@ impl FakeOidcIssuer {
     /// The next token request, whatever it carries and without spending its code, is answered 400 with `error`.
     pub fn refuse_next_token_request(&self, error: &'static str) {
         locked(&self.state).refuse_next = Some(error);
+    }
+
+    /// The next revocation request, whatever it carries, is answered with `status`.
+    pub fn refuse_next_revocation(&self, status: u16) {
+        locked(&self.state).refuse_next_revocation = Some(status);
+    }
+
+    /// The requests the revocation endpoint served, in order.
+    pub fn revocation_requests(&self) -> Vec<RevocationRequest> {
+        locked(&self.state).revocations.clone()
     }
 
     /// What a browser sent to `authorization_url` would be redirected to, without the browser: the address to
@@ -384,6 +404,7 @@ fn answer(state: &Shared, request: &Request) -> Reply {
         ("GET", "/jwks.json") => key_set(&state),
         ("GET", "/authorize") => authorize(&mut state, request),
         ("POST", "/token") => token(&mut state, request),
+        ("POST", "/revoke") => revoke(&mut state, request),
         _other => Reply::text(404, "the fake issuer does not serve this path"),
     }
 }
@@ -396,6 +417,7 @@ fn discovery(state: &State) -> Reply {
             "issuer": base,
             "authorization_endpoint": format!("{base}/authorize"),
             "token_endpoint": format!("{base}/token"),
+            "revocation_endpoint": format!("{base}/revoke"),
             "jwks_uri": format!("{base}/jwks.json"),
             "response_types_supported": ["code"],
             "id_token_signing_alg_values_supported": ["EdDSA"],
@@ -435,11 +457,13 @@ fn authorize(state: &mut State, request: &Request) -> Reply {
     });
     let query = &request.query;
     let known = query.get("client_id") == Some(&state.client.client_id)
-        && query.get("redirect_uri") == Some(&state.client.redirect_uri);
+        && query
+            .get("redirect_uri")
+            .is_some_and(|asked| redirect_allowed(&state.client.redirect_uri, asked));
     if !known {
         return Reply::text(400, "the client or its redirect address is not registered");
     }
-    let redirect_uri = state.client.redirect_uri.clone();
+    let redirect_uri = query.get("redirect_uri").cloned().unwrap_or_default();
     let asked = query.get("state");
     let invalid = |reason: &str| {
         back_to(
@@ -486,6 +510,41 @@ fn authorize(state: &mut State, request: &Request) -> Reply {
         },
     );
     back_to(&redirect_uri, vec![("code", code)], asked)
+}
+
+/// Whether a person may be sent back to `asked` by a client registered on `registered`: exactly there, or, for a
+/// loopback address registered without a port, to any port of it, which is how a program on the person's machine
+/// receives the code (RFC 8252).
+fn redirect_allowed(registered: &str, asked: &str) -> bool {
+    if registered == asked {
+        return true;
+    }
+    let Some(path) = registered.strip_prefix("http://127.0.0.1") else {
+        return false;
+    };
+    if !path.starts_with('/') {
+        return false;
+    }
+    asked
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(port, rest)| {
+            !port.is_empty()
+                && port.bytes().all(|byte| byte.is_ascii_digit())
+                && format!("/{rest}") == path
+        })
+}
+
+fn revoke(state: &mut State, request: &Request) -> Reply {
+    let form = parse_pairs(&String::from_utf8_lossy(&request.body));
+    state.revocations.push(RevocationRequest { form: form.clone() });
+    if let Some(status) = state.refuse_next_revocation.take() {
+        return Reply::text(status, "the fake issuer was told to refuse this revocation");
+    }
+    if form.get("client_id") != Some(&state.client.client_id) {
+        return Reply::oauth_error(401, "invalid_client");
+    }
+    Reply::json(200, &json!({}))
 }
 
 fn client_is_authentic(state: &State, request: &Request, form: &BTreeMap<String, String>) -> bool {
@@ -535,6 +594,7 @@ fn token(state: &mut State, request: &Request) -> Reply {
         200,
         &json!({
             "access_token": "fake-access-token",
+            "refresh_token": "fake-refresh-token",
             "token_type": "Bearer",
             "expires_in": ID_TOKEN_LIFETIME.as_secs(),
             "id_token": id_token,
