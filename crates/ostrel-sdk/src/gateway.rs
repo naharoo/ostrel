@@ -296,11 +296,10 @@ impl Gateway {
         loop {
             let token = self.token().await.map_err(Attempt::NoToken)?;
             let probe = Probe::new();
-            let asked = self
-                .timed_by(waits::RPC_ATTEMPT, bound, &probe, async {
-                    start(token).await
-                })
-                .await;
+            let asked = Box::pin(self.timed_by(waits::RPC_ATTEMPT, bound, &probe, async {
+                start(token).await
+            }))
+            .await;
             *connection = probe.connection();
             match asked {
                 Ok(Err(status)) if status.code() == Code::Unauthenticated && !*renewed => {
@@ -322,7 +321,7 @@ impl Gateway {
         bound: Duration,
         asking: impl Future<Output = Answer>,
     ) -> Result<Answer, crate::time::Elapsed> {
-        self.timed_by(wait, bound, &Probe::new(), asking).await
+        Box::pin(self.timed_by(wait, bound, &Probe::new(), asking)).await
     }
 
     /// [`Gateway::timed`], reading from `probe` the connection the asking was sent on.
@@ -333,8 +332,7 @@ impl Gateway {
         probe: &Arc<Probe>,
         asking: impl Future<Output = Answer>,
     ) -> Result<Answer, crate::time::Elapsed> {
-        let watched = probe.watching(asking);
-        tokio::pin!(watched);
+        let mut watched = Box::pin(probe.watching(asking));
         let elapsed = async {
             probe.until_connected().await;
             self.time.sleep(wait, bound).await;

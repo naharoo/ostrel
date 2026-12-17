@@ -27,8 +27,10 @@ use crate::support::{
 
 const GROUP: &str = "north";
 const WAIT: Duration = Duration::from_secs(3);
-/// The clock one millisecond short of the wait: a registration that does not match must still be passed over.
-const JUST_BEFORE_THE_WAIT: Duration = Duration::from_millis(2_999);
+/// The steps that bring the clock one millisecond short of the wait: a registration that does not match must still be
+/// passed over.
+const STEPS_TO_JUST_BEFORE_THE_WAIT: [Duration; 2] =
+    [Duration::from_secs(1), Duration::from_millis(1_999)];
 const CALLS: usize = 6;
 
 fn preferring_zone_b() -> ClusterOptions {
@@ -128,10 +130,7 @@ async fn a_call_that_prefers_zone_b_goes_to_the_registration_of_zone_b_through_t
     let mut ticks = cluster
         .until_every_instance_asleep_after(0, SESSION_CLAIM_LABEL, &BTreeMap::new())
         .await?;
-    for step in [
-        Duration::from_secs(1),
-        JUST_BEFORE_THE_WAIT - Duration::from_secs(1),
-    ] {
+    for step in STEPS_TO_JUST_BEFORE_THE_WAIT {
         cluster.advance_clock(step).await?;
         ticks = cluster
             .until_every_instance_asleep_after(0, SESSION_CLAIM_LABEL, &ticks)

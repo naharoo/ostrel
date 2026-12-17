@@ -1627,7 +1627,7 @@ mod exact_quotas {
 
     async fn rate(case: usize) -> Test {
         let (schedule, chaos) = seeded(case)?;
-        play_rate(schedule)
+        Box::pin(play_rate(schedule))
             .await
             .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
     }
