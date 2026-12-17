@@ -12,8 +12,8 @@ if refused then
   return refused
 end
 
--- How many members of an op's index of calls in flight one look reads, so that ghosts of calls that are gone are
--- passed in bounded steps.
+-- How many members of an op's index of calls in flight one look reads: the members are walked a page after the
+-- last one read, so a walk costs its length and not its square.
 local USE_BATCH = 100
 
 -- Whether a registration whose lease has not ended serves `op`.
@@ -29,23 +29,25 @@ local function is_served(op, now)
   return false
 end
 
--- Whether a call of `op` that is not terminal exists: a member of the op's index whose call record is gone is no
--- call.
+-- Whether a call of `op` that is not terminal exists. A member of the op's index whose call record is gone is no
+-- call, and is removed as it is found.
 local function has_open_call(op, now)
   local from, to = '[' .. op .. MEMBER_SEPARATOR, '(' .. op .. '\32'
-  local offset = 0
   while true do
-    local batch = redis.call('ZRANGEBYLEX', keys.calls_by_op(), from, to, 'LIMIT', offset, USE_BATCH)
+    local batch = redis.call('ZRANGEBYLEX', keys.calls_by_op(), from, to, 'LIMIT', 0, USE_BATCH)
     for _, member in ipairs(batch) do
       local separator = string.find(member, MEMBER_SEPARATOR, 1, true)
-      if holds_slot(string.sub(member, separator + 1), now) then
+      local call_id = string.sub(member, separator + 1)
+      if redis.call('EXISTS', keys.call(call_id)) == 0 then
+        redis.call('ZREM', keys.calls_by_op(), member)
+      elseif holds_slot(call_id, now) then
         return true
       end
     end
     if #batch < USE_BATCH then
       return false
     end
-    offset = offset + USE_BATCH
+    from = '(' .. batch[#batch]
   end
 end
 
