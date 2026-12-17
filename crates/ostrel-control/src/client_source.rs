@@ -21,6 +21,11 @@ const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 pub struct Source(Option<IpAddr>);
 
 impl Source {
+    /// A source nobody can name.
+    pub const fn unknown() -> Self {
+        Self(None)
+    }
+
     /// The address as the audit log writes it.
     pub fn text(self) -> Option<String> {
         self.0.map(|address| address.to_string())

@@ -8,7 +8,7 @@ use ostrel_core::audit::{
 
 use super::WriteError;
 
-const SURFACE: &str = "admin_api";
+pub(super) const SURFACE: &str = "admin_api";
 
 /// What a record of a write that names no single thing names as its target.
 const BULK_TARGET: &str = "calls";
@@ -22,6 +22,8 @@ pub(super) struct Actor {
     pub verified: bool,
     /// The trace the request belongs to, which its records take unless they are about a call that has its own.
     pub trace: Trace,
+    /// The surface the request came through: `admin_api` over the wire, `ui` asked in process by the UI.
+    pub surface: &'static str,
 }
 
 /// The trace and span a request's `traceparent` names, or empty ones.
@@ -85,6 +87,7 @@ impl Actor {
             ip,
             verified: false,
             trace,
+            surface: SURFACE,
         }
     }
 }
@@ -406,7 +409,7 @@ fn record_in_trace(
     log.record(AuditEntry {
         action,
         actor: AuditActor {
-            surface: SURFACE.to_owned(),
+            surface: actor.surface.to_owned(),
             subject: actor.subject.clone(),
             client_id: String::new(),
             ip: actor.ip.clone().unwrap_or_default(),

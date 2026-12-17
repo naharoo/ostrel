@@ -10,6 +10,7 @@ mod clients;
 mod command_body;
 mod config;
 mod contract_deletion;
+mod counts;
 mod contracts;
 mod dedup;
 mod diff;
@@ -71,6 +72,7 @@ const CALLS_CANCEL_PATH: &str = "/api/v1/calls:cancel";
 const CALL_PATH: &str = "/api/v1/calls/{id}";
 const CALL_PAYLOAD_PATH: &str = "/api/v1/calls/{id}/payload";
 const CONFIG_PATH: &str = "/api/v1/config";
+const COUNTS_PATH: &str = "/api/v1/counts";
 const NODES_PATH: &str = "/api/v1/nodes";
 const LISTENERS_PATH: &str = "/api/v1/listeners";
 const CLIENTS_PATH: &str = "/api/v1/clients";
@@ -187,12 +189,13 @@ where
         let method = request.method().clone();
         let path = request.uri().path().to_owned();
         let token = bearer_token(&request);
+        let in_process = request.extensions().get::<InProcess>().cloned();
         let arrival = Arrival {
             source: state.source.locate(&request),
             trace: audit::Trace::of(request.headers()),
         };
         async move {
-            match authorize(&state, token, arrival, required, &method, &path).await {
+            match authorize(&state, token, in_process, arrival, required, &method, &path).await {
                 Ok(caller) => handler(state, caller, request).await,
                 Err(refusal) => refusal,
             }
@@ -266,6 +269,14 @@ pub fn router(state: AdminApiState) -> Router {
                 Verb::Get,
                 ControlRole::Viewer,
                 |state, _caller, request| async move { ops::op_detail(&state, request).await },
+            ),
+        )
+        .route(
+            COUNTS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { counts::counts(&state, request.uri()).await },
             ),
         )
         .route(
@@ -505,6 +516,17 @@ struct Caller {
     actor: Actor,
 }
 
+/// A person the UI has signed in, whose request the UI asks of the routes in process. Only code of this process
+/// can put it on a request, so a request that came over the wire never carries it.
+#[derive(Clone)]
+pub(crate) struct InProcess {
+    pub principal: ControlPrincipal,
+    pub source: Source,
+}
+
+/// The surface of what the UI asks of the routes.
+const UI_SURFACE: &str = "ui";
+
 /// Where a request came from and which trace it belongs to.
 struct Arrival {
     source: Source,
@@ -515,12 +537,25 @@ struct Arrival {
 async fn authorize(
     state: &AdminApiState,
     token: Result<BearerToken, Unreadable>,
+    in_process: Option<InProcess>,
     arrival: Arrival,
     required: ControlRole,
     method: &Method,
     path: &str,
 ) -> Result<Caller, Response> {
-    let caller = authenticate(state, token, arrival).await?;
+    let caller = match in_process {
+        Some(in_process) => Caller {
+            actor: Actor {
+                subject: in_process.principal.subject.clone(),
+                ip: in_process.source.text(),
+                verified: true,
+                trace: arrival.trace,
+                surface: UI_SURFACE,
+            },
+            principal: in_process.principal,
+        },
+        None => authenticate(state, token, arrival).await?,
+    };
     let held = caller.principal.role;
     if held.holds(required) {
         return Ok(caller);
@@ -568,6 +603,7 @@ async fn authenticate(
                 ip,
                 verified: true,
                 trace,
+                surface: audit::SURFACE,
             },
             principal,
         }),
@@ -578,6 +614,7 @@ async fn authenticate(
                     ip,
                     verified: true,
                     trace,
+                    surface: audit::SURFACE,
                 };
                 audit::record_control_denied(&state.audit, &actor, NO_ROLE_DETAIL);
                 forbidden(NO_ROLE_DETAIL.to_owned())

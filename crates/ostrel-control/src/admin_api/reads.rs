@@ -11,10 +11,13 @@ use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
 use ostrel_core::contract_diff::RevisionDiff;
 use ostrel_core::contract_listing::{ContractView, RevisionMeta, RevisionNumber};
+use ostrel_core::live_counts::LiveCounts;
+use ostrel_core::stream_view::StreamView;
 use ostrel_core::inspection::{Clearance, Inspected, InspectionRefused, PayloadPart};
 use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
 pub use ostrel_core::op_listing::OpView;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 /// What a read can fail with, as the Admin API reports it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -76,6 +79,10 @@ pub struct AdminReads {
     pub payload: Read<(CallId, PayloadPart, Clearance), Result<Inspected, InspectionRefused>>,
     /// The canonical rendering of the config this node runs on.
     pub config: Read<(), CanonicalConfig>,
+    /// The cluster's counts now.
+    pub counts: Read<(), LiveCounts>,
+    /// What a streaming call's channels hold; none for a call that is not a stream.
+    pub streams: Read<(CallId, ExchangePattern), Option<StreamView>>,
     /// The ops of the latest revisions, by op id.
     pub ops: Read<Page, Paged<OpView>>,
     /// One op of the latest revisions.
