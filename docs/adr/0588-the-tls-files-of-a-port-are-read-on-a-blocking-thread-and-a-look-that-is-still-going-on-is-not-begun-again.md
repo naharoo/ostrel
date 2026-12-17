@@ -1,6 +1,6 @@
 # 0588. The TLS files of a port are read on a blocking thread, and a look that is still going on is not begun again
 
-- Status: Accepted. Amends [0348](0348-a-listeners-tls-material-is-read-again-on-the-nodes-clock-and-a-reload-that-fails-keeps-the-old.md)
+- Status: Accepted. Amends [0348](0348-a-listeners-tls-material-is-read-again-on-the-nodes-clock-and-a-reload-that-fails-keeps-the-old.md). Amended by [0674](0674-a-look-at-the-tls-files-that-panics-is-said-in-the-log-and-never-stops-the-looks-after-it.md)
 - Date: 2026-12-16
 
 ## Context

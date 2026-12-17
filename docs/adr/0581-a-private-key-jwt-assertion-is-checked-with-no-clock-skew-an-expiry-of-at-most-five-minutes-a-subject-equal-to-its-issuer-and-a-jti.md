@@ -1,6 +1,6 @@
 # 0581. A private_key_jwt assertion is checked with no clock skew, an expiry at most five minutes ahead, a subject equal to its issuer and a jti
 
-- Status: Accepted
+- Status: Accepted. Amended by [0671](0671-an-iat-of-a-client-assertion-may-be-ten-seconds-ahead-of-the-nodes-clock-and-nothing-else-gets-leeway.md), [0672](0672-the-url-a-listener-serves-the-token-endpoint-at-is-an-audience-of-a-client-assertion-beside-the-endpoint-and-the-issuer.md)
 - Date: 2026-12-16
 
 ## Context

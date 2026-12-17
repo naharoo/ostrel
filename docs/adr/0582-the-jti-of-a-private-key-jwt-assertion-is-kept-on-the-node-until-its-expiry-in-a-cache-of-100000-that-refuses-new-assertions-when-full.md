@@ -1,6 +1,6 @@
 # 0582. The jti of a private_key_jwt assertion is kept on the node until its expiry in a cache of 100,000 that refuses new assertions when full
 
-- Status: Accepted
+- Status: Accepted. Amended by [0670](0670-the-jti-of-an-assertion-is-used-up-after-the-clients-bucket-is-spent-so-a-throttled-assertion-may-be-sent-again.md)
 - Date: 2026-12-16
 
 ## Context
