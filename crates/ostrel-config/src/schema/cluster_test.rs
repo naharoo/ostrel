@@ -168,7 +168,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             format!("{MINIMAL_CONFIG}control:\n  bogus: 1\n"),
-            "unknown field `bogus`, expected one of bind, public_url, ui, mcp, session",
+            "unknown field `bogus`, expected one of bind, public_url, ui, mcp, session, trusted_proxies",
         ),
         (
             format!("{MINIMAL_CONFIG}control:\n  ui:\n    bogus: 1\n"),
