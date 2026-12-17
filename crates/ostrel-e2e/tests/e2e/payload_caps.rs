@@ -122,20 +122,37 @@ fn parcel_of_encoded_len(total: usize) -> String {
     }
 }
 
-fn at_the_caps() -> ClusterOptions {
-    ClusterOptions {
+/// The smallest `max_message_bytes` the config accepts for caps of [`CAP`]: the framing, a sealed payload's envelope
+/// and the names of an op beside the payload.
+const FLOOR: u64 = CAP as u64 + 17 + 286 + 2048;
+
+fn at_the_caps(
+    largest_message: Option<u64>,
+    encrypt_payloads: bool,
+) -> Result<ClusterOptions, Box<dyn std::error::Error>> {
+    let sections = if encrypt_payloads {
+        vec![crate::m7_acceptance::crypto_section(
+            &crate::m7_acceptance::key_file("payload-caps")?,
+        )]
+    } else {
+        Vec::new()
+    };
+    Ok(ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
                 limits: Limits {
                     max_request_bytes: Some(CAP as u64),
                     max_response_bytes: Some(CAP as u64),
                 },
+                encrypt_payloads,
                 ..ConfigOptions::default()
             },
+            listener_max_message_bytes: largest_message,
+            sections,
             ..Extra::default()
         },
         ..options(2)
-    }
+    })
 }
 
 /// An SDK Responder of `Shipments/Dispatch` in this process, which answers as [`Sizing`] says.
@@ -166,7 +183,23 @@ async fn sizing_responder(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_over_grpc_by_the_sdk_and_one_byte_over_either_is_refused()
 -> Test {
-    let cluster = cluster_serving_shipping_with(at_the_caps()).await?;
+    at_the_caps_through(at_the_caps(None, false)?).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_through_a_listener_at_the_smallest_message_the_config_allows()
+-> Test {
+    at_the_caps_through(at_the_caps(Some(FLOOR), false)?).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_through_a_listener_at_the_floor_when_payloads_are_sealed_at_rest()
+-> Test {
+    at_the_caps_through(at_the_caps(Some(FLOOR), true)?).await
+}
+
+async fn at_the_caps_through(options: ClusterOptions) -> Test {
+    let cluster = cluster_serving_shipping_with(options).await?;
     let serving_client = cluster.client(1).await?;
     let (stop, task) = sizing_responder(&serving_client).await?;
     let caller = Arc::new(cluster.client(0).await?);

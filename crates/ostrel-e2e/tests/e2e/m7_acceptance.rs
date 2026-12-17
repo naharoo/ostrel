@@ -71,7 +71,7 @@ pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// The key file of the test `name`, which no other test of any process writes.
-fn key_file(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+pub(crate) fn key_file(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let path =
         std::env::temp_dir().join(format!("ostrel-m7-keys-{name}-{}.json", std::process::id()));
     std::fs::write(&path, KEYS)?;

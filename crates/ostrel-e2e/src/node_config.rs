@@ -108,6 +108,8 @@ pub struct Extra {
     pub listener_accept_user_auth: Option<bool>,
     /// Whether the node's one data listener requires a client token; unset leaves the listener's default.
     pub listener_require_client_auth: Option<bool>,
+    /// The largest message the node's one data listener sends or takes; unset leaves the listener's default.
+    pub listener_max_message_bytes: Option<u64>,
     /// Further data listeners, each a whole entry of `listeners:` indented as such, which bind port zero; the
     /// node says which ports it took.
     pub more_listeners: Vec<String>,
@@ -289,6 +291,9 @@ fn listener_lines(extra: &Extra) -> String {
     }
     if let Some(require) = extra.listener_require_client_auth {
         lines.extend(["    require_client_auth: ", &require.to_string(), "\n"]);
+    }
+    if let Some(largest) = extra.listener_max_message_bytes {
+        lines.extend(["    max_message_bytes: ", &largest.to_string(), "\n"]);
     }
     for listener in &extra.more_listeners {
         lines.extend([listener.as_str(), "\n"]);
