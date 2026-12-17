@@ -13,6 +13,7 @@ fn configured() -> Router {
         issuer: "https://login.acme.com".to_owned(),
         client_id: "ostrel-cli".to_owned(),
         scopes: vec!["openid".to_owned(), "offline_access".to_owned()],
+        audience: None,
     }))
 }
 
@@ -101,4 +102,21 @@ async fn a_method_but_get_is_answered_with_the_problem_every_other_route_gives()
             "the Admin API serves this path with another method"
         );
     }
+}
+
+#[tokio::test]
+async fn the_discovery_names_the_audience_the_cli_asks_the_issuer_for_when_the_config_has_one() {
+    let app = login_route(Some(LoginDiscovery {
+        issuer: "https://login.acme.com".to_owned(),
+        client_id: "ostrel-cli".to_owned(),
+        scopes: vec!["openid".to_owned()],
+        audience: Some("https://ostrel.acme.example/api".to_owned()),
+    }));
+
+    let (_status, _type, body) = send(app, Method::GET, None).await;
+
+    assert_eq!(
+        body,
+        json!({"issuer": "https://login.acme.com", "clientId": "ostrel-cli", "scopes": ["openid"], "audience": "https://ostrel.acme.example/api"})
+    );
 }

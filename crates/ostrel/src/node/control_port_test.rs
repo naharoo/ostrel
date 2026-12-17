@@ -1623,7 +1623,20 @@ mod login_discovery_of_the_config {
                 issuer: "https://login.acme.com".to_owned(),
                 client_id: "ostrel-cli".to_owned(),
                 scopes: vec!["openid".to_owned()],
+                audience: None,
             })
+        );
+    }
+
+    #[test]
+    fn the_audience_of_the_cli_is_the_audience_the_discovery_gives() {
+        let config = config_with(
+            "    cli:\n      issuer: corp\n      client_id: ostrel-cli\n      audience: https://ostrel.acme.example/api\n",
+        );
+
+        assert_eq!(
+            login_discovery(&config.auth).and_then(|discovery| discovery.audience),
+            Some("https://ostrel.acme.example/api".to_owned())
         );
     }
 

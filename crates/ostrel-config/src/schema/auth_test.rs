@@ -233,8 +233,18 @@ fn control_cli_login_is_read() {
             issuer: "corp".to_owned(),
             client_id: "ostrel-cli".to_owned(),
             scopes: vec!["openid".to_owned()],
+            audience: None,
         }
     );
+}
+
+#[test]
+fn control_cli_login_reads_its_audience() {
+    let cli: ControlCliLogin = parse_section(
+        "issuer: corp\nclient_id: ostrel-cli\naudience: https://ostrel.acme.example/api\n",
+    );
+
+    assert_eq!(cli.audience.as_deref(), Some("https://ostrel.acme.example/api"));
 }
 
 #[test]
@@ -250,6 +260,7 @@ fn control_cli_login_survives_a_round_trip_through_its_canonical_form() {
     for text in [
         "issuer: corp\nclient_id: ostrel-cli\n",
         "issuer: corp\nclient_id: ostrel-cli\nscopes: [openid, offline_access]\n",
+        "issuer: corp\nclient_id: ostrel-cli\naudience: https://ostrel.acme.example/api\n",
     ] {
         let cli: ControlCliLogin = parse_section(text);
 
