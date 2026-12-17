@@ -336,20 +336,20 @@ fn a_register_failed_tells_the_reason_and_the_violations() {
 
 #[test]
 fn the_attributes_of_an_identity_on_the_wire_reach_the_handler_by_name() {
-    let attributes = prost_types::Struct {
-        fields: [(
-            "team".to_owned(),
-            prost_types::Value {
-                kind: Some(prost_types::value::Kind::StringValue("billing".to_owned())),
-            },
-        )]
-        .into(),
-    };
+    let attributes = [(
+        "team".to_owned(),
+        wire::AttributeValue {
+            kind: Some(wire::attribute_value::Kind::StringValue(
+                "billing".to_owned(),
+            )),
+        },
+    )]
+    .into();
     let invocation = wire::Invocation {
         user: Some(wire::Identity {
             id: "alice".to_owned(),
             labels: std::collections::HashMap::default(),
-            attributes: Some(attributes),
+            attributes,
         }),
         ..invocation_frame(CALL, 2, "acme.orders.v1.Orders/Create", b"the request")
     };

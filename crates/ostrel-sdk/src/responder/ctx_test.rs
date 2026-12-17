@@ -75,19 +75,21 @@ fn a_context_of_a_call_with_no_key_no_user_and_no_token_says_so() {
 
 #[test]
 fn an_identity_tells_its_id_its_labels_and_its_attributes() {
-    let attributes = prost_types::Struct {
-        fields: BTreeMap::from([(
-            "team".to_owned(),
-            prost_types::Value {
-                kind: Some(prost_types::value::Kind::StringValue("billing".to_owned())),
-            },
-        )]),
-    };
+    let attributes = std::collections::HashMap::from([(
+        "team".to_owned(),
+        ostrel_proto::ostrel::gateway::v1::AttributeValue {
+            kind: Some(
+                ostrel_proto::ostrel::gateway::v1::attribute_value::Kind::StringValue(
+                    "billing".to_owned(),
+                ),
+            ),
+        },
+    )]);
 
     let identity = Identity::new(
         "billing-worker".to_owned(),
         BTreeMap::from([("env".to_owned(), "prod".to_owned())]),
-        Some(attributes),
+        attributes,
     );
 
     assert_eq!(identity.id(), "billing-worker");
@@ -105,7 +107,11 @@ fn an_identity_tells_its_id_its_labels_and_its_attributes() {
 
 #[test]
 fn an_identity_the_node_sent_no_attributes_for_has_none() {
-    let identity = Identity::new("billing-worker".to_owned(), BTreeMap::new(), None);
+    let identity = Identity::new(
+        "billing-worker".to_owned(),
+        BTreeMap::new(),
+        std::collections::HashMap::new(),
+    );
 
     assert_eq!(identity.attributes(), None);
 }

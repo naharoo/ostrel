@@ -627,11 +627,9 @@ fn the_types_that_were_foreign_are_the_sdks_own_in_every_signature_that_names_th
     let _: for<'a> fn(&'a sdk::Attributes, &str) -> Option<&'a sdk::AttributeValue> =
         sdk::Attributes::get;
     let _: fn(&sdk::AttributeValue) -> Option<&str> = sdk::AttributeValue::as_str;
-    let _: fn(&sdk::AttributeValue) -> Option<f64> = sdk::AttributeValue::as_number;
+    let _: fn(&sdk::AttributeValue) -> Option<i64> = sdk::AttributeValue::as_int;
     let _: fn(&sdk::AttributeValue) -> Option<bool> = sdk::AttributeValue::as_bool;
-    let _: fn(&sdk::AttributeValue) -> Option<&[sdk::AttributeValue]> =
-        sdk::AttributeValue::as_list;
-    let _: fn(&sdk::AttributeValue) -> Option<&sdk::Attributes> = sdk::AttributeValue::as_map;
+    let _: fn(&sdk::AttributeValue) -> Option<&[String]> = sdk::AttributeValue::as_string_list;
     let _: fn(&sdk::Failure) -> sdk::OutcomeCode = sdk::Failure::code;
     let _: fn(&sdk::Failure) -> sdk::Executed = sdk::Failure::executed;
     let _: fn(&sdk::Failure) -> sdk::RejectReason = sdk::Failure::reject_reason;
@@ -731,9 +729,7 @@ fn attribute_value_is_matched_in_full_without_a_wildcard_arm() {
     fn read(value: Option<&E>) -> u8 {
         match value {
             None => 0,
-            Some(
-                E::Null | E::Bool(..) | E::Number(..) | E::String(..) | E::List(..) | E::Map(..),
-            ) => 1,
+            Some(E::Bool(..) | E::Int(..) | E::String(..) | E::StringList(..)) => 1,
         }
     }
     assert_eq!(read(None), 0);
