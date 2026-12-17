@@ -627,7 +627,9 @@ async fn config_hash_of_a_node_whose_client_file_holds(
         return Err(format!("expected one node.started line, got {recorded:?}").into());
     };
     let start = line.find("sha256:").ok_or("the line names no hash")?;
-    Ok(line[start..start + "sha256:".len() + 64].to_owned())
+    line.get(start..start + "sha256:".len() + 64)
+        .map(str::to_owned)
+        .ok_or_else(|| "the hash is cut short".into())
 }
 
 #[tokio::test(flavor = "multi_thread")]

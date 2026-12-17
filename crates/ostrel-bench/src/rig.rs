@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_bench::command_stats::CommandStats;
-use ostrel_bench::decomposition::{ThreadStat, ticks_per_second};
+use ostrel_bench::decomposition::ThreadStat;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::dev_node::DevNode;
@@ -266,10 +266,6 @@ impl Rig {
         let pid = self.node_pid()?;
         let stat = ThreadStat::parse(&std::fs::read_to_string(format!("/proc/{pid}/stat"))?)?;
         Ok(stat.ticks.user + stat.ticks.system)
-    }
-
-    pub(crate) fn clock_ticks_per_second(&self) -> Result<u64, BenchError> {
-        Ok(ticks_per_second()?)
     }
 
     pub(crate) async fn callers(&self, count: usize) -> Result<Vec<Client>, BenchError> {

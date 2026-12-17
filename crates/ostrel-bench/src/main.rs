@@ -202,6 +202,30 @@ async fn run() -> Result<(), BenchError> {
     Ok(())
 }
 
+/// The benchmarks that call the Backend port in process against a Redis of their own, and no node.
+async fn in_process_costs(name: &str) -> Result<Vec<Row>, BenchError> {
+    let redis = ostrel_e2e::redis::Redis::start_limited(
+        ostrel_e2e::redis::Server::Redis,
+        Some(rig::REDIS_LIMITS),
+    )
+    .await?;
+    let rows = match name {
+        "claim" => costs::claim_under_a_queue(redis.url()).await,
+        "revision-sweep" => costs::revision_sweeps(redis.url()).await,
+        "branches" => costs::branch_reads(redis.url()).await,
+        "waiters" => {
+            writeln!(
+                std::io::stdout(),
+                "lease a waiter pass renews: {:?}",
+                waiter_pass::lease()
+            )?;
+            waiter_pass::waiter_passes(redis.url()).await
+        }
+        _herd => herd::queue_wake_herd(redis.url()).await,
+    }?;
+    Ok(rows)
+}
+
 async fn measure(
     backend: Backend,
     name: &str,
@@ -214,26 +238,7 @@ async fn measure(
         name,
         "claim" | "revision-sweep" | "branches" | "waiters" | "herd"
     ) {
-        let redis = ostrel_e2e::redis::Redis::start_limited(
-            ostrel_e2e::redis::Server::Redis,
-            Some(rig::REDIS_LIMITS),
-        )
-        .await?;
-        let rows = match name {
-            "claim" => costs::claim_under_a_queue(redis.url()).await,
-            "revision-sweep" => costs::revision_sweeps(redis.url()).await,
-            "branches" => costs::branch_reads(redis.url()).await,
-            "waiters" => {
-                writeln!(
-                    std::io::stdout(),
-                    "lease a waiter pass renews: {:?}",
-                    waiter_pass::lease()
-                )?;
-                waiter_pass::waiter_passes(redis.url()).await
-            }
-            _herd => herd::queue_wake_herd(redis.url()).await,
-        }?;
-        return Ok(Measured::Rows(rows));
+        return Ok(Measured::Rows(in_process_costs(name).await?));
     }
     if name == "decomposition" {
         return Ok(Measured::Told(

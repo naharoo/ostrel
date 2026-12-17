@@ -20,6 +20,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
 use tokio::task::JoinSet;
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 
 use crate::rig::BenchError;
@@ -411,7 +412,10 @@ pub(crate) async fn revision_sweeps(url: &str) -> Result<Vec<Row>, BenchError> {
                 format!("acme.sweep{number}.v1").parse()?;
             for revision in 0..3 {
                 let content = format!("{number:06}{revision}");
-                let digits: String = content.bytes().map(|byte| format!("{byte:02x}")).collect();
+                let digits = content.bytes().fold(String::new(), |mut digits, byte| {
+                    let _written = write!(digits, "{byte:02x}");
+                    digits
+                });
                 let write = ostrel_backend::types::RevisionWrite {
                     package: package.clone(),
                     content_hash: format!("sha256:{digits:0<64}").parse()?,
@@ -424,7 +428,10 @@ pub(crate) async fn revision_sweeps(url: &str) -> Result<Vec<Row>, BenchError> {
                     ostrel_backend::types::PutRevision::Written { seq: written, .. } => {
                         seq = written;
                     }
-                    other => return Err(format!("a push was not written: {other:?}").into()),
+                    refused @ (ostrel_backend::types::PutRevision::Unchanged { .. }
+                    | ostrel_backend::types::PutRevision::SeqMismatch { .. }) => {
+                        return Err(format!("a push was not written: {refused:?}").into());
+                    }
                 }
             }
         }

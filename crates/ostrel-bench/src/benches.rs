@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ostrel_bench::command_stats::CommandStats;
+use ostrel_bench::decomposition::ticks_per_second;
 use ostrel_e2e::config_options::RetrySpec;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
@@ -137,21 +138,23 @@ pub(crate) async fn http(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError
             issuing.await
         });
     }
-    let mut taken = Vec::with_capacity(calls);
+    let mut durations = Vec::with_capacity(calls);
     while let Some(done) = tasks.join_next().await {
-        taken.push(done??);
+        durations.push(done??);
     }
     let took = began.elapsed();
     let cpu_ticks = rig.node_cpu_ticks()?.saturating_sub(cpu_before);
+    let per_second = u128::from(ticks_per_second()?);
+    let tenths = u128::from(cpu_ticks) * 10_000_000 / (per_second * u128::try_from(calls)?);
     writeln!(
         std::io::stdout(),
-        "node CPU per call over HTTP: {:.1} us ({cpu_ticks} ticks of {} a second over {calls} calls)",
-        cpu_ticks as f64 * 1_000_000.0 / rig.clock_ticks_per_second()? as f64 / calls as f64,
-        rig.clock_ticks_per_second()?
+        "node CPU per call over HTTP: {}.{} us ({cpu_ticks} ticks of {per_second} a second over {calls} calls)",
+        tenths / 10,
+        tenths % 10
     )?;
     Ok(vec![summarize(
         &format!("http call, {CALLS_IN_FLIGHT} in flight"),
-        &taken,
+        &durations,
         Some(took),
     )?])
 }
