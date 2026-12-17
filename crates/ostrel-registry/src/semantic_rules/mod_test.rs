@@ -311,6 +311,34 @@ fn rule_cases() -> Vec<RuleCase> {
             )],
         ),
         error_case(
+            R::InstancePreferenceUnicastOnly,
+            unary(
+                "dispatch: UNICAST group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } }",
+            ),
+            unary(
+                "dispatch: BROADCAST group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } }",
+            ),
+            vec![at_create(
+                R::InstancePreferenceUnicastOnly,
+                "group_selection.prefer_instance_labels",
+                "an instance preference requires `UNICAST` dispatch, not `BROADCAST`",
+            )],
+        ),
+        error_case(
+            R::InstancePreferenceWait,
+            unary(
+                "group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } prefer_instance_wait: \"5s\" }",
+            ),
+            unary(
+                "group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } prefer_instance_wait: \"0s\" }",
+            ),
+            vec![at_create(
+                R::InstancePreferenceWait,
+                "group_selection.prefer_instance_wait",
+                "the wait of an instance preference must be above zero and at most 1m, not 0s",
+            )],
+        ),
+        error_case(
             R::CollectBroadcastOnly,
             unary("dispatch: BROADCAST collect: { policy: FIRST_OK }"),
             unary("collect: { policy: FIRST_OK }"),

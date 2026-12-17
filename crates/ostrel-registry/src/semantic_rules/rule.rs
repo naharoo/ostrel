@@ -12,6 +12,8 @@ pub enum SemanticRule {
     GroupSelectionUnicastOnly,
     PreferredNeedsGroups,
     TargetOnlyTargeted,
+    InstancePreferenceUnicastOnly,
+    InstancePreferenceWait,
     CollectBroadcastOnly,
     QuorumValue,
     RetrySafety,
@@ -47,7 +49,7 @@ pub enum Severity {
 
 impl SemanticRule {
     /// Every rule, in the order of the rule table.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::AloRequiresUnary,
         Self::AloRequiresIdempotency,
         Self::IdempotencyRequiresUnary,
@@ -57,6 +59,8 @@ impl SemanticRule {
         Self::GroupSelectionUnicastOnly,
         Self::PreferredNeedsGroups,
         Self::TargetOnlyTargeted,
+        Self::InstancePreferenceUnicastOnly,
+        Self::InstancePreferenceWait,
         Self::CollectBroadcastOnly,
         Self::QuorumValue,
         Self::RetrySafety,
@@ -93,6 +97,8 @@ impl SemanticRule {
             Self::GroupSelectionUnicastOnly => "GROUP_SELECTION_UNICAST_ONLY",
             Self::PreferredNeedsGroups => "PREFERRED_NEEDS_GROUPS",
             Self::TargetOnlyTargeted => "TARGET_ONLY_TARGETED",
+            Self::InstancePreferenceUnicastOnly => "INSTANCE_PREFERENCE_UNICAST_ONLY",
+            Self::InstancePreferenceWait => "INSTANCE_PREFERENCE_WAIT",
             Self::CollectBroadcastOnly => "COLLECT_BROADCAST_ONLY",
             Self::QuorumValue => "QUORUM_VALUE",
             Self::RetrySafety => "RETRY_SAFETY",
@@ -135,6 +141,8 @@ impl SemanticRule {
             | Self::GroupSelectionUnicastOnly
             | Self::PreferredNeedsGroups
             | Self::TargetOnlyTargeted
+            | Self::InstancePreferenceUnicastOnly
+            | Self::InstancePreferenceWait
             | Self::CollectBroadcastOnly
             | Self::QuorumValue
             | Self::RetrySafety

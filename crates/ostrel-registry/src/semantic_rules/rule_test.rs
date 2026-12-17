@@ -16,6 +16,8 @@ fn every_rule_has_its_immutable_code_in_table_order() {
             "GROUP_SELECTION_UNICAST_ONLY",
             "PREFERRED_NEEDS_GROUPS",
             "TARGET_ONLY_TARGETED",
+            "INSTANCE_PREFERENCE_UNICAST_ONLY",
+            "INSTANCE_PREFERENCE_WAIT",
             "COLLECT_BROADCAST_ONLY",
             "QUORUM_VALUE",
             "RETRY_SAFETY",
@@ -82,6 +84,6 @@ fn every_other_rule_is_an_error() {
             .into_iter()
             .filter(|rule| rule.severity() == Severity::Error)
             .count(),
-        25
+        27
     );
 }
