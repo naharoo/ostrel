@@ -40,6 +40,9 @@ pub(crate) struct PolicyLayer {
     pub(crate) group_selection_mode: Option<group_selection::Mode>,
     pub(crate) group_selection_preferred: Vec<GroupName>,
     pub(crate) group_selection_target: Option<CelExpression>,
+    /// The labels by name, in name order; empty for none.
+    pub(crate) group_selection_prefer_labels: Vec<(String, String)>,
+    pub(crate) group_selection_prefer_wait: Option<ConfigDuration>,
     pub(crate) collect_policy: Option<collect::Policy>,
     pub(crate) collect_quorum: Option<u32>,
     pub(crate) stream_window_items: Option<u32>,
@@ -104,6 +107,8 @@ pub enum OptionErrorKind {
     UnspecifiedListEntry,
     #[error("`key_header: false` selects no idempotency key; omit `idempotency.source` instead")]
     KeyHeaderFalse,
+    #[error("the instance label `{name}={value}` has an empty name or value")]
+    EmptyInstanceLabel { name: String, value: String },
     #[error("`{text}` is not a group name")]
     InvalidGroupName {
         text: String,
@@ -141,6 +146,8 @@ impl PolicyLayer {
             group_selection_mode: None,
             group_selection_preferred: Vec::new(),
             group_selection_target: None,
+            group_selection_prefer_labels: Vec::new(),
+            group_selection_prefer_wait: None,
             collect_policy: None,
             collect_quorum: None,
             stream_window_items: None,
@@ -220,6 +227,8 @@ impl PolicyLayer {
                 .enumeration(PolicyField::GroupSelectionMode, group_selection.mode),
             group_selection_preferred: reader.group_names(&group_selection.preferred),
             group_selection_target: group_selection.target.map(CelExpression::new),
+            group_selection_prefer_labels: Vec::new(),
+            group_selection_prefer_wait: None,
             collect_policy: reader.enumeration(PolicyField::CollectPolicy, collect.policy),
             collect_quorum: collect.quorum,
             stream_window_items: stream.window_items,
@@ -290,6 +299,8 @@ impl PolicyLayer {
             group_selection_mode: defaults.group_selection.mode,
             group_selection_preferred: defaults.group_selection.preferred.clone(),
             group_selection_target: defaults.group_selection.target.clone(),
+            group_selection_prefer_labels: Vec::new(),
+            group_selection_prefer_wait: None,
             collect_policy: defaults.collect.policy,
             collect_quorum: defaults.collect.quorum,
             stream_window_items: defaults.stream.window_items,

@@ -102,6 +102,8 @@ forward_token: true
                 mode: Some(group_selection::Mode::Targeted),
                 preferred: vec![group("a"), group("b")],
                 target: Some(CelExpression::new("'tenant-' + tenant")),
+                prefer_instance_labels: BTreeMap::new(),
+                prefer_instance_wait: None,
             },
             collect: CollectDefaults {
                 policy: Some(collect::Policy::Quorum),

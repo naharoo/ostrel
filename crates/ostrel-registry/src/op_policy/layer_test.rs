@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use ostrel_config::{
     AuthzDefaults, BackoffDefaults, ByteSize, CelExpression, CollectDefaults, ConfigDuration,
     DurationError, GroupSelectionDefaults, IdempotencyDefaults, OpPolicyDefaults, RetryDefaults,
@@ -65,8 +67,11 @@ fn every_option_set() -> proto::OpOptions {
         }),
         expose: vec!["internal".to_owned(), "public".to_owned()],
         group_selection: Some(proto::GroupSelection {
-            prefer_instance_labels: std::collections::HashMap::new(),
-            prefer_instance_wait: None,
+            prefer_instance_labels: std::collections::HashMap::from([
+                ("zone".to_owned(), "b".to_owned()),
+                ("tier".to_owned(), "gold".to_owned()),
+            ]),
+            prefer_instance_wait: Some("5s".to_owned()),
             mode: group_selection::Mode::Targeted.into(),
             preferred: vec!["eu-west".to_owned()],
             target: Some("request.region".to_owned()),
@@ -156,6 +161,11 @@ fn every_option_is_read_into_its_typed_value() {
         group_selection_mode: Some(GroupSelectionMode::Targeted),
         group_selection_preferred: vec![group("eu-west")],
         group_selection_target: Some(CelExpression::new("request.region")),
+        group_selection_prefer_labels: vec![
+            ("tier".to_owned(), "gold".to_owned()),
+            ("zone".to_owned(), "b".to_owned()),
+        ],
+        group_selection_prefer_wait: Some(ConfigDuration::from_secs(5)),
         collect_policy: Some(CollectPolicy::Quorum),
         collect_quorum: Some(2),
         stream_window_items: Some(8),
@@ -636,6 +646,8 @@ fn every_cluster_default_is_read_into_the_cluster_layer() {
             mode: Some(GroupSelectionMode::Preferred),
             preferred: vec![group("eu-west")],
             target: Some(CelExpression::new("tenant")),
+            prefer_instance_labels: BTreeMap::from([("zone".to_owned(), "b".to_owned())]),
+            prefer_instance_wait: Some(ConfigDuration::from_secs(3)),
         },
         collect: CollectDefaults {
             policy: Some(CollectPolicy::FirstOk),
@@ -684,6 +696,8 @@ fn every_cluster_default_is_read_into_the_cluster_layer() {
         group_selection_mode: Some(GroupSelectionMode::Preferred),
         group_selection_preferred: vec![group("eu-west")],
         group_selection_target: Some(CelExpression::new("tenant")),
+        group_selection_prefer_labels: vec![("zone".to_owned(), "b".to_owned())],
+        group_selection_prefer_wait: Some(ConfigDuration::from_secs(3)),
         collect_policy: Some(CollectPolicy::FirstOk),
         collect_quorum: Some(2),
         stream_window_items: Some(16),
@@ -754,4 +768,51 @@ fn invalid_options_name_every_problem_with_its_field_and_layer() {
         "invalid Op Policy options: dispatch (from op): 9 is not a value of the enum; \
          timeout (from op): `soon` is not a duration"
     );
+}
+
+fn preferring(labels: &[(&str, &str)], wait: Option<&str>) -> proto::OpOptions {
+    proto::OpOptions {
+        group_selection: Some(proto::GroupSelection {
+            prefer_instance_labels: labels
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            prefer_instance_wait: wait.map(str::to_owned),
+            ..proto::GroupSelection::default()
+        }),
+        ..proto::OpOptions::default()
+    }
+}
+
+#[test]
+fn an_instance_wait_that_is_not_a_duration_is_rejected() {
+    assert_eq!(
+        single_problem(&preferring(&[("zone", "b")], Some("soon"))),
+        OptionError {
+            layer: SourceLayer::Op,
+            field: PolicyField::GroupSelectionPreferInstanceWait,
+            kind: OptionErrorKind::InvalidDuration {
+                text: "soon".to_owned(),
+                source: parse_duration("soon").expect_err("not a duration"),
+            },
+        }
+    );
+}
+
+#[test]
+fn an_instance_label_with_an_empty_name_or_value_is_rejected() {
+    for (name, value) in [("", "b"), ("zone", "")] {
+        assert_eq!(
+            single_problem(&preferring(&[(name, value)], None)),
+            OptionError {
+                layer: SourceLayer::Op,
+                field: PolicyField::GroupSelectionPreferInstanceLabels,
+                kind: OptionErrorKind::EmptyInstanceLabel {
+                    name: name.to_owned(),
+                    value: value.to_owned(),
+                },
+            },
+            "{name:?}={value:?}"
+        );
+    }
 }
