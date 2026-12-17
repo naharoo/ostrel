@@ -617,7 +617,7 @@ fn bearer_token(request: &Request) -> Result<BearerToken, Unreadable> {
     Ok(BearerToken::new(token.to_owned()))
 }
 
-fn peer_address(request: &Request) -> Option<String> {
+pub(crate) fn peer_address(request: &Request) -> Option<String> {
     request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()

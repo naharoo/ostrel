@@ -25,10 +25,7 @@ fn dev_app(clock: &Clock) -> Router {
 }
 
 fn local() -> Browser {
-    Browser {
-        host: Some(HOST.to_owned()),
-        ..Browser::default()
-    }
+    Browser::on(HOST)
 }
 
 #[tokio::test]
@@ -41,9 +38,18 @@ async fn a_dev_node_serves_the_ui_to_the_admin_dev_with_no_sign_in() {
 
     assert_eq!(home.status, StatusCode::OK, "{}", home.body);
     assert!(home.body.contains("<strong>dev</strong>"), "{}", home.body);
-    assert!(home.body.contains("<span class=\"user-role\">admin</span>"), "{}", home.body);
-    let session = home.cookie(DEV_SESSION).expect("a first visit starts a session");
-    assert_eq!(session.attributes, "Path=/; Max-Age=28800; HttpOnly; SameSite=Lax");
+    assert!(
+        home.body.contains("<span class=\"user-role\">admin</span>"),
+        "{}",
+        home.body
+    );
+    let session = home
+        .cookie(DEV_SESSION)
+        .expect("a first visit starts a session");
+    assert_eq!(
+        session.attributes,
+        "Path=/; Max-Age=28800; HttpOnly; SameSite=Lax"
+    );
 }
 
 #[tokio::test]
@@ -56,7 +62,10 @@ async fn a_dev_session_goes_on_with_the_cookie_it_was_given() {
     let again = browser.get(&app, "/ui/").await;
 
     assert_eq!(again.status, StatusCode::OK);
-    assert!(again.cookies().is_empty(), "a session that lasts is not set again");
+    assert!(
+        again.cookies().is_empty(),
+        "a session that lasts is not set again"
+    );
 }
 
 #[tokio::test]
@@ -92,17 +101,22 @@ async fn a_dev_node_answers_only_the_hosts_of_its_own_address() {
     let clock = Clock::new();
     let app = dev_app(&clock);
 
-    for host in ["evil.example", "evil.example:7790", "127.0.0.1", "127.0.0.1:7791"] {
-        let mut browser = Browser {
-            host: Some(host.to_owned()),
-            ..Browser::default()
-        };
+    for host in [
+        "evil.example",
+        "evil.example:7790",
+        "127.0.0.1",
+        "127.0.0.1:7791",
+    ] {
+        let mut browser = Browser::on(host);
 
         let reply = browser.get(&app, "/ui/").await;
 
         assert_eq!(reply.status, StatusCode::MISDIRECTED_REQUEST, "{host}");
         assert!(reply.cookies().is_empty(), "{host}");
-        assert!(!reply.body.contains("dev"), "{host}: nothing of the node is shown to a host it does not answer");
+        assert!(
+            !reply.body.contains("dev"),
+            "{host}: nothing of the node is shown to a host it does not answer"
+        );
     }
 }
 
@@ -113,10 +127,23 @@ async fn a_dev_node_still_asks_for_the_token_and_the_origin_of_a_post() {
     let mut browser = local();
     let token = csrf_token_of(&browser.get(&app, "/ui/").await.body);
 
-    let no_token = browser.post_form(&app, "/ui/logout", Some(ORIGIN), &[]).await;
-    let foreign = browser.post_form(&app, "/ui/logout", Some("http://evil.example"), &[("csrf_token", &token)]).await;
-    let none = browser.post_form(&app, "/ui/logout", None, &[("csrf_token", &token)]).await;
-    let right = browser.post_form(&app, "/ui/logout", Some(ORIGIN), &[("csrf_token", &token)]).await;
+    let no_token = browser
+        .post_form(&app, "/ui/logout", Some(ORIGIN), &[])
+        .await;
+    let foreign = browser
+        .post_form(
+            &app,
+            "/ui/logout",
+            Some("http://evil.example"),
+            &[("csrf_token", &token)],
+        )
+        .await;
+    let none = browser
+        .post_form(&app, "/ui/logout", None, &[("csrf_token", &token)])
+        .await;
+    let right = browser
+        .post_form(&app, "/ui/logout", Some(ORIGIN), &[("csrf_token", &token)])
+        .await;
 
     assert_eq!(no_token.status, StatusCode::FORBIDDEN);
     assert_eq!(foreign.status, StatusCode::FORBIDDEN);
@@ -132,5 +159,8 @@ async fn the_dev_pages_carry_the_headers_too() {
 
     let reply = local().get(&app, "/ui/").await;
 
-    assert_eq!(reply.header("content-security-policy"), Some("default-src 'self'; frame-ancestors 'none'"));
+    assert_eq!(
+        reply.header("content-security-policy"),
+        Some("default-src 'self'; frame-ancestors 'none'")
+    );
 }

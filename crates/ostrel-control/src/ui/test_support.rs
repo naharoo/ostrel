@@ -16,7 +16,7 @@ use ostrel_auth::token_issuers::TokenIssuers;
 use ostrel_config::{CelExpression, ConfigDuration, ControlRoles, SigningAlgorithm, TokenIssuer};
 use ostrel_core::audit::AuditLog;
 use ostrel_proto::identifiers::Ts;
-use ostrel_testkit::oidc::{FakeOidcIssuer, OidcClient, query_of};
+use ostrel_testkit::oidc::{FakeOidcIssuer, OidcClient};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -203,7 +203,7 @@ impl Harness {
         claims: Value,
         return_to: Option<&str>,
     ) -> Reply {
-        self.issuer.sign_in_as(claims);
+        self.issuer.sign_in_as(&claims);
         let start = match return_to {
             Some(path) => format!(
                 "/ui/auth/login?return={}",
@@ -298,6 +298,14 @@ pub(crate) struct Browser {
 }
 
 impl Browser {
+    /// A browser that asks for `host`.
+    pub(crate) fn on(host: &str) -> Self {
+        Self {
+            jar: BTreeMap::new(),
+            host: Some(host.to_owned()),
+        }
+    }
+
     pub(crate) fn cookie(&self, name: &str) -> Option<&str> {
         self.jar.get(name).map(String::as_str)
     }
@@ -404,17 +412,12 @@ impl Browser {
     }
 }
 
-/// The value of the hidden CSRF field of a page.
+/// The CSRF token a page hands to htmx.
 pub(crate) fn csrf_token_of(page: &str) -> String {
-    let marker = "name=\"csrf_token\" value=\"";
-    let start = page.find(marker).expect("the page holds a CSRF field") + marker.len();
-    let end = page[start..].find('"').unwrap();
-    page[start..start + end].to_owned()
-}
-
-/// The parameters of the query of a location, decoded.
-pub(crate) fn query(location: &str) -> BTreeMap<String, String> {
-    query_of(location)
+    let (_before, after) = page
+        .split_once("hx-headers='{\"X-CSRF-Token\": \"")
+        .expect("the page holds a CSRF token");
+    after.split_once('"').expect("the token ends").0.to_owned()
 }
 
 /// What no page of the UI may hold: a script or a style written into the page, an event handler, a
@@ -427,15 +430,12 @@ pub(crate) fn assert_no_inline_code_and_no_series(page: &str, what: &str) {
         !lower.contains("javascript:"),
         "{what} holds a javascript: address"
     );
-    let mut rest = lower.as_str();
-    while let Some(at) = rest.find("<script") {
-        let tag_end = rest[at..].find('>').map_or(rest.len(), |end| at + end);
+    for chunk in lower.split("<script").skip(1) {
+        let tag = chunk.split('>').next().unwrap_or("");
         assert!(
-            rest[at..tag_end].contains(" src="),
-            "{what} holds a script with no src: {}",
-            &rest[at..tag_end]
+            tag.contains(" src="),
+            "{what} holds a script with no src: {tag}"
         );
-        rest = &rest[tag_end..];
     }
     assert!(
         !holds_event_handler(&lower),
@@ -450,12 +450,9 @@ pub(crate) fn assert_no_inline_code_and_no_series(page: &str, what: &str) {
 }
 
 fn holds_event_handler(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
     lower.match_indices(" on").any(|(at, _)| {
-        let name_end = bytes[at + 3..]
-            .iter()
-            .position(|byte| !byte.is_ascii_lowercase())
-            .map(|length| at + 3 + length);
-        name_end.is_some_and(|end| end > at + 3 && bytes.get(end) == Some(&b'='))
+        let name = lower.get(at + 3..).unwrap_or("");
+        let letters = name.chars().take_while(char::is_ascii_lowercase).count();
+        letters > 0 && name.chars().nth(letters) == Some('=')
     })
 }

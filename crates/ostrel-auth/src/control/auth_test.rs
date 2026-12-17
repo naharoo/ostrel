@@ -198,7 +198,11 @@ fn only_an_open_control_auth_asks_no_token() {
     assert!(!control_auth().asks_no_token());
 }
 
-fn attributes_of(subject: Option<&str>, groups: Option<&[&str]>, email: Option<&str>) -> Attributes {
+fn attributes_of(
+    subject: Option<&str>,
+    groups: Option<&[&str]>,
+    email: Option<&str>,
+) -> Attributes {
     let mut attributes = Attributes::default();
     if let Some(subject) = subject {
         attributes.insert(
@@ -213,10 +217,7 @@ fn attributes_of(subject: Option<&str>, groups: Option<&[&str]>, email: Option<&
         );
     }
     if let Some(email) = email {
-        attributes.insert(
-            "email".to_owned(),
-            AttributeValue::String(email.to_owned()),
-        );
+        attributes.insert("email".to_owned(), AttributeValue::String(email.to_owned()));
     }
     attributes
 }
@@ -236,15 +237,22 @@ fn a_session_of_stored_attributes_holds_the_role_the_rules_give_them_now() {
     );
     assert_eq!(
         auth.principal_of(
-            &attributes_of(Some("olga"), Some(&["ostrel-operators"]), Some("o@acme.com")),
+            &attributes_of(
+                Some("olga"),
+                Some(&["ostrel-operators"]),
+                Some("o@acme.com")
+            ),
             at(NOW)
         )
         .map(|principal| principal.role),
         Ok(ControlRole::Operator)
     );
     assert_eq!(
-        auth.principal_of(&attributes_of(Some("vic"), Some(&[]), Some("v@acme.com")), at(NOW))
-            .map(|principal| principal.role),
+        auth.principal_of(
+            &attributes_of(Some("vic"), Some(&[]), Some("v@acme.com")),
+            at(NOW)
+        )
+        .map(|principal| principal.role),
         Ok(ControlRole::Viewer)
     );
 }
@@ -262,7 +270,10 @@ fn stored_attributes_that_give_no_role_are_refused_with_their_subject() {
 #[test]
 fn stored_attributes_without_a_string_subject_are_refused() {
     assert_eq!(
-        control_auth().principal_of(&attributes_of(None, Some(&["ostrel-admins"]), Some("a@b")), at(NOW)),
+        control_auth().principal_of(
+            &attributes_of(None, Some(&["ostrel-admins"]), Some("a@b")),
+            at(NOW)
+        ),
         Err(ControlAuthError::MissingSubject)
     );
     let mut not_a_string = attributes_of(None, Some(&["ostrel-admins"]), Some("a@b"));
@@ -379,8 +390,10 @@ async fn an_expired_id_token_is_refused_at_its_expiry_plus_the_skew_and_not_a_se
 #[tokio::test]
 async fn an_id_token_of_another_issuer_than_the_named_one_is_refused() {
     assert_eq!(
-        verify_id_token(&id_token(&json!({"sub": "ann", "iss": "https://login.other.example"})))
-            .await,
+        verify_id_token(&id_token(
+            &json!({"sub": "ann", "iss": "https://login.other.example"})
+        ))
+        .await,
         Err(ControlAuthError::Token(IssuedTokenError::Claims(
             ClaimError::IssuerMismatch {
                 found: "https://login.other.example".to_owned()
@@ -423,7 +436,12 @@ async fn an_id_token_signed_by_another_key_is_refused() {
 async fn an_open_control_auth_verifies_no_id_token() {
     assert_eq!(
         ControlAuth::open_to_anyone()
-            .verify_id_token("corp", &id_token(&json!({"sub": "ann"})), "ostrel-ui", at(NOW))
+            .verify_id_token(
+                "corp",
+                &id_token(&json!({"sub": "ann"})),
+                "ostrel-ui",
+                at(NOW)
+            )
             .await,
         Err(ControlAuthError::Token(IssuedTokenError::UnknownIssuer {
             issuer: "corp".to_owned()

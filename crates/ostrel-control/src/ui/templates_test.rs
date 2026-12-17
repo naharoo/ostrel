@@ -25,8 +25,17 @@ fn templates() -> Vec<(String, String)> {
 fn the_templates_are_the_ones_the_pages_are_made_of() {
     let names: Vec<String> = templates().into_iter().map(|(name, _)| name).collect();
 
-    for expected in ["base.html", "home.html", "no_role.html", "signin.html", "sprite.html"] {
-        assert!(names.iter().any(|name| name == expected), "{expected} in {names:?}");
+    for expected in [
+        "base.html",
+        "home.html",
+        "no_role.html",
+        "signin.html",
+        "sprite.html",
+    ] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "{expected} in {names:?}"
+        );
     }
 }
 
@@ -39,9 +48,18 @@ fn no_template_holds_an_inline_script_an_inline_style_or_an_event_handler() {
 
 #[test]
 fn the_base_template_turns_off_what_htmx_would_do_against_the_content_security_policy() {
-    let base = templates().into_iter().find(|(name, _)| name == "base.html").unwrap().1;
+    let base = templates()
+        .into_iter()
+        .find(|(name, _)| name == "base.html")
+        .unwrap()
+        .1;
 
-    for setting in ["\"includeIndicatorStyles\":false", "\"allowEval\":false", "\"allowScriptTags\":false", "\"historyCacheSize\":0"] {
+    for setting in [
+        "\"includeIndicatorStyles\":false",
+        "\"allowEval\":false",
+        "\"allowScriptTags\":false",
+        "\"historyCacheSize\":0",
+    ] {
         assert!(base.contains(setting), "{setting}");
     }
 }

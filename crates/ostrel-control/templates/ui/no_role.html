@@ -1,0 +1,8 @@
+{% extends "ui/card.html" %}
+{% block title %}No role{% endblock %}
+{% block card %}
+<h1>No role</h1>
+<p class="callout callout-warn" role="alert">{{ subject }} holds no role on this control plane.</p>
+<p class="muted">You signed in, and nothing in what your identity provider says about you gives you a role here. Ask the people who run Ostrel to add you to a role, then sign in again.</p>
+<a class="btn btn-primary btn-block" href="/ui/signin"><svg class="ico" aria-hidden="true"><use href="#i-user"/></svg><span>Sign in as someone else</span></a>
+{% endblock %}

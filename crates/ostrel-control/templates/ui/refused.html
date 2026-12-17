@@ -1,0 +1,7 @@
+{% extends "ui/card.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block card %}
+<h1>{{ title }}</h1>
+<p class="callout callout-bad" role="alert">{{ message }}</p>
+<a class="btn btn-primary btn-block" href="{{ way_out }}"><span>{{ way_out_label }}</span></a>
+{% endblock %}

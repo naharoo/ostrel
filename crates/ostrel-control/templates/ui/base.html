@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0}'>
+<title>{% block title %}{% endblock %} · Ostrel · {{ cluster }}</title>
+<link rel="stylesheet" href="/ui/assets/ostrel.css">
+<script src="/ui/assets/ostrel.js"></script>
+<script src="/ui/assets/htmx.min.js" defer></script>
+</head>
+<body class="p-product{% block body_class %}{% endblock %}" {% block body_attrs %}{% endblock %}>
+{% include "ui/sprite.html" %}
+{% block body %}{% endblock %}
+</body>
+</html>

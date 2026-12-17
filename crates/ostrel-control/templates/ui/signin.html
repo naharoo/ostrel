@@ -1,0 +1,9 @@
+{% extends "ui/card.html" %}
+{% block title %}Sign in{% endblock %}
+{% block card %}
+<h1>Sign in to <span class="mono">{{ cluster }}</span></h1>
+{% if let Some(message) = failure %}<p class="callout callout-bad" role="alert">{{ message }}</p>{% endif %}
+<p class="muted">The control plane of this cluster signs you in with your organisation's identity provider. Your role (viewer, operator or admin) is decided from what it says about you.</p>
+<a class="btn btn-primary btn-block" href="{{ login_href }}"><svg class="ico" aria-hidden="true"><use href="#i-user"/></svg><span>Sign in with {{ issuer_host }}</span></a>
+<p class="signin-foot muted">Scripts and the command line use a token instead: <code class="mono">ostrel ctl login</code>.</p>
+{% endblock %}

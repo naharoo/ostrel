@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response, StatusCode};
@@ -29,7 +28,7 @@ fn registered(secret: Option<&str>) -> OidcClient {
 
 async fn issuer() -> FakeOidcIssuer {
     let issuer = FakeOidcIssuer::start(registered(Some("shh")), now()).await;
-    issuer.sign_in_as(json!({"sub": "ann", "email": "ann@acme.com", "groups": ["ops"]}));
+    issuer.sign_in_as(&json!({"sub": "ann", "email": "ann@acme.com", "groups": ["ops"]}));
     issuer
 }
 
@@ -426,7 +425,7 @@ async fn a_confidential_client_that_gives_no_secret_or_another_is_refused() {
 #[tokio::test]
 async fn a_public_client_names_itself_in_the_body() {
     let issuer = FakeOidcIssuer::start(registered(None), now()).await;
-    issuer.sign_in_as(json!({"sub": "ann"}));
+    issuer.sign_in_as(&json!({"sub": "ann"}));
     let code = signed_in_code(&issuer).await;
     let mut form = exchange_form(&code, VERIFIER, REDIRECT);
     form.push(("client_id", "ostrel-ui"));
@@ -518,7 +517,12 @@ async fn a_browser_less_sign_in_gives_what_the_browser_would_be_redirected_to() 
     assert!(target.ends_with("&state=st-1"), "{target}");
     assert_eq!(issuer.authorization_requests().len(), 1);
     let code = code_of(&target);
-    let response = exchange(&issuer, &exchange_form(&code, VERIFIER, REDIRECT), Some("shh")).await;
+    let response = exchange(
+        &issuer,
+        &exchange_form(&code, VERIFIER, REDIRECT),
+        Some("shh"),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 }
 

@@ -10,7 +10,11 @@ use super::test_support::*;
 const HTMX_SHA256: &str = "e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447";
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .map(|nibble| char::from_digit(u32::from(nibble), 16).unwrap())
+        .collect()
 }
 
 #[tokio::test]
@@ -18,7 +22,9 @@ async fn htmx_is_the_file_whose_sha256_is_recorded_in_its_notice() {
     let h = harness().await;
     let _log = h.log.guard();
 
-    let served = Browser::default().get(&h.app, "/ui/assets/htmx.min.js").await;
+    let served = Browser::default()
+        .get(&h.app, "/ui/assets/htmx.min.js")
+        .await;
 
     assert_eq!(served.status, StatusCode::OK);
     assert_eq!(hex(digest(&SHA256, &served.bytes).as_ref()), HTMX_SHA256);
@@ -50,7 +56,9 @@ async fn an_asset_needs_no_session() {
     let h = harness().await;
     let _log = h.log.guard();
 
-    let reply = Browser::default().get(&h.app, "/ui/assets/ostrel.css").await;
+    let reply = Browser::default()
+        .get(&h.app, "/ui/assets/ostrel.css")
+        .await;
 
     assert_eq!(reply.status, StatusCode::OK);
 }
@@ -60,7 +68,12 @@ async fn an_asset_that_does_not_exist_is_not_found_and_a_path_into_the_files_is_
     let h = harness().await;
     let _log = h.log.guard();
 
-    for path in ["/ui/assets/nothing.js", "/ui/assets/", "/ui/assets/../signin", "/ui/assets/%2e%2e/signin"] {
+    for path in [
+        "/ui/assets/nothing.js",
+        "/ui/assets/",
+        "/ui/assets/../signin",
+        "/ui/assets/%2e%2e/signin",
+    ] {
         let reply = Browser::default().get(&h.app, path).await;
 
         assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
@@ -71,18 +84,18 @@ async fn an_asset_that_does_not_exist_is_not_found_and_a_path_into_the_files_is_
 fn properties(text: &str) -> BTreeSet<(String, String)> {
     let mut found = BTreeSet::new();
     for line in text.lines() {
-        let mut rest = line;
-        while let Some(at) = rest.find("--") {
-            let declaration = &rest[at..];
-            let Some((name, tail)) = declaration.split_once(':') else {
-                break;
+        for chunk in line.split("--").skip(1) {
+            let Some((name, tail)) = chunk.split_once(':') else {
+                continue;
             };
-            let valid = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-            let end = tail.find(';').unwrap_or(tail.len());
-            if valid && name.len() > 2 {
-                found.insert((name.to_owned(), tail[..end].trim().to_owned()));
+            let valid = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            if valid {
+                let value = tail.split(';').next().unwrap_or("").trim();
+                found.insert((format!("--{name}"), value.to_owned()));
             }
-            rest = &declaration[2..];
         }
     }
     found
@@ -94,11 +107,18 @@ async fn the_product_stylesheet_keeps_every_token_of_the_reference_in_name_and_v
     let _log = h.log.guard();
     let reference = include_str!("../../../../docs/design/ui/styles.css");
 
-    let product = Browser::default().get(&h.app, "/ui/assets/ostrel.css").await.body;
+    let product = Browser::default()
+        .get(&h.app, "/ui/assets/ostrel.css")
+        .await
+        .body;
 
     let wanted = properties(reference);
     let kept = properties(&product);
-    assert!(wanted.len() > 100, "the reference declares only {} properties", wanted.len());
+    assert!(
+        wanted.len() > 100,
+        "the reference declares only {} properties",
+        wanted.len()
+    );
     let lost: Vec<_> = wanted.difference(&kept).collect();
     assert!(lost.is_empty(), "the product lost or changed: {lost:?}");
 }
@@ -108,7 +128,10 @@ async fn the_product_stylesheet_defines_both_themes_as_the_reference_does() {
     let h = harness().await;
     let _log = h.log.guard();
 
-    let product = Browser::default().get(&h.app, "/ui/assets/ostrel.css").await.body;
+    let product = Browser::default()
+        .get(&h.app, "/ui/assets/ostrel.css")
+        .await
+        .body;
 
     assert!(product.contains("color-scheme: light dark;"));
     assert!(product.contains("light-dark("));

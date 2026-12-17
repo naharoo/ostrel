@@ -182,7 +182,12 @@ pub fn check_nonce(pending: &PendingLogin, nonce: Option<&str>) -> Result<(), Ca
 /// `given` was right.
 fn same(given: &str, expected: &str) -> bool {
     let key = hmac::Key::new(hmac::HMAC_SHA256, b"ostrel ui login comparison");
-    hmac::verify(&key, given.as_bytes(), hmac::sign(&key, expected.as_bytes()).as_ref()).is_ok()
+    hmac::verify(
+        &key,
+        given.as_bytes(),
+        hmac::sign(&key, expected.as_bytes()).as_ref(),
+    )
+    .is_ok()
 }
 
 fn random_token() -> Result<String, BeginError> {

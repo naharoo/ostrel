@@ -1,4 +1,4 @@
-//! A fake OpenID Connect issuer for tests of the UI's login: discovery, a key set, an authorization endpoint that
+//! A fake OIDC issuer for tests of the UI's login: discovery, a key set, an authorization endpoint that
 //! signs in a configured user without a form, and a token endpoint that enforces what a real issuer does and a
 //! relying party depends on: one registered client and redirect address, PKCE (S256), codes good once, and the
 //! client's secret. It signs ID tokens with Ed25519 and can be made to issue them for another audience, with
@@ -53,13 +53,21 @@ struct IssuedCode {
     spent: bool,
 }
 
+/// What nonce an ID token carries.
+enum NonceOverride {
+    /// The one of the authorization request.
+    AsRequested,
+    Omitted,
+    Is(String),
+}
+
 struct State {
     client: OidcClient,
     now: SystemTime,
     keys: Ed25519KeyPair,
     user: Option<Map<String, Value>>,
     audience: Option<String>,
-    nonce: Option<Option<String>>,
+    nonce: NonceOverride,
     refuse_next: Option<&'static str>,
     codes: HashMap<String, IssuedCode>,
     authorizations: Vec<AuthorizationRequest>,
@@ -102,7 +110,7 @@ impl FakeOidcIssuer {
             keys,
             user: None,
             audience: None,
-            nonce: None,
+            nonce: NonceOverride::AsRequested,
             refuse_next: None,
             codes: HashMap::new(),
             authorizations: Vec::new(),
@@ -128,7 +136,7 @@ impl FakeOidcIssuer {
     }
 
     /// The person the authorization endpoint signs in from now on: the claims of the ID token, `sub` among them.
-    pub fn sign_in_as(&self, claims: Value) {
+    pub fn sign_in_as(&self, claims: &Value) {
         locked(&self.state).user = claims.as_object().cloned();
     }
 
@@ -144,7 +152,9 @@ impl FakeOidcIssuer {
 
     /// ID tokens carry `nonce` instead of the one of the request, or none.
     pub fn issue_nonce(&self, nonce: Option<&str>) {
-        locked(&self.state).nonce = Some(nonce.map(str::to_owned));
+        locked(&self.state).nonce = nonce.map_or(NonceOverride::Omitted, |nonce| {
+            NonceOverride::Is(nonce.to_owned())
+        });
     }
 
     /// The clock tokens are dated by.
@@ -200,10 +210,16 @@ pub fn percent_encode(text: &str) -> String {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             encoded.push(char::from(byte));
         } else {
-            encoded.push_str(&format!("%{byte:02X}"));
+            encoded.push('%');
+            encoded.push(hex_digit(byte >> 4));
+            encoded.push(hex_digit(byte & 0x0f));
         }
     }
     encoded
+}
+
+fn hex_digit(nibble: u8) -> char {
+    char::from_digit(u32::from(nibble), 16).map_or('0', |digit| digit.to_ascii_uppercase())
 }
 
 fn percent_decode(text: &str) -> String {
@@ -550,7 +566,11 @@ fn sign_id_token(
         "exp".to_owned(),
         json!(issued_at + ID_TOKEN_LIFETIME.as_secs()),
     );
-    let nonce = state.nonce.clone().unwrap_or(asked_nonce);
+    let nonce = match &state.nonce {
+        NonceOverride::AsRequested => asked_nonce,
+        NonceOverride::Omitted => None,
+        NonceOverride::Is(nonce) => Some(nonce.clone()),
+    };
     if let Some(nonce) = nonce {
         claims.insert("nonce".to_owned(), json!(nonce));
     }

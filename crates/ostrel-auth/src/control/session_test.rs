@@ -275,7 +275,7 @@ fn a_changed_empty_or_foreign_csrf_token_is_refused() {
 
     assert!(!key.csrf_matches(&session, &corrupted(&token)));
     assert!(!key.csrf_matches(&session, ""));
-    assert!(!key.csrf_matches(&session, &token[1..]));
+    assert!(!key.csrf_matches(&session, &token.chars().skip(1).collect::<String>()));
     assert!(!key.csrf_matches(&session, &format!("{token}A")));
     assert!(
         !SessionKey::from_secret(&secret(2))
