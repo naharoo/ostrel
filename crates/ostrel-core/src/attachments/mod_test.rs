@@ -552,6 +552,67 @@ async fn an_attachment_waits_while_its_call_is_still_running() {
 }
 
 #[tokio::test]
+async fn an_attachment_a_subscribed_watch_serves_is_read_again_at_the_slow_poll() {
+    let node = Node::running().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline).served_by_a_watch(true);
+
+    let waiting = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call can be waited on");
+
+    assert_eq!(
+        waiting,
+        Waiting::Poll {
+            after: POLL_INTERVAL * Attachment::WATCHED_POLL_FACTOR
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_a_watch_serves_is_never_read_later_than_its_own_deadline() {
+    let node = Node::running().await;
+    let left = Duration::from_secs(3);
+    assert!(left < POLL_INTERVAL * Attachment::WATCHED_POLL_FACTOR);
+    let attachment = Attachment::new(
+        node.call_id(),
+        Ts::try_from(node.fixture.clock.now().unix_micros() + 3_000_000)
+            .expect("the deadline stays in range"),
+    )
+    .served_by_a_watch(true);
+
+    let waiting = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call can be waited on");
+
+    assert_eq!(waiting, Waiting::Poll { after: left });
+}
+
+#[tokio::test]
+async fn an_attachment_with_no_subscribed_watch_polls_at_the_interval_whether_or_not_it_was_served_before() {
+    let node = Node::running().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline)
+        .served_by_a_watch(true)
+        .served_by_a_watch(false);
+
+    let waiting = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call can be waited on");
+
+    assert_eq!(
+        waiting,
+        Waiting::Poll {
+            after: POLL_INTERVAL
+        }
+    );
+}
+
+#[tokio::test]
 async fn an_attachment_whose_own_deadline_passes_leaves_its_call_untouched() {
     let node = Node::running().await;
     let attachment = Attachment::new(

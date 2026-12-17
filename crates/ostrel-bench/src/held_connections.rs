@@ -157,6 +157,12 @@ async fn results(holders: Vec<Holder>) -> Result<Vec<Verdict>, BenchError> {
         verdicts.push(done?);
     }
     telling.abort();
+    let line = arrivals_line(
+        released.elapsed(),
+        delivered.load(Ordering::Relaxed),
+        asked,
+    );
+    drop(writeln!(std::io::stdout(), "last result in: {line}"));
     Ok(verdicts)
 }
 

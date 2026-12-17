@@ -1203,3 +1203,80 @@ async fn a_watch_that_opens_late_reads_the_call_again_the_moment_it_opens() {
         "the change between the first read and the open watch is read when the watch opens"
     );
 }
+
+/// A poll that records, for each read, whether the attachment it was given says a subscribed watch serves it.
+fn polling_and_noting_the_watch(
+    answers: Vec<Waiting>,
+    served: &Arc<Mutex<Vec<bool>>>,
+) -> crate::call_use_cases::PollAttachment {
+    let answered = polling(answers);
+    let served = Arc::clone(served);
+    Arc::new(move |attachment| {
+        served
+            .lock()
+            .expect("the reads lock")
+            .push(attachment.is_served_by_a_watch());
+        answered(attachment)
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reads_of_a_party_say_whether_a_subscribed_watch_serves_it() {
+    let call_id = CallId::generate();
+    let served = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll = polling_and_noting_the_watch(
+        vec![
+            Waiting::Poll { after: LONG },
+            Waiting::Poll { after: LONG },
+            Waiting::Answered(finished(Vec::new())),
+        ],
+        &served,
+    );
+    calls.watch = watching(vec![the_call_changed(call_id)]);
+    let (mut link, _events) = Link::new();
+
+    converse_every(
+        LONG * 2,
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(
+        *served.lock().unwrap(),
+        vec![true, true, true],
+        "a watch that holds a subscription serves every read"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reads_of_a_party_whose_watch_never_subscribed_say_it_is_not_served() {
+    let call_id = CallId::generate();
+    let served = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll = polling_and_noting_the_watch(
+        vec![
+            Waiting::Poll { after: Duration::from_secs(1) },
+            Waiting::Poll { after: Duration::from_secs(1) },
+            Waiting::Answered(finished(Vec::new())),
+        ],
+        &served,
+    );
+    let (mut link, _events) = Link::new();
+
+    converse_every(
+        LONG * 2,
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(*served.lock().unwrap(), vec![false, false, false]);
+}
