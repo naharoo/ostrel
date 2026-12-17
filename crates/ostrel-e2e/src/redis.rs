@@ -673,6 +673,49 @@ impl Redis {
         Ok(parse_number(&String::from_utf8_lossy(&stdout)).unwrap_or(0))
     }
 
+    /// Removes the `nth` entry (from 0) of the channel `direction` of the call `call_id` from the Backend, as a
+    /// Backend that lost or trimmed it would, and answers whether there was one.
+    pub async fn drop_stream_entry(
+        &self,
+        call_id: &str,
+        direction: &str,
+        nth: usize,
+    ) -> Result<bool, RedisUnavailable> {
+        let keys = self.keys(&format!("*call:{call_id}:s:{direction}")).await?;
+        let [channel] = keys.as_slice() else {
+            return Ok(false);
+        };
+        let count = (nth + 1).to_string();
+        let mut listed = self
+            .container
+            .exec(ExecCommand::new([
+                self.server.cli(),
+                "XRANGE",
+                channel,
+                "-",
+                "+",
+                "COUNT",
+                &count,
+            ]))
+            .await?;
+        let stdout = listed.stdout_to_vec().await?;
+        let text = String::from_utf8_lossy(&stdout).into_owned();
+        let Some(id) = text
+            .lines()
+            .filter(|line| is_entry_id(line))
+            .nth(nth)
+            .map(str::to_owned)
+        else {
+            return Ok(false);
+        };
+        let mut deleted = self
+            .container
+            .exec(ExecCommand::new([self.server.cli(), "XDEL", channel, &id]))
+            .await?;
+        let stdout = deleted.stdout_to_vec().await?;
+        Ok(parse_number(&String::from_utf8_lossy(&stdout)) == Some(1))
+    }
+
     async fn hget_text(&self, key: &str, field: &str) -> Result<String, RedisUnavailable> {
         let mut read = self
             .container
@@ -708,6 +751,17 @@ impl Redis {
             .map(str::to_owned)
             .collect())
     }
+}
+
+/// Whether `line` is the id of a stream entry as `XRANGE` prints it: milliseconds and a sequence, `1700000000000-0`.
+fn is_entry_id(line: &str) -> bool {
+    line.split_once('-')
+        .is_some_and(|(milliseconds, sequence)| {
+            !milliseconds.is_empty()
+                && !sequence.is_empty()
+                && milliseconds.bytes().all(|byte| byte.is_ascii_digit())
+                && sequence.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 #[cfg(test)]

@@ -585,6 +585,117 @@ async fn an_item_of_a_responder_reaches_its_caller_by_the_poll_when_the_notifica
     Ok(())
 }
 
+/// A Backend that lost an entry of a channel (here the second item of `down`, removed from Redis while the node of
+/// the caller was told of nothing and so had read none of them) is not read past: the entries before the gap are
+/// told, the caller's stream ends with a status and no final frame, and the call ends `STREAM_INTERRUPTED` with the
+/// detail code `SEQ_GAP` in its record, instead of waiting for its idle timeout.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gap_in_the_channel_a_caller_reads_ends_the_call_interrupted_seq_gap_after_the_items_before_it()
+-> Test {
+    let mut stream = open_stream(CHAT, Placement::TwoNodes, (0, 0)).await?;
+    stream.until_both_watch().await?;
+    let interventions = Interventions::in_dir(stream.cluster.dir().to_path_buf());
+    let launch = stream
+        .cluster
+        .nodes
+        .get(stream.caller_node)
+        .ok_or("the node of the caller is no node")?
+        .launch_token()
+        .to_owned();
+    interventions.drop_notifications(&launch, "StreamActivity")?;
+    stream
+        .cluster
+        .until_exactly_instances_asleep(
+            stream.caller_node,
+            &instance_label(STREAM_POLL_LABEL, &stream.call_id),
+            1,
+        )
+        .await?;
+    stream.responder_item(1, "first").await?;
+    stream.responder_item(2, "lost").await?;
+    stream.responder_item(3, "after").await?;
+    interventions
+        .until_acknowledged(&launch, "dropped StreamActivity")
+        .await?;
+    let id = stream.call_id.to_string();
+    ostrel_e2e::wait::until("the three items in the Backend", GRACE, || async {
+        (stream
+            .cluster
+            .redis
+            .stream_entries(&id, "down")
+            .await
+            .ok()?
+            == 3)
+            .then_some(())
+    })
+    .await?;
+    assert!(
+        stream
+            .cluster
+            .redis
+            .drop_stream_entry(&id, "down", 1)
+            .await?,
+        "the second entry of the channel was there to lose"
+    );
+
+    stream.cluster.advance_clock(STREAM_POLL).await?;
+
+    assert_eq!(
+        stream.caller_reads_an_item().await?,
+        (1, item("first")),
+        "what comes before the gap is told"
+    );
+    let stopped = loop {
+        let frame = next_frame(&mut stream.session).await?;
+        if let session_server_frame::Frame::Cancel(cancel) = frame {
+            break cancel;
+        }
+    };
+    assert_eq!(stopped.r#ref, Some(stream.attempt.clone()));
+    stream
+        .responder_sends(session_client_frame::Frame::Result(
+            ostrel_proto::ostrel::gateway::v1::Result {
+                r#ref: Some(stream.attempt.clone()),
+                result: Some(
+                    ostrel_proto::ostrel::gateway::v1::result::Result::Cancelled(
+                        ostrel_proto::ostrel::gateway::v1::CancelAck {},
+                    ),
+                ),
+            },
+        ))
+        .await?;
+    let ended = stream.caller_reads().await;
+    let Err(not_forwarded) = ended else {
+        return Err(format!(
+            "the caller was sent {ended:?} after a gap, not the end of its stream"
+        )
+        .into());
+    };
+    assert!(
+        not_forwarded
+            .to_string()
+            .contains("not every item the Responder sent could be forwarded"),
+        "the stream of a caller whose channel holds a gap ends with a status and no final frame: {not_forwarded}"
+    );
+    let record = stream
+        .cluster
+        .raw_client(0)
+        .await?
+        .get_call(ostrel_proto::ostrel::gateway::v1::GetCallRequest {
+            call_id: stream.call_id.to_string(),
+            include_result: false,
+            on_behalf_of: String::new(),
+        })
+        .await?;
+    let outcome = record.outcome.ok_or("the ended call has no outcome")?;
+    assert_eq!(
+        (outcome.code(), outcome.detail_code.as_str()),
+        (OutcomeCode::StreamInterrupted, "SEQ_GAP"),
+        "the call was ended for the gap and its record says so"
+    );
+    Ok(())
+}
+
 /// A Responder whose node reads nothing of `up` is the slowest consumer there is: the items its caller sent stay
 /// in the Backend, and the Backend takes no more than the window the Responder granted.
 #[tokio::test(flavor = "multi_thread")]
