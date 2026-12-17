@@ -853,7 +853,6 @@ async fn a_streaming_call_sends_its_span_in_the_header_and_keeps_it_open_until_t
     let (server, fake, client) = gateway();
     server.writes(accepted(call_id(), at(NOW + 30))).await;
     server.writes(item(1, b"one")).await;
-    server.writes(responded(b"")).await;
 
     let mut stream = client.request_stream(watch()).await.expect("accepted");
 
@@ -863,6 +862,7 @@ async fn a_streaming_call_sends_its_span_in_the_header_and_keeps_it_open_until_t
         Vec::new(),
         "the stream still runs"
     );
+    server.writes(responded(b"")).await;
     assert_eq!(stream.next().await, None);
     let spans = exporter.get_finished_spans().expect("readable");
     assert_eq!(spans.len(), 1);

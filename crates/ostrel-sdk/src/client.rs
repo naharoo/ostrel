@@ -153,6 +153,8 @@ pub(crate) struct Opened {
     pub(crate) call: AcceptedCall,
     /// The length of the first item the header carried, if it carried one.
     pub(crate) first_item: Option<u64>,
+    /// The span of the call, which lasts as long as its stream.
+    pub(crate) span: Option<CallSpan>,
 }
 
 impl Opened {
@@ -463,7 +465,10 @@ impl Client {
         let header = call.traced(span.trace()).header();
         let opened = self.open_streaming_with(header).await;
         span.opened(|opened| opened.call.call_id(), &opened);
-        opened
+        opened.map(|opened| Opened {
+            span: Some(span),
+            ..opened
+        })
     }
 
     async fn open_streaming_with(
@@ -487,6 +492,7 @@ impl Client {
                 up: link.up,
                 call,
                 first_item,
+                span: None,
             }),
             Ok(StreamRead::Final(Completion::Failed(failure))) => Err(failure),
             Ok(StreamRead::Final(_ended)) => Err(Failure::interrupted(Interruption::Protocol(
@@ -550,7 +556,7 @@ impl Client {
                 AttachHeader {
                     call_id: call_id.to_string(),
                     timeout: timeout.map(CallTimeout::into_wire),
-                    trace: None,
+                    trace: crate::propagation::current_trace(),
                     on_behalf_of: String::new(),
                     expected_op: expected_op.map_or_default(ToString::to_string),
                 },
