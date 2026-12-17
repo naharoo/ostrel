@@ -760,3 +760,109 @@ pub async fn f111_contract_changes_are_published_on_the_contracts_channel<F: Bac
     );
     Ok(())
 }
+
+/// What one round of [`f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_seen_by_its_check_or_comes_after_it`]
+/// races: the deletion of a contract against a registration of its op, or against the admission of a call of it.
+#[derive(Clone, Copy, Debug)]
+enum Rival {
+    Registration,
+    Call,
+}
+
+pub async fn f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_seen_by_its_check_or_comes_after_it<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    const ROUNDS: usize = 24;
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    for round in 0..ROUNDS {
+        let rival = if round % 2 == 0 {
+            Rival::Registration
+        } else {
+            Rival::Call
+        };
+        let orders = package(&format!("acme.race{round}.v1"));
+        let before = backend.contracts(seq(0)).await?.seq;
+        backend
+            .put_revision(revision_write(&orders, "orders-1"), before)
+            .await?;
+        let after_the_push = backend.contracts(seq(0)).await?.seq;
+        let served = op(&format!("acme.race{round}.v1.Orders/Create"));
+        let ops = BTreeSet::from([served.clone()]);
+        let responder = registration(
+            &session(&format!("race-{round}")),
+            NodeId::generate(),
+            &group("default"),
+            std::slice::from_ref(&served),
+        );
+        let call = new_call(&served, backend.now().await?);
+
+        let (deletion, rival_done) = tokio::join!(
+            backend.delete_contract(&orders, after_the_push, &ops),
+            async {
+                match rival {
+                    Rival::Registration => backend.register(responder.clone()).await.map(drop),
+                    Rival::Call => backend.admit(call.clone()).await.map(drop),
+                }
+            }
+        );
+        rival_done?;
+
+        match deletion? {
+            ContractDeletion::InUse { ops: named } => {
+                assert_eq!(
+                    named, ops,
+                    "round {round} ({rival:?}): a deletion that saw the use names the op"
+                );
+                assert_eq!(
+                    backend.revisions(&orders).await?.len(),
+                    1,
+                    "round {round} ({rival:?}): a refused deletion deleted nothing"
+                );
+                match rival {
+                    Rival::Registration => {
+                        backend.deregister(&responder.reg_id).await?;
+                    }
+                    Rival::Call => {
+                        backend
+                            .cancel(
+                                CallSelector::CallId(call.call_id),
+                                CancelRequest {
+                                    reason: "race over".to_owned(),
+                                    by: "client-a".to_owned(),
+                                },
+                            )
+                            .await?;
+                    }
+                }
+                assert!(
+                    matches!(
+                        backend
+                            .delete_contract(&orders, after_the_push, &ops)
+                            .await?,
+                        ContractDeletion::Decided(PutRevision::Written { .. })
+                    ),
+                    "round {round} ({rival:?}): once the use ended the deletion is written"
+                );
+            }
+            ContractDeletion::Decided(PutRevision::Written { .. }) => {
+                assert!(
+                    backend.revisions(&orders).await?.is_empty(),
+                    "round {round} ({rival:?}): a deletion that did not see the use deleted the contract whole, so the use came after it"
+                );
+            }
+            other => {
+                return Err(ConformanceError::Setup {
+                    what: if matches!(other, ContractDeletion::Decided(_)) {
+                        "the deletion of a contract at its sequence is written"
+                    } else {
+                        "the deletion of a contract at its sequence is decided"
+                    },
+                });
+            }
+        }
+    }
+    Ok(())
+}

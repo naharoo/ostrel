@@ -243,3 +243,5 @@ F418 a registration that carries every preferred label with its value takes a pr
 F419 an invocation in the unassigned queue is preferred in the same way, and a claim that takes an invocation without a preference passes over one that prefers other labels and says so.
 
 F420 a Broadcast dispatch, or the retry of one of its branches, with an instance preference is invalid and queues nothing, and the same dispatch without it is applied.
+
+F421 a registration or a call admitted while the deletion of a contract that names its op runs is either seen by the deletion, which then names the op and deletes nothing, or comes after the deletion, which then deleted the contract whole; no round of the race ends otherwise, and a refused deletion is written once the use has ended.
