@@ -3340,6 +3340,36 @@ async fn a_throttled_call_ends_throttled_naming_the_quota_the_backend_named_and_
 }
 
 #[tokio::test]
+async fn a_caller_the_edge_identified_is_admitted_without_its_tokens_being_read_again() {
+    let mut fixture = fixture().await;
+    let caller = crate::test_support::caller("orders-app", "acme");
+    fixture.request.client_token = Some("not-a-token-anyone-could-verify".to_owned());
+    fixture.request.identified = Some(caller.clone());
+
+    let (identified, _admitted) = pipeline_with(&fixture, &[])
+        .admit_identified(fixture.request.clone())
+        .await
+        .expect("the identified caller is admitted");
+
+    assert_eq!(identified, caller);
+}
+
+#[tokio::test]
+async fn a_call_whose_edge_identified_nobody_has_its_tokens_read_by_the_admission() {
+    let mut fixture = fixture().await;
+    fixture.request.client_token = Some("not-a-token-anyone-could-verify".to_owned());
+    fixture.request.identified = None;
+
+    let refused = pipeline_with(&fixture, &[])
+        .admit_identified(fixture.request.clone())
+        .await
+        .err()
+        .map(|error| error.outcome().code());
+
+    assert_eq!(refused, Some(OutcomeCode::Rejected.into()));
+}
+
+#[tokio::test]
 async fn a_local_quota_is_enforced_by_the_node_before_the_backend_and_is_not_sent_to_it() {
     let fixture = fixture().await;
     let quotas = [cluster_quota(

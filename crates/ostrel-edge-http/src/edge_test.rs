@@ -900,6 +900,29 @@ async fn a_listener_that_requires_client_auth_reads_the_user_token_from_on_behal
 }
 
 #[tokio::test]
+async fn the_request_handed_to_the_admission_carries_the_caller_the_edge_identified() {
+    let node = Node::default();
+    let client_token = access_token().await;
+    let user_token = access_token().await;
+
+    let response = call_with(
+        &client_token,
+        &node,
+        &[("ostrel-on-behalf-of", &format!("Bearer {user_token}"))],
+        b"{}",
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let asked = node.asked();
+    let identified = asked.admitted[0]
+        .identified
+        .as_ref()
+        .expect("the edge identified the caller before it read the body");
+    assert_eq!(identified.client.id, "orders-app");
+}
+
+#[tokio::test]
 async fn an_accepted_call_is_answered_by_the_seam_with_the_caller_the_admission_identified() {
     let node = Node::default();
 
