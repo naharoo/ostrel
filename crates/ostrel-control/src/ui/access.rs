@@ -146,7 +146,7 @@ impl UiState {
             Turn::NoRole { subject } => {
                 audit::denied(
                     &self.audit,
-                    &audit::Actor::of(&subject, request),
+                    &audit::Actor::of(&self.source, &subject, request),
                     "the stored attributes of the session give no control role",
                 );
                 html(

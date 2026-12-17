@@ -146,7 +146,11 @@ pub(crate) async fn harness() -> Harness {
 
 /// A harness whose sources may send `burst` refused sign-ins, with `networks` trusted as proxies.
 pub(crate) async fn harness_limited(burst: u32, networks: &[&str]) -> Harness {
-    build(|_params| {}, crate::admin_api::test_support::source(burst, networks)).await
+    build(
+        |_params| {},
+        crate::admin_api::test_support::source(burst, networks),
+    )
+    .await
 }
 
 /// A harness whose sign-in parameters the test changes before the UI is built.

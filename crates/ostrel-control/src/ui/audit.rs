@@ -14,10 +14,14 @@ pub(super) struct Actor {
 
 impl Actor {
     /// The person a request is made by, at the address it came from.
-    pub(super) fn of(subject: &str, request: &axum::extract::Request) -> Self {
+    pub(super) fn of(
+        source: &crate::ClientSource,
+        subject: &str,
+        request: &axum::extract::Request,
+    ) -> Self {
         Self {
             subject: subject.to_owned(),
-            ip: crate::admin_api::peer_address(request),
+            ip: source.locate(request).text(),
         }
     }
 }

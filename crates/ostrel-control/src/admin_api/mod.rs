@@ -33,18 +33,18 @@ mod writes;
 pub(crate) mod test_support;
 
 use std::future::Future;
-use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{ConnectInfo, Request, State};
-use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::extract::{Request, State};
+use axum::http::header::{AUTHORIZATION, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post};
+use ostrel_auth::client::RateLimited;
 use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::audit::AuditLog;
@@ -53,6 +53,7 @@ use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport
 
 use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
+use crate::{ClientSource, Source};
 
 pub use self::login::{LoginDiscovery, login_route};
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
@@ -163,6 +164,8 @@ pub struct AdminApiState {
     pub writes: AdminWrites,
     /// Counts the tokens the port refuses.
     pub failures: AuthFailures,
+    /// Where requests come from, and how many refused credentials a source may send.
+    pub source: ClientSource,
 }
 
 /// The method a route answers.
@@ -184,9 +187,12 @@ where
         let method = request.method().clone();
         let path = request.uri().path().to_owned();
         let token = bearer_token(&request);
-        let ip = peer_address(&request);
+        let arrival = Arrival {
+            source: state.source.locate(&request),
+            trace: audit::Trace::of(request.headers()),
+        };
         async move {
-            match authorize(&state, token, ip, required, &method, &path).await {
+            match authorize(&state, token, arrival, required, &method, &path).await {
                 Ok(caller) => handler(state, caller, request).await,
                 Err(refusal) => refusal,
             }
@@ -499,16 +505,22 @@ struct Caller {
     actor: Actor,
 }
 
+/// Where a request came from and which trace it belongs to.
+struct Arrival {
+    source: Source,
+    trace: audit::Trace,
+}
+
 /// The caller of a request whose principal holds `required`, or the refusal to answer with.
 async fn authorize(
     state: &AdminApiState,
     token: Result<BearerToken, Unreadable>,
-    ip: Option<String>,
+    arrival: Arrival,
     required: ControlRole,
     method: &Method,
     path: &str,
 ) -> Result<Caller, Response> {
-    let caller = authenticate(state, token, ip).await?;
+    let caller = authenticate(state, token, arrival).await?;
     let held = caller.principal.role;
     if held.holds(required) {
         return Ok(caller);
@@ -523,8 +535,10 @@ async fn authorize(
 async fn authenticate(
     state: &AdminApiState,
     token: Result<BearerToken, Unreadable>,
-    ip: Option<String>,
+    arrival: Arrival,
 ) -> Result<Caller, Response> {
+    let Arrival { source, trace } = arrival;
+    let ip = source.text();
     let token = match token {
         Ok(token) => token,
         Err(_unread) if state.auth.asks_no_token() => BearerToken::new(String::new()),
@@ -532,9 +546,19 @@ async fn authenticate(
             state
                 .failures
                 .refused(AuthSurface::Control, unreadable.kind.reason());
-            let actor = Actor::unauthenticated(ip);
+            let actor = Actor::unauthenticated(ip, trace);
             audit::record_control_denied(&state.audit, &actor, unreadable.detail);
-            return Err(unauthorized(unreadable.detail.to_owned()));
+            let charged = match unreadable.kind {
+                UnreadableBearer::Absent => Ok(()),
+                UnreadableBearer::NotText
+                | UnreadableBearer::NoToken
+                | UnreadableBearer::NotBearer
+                | UnreadableBearer::EmptyToken => state.source.charge(source),
+            };
+            return Err(match charged {
+                Ok(()) => unauthorized(unreadable.detail.to_owned()),
+                Err(limited) => limited_response(&state.audit, &actor, limited),
+            });
         }
     };
     match state.auth.authenticate(&token, (state.now)()).await {
@@ -543,6 +567,7 @@ async fn authenticate(
                 subject: principal.subject.clone(),
                 ip,
                 verified: true,
+                trace,
             },
             principal,
         }),
@@ -552,6 +577,7 @@ async fn authenticate(
                     subject,
                     ip,
                     verified: true,
+                    trace,
                 };
                 audit::record_control_denied(&state.audit, &actor, NO_ROLE_DETAIL);
                 forbidden(NO_ROLE_DETAIL.to_owned())
@@ -560,9 +586,12 @@ async fn authenticate(
                 if let Some(reason) = AuthFailureReason::of_control(&error) {
                     state.failures.refused(AuthSurface::Control, reason);
                 }
-                let actor = Actor::unauthenticated(ip);
+                let actor = Actor::unauthenticated(ip, trace);
                 audit::record_control_denied(&state.audit, &actor, &error.to_string());
-                unauthorized(INVALID_TOKEN_DETAIL.to_owned())
+                match state.source.charge(source) {
+                    Ok(()) => unauthorized(INVALID_TOKEN_DETAIL.to_owned()),
+                    Err(limited) => limited_response(&state.audit, &actor, limited),
+                }
             }
         }),
     }
@@ -617,11 +646,25 @@ fn bearer_token(request: &Request) -> Result<BearerToken, Unreadable> {
     Ok(BearerToken::new(token.to_owned()))
 }
 
-pub(crate) fn peer_address(request: &Request) -> Option<String> {
-    request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(peer)| peer.ip().to_string())
+/// The answer to a source that has sent more refused credentials than it may: audited, and told when to come
+/// back.
+fn limited_response(log: &AuditLog, actor: &Actor, limited: RateLimited) -> Response {
+    let seconds = limited.retry_after.as_secs() + u64::from(limited.retry_after.subsec_nanos() > 0);
+    let seconds = seconds.max(1);
+    let detail =
+        format!("too many refused credentials came from this source; retry after {seconds} s");
+    audit::record_control_denied(log, actor, &detail);
+    let mut response = ProblemResponse::new(
+        response::RATE_LIMITED,
+        "Too many requests",
+        StatusCode::TOO_MANY_REQUESTS,
+        detail,
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from(seconds));
+    response
 }
 
 fn failure(state: &AdminApiState, error: &PipelineError, actor: &Actor, package: &str) -> Response {

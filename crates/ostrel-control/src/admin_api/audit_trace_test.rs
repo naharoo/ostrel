@@ -14,10 +14,12 @@ const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
 const SPAN_ID: &str = "b7ad6b7169203331";
 const PATH: &str = "/api/v1/registrations/r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
 
-fn removing() -> axum::Router {
+fn removing() -> Router {
     let (remove_registration, _commands) = scripted_write(|| {
         Ok(Some(RemovedRegistration {
-            reg_id: "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01".parse::<RegId>().unwrap(),
+            reg_id: "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01"
+                .parse::<RegId>()
+                .unwrap(),
             client_id: "orders-app".to_owned(),
             group: "blue".to_owned(),
             ops: vec!["acme.orders.v1.Orders/Create".to_owned()],

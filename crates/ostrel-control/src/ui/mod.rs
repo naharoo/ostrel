@@ -25,6 +25,7 @@ use ostrel_auth::control::{ControlAuth, Endpoints, SessionKey, UiLoginClient, Ui
 use tokio::sync::OnceCell;
 
 use self::pages::{HomePage, NotFoundPage, Shell, html};
+use crate::ClientSource;
 use crate::admin_api::WallClock;
 use ostrel_core::audit::AuditLog;
 
@@ -46,6 +47,8 @@ pub struct UiParts {
     pub cluster_name: String,
     pub now: WallClock,
     pub audit: Arc<AuditLog>,
+    /// Where requests come from, and how many refused sign-ins a source may send.
+    pub source: ClientSource,
 }
 
 /// How a person comes to have a session.
@@ -165,6 +168,7 @@ pub(super) struct Inner {
     cluster: String,
     now: WallClock,
     audit: Arc<AuditLog>,
+    source: ClientSource,
 }
 
 impl Deref for UiState {
@@ -240,6 +244,7 @@ pub fn router(parts: UiParts) -> Router {
         cluster: parts.cluster_name,
         now: parts.now,
         audit: parts.audit,
+        source: parts.source,
     }));
     let mut router = Router::new()
         .route(

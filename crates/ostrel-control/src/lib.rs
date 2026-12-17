@@ -5,4 +5,4 @@ pub mod ui;
 
 mod client_source;
 
-pub use client_source::ClientSource;
+pub use client_source::{ClientSource, Source};

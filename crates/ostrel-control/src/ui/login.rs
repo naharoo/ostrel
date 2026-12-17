@@ -3,6 +3,7 @@
 use std::time::SystemTime;
 
 use axum::extract::Request;
+use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use ostrel_auth::control::{
@@ -16,6 +17,7 @@ use super::pages::{NoRolePage, RefusedPage, SignInPage, failure_text, html};
 use super::{
     HOME, LOGIN_WINDOW, Mode, SIGN_IN, SignIn, UiState, assets, audit, form, redirect, with_cookies,
 };
+use crate::Source;
 
 /// The address the login begins at, carrying the place to return to when the person asked for one.
 fn login_href(return_to: Option<&str>) -> String {
@@ -43,6 +45,42 @@ pub(super) async fn sign_in_page(state: UiState, request: Request) -> Response {
         issuer_host: &sign_in.issuer_host,
     };
     html(StatusCode::OK, &page)
+}
+
+/// Back to the sign-in page for a sign-in the issuer or the browser got wrong. A refusal of that kind costs its
+/// source one of the refusals it may send, and a source that has sent too many is told to wait instead.
+fn refused(state: &UiState, source: Source, cause: &'static str) -> Response {
+    if !matches!(cause, "mismatch" | "issuer_refused") {
+        return failed(state, cause);
+    }
+    match state.source.charge(source) {
+        Ok(()) => failed(state, cause),
+        Err(limited) => {
+            let seconds =
+                limited.retry_after.as_secs() + u64::from(limited.retry_after.subsec_nanos() > 0);
+            let seconds = seconds.max(1);
+            let message = format!(
+                "Too many refused sign-ins came from your address. Wait {seconds} s and try again."
+            );
+            let mut response = with_cookies(
+                html(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    &RefusedPage {
+                        cluster: &state.cluster,
+                        title: "Too many sign-ins",
+                        message: &message,
+                        way_out: SIGN_IN,
+                        way_out_label: "Back to sign in",
+                    },
+                ),
+                [state.ends(state.login_cookie())],
+            );
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from(seconds));
+            response
+        }
+    }
 }
 
 /// Back to the sign-in page, telling why, and with the login that was in progress over.
@@ -128,6 +166,7 @@ pub(super) async fn callback(state: UiState, request: Request) -> Response {
         return assets::not_found();
     };
     let now = (state.now)();
+    let source = state.source.locate(&request);
     let Some(pending) = state
         .login_in(request.headers())
         .and_then(|cookie| state.key.open_pending(&cookie, now).ok())
@@ -143,16 +182,18 @@ pub(super) async fn callback(state: UiState, request: Request) -> Response {
     };
     let code = match accept_callback(&pending, &query) {
         Ok(code) => code,
-        Err(CallbackRefused::IssuerRefused { .. }) => return failed(&state, "issuer_refused"),
+        Err(CallbackRefused::IssuerRefused { .. }) => {
+            return refused(&state, source, "issuer_refused");
+        }
         Err(
             CallbackRefused::StateMismatch
             | CallbackRefused::MissingCode
             | CallbackRefused::NonceMismatch,
-        ) => return failed(&state, "mismatch"),
+        ) => return refused(&state, source, "mismatch"),
     };
     let verified = match verified_login(&state, sign_in, &pending, &code, now).await {
         Ok(verified) => verified,
-        Err(cause) => return failed(&state, cause),
+        Err(cause) => return refused(&state, source, cause),
     };
     let principal = match state.auth.principal_of(&verified.attributes, now) {
         Ok(principal) => principal,
@@ -162,10 +203,10 @@ pub(super) async fn callback(state: UiState, request: Request) -> Response {
         Err(ControlAuthError::MissingSubject | ControlAuthError::Token(_)) => {
             audit::denied(
                 &state.audit,
-                &audit::Actor::of("", &request),
+                &audit::Actor::of(&state.source, "", &request),
                 "the ID token maps to no subject",
             );
-            return failed(&state, "mismatch");
+            return refused(&state, source, "mismatch");
         }
     };
     let started = state.key.begin(
@@ -186,11 +227,11 @@ pub(super) async fn callback(state: UiState, request: Request) -> Response {
             | SessionError::Tampered
             | SessionError::Expired
             | SessionError::RandomUnavailable,
-        ) => return failed(&state, "issuer_unavailable"),
+        ) => return refused(&state, source, "issuer_unavailable"),
     };
     audit::login(
         &state.audit,
-        &audit::Actor::of(&principal.subject, &request),
+        &audit::Actor::of(&state.source, &principal.subject, &request),
         &sign_in.issuer_url,
     );
     with_cookies(
@@ -205,7 +246,7 @@ pub(super) async fn callback(state: UiState, request: Request) -> Response {
 fn no_role(state: &UiState, request: &Request, subject: &str) -> Response {
     audit::denied(
         &state.audit,
-        &audit::Actor::of(subject, request),
+        &audit::Actor::of(&state.source, subject, request),
         "the ID token gives no control role",
     );
     with_cookies(
@@ -223,7 +264,7 @@ fn no_role(state: &UiState, request: &Request, subject: &str) -> Response {
 fn too_large(state: &UiState, request: &Request, subject: &str) -> Response {
     audit::denied(
         &state.audit,
-        &audit::Actor::of(subject, request),
+        &audit::Actor::of(&state.source, subject, request),
         "the attributes of the person are too large for a session cookie",
     );
     with_cookies(
@@ -256,7 +297,7 @@ pub(super) async fn logout(state: UiState, request: Request) -> Response {
         .await
         .unwrap_or_default();
     let pairs = form::pairs(&String::from_utf8_lossy(&bytes));
-    let actor = audit::Actor::of(&signed.principal.subject, &rebuilt);
+    let actor = audit::Actor::of(&state.source, &signed.principal.subject, &rebuilt);
     if let Err(refusal) = state.check_unsafe(
         &signed,
         rebuilt.headers(),

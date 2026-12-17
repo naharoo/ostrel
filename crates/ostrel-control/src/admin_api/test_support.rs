@@ -474,12 +474,13 @@ fn app_over_all(reads: AdminReads, writes: AdminWrites) -> axum::Router {
     app_with_source(source(1_000, &[]), reads, writes)
 }
 
-/// The sources the tests of one request see: refusals of `burst`, at one a second, by a clock that stands still,
+/// The sources the tests of one request see: refusals of `burst` (at one a second, or at `burst` a second
+/// where the limit would be more than a minute of the rate), by a clock that stands still,
 /// and `networks` trusted as proxies.
 pub(crate) fn source(burst: u32, networks: &[&str]) -> crate::ClientSource {
     let limits = Arc::new(ostrel_auth::client::TokenEndpointLimits::new(
         ostrel_auth::client::RateLimit::new(
-            std::num::NonZeroU32::new(1).unwrap(),
+            std::num::NonZeroU32::new(if burst > 60 { burst } else { 1 }).unwrap(),
             std::num::NonZeroU32::new(burst).unwrap(),
         )
         .unwrap(),
@@ -531,11 +532,17 @@ pub(crate) async fn send_raw(
     let mut request = request.body(axum::body::Body::empty()).unwrap();
     request
         .extensions_mut()
-        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((peer, 40_000))));
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            peer, 40_000,
+        ))));
     let response = app.oneshot(request).await.unwrap();
     let (parts, body) = response.into_parts();
     let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-    (parts.status, parts.headers, String::from_utf8(body.to_vec()).unwrap())
+    (
+        parts.status,
+        parts.headers,
+        String::from_utf8(body.to_vec()).unwrap(),
+    )
 }
 
 /// A GET of `path` bearing `token`: the status and the body as text.

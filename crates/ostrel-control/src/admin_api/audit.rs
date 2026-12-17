@@ -1,5 +1,6 @@
 //! The audit records of the control port's contract endpoints, written through the node's audit log.
 
+use axum::http::HeaderMap;
 use ostrel_config::OPERATOR_BY_PREFIX;
 use ostrel_core::audit::{
     AuditAction, AuditActor, AuditEntry, AuditLog, AuditOutcome, AuditStorage,
@@ -19,6 +20,54 @@ pub(super) struct Actor {
     pub ip: Option<String>,
     /// Whether a token named the subject; a request nobody verified has its record stored once per peer.
     pub verified: bool,
+    /// The trace the request belongs to, which its records take unless they are about a call that has its own.
+    pub trace: Trace,
+}
+
+/// The trace and span a request's `traceparent` names, or empty ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Trace {
+    pub trace_id: String,
+    pub span_id: String,
+}
+
+impl Trace {
+    /// Reads W3C Trace Context's `traceparent`: `version-trace_id-parent_id-flags` in lower-case hex, the ids
+    /// not all zero, version `ff` never, and version `00` with no field after the four. A header that is not
+    /// one, or that is sent more than once, names no trace.
+    pub(super) fn of(headers: &HeaderMap) -> Self {
+        let mut values = headers.get_all("traceparent").iter();
+        let (Some(value), None) = (values.next(), values.next()) else {
+            return Self::default();
+        };
+        let Ok(text) = value.to_str() else {
+            return Self::default();
+        };
+        let fields: Vec<&str> = text.split('-').collect();
+        let well_formed = |field: &str, length: usize| {
+            field.len() == length
+                && field
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        };
+        let [version, trace_id, span_id, flags, rest @ ..] = fields.as_slice() else {
+            return Self::default();
+        };
+        let version_ok =
+            well_formed(version, 2) && *version != "ff" && (*version != "00" || rest.is_empty());
+        let ids_ok = well_formed(trace_id, 32)
+            && well_formed(span_id, 16)
+            && trace_id.bytes().any(|byte| byte != b'0')
+            && span_id.bytes().any(|byte| byte != b'0');
+        if version_ok && ids_ok && well_formed(flags, 2) {
+            Self {
+                trace_id: (*trace_id).to_owned(),
+                span_id: (*span_id).to_owned(),
+            }
+        } else {
+            Self::default()
+        }
+    }
 }
 
 impl Actor {
@@ -30,11 +79,12 @@ impl Actor {
 
     /// The actor of a request refused before its token named a subject. No subject is known, so the peer's
     /// address alone identifies it and the audit record carries an empty subject.
-    pub(super) fn unauthenticated(ip: Option<String>) -> Self {
+    pub(super) fn unauthenticated(ip: Option<String>, trace: Trace) -> Self {
         Self {
             subject: String::new(),
             ip,
             verified: false,
+            trace,
         }
     }
 }
@@ -364,8 +414,16 @@ fn record_in_trace(
         target: target.to_owned(),
         details,
         outcome,
-        trace_id: trace_id.to_owned(),
-        span_id: span_id.to_owned(),
+        trace_id: if trace_id.is_empty() {
+            actor.trace.trace_id.clone()
+        } else {
+            trace_id.to_owned()
+        },
+        span_id: if trace_id.is_empty() {
+            actor.trace.span_id.clone()
+        } else {
+            span_id.to_owned()
+        },
         storage: if actor.verified {
             AuditStorage::Always
         } else {

@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -56,6 +57,7 @@ fn app(ops: Read<Page, Paged<OpView>>, op: Read<OpId, Option<OpView>>) -> Router
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     router(AdminApiState {
+        source: test_support::source(1_000, &[]),
         failures: AuthFailures::default(),
         auth: Arc::new(control_auth()),
         check,

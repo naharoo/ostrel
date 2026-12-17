@@ -9,6 +9,7 @@ use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
 use ostrel_backend::types::{Made, Moved};
 use ostrel_config::{AuthConfig, CanonicalConfig, ListenerConfig};
+use ostrel_control::ClientSource;
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, AdminWrites, BulkCancelled, BulkProgress, CancelAnswer,
     ContractCheck, ContractDeletion, ContractPush, LoginDiscovery, Read, ReadError, ReadFuture,
@@ -526,6 +527,8 @@ pub struct Recording {
     pub audit: Arc<AuditLog>,
     pub tasks: WriteTasks,
     pub failures: AuthFailures,
+    /// Where requests come from and how many refused credentials a source may send.
+    pub source: ClientSource,
 }
 
 /// What the CLI is told to log in with: the URL of the issuer `auth.control.cli` names, its client id and the
@@ -570,6 +573,7 @@ pub fn admin_api(
         audit,
         tasks,
         failures,
+        source,
     } = recording;
     let (check, push) = contract_endpoints(parts);
     let reads = AdminReads {
@@ -607,6 +611,7 @@ pub fn admin_api(
         audit,
         reads,
         writes,
+        source,
     })
 }
 

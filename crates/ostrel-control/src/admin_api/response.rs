@@ -20,6 +20,8 @@ pub(super) const PROBLEM_JSON: &str = "application/problem+json";
 pub(super) const UNAUTHORIZED: &str = "urn:ostrel:control:unauthorized";
 /// The problem type of a request the principal may not make.
 pub(super) const FORBIDDEN: &str = "urn:ostrel:control:forbidden";
+/// The problem type of a source that sent more refused credentials than it may.
+pub(super) const RATE_LIMITED: &str = "urn:ostrel:control:rate-limited";
 /// The problem type of a request the Admin API cannot read.
 pub(super) const BAD_REQUEST: &str = "urn:ostrel:control:bad-request";
 /// The problem type of a request for a path the Admin API does not serve.

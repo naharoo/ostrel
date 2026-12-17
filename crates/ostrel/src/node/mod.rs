@@ -44,6 +44,7 @@ use ostrel_config::{
     BackendKind, CanonicalConfig, CanonicalConfigError, Cidr, ClientAuthConfig, ClusterConfig,
     ListenerConfig, ListenerKind, SecretSource,
 };
+use ostrel_control::ClientSource;
 use ostrel_control::admin_api::{WriteTasks, login_route};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
@@ -424,7 +425,7 @@ async fn starting(
         CONTROL_AND_OPS_STREAM_LIMIT,
     );
 
-    let control_port = if let (Some(_client), Some(control_auth)) =
+    let control_port = if let (Some(authenticated), Some(control_auth)) =
         (client.as_ref(), start.control(checked.control))
     {
         let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
@@ -446,6 +447,11 @@ async fn starting(
                 audit: Arc::clone(&audit),
                 tasks: write_tasks.clone(),
                 failures: metrics.auth_failures(),
+                source: ClientSource::new(
+                    TrustedProxies::new(config.control.trusted_proxies.clone()),
+                    Arc::clone(&authenticated.limits),
+                    steady_clock(clock),
+                ),
             },
             control_port::Shown {
                 canonical_config: Arc::clone(&canonical_config),
@@ -460,7 +466,7 @@ async fn starting(
                 client,
                 clock,
                 client_config,
-                Vec::new(),
+                config.control.trusted_proxies.clone(),
                 &token_endpoint_url_of_listener(
                     false,
                     config.control.bind.host(),
@@ -908,7 +914,7 @@ fn grpc_routes(service: GatewayService) -> Router {
 /// The OAuth routes of a port, on the token endpoint limits every port of the node shares: a second set per
 /// port would double what one source may spend against the token endpoint. Token time and the time the
 /// limits are decided at both come from the node's clock. `trusted_proxies` are the proxies whose
-/// `X-Forwarded-For` names the client; the control port trusts none. `token_endpoint_url` is where the port
+/// `X-Forwarded-For` names the client: a listener's `trusted_proxies`, the control port's `control.trusted_proxies`. `token_endpoint_url` is where the port
 /// serves the token endpoint, which an assertion may name as its audience; a token request body has
 /// `body_read_timeout` to arrive, the one of the port's `http.body_read_timeout`.
 fn oauth_routes(
