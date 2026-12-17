@@ -251,3 +251,5 @@ F422 an invocation the Backend queues again for a redelivery keeps the instance 
 F423 a preference whose wait is zero, not whole microseconds or beyond the time range is invalid and writes nothing: the dispatch answers `Invalid` on every adapter, the call stays `ADMITTED`, and a whole wait is applied.
 
 F424 a sweep deletes no more than its batch of expired and `IN_FLIGHT` records together: with an expired record, a stored answer and three records of calls that are gone, and a batch of 2, no sweep deletes more than 2 and all five are deleted by the sweeps that follow.
+
+F425 a deletion removes the index entries of calls that are gone as it reads them: the calls in flight of an op whose three calls were lost no longer count them once the contract that declares it is deleted.

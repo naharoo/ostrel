@@ -862,3 +862,39 @@ pub async fn f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_see
     }
     Ok(())
 }
+
+pub async fn f425_a_deletion_removes_the_index_entries_of_calls_that_are_gone_as_it_reads_them<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = package("acme.orders.v1");
+    two_revisions(backend, &orders).await?;
+    let (create, _ship, all) = orders_ops();
+    for _ in 0..3 {
+        let call = new_call(&create, backend.now().await?);
+        backend.admit(call.clone()).await?;
+        factory
+            .lose_call(backend.inner(), &call.call_id)
+            .await
+            .map_err(|source| ConformanceError::Factory { source })?;
+    }
+
+    assert_eq!(
+        backend.delete_contract(&orders, seq(2), &all).await?,
+        ContractDeletion::Decided(PutRevision::Written {
+            seq: seq(3),
+            revision: rev(2)
+        }),
+        "calls that are gone are no use of their op"
+    );
+
+    assert_eq!(
+        backend.cluster_counts().await?.calls_in_flight.get(&create),
+        None,
+        "the deletion that read the calls that are gone removed them from the calls in flight of the op"
+    );
+    Ok(())
+}

@@ -218,6 +218,7 @@ pub use contracts::{
     f414_a_registration_that_was_deregistered_or_whose_lease_ended_is_no_use_and_the_use_is_read_at_the_deletion,
     f415_a_stale_sequence_a_deleted_contract_or_an_unknown_one_is_answered_before_use_is_looked_at,
     f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_seen_by_its_check_or_comes_after_it,
+    f425_a_deletion_removes_the_index_entries_of_calls_that_are_gone_as_it_reads_them,
 };
 pub use dedup::{
     f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
@@ -1041,6 +1042,7 @@ macro_rules! run_conformance {
             f409_a_sweep_keeps_the_in_flight_record_of_a_call_that_lives_however_many_come_before_a_gone_one,
             f410_a_sweep_keeps_the_in_flight_record_that_a_later_call_claimed_after_its_call_was_lost,
             f424_a_sweep_deletes_no_more_than_its_batch_of_expired_and_in_flight_records_together,
+            f425_a_deletion_removes_the_index_entries_of_calls_that_are_gone_as_it_reads_them,
             f412_a_contract_whose_op_has_a_live_registration_is_not_deleted_and_the_ops_in_use_are_named,
             f413_a_contract_whose_op_has_a_call_that_is_not_terminal_is_not_deleted_until_the_call_ends,
             f414_a_registration_that_was_deregistered_or_whose_lease_ended_is_no_use_and_the_use_is_read_at_the_deletion,
