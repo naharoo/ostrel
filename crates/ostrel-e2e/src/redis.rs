@@ -30,6 +30,7 @@ pub enum RedisUnavailable {
 #[derive(Debug, PartialEq, Eq)]
 enum KeyRead {
     Command(&'static str, &'static [&'static str]),
+    /// Type `none`: the key expired or was deleted after the listing, and holds nothing to read.
     Vanished,
     Unreadable,
 }
@@ -43,6 +44,7 @@ impl KeyRead {
             "set" => Self::Command("SMEMBERS", &[]),
             "zset" => Self::Command("ZRANGE", &["0", "-1", "WITHSCORES"]),
             "stream" => Self::Command("XRANGE", &["-", "+"]),
+            "none" => Self::Vanished,
             _ => Self::Unreadable,
         }
     }
@@ -628,8 +630,12 @@ impl Redis {
             dump.extend_from_slice(key.as_bytes());
             let kind = self.cli_output(["TYPE", &key]).await?;
             let kind = String::from_utf8_lossy(&kind).trim().to_owned();
-            let KeyRead::Command(command, trailing) = KeyRead::of(&kind) else {
-                return Err(RedisUnavailable::UnreadableType { key, kind });
+            let (command, trailing) = match KeyRead::of(&kind) {
+                KeyRead::Command(command, trailing) => (command, trailing),
+                KeyRead::Vanished => continue,
+                KeyRead::Unreadable => {
+                    return Err(RedisUnavailable::UnreadableType { key, kind });
+                }
             };
             let mut full = vec![command, key.as_str()];
             full.extend_from_slice(trailing);
