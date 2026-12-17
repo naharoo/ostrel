@@ -277,7 +277,8 @@ impl<'a> Attachments<'a> {
                 op,
                 finished: self
                     .finished(call_id, &ResultHome::of_record(record), &outcome)
-                    .await?,
+                    .await?
+                    .without_response_if(lookup::streams(record)),
                 cancel_requested,
             },
             Found::InProgress { op, progress } => CallLookup::InProgress { op, progress },

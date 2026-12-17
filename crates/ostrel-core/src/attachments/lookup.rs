@@ -225,6 +225,18 @@ fn not_attachable_outcome(call_id: CallId) -> Outcome {
     }
 }
 
+/// Whether the call is of an op that streams: its items are told in its channels, never in its status.
+pub(crate) fn streams(record: &CallRecord) -> bool {
+    ExchangePattern::try_from(record.init.exchange_pattern).is_ok_and(|pattern| {
+        matches!(
+            pattern,
+            ExchangePattern::RequestStream
+                | ExchangePattern::StreamRequest
+                | ExchangePattern::Channel
+        )
+    })
+}
+
 /// What a party reads of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reads {
@@ -241,16 +253,8 @@ pub(super) fn ensure_readable(
     record: &CallRecord,
     reads: Reads,
 ) -> Result<(), CallRefused> {
-    let streams = ExchangePattern::try_from(record.init.exchange_pattern).is_ok_and(|pattern| {
-        matches!(
-            pattern,
-            ExchangePattern::RequestStream
-                | ExchangePattern::StreamRequest
-                | ExchangePattern::Channel
-        )
-    });
     let ended = record.state == CallState::Completed;
-    if streams && !(reads == Reads::Status && ended) {
+    if streams(record) && !(reads == Reads::Status && ended) {
         Err(CallRefused::NotAttachable { call_id })
     } else {
         Ok(())
@@ -520,6 +524,18 @@ fn op_of(call_id: CallId, op_id: &str) -> Result<OpId, CallRefused> {
 }
 
 impl Finished {
+    /// The same, telling no response when `streaming`: a call that streams has its outcome and no item.
+    pub(crate) fn without_response_if(self, streaming: bool) -> Self {
+        if streaming {
+            Self {
+                response: Bytes::new(),
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
     /// What the result a completed call kept delivers. A call that keeps none reports `RESULT_EXPIRED`,
     /// carrying the code and the execution of the outcome it ended with.
     pub fn of_stored(
