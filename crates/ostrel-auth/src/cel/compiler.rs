@@ -32,6 +32,14 @@ pub struct CelCompiler {
     memoized: Mutex<HashMap<MemoKey, Box<dyn Any + Send + Sync>>>,
 }
 
+/// Whether an expression was read from the cluster config or from a contract, which the program of a contract
+/// expression is probed for and a config expression's is not.
+#[derive(Clone, Copy)]
+enum ExpressionOrigin {
+    Config = 0,
+    Contract = 1,
+}
+
 /// An expression a compiler keeps once it compiled it: the environment (of those whose variables hold no
 /// request schema), the result type and the text.
 type MemoKey = (u8, TypeId, String);
@@ -261,7 +269,9 @@ impl CelCompiler {
         environment: CelEnvironment,
         source: &str,
     ) -> Result<CompiledExpression<T>, CompileError> {
-        self.compile(environment, source)
+        self.memoized(ExpressionOrigin::Config, environment, source, |environment| {
+            self.compile(environment, source)
+        })
     }
 
     /// Compiles an expression from a contract's IDL options: checks it like a config expression, then evaluates it
@@ -275,7 +285,24 @@ impl CelCompiler {
         if !environment.is_contract_environment() {
             return Err(CompileError::NotAContractEnvironment { environment });
         }
-        let key = Self::memo_tag(&environment).map(|tag| (tag, TypeId::of::<T>(), source.to_owned()));
+        self.memoized(ExpressionOrigin::Contract, environment, source, |environment| {
+            let expression = self.compile(environment, source)?;
+            expression.probe()?;
+            Ok(expression)
+        })
+    }
+
+    /// `build`'s answer, or the one kept for the same origin, environment, result type and text. A failure is
+    /// never kept, and nothing is kept once the memory is full.
+    fn memoized<T: ExpressionResult>(
+        &self,
+        origin: ExpressionOrigin,
+        environment: CelEnvironment,
+        source: &str,
+        build: impl FnOnce(CelEnvironment) -> Result<CompiledExpression<T>, CompileError>,
+    ) -> Result<CompiledExpression<T>, CompileError> {
+        let key = Self::memo_tag(&environment)
+            .map(|tag| (tag * 2 + origin as u8, TypeId::of::<T>(), source.to_owned()));
         if let Some(key) = &key
             && let Some(kept) = self
                 .memoized
@@ -286,8 +313,7 @@ impl CelCompiler {
         {
             return Ok(kept.clone());
         }
-        let expression = self.compile(environment, source)?;
-        expression.probe()?;
+        let expression = build(environment)?;
         if let Some(key) = key {
             let mut memoized = self.memoized.lock().unwrap_or_else(PoisonError::into_inner);
             if memoized.len() < Self::MEMOIZED_EXPRESSIONS {
