@@ -464,9 +464,7 @@ pub(crate) fn never_written() -> Status {
 
 pub(crate) fn never_written_saying(message: &'static str) -> Status {
     let mut status = Status::unavailable(message);
-    status.set_source(Arc::new(tonic::ConnectError(Box::new(io::Error::from(
-        io::ErrorKind::ConnectionRefused,
-    )))));
+    status.set_source(Arc::new(crate::channel::Unwritten::because(message)));
     status
 }
 

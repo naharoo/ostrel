@@ -1,6 +1,7 @@
 //! How the sdk reaches a gateway over the network: one connection the Gateway service is called on, and the
 //! HTTP request a token is asked for with.
 
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -17,10 +18,10 @@ use ostrel_proto::ostrel::gateway::v1::{
 use rustls::pki_types::pem::PemObject as _;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, channel, unbounded_channel};
 use tonic::metadata::MetadataValue;
-use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use tonic::{Request, Status};
 
 use crate::bounds::Bounds;
+use crate::channel::{Dialer, OwnedChannel, Runner, client_config};
 use crate::client::{
     BROADCAST_CAPABILITIES, CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
     STREAM_CAPABILITIES,
@@ -76,7 +77,12 @@ pub(crate) struct Connection {
 
 /// The channel the rpcs of a connection start on, which a reload of the authority replaces. The lock is held
 /// only to clone a channel.
-#[derive(Debug)]
+impl fmt::Debug for Current {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Current").finish_non_exhaustive()
+    }
+}
+
 struct Current {
     parts: RwLock<Parts>,
     /// The largest message a stub of this connection decodes.
@@ -88,10 +94,10 @@ struct Current {
     swaps: std::sync::atomic::AtomicUsize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Parts {
-    shared: Channel,
-    endpoint: tonic::transport::Endpoint,
+    shared: OwnedChannel,
+    dialer: Dialer,
 }
 
 /// How long one attempt to connect to a node may take before it fails, so that a node that never answers the
@@ -112,18 +118,17 @@ impl Current {
     }
 
     #[cfg(test)]
-    fn endpoint(&self) -> tonic::transport::Endpoint {
-        self.parts().endpoint
+    fn connect_bound(&self) -> Duration {
+        self.parts().dialer.connect_bound()
     }
 
-    /// Replaces the channel the rpcs that start from now on use with a new one, which connects to whatever node
+    /// Gives the connection the rpcs share up: the rpcs that start from now on make a new one, to whatever node
     /// the endpoint resolves to then.
-    fn replace_channel(&self) {
-        let mut parts = self.parts.write().unwrap_or_else(PoisonError::into_inner);
-        parts.shared = parts.endpoint.connect_lazy();
+    fn abandon_connection(&self) {
+        self.parts().shared.give_up();
     }
 
-    fn channel(&self) -> Channel {
+    fn channel(&self) -> OwnedChannel {
         self.parts().shared
     }
 
@@ -137,19 +142,16 @@ impl Current {
         if *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) == pem {
             return Ok(());
         }
-        let endpoint = self
-            .parts()
-            .endpoint
-            .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(&pem)))
-            .map_err(|error| {
-                format!(
-                    "the certificate authority in `{}` cannot verify a gateway: {error}",
-                    authority.display()
-                )
-            })?;
+        let config = client_config(Some(&pem)).map_err(|error| {
+            format!(
+                "the certificate authority in `{}` cannot verify a gateway: {error}",
+                authority.display()
+            )
+        })?;
+        let dialer = self.parts().dialer.trusting(config);
         let replacement = Parts {
-            shared: endpoint.connect_lazy(),
-            endpoint,
+            shared: OwnedChannel::new(dialer.clone()),
+            dialer,
         };
         *self.parts.write().unwrap_or_else(PoisonError::into_inner) = replacement;
         *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = pem;
@@ -168,37 +170,38 @@ impl Connection {
         endpoint: &Endpoint,
         authority: Option<&Path>,
     ) -> Result<Self, ConnectError> {
-        Self::to_within(endpoint, authority, &Bounds::default()).await
+        Self::to_within(endpoint, authority, &Bounds::default(), Runner::tokio()).await
     }
 
-    /// [`Connection::to`], waiting and decoding as `bounds` say.
+    /// [`Connection::to`], waiting and decoding as `bounds` say, with its connections driven by `runner`.
     pub(crate) async fn to_within(
         endpoint: &Endpoint,
         authority: Option<&Path>,
         bounds: &Bounds,
+        runner: Runner,
     ) -> Result<Self, ConnectError> {
         let unusable = || ConnectError::EndpointUnusable {
             endpoint: endpoint.clone(),
         };
-        let mut channel = tonic::transport::Endpoint::from_shared(endpoint.as_str().to_owned())
-            .map_err(|_no_endpoint| unusable())?
-            .connect_timeout(bounds.connect);
         let mut loaded = Vec::new();
         let mut named = None;
+        let mut config = None;
         if endpoint.is_tls() {
-            let (config, pem) = tls(authority).await?;
-            channel = channel.tls_config(config).map_err(|_no_tls| unusable())?;
+            let (tls, pem) = tls(endpoint, authority).await?;
+            config = Some(tls);
             if let Some(pem) = pem {
                 loaded = pem;
                 named = authority.map(Path::to_path_buf);
             }
         }
+        let dialer = Dialer::new(endpoint, config, bounds.connect, runner)
+            .map_err(|_unusable| unusable())?;
         Ok(Self {
             current: Arc::new(Current {
                 decoding_limit: bounds.max_decoding_message_bytes,
                 parts: RwLock::new(Parts {
-                    shared: channel.connect_lazy(),
-                    endpoint: channel,
+                    shared: OwnedChannel::new(dialer.clone()),
+                    dialer,
                 }),
                 loaded: Mutex::new(loaded),
                 #[cfg(test)]
@@ -209,8 +212,8 @@ impl Connection {
     }
 
     #[cfg(test)]
-    pub(crate) fn endpoint(&self) -> tonic::transport::Endpoint {
-        self.current.endpoint()
+    pub(crate) fn connect_bound(&self) -> Duration {
+        self.current.connect_bound()
     }
 
     /// Reads the authority again every [`AUTHORITY_RELOAD_INTERVAL`] for as long as the rpcs live.
@@ -262,7 +265,7 @@ impl Connection {
                     let mut client = gateway_client(
                         match link {
                             Link::Shared => parts.shared,
-                            Link::Fresh => parts.endpoint.connect_lazy(),
+                            Link::Fresh => parts.shared.fresh(),
                         },
                         current.decoding_limit,
                     );
@@ -324,7 +327,7 @@ impl Connection {
                     Ok(answer.into_inner())
                 })
             }),
-            abandon: Arc::new(move || abandoning.replace_channel()),
+            abandon: Arc::new(move || abandoning.abandon_connection()),
             session: Arc::new(move |hello, token| {
                 let mut client = gateway_client(sessioning.channel(), sessioning.decoding_limit);
                 Box::pin(async move {
@@ -349,7 +352,7 @@ impl Connection {
 
 /// The rpc that opens the `Invoke` stream of a streaming call, over the channel in use when it starts.
 /// A stub of the Gateway service that decodes messages up to `limit` bytes.
-fn gateway_client(channel: Channel, limit: usize) -> GatewayClient<Channel> {
+fn gateway_client(channel: OwnedChannel, limit: usize) -> GatewayClient<OwnedChannel> {
     GatewayClient::new(channel).max_decoding_message_size(limit)
 }
 
@@ -391,15 +394,25 @@ fn attach_frame(frame: attach_client_frame::Frame) -> AttachClientFrame {
 
 /// The roots a TLS gateway's certificate is verified against, and what the authority file held when they were
 /// made, which is nothing for the system roots.
-async fn tls(authority: Option<&Path>) -> Result<(ClientTlsConfig, Option<Vec<u8>>), ConnectError> {
+async fn tls(
+    endpoint: &Endpoint,
+    authority: Option<&Path>,
+) -> Result<(Arc<rustls::ClientConfig>, Option<Vec<u8>>), ConnectError> {
     let Some(path) = authority else {
-        return Ok((ClientTlsConfig::new().with_native_roots(), None));
+        let config = client_config(None).map_err(|error| {
+            tracing::debug!(%error, "the system roots cannot verify a gateway");
+            ConnectError::EndpointUnusable {
+                endpoint: endpoint.clone(),
+            }
+        })?;
+        return Ok((config, None));
     };
     let pem = read_authority(path).await?;
-    Ok((
-        ClientTlsConfig::new().ca_certificate(Certificate::from_pem(&pem)),
-        Some(pem),
-    ))
+    let config =
+        client_config(Some(&pem)).map_err(|_unusable| ConnectError::AuthorityUnusable {
+            path: path.to_path_buf(),
+        })?;
+    Ok((config, Some(pem)))
 }
 
 async fn read_authority(path: &Path) -> Result<Vec<u8>, ConnectError> {

@@ -198,6 +198,7 @@ impl Client {
             &config.endpoint,
             config.certificate_authority.as_deref(),
             &config.bounds,
+            crate::channel::Runner::tokio(),
         )
         .await?;
         let credentials = config.credentials.clone();

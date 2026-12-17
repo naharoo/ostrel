@@ -61,7 +61,15 @@ pub(crate) struct Unwritten {
 }
 
 impl Unwritten {
-    fn because(reason: &str) -> Self {
+    /// An `UNAVAILABLE` status that keeps the error as its source, which is how what an rpc proves is read from it:
+    /// the status is that no node answered, the source is that nothing was written.
+    fn into_failure(self) -> Box<dyn Error + Send + Sync> {
+        let mut status = tonic::Status::unavailable(self.to_string());
+        status.set_source(Arc::new(self));
+        Box::new(status)
+    }
+
+    pub(crate) fn because(reason: &str) -> Self {
         Self {
             message: reason.to_owned(),
             cause: None,
@@ -311,6 +319,31 @@ impl Pool {
     }
 }
 
+impl Pool {
+    async fn send(
+        &self,
+        request: http::Request<tonic::body::Body>,
+    ) -> Result<http::Response<hyper::body::Incoming>, Box<dyn Error + Send + Sync>> {
+        let request = self
+            .dialer
+            .addressed(request)
+            .map_err(Unwritten::into_failure)?;
+        let mut sender = self.sender().await.map_err(Unwritten::into_failure)?;
+        sender.ready().await.map_err(|error| {
+            Unwritten::of("the connection closed before the request was sent", error).into_failure()
+        })?;
+        match sender.try_send_request(request).await {
+            Ok(response) => Ok(response),
+            Err(failed) if failed.message().is_some() => Err(Unwritten::of(
+                "the connection closed before the request reached it",
+                failed.into_error(),
+            )
+            .into_failure()),
+            Err(failed) => Err(failed.into_error().into()),
+        }
+    }
+}
+
 impl OwnedChannel {
     pub(crate) fn new(dialer: Dialer) -> Self {
         Self {
@@ -357,21 +390,6 @@ impl tonic::codegen::Service<http::Request<tonic::body::Body>> for OwnedChannel 
 
     fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
         let pool = Arc::clone(&self.pool);
-        Box::pin(async move {
-            let request = pool.dialer.addressed(request)?;
-            let mut sender = pool.sender().await?;
-            sender.ready().await.map_err(|error| {
-                Unwritten::of("the connection closed before the request was sent", error)
-            })?;
-            match sender.try_send_request(request).await {
-                Ok(response) => Ok(response),
-                Err(failed) if failed.message().is_some() => Err(Unwritten::of(
-                    "the connection closed before the request reached it",
-                    failed.into_error(),
-                )
-                .into()),
-                Err(failed) => Err(failed.into_error().into()),
-            }
-        })
+        Box::pin(async move { pool.send(request).await })
     }
 }

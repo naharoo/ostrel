@@ -722,10 +722,7 @@ async fn the_connection_to_a_node_gives_up_connecting_after_the_bound_of_a_conne
         .await
         .expect("a lazy connection");
 
-    assert_eq!(
-        connection.endpoint().get_connect_timeout(),
-        Some(CONNECT_TIMEOUT)
-    );
+    assert_eq!(connection.connect_bound(), CONNECT_TIMEOUT);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -786,7 +783,7 @@ async fn status_of_a_response_of(size: usize, bounds: Bounds) -> Result<CallStat
     let endpoint: Endpoint = format!("http://{address}")
         .parse()
         .expect("the test's own endpoint");
-    let rpcs = Connection::to_within(&endpoint, None, &bounds)
+    let rpcs = Connection::to_within(&endpoint, None, &bounds, Runner::tokio())
         .await
         .expect("a lazy connection needs no node yet")
         .rpcs(&Time::runtime());
@@ -1259,7 +1256,9 @@ async fn a_keyed_call_whose_connection_the_peer_resets_at_open_is_submitted_agai
     let invoke = Arc::clone(&rpcs.invoke);
     let counted = Arc::clone(&submissions);
     rpcs.invoke = Arc::new(move |header, token, following, link| {
-        counted.fetch_add(1, Ordering::SeqCst);
+        if link == Link::Shared {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
         invoke(header, token, following, link)
     });
     let client = client_over(rpcs);
@@ -1274,7 +1273,8 @@ async fn a_keyed_call_whose_connection_the_peer_resets_at_open_is_submitted_agai
     assert_eq!(
         submissions.load(Ordering::SeqCst),
         4,
-        "the node may have admitted the call before it reset the connection, so every submission is made"
+        "the node may have admitted the call before it reset the connection, so every submission is made; \
+         a submission whose connection never took the request is made once more on a fresh link, which is not another submission"
     );
     peer.stop().await;
 }

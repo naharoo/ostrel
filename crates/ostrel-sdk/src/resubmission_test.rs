@@ -39,14 +39,14 @@ fn an_io_error_of_the_connection_proves_nothing() {
 
 #[derive(Debug, thiserror::Error)]
 #[error("a layer between the channel and the connector")]
-struct Layer(#[source] ConnectError);
+struct Layer(#[source] Unwritten);
 
 #[test]
-fn a_connect_error_deeper_in_the_chain_is_found() {
+fn an_unwritten_error_deeper_in_the_chain_is_found() {
     let mut wrapped = Status::unavailable("the connection could not be made");
-    wrapped.set_source(Arc::new(Layer(ConnectError(Box::new(io::Error::from(
-        io::ErrorKind::ConnectionRefused,
-    ))))));
+    wrapped.set_source(Arc::new(Layer(Unwritten::because(
+        "the node could not be reached",
+    ))));
 
     assert!(proves_never_written(&wrapped));
 }
