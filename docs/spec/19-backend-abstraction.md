@@ -99,7 +99,7 @@ pub trait Backend: Send + Sync + 'static {
         // `prefer`: a claim by a registration whose labels lack any of `prefer.labels` (a label it lacks, or has with another value)
         // skips the invocation while it is younger than `prefer.wait` of Backend time, from its enqueue, and takes it after that like
         // any claim; a registration carrying every label claims it at once, and a claim that skips it says `passed_over`. A dispatch
-        // of a Broadcast, or of a branch of one, with a `prefer` is Invalid and writes nothing; no labels is no preference [SD] (F417 to F420)
+        // of a Broadcast, or of a branch of one, with a `prefer` is Invalid and writes nothing; no labels is no preference [SD]; a `prefer.wait` that is zero, not whole microseconds or beyond the time range is Invalid (F423) [SD]. An invocation queued again (redelivery, reselection) keeps the preference of the call's last dispatch, its wait counted from that queueing, and a dispatch without one clears it [SD] (F417 to F420, F422, F423, F427, F428)
         // `avoid_session`: a claim by that Session skips the invocation while it is younger than 1 s of Backend time
         // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
         // entries; notifies queue channels
@@ -146,7 +146,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
         // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, QueueReselected{group, queue_expires_at}, WaitExpired, Deadline,
-        //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, StreamViolated{outcome}, Fail{outcome}}
+        //           StopGraceExpired, CollectSatisfied, StreamInterrupted{detail_code}, StreamIdle, StreamViolated{outcome}, Fail{outcome}}
         //   Fail of an attempt no responder has claimed targets the call and the attempt number the failing party read
         //   (ResolveTarget::Unclaimed): applied only to the current attempt of an ADMITTED, WAITING or BACKOFF call while
         //   Backend time is before its deadline, and for a WAITING call once Backend time has reached its `wait_until`,
@@ -218,6 +218,7 @@ pub trait Backend: Send + Sync + 'static {
         // gives up a live claim: the entries it still holds are due at once
     async fn ack_expired(&self, kind: ExpiryKind, claim_id: &ClaimId, ids: &[ExpiryId]) -> Result<()>;   // remove without action, for the claim that holds the entries
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
+        // deletes no more than `batch` records of the kind and returns how many. For `Dedup` that includes an `IN_FLIGHT` record whose call record is gone (a failover lost it); the expired records count first and the sweep looks at no more `IN_FLIGHT` records than the batch they left, deleting those whose call is gone and keeping the rest [SD] (F408 to F410, F424, F426)
 
     // ── notifications (§22.4) ─────────────────────────────────────────────
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream>;
