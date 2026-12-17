@@ -680,7 +680,8 @@ async fn a_call_page_reads_no_payload_until_the_reveal_button_is_pressed() {
             panic!("a page reads no payload")
         },
     );
-    let record = call_detail_test::record();
+    let mut record = call_detail_test::record();
+    record.collect = None;
     let reads = AdminReads {
         call: scripted_read(move || Ok(Some(record.clone()))).0,
         payload,

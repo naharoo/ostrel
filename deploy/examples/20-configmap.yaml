@@ -37,6 +37,10 @@ data:
 
     control:
       bind: 0.0.0.0:7790
+      # The address people reach the UI at, which the identity provider sends them back to after signing in.
+      public_url: https://ostrel-control.example.com
+      session:
+        cookie_key_env: OSTREL_COOKIE_KEY
 
     ops:
       bind: 0.0.0.0:9090
@@ -64,8 +68,20 @@ data:
             jwks_uri: http://ostrel-internal.ostrel.svc:7700/.well-known/jwks.json
             audiences: [ostrel-example]
             attributes: { subject: "claims.sub" }
+          # The identity provider people sign in to the UI with. Replace the issuer with yours; the roles below
+          # come from the `groups` claim of the ID token.
+          - name: corp
+            issuer: https://login.example.com
+            audiences: [ostrel-ui]
+            attributes: { subject: "claims.sub", email: "claims.email", groups: "claims.groups" }
         roles:
-          admin: "control.subject == 'example-admin'"
+          admin: "control.subject == 'example-admin' || (has(control.groups) && 'ostrel-admins' in control.groups)"
+          operator: "has(control.groups) && 'ostrel-operators' in control.groups"
+          viewer: "has(control.email)"
+        ui:
+          issuer: corp
+          client_id: ostrel-ui
+          client_secret_env: OSTREL_UI_CLIENT_SECRET
       authz:
         default_call: "true"
         default_serve: "true"

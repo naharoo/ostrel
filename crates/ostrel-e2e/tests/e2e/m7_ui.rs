@@ -467,3 +467,143 @@ async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_so
     assert_eq!(rig.browser.problems().await?, Vec::<String>::new());
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_call_shows_one_branch_per_group_and_a_streaming_call_shows_its_channels()
+-> Test {
+    use crate::ui_rig::Rig;
+    use ostrel_e2e::raw_client::RawClient;
+    use ostrel_e2e::warehouse::Behaviour;
+    use ostrel_testkit::broadcast_contract::{self, Notices};
+    use ostrel_testkit::example_contract::{self, FeedClient, pb};
+
+    let rig = Rig::start("").await?;
+    rig.push_all(&[
+        (
+            BILLING_PACKAGE,
+            ostrel_testkit::billing_contract::DESCRIPTOR_SET,
+        ),
+        (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),
+        (
+            broadcast_contract::PACKAGE,
+            broadcast_contract::DESCRIPTOR_SET,
+        ),
+    ])
+    .await?;
+    let mut responders = Vec::new();
+    for group in ["east", "north", "south"] {
+        responders.push(rig.responder(group, true, group == "east").await?);
+    }
+    let raw = RawClient::connect(
+        &rig.data_endpoint(),
+        ostrel_e2e::node_config::CLIENT_ID,
+        ostrel_e2e::node_config::CLIENT_SECRET,
+    )
+    .await?;
+    let stream = raw.invoke();
+    let notice = Behaviour::by_group(
+        "ui-broadcast",
+        &[("south", &Behaviour::Panic("south-broke".to_owned()))],
+    );
+    stream
+        .send(crate::broadcast::notice_header(
+            Notices::ANNOUNCE,
+            &notice,
+            Duration::from_secs(50),
+        )?)
+        .await?;
+    let mut stream = stream;
+    let accepted = crate::support::accepted_frame(&mut stream).await?;
+    let broadcast_id = accepted.call_id.clone();
+    let done = crate::support::broadcast_final_of(&mut stream).await?;
+    assert_eq!(done.branches.len(), 3);
+    let caller = rig.caller().await?;
+    let watching = FeedClient::new(&caller)
+        .watch(pb::CancelOrderRequest {
+            order_id: "forever".to_owned(),
+        })
+        .await?;
+    responders
+        .first()
+        .ok_or("no responder")?
+        .event("the stream starting", "started forever", GRACE)
+        .await?;
+    let stream_id = {
+        let bearer = rig.bearer("viewer").await?;
+        let listed: serde_json::Value = reqwest::Client::new()
+            .get(format!(
+                "{}/api/v1/calls?op={}&limit=5",
+                rig.node.control_url(),
+                "acme.orders.v1.Feed%2FWatch"
+            ))
+            .bearer_auth(bearer)
+            .send()
+            .await?
+            .json()
+            .await?;
+        text_of(&listed["items"][0], "/callId")
+    };
+
+    rig.sign_in_as("viewer").await?;
+    let mut shown = Vec::new();
+    for (name, id) in [
+        ("broadcast", broadcast_id.as_str()),
+        ("streaming", stream_id.as_str()),
+    ] {
+        rig.browser
+            .goto(&format!("{}/ui/calls/{id}", rig.base))
+            .await?;
+        rig.browser
+            .until_true(
+                "the call page",
+                WAIT,
+                "return !!document.querySelector('main#main h1');",
+            )
+            .await?;
+        for (theme, dark) in [("light", false), ("dark", true)] {
+            rig.browser.theme(dark).await?;
+            rig.browser
+                .screenshot(
+                    &screens()
+                        .join("viewer")
+                        .join(theme)
+                        .join(format!("call-{name}.png")),
+                )
+                .await?;
+        }
+        shown.push(rig.browser.text("main#main").await?.unwrap_or_default());
+    }
+
+    let branches = rig.browser.count(".branch").await?;
+    let broadcast = &shown[0];
+    for group in ["east", "north", "south"] {
+        assert!(
+            broadcast.contains(group),
+            "the Broadcast page names {group}: {broadcast}"
+        );
+    }
+    assert!(
+        broadcast.contains("RESPONDER_FAILED") || broadcast.contains("Responder failed"),
+        "{broadcast}"
+    );
+    assert!(broadcast.contains("OK"), "{broadcast}");
+    assert_eq!(
+        branches, 1,
+        "a request-stream call has its `down` channel alone: {branches}"
+    );
+    let streaming = &shown[1];
+    assert!(streaming.contains("Channels"), "{streaming}");
+    assert!(streaming.contains("down"), "{streaming}");
+    for fact in [
+        "Last sequence",
+        "Bytes sent",
+        "Granted sequence",
+        "Granted bytes",
+    ] {
+        assert!(streaming.contains(fact), "{fact}: {streaming}");
+    }
+    assert!(!broadcast.contains("Reveal result"), "{broadcast}");
+    assert_eq!(rig.browser.problems().await?, Vec::<String>::new());
+    drop(watching);
+    Ok(())
+}
