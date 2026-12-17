@@ -11,6 +11,7 @@ use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
+use crate::key_retry::retried_for_a_key;
 use crate::node_clock::NodeClock;
 use crate::payload_seal::{PayloadSeal, Place, SealFailure};
 use crate::responders::Undeliverable;
@@ -26,8 +27,8 @@ pub(crate) struct ResultHome {
     deadline: Ts,
 }
 
-/// The seal a stored result is opened with, and whether the clock it waits by is there: a key the provider could
-/// not give is asked for again, until the call's deadline, only where there is a clock to wait by.
+/// The seal a stored result is opened with, and the clock it waits by: a key the provider could not give is asked
+/// for again, until the call's deadline, only where there is a clock to wait by.
 #[derive(Clone, Copy)]
 pub(crate) struct Opening<'a> {
     seal: &'a PayloadSeal,
@@ -92,10 +93,14 @@ impl ResultHome {
         purpose: Purpose,
         stored: Bytes,
     ) -> Result<Bytes, SealFailure> {
-        opening
-            .seal
-            .open(self.encrypt_payloads, &self.place(call_id, purpose), stored)
-            .await
+        let place = self.place(call_id, purpose);
+        let open = || opening.seal.open(self.encrypt_payloads, &place, stored.clone());
+        match opening.clock {
+            Some(clock) => retried_for_a_key(clock, self.deadline, open)
+                .await
+                .map(|retried| retried.value),
+            None => open().await,
+        }
     }
 
     pub(crate) fn place<'a>(&'a self, call_id: &'a str, purpose: Purpose) -> Place<'a> {

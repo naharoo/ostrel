@@ -44,6 +44,22 @@ impl Node {
             defaults: authz_defaults(),
         }
     }
+
+    /// A node whose clock waits on the runtime's paused time, so that a wait for a key is run through.
+    async fn waiting_on_paused_time(backend: &dyn Backend) -> Self {
+        let clock = NodeClock::sync(
+            crate::test_support::auto_local_clock() as Arc<dyn Clock>,
+            backend,
+        )
+        .await
+        .expect("the fake Backend answers its time");
+        Self {
+            clock,
+            _local: local_clock(),
+            cel: cel_compiler(),
+            defaults: authz_defaults(),
+        }
+    }
 }
 
 fn attachments<'a>(
@@ -1283,6 +1299,33 @@ mod opened_branches {
         let polled = woken(&fleet, &rig, &given(&[])).await;
 
         assert_eq!(polled.branches, vec![the_branch(&fleet, "eu", EU).await]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_branch_whose_key_comes_late_is_sent_opened() {
+        let sealing = seal_rig();
+        let reading = crate::test_seal::reading_rig(&sealing);
+        reading.provider.fail_next_unwraps([
+            ostrel_crypto::ProviderError::Unavailable {
+                reason: "no route".to_owned(),
+            },
+            ostrel_crypto::ProviderError::Unavailable {
+                reason: "no route".to_owned(),
+            },
+        ]);
+        let fleet = encrypting_broadcast().await;
+        branch_answers(&fleet, &sealing, "eu", EU).await;
+        let node = Node::waiting_on_paused_time(&fleet.backend).await;
+        fleet.backend.take_calls();
+
+        let polled = attachments(&node, &fleet.backend, &fleet.latest)
+            .opening_by(Arc::clone(&reading.seal))
+            .poll_with_branches(&the_broadcast(&fleet), &given(&[]))
+            .await
+            .expect("the wake is answered");
+
+        assert_eq!(polled.branches, vec![the_branch(&fleet, "eu", EU).await]);
+        assert_eq!(reading.provider.unwrapped(), 3);
     }
 
     #[tokio::test]
