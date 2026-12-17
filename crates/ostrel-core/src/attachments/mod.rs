@@ -275,9 +275,13 @@ impl<'a> Attachments<'a> {
             } => CallLookup::Finished {
                 op,
                 finished: self
-                    .finished(call_id, &ResultHome::of_record(record), &outcome)
-                    .await?
-                    .without_response_if(lookup::streams(record)),
+                    .finished(
+                        call_id,
+                        &ResultHome::of_record(record),
+                        &outcome,
+                        lookup::streams(record),
+                    )
+                    .await?,
                 cancel_requested,
             },
             Found::InProgress { op, progress } => CallLookup::InProgress { op, progress },
@@ -285,17 +289,20 @@ impl<'a> Attachments<'a> {
         Ok((found, broadcast))
     }
 
-    /// The result a finished call kept, which answers every party waiting on it.
+    /// The result a finished call kept, which answers every party waiting on it. A call that streams tells no
+    /// response, so the response its Responder sent is dropped before anything is done with it: whatever its bytes,
+    /// the status is read as the outcome alone.
     async fn finished(
         &self,
         call_id: CallId,
         home: &ResultHome,
         completed: &Outcome,
+        streams: bool,
     ) -> Result<Finished, CallRefused> {
         let result = read_once_more(|| self.backend.result(&call_id))
             .await
             .map_err(CallRefused::Backend)?;
-        let stored = Finished::of_stored(call_id, completed, result)?;
+        let stored = Finished::of_stored(call_id, completed, result)?.without_response_if(streams);
         Ok(self.opened(call_id, home, stored).await)
     }
 
@@ -431,7 +438,7 @@ impl<'a> Attachments<'a> {
         step: &Step,
     ) -> Result<Option<Finished>, CallRefused> {
         Ok(match step {
-            Step::Completed(outcome) => Some(self.finished(call_id, home, outcome).await?),
+            Step::Completed(outcome) => Some(self.finished(call_id, home, outcome, false).await?),
             Step::Decided { outcome, branches } => Some(
                 self.opened(
                     call_id,
