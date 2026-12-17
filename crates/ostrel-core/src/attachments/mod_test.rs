@@ -1064,10 +1064,10 @@ async fn a_party_that_cancelled_is_answered_the_pending_outcome_of_another_attem
 }
 
 #[tokio::test]
-async fn a_backend_the_node_cannot_read_leaves_the_attachment_to_its_next_read() {
+async fn a_backend_the_node_cannot_read_twice_leaves_the_attachment_to_its_next_read() {
     let node = Node::running().await;
     let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
-    node.fixture.backend.fail(FailingMethod::Call, 1);
+    node.fixture.backend.fail(FailingMethod::Call, 2);
 
     let failed = node.attachments().poll(&attachment).await;
 
@@ -1077,6 +1077,75 @@ async fn a_backend_the_node_cannot_read_leaves_the_attachment_to_its_next_read()
             Err(CallRefused::Backend(BackendError::NotExecuted { .. }))
         ),
         "{failed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_read_of_the_call_that_failed_once_is_made_again_and_answers_the_attachment() {
+    let node = Node::running().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    node.fixture.backend.fail(FailingMethod::Call, 1);
+    node.fixture.backend.take_calls();
+
+    let polled = node.attachments().poll(&attachment).await;
+
+    assert!(polled.is_ok(), "{polled:?}");
+    assert_eq!(
+        node.fixture
+            .backend
+            .take_calls()
+            .into_iter()
+            .filter(|call| matches!(call, FakeCall::Call { .. }))
+            .count(),
+        2,
+        "the call was read twice: the read that failed, and once more"
+    );
+}
+
+#[tokio::test]
+async fn a_status_read_whose_read_of_the_call_failed_once_answers() {
+    let node = Node::running().await;
+    node.fixture.backend.fail(FailingMethod::Call, 1);
+
+    let looked_up = node
+        .attachments()
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
+        .await;
+
+    assert!(
+        matches!(looked_up, Ok(CallLookup::InProgress { .. })),
+        "{looked_up:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_status_read_whose_read_of_the_call_failed_twice_is_refused_with_the_failure_and_reads_it_no_third_time()
+ {
+    let node = Node::running().await;
+    node.fixture.backend.fail(FailingMethod::Call, 3);
+    node.fixture.backend.take_calls();
+
+    let refused = node
+        .attachments()
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
+        .await
+        .expect_err("the Backend failed twice");
+
+    assert!(
+        matches!(
+            refused,
+            CallRefused::Backend(BackendError::NotExecuted { .. })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        node.fixture
+            .backend
+            .take_calls()
+            .into_iter()
+            .filter(|call| matches!(call, FakeCall::Call { .. }))
+            .count(),
+        2
     );
 }
 
