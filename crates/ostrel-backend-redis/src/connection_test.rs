@@ -78,6 +78,96 @@ async fn ping(pool: &CommandPool) -> Result<String, BackendError> {
         .map_err(crate::error::command_failed)
 }
 
+/// The keepalive timer is armed on a socket the kernel keeps `SO_KEEPALIVE` set on while it is idle.
+#[cfg(target_os = "linux")]
+mod keepalive {
+    const KEEPALIVE_TIMER: &str = "02";
+
+    const ESTABLISHED: &str = "01";
+
+    /// The timers of this process's established sockets to `port`, as the kernel lists them: one entry per socket.
+    pub(super) fn timers_of_sockets_to(port: u16) -> Vec<String> {
+        let remote_port = format!(":{port:04X}");
+        ["/proc/net/tcp", "/proc/net/tcp6"]
+            .iter()
+            .filter_map(|table| std::fs::read_to_string(table).ok())
+            .flat_map(|table| {
+                table
+                    .lines()
+                    .skip(1)
+                    .filter_map(|line| {
+                        let fields: Vec<&str> = line.split_whitespace().collect();
+                        let remote = fields.get(2)?;
+                        let timer = fields.get(5)?.split(':').next()?;
+                        (remote.ends_with(&remote_port) && fields.get(3) == Some(&ESTABLISHED))
+                            .then(|| timer.to_owned())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    pub(super) fn is_keepalive(timer: &str) -> bool {
+        timer == KEEPALIVE_TIMER
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn port_of(redis: &TestRedis) -> u16 {
+    redis.url.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn every_command_connection_has_tcp_keepalive_set_on_its_socket() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 3, TIMEOUT).await;
+    ping(&pool).await.unwrap();
+
+    let timers = keepalive::timers_of_sockets_to(port_of(&redis));
+
+    assert_eq!(timers.len(), 3, "{timers:?}");
+    assert!(
+        timers.iter().all(|timer| keepalive::is_keepalive(timer)),
+        "{timers:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_pub_sub_connection_has_tcp_keepalive_set_on_its_socket() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+    let (sender, _pushes) = tokio::sync::mpsc::unbounded_channel();
+    let _push_connection = pool.push_connector().open(sender).await.unwrap();
+
+    let timers = keepalive::timers_of_sockets_to(port_of(&redis));
+
+    assert_eq!(timers.len(), 2, "{timers:?}");
+    assert!(
+        timers.iter().all(|timer| keepalive::is_keepalive(timer)),
+        "{timers:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_replacement_connection_has_tcp_keepalive_set_on_its_socket() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+    kill_pool_connections(&redis).await;
+    assert!(ping(&pool).await.is_err(), "the killed connection answers");
+    ping(&pool).await.unwrap();
+
+    let timers = keepalive::timers_of_sockets_to(port_of(&redis));
+
+    assert_eq!(timers.len(), 1, "{timers:?}");
+    assert!(
+        timers.iter().all(|timer| keepalive::is_keepalive(timer)),
+        "{timers:?}"
+    );
+}
+
 #[tokio::test]
 async fn opens_every_command_connection_at_startup() {
     let redis = TestRedis::start().await;
