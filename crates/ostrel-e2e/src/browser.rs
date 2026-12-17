@@ -140,11 +140,34 @@ fn matches_script(selector: &str) -> String {
     )
 }
 
-fn free_port() -> Result<u16, BrowserError> {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .map_err(BrowserError::Port)
+/// The ports the browser's `WebDriver` and event bus are given: below Linux's ephemeral range (32768 to 60999, which
+/// every port-0 bind of a node, a container or a test draws from), so that no other process of the shared network
+/// namespace can be handed one between the probe and Selenium's own bind. The browser tests run one at a time (the
+/// `browser` test group), so none of them takes another's.
+const FIXED_PORTS: std::ops::Range<u16> = 20_000..30_000;
+
+/// `count` distinct ports of [`FIXED_PORTS`] that nothing listens on, from a start of this process's own so that
+/// two runs in a row do not begin at the same port.
+fn browser_ports(count: usize) -> Result<Vec<u16>, BrowserError> {
+    let span = FIXED_PORTS.len();
+    let start = usize::try_from(std::process::id()).unwrap_or(0) % span;
+    let mut found = Vec::new();
+    for offset in 0..span {
+        let candidate = FIXED_PORTS.start + u16::try_from((start + offset * 7) % span).unwrap_or(0);
+        if found.contains(&candidate) {
+            continue;
+        }
+        if std::net::TcpListener::bind(("127.0.0.1", candidate)).is_ok() {
+            found.push(candidate);
+            if found.len() == count {
+                return Ok(found);
+            }
+        }
+    }
+    Err(BrowserError::Port(std::io::Error::new(
+        std::io::ErrorKind::AddrInUse,
+        "no free port below the ephemeral range",
+    )))
 }
 
 impl Browser {
@@ -166,7 +189,11 @@ impl Browser {
                 std::env::var("HOSTNAME").map_err(|_missing| BrowserError::NoHostname)?
             ),
         };
-        let (port, publish, subscribe) = (free_port()?, free_port()?, free_port()?);
+        let ports = browser_ports(3)?;
+        let (port, publish, subscribe) = match ports.as_slice() {
+            [port, publish, subscribe] => (*port, *publish, *subscribe),
+            _other => return Err(BrowserError::NoValue),
+        };
         let options = format!(
             "--port {port} --host 127.0.0.1 --publish-events tcp://127.0.0.1:{publish} --subscribe-events tcp://127.0.0.1:{subscribe}"
         );

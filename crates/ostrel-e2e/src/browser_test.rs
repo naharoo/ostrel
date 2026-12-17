@@ -76,3 +76,27 @@ fn a_violation_is_told_by_its_rule_impact_and_the_elements_it_names() {
     assert_eq!(violations_of(&found), ["color-contrast (serious): #a, #b"]);
     assert_eq!(violations_of(&json!([])), Vec::<String>::new());
 }
+
+#[test]
+fn the_browsers_ports_are_distinct_free_and_below_the_ephemeral_range() {
+    let ports = browser_ports(3).unwrap();
+
+    assert_eq!(ports.len(), 3);
+    for port in &ports {
+        assert!(FIXED_PORTS.contains(port) && *port < 32_768, "{port}");
+    }
+    let mut distinct = ports;
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 3);
+}
+
+#[test]
+fn a_port_something_listens_on_is_not_given() {
+    let taken = browser_ports(1).unwrap()[0];
+    let _listener = std::net::TcpListener::bind(("127.0.0.1", taken)).unwrap();
+
+    let ports = browser_ports(3).unwrap();
+
+    assert!(!ports.contains(&taken), "{ports:?} holds {taken}");
+}

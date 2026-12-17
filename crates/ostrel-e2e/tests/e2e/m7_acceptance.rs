@@ -749,6 +749,24 @@ fn payload_views_in(
         .collect())
 }
 
+/// The `payload.viewed` records of the audit, once the node has written `count` of them: the audit log is written
+/// asynchronously, so a read made right after the last view may not hold it.
+async fn payload_views_once(
+    cluster: &Cluster,
+    count: usize,
+) -> Result<Vec<PayloadView>, Box<dyn std::error::Error>> {
+    let found = until("the payload views audited", GRACE, || async {
+        let listing = cluster
+            .admin_get(0, "/audit?action=payload.viewed")
+            .await
+            .ok()?;
+        let views = payload_views_in(&listing.body).ok()?;
+        (views.len() >= count).then_some(views)
+    })
+    .await?;
+    Ok(found)
+}
+
 /// One node, an operator among its control principals, serving the billing contract with `Invoices/Issue`
 /// inspectable and the orders contract, whose `Orders/Move` is not.
 async fn cluster_with_one_inspectable_op() -> Result<Cluster, Box<dyn std::error::Error>> {
@@ -824,7 +842,7 @@ async fn a_payload_view_is_refused_for_an_op_not_inspectable_and_for_an_operator
             None,
         )
         .await?;
-    let audited = cluster.admin_get(0, "/audit?action=payload.viewed").await?;
+    let audited = payload_views_once(&cluster, 3).await?;
 
     assert_eq!(invoice_of(issued_result)?, invoice_number(order));
     assert!(
@@ -853,7 +871,7 @@ async fn a_payload_view_is_refused_for_an_op_not_inspectable_and_for_an_operator
         shown.body,
         json!({"callId": invoices_id, "part": "result", "payload": {"number": invoice_number(order)}})
     );
-    let mut records = payload_views_in(&audited.body)?;
+    let mut records = audited;
     records.sort();
     let mut expected = vec![
         PayloadView::of(&moves_id, "denied", "request", "e2e-admin"),
