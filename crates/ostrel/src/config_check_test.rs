@@ -614,23 +614,20 @@ fn a_cluster_quota_warns_of_nothing_where_the_tenant_of_a_caller_nobody_identifi
     assert_eq!(warnings(&resolvable).len(), 2);
 }
 
-const INERT: &str = "SECTION_INERT: this release accepts the section and does nothing with it";
-
 #[test]
-fn a_section_the_file_sets_and_no_code_reads_is_a_warning_naming_it() {
+fn a_section_the_node_reads_is_no_warning_whatever_the_file_sets_in_it() {
     let yaml = format!("{OPEN_LISTENERS}control:\n  mcp:\n    allow_writes: true\n");
 
-    assert_eq!(warnings(&yaml), [format!("control.mcp: {INERT}")]);
+    assert_eq!(warnings(&yaml), Vec::<String>::new());
 }
 
 #[test]
-fn a_file_that_sets_no_inert_section_warns_of_none() {
+fn a_file_that_sets_no_section_nothing_reads_warns_of_none() {
     assert_eq!(warnings(OPEN_LISTENERS), Vec::<String>::new());
 }
 
 #[test]
-fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_the_order_of_the_list()
- {
+fn a_section_the_node_reads_adds_no_warning_to_those_of_the_quotas() {
     let yaml = format!(
         "{OPEN_LISTENERS}quotas:\n{}control:\n  mcp:\n    allow_writes: true\n",
         quota("per-client", "client.id")
@@ -641,7 +638,6 @@ fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_t
         [
             anonymous(0, "per-client", "edge-a"),
             anonymous(0, "per-client", "edge-b"),
-            format!("control.mcp: {INERT}"),
         ]
     );
 }
@@ -695,18 +691,11 @@ fn a_cluster_on_the_memory_backend_has_no_command_timeout_to_compare_with_the_he
 }
 
 #[test]
-fn the_heartbeat_warning_comes_after_the_warnings_of_the_quotas_and_before_those_of_the_inert_sections()
- {
+fn the_heartbeat_warning_is_the_only_one_of_a_file_that_also_sets_a_section_the_node_reads() {
     let yaml = format!(
         "{}control:\n  mcp:\n    allow_writes: true\n",
         with_redis("1s", "5s")
     );
 
-    assert_eq!(
-        warnings(&yaml),
-        [
-            the_interval_is_too_short("1s", "5s"),
-            format!("control.mcp: {INERT}"),
-        ]
-    );
+    assert_eq!(warnings(&yaml), [the_interval_is_too_short("1s", "5s")]);
 }

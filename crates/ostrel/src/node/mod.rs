@@ -14,6 +14,7 @@ mod housekeeping_tasks_test;
 mod http_edge;
 mod key_sets;
 mod kind_tasks;
+mod mcp_mount;
 pub mod metered_backend;
 mod node_started;
 pub mod ops_port;
@@ -23,7 +24,6 @@ pub mod serving;
 mod start;
 mod startup;
 pub mod tls;
-mod mcp_mount;
 mod ui_mount;
 pub mod use_cases;
 mod wall_clock;
@@ -466,6 +466,17 @@ async fn starting(
                 seal: Arc::clone(&seal),
             },
         );
+        let mcp = mcp_mount::mcp_routes(mcp_mount::Mount {
+            config: &config,
+            control_auth: Arc::clone(&control_auth),
+            admin: admin_api.clone(),
+            bound: control_listener.local_addr(),
+            now: wall_clock(clock),
+            audit: Arc::clone(&audit),
+            failures: metrics.auth_failures(),
+            source: source.clone(),
+            signs_in: start.signs_in_people(),
+        });
         let ui = ui_mount::ui_routes(ui_mount::Mount {
             config: &config,
             secrets,
@@ -479,6 +490,11 @@ async fn starting(
         })?;
         let admin_api = match ui {
             Some(ui) => admin_api.merge(ui),
+            None => admin_api,
+        };
+        let serving_mcp = mcp.is_some();
+        let admin_api = match mcp {
+            Some(mcp) => admin_api.merge(mcp),
             None => admin_api,
         };
         let admin_api = admin_api.merge(login_route(control_port::login_discovery(&config.auth)));
@@ -497,6 +513,14 @@ async fn starting(
                 metrics.auth_failures(),
             )),
             _ => admin_api,
+        };
+        let admin_api = if serving_mcp {
+            ostrel_control::mcp::challenging_with_resource_metadata(
+                admin_api,
+                &mcp_mount::resource_base(&config, control_listener.local_addr()),
+            )
+        } else {
+            admin_api
         };
         Some((control_listener, admin_api))
     } else {

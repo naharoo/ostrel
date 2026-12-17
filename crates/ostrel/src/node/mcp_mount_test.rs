@@ -44,14 +44,19 @@ fn a_node_serves_mcp_unless_the_file_turns_it_off() {
 #[test]
 fn writes_are_offered_only_where_the_file_allows_them() {
     assert!(!writes(&config("")));
-    assert!(writes(&config("control:\n  mcp:\n    allow_writes: true\n")));
+    assert!(writes(&config(
+        "control:\n  mcp:\n    allow_writes: true\n"
+    )));
 }
 
 #[test]
 fn the_resource_is_named_by_the_public_url_without_a_trailing_slash() {
     let config = config("control:\n  public_url: https://ostrel.acme.example/\n");
 
-    assert_eq!(resource_base(&config, bound()), "https://ostrel.acme.example");
+    assert_eq!(
+        resource_base(&config, bound()),
+        "https://ostrel.acme.example"
+    );
 }
 
 #[test]
@@ -69,7 +74,7 @@ fn the_authorization_servers_are_the_issuers_of_the_control_tokens() {
         authorization_servers(&config(ISSUERS)),
         ["https://login.acme.example", "https://ci.acme.example"]
     );
-    assert!(authorization_servers(&config("")).is_empty());
+    assert_eq!(authorization_servers(&config("")), Vec::<String>::new());
 }
 
 #[test]
@@ -89,5 +94,5 @@ fn the_hosts_answered_to_are_the_public_host_and_the_loopback_of_the_bound_port(
 
 #[test]
 fn without_a_public_url_any_host_is_answered_to() {
-    assert!(allowed_hosts(&config(""), bound()).is_empty());
+    assert_eq!(allowed_hosts(&config(""), bound()), Vec::<String>::new());
 }
