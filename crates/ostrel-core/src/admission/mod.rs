@@ -604,7 +604,7 @@ impl<'a> AdmissionPipeline<'a> {
             deadline,
             &selection,
             claim.as_ref(),
-        )?;
+        );
         self.seal_new_call(&mut new_call, &op, trail.opening.as_mut(), deadline)
             .await?;
         new_call.quotas = exact_checks(&quotas);
@@ -921,7 +921,7 @@ impl<'a> AdmissionPipeline<'a> {
         deadline: Ts,
         selection: &GroupSelection,
         claim: Option<&Claim>,
-    ) -> Result<NewCall, Rejection> {
+    ) -> NewCall {
         let forward = ForwardBlob {
             client: Some(Identity {
                 id: caller.client.id.clone(),
@@ -970,7 +970,7 @@ impl<'a> AdmissionPipeline<'a> {
                 .and_then(|spans| spans.stored_user_attributes(&caller.user)),
             sealed_trace_user_attributes: Vec::new(),
         };
-        Ok(NewCall {
+        NewCall {
             call_id,
             op: op.id.clone(),
             record,
@@ -980,7 +980,7 @@ impl<'a> AdmissionPipeline<'a> {
             dedup: claim.map(|claim| claim.dedup),
             quotas: Vec::new(),
             span_id: self.span_ids.draw(),
-        })
+        }
     }
 }
 

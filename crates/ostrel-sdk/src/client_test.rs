@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use opentelemetry::trace::TraceContextExt as _;
 use ostrel_proto::ostrel::gateway::v1::{
     CallStatus, Credits, KeySelector, cancel_request, invoke_server_frame::Frame,
 };
@@ -2553,7 +2554,6 @@ async fn a_plain_attach_carries_the_context_current_where_it_is_made() {
         accepted_attaching(call_id(), at(DEADLINE)),
         responded(b"once"),
     ])]);
-    use opentelemetry::trace::TraceContextExt as _;
     let parent = opentelemetry::Context::new().with_remote_span_context(
         opentelemetry::trace::SpanContext::new(
             opentelemetry::trace::TraceId::from_hex("0af7651916cd43dd8448eb211c80319c")
