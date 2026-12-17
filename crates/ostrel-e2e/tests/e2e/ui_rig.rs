@@ -305,6 +305,7 @@ impl Rig {
                 clock_ahead_ms: 0,
                 second_group: None,
                 group_label_key: None,
+                instance_label: None,
             },
         )?;
         responder.until_ready(ostrel_e2e::wait::GRACE).await?;
