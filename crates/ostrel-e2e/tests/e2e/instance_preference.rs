@@ -4,9 +4,11 @@
 //! Two nodes share a Redis. A responder of zone `a` reaches one and a responder of zone `b` the other, both serving
 //! the shipping contract in group `north`; the cluster's defaults prefer zone `b` for three seconds.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_core::armed_waits::SESSION_CLAIM_LABEL;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, InstancePreferenceOption};
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
@@ -25,7 +27,8 @@ use crate::support::{
 
 const GROUP: &str = "north";
 const WAIT: Duration = Duration::from_secs(3);
-const PAST_THE_WAIT: Duration = Duration::from_secs(4);
+/// The clock one millisecond short of the wait: a registration that does not match must still be passed over.
+const JUST_BEFORE_THE_WAIT: Duration = Duration::from_millis(2_999);
 const CALLS: usize = 6;
 
 fn preferring_zone_b() -> ClusterOptions {
@@ -121,9 +124,27 @@ async fn a_call_that_prefers_zone_b_goes_to_the_registration_of_zone_b_through_t
     })
     .await?;
     assert_eq!(queued.state(), WireState::Queued);
-    zone_a.exactly("started after-zone-b", 0).await?;
 
-    cluster.advance_clock(PAST_THE_WAIT).await?;
+    let mut ticks = cluster
+        .until_every_instance_asleep_after(0, SESSION_CLAIM_LABEL, &BTreeMap::new())
+        .await?;
+    for step in [
+        Duration::from_secs(1),
+        JUST_BEFORE_THE_WAIT - Duration::from_secs(1),
+    ] {
+        cluster.advance_clock(step).await?;
+        ticks = cluster
+            .until_every_instance_asleep_after(0, SESSION_CLAIM_LABEL, &ticks)
+            .await?;
+        assert_eq!(
+            recorded(&cluster, 0, stranded_id).await?.state(),
+            WireState::Queued,
+            "the Session of zone a claimed at a tick before the wait of three seconds had passed and the call is still queued"
+        );
+        zone_a.exactly("started after-zone-b", 0).await?;
+    }
+
+    cluster.advance_clock(cluster.poll_interval()).await?;
 
     let Completion::Response(_) = bounded("the call ending", GRACE, stranded.result()).await?
     else {
