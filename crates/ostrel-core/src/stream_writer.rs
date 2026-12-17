@@ -220,7 +220,7 @@ impl ChannelGrants {
             items: self.pending.items.saturating_add(u64::from(items)),
             bytes: self.pending.bytes.saturating_add(bytes),
         };
-        if self.pending.items == 0 && self.pending.bytes == 0 {
+        if self.pending.items == 0 && self.pending.bytes == 0 && !self.unconfirmed {
             return Ok(());
         }
         let held = if let Some(total) = self.total {
@@ -238,7 +238,10 @@ impl ChannelGrants {
         };
         self.total = Some(total);
         self.pending = GrantTotal { items: 0, bytes: 0 };
-        backend.grant(&self.stream, total.items, total.bytes).await
+        self.unconfirmed = true;
+        backend.grant(&self.stream, total.items, total.bytes).await?;
+        self.unconfirmed = false;
+        Ok(())
     }
 }
 
