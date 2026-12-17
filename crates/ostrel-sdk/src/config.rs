@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::bounds::Bounds;
+use crate::bounds::{Bounds, BoundsError};
 
 pub use crate::assertion::{PrivateKey, PrivateKeyError};
 
@@ -201,6 +201,8 @@ pub enum ConfigError {
         key: &'static str,
         error: ClientIdError,
     },
+    #[error(transparent)]
+    Bounds(#[from] BoundsError),
     #[error("`{AUTH}` {0}")]
     UnknownAuthMethod(#[from] UnknownAuthMethod),
     #[error(
@@ -246,12 +248,14 @@ impl Settings {
             Some(path) => Some(path),
             None => environment.setting(TLS_CA_FILE)?.map(PathBuf::from),
         };
+        let bounds = self.bounds.unwrap_or_default();
+        bounds.check()?;
         Ok(Config {
             endpoint,
             token_endpoint,
             credentials: self.credentials(environment)?,
             certificate_authority,
-            bounds: self.bounds.unwrap_or_default(),
+            bounds,
         })
     }
 

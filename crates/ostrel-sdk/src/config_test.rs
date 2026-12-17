@@ -828,3 +828,18 @@ fn a_certificate_authority_given_in_code_is_kept() {
         endpoint("https://ostrel.example:7700/oauth2/token")
     );
 }
+
+#[test]
+fn bounds_that_cannot_hold_are_refused_when_the_configuration_is_resolved() {
+    let settings = Settings {
+        bounds: Some(Bounds::default().attempt(Duration::ZERO)),
+        ..Settings::default()
+    };
+
+    assert_eq!(
+        with_a_secret().resolve(&settings),
+        Err(ConfigError::Bounds(crate::bounds::BoundsError::Nothing {
+            bound: "attempt"
+        }))
+    );
+}

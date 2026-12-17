@@ -13,6 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 
 use crate::backoff::ReconnectBackoff;
+use crate::bounds::BoundsError;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{AcceptedCall, Conversation, Ended, ProgressReport, Read, StreamRead};
@@ -70,6 +71,8 @@ pub enum ClientError {
     Connect(#[from] ConnectError),
     #[error(transparent)]
     Token(#[from] TokenError),
+    #[error(transparent)]
+    Bounds(#[from] BoundsError),
 }
 
 /// What a caller that joined a call holds: the handle it waits on, or how the call had already ended.
@@ -194,6 +197,7 @@ impl Client {
     /// made from it, the renewal of its tokens and the deadlines it measures read `time` instead of the
     /// runtime's clock.
     pub async fn connect_with_time(config: &Config, time: Time) -> Result<Self, ClientError> {
+        config.bounds.check()?;
         let connection = Connection::to_within(
             &config.endpoint,
             config.certificate_authority.as_deref(),

@@ -57,6 +57,47 @@ impl Bounds {
     }
 }
 
+/// Why a set of bounds cannot hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BoundsError {
+    #[error("the {bound} bound is nothing: a client would give up before it began")]
+    Nothing { bound: &'static str },
+    #[error(
+        "the first attempt to open a Session may wait {start:?}, longer than the {cap:?} no attempt waits more than"
+    )]
+    OpeningAboveItsCap { start: Duration, cap: Duration },
+}
+
+impl Bounds {
+    /// Whether the bounds can hold: every wait is above nothing, the decoding limit takes a message, and the first
+    /// attempt to open a Session does not wait longer than the cap of every attempt.
+    pub fn check(&self) -> Result<(), BoundsError> {
+        for (bound, wait) in [
+            ("connect", self.connect),
+            ("attempt", self.attempt),
+            ("session opening start", self.session_open_start),
+            ("session opening cap", self.session_open_cap),
+        ] {
+            if wait.is_zero() {
+                return Err(BoundsError::Nothing { bound });
+            }
+        }
+        if self.max_decoding_message_bytes == 0 {
+            return Err(BoundsError::Nothing {
+                bound: "decoding limit",
+            });
+        }
+        if self.session_open_start > self.session_open_cap {
+            return Err(BoundsError::OpeningAboveItsCap {
+                start: self.session_open_start,
+                cap: self.session_open_cap,
+            });
+        }
+        Ok(())
+    }
+}
+
 impl Default for Bounds {
     fn default() -> Self {
         Self {

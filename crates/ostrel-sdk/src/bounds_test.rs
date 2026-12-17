@@ -49,3 +49,46 @@ fn each_setting_changes_its_own_bound_and_no_other() {
         )
     );
 }
+
+#[test]
+fn the_defaults_hold() {
+    assert_eq!(Bounds::default().check(), Ok(()));
+}
+
+#[test]
+fn a_bound_of_nothing_is_refused_by_name() {
+    let second = Duration::from_secs(1);
+    for (bounds, name) in [
+        (Bounds::default().connect(Duration::ZERO), "connect"),
+        (Bounds::default().attempt(Duration::ZERO), "attempt"),
+        (
+            Bounds::default().session_open(Duration::ZERO, second),
+            "session opening start",
+        ),
+        (
+            Bounds::default().session_open(second, Duration::ZERO),
+            "session opening cap",
+        ),
+        (
+            Bounds::default().max_decoding_message_bytes(0),
+            "decoding limit",
+        ),
+    ] {
+        assert_eq!(
+            bounds.check(),
+            Err(BoundsError::Nothing { bound: name }),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_first_opening_that_waits_longer_than_its_cap_is_refused_and_one_that_waits_as_long_is_not() {
+    let (start, cap) = (Duration::from_secs(5), Duration::from_secs(4));
+
+    assert_eq!(
+        Bounds::default().session_open(start, cap).check(),
+        Err(BoundsError::OpeningAboveItsCap { start, cap })
+    );
+    assert_eq!(Bounds::default().session_open(cap, cap).check(), Ok(()));
+}
