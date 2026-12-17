@@ -8,7 +8,7 @@ use super::access_token::{
 };
 use super::federation::{Federation, FederationError};
 use super::jwks_cache::JwksCache;
-use super::private_key_jwt::{PrivateKeyJwt, PrivateKeyJwtError};
+use super::private_key_jwt::{PrivateKeyJwt, PrivateKeyJwtError, VerifiedAssertion};
 use super::rate_limit::RateLimited;
 use super::registry::{ClientLookupError, ClientRegistry, ClientSummary, RegisteredClient};
 use super::token_endpoint_limits::TokenEndpointLimits;
@@ -38,6 +38,25 @@ enum Clients {
     },
     /// Every `client_id` may obtain a token with no credential, and a caller with no token at all is admitted.
     Anyone,
+}
+
+/// A Client a credential authenticated.
+enum Authenticated<'r, 's> {
+    Settled(&'r RegisteredClient),
+    /// A verified assertion whose `jti` is not used up yet.
+    AwaitingReplayCheck {
+        verifier: &'s PrivateKeyJwt,
+        verified: VerifiedAssertion<'r>,
+    },
+}
+
+impl<'r> Authenticated<'r, '_> {
+    fn client(&self) -> &'r RegisteredClient {
+        match self {
+            Self::Settled(client) => client,
+            Self::AwaitingReplayCheck { verified, .. } => verified.client(),
+        }
+    }
 }
 
 /// Why the token endpoint refuses a request.
@@ -144,38 +163,49 @@ impl ClientAuth {
             }
         };
         let authentication = request.client_authentication()?;
-        let client = self
+        let authenticated = self
             .authenticate(registry, federation, authentication, now)
             .await?;
-        limits.admit_client(client.id(), limited_at)?;
+        limits.admit_client(authenticated.client().id(), limited_at)?;
+        let client = match authenticated {
+            Authenticated::Settled(client) => client,
+            Authenticated::AwaitingReplayCheck { verifier, verified } => {
+                verifier.admit(verified, now)?
+            }
+        };
         Ok(self.tokens.issue(client, now)?)
     }
 
-    async fn authenticate<'r>(
-        &self,
+    /// Authenticates the credential. A `private_key_jwt` assertion is not yet used up: that is done after the
+    /// Client's bucket is spent, so an assertion refused for a limit may be sent again.
+    async fn authenticate<'r, 's>(
+        &'s self,
         registry: &'r ClientRegistry,
         federation: &Federation,
         authentication: ClientAuthentication<'_>,
         now: SystemTime,
-    ) -> Result<&'r RegisteredClient, TokenEndpointError> {
+    ) -> Result<Authenticated<'r, 's>, TokenEndpointError> {
         Ok(match authentication {
             ClientAuthentication::ClientSecret { client_id, secret } => {
-                registry.authenticate_with_secret(client_id, secret)?
+                Authenticated::Settled(registry.authenticate_with_secret(client_id, secret)?)
             }
             ClientAuthentication::Assertion {
                 assertion,
                 client_id,
             } => match &self.private_key_jwt {
                 Some(verifier) if !federation.trusts_issuer_of(assertion) => {
-                    verifier
-                        .authenticate(assertion, client_id, registry, now)
-                        .await?
+                    Authenticated::AwaitingReplayCheck {
+                        verified: verifier
+                            .verify(assertion, client_id, registry, now)
+                            .await?,
+                        verifier,
+                    }
                 }
-                Some(_) | None => {
+                Some(_) | None => Authenticated::Settled(
                     federation
                         .authenticate(assertion, client_id, registry, now)
-                        .await?
-                }
+                        .await?,
+                ),
             },
         })
     }

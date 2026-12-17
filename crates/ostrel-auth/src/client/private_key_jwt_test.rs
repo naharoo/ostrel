@@ -79,9 +79,11 @@ async fn authenticate_at(
     requested: Option<&str>,
     seconds: u64,
 ) -> Result<String, PrivateKeyJwtError> {
+    let verified = verifier
+        .verify(assertion, requested, registry, at(seconds))
+        .await?;
     verifier
-        .authenticate(assertion, requested, registry, at(seconds))
-        .await
+        .admit(verified, at(seconds))
         .map(|client| client.id().to_owned())
 }
 

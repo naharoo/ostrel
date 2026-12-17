@@ -41,7 +41,7 @@ pub use metadata::{
     AUTHORIZATION_SERVER_METADATA_PATH, AuthorizationServerMetadata, JWKS_PATH,
     OPENID_CONFIGURATION_PATH, TOKEN_ENDPOINT_PATH,
 };
-pub use private_key_jwt::{PrivateKeyJwt, PrivateKeyJwtError};
+pub use private_key_jwt::{PrivateKeyJwt, PrivateKeyJwtError, VerifiedAssertion};
 pub use rate_limit::{RateLimit, RateLimited, TokenLimitsRefused};
 pub use registry::{
     ClientAuthMethod, ClientLookupError, ClientRegistry, ClientRegistryError, ClientSummary,

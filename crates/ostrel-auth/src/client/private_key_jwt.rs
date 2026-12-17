@@ -26,6 +26,20 @@ pub struct PrivateKeyJwt {
     pub(super) jtis: JtiCache,
 }
 
+/// An assertion every check but the replay check passed: its `jti` is not remembered yet.
+#[derive(Debug)]
+pub struct VerifiedAssertion<'r> {
+    client: &'r RegisteredClient,
+    jti: String,
+    expires_at: SystemTime,
+}
+
+impl<'r> VerifiedAssertion<'r> {
+    pub fn client(&self) -> &'r RegisteredClient {
+        self.client
+    }
+}
+
 enum ClientKeys {
     Inline(Arc<KeySet>),
     Remote(Arc<JwksCache>),
@@ -125,15 +139,15 @@ impl PrivateKeyJwt {
             .collect()
     }
 
-    /// Verifies the assertion and returns the Client that signed it. The `jti` is remembered only once everything
-    /// else holds, so a refused assertion does not use it up.
-    pub async fn authenticate<'r>(
+    /// Verifies the assertion without using its `jti` up: [`Self::admit`] does, once the request is known to be
+    /// served, so an assertion refused for a limit may be sent again.
+    pub async fn verify<'r>(
         &self,
         assertion: &ClientAssertion,
         requested_client_id: Option<&str>,
         registry: &'r ClientRegistry,
         now: SystemTime,
-    ) -> Result<&'r RegisteredClient, PrivateKeyJwtError> {
+    ) -> Result<VerifiedAssertion<'r>, PrivateKeyJwtError> {
         let jws = UnverifiedJws::parse(assertion.expose())?;
         let client_id = jws
             .issuer()
@@ -157,7 +171,8 @@ impl PrivateKeyJwt {
             .get("jti")
             .and_then(Value::as_str)
             .filter(|jti| !jti.is_empty())
-            .ok_or(PrivateKeyJwtError::MissingJti)?;
+            .ok_or(PrivateKeyJwtError::MissingJti)?
+            .to_owned();
         if let Some(requested) = requested_client_id
             && requested != client_id
         {
@@ -166,13 +181,27 @@ impl PrivateKeyJwt {
                 found: client_id,
             });
         }
+        Ok(VerifiedAssertion {
+            client,
+            jti,
+            expires_at,
+        })
+    }
+
+    /// Remembers the `jti` of a verified assertion until its expiry, in one step that checks and inserts, so two
+    /// presentations at once admit one. Returns the Client that signed it.
+    pub fn admit<'r>(
+        &self,
+        verified: VerifiedAssertion<'r>,
+        now: SystemTime,
+    ) -> Result<&'r RegisteredClient, PrivateKeyJwtError> {
         self.jtis
-            .admit(&client_id, jti, expires_at, now)
+            .admit(verified.client.id(), &verified.jti, verified.expires_at, now)
             .map_err(|refusal| match refusal {
                 JtiRefusal::Replayed => PrivateKeyJwtError::Replayed,
                 JtiRefusal::Full => PrivateKeyJwtError::ReplayCacheFull,
             })?;
-        Ok(client)
+        Ok(verified.client)
     }
 
     /// `iss`, `aud` (the token endpoint or the issuer), `exp`, `nbf` and `iat`, with no clock skew: an assertion
