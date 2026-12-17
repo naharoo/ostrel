@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -75,7 +75,7 @@ fn a_context_of_a_call_with_no_key_no_user_and_no_token_says_so() {
 
 #[test]
 fn an_identity_tells_its_id_its_labels_and_its_attributes() {
-    let attributes = std::collections::HashMap::from([(
+    let attributes = HashMap::from([(
         "team".to_owned(),
         ostrel_proto::ostrel::gateway::v1::AttributeValue {
             kind: Some(
@@ -107,11 +107,7 @@ fn an_identity_tells_its_id_its_labels_and_its_attributes() {
 
 #[test]
 fn an_identity_the_node_sent_no_attributes_for_has_none() {
-    let identity = Identity::new(
-        "billing-worker".to_owned(),
-        BTreeMap::new(),
-        std::collections::HashMap::new(),
-    );
+    let identity = Identity::new("billing-worker".to_owned(), BTreeMap::new(), HashMap::new());
 
     assert_eq!(identity.attributes(), None);
 }

@@ -374,7 +374,7 @@ fn an_invocation_tells_the_handler_everything_the_node_knows_of_the_call() {
         user: Some(wire::Identity {
             id: "alice".to_owned(),
             labels: [("tier".to_owned(), "gold".to_owned())].into(),
-            attributes: None,
+            attributes: std::collections::HashMap::new(),
         }),
         tenant: "acme".to_owned(),
         forwarded_token: "jwt-of-alice".to_owned(),

@@ -40,7 +40,10 @@ fn each_kind_the_node_sends_is_read_as_its_own_type() {
         value_of(Kind::StringValue("billing".to_owned())),
         AttributeValue::String("billing".to_owned())
     );
-    assert_eq!(value_of(Kind::BoolValue(false)), AttributeValue::Bool(false));
+    assert_eq!(
+        value_of(Kind::BoolValue(false)),
+        AttributeValue::Bool(false)
+    );
     assert_eq!(value_of(Kind::IntValue(-3)), AttributeValue::Int(-3));
     assert_eq!(
         value_of(Kind::StringListValue(StringList {
@@ -74,7 +77,10 @@ fn a_value_without_a_kind_is_left_out() {
 
 #[test]
 fn a_name_that_was_not_sent_is_absent_and_a_name_that_was_is_present() {
-    let attributes = attributes_of(vec![("team", wire(Kind::StringValue("billing".to_owned())))]);
+    let attributes = attributes_of(vec![(
+        "team",
+        wire(Kind::StringValue("billing".to_owned())),
+    )]);
 
     assert_eq!(attributes.len(), 1);
     assert!(!attributes.is_empty());
@@ -115,17 +121,20 @@ fn only_an_integer_reads_as_an_integer() {
 
 #[test]
 fn only_text_reads_as_text() {
-    let answers: Vec<Option<&str>> = one_of_each().iter().map(AttributeValue::as_str).collect();
+    let values = one_of_each();
+    let answers: Vec<Option<&str>> = values.iter().map(AttributeValue::as_str).collect();
 
     assert_eq!(answers, [None, None, Some("billing"), None]);
 }
 
 #[test]
 fn only_a_list_of_text_reads_as_a_list_of_text() {
-    let answers: Vec<Option<&[String]>> = one_of_each()
-        .iter()
-        .map(AttributeValue::as_string_list)
-        .collect();
+    let values = one_of_each();
+    let answers: Vec<Option<&[String]>> =
+        values.iter().map(AttributeValue::as_string_list).collect();
 
-    assert_eq!(answers, [None, None, None, Some(["a".to_owned()].as_slice())]);
+    assert_eq!(
+        answers,
+        [None, None, None, Some(["a".to_owned()].as_slice())]
+    );
 }

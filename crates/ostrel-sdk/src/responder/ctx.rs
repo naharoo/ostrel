@@ -1,12 +1,13 @@
 //! What a handler is told about the invocation it serves, and the one thing it tells back while it runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId};
+use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::sync::{Notify, watch};
 
 use crate::codes::OutcomeCode;
@@ -46,12 +47,12 @@ impl Identity {
     pub(crate) fn new(
         id: String,
         labels: BTreeMap<String, String>,
-        attributes: Option<prost_types::Struct>,
+        attributes: HashMap<String, wire::AttributeValue>,
     ) -> Self {
         Self {
             id,
             labels,
-            attributes: attributes.map(Attributes::of),
+            attributes: (!attributes.is_empty()).then(|| Attributes::of(attributes)),
         }
     }
 

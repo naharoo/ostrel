@@ -1,30 +1,32 @@
 //! The attributes the node resolved for an identity, read by name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+use ostrel_proto::ostrel::gateway::v1::{AttributeValue as Wire, attribute_value::Kind};
 
 /// The attributes of an identity: a map from a name to a value.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Attributes {
     fields: BTreeMap<String, AttributeValue>,
 }
 
-/// One value of an attribute: the shapes JSON has.
-#[derive(Debug, Clone, PartialEq)]
+/// One value of an attribute, in the type the node resolved it to.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttributeValue {
-    Null,
     Bool(bool),
-    Number(f64),
+    /// A 64-bit integer, exact whatever its size.
+    Int(i64),
     String(String),
-    List(Vec<AttributeValue>),
-    Map(Attributes),
+    StringList(Vec<String>),
 }
 
 impl Attributes {
-    pub(crate) fn of(wire: prost_types::Struct) -> Self {
+    /// The attributes of a message from the node. A value without a kind, which a node of this version does not
+    /// send, is left out.
+    pub(crate) fn of(wire: HashMap<String, Wire>) -> Self {
         let fields = wire
-            .fields
             .into_iter()
-            .map(|(name, value)| (name, AttributeValue::of(value)))
+            .filter_map(|(name, value)| AttributeValue::of(value).map(|value| (name, value)))
             .collect();
         Self { fields }
     }
@@ -49,57 +51,40 @@ impl Attributes {
 }
 
 impl AttributeValue {
-    /// A value the node sent without a kind is null as well.
-    fn of(wire: prost_types::Value) -> Self {
-        use prost_types::value::Kind;
-        match wire.kind {
-            None | Some(Kind::NullValue(_)) => Self::Null,
-            Some(Kind::BoolValue(value)) => Self::Bool(value),
-            Some(Kind::NumberValue(value)) => Self::Number(value),
-            Some(Kind::StringValue(value)) => Self::String(value),
-            Some(Kind::ListValue(list)) => {
-                Self::List(list.values.into_iter().map(Self::of).collect())
-            }
-            Some(Kind::StructValue(fields)) => Self::Map(Attributes::of(fields)),
-        }
-    }
-
-    pub fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
+    fn of(wire: Wire) -> Option<Self> {
+        Some(match wire.kind? {
+            Kind::StringValue(value) => Self::String(value),
+            Kind::BoolValue(value) => Self::Bool(value),
+            Kind::IntValue(value) => Self::Int(value),
+            Kind::StringListValue(list) => Self::StringList(list.values),
+        })
     }
 
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(value) => Some(*value),
-            Self::Null | Self::Number(_) | Self::String(_) | Self::List(_) | Self::Map(_) => None,
+            Self::Int(_) | Self::String(_) | Self::StringList(_) => None,
         }
     }
 
-    pub fn as_number(&self) -> Option<f64> {
+    pub fn as_int(&self) -> Option<i64> {
         match self {
-            Self::Number(value) => Some(*value),
-            Self::Null | Self::Bool(_) | Self::String(_) | Self::List(_) | Self::Map(_) => None,
+            Self::Int(value) => Some(*value),
+            Self::Bool(_) | Self::String(_) | Self::StringList(_) => None,
         }
     }
 
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(value) => Some(value),
-            Self::Null | Self::Bool(_) | Self::Number(_) | Self::List(_) | Self::Map(_) => None,
+            Self::Bool(_) | Self::Int(_) | Self::StringList(_) => None,
         }
     }
 
-    pub fn as_list(&self) -> Option<&[AttributeValue]> {
+    pub fn as_string_list(&self) -> Option<&[String]> {
         match self {
-            Self::List(values) => Some(values),
-            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::Map(_) => None,
-        }
-    }
-
-    pub fn as_map(&self) -> Option<&Attributes> {
-        match self {
-            Self::Map(attributes) => Some(attributes),
-            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::List(_) => None,
+            Self::StringList(values) => Some(values),
+            Self::Bool(_) | Self::Int(_) | Self::String(_) => None,
         }
     }
 }

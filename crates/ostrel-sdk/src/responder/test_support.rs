@@ -1,7 +1,7 @@
 //! The node, the frames and the clients the tests of the responder runtime are written with, so each test
 //! says only what it is about.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -115,7 +115,7 @@ pub(crate) fn billing_handlers(handlers: Vec<Handler>) -> Handlers {
 }
 
 pub(crate) fn identity(id: &str) -> Identity {
-    Identity::new(id.to_owned(), BTreeMap::new(), None)
+    Identity::new(id.to_owned(), BTreeMap::new(), HashMap::new())
 }
 
 /// What a handler of the call `CALL` is told about it.
