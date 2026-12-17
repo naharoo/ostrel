@@ -217,7 +217,7 @@ pub use contracts::{
     f413_a_contract_whose_op_has_a_call_that_is_not_terminal_is_not_deleted_until_the_call_ends,
     f414_a_registration_that_was_deregistered_or_whose_lease_ended_is_no_use_and_the_use_is_read_at_the_deletion,
     f415_a_stale_sequence_a_deleted_contract_or_an_unknown_one_is_answered_before_use_is_looked_at,
-    f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_seen_by_its_check_or_comes_after_it,
+    f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_consistent_outcomes,
     f425_a_deletion_removes_the_index_entries_of_calls_that_are_gone_as_it_reads_them,
 };
 pub use dedup::{
@@ -1047,7 +1047,7 @@ macro_rules! run_conformance {
             f413_a_contract_whose_op_has_a_call_that_is_not_terminal_is_not_deleted_until_the_call_ends,
             f414_a_registration_that_was_deregistered_or_whose_lease_ended_is_no_use_and_the_use_is_read_at_the_deletion,
             f415_a_stale_sequence_a_deleted_contract_or_an_unknown_one_is_answered_before_use_is_looked_at,
-            f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_seen_by_its_check_or_comes_after_it,
+            f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_consistent_outcomes,
             f411_a_deregistration_says_whether_it_removed_a_live_registration,
             f416_a_stream_interrupted_resolve_with_a_detail_code_ends_the_call_with_it_and_an_empty_one_is_invalid,
             f417_a_registration_without_the_preferred_labels_passes_an_invocation_over_for_the_wait_and_takes_it_after,

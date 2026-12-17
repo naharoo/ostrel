@@ -761,7 +761,7 @@ pub async fn f111_contract_changes_are_published_on_the_contracts_channel<F: Bac
     Ok(())
 }
 
-/// What one round of [`f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_seen_by_its_check_or_comes_after_it`]
+/// What one round of [`f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_consistent_outcomes`]
 /// races: the deletion of a contract against a registration of its op, or against the admission of a call of it.
 #[derive(Clone, Copy, Debug)]
 enum Rival {
@@ -769,7 +769,10 @@ enum Rival {
     Call,
 }
 
-pub async fn f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_seen_by_its_check_or_comes_after_it<
+/// A consistency check, not a proof that the deletion is atomic: the two run together and whichever order they took
+/// leaves one of two outcomes. That the check and the write are one step is structural (one script on Redis, one lock
+/// on memory) and F412 to F414 pin what the check sees.
+pub async fn f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_consistent_outcomes<
     F: BackendFactory,
 >(
     factory: &F,
@@ -850,7 +853,7 @@ pub async fn f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_see
             ContractDeletion::Decided(PutRevision::Written { .. }) => {
                 assert!(
                     backend.revisions(&orders).await?.is_empty(),
-                    "round {round} ({rival:?}): a deletion that did not see the use deleted the contract whole, so the use came after it"
+                    "round {round} ({rival:?}): a deletion that did not see the use deleted the contract whole, and the use came after it"
                 );
             }
             ContractDeletion::Decided(_) => {
