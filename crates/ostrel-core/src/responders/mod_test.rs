@@ -1456,6 +1456,7 @@ async fn queued_call_shaped(
         .dispatch(
             &call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Group {
                     span_id: SpanId::from_nonzero(NonZeroU64::MIN),
                     branch: Branch::Unicast,

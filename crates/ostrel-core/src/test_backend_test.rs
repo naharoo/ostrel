@@ -642,6 +642,7 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
 
 fn spec(group: &str, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
+        prefer: None,
         target: Target::Group {
             span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,

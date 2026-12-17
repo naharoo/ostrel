@@ -225,6 +225,7 @@ async fn a_broadcast_goes_to_every_group_with_a_live_registration_in_one_dispatc
     assert_eq!(
         fixture.dispatches(),
         vec![DispatchSpec {
+            prefer: None,
             target: Target::Broadcast {
                 branches: crate::test_support::branch_targets(vec![name("eu"), name("us")])
             },
@@ -560,6 +561,7 @@ async fn the_retry_of_a_broadcast_that_found_no_group_takes_the_snapshot_again_a
     assert_eq!(
         fixture.dispatches(),
         vec![DispatchSpec {
+            prefer: None,
             target: Target::Broadcast {
                 branches: crate::test_support::branch_targets(vec![name("eu")])
             },
@@ -896,6 +898,7 @@ async fn a_branch_that_backed_off_is_dispatched_again_to_its_own_group_alone() {
     assert_eq!(
         fixture.dispatches(),
         vec![DispatchSpec {
+            prefer: None,
             target: Target::Group {
                 span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 branch: Branch::Group(name("eu")),
@@ -1243,6 +1246,7 @@ async fn the_watchdog_dispatches_an_admitted_broadcast_to_its_membership_in_one_
     assert_eq!(
         fixture.dispatches(),
         vec![DispatchSpec {
+            prefer: None,
             target: Target::Broadcast {
                 branches: crate::test_support::branch_targets(vec![name("eu"), name("us")])
             },

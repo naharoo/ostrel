@@ -21,6 +21,7 @@ fn text(value: &str) -> Value {
 
 fn to_default() -> DispatchSpec {
     DispatchSpec {
+        prefer: None,
         target: Target::Group {
             span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,

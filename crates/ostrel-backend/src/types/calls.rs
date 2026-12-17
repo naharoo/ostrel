@@ -160,6 +160,30 @@ pub struct DispatchSpec {
     pub avoid_session: Option<SessionId>,
     /// Stored on the call by a Broadcast's first dispatch.
     pub collect: Option<CollectRule>,
+    /// The instance labels the invocation prefers its claimer to carry, none for no preference. A Broadcast
+    /// dispatches to every group and takes none: a dispatch of one with a preference is Invalid.
+    pub prefer: Option<InstancePreference>,
+}
+
+/// A preference for the registrations that carry certain labels, as plain data the claim matches: a claim by a
+/// registration that lacks any of `labels` (a label it does not have, or has with another value) passes the
+/// invocation over while it is younger than `wait` in Backend time, and takes it afterwards like any other claim.
+/// A registration that carries every label claims the invocation at once. The Backend never interprets how the
+/// labels came to be wanted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstancePreference {
+    pub labels: BTreeMap<String, String>,
+    pub wait: Duration,
+}
+
+impl InstancePreference {
+    /// Whether a registration with `labels` is one this preference prefers: it carries every label with its value.
+    /// A preference of no labels prefers every registration.
+    pub fn prefers(&self, labels: &BTreeMap<String, String>) -> bool {
+        self.labels
+            .iter()
+            .all(|(name, value)| labels.get(name) == Some(value))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

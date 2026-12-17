@@ -127,6 +127,7 @@ async fn an_at_least_once_call_with_no_usable_group_is_queued_for_any_group_unti
         Some(&FakeCall::Dispatch {
             call_id: fixture.admitted.call_id,
             spec: DispatchSpec {
+                prefer: None,
                 target: Target::Unassigned {
                     span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     allowed_groups: None

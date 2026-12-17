@@ -201,6 +201,7 @@ async fn a_dispatched_call_queues_its_invocation_in_the_group_that_was_selected(
             FakeCall::Dispatch {
                 call_id: fixture.admitted.call_id,
                 spec: DispatchSpec {
+                    prefer: None,
                     target: Target::Group {
                         span_id: ostrel_backend::types::SpanId::from_nonzero(
                             std::num::NonZeroU64::MIN

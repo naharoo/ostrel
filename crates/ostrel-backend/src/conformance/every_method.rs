@@ -322,6 +322,7 @@ impl Samples {
 
     fn dispatch_spec(&self) -> DispatchSpec {
         DispatchSpec {
+            prefer: None,
             target: Target::Group {
                 span_id: attempt_span_id(),
                 branch: Branch::Unicast,

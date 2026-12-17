@@ -31,9 +31,10 @@ pub use calls::{
     AttemptState, BeyondTimeRange, BranchRecord, BranchTarget, CallFilter, CallRecord,
     CallSelector, CallState, CallSummary, CancelMark, CancelRequest, CancelResult, ClaimRequest,
     Claimed, CollectRule, Completion, DecidedOutcome, DedupRecord, DedupRecordState, DedupRef,
-    DedupSpec, DispatchSpec, DispatchedAttempt, Invocation, MAX_BACKEND_TIME_MICROS, NewCall, Next,
-    NextError, QuotaCheck, ReportedProgress, Resolve, ResolveReason, ResolveTarget, ScheduledRetry,
-    StateFilter, StoppingMark, Target, Transition, UnclaimedEnd, check_time_range,
+    DedupSpec, DispatchSpec, DispatchedAttempt, InstancePreference, Invocation,
+    MAX_BACKEND_TIME_MICROS, NewCall, Next, NextError, QuotaCheck, ReportedProgress, Resolve,
+    ResolveReason, ResolveTarget, ScheduledRetry, StateFilter, StoppingMark, Target, Transition,
+    UnclaimedEnd, check_time_range,
 };
 pub use capabilities::Capabilities;
 pub use contracts::{

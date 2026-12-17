@@ -142,6 +142,7 @@ pub(crate) async fn queue_for(
         .dispatch(
             &call.call_id,
             DispatchSpec {
+                prefer: None,
                 target,
                 attempt: AttemptNumber::FIRST,
                 queue_expires_at: call.deadline,
@@ -276,6 +277,7 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
             .dispatch(
                 &call.call_id,
                 DispatchSpec {
+                    prefer: None,
                     target: Target::Broadcast {
                         branches: groups
                             .iter()

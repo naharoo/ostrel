@@ -117,6 +117,7 @@ async fn fixture_of(call: NewCall) -> Fixture {
         .dispatch(
             &call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Group {
                     span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Unicast,

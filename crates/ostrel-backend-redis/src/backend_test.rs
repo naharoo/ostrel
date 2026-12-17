@@ -966,6 +966,7 @@ async fn a_subscription_receives_what_the_scripts_publish() {
 
 fn to_default(queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
+        prefer: None,
         target: ostrel_backend::types::Target::Group {
             span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: ostrel_proto::identifiers::Branch::Unicast,

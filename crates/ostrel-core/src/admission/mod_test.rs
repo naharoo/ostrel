@@ -1511,6 +1511,7 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
                 FakeCall::Dispatch {
                     call_id: admitted.call_id,
                     spec: DispatchSpec {
+                        prefer: None,
                         target: Target::Group {
                             span_id: SpanId::from_nonzero(std::num::NonZeroU64::new(42).unwrap()),
                             branch: Branch::Unicast,

@@ -942,6 +942,7 @@ impl CallFixture {
             .dispatch(
                 &call_id,
                 DispatchSpec {
+                    prefer: None,
                     target: Target::Group {
                         span_id: ostrel_backend::types::SpanId::from_nonzero(
                             std::num::NonZeroU64::MIN,
@@ -1009,6 +1010,7 @@ impl CallFixture {
             .dispatch(
                 &call_id,
                 DispatchSpec {
+                    prefer: None,
                     target: Target::Group {
                         span_id: ostrel_backend::types::SpanId::from_nonzero(
                             std::num::NonZeroU64::MIN,
@@ -1216,6 +1218,7 @@ impl CallFixture {
             .dispatch(
                 &self.call_id,
                 DispatchSpec {
+                    prefer: None,
                     target: Target::Group {
                         span_id: ostrel_backend::types::SpanId::from_nonzero(
                             std::num::NonZeroU64::MIN,
@@ -1277,6 +1280,7 @@ impl BroadcastFixture {
             .dispatch(
                 &call_id,
                 DispatchSpec {
+                    prefer: None,
                     target: Target::Broadcast {
                         branches: branch_targets(
                             groups.iter().map(|name| group_named(name)).collect(),

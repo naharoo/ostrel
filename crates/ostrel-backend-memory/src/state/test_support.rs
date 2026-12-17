@@ -123,6 +123,7 @@ pub(crate) fn idempotent_call(op: &OpId, deadline: Ts, request: u8) -> NewCall {
 
 pub(crate) fn dispatch_to(group_name: &str, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
+        prefer: None,
         target: Target::Group {
             span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
