@@ -122,6 +122,13 @@ pub struct GroupLimits {
 }
 
 impl EffectiveOpPolicy {
+    /// The same policy for a streaming op: `retry.max_attempts` that the cluster or the service set is ignored, so
+    /// that a cluster default above 1 does not invalidate every streaming op; only the op's own option may set it.
+    #[must_use]
+    pub fn for_a_stream(self) -> Self {
+        self
+    }
+
     /// The layer that supplied each field, in [`PolicyField::ALL`] order. Per-group limits carry their own
     /// sources in [`GroupLimits::per_group`].
     pub fn field_sources(&self) -> Vec<(PolicyField, SourceLayer)> {

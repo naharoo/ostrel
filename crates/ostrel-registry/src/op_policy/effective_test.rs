@@ -204,3 +204,45 @@ fn group_max_in_flight_source_is_the_source_of_the_default_limit() {
 
     assert_eq!(source, Some(SourceLayer::Cluster));
 }
+
+fn with_max_attempts(source: SourceLayer) -> EffectiveOpPolicy {
+    let mut policy = builtin_policy();
+    policy.retry.max_attempts = Sourced::new(3, source);
+    policy
+}
+
+#[test]
+fn a_stream_ignores_the_retry_attempts_the_cluster_or_the_service_set() {
+    for source in [SourceLayer::Cluster, SourceLayer::Service] {
+        let streaming = with_max_attempts(source).for_a_stream();
+
+        assert_eq!(
+            (
+                streaming.retry.max_attempts.value,
+                streaming.retry.max_attempts.source
+            ),
+            (1, SourceLayer::Builtin),
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stream_keeps_the_retry_attempts_its_own_op_sets_so_that_the_rule_can_refuse_them() {
+    let streaming = with_max_attempts(SourceLayer::Op).for_a_stream();
+
+    assert_eq!(
+        (
+            streaming.retry.max_attempts.value,
+            streaming.retry.max_attempts.source
+        ),
+        (3, SourceLayer::Op)
+    );
+}
+
+#[test]
+fn a_stream_changes_nothing_else_and_nothing_when_the_attempts_are_the_builtin_one() {
+    let builtin = builtin_policy();
+
+    assert_eq!(builtin.clone().for_a_stream(), builtin);
+}
