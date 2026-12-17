@@ -7,6 +7,7 @@ mod control;
 mod crypto;
 mod groups;
 mod listeners;
+pub use listeners::SEALED_PAYLOAD_OVERHEAD_BYTES;
 mod observability;
 mod quotas;
 mod timing;

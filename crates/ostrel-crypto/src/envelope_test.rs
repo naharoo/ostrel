@@ -329,7 +329,7 @@ fn a_dek_id_length_of_zero_is_refused() {
 }
 
 #[test]
-fn a_payload_grows_by_at_most_286_bytes_when_sealed_which_is_what_a_listeners_message_floor_counts()
+fn a_payload_grows_by_the_overhead_a_listeners_message_floor_counts_when_sealed()
 {
     let longest_id = "d".repeat(255);
 
@@ -342,5 +342,9 @@ fn a_payload_grows_by_at_most_286_bytes_when_sealed_which_is_what_a_listeners_me
     )
     .expect("seals");
 
-    assert_eq!(bytes.len() - b"payload".len(), 286);
+    assert_eq!(
+        u64::try_from(bytes.len() - b"payload".len()).expect("fits"),
+        ostrel_config::SEALED_PAYLOAD_OVERHEAD_BYTES,
+        "the envelope grows a payload by what the listener floor counts for it, at most and at the longest DEK id"
+    );
 }
