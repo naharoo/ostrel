@@ -586,6 +586,64 @@ async fn a_node_that_gave_a_housekeeping_kind_up_drains_and_exits_with_the_abort
     Ok(())
 }
 
+/// The config hash a node recorded in its `node.started` audit line, for a node whose client registry file
+/// holds `clients`.
+async fn config_hash_of_a_node_whose_client_file_holds(
+    registry: &Path,
+    clients: &str,
+) -> Result<String, Box<dyn Error>> {
+    std::fs::write(registry, clients)?;
+    let yaml = config().replace(
+        "    signing_keys_env:",
+        &format!(
+            "    clients_files: ['{}']\n    signing_keys_env:",
+            registry.display()
+        ),
+    );
+    let path = config_file("hash-node", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+    probed?;
+    served?;
+    let recorded: Vec<String> = logs
+        .lines()
+        .iter()
+        .map(ToString::to_string)
+        .filter(|line| line.contains("config_hash"))
+        .collect();
+    let [line] = recorded.as_slice() else {
+        return Err(format!("expected one node.started line, got {recorded:?}").into());
+    };
+    let start = line.find("sha256:").ok_or("the line names no hash")?;
+    Ok(line[start..start + "sha256:".len() + 64].to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_nodes_whose_client_files_differ_record_two_config_hashes_and_equal_files_one() -> Ok {
+    let registry = config_file("hash-clients", "")?;
+    let held =
+        |clients: &'static str| config_hash_of_a_node_whose_client_file_holds(&registry, clients);
+    let one = held("- id: worker\n").await?;
+    let same = held("- id: worker\n").await?;
+    let other = held("- id: worker\n  enabled: false\n").await?;
+
+    assert_eq!(one, same);
+    assert_ne!(one, other);
+    Ok(())
+}
+
 const SERVES: &str = "this node serves a port";
 const BOUND: &str = "this node bound a port";
 const LISTENS: &str = "this node listens on a port";
