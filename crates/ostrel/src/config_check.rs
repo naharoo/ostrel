@@ -138,6 +138,9 @@ pub enum ConfigWarning {
     },
     /// A section the file sets that this release accepts and does nothing with.
     InertSection { section: &'static str },
+    /// MCP is served and the file names no public URL, so the endpoint's resource metadata names the address the
+    /// control port bound.
+    McpResourceUnnamed,
     /// A heartbeat interval a Backend command that times out can outlast.
     HeartbeatNotAboveCommandTimeout {
         interval: ConfigDuration,
@@ -160,6 +163,9 @@ impl fmt::Display for ConfigWarning {
             Self::InertSection { section } => write!(
                 f,
                 "{section}: SECTION_INERT: this release accepts the section and does nothing with it"
+            ),
+            Self::McpResourceUnnamed => f.write_str(
+                "control.public_url: MCP_RESOURCE_UNNAMED: `control.mcp.enabled` is true and `control.public_url` is not set, so the protected resource metadata of the MCP endpoint names the address the control port bound, which is not the one clients reach it at behind a proxy or a load balancer",
             ),
             Self::HeartbeatNotAboveCommandTimeout {
                 interval,
@@ -253,6 +259,7 @@ impl CheckedConfig {
         problems.extend(cluster_quota_problems(&config));
         let mut warnings = cluster_quota_warnings(&config, &cel, anonymous_tenant(tenant.as_ref()));
         warnings.extend(heartbeat_warning(&config));
+        warnings.extend(mcp_warning(&config));
         warnings.extend(
             inert_sections_set(&config)
                 .into_iter()
@@ -322,6 +329,14 @@ fn cluster_quota_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
                 })
         })
         .collect()
+}
+
+/// A warning where the control port is served, MCP is on and no public URL says where clients reach it.
+fn mcp_warning(config: &ClusterConfig) -> Option<ConfigWarning> {
+    (config.auth.control.is_some()
+        && config.control.mcp.enabled
+        && config.control.public_url.is_none())
+    .then_some(ConfigWarning::McpResourceUnnamed)
 }
 
 /// A warning where the heartbeat interval is not greater than the Redis command timeout.
