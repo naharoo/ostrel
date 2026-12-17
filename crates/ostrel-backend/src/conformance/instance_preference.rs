@@ -310,3 +310,57 @@ pub async fn f422_an_invocation_the_backend_queues_again_for_a_redelivery_keeps_
     );
     Ok(())
 }
+
+pub async fn f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_is_beyond_the_time_range_is_invalid_and_writes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = new_call(&create(), backend.now().await?);
+    backend.admit(call.clone()).await?;
+    let waits = [
+        Duration::ZERO,
+        WAIT + Duration::from_nanos(500),
+        Duration::from_micros(u64::MAX),
+        Duration::MAX,
+    ];
+    for wait in waits {
+        let answered = backend
+            .dispatch(
+                &call.call_id,
+                DispatchSpec {
+                    prefer: Some(InstancePreference {
+                        labels: labels(&[("zone", "b")]),
+                        wait,
+                    }),
+                    ..dispatch_to(&group(GROUP), call.deadline)
+                },
+            )
+            .await;
+        assert!(
+            matches!(answered, Err(BackendError::Invalid { .. })),
+            "a wait of {wait:?} is refused: {answered:?}"
+        );
+        assert_eq!(
+            record_of(backend, &call.call_id).await?.state,
+            CallState::Admitted,
+            "and it queued nothing"
+        );
+    }
+    let allowed = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                prefer: Some(preferring(&[("zone", "b")])),
+                ..dispatch_to(&group(GROUP), call.deadline)
+            },
+        )
+        .await?;
+    assert!(
+        matches!(allowed, Transition::Applied(_)),
+        "a whole wait is applied: {allowed:?}"
+    );
+    Ok(())
+}
