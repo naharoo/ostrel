@@ -212,6 +212,9 @@ struct StreamOfAttempt {
     reads_up: bool,
     /// The grants of the `up` channel, none while a grant step holds them.
     up: Option<ChannelGrants>,
+    /// The last grant of credits the Backend did not take: the Responder may wait for credit it was never given,
+    /// so the next poll of the stream grants the total again.
+    grant_refused: bool,
     op: OpId,
     /// What the items of both channels are sealed and opened under.
     place: ChannelPlace,
@@ -502,6 +505,7 @@ impl Flight {
                 writes_down,
                 reads_up,
                 up,
+                grant_refused: false,
                 op,
                 items_down: ChannelWriter::down(place.clone()),
                 place,
@@ -803,10 +807,11 @@ impl Flight {
                 }
             }
             Done::StreamAppend(attempt, _counted, _written) => self.release_stream_step(attempt),
-            Done::StreamGrant(attempt, grants, _granted) => {
+            Done::StreamGrant(attempt, grants, granted) => {
                 self.release_stream_step(attempt);
                 if let Some(stream) = self.streams.get_mut(attempt) {
                     stream.up = Some(grants.clone());
+                    stream.grant_refused = granted.is_err();
                 }
             }
             Done::StreamPass(attempt, forward, _passed) => {
@@ -834,9 +839,40 @@ impl Flight {
         session: &mut Session,
         claims: Claims,
     ) {
+        self.grant_again_what_was_refused(claims);
         self.start_parked(service, session);
         self.start_passes(service, claims);
         self.start_claims(service, session, claims);
+    }
+
+    /// Parks a grant of nothing for each stream whose last grant the Backend refused and whose poll is due: the
+    /// total is granted again, so that a Responder that waits for credit it was never given is not left to its
+    /// idle timeout.
+    fn grant_again_what_was_refused(&mut self, claims: Claims) {
+        if claims == Claims::None {
+            return;
+        }
+        let again: Vec<AttemptRef> = self
+            .streams
+            .iter()
+            .filter(|(attempt, stream)| {
+                stream.ended.is_none()
+                    && stream.grant_refused
+                    && stream.forwarding.is_due()
+                    && !self.parked.iter().any(|parked| {
+                        matches!(parked, Parked::StreamGrant { attempt: parked_for, .. } if parked_for == *attempt)
+                    })
+                    && !self.streaming.contains(attempt)
+            })
+            .map(|(attempt, _stream)| attempt.clone())
+            .collect();
+        for attempt in again {
+            self.parked.push_back(Parked::StreamGrant {
+                attempt,
+                items: 0,
+                bytes: 0,
+            });
+        }
     }
 
     /// Begins a pass over the channels of every stream that wants one and has none in flight, while the streams
