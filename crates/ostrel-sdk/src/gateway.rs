@@ -22,7 +22,7 @@ use crate::conversation::{Conversation, ServerFrames};
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::resubmission::proves_never_written;
 use crate::snapshot::CallSnapshot;
-use crate::time::Time;
+use crate::time::{Time, waits};
 use crate::token::{AccessToken, ClientTokens, TokenError};
 
 /// Reads the current time; `SystemTime::now` in production.
@@ -222,7 +222,7 @@ impl Gateway {
         let started = self.time.now();
         let mut renewed = false;
         let first = self
-            .invoke_on(header.clone(), following, Link::Shared, &mut renewed)
+            .invoke_bounded(header.clone(), following, Link::Shared, &mut renewed)
             .await;
         match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
@@ -231,7 +231,7 @@ impl Gateway {
                     self.time.now().saturating_duration_since(started),
                 ) {
                     Some(header) => self
-                        .invoke_on(header, following, Link::Fresh, &mut renewed)
+                        .invoke_bounded(header, following, Link::Fresh, &mut renewed)
                         .await
                         .map_err(Attempt::failed),
                     None => Err(refused(&status)),
@@ -239,6 +239,44 @@ impl Gateway {
             }
             other => other.map_err(Attempt::failed),
         }
+    }
+
+    /// [`Gateway::invoke_on`], given up when a node that accepted the connection has not answered within the
+    /// attempt bound, or the call's own timeout if that is shorter: the connection is given up with it, so that
+    /// the next rpc is not written on a connection nobody answers, and the failure says no node answered.
+    async fn invoke_bounded(
+        &self,
+        header: CallHeader,
+        following: Following,
+        link: Link,
+        renewed: &mut bool,
+    ) -> Result<Conversation, Attempt> {
+        self.token().await.map_err(Attempt::NoToken)?;
+        let bound = self.bound_by(header.timeout);
+        match self
+            .time
+            .timeout(
+                waits::RPC_ATTEMPT,
+                bound,
+                self.invoke_on(header, following, link, renewed),
+            )
+            .await
+        {
+            Ok(answered) => answered,
+            Err(_elapsed) => {
+                self.abandon_connection();
+                Err(Attempt::Silent)
+            }
+        }
+    }
+
+    /// The attempt bound, or what `timeout` is if that is shorter.
+    fn bound_by(&self, timeout: Option<prost_types::Duration>) -> Duration {
+        timeout
+            .and_then(|timeout| Duration::try_from(timeout).ok())
+            .map_or(self.bounds.attempt, |timeout| {
+                timeout.min(self.bounds.attempt)
+            })
     }
 
     async fn invoke_on(
@@ -321,7 +359,7 @@ impl Gateway {
     /// Asks that the call the request selects stop, and answers where it stands afterwards.
     pub(crate) async fn cancel(&self, request: CancelRequest) -> Result<CallSnapshot, RpcFailed> {
         let status = self
-            .authenticated(|token| (self.rpcs.cancel)(request.clone(), token))
+            .read_bounded(|token| (self.rpcs.cancel)(request.clone(), token))
             .await?;
         CallSnapshot::of(status).map_err(RpcFailed::Violated)
     }
@@ -332,9 +370,36 @@ impl Gateway {
         request: GetCallRequest,
     ) -> Result<CallSnapshot, RpcFailed> {
         let status = self
-            .authenticated(|token| (self.rpcs.call_status)(request.clone(), token))
+            .read_bounded(|token| (self.rpcs.call_status)(request.clone(), token))
             .await?;
         CallSnapshot::of(status).map_err(RpcFailed::Violated)
+    }
+
+    /// [`Gateway::authenticated`] for an rpc that is safe to ask again (a read, and a cancel, which is idempotent):
+    /// each asking is given up when a node that accepted the connection has not answered within the attempt bound,
+    /// and the next is made on a connection of its own, [`READ_ASKINGS`] in all, after which no node answered.
+    async fn read_bounded<Answer, Start, Running>(&self, start: Start) -> Result<Answer, RpcFailed>
+    where
+        Start: Fn(AccessToken) -> Running,
+        Running: Future<Output = Result<Answer, Status>>,
+    {
+        self.token().await.map_err(RpcFailed::NoToken)?;
+        let mut renewed = false;
+        for _asking in 0..READ_ASKINGS {
+            match self
+                .time
+                .timeout(
+                    waits::RPC_ATTEMPT,
+                    self.bounds.attempt,
+                    self.attempt(&start, &mut renewed),
+                )
+                .await
+            {
+                Ok(answered) => return answered.map_err(Attempt::failed),
+                Err(_elapsed) => self.abandon_connection(),
+            }
+        }
+        Err(Attempt::Silent.failed())
     }
 
     /// Runs one rpc with the client's token, and once more with a renewed token when the gateway answered
@@ -392,13 +457,25 @@ impl Gateway {
 enum Attempt {
     NoToken(TokenError),
     Refused(Status),
+    /// A node accepted the connection and answered nothing within the bound.
+    Silent,
 }
+
+/// What an rpc that no node answered within its bound says.
+pub(crate) const NO_ANSWER: &str = "no node answered within the bound of an attempt";
+
+/// How many times a `Cancel` or a `GetCall` is asked of nodes that do not answer.
+const READ_ASKINGS: u32 = 3;
 
 impl Attempt {
     fn failed(self) -> RpcFailed {
         match self {
             Self::NoToken(cause) => RpcFailed::NoToken(cause),
             Self::Refused(status) => refused(&status),
+            Self::Silent => RpcFailed::Refused {
+                code: RpcCode::Unavailable,
+                message: NO_ANSWER.to_owned(),
+            },
         }
     }
 }

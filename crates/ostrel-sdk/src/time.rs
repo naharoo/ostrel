@@ -119,6 +119,8 @@ pub mod waits {
     pub const RESUBMISSION_WINDOW: Wait = Wait::named("sdk-resubmission-window");
     /// The wait between two submissions of a keyed call.
     pub const RESUBMISSION_BACKOFF: Wait = Wait::named("sdk-resubmission-backoff");
+    /// The bound of a first `Invoke`, `Cancel` or `GetCall` a node accepts and does not answer.
+    pub const RPC_ATTEMPT: Wait = Wait::named("sdk-rpc-attempt");
     /// The wait before a re-attach.
     pub const REATTACH_BACKOFF: Wait = Wait::named("sdk-reattach-backoff");
     /// The bound of a re-attach by what is left of the call's deadline.

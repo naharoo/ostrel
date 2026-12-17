@@ -1664,8 +1664,8 @@ async fn a_keyed_call_refused_then_cut_on_its_fresh_connection_is_submitted_agai
     assert_eq!(failure.interruption(), Some(&not_found()));
     assert_eq!(
         peer.seen(),
-        vec![0, 1, 0],
-        "the refused request, its second sending cut on a connection of its own, and the next submission back on the shared one"
+        vec![0, 1, 2],
+        "the refused request, its second sending cut on a connection of its own, and the next submission on another new one: a resubmission never takes the connection of the break"
     );
 }
 

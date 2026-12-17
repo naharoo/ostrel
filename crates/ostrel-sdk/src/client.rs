@@ -16,7 +16,7 @@ use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{AcceptedCall, Conversation, Ended, ProgressReport, Read, StreamRead};
-use crate::gateway::{Following, Gateway, RpcFailed};
+use crate::gateway::{Following, Gateway, NO_ANSWER, RpcFailed};
 use crate::handle::whole_microseconds;
 use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
@@ -346,6 +346,9 @@ impl Client {
             failures = failures.saturating_add(1);
             match answered {
                 Err(failure) if failures < SUBMISSIONS && broke_before_acceptance(&failure) => {
+                    if !is_no_answer(&failure) {
+                        self.gateway.abandon_connection();
+                    }
                     let wait = NonZeroU32::new(failures).map_or(Duration::ZERO, |failures| {
                         self.gateway.backoff().after(failures)
                     });
@@ -733,6 +736,16 @@ fn broke_before_acceptance(failure: &Failure) -> bool {
         },
         _other => false,
     }
+}
+
+/// Whether the failure is that no node answered within the attempt bound, which gave its connection up already.
+fn is_no_answer(failure: &Failure) -> bool {
+    matches!(
+        failure.interruption(),
+        Some(Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc { message, .. }
+        }) if message == NO_ANSWER
+    )
 }
 
 impl fmt::Debug for Client {

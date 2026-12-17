@@ -491,6 +491,7 @@ fn gateway_on_the_test_clock(rpcs: GatewayRpcs) -> Gateway {
         ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
         Time::runtime().with_wall(move || at(NOW) + started.elapsed()),
     )
+    .with_bounds(Bounds::default().attempt(Duration::from_secs(3600)))
 }
 
 fn header_with_timeout(seconds: i64) -> CallHeader {
@@ -657,7 +658,8 @@ async fn the_time_left_for_the_second_sending_is_counted_on_the_monotonic_clock(
                 at(NOW) + elapsed - an_hour
             }
         }),
-    );
+    )
+    .with_bounds(Bounds::default().attempt(an_hour));
 
     gateway
         .invoke(header_with_timeout(30), Following::Result)
@@ -809,6 +811,7 @@ async fn a_cancel_a_node_never_answers_is_asked_again_on_a_fresh_connection_afte
     let fake = FakeGateway::answering(Vec::new())
         .reporting(vec![Ok(CallStatus {
             call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+            op: "acme.orders.v1.Orders/Create".to_owned(),
             state: CallState::Running.into(),
             ..CallStatus::default()
         })])
@@ -830,6 +833,7 @@ async fn a_status_read_a_node_never_answers_is_asked_again_on_a_fresh_connection
     let fake = FakeGateway::answering(Vec::new())
         .reporting(vec![Ok(CallStatus {
             call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+            op: "acme.orders.v1.Orders/Create".to_owned(),
             state: CallState::Running.into(),
             ..CallStatus::default()
         })])
