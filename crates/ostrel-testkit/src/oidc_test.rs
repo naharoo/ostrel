@@ -156,6 +156,7 @@ async fn the_discovery_document_names_the_endpoints_of_the_issuer() {
             "issuer": base,
             "authorization_endpoint": format!("{base}/authorize"),
             "token_endpoint": format!("{base}/token"),
+            "revocation_endpoint": format!("{base}/revoke"),
             "jwks_uri": format!("{base}/jwks.json"),
             "response_types_supported": ["code"],
             "id_token_signing_alg_values_supported": ["EdDSA"],
@@ -546,4 +547,152 @@ fn the_query_of_a_url_is_decoded_and_stops_at_a_fragment() {
         ])
     );
     assert_eq!(query_of("https://x.example/cb"), BTreeMap::new());
+}
+
+const LOOPBACK: &str = "http://127.0.0.1/callback";
+
+async fn cli_issuer() -> FakeOidcIssuer {
+    let issuer = FakeOidcIssuer::start(
+        OidcClient {
+            client_id: "ostrel-cli".to_owned(),
+            client_secret: None,
+            redirect_uri: LOOPBACK.to_owned(),
+        },
+        now(),
+    )
+    .await;
+    issuer.sign_in_as(&json!({"sub": "ann"}));
+    issuer
+}
+
+fn cli_authorize_url(issuer: &FakeOidcIssuer, redirect: &str) -> String {
+    format!(
+        "{}/authorize?response_type=code&client_id=ostrel-cli&redirect_uri={}&scope=openid&state=st-1&code_challenge={}&code_challenge_method=S256",
+        issuer.issuer(),
+        percent_encode(redirect),
+        challenge()
+    )
+}
+
+#[tokio::test]
+async fn a_client_registered_on_a_loopback_address_is_sent_back_to_whatever_port_the_cli_listens_on() {
+    let issuer = cli_issuer().await;
+
+    let response = browser()
+        .get(cli_authorize_url(&issuer, "http://127.0.0.1:43211/callback"))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert!(
+        location(&response).starts_with("http://127.0.0.1:43211/callback?code="),
+        "{}",
+        location(&response)
+    );
+}
+
+#[tokio::test]
+async fn a_loopback_registration_does_not_admit_another_host_path_or_a_port_that_is_not_one() {
+    let issuer = cli_issuer().await;
+
+    for redirect in [
+        "http://127.0.0.1.evil.example:43211/callback",
+        "http://127.0.0.1:43211/other",
+        "http://127.0.0.1:port/callback",
+        "http://localhost:43211/callback",
+        "https://127.0.0.1:43211/callback",
+    ] {
+        let response = browser()
+            .get(cli_authorize_url(&issuer, redirect))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{redirect}");
+    }
+}
+
+#[tokio::test]
+async fn the_code_of_a_loopback_login_is_exchanged_by_a_public_client_for_tokens_with_a_refresh_token() {
+    let issuer = cli_issuer().await;
+    let redirect = "http://127.0.0.1:43211/callback";
+    let response = browser()
+        .get(cli_authorize_url(&issuer, redirect))
+        .send()
+        .await
+        .unwrap();
+    let code = code_of(&location(&response));
+
+    let exchanged = Client::new()
+        .post(format!("{}/token", issuer.issuer()))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", redirect),
+            ("code_verifier", VERIFIER),
+            ("client_id", "ostrel-cli"),
+        ])
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(exchanged.status(), StatusCode::OK);
+    let answer: Value = exchanged.json().await.unwrap();
+    assert_eq!(answer["access_token"], "fake-access-token");
+    assert_eq!(answer["refresh_token"], "fake-refresh-token");
+}
+
+#[tokio::test]
+async fn the_revocation_endpoint_records_what_it_was_asked_and_answers_200() {
+    let issuer = cli_issuer().await;
+
+    let revoked = Client::new()
+        .post(format!("{}/revoke", issuer.issuer()))
+        .form(&[
+            ("token", "fake-refresh-token"),
+            ("token_type_hint", "refresh_token"),
+            ("client_id", "ostrel-cli"),
+        ])
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(revoked.status(), StatusCode::OK);
+    let asked = issuer.revocation_requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].form["token"], "fake-refresh-token");
+    assert_eq!(asked[0].form["token_type_hint"], "refresh_token");
+}
+
+#[tokio::test]
+async fn a_revocation_by_a_client_that_is_not_the_registered_one_is_refused() {
+    let issuer = cli_issuer().await;
+
+    let revoked = Client::new()
+        .post(format!("{}/revoke", issuer.issuer()))
+        .form(&[("token", "t"), ("client_id", "someone-else")])
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_next_revocation_can_be_made_to_fail_with_a_status_and_only_that_one() {
+    let issuer = cli_issuer().await;
+    issuer.refuse_next_revocation(503);
+    let ask = || async {
+        Client::new()
+            .post(format!("{}/revoke", issuer.issuer()))
+            .form(&[("token", "t"), ("client_id", "ostrel-cli")])
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+
+    assert_eq!(ask().await, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(ask().await, StatusCode::OK);
 }
