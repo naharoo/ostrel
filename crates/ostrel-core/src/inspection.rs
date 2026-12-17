@@ -16,7 +16,7 @@ use ostrel_registry::latest_revisions::LatestRevisions;
 
 use crate::call_revision::{CallRevisions, RevisionOfCall, RevisionUnread, TellingRefused};
 use crate::payload_seal::{PayloadSeal, SealFailure, carries_request};
-use crate::sealed_result::{ResultHome, open_outcome, open_response};
+use crate::sealed_result::{Opening, ResultHome, open_outcome, open_response};
 
 /// Which payload of a call is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +123,7 @@ impl InspectableCall {
             forwarded_token: _,
             dedup: _,
             admitted_at: _,
-            deadline: _,
+            deadline,
             wait_until: _,
             state,
             cancel: _,
@@ -159,7 +159,7 @@ impl InspectableCall {
             state,
             broadcast: policy.dispatch == i32::from(Dispatch::Broadcast),
             inspectable: policy.inspectable,
-            home: ResultHome::of_init(&init),
+            home: ResultHome::of_init(&init, deadline),
             request: Bytes::from(init.request),
         })
     }
@@ -273,7 +273,7 @@ impl<'a> Inspection<'a> {
         let outcome = stored.outcome.ok_or(InspectionRefused::NoResult)?;
         let id = call.call_id.to_string();
         if outcome.app_error.is_some() {
-            let opened = open_outcome(self.seal, &call.home, &id, outcome).await?;
+            let opened = open_outcome(&Opening::once(self.seal), &call.home, &id, outcome).await?;
             let error = opened.app_error.ok_or(InspectionRefused::NoResult)?;
             return Ok(Inspected {
                 part: PayloadPart::Result,
@@ -288,7 +288,13 @@ impl<'a> Inspection<'a> {
             return Err(InspectionRefused::StreamItems);
         }
         let response =
-            open_response(self.seal, &call.home, &id, Bytes::from(stored.payload)).await?;
+            open_response(
+                &Opening::once(self.seal),
+                &call.home,
+                &id,
+                Bytes::from(stored.payload),
+            )
+            .await?;
         Ok(Inspected {
             part: PayloadPart::Result,
             error_type: None,

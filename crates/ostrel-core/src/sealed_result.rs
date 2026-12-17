@@ -7,9 +7,11 @@ use ostrel_backend::types::{AppErrorBlob, AttemptResult, CallRecord};
 use ostrel_crypto::Purpose;
 use ostrel_proto::detail_code::INVALID_RESPONSE;
 use ostrel_proto::ostrel::gateway::v1::{AppError, BranchResult, Outcome, OutcomeCode};
+use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
+use crate::node_clock::NodeClock;
 use crate::payload_seal::{PayloadSeal, Place, SealFailure};
 use crate::responders::Undeliverable;
 
@@ -20,15 +22,45 @@ pub(crate) struct ResultHome {
     op_id: String,
     tenant: String,
     encrypt_payloads: bool,
+    /// The call's deadline, which bounds how long a key is waited for.
+    deadline: Ts,
+}
+
+/// The seal a stored result is opened with, and whether the clock it waits by is there: a key the provider could
+/// not give is asked for again, until the call's deadline, only where there is a clock to wait by.
+#[derive(Clone, Copy)]
+pub(crate) struct Opening<'a> {
+    seal: &'a PayloadSeal,
+    clock: Option<&'a NodeClock>,
+}
+
+impl<'a> Opening<'a> {
+    /// Opens, asking again for a key the provider could not give while the call's time allows it.
+    pub(crate) const fn waiting(seal: &'a PayloadSeal, clock: &'a NodeClock) -> Self {
+        Self {
+            seal,
+            clock: Some(clock),
+        }
+    }
+
+    /// Opens once: whoever reads is told that the key is unavailable and reads again.
+    pub(crate) const fn once(seal: &'a PayloadSeal) -> Self {
+        Self { seal, clock: None }
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.seal.is_enabled()
+    }
 }
 
 impl ResultHome {
     pub(crate) fn of_record(record: &CallRecord) -> Self {
-        Self::of_init(&record.init)
+        Self::of_init(&record.init, record.deadline)
     }
 
-    pub(crate) fn of_init(init: &CallRecordInit) -> Self {
+    pub(crate) fn of_init(init: &CallRecordInit, deadline: Ts) -> Self {
         Self {
+            deadline,
             op_id: init.op_id.clone(),
             tenant: init.tenant.clone(),
             encrypt_payloads: init
@@ -55,12 +87,14 @@ impl ResultHome {
 
     async fn open(
         &self,
-        seal: &PayloadSeal,
+        opening: &Opening<'_>,
         call_id: &str,
         purpose: Purpose,
         stored: Bytes,
     ) -> Result<Bytes, SealFailure> {
-        seal.open(self.encrypt_payloads, &self.place(call_id, purpose), stored)
+        opening
+            .seal
+            .open(self.encrypt_payloads, &self.place(call_id, purpose), stored)
             .await
     }
 
@@ -119,7 +153,7 @@ pub(crate) async fn seal_result(
 
 /// The response a call kept, opened. An empty response is no envelope: the call kept none.
 pub(crate) async fn open_response(
-    seal: &PayloadSeal,
+    opening: &Opening<'_>,
     home: &ResultHome,
     call_id: &str,
     stored: Bytes,
@@ -127,12 +161,12 @@ pub(crate) async fn open_response(
     if stored.is_empty() {
         return Ok(stored);
     }
-    home.open(seal, call_id, Purpose::Result, stored).await
+    home.open(opening, call_id, Purpose::Result, stored).await
 }
 
 /// `outcome` with the payload of its declared error opened.
 pub(crate) async fn open_outcome(
-    seal: &PayloadSeal,
+    opening: &Opening<'_>,
     home: &ResultHome,
     call_id: &str,
     mut outcome: Outcome,
@@ -142,7 +176,7 @@ pub(crate) async fn open_outcome(
     {
         let opened = home
             .open(
-                seal,
+                opening,
                 call_id,
                 Purpose::AppError,
                 Bytes::from(std::mem::take(&mut error.payload)),
@@ -156,7 +190,7 @@ pub(crate) async fn open_outcome(
 /// A branch result with its payload and its error's payload opened. A branch that cannot be opened is told as
 /// the answer of a call that cannot be opened is, with no payload.
 pub(crate) async fn open_branch(
-    seal: &PayloadSeal,
+    opening: &Opening<'_>,
     home: &ResultHome,
     call_id: &str,
     branch: BranchResult,
@@ -168,8 +202,8 @@ pub(crate) async fn open_branch(
     } = branch;
     let outcome = outcome.unwrap_or_default();
     let opened = async {
-        let payload = open_response(seal, home, call_id, Bytes::from(payload)).await?;
-        let outcome = open_outcome(seal, home, call_id, outcome.clone()).await?;
+        let payload = open_response(opening, home, call_id, Bytes::from(payload)).await?;
+        let outcome = open_outcome(opening, home, call_id, outcome.clone()).await?;
         Ok::<_, SealFailure>((outcome, payload))
     }
     .await;

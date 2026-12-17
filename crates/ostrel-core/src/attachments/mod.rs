@@ -39,7 +39,9 @@ use crate::call_deadline::{DeadlineReached, reach_deadline};
 use crate::call_log::LogTrace;
 use crate::node_clock::{NodeClock, wait_on};
 use crate::payload_seal::PayloadSeal;
-use crate::sealed_result::{ResultHome, open_branch, open_outcome, open_response, unreadable};
+use crate::sealed_result::{
+    Opening, ResultHome, open_branch, open_outcome, open_response, unreadable,
+};
 use crate::span_id_draw::SpanIdDraw;
 use crate::spans::AdmitSpans;
 /// What a watch is built from, for a node whose events do not come from a Backend.
@@ -297,7 +299,8 @@ impl<'a> Attachments<'a> {
     /// `finished` with the payloads of its response, its declared error and its branches opened. A result that
     /// cannot be opened is told as an `INTERNAL` outcome with no payload, never as bytes read as plaintext.
     async fn opened(&self, call_id: CallId, home: &ResultHome, finished: Finished) -> Finished {
-        if !self.seal.is_enabled() {
+        let opening = Opening::waiting(&self.seal, self.clock);
+        if !opening.is_enabled() {
             return finished;
         }
         let id = call_id.to_string();
@@ -308,11 +311,11 @@ impl<'a> Attachments<'a> {
         } = finished;
         let mut opened_branches = Vec::with_capacity(branches.len());
         for branch in branches {
-            opened_branches.push(open_branch(&self.seal, home, &id, branch).await);
+            opened_branches.push(open_branch(&opening, home, &id, branch).await);
         }
         let own = async {
-            let response = open_response(&self.seal, home, &id, response).await?;
-            let outcome = open_outcome(&self.seal, home, &id, outcome.clone()).await?;
+            let response = open_response(&opening, home, &id, response).await?;
+            let outcome = open_outcome(&opening, home, &id, outcome.clone()).await?;
             Ok::<_, crate::payload_seal::SealFailure>((outcome, response))
         }
         .await;

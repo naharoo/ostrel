@@ -2811,6 +2811,98 @@ mod opened_results {
         );
     }
 
+    /// A node whose clock waits on the runtime's paused time, so that a wait for a key is run through.
+    async fn waiting_node() -> Node {
+        let fixture = CallFixture::running_with(CallSettings::default(), |policy| {
+            policy.encrypt_payloads = true;
+        })
+        .await;
+        let clock = NodeClock::sync(
+            crate::test_support::auto_local_clock() as Arc<dyn Clock>,
+            &fixture.backend,
+        )
+        .await
+        .expect("the fake Backend answers its time");
+        fixture.backend.take_calls();
+        Node {
+            reported_at: fixture.clock.now(),
+            fixture,
+            clock,
+            local: local_clock(),
+            cel: cel_compiler(),
+            defaults: authz_defaults(),
+        }
+    }
+
+    fn unavailable() -> ostrel_crypto::ProviderError {
+        ostrel_crypto::ProviderError::Unavailable {
+            reason: "no route".to_owned(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_response_of_a_finished_call_whose_key_comes_late_is_delivered_opened() {
+        let sealing = seal_rig();
+        let reading = crate::test_seal::reading_rig(&sealing);
+        reading
+            .provider
+            .fail_next_unwraps([unavailable(), unavailable()]);
+        let node = waiting_node().await;
+        let result = sealed(&sealing, node.call_id(), Purpose::Result, RESPONSE).await;
+        complete_with(&node, AttemptResult::Ok { result }).await;
+
+        let finished = attached(&node, &reading).await;
+
+        assert_eq!(
+            finished,
+            Finished {
+                outcome: ok(node.call_id()),
+                response: Bytes::from_static(RESPONSE),
+                branches: Vec::new(),
+            }
+        );
+        assert_eq!(reading.provider.unwrapped(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_declared_error_of_a_finished_call_whose_key_comes_late_is_delivered_opened() {
+        let sealing = seal_rig();
+        let reading = crate::test_seal::reading_rig(&sealing);
+        reading.provider.fail_next_unwraps([unavailable()]);
+        let node = waiting_node().await;
+        let result = declared_error(&sealing, node.call_id(), ERROR_PAYLOAD).await;
+        complete_with(&node, result).await;
+
+        let finished = attached(&node, &reading).await;
+
+        assert_eq!(finished.outcome.code, i32::from(OutcomeCode::AppError));
+        assert_eq!(
+            finished.outcome.app_error.map(|error| error.payload),
+            Some(ERROR_PAYLOAD.to_vec())
+        );
+        assert_eq!(reading.provider.unwrapped(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_whose_key_the_provider_refuses_is_told_key_unavailable_after_one_try() {
+        let sealing = seal_rig();
+        let reading = crate::test_seal::reading_rig(&sealing);
+        reading
+            .provider
+            .fail_next_unwraps([ostrel_crypto::ProviderError::Refused {
+                reason: "key disabled".to_owned(),
+            }]);
+        let node = waiting_node().await;
+        let result = sealed(&sealing, node.call_id(), Purpose::Result, RESPONSE).await;
+        complete_with(&node, AttemptResult::Ok { result }).await;
+
+        let finished = attached(&node, &reading).await;
+
+        assert_eq!(finished.outcome.detail_code, "KEY_UNAVAILABLE");
+        assert_eq!(finished.response, Bytes::new());
+        assert_eq!(reading.provider.unwrapped(), 1);
+    }
+
     #[tokio::test]
     async fn a_call_that_does_not_encrypt_is_delivered_as_stored_whatever_the_seal() {
         let rig = seal_rig();

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
 
-use crate::sealed_result::{ResultHome, open_branch};
+use crate::sealed_result::{Opening, ResultHome, open_branch};
 
 use super::{Attachment, Attachments, CallRefused, Waiting, lookup};
 
@@ -100,8 +100,9 @@ impl Attachments<'_> {
         call_id: &str,
         branch: BranchResult,
     ) -> BranchResult {
-        if self.seal.is_enabled() {
-            open_branch(&self.seal, home, call_id, branch).await
+        let opening = Opening::waiting(&self.seal, self.clock);
+        if opening.is_enabled() {
+            open_branch(&opening, home, call_id, branch).await
         } else {
             branch
         }
