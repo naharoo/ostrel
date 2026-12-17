@@ -728,13 +728,7 @@ fn bounded_gateway(fake: &Arc<FakeGateway>, bounds: Bounds) -> Gateway {
 }
 
 fn unavailable_without_an_answer(answered: &Result<impl std::fmt::Debug, RpcFailed>) -> bool {
-    matches!(
-        answered,
-        Err(RpcFailed::Refused {
-            code: RpcCode::Unavailable,
-            ..
-        })
-    )
+    matches!(answered, Err(RpcFailed::NoNodeAnswered))
 }
 
 #[tokio::test(start_paused = true)]

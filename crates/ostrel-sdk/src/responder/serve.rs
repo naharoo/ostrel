@@ -373,6 +373,12 @@ fn drained_of_everything(shutdown: &Shutdown, responder: &Responder) -> bool {
 /// change is not.
 fn transient(failed: RpcFailed) -> Result<(), ServeError> {
     match failed {
+        RpcFailed::NoNodeAnswered => {
+            tracing::info!(
+                "no node answered the opening of the session within the bound of an attempt"
+            );
+            Ok(())
+        }
         RpcFailed::Refused { code, message } if code.is_transient() => {
             tracing::info!("the node refused the session {code:?}: {message}");
             Ok(())

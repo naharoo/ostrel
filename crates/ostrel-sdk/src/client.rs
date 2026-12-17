@@ -17,7 +17,7 @@ use crate::bounds::BoundsError;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{AcceptedCall, Conversation, Ended, ProgressReport, Read, StreamRead};
-use crate::gateway::{Following, Gateway, NO_ANSWER, RpcFailed};
+use crate::gateway::{Following, Gateway, RpcFailed};
 use crate::handle::whole_microseconds;
 use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
@@ -755,7 +755,9 @@ fn never_written(failure: &Failure) -> bool {
 fn broke_before_acceptance(failure: &Failure) -> bool {
     match failure.interruption() {
         Some(Interruption::BeforeAccepted { cause }) => match cause {
-            StreamBroken::Closed | StreamBroken::Moved { .. } => true,
+            StreamBroken::Closed | StreamBroken::Moved { .. } | StreamBroken::NoNodeAnswered => {
+                true
+            }
             // The silence that ends a stream outlasts the window of resubmission, so a resubmission would
             // always be written past it.
             StreamBroken::Silent { .. } => false,
@@ -770,8 +772,8 @@ fn is_no_answer(failure: &Failure) -> bool {
     matches!(
         failure.interruption(),
         Some(Interruption::BeforeAccepted {
-            cause: StreamBroken::Rpc { message, .. }
-        }) if message == NO_ANSWER
+            cause: StreamBroken::NoNodeAnswered
+        })
     )
 }
 

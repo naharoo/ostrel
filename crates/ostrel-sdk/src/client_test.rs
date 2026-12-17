@@ -1277,7 +1277,10 @@ async fn a_keyed_call_submitted_again_after_any_break_takes_a_fresh_connection()
 async fn a_keyed_call_a_node_refuses_with_the_words_of_silence_is_not_taken_for_silence_and_its_connection_is_given_up()
  {
     let fake = FakeGateway::answering(vec![
-        Answer::Refused(Code::Unavailable, crate::gateway::NO_ANSWER),
+        Answer::Refused(
+            Code::Unavailable,
+            "no node answered within the bound of an attempt",
+        ),
         Answer::Closing(vec![
             accepted_attaching(call_id(), at(DEADLINE)),
             responded(b"once"),

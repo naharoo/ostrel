@@ -838,7 +838,7 @@ fn bounds_that_cannot_hold_are_refused_when_the_configuration_is_resolved() {
 
     assert_eq!(
         with_a_secret().resolve(&settings),
-        Err(ConfigError::Bounds(crate::bounds::BoundsError::Nothing {
+        Err(ConfigError::Bounds(BoundsError::Nothing {
             bound: "attempt"
         }))
     );

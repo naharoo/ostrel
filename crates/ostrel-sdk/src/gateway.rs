@@ -123,6 +123,10 @@ impl SessionStream {
 pub enum RpcFailed {
     #[error("the gateway answered {code:?}: {message}")]
     Refused { code: RpcCode, message: String },
+    /// A node accepted the connection and answered nothing within the bound of an attempt, which gave the
+    /// connection up. Never a status a node wrote, whatever its words.
+    #[error("no node answered within the bound of an attempt")]
+    NoNodeAnswered,
     #[error("the caller has no access token: {0}")]
     NoToken(TokenError),
     #[error("the gateway broke the call protocol: {0}")]
@@ -138,6 +142,9 @@ impl RpcFailed {
             Self::Refused { code, message } => Interruption::BeforeAccepted {
                 cause: StreamBroken::Rpc { code, message },
             },
+            Self::NoNodeAnswered => Interruption::BeforeAccepted {
+                cause: StreamBroken::NoNodeAnswered,
+            },
             Self::Violated(violation) => Interruption::Protocol(violation),
         }
     }
@@ -149,7 +156,9 @@ impl RpcFailed {
     pub(crate) fn on_attach(self) -> Interruption {
         match self {
             Self::NoToken(cause) => Interruption::AttachUnauthenticated { cause },
-            other @ (Self::Refused { .. } | Self::Violated(_)) => other.before_accepted(),
+            other @ (Self::Refused { .. } | Self::NoNodeAnswered | Self::Violated(_)) => {
+                other.before_accepted()
+            }
         }
     }
 }
@@ -461,9 +470,6 @@ enum Attempt {
     Silent,
 }
 
-/// What an rpc that no node answered within its bound says.
-pub(crate) const NO_ANSWER: &str = "no node answered within the bound of an attempt";
-
 /// How many times a `Cancel` or a `GetCall` is asked of nodes that do not answer.
 const READ_ASKINGS: u32 = 3;
 
@@ -472,10 +478,7 @@ impl Attempt {
         match self {
             Self::NoToken(cause) => RpcFailed::NoToken(cause),
             Self::Refused(status) => refused(&status),
-            Self::Silent => RpcFailed::Refused {
-                code: RpcCode::Unavailable,
-                message: NO_ANSWER.to_owned(),
-            },
+            Self::Silent => RpcFailed::NoNodeAnswered,
         }
     }
 }
