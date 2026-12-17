@@ -340,6 +340,14 @@ impl Browser {
         Ok(violations_of(&found))
     }
 
+    /// Presses Enter on what has focus.
+    pub async fn press_enter(&self) -> Result<(), BrowserError> {
+        let actions = json!({"actions": [{"type": "key", "id": "keyboard", "actions": [
+            {"type": "keyDown", "value": "\u{e007}"}, {"type": "keyUp", "value": "\u{e007}"}]}]});
+        self.command("POST", "/actions", Some(actions)).await?;
+        Ok(())
+    }
+
     /// Presses Escape, which closes a popover or a dialog that is open.
     pub async fn press_escape(&self) -> Result<(), BrowserError> {
         let actions = json!({"actions": [{"type": "key", "id": "keyboard", "actions": [

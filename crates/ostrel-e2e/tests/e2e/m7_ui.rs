@@ -648,4 +648,353 @@ mod a11y {
         assert_eq!(found, Vec::<String>::new());
         Ok(())
     }
+
+    /// What a person who has only a keyboard meets on a page: the elements that take focus, in the order Tab
+    /// visits them, whether each shows where focus is, and which of them Tab never reached.
+    const TAB_SURVEY: &str = "
+        const selector = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [tabindex=\"0\"]';
+        const visible = el => {
+          if (el.disabled || el.closest('dialog:not([open])') || el.closest('[popover]:not(:popover-open)')) return false;
+          const box = el.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+        };
+        window.__kb = [...document.querySelectorAll(selector)].filter(visible);
+        return window.__kb.length;";
+
+    const TAB_STOP: &str = "
+        const el = document.activeElement;
+        const at = window.__kb.indexOf(el);
+        const style = getComputedStyle(el);
+        const outlined = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
+        const shadowed = style.boxShadow !== 'none';
+        return {at, outlined: outlined || shadowed, tag: el.tagName.toLowerCase(), name: (el.getAttribute('aria-label') || el.textContent || el.getAttribute('name') || '').trim().slice(0, 40), tabindex: el.getAttribute('tabindex')};";
+
+    async fn survey(
+        rig: &crate::ui_rig::Rig,
+        path: &str,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let mut found = Vec::new();
+        rig.browser.goto(&format!("{}{path}", rig.base)).await?;
+        rig.browser
+            .until_true(
+                "the page",
+                WAIT,
+                "return !!document.querySelector('main#main h1');",
+            )
+            .await?;
+        let count = rig
+            .browser
+            .run(TAB_SURVEY, Vec::new())
+            .await?
+            .as_u64()
+            .unwrap_or(0);
+        let mut visited = Vec::new();
+        for _ in 0..count + 3 {
+            rig.browser.press_tab().await?;
+            let mut stop = rig.browser.run(TAB_STOP, Vec::new()).await?;
+            if stop["tag"] == json!("body") {
+                break;
+            }
+            if stop["outlined"] != json!(true) {
+                let settled = ostrel_e2e::wait::until("the focus shown", GRACE / 10, || async {
+                    let now = rig.browser.run(TAB_STOP, Vec::new()).await.ok()?;
+                    (now["outlined"] == json!(true)).then_some(now)
+                })
+                .await;
+                if let Ok(now) = settled {
+                    stop = now;
+                }
+            }
+            let at = stop["at"].as_i64().unwrap_or(-1);
+            let named = format!("{} {:?}", stop["tag"], stop["name"]);
+            if at < 0 {
+                found.push(format!(
+                    "{path}: focus rests on something the survey did not list: {named}"
+                ));
+                continue;
+            }
+            if stop["outlined"] != json!(true) {
+                found.push(format!("{path}: {named} shows no focus"));
+            }
+            if !stop["tabindex"].is_null() && stop["tabindex"] != json!("0") {
+                found.push(format!("{path}: {named} has a tabindex of its own"));
+            }
+            visited.push(at);
+        }
+        let first_pass: Vec<i64> = visited.iter().copied().take_while(|at| *at >= 0).collect();
+        let mut ordered = first_pass.clone();
+        ordered.sort_unstable();
+        ordered.dedup();
+        for index in 0..i64::try_from(count)? {
+            if !visited.contains(&index) {
+                found.push(format!(
+                    "{path}: Tab never reached element {index} of {count}"
+                ));
+            }
+        }
+        let backwards = visited.windows(2).filter(|pair| pair[1] <= pair[0]).count();
+        if backwards > 0 {
+            found.push(format!(
+                "{path}: Tab visits out of document order: {visited:?}"
+            ));
+        }
+        Ok(found)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_control_of_a_page_is_reached_by_tab_in_document_order_with_a_visible_focus()
+    -> Test {
+        let fixture = Populated::start().await?;
+        let rig = &fixture.rig;
+        let mut found = Vec::new();
+        for role in ["viewer", "operator", "admin"] {
+            rig.sign_in_as(role).await?;
+            for page in fixture.pages() {
+                found.extend(
+                    survey(rig, &page.path)
+                        .await?
+                        .into_iter()
+                        .map(|finding| format!("{role}: {finding}")),
+                );
+            }
+        }
+        assert_eq!(found, Vec::<String>::new());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_cancel_of_a_call_and_the_account_menu_open_and_close_by_keyboard_and_focus_returns()
+    -> Test {
+        let fixture = Populated::start().await?;
+        let rig = &fixture.rig;
+        rig.sign_in_as("operator").await?;
+        rig.browser
+            .goto(&format!("{}/ui/calls/{}", rig.base, fixture.running))
+            .await?;
+        rig.browser
+            .until_true(
+                "the call page",
+                WAIT,
+                "return !!document.querySelector('[commandfor=dlg-cancel]');",
+            )
+            .await?;
+        let focused_is = |selector: &'static str| async move {
+            format!(
+                "return !!document.activeElement && document.activeElement.matches('{selector}');"
+            )
+        };
+
+        for _ in 0..80 {
+            rig.browser.press_tab().await?;
+            if rig
+                .browser
+                .run(&focused_is("[commandfor=dlg-cancel]").await, Vec::new())
+                .await?
+                == json!(true)
+            {
+                break;
+            }
+        }
+        rig.browser.press_enter().await?;
+        rig.browser
+            .until_true(
+                "the dialog open",
+                WAIT,
+                "return document.querySelector('#dlg-cancel').open;",
+            )
+            .await?;
+        let inside = rig
+            .browser
+            .run(
+                "return document.querySelector('#dlg-cancel').contains(document.activeElement);",
+                Vec::new(),
+            )
+            .await?;
+        rig.browser.press_escape().await?;
+        rig.browser
+            .until_true(
+                "the dialog closed",
+                WAIT,
+                "return !document.querySelector('#dlg-cancel').open;",
+            )
+            .await?;
+        let back = rig
+            .browser
+            .run(&focused_is("[commandfor=dlg-cancel]").await, Vec::new())
+            .await?;
+        rig.browser
+            .run("document.querySelector('.user-btn').focus();", Vec::new())
+            .await?;
+        rig.browser.press_enter().await?;
+        rig.browser
+            .until_true(
+                "the menu open",
+                WAIT,
+                "return document.querySelector('#user-menu').matches(':popover-open');",
+            )
+            .await?;
+        rig.browser.press_escape().await?;
+        rig.browser
+            .until_true(
+                "the menu closed",
+                WAIT,
+                "return !document.querySelector('#user-menu').matches(':popover-open');",
+            )
+            .await?;
+
+        assert_eq!(
+            inside,
+            json!(true),
+            "focus moves into the dialog that opened"
+        );
+        assert_eq!(
+            back,
+            json!(true),
+            "focus returns to the button that opened it"
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_state_is_told_by_colour_alone_and_every_form_control_has_a_name() -> Test {
+        let fixture = Populated::start().await?;
+        let rig = &fixture.rig;
+        rig.sign_in_as("admin").await?;
+        let mut found = Vec::new();
+        for page in fixture.pages() {
+            rig.browser
+                .goto(&format!("{}{}", rig.base, page.path))
+                .await?;
+            rig.browser
+                .until_true(
+                    "the page",
+                    WAIT,
+                    "return !!document.querySelector('main#main h1');",
+                )
+                .await?;
+            let bare = rig
+                .browser
+                .run(
+                    "return [...document.querySelectorAll('.badge, .tag, .oc, .ly, .state, [class*=\"state-\"]')]
+                       .filter(el => !el.textContent.trim() && !el.getAttribute('aria-label') && !el.querySelector('.visually-hidden'))
+                       .map(el => el.className);",
+                    Vec::new(),
+                )
+                .await?;
+            let unnamed = rig
+                .browser
+                .run(
+                    "return [...document.querySelectorAll('input:not([type=hidden]), select, textarea')]
+                       .filter(el => !(el.labels && el.labels.length) && !el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby'))
+                       .map(el => el.outerHTML.slice(0, 80));",
+                    Vec::new(),
+                )
+                .await?;
+            for (what, list) in [
+                ("a state with no text", bare),
+                ("a control with no name", unnamed),
+            ] {
+                if list.as_array().is_some_and(|items| !items.is_empty()) {
+                    found.push(format!("{}: {what}: {list}", page.name));
+                }
+            }
+        }
+        assert_eq!(found, Vec::<String>::new());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_sign_in_page_a_problem_page_and_an_open_dialog_have_no_axe_violation() -> Test {
+        let fixture = Populated::start().await?;
+        let rig = &fixture.rig;
+        let mut found = Vec::new();
+        let mut check = |what: &str, shown: Vec<String>| {
+            found.extend(
+                shown
+                    .into_iter()
+                    .map(|violation| format!("{what}: {violation}")),
+            );
+        };
+
+        rig.browser.forget_cookies().await?;
+        rig.browser.goto(&format!("{}/ui/", rig.base)).await?;
+        rig.browser
+            .until_true(
+                "the sign-in page",
+                WAIT,
+                "return !!document.querySelector('a.btn-primary');",
+            )
+            .await?;
+        let buttons = rig
+            .browser
+            .count("main a, main button, main input, form")
+            .await?;
+        for (theme, dark) in [("light", false), ("dark", true)] {
+            rig.browser.theme(dark).await?;
+            check(&format!("sign-in {theme}"), rig.browser.axe().await?);
+        }
+        rig.sign_in_as("admin").await?;
+        rig.browser
+            .goto(&format!(
+                "{}/ui/calls/c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01",
+                rig.base
+            ))
+            .await?;
+        rig.browser
+            .until_true(
+                "the problem page",
+                WAIT,
+                "return !!document.querySelector('.problem');",
+            )
+            .await?;
+        for (theme, dark) in [("light", false), ("dark", true)] {
+            rig.browser.theme(dark).await?;
+            check(&format!("not found {theme}"), rig.browser.axe().await?);
+        }
+        for (name, path, trigger, dialog) in [
+            (
+                "cancel",
+                format!("/ui/calls/{}", fixture.running),
+                "[commandfor=dlg-cancel]",
+                "#dlg-cancel",
+            ),
+            (
+                "bulk cancel",
+                "/ui/calls?state=NON_TERMINAL".to_owned(),
+                "[commandfor=dlg-bulk]",
+                "#dlg-bulk",
+            ),
+            (
+                "delete contract",
+                format!("/ui/contracts/{}", crate::ui_rig::PACKAGE),
+                "[commandfor=dlg-delete]",
+                "#dlg-delete",
+            ),
+        ] {
+            rig.browser.goto(&format!("{}{path}", rig.base)).await?;
+            rig.browser
+                .until_true(
+                    "the page",
+                    WAIT,
+                    &format!("return !!document.querySelector('{trigger}');"),
+                )
+                .await?;
+            rig.browser.click(trigger).await?;
+            rig.browser
+                .until_true(
+                    "the dialog",
+                    WAIT,
+                    &format!("return document.querySelector('{dialog}').open;"),
+                )
+                .await?;
+            for (theme, dark) in [("light", false), ("dark", true)] {
+                rig.browser.theme(dark).await?;
+                check(&format!("{name} dialog {theme}"), rig.browser.axe().await?);
+            }
+        }
+
+        assert_eq!(buttons, 1, "the sign-in page offers one action and no form");
+        assert_eq!(found, Vec::<String>::new());
+        Ok(())
+    }
 }

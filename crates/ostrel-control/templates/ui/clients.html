@@ -4,7 +4,7 @@
 {% block content %}
 <header class="page-head"><div class="page-head-row"><div class="page-titles"><h1>Clients</h1><p class="page-sub">The clients of this cluster's registry and how each authenticates. No secret is shown.</p></div></div></header>
 {% if data.list("items").is_empty() %}<div class="empty"><svg class="ico" aria-hidden="true"><use href="#i-clients"/></svg><h2>No client</h2><p>This cluster has no client registry.</p></div>{% else %}
-<div class="tbl-wrap" role="region" aria-labelledby="t-clients" tabindex="0"><table class="tbl tbl-clients"><caption id="t-clients" class="visually-hidden">Clients</caption><thead><tr><th scope="col">Client</th><th scope="col">Enabled</th><th scope="col">Labels</th><th scope="col">Methods</th></tr></thead><tbody>
+<div class="tbl-wrap" role="group" aria-labelledby="t-clients" tabindex="0"><table class="tbl tbl-clients"><caption id="t-clients" class="visually-hidden">Clients</caption><thead><tr><th scope="col">Client</th><th scope="col">Enabled</th><th scope="col">Labels</th><th scope="col">Methods</th></tr></thead><tbody>
 {% for client in data.list("items") %}<tr><th scope="row"><span class="mono">{{ client.s("clientId") }}</span></th><td data-label="Enabled">{% if client.b("enabled") %}<span class="badge oc oc-ok">enabled</span>{% else %}<span class="badge oc oc-bad">disabled</span>{% endif %}</td><td data-label="Labels">{% for label in client.keys("labels") %}<span class="pill"><span class="pill-k">{{ label }}</span><span class="pill-v">{{ client.at("labels").s(label) }}</span></span> {% endfor %}</td><td data-label="Methods">{% for method in client.strings("methods") %}<span class="tag">{{ method }}</span> {% endfor %}</td></tr>{% endfor %}
 </tbody></table></div>
 {{ m::pager(pager.previous, pager.next) }}
