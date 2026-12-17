@@ -1592,7 +1592,7 @@ async fn lose_the_primary_silently_and_fail_over_to(
 }
 
 /// `GetCall` of `call_id` through `node`.
-async fn read_call(
+pub(crate) async fn read_call(
     cluster: &Cluster,
     node: usize,
     call_id: ostrel_proto::identifiers::CallId,
@@ -1654,7 +1654,7 @@ async fn until_every_node_reads_the_replica(
 }
 
 /// How the call `call_id` ends for a caller that attaches to it now.
-async fn attached_ending(
+pub(crate) async fn attached_ending(
     client: &ostrel_sdk::Client,
     call_id: ostrel_proto::identifiers::CallId,
 ) -> Result<ostrel_sdk::Completion, Box<dyn std::error::Error>> {
@@ -1809,7 +1809,7 @@ async fn a_call_whose_writes_the_replica_never_got_is_unknown_to_get_call_and_at
 
 /// Two nodes on one command connection each, in `backend.redis.mode: sentinel`, over a primary and a replica that
 /// three Sentinels watch, with the replica in sync.
-async fn cluster_behind_sentinels() -> Result<Cluster, Box<dyn std::error::Error>> {
+pub(crate) async fn cluster_behind_sentinels() -> Result<Cluster, Box<dyn std::error::Error>> {
     let mut options = options(2);
     options.extra.redis_pool_size = Some(1);
     with_contracts(Cluster::start_behind_sentinels(options).await?).await
@@ -1881,9 +1881,14 @@ fn results_refused(cluster: &Cluster) -> usize {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_result_a_responder_reports_while_the_primary_is_lost_is_delivered_again_and_recorded_once_after_the_sentinels_promote_the_replica()
 -> Test {
+    a_result_reported_in_an_outage_is_recorded_once(Duration::from_secs(1)).await
+}
+
+/// The scenario of a result reported while the primary is lost, for Responders that heartbeat every `heartbeat`.
+pub(crate) async fn a_result_reported_in_an_outage_is_recorded_once(heartbeat: Duration) -> Test {
     let mut options = options(2);
     options.extra.redis_pool_size = Some(1);
-    options.timing.heartbeat_interval = Duration::from_secs(1);
+    options.timing.heartbeat_interval = heartbeat;
     let cluster = with_contracts(Cluster::start_behind_sentinels(options).await?).await?;
     let replica = cluster.replica.as_ref().ok_or("a replica")?;
     let sentinels = cluster.sentinels.as_ref().ok_or("Sentinels")?;
@@ -1926,11 +1931,11 @@ async fn a_result_a_responder_reports_while_the_primary_is_lost_is_delivered_aga
 
 // ---- clause 7: what a party is told while a node is still on connections to a primary Sentinel has replaced
 
-const POOL: u32 = 3;
+pub(crate) const POOL: u32 = 3;
 
 /// What a party asks a node for while the node still holds connections to the server a failover replaced.
 #[derive(Clone, Copy, Debug)]
-enum Probe {
+pub(crate) enum Probe {
     /// A new call, which the node admits before it answers anything.
     Invoke,
     /// The stream of a call the node holds.
@@ -1982,7 +1987,7 @@ async fn probed(
 /// answered. Every node holds one connection per slot of its pool, a connection that failed is replaced by itself,
 /// and every command takes the next slot: so at most `POOL` commands of a node fail, and after the first `POOL` all
 /// slots are replaced. Returns how each probe of each node was refused, in order.
-async fn probes_after_a_failover(
+pub(crate) async fn probes_after_a_failover(
     probe: Probe,
 ) -> Result<Vec<Vec<Option<String>>>, Box<dyn std::error::Error>> {
     let mut options = options(2);
