@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use std::time::Duration;
 
-use ostrel_backend::types::GroupLimits;
+use ostrel_backend::types::{GroupLimits, InstancePreference};
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::{self, GroupLimits as WireGroupLimits};
@@ -531,5 +532,42 @@ fn the_groups_an_invocation_can_be_claimed_from_follow_the_selection() {
     assert_eq!(
         GroupSelection::Preferred(vec![us.clone(), eu.clone()]).claimable_from(),
         Some([us, eu].as_slice())
+    );
+}
+
+fn snapshot_preferring(labels: &[(&str, &str)], wait_ms: u64) -> policy_snapshot::GroupSelection {
+    policy_snapshot::GroupSelection {
+        prefer_instance_labels: labels
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        prefer_instance_wait_ms: wait_ms,
+        ..policy_snapshot::GroupSelection::default()
+    }
+}
+
+#[test]
+fn a_snapshot_naming_labels_makes_an_instance_preference_with_its_wait() {
+    assert_eq!(
+        preference_of(&snapshot_preferring(
+            &[("zone", "b"), ("tier", "gold")],
+            2500
+        )),
+        Some(InstancePreference {
+            labels: BTreeMap::from([
+                ("tier".to_owned(), "gold".to_owned()),
+                ("zone".to_owned(), "b".to_owned()),
+            ]),
+            wait: Duration::from_millis(2500),
+        })
+    );
+}
+
+#[test]
+fn a_snapshot_naming_no_labels_or_no_wait_makes_no_preference() {
+    assert_eq!(preference_of(&snapshot_preferring(&[], 2500)), None);
+    assert_eq!(
+        preference_of(&snapshot_preferring(&[("zone", "b")], 0)),
+        None
     );
 }

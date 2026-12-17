@@ -2683,3 +2683,30 @@ mod retries {
         assert_eq!(node.retry_entry(), Some((entry, due_at)));
     }
 }
+
+#[tokio::test]
+async fn a_call_that_prefers_labels_is_queued_with_the_preference_and_one_that_does_not_is_queued_without()
+ {
+    let preference = ostrel_backend::types::InstancePreference {
+        labels: BTreeMap::from([("zone".to_owned(), "b".to_owned())]),
+        wait: Duration::from_secs(3),
+    };
+    for prefer in [Some(preference), None] {
+        let fixture = fixture(CREATE).await;
+        fixture
+            .backend
+            .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+        let admitted = AdmittedCall {
+            prefer: prefer.clone(),
+            ..fixture.admitted.clone()
+        };
+        let call = DispatchableCall::admitted(&admitted).expect("the call is dispatchable");
+
+        dispatcher(&fixture, first())
+            .dispatch(&call)
+            .await
+            .expect("the call is dispatched");
+
+        assert_eq!(fixture.backend.queue_preference(&call.call_id()), prefer);
+    }
+}

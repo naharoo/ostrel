@@ -7822,3 +7822,89 @@ async fn the_fake_answers_the_counts_it_was_given_and_fails_each_sampling_method
     ));
     assert_eq!(backend.cluster_counts().await.unwrap(), counts);
 }
+
+/// A call queued in `group` that prefers `wanted`, and a registration of the group that carries `own`.
+async fn queued_preferring(
+    backend: &FakeBackend,
+    group: &str,
+    wanted: &[(&str, &str)],
+    own: &[(&str, &str)],
+) -> (NewCall, Registration) {
+    let registration = Registration {
+        labels: own
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        ..registration(RegId::generate(), &session_id(), group, vec![create()], 4)
+    };
+    backend.register(registration.clone()).await.unwrap();
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                prefer: Some(ostrel_backend::types::InstancePreference {
+                    labels: wanted
+                        .iter()
+                        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                        .collect(),
+                    wait: Duration::from_secs(3),
+                }),
+                ..spec(group, call.deadline)
+            },
+        )
+        .await
+        .unwrap();
+    (call, registration)
+}
+
+#[tokio::test]
+async fn the_fake_keeps_a_preferring_invocation_from_a_registration_without_the_labels_for_the_wait_and_says_it_passed_over()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, elsewhere) =
+        queued_preferring(&backend, "eu", &[("zone", "b")], &[("zone", "a")]).await;
+    let claim_of = |id: &str| claim(elsewhere.reg_id, &elsewhere.session_id, id, 4);
+
+    let at_once = backend.claim_invocations(claim_of("c-1")).await.unwrap();
+    clock
+        .advance(Duration::from_secs(3) - Duration::from_micros(1))
+        .unwrap();
+    let just_before = backend.claim_invocations(claim_of("c-2")).await.unwrap();
+    clock.advance(Duration::from_micros(1)).unwrap();
+    let after = backend.claim_invocations(claim_of("c-3")).await.unwrap();
+
+    assert_eq!(
+        (
+            at_once.invocations.len(),
+            at_once.passed_over,
+            just_before.invocations.len(),
+            just_before.passed_over,
+            after.invocations.len(),
+            after.passed_over,
+        ),
+        (0, true, 0, true, 1, false)
+    );
+    assert_eq!(after.invocations[0].attempt_ref.call_id, call.call_id);
+}
+
+#[tokio::test]
+async fn the_fake_gives_a_preferring_invocation_at_once_to_a_registration_with_the_labels() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_call, matching) = queued_preferring(
+        &backend,
+        "eu",
+        &[("zone", "b")],
+        &[("zone", "b"), ("extra", "x")],
+    )
+    .await;
+
+    let claimed = backend
+        .claim_invocations(claim(matching.reg_id, &matching.session_id, "c-1", 4))
+        .await
+        .unwrap();
+
+    assert_eq!((claimed.invocations.len(), claimed.passed_over), (1, false));
+}

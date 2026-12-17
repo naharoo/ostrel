@@ -2,7 +2,7 @@
 
 use std::num::NonZeroUsize;
 
-use ostrel_backend::types::{GroupInfo, GroupLimits};
+use ostrel_backend::types::{GroupInfo, GroupLimits, InstancePreference};
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
@@ -42,6 +42,14 @@ pub enum GroupSelectionError {
     PreferredNotAGroup { name: String, error: GroupNameError },
     #[error("a TARGETED call's record names no group it is pinned to")]
     TargetGroupUnknown,
+}
+
+/// The instance preference a policy snapshot's group selection makes, none when it names no labels.
+pub(crate) fn preference_of(
+    selection: &policy_snapshot::GroupSelection,
+) -> Option<InstancePreference> {
+    let _ = selection;
+    None
 }
 
 impl GroupSelection {

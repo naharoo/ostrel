@@ -354,6 +354,8 @@ struct StoredCall {
     /// The Session the queued invocation avoids, and when it was queued, from which it is kept from that
     /// Session for [`AVOIDING`].
     queue_avoids: Option<(SessionId, Ts)>,
+    /// The instance preference the call was queued with, and when it was queued.
+    queue_prefers: Option<(ostrel_backend::types::InstancePreference, Ts)>,
     /// The groups whose queues held the invocation until its queue expiry and which moved it on.
     passed_over: Vec<GroupName>,
     /// The attempt a responder claimed; a call of the core loop has at most one.
@@ -1049,6 +1051,18 @@ impl FakeBackend {
     }
 
     /// The groups `members` answers for `op`, instead of the ones its live registrations make.
+    /// The instance preference the call was queued with, none for a call queued without one or not queued.
+    pub(crate) fn queue_preference(
+        &self,
+        call_id: &CallId,
+    ) -> Option<ostrel_backend::types::InstancePreference> {
+        self.state()
+            .admitted
+            .get(call_id)
+            .and_then(|stored| stored.queue_prefers.as_ref())
+            .map(|(prefer, _queued_at)| prefer.clone())
+    }
+
     pub(crate) fn set_members(&self, op: &OpId, groups: Vec<GroupInfo>) {
         self.state().members.insert(op.clone(), groups);
     }
@@ -1270,6 +1284,7 @@ impl FakeBackend {
                 result: None,
                 queued_in: None,
                 queue_avoids: None,
+                queue_prefers: None,
                 passed_over: Vec::new(),
                 attempt: None,
                 redeliveries: 0,
@@ -1820,6 +1835,7 @@ impl FakeBackend {
             .avoid_session
             .clone()
             .map(|session| (session, self.clock.now()));
+        stored.queue_prefers = spec.prefer.clone().map(|prefer| (prefer, self.clock.now()));
         stored.passed_over.clear();
         if let Target::Group { span_id, .. } | Target::Unassigned { span_id, .. } = &spec.target {
             stored.keep_span_id(&Branch::Unicast, spec.attempt, *span_id);
@@ -2556,6 +2572,7 @@ fn resolve_attempt_lost(
             stored.attempt = None;
             stored.queued_in = Some((group, *queue_expires_at));
             stored.queue_avoids = None;
+            stored.queue_prefers = None;
             stored.passed_over.clear();
             state.expiry.remove(&(
                 ExpiryKind::AttemptLease,
@@ -3733,7 +3750,16 @@ fn scan_queue(
                         && ostrel_backend::types::expires_at(*queued_at, AVOIDING)
                             .is_ok_and(|until| now < until)
                 });
-        if avoided {
+        let deferred = expires_at > now
+            && stored
+                .queue_prefers
+                .as_ref()
+                .is_some_and(|(prefer, queued_at)| {
+                    !prefer.prefers(&registration.labels)
+                        && ostrel_backend::types::expires_at(*queued_at, prefer.wait)
+                            .is_ok_and(|until| now < until)
+                });
+        if avoided || deferred {
             scan.passed_over = true;
             passed += 1;
         } else if expires_at > now {

@@ -5933,3 +5933,30 @@ async fn a_body_that_is_not_the_json_of_the_request_is_refused_before_anything_i
         assert_eq!(fixture.backend.admitted().len(), 0);
     }
 }
+
+#[tokio::test]
+async fn an_admitted_call_carries_the_instance_preference_of_its_op_and_one_of_an_op_without_it_carries_none()
+ {
+    let preferring = orders_contract_with(
+        "rpc Create(CreateOrder) returns (Order);",
+        "rpc Create(CreateOrder) returns (Order) { option (ostrel.op) = { group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } prefer_instance_wait: \"3s\" } }; }",
+    );
+    let mut with = keyed_fixture_of(&preferring, "Create", Vec::new()).await;
+    with.request.op = CREATE.to_owned();
+    let without = fixture().await;
+
+    let preferred = pipeline(&with).admit(with.request.clone()).await.unwrap();
+    let plain = pipeline(&without)
+        .admit(without.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        preferred.prefer,
+        Some(ostrel_backend::types::InstancePreference {
+            labels: BTreeMap::from([("zone".to_owned(), "b".to_owned())]),
+            wait: Duration::from_secs(3),
+        })
+    );
+    assert_eq!(plain.prefer, None);
+}

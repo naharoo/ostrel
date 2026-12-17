@@ -26,8 +26,8 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{
-    Admission, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber, SpanId,
-    StreamDirection,
+    Admission, DedupRecordState, DedupSpec, ForwardedToken, InstancePreference, NewCall,
+    RevisionNumber, SpanId, StreamDirection,
 };
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
@@ -168,6 +168,8 @@ pub struct AdmittedCall {
     pub deprecated: bool,
     /// How the group of the call is chosen, with the group a TARGETED op pinned it to.
     pub selection: GroupSelection,
+    /// The instance labels the call prefers its claimer to carry, none for a call that names none.
+    pub prefer: Option<InstancePreference>,
     /// How many attempts of the op each group may run at once, which group selection weighs.
     pub group_limits: GroupLimits,
     /// Whether the call this admission created is unicast or a Broadcast with its collect rule. A caller that
@@ -629,6 +631,7 @@ impl<'a> AdmissionPipeline<'a> {
             attached: matches!(waits_on, WaitsOn::Joined(_)),
             deprecated: op.deprecated,
             selection,
+            prefer: None,
             group_limits,
             plan,
             exchange_pattern: op.exchange_pattern,

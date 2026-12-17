@@ -1,8 +1,8 @@
 //! A call as the dispatch needs it, whichever way the dispatch was reached.
 
 use ostrel_backend::types::{
-    BranchRecord, CallRecord, CallState, CollectRule, GroupLimits, GroupLimitsError, SessionId,
-    pinned_group,
+    BranchRecord, CallRecord, CallState, CollectRule, GroupLimits, GroupLimitsError,
+    InstancePreference, SessionId, pinned_group,
 };
 use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupName, GroupNameError, OpId, OpIdError, Ts,
@@ -64,6 +64,7 @@ pub struct DispatchableCall {
     call_id: CallId,
     op: OpId,
     selection: GroupSelection,
+    prefer: Option<InstancePreference>,
     group_limits: GroupLimits,
     attempt: AttemptNumber,
     wait_until: Ts,
@@ -132,6 +133,7 @@ impl DispatchableCall {
             call_id: call.call_id,
             op: call.op.clone(),
             selection: call.selection.clone(),
+            prefer: call.prefer.clone(),
             group_limits: call.group_limits.clone(),
             attempt: AttemptNumber::FIRST,
             wait_until,
@@ -222,6 +224,7 @@ impl DispatchableCall {
             call_id,
             op,
             selection,
+            prefer: None,
             group_limits,
             attempt,
             wait_until: if first_attempt {
@@ -275,6 +278,11 @@ impl DispatchableCall {
 
     pub fn selection(&self) -> &GroupSelection {
         &self.selection
+    }
+
+    /// The instance labels the call prefers its claimer to carry, for a unicast call that names some.
+    pub fn prefer(&self) -> Option<&InstancePreference> {
+        self.prefer.as_ref()
     }
 
     /// How many attempts of the call's op each group may run at once, which selection weighs.

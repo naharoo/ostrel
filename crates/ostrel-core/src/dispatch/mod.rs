@@ -183,7 +183,7 @@ impl<'a> Dispatcher<'a> {
             return self.fail(call, PreClaimOutcome::Overloaded).await;
         };
         let spec = DispatchSpec {
-            prefer: None,
+            prefer: call.prefer().cloned(),
             target: Target::Group {
                 branch: call.branch(),
                 group: group.clone(),
