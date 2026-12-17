@@ -1018,6 +1018,10 @@ fn no_crate_names_a_permissive_constructor_or_the_embedded_entry_point_where_it_
 const SOCKET_OWNER: &str = "ostrel/src/node/serving.rs";
 const BIND_LOGGER: &str = "ostrel/src/node/start.rs";
 
+/// The login of `ostrel ctl` listens once, on a loopback port the system picks, to receive the code of an
+/// authorization code flow. It is the CLI's, not a port of a node, so it is the one other file that binds.
+const CLI_LOGIN_LISTENER: &str = "ostrel/src/ctl/login/pkce.rs";
+
 /// Whether `text` reaches `bound` or `Bound` of the module that holds them, however the `use` is written: on
 /// one line or several, in braces, renamed, or with a glob, or by a path in the code.
 fn imports_bound(text: &str) -> bool {
@@ -1096,6 +1100,7 @@ fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
             continue;
         }
         if relative != SOCKET_OWNER
+            && relative != CLI_LOGIN_LISTENER
             && let Some(name) = BINDING_NAMES.iter().find(|name| text.contains(**name))
         {
             offenders.push(format!("{relative}: binds a socket by `{name}`"));
@@ -1129,6 +1134,32 @@ fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
             "ostrel/src/node/mod.rs: binds a socket by `Listener::bind`".to_owned(),
             "ostrel-core/src/lib.rs: takes a port without logging it".to_owned(),
             "ostrel-edge-grpc/src/lib.rs: takes a port without logging it".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn the_login_of_the_cli_may_listen_on_loopback_and_no_other_file_of_the_cli_may_bind() {
+    let files = [
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0))",
+        ),
+        file(
+            "ostrel/src/ctl/run.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0))",
+        ),
+        file(
+            "ostrel/src/ctl/login/revoke.rs",
+            "use ostrel::node::serving::bound",
+        ),
+    ];
+
+    assert_eq!(
+        unlogged_binds_of(&files),
+        vec![
+            "ostrel/src/ctl/run.rs: binds a socket by `Listener::bind`".to_owned(),
+            "ostrel/src/ctl/login/revoke.rs: takes a port without logging it".to_owned(),
         ]
     );
 }
