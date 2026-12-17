@@ -107,6 +107,69 @@ async fn every_rpc_carries_the_client_s_access_token() -> Result<(), RpcFailed> 
     Ok(())
 }
 
+/// A token source whose first token comes at once and whose every later one takes `slow`.
+fn renewing_slowly(slow: Duration) -> TokenSource {
+    let issued = Arc::new(Mutex::new(0_u32));
+    TokenSource {
+        read_file: no_assertion(),
+        ask: Arc::new(move |_form| {
+            let issued = Arc::clone(&issued);
+            Box::pin(async move {
+                let count = {
+                    let mut count = issued.lock().expect("the test's own count");
+                    *count += 1;
+                    *count
+                };
+                if count > 1 {
+                    tokio::time::sleep(slow).await;
+                }
+                Ok(EndpointAnswer {
+                    status: 200,
+                    body: format!(r#"{{"access_token": "at-{count}", "expires_in": 900}}"#)
+                        .into_bytes(),
+                })
+            })
+        }),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_endpoint_that_is_slow_to_renew_a_refused_token_is_not_taken_for_a_node_that_does_not_answer()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unauthenticated, "the token expired"),
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), renewing_slowly(Duration::from_secs(30)));
+
+    gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await?;
+
+    assert_eq!(
+        fake.abandonments(),
+        0,
+        "the renewal took longer than the attempt bound, which counts what the node takes and not the token endpoint"
+    );
+    assert_eq!(fake.tokens(), vec!["at-1".to_owned(), "at-2".to_owned()]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_refused_unauthenticated_is_asked_again_with_a_token_that_was_slow_to_renew_and_no_connection_is_given_up()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(Vec::new()).reporting(vec![
+        Err((Code::Unauthenticated, "the token expired")),
+        Ok(CallStatus::default()),
+    ]);
+    let gateway = gateway(fake.rpcs(), renewing_slowly(Duration::from_secs(30)));
+
+    gateway.call_status(GetCallRequest::default()).await?;
+
+    assert_eq!(fake.abandonments(), 0);
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_rpc_the_gateway_answers_unauthenticated_runs_once_more_with_a_renewed_token()
 -> Result<(), RpcFailed> {
