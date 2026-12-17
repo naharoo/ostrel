@@ -785,6 +785,22 @@ fn preferring(labels: &[(&str, &str)], wait: Option<&str>) -> proto::OpOptions {
 }
 
 #[test]
+fn instance_labels_are_read_in_name_order_whatever_order_the_map_gives_them() {
+    let names = ["tier", "zone", "rack", "arch", "env", "os", "az", "kind"];
+    let layer =
+        op_layer(&preferring(&names.map(|name| (name, "v")), None)).expect("the labels are valid");
+
+    let read: Vec<&str> = layer
+        .group_selection_prefer_labels
+        .iter()
+        .map(|(name, _value)| name.as_str())
+        .collect();
+    let mut sorted = names;
+    sorted.sort_unstable();
+    assert_eq!(read, sorted);
+}
+
+#[test]
 fn an_instance_wait_that_is_not_a_duration_is_rejected() {
     assert_eq!(
         single_problem(&preferring(&[("zone", "b")], Some("soon"))),

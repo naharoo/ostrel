@@ -189,6 +189,16 @@ fn a_wait_set_without_labels_is_no_preference_and_breaks_nothing_even_on_a_broad
 }
 
 #[test]
+fn a_wait_set_without_labels_breaks_nothing_on_a_unicast_op_whatever_it_is() {
+    let mut policy = builtin_policy();
+    for wait in [ConfigDuration::ZERO, ConfigDuration::from_mins(5)] {
+        policy.group_selection.prefer_instance_wait = from_op(wait);
+
+        assert_eq!(create_violations(&policy), [], "{wait:?}");
+    }
+}
+
+#[test]
 fn a_wait_of_zero_or_above_a_minute_breaks_instance_preference_wait_and_the_bounds_pass() {
     let mut policy = preferring(&[("zone", "b")]);
     for (wait, message) in [
