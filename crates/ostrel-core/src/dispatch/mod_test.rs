@@ -2712,7 +2712,8 @@ async fn a_call_that_prefers_labels_is_queued_with_the_preference_and_one_that_d
 }
 
 #[tokio::test]
-async fn a_call_that_prefers_labels_is_queued_past_the_wait_of_its_preference_and_the_claim_grace() {
+async fn a_call_that_prefers_labels_is_queued_past_the_wait_of_its_preference_and_the_claim_grace()
+{
     for wait in [Duration::from_secs(3), Duration::from_secs(40)] {
         let (fixture, dispatched) = Box::pin(dispatched_after(
             vec![group("eu", 2, 4)],
@@ -2723,8 +2724,9 @@ async fn a_call_that_prefers_labels_is_queued_past_the_wait_of_its_preference_an
                     wait,
                 });
                 admitted.effective_timeout = Duration::from_hours(1);
-                admitted.deadline = Ts::try_from(admitted.admitted_at.unix_micros() + 3_600_000_000)
-                    .expect("the test instant is valid");
+                admitted.deadline =
+                    Ts::try_from(admitted.admitted_at.unix_micros() + 3_600_000_000)
+                        .expect("the test instant is valid");
             },
         ))
         .await;

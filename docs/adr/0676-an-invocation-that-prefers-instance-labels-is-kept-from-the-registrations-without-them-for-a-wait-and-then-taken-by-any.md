@@ -17,3 +17,7 @@ A registration declares instance labels ([ADR 0211](0211-a-registration-declares
 ## Consequences
 
 The matching logic was mutated on both adapters (the match inverted, all to any, the value ignored, the boundary < to <=, the deferral dropped, the skip not reported, only the first label read, a Broadcast or a branch allowed): each is killed by F417 to F420, and by the zone scenario on Redis through two nodes for the two that change what a real claim does. A preference never changes which group serves a call.
+
+## Amendment (2026-12-17)
+
+The queue expiry of a dispatch that carries a preference is counted from the end of its wait: `now + wait + claim_grace`, not `now + claim_grace`. A wait longer than the claim grace would otherwise let the invocation leave its queue (reselected, or `OVERLOADED`) before a registration that does not match was allowed to take it, which stranded the call the preference promises never to strand.
