@@ -14,3 +14,7 @@ Where the discovery document names a `device_authorization_endpoint` the device 
 ## Consequences
 
 A person who logs in on a machine with no browser has the printed address and no way to receive the code (the device grant remains where the issuer offers it); a local process that can reach the loopback port before the person's browser does can end a login but not complete one, since the state is unguessable.
+
+## Amendment (round F1)
+
+The loopback listener reads one request line of at most 8 KiB from a connection and gives each connection 10 seconds, so a local process that connects and sends nothing, or sends a line that never ends, delays the callback by at most that time and costs no memory beyond the limit; it still counts as one of the 20 stray requests the login tolerates.
