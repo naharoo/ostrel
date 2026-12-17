@@ -198,6 +198,8 @@ pub(crate) struct FakeGateway {
     pub(crate) followings: Mutex<Vec<(&'static str, Following)>>,
     links: Mutex<Vec<Link>>,
     abandons: std::sync::atomic::AtomicUsize,
+    /// How many of the next `Cancel`s and `GetCall`s are read and never answered.
+    silent_reads: std::sync::atomic::AtomicUsize,
     detachments: Mutex<Vec<Receiver<()>>>,
     streams: Mutex<VecDeque<StreamAnswer>>,
     stream_headers: Mutex<Vec<CallHeader>>,
@@ -276,6 +278,23 @@ impl FakeGateway {
     ) -> Arc<Self> {
         *self.statuses.lock().expect("the test's own statuses") = statuses.into();
         Arc::clone(self)
+    }
+
+    /// The next `count` `Cancel`s and `GetCall`s are asked of a node that never answers them.
+    pub(crate) fn silent_to_the_next_reads(self: &Arc<Self>, count: usize) -> Arc<Self> {
+        self.silent_reads
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+        Arc::clone(self)
+    }
+
+    fn goes_silent(&self) -> bool {
+        self.silent_reads
+            .fetch_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
     }
 
     pub(crate) fn headers(&self) -> Vec<CallHeader> {
@@ -381,6 +400,9 @@ impl FakeGateway {
                         .expect("the test's own cancels")
                         .push(request);
                     gateway.remember(&token);
+                    if gateway.goes_silent() {
+                        std::future::pending::<()>().await;
+                    }
                     gateway.status()
                 })
             }),
@@ -393,6 +415,9 @@ impl FakeGateway {
                         .expect("the test's own reads")
                         .push(request);
                     gateway.remember(&token);
+                    if gateway.goes_silent() {
+                        std::future::pending::<()>().await;
+                    }
                     gateway.status()
                 })
             }),

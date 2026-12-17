@@ -1226,6 +1226,72 @@ async fn a_keyed_call_whose_resubmission_is_never_answered_ends_with_its_timeout
     assert_eq!(fake.headers().len(), 2);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_first_submission_no_node_answers_is_submitted_again_on_a_fresh_connection_and_served_once()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverAnswers,
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+    let started = Instant::now();
+
+    let completion = client.call(keyed()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    assert_eq!(fake.headers().len(), 2);
+    assert_eq!(
+        fake.abandonments(),
+        1,
+        "the connection that never answered is given up, and the resubmission takes a new one"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(10),
+        "the first submission was given up at the attempt bound"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_submitted_again_after_any_break_takes_a_fresh_connection() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+
+    client(&fake, issuing()).call(keyed()).await;
+
+    assert_eq!(fake.abandonments(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unkeyed_call_whose_first_submission_no_node_answers_ends_unavailable_unknown_and_is_never_submitted_again()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverAnswers,
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"twice!"),
+        ]),
+    ]);
+    let started = Instant::now();
+
+    let failure = client(&fake, issuing())
+        .start(create())
+        .await
+        .expect_err("no node answered");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(fake.headers().len(), 1);
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+}
+
 fn delayed(millis: u64, answer: Answer) -> Answer {
     Answer::Delayed(Duration::from_millis(millis), Box::new(answer))
 }
