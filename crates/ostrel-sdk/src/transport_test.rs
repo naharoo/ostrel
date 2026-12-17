@@ -2075,6 +2075,7 @@ fn dialer(endpoint: &str, authority: Option<&[u8]>) -> Dialer {
         Duration::from_secs(5),
         Runner::tokio(),
     )
+    .expect("a dialer")
 }
 
 #[tokio::test]
@@ -2163,11 +2164,12 @@ async fn a_dialer_gives_up_on_a_node_that_accepts_and_never_speaks_after_the_con
         std::future::pending::<()>().await;
     });
     let dialer = Dialer::new(
-        &format!("http://{address}").parse().expect("an endpoint"),
-        None,
+        &format!("https://{address}").parse().expect("an endpoint"),
+        Some(client_config(Some(self_signed().as_bytes())).expect("a configuration")),
         Duration::from_millis(50),
         Runner::tokio(),
-    );
+    )
+    .expect("a dialer");
 
     let refused = crate::test_support::within_real_time("the dial", dialer.dial())
         .await
