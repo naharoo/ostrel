@@ -266,6 +266,21 @@ fn scope(policy: &EffectiveOpPolicy, caller: &Caller) -> Result<String, Rejectio
 }
 
 #[test]
+fn the_scope_expression_of_an_op_is_compiled_once_however_many_calls_resolve_it() {
+    let compiler = cel_compiler();
+    let mut policy = cluster_policy();
+    policy.idempotency.scope = Sourced::new(CelExpression::new("tenant"), SourceLayer::Op);
+    policy.idempotency.key_source = Sourced::new(Some(IdempotencyKeySource::Header), SourceLayer::Op);
+    let caller = caller("orders-app", "acme");
+
+    for _ in 0..3 {
+        resolve_scope(&policy, &caller, &create(), &compiler).unwrap();
+    }
+
+    assert_eq!(compiler.compilations(), 1);
+}
+
+#[test]
 fn a_non_idempotent_op_scopes_calls_by_tenant_else_client_with_the_default_expression() {
     let mut policy = cluster_policy();
     policy.idempotency.scope = Sourced::new(CelExpression::new("'ignored'"), SourceLayer::Op);

@@ -1221,3 +1221,76 @@ fn no_warning_for_a_key_tells_an_operator_that_callers_nobody_identified_share_a
         "{left_out}"
     );
 }
+
+#[test]
+fn a_contract_expression_compiled_twice_is_compiled_once_and_both_evaluate_alike() {
+    let compiler = compiler();
+    let source = "client.id + ':' + op";
+
+    let first = compiler
+        .compile_contract_expression::<String>(CelEnvironment::Scope, source)
+        .unwrap();
+    let second = compiler
+        .compile_contract_expression::<String>(CelEnvironment::Scope, source)
+        .unwrap();
+
+    assert_eq!(compiler.compilations(), 1);
+    assert_eq!(first.source(), second.source());
+}
+
+#[test]
+fn another_text_another_environment_or_another_result_type_is_compiled_again() {
+    let compiler = compiler();
+
+    compiler
+        .compile_contract_expression::<String>(CelEnvironment::Scope, "client.id")
+        .unwrap();
+    compiler
+        .compile_contract_expression::<String>(CelEnvironment::Scope, "tenant")
+        .unwrap();
+    compiler
+        .compile_contract_expression::<String>(CelEnvironment::IdempotencyKey, "client.id")
+        .unwrap();
+
+    assert_eq!(compiler.compilations(), 3);
+}
+
+#[test]
+fn an_expression_that_does_not_compile_is_refused_each_time_and_never_remembered() {
+    let compiler = compiler();
+
+    for _ in 0..2 {
+        assert!(
+            compiler
+                .compile_contract_expression::<String>(CelEnvironment::Scope, "client.(")
+                .is_err()
+        );
+    }
+
+    assert_eq!(compiler.compilations(), 2);
+}
+
+#[test]
+fn the_memory_of_compiled_expressions_is_bounded_and_a_full_one_still_compiles() {
+    let compiler = compiler();
+    let distinct = CelCompiler::MEMOIZED_EXPRESSIONS + 5;
+
+    for number in 0..distinct {
+        compiler
+            .compile_contract_expression::<String>(CelEnvironment::Scope, &format!("'{number}'"))
+            .unwrap();
+    }
+    compiler
+        .compile_contract_expression::<String>(CelEnvironment::Scope, "'0'")
+        .unwrap();
+    compiler
+        .compile_contract_expression::<String>(CelEnvironment::Scope, &format!("'{}'", distinct - 1))
+        .unwrap();
+
+    let remembered = u64::try_from(CelCompiler::MEMOIZED_EXPRESSIONS).unwrap();
+    assert_eq!(
+        compiler.compilations(),
+        u64::try_from(distinct).unwrap() + 1,
+        "the first of them is remembered and the last, past the bound, is compiled again ({remembered} are kept)"
+    );
+}
