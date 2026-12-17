@@ -1063,6 +1063,10 @@ const BINDING_NAMES: [&str; 12] = [
     "nix::sys::socket",
 ];
 
+/// The one file that names `socket2` to set the keepalive of the connections the node opens to Redis, which binds
+/// no port: any other binding name in it is still an offence.
+const SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS: &str = "ostrel-backend-redis/src/settings.rs";
+
 /// The crates the `ostrel` binary links, directly or through another, which could bind a port. Every crate
 /// the workspace holds is either here or in `NOT_LINKED_BY_THE_NODE`, so a new crate must be placed.
 const LINKED_BY_THE_NODE: [&str; 13] = [
@@ -1109,8 +1113,11 @@ fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
         {
             continue;
         }
+        let options_only = relative == SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS;
         if relative != SOCKET_OWNER
-            && let Some(name) = BINDING_NAMES.iter().find(|name| text.contains(**name))
+            && let Some(name) = BINDING_NAMES
+                .iter()
+                .find(|name| text.contains(**name) && !(options_only && **name == "socket2"))
         {
             offenders.push(format!("{relative}: binds a socket by `{name}`"));
         }
@@ -1119,6 +1126,32 @@ fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
         }
     }
     offenders
+}
+
+#[test]
+fn the_file_that_sets_the_options_of_redis_connections_may_name_socket2_and_nothing_that_binds() {
+    let files = [
+        file(
+            SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS,
+            "use redis::io::tcp::socket2::TcpKeepalive;",
+        ),
+        file("ostrel-backend-redis/src/other.rs", "use socket2::Socket;"),
+    ];
+    assert_eq!(
+        unlogged_binds_of(&files),
+        vec!["ostrel-backend-redis/src/other.rs: binds a socket by `socket2`".to_owned()]
+    );
+
+    let binding = [file(
+        SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS,
+        "use socket2::Socket; TcpSocket::new_v4()",
+    )];
+    assert_eq!(
+        unlogged_binds_of(&binding),
+        vec![format!(
+            "{SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS}: binds a socket by `TcpSocket`"
+        )]
+    );
 }
 
 #[test]
