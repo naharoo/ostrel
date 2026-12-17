@@ -514,6 +514,8 @@ pub use instance_preference::{
     f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_invalid_and_writes_nothing,
     f422_an_invocation_the_backend_queues_again_for_a_redelivery_keeps_the_instance_preference_it_was_dispatched_with,
     f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_is_beyond_the_time_range_is_invalid_and_writes_nothing,
+    f427_a_reselected_invocation_keeps_the_instance_preference_it_was_dispatched_with_counted_from_the_reselection,
+    f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_dispatched_with_so_its_redelivery_is_claimable_at_once,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -1058,6 +1060,8 @@ macro_rules! run_conformance {
             f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_invalid_and_writes_nothing,
             f422_an_invocation_the_backend_queues_again_for_a_redelivery_keeps_the_instance_preference_it_was_dispatched_with,
             f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_is_beyond_the_time_range_is_invalid_and_writes_nothing,
+            f427_a_reselected_invocation_keeps_the_instance_preference_it_was_dispatched_with_counted_from_the_reselection,
+            f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_dispatched_with_so_its_redelivery_is_claimable_at_once,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

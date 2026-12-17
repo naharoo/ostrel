@@ -17,7 +17,7 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    CallState, Claimed, CollectRule, DispatchSpec, InstancePreference, NewCall, Registration,
+    CallState, Claimed, CollectRule, DispatchSpec, InstancePreference, NewCall, Next, Registration,
     Target, Transition,
 };
 use crate::{Backend, BackendError};
@@ -361,6 +361,136 @@ pub async fn f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_i
     assert!(
         matches!(allowed, Transition::Applied(_)),
         "a whole wait is applied: {allowed:?}"
+    );
+    Ok(())
+}
+
+pub async fn f427_a_reselected_invocation_keeps_the_instance_preference_it_was_dispatched_with_counted_from_the_reselection<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = new_call(&create(), conformance_start());
+    backend.admit(call.clone()).await?;
+    let expiry = super::reselection::first_expiry();
+    let queued = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                prefer: Some(preferring(&[("zone", "b")])),
+                ..dispatch_to(&group(GROUP), expiry)
+            },
+        )
+        .await?;
+    assert!(matches!(queued, Transition::Applied(_)), "{queued:?}");
+    let elsewhere = Registration {
+        labels: labels(&[("zone", "a")]),
+        ..registration(
+            &session("zone-a-of-the-other-group"),
+            NodeId::generate(),
+            &group("other"),
+            &[create()],
+        )
+    };
+    backend.register(elsewhere.clone()).await?;
+
+    fixture.clock().set(expiry)?;
+    let reselected = backend
+        .resolve(super::reselection::reselect(
+            super::reselection::first_attempt(call.call_id),
+            "other",
+            later(expiry, Duration::from_secs(10)),
+        ))
+        .await?;
+    assert!(
+        matches!(reselected, Transition::Applied(_)),
+        "{reselected:?}"
+    );
+
+    let at_once = claim_all(backend, &elsewhere, "at-once").await?;
+    assert_eq!(
+        (refs(&at_once), at_once.passed_over),
+        (Vec::new(), true),
+        "the reselected invocation still prefers zone b, so zone a passes it over"
+    );
+    fixture
+        .clock()
+        .set(earlier(later(expiry, WAIT), ONE_MICROSECOND))?;
+    let just_before = claim_all(backend, &elsewhere, "just-before").await?;
+    assert_eq!(
+        (refs(&just_before), just_before.passed_over),
+        (Vec::new(), true),
+        "the wait is counted from the reselection and not from the first dispatch"
+    );
+    fixture.clock().set(later(expiry, WAIT))?;
+    let after = claim_all(backend, &elsewhere, "after").await?;
+    assert_eq!(
+        (refs(&after), after.passed_over),
+        (vec![unicast_attempt(call.call_id, 1)], false),
+        "zone a takes it once the wait has passed since the reselection"
+    );
+    Ok(())
+}
+
+pub async fn f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_dispatched_with_so_its_redelivery_is_claimable_at_once<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = queue_preferring(backend, Some(preferring(&[("zone", "b")]))).await?;
+    let matching = labelled(backend, "zone-b", &[("zone", "b")]).await?;
+    let elsewhere = labelled(backend, "zone-a", &[("zone", "a")]).await?;
+    let first = claim_one(backend, &matching, "first", SHORT_LEASE).await?;
+    assert_eq!(
+        first.map(|invocation| invocation.attempt_ref),
+        Some(unicast_attempt(call.call_id, 1))
+    );
+    let retry_at = later(conformance_start(), Duration::from_secs(1));
+    drop(
+        backend
+            .complete(
+                &unicast_attempt(call.call_id, 1),
+                super::scenarios::app_error(true),
+                Next::RetryAt(retry_at),
+            )
+            .await?,
+    );
+    fixture.clock().set(retry_at)?;
+    let retried = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                attempt: super::retrying::number(2),
+                ..dispatch_to(&group(GROUP), call.deadline)
+            },
+        )
+        .await?;
+    assert!(matches!(retried, Transition::Applied(_)), "{retried:?}");
+    let second = claim_one(backend, &matching, "second", SHORT_LEASE).await?;
+    assert_eq!(
+        second.map(|invocation| invocation.attempt_ref),
+        Some(unicast_attempt(call.call_id, 2)),
+        "the retry, dispatched with no preference, goes to the registration that asked first"
+    );
+    let lease_ends = later(retry_at, SHORT_LEASE);
+    fixture.clock().set(lease_ends)?;
+    let lost = backend
+        .resolve(lost(
+            &unicast_attempt(call.call_id, 2),
+            redelivery_until(call.deadline),
+        ))
+        .await?;
+    assert!(matches!(lost, Transition::Applied(_)), "{lost:?}");
+
+    let taken = claim_all(backend, &elsewhere, "elsewhere").await?;
+    assert_eq!(
+        (taken.invocations.len(), taken.passed_over),
+        (1, false),
+        "the redelivery carries no preference, because the dispatch before it carried none: zone a takes it at once"
     );
     Ok(())
 }

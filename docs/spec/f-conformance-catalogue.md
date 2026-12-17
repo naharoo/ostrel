@@ -255,3 +255,7 @@ F424 a sweep deletes no more than its batch of expired and `IN_FLIGHT` records t
 F425 a deletion removes the index entries of calls that are gone as it reads them: the calls in flight of an op whose three calls were lost no longer count them once the contract that declares it is deleted.
 
 F426 a record a sweep looked at while its call lived is deleted by a later sweep once the call is lost: looking at a live call's `IN_FLIGHT` record neither deletes nor forgets it.
+
+F427 a reselected invocation keeps the instance preference it was dispatched with, its wait counted from the reselection: a registration of the group it landed in without the preferred labels passes it over until the wait has passed since the reselection.
+
+F428 a dispatch without a preference clears the one the call was dispatched with: the redelivery that follows it carries none and is claimable at once by a registration without the labels the first dispatch preferred.
