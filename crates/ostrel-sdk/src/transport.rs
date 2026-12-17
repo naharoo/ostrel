@@ -21,7 +21,7 @@ use tonic::metadata::MetadataValue;
 use tonic::{Request, Status};
 
 use crate::bounds::Bounds;
-use crate::channel::{Dialer, OwnedChannel, Runner, client_config};
+use crate::channel::{Dialer, Generation, OwnedChannel, Runner, client_config};
 use crate::client::{
     BROADCAST_CAPABILITIES, CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
     STREAM_CAPABILITIES,
@@ -124,8 +124,8 @@ impl Current {
 
     /// Gives the connection the rpcs share up: the rpcs that start from now on make a new one, to whatever node
     /// the endpoint resolves to then.
-    fn abandon_connection(&self) {
-        self.parts().shared.give_up();
+    fn abandon_connection(&self, failed: Option<Generation>) {
+        self.parts().shared.give_up(failed);
     }
 
     fn channel(&self) -> OwnedChannel {
@@ -327,7 +327,7 @@ impl Connection {
                     Ok(answer.into_inner())
                 })
             }),
-            abandon: Arc::new(move || abandoning.abandon_connection()),
+            abandon: Arc::new(move |failed| abandoning.abandon_connection(failed)),
             session: Arc::new(move |hello, token| {
                 let mut client = gateway_client(sessioning.channel(), sessioning.decoding_limit);
                 Box::pin(async move {

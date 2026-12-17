@@ -18,6 +18,7 @@ use crate::rpc_code::RpcCode;
 
 use crate::backoff::ReconnectBackoff;
 use crate::bounds::Bounds;
+use crate::channel::{Generation, Probe};
 use crate::conversation::{Conversation, ServerFrames};
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::resubmission::proves_never_written;
@@ -98,7 +99,7 @@ pub(crate) struct GatewayRpcs {
     pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
     pub(crate) session: Rpc<SessionClientFrame, SessionStream>,
     /// Gives the connection every rpc shares up: the rpcs that start after it use a new one.
-    pub(crate) abandon: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) abandon: Arc<dyn Fn(Option<Generation>) + Send + Sync>,
 }
 
 /// The server frames of a responder's `Session`.
@@ -262,19 +263,64 @@ impl Gateway {
     ) -> Result<Conversation, Attempt> {
         self.token().await.map_err(Attempt::NoToken)?;
         let bound = self.bound_by(header.timeout);
-        match self
-            .time
-            .timeout(
-                waits::RPC_ATTEMPT,
-                bound,
-                self.invoke_on(header, following, link, renewed),
-            )
-            .await
-        {
-            Ok(answered) => answered,
-            Err(_elapsed) => {
-                self.abandon_connection();
-                Err(Attempt::Silent)
+        self.asked_within(
+            bound,
+            &|token| (self.rpcs.invoke)(header.clone(), token, following, link),
+            renewed,
+        )
+        .await
+    }
+
+    /// One asking of an rpc, given up when no node answers it within `bound`, counted from the moment the rpc has
+    /// a connection to be sent on: a node that does not accept the connection is the connection attempt's to
+    /// bound, which proves the request was never written, and a request that waits behind another's dial waits
+    /// for it. A token the gateway refused is renewed before the asking is made again, and the renewal is the
+    /// token endpoint's to bound, not this bound's.
+    async fn asked_within<Answer, Start, Running>(
+        &self,
+        bound: Duration,
+        start: &Start,
+        renewed: &mut bool,
+    ) -> Result<Answer, Attempt>
+    where
+        Start: Fn(AccessToken) -> Running,
+        Running: Future<Output = Result<Answer, Status>>,
+    {
+        loop {
+            let token = self.token().await.map_err(Attempt::NoToken)?;
+            let asked = self.timed(bound, async { start(token).await }).await;
+            match asked {
+                Ok(Err(status)) if status.code() == Code::Unauthenticated && !*renewed => {
+                    *renewed = true;
+                    self.renew_token();
+                    self.token().await.map_err(Attempt::NoToken)?;
+                }
+                Ok(answered) => return answered.map_err(Attempt::Refused),
+                Err(_elapsed) => return Err(Attempt::Silent),
+            }
+        }
+    }
+
+    /// `asking`, given up with the connection it was sent on when `bound` has passed since it waited for no
+    /// connection.
+    async fn timed<Answer>(
+        &self,
+        bound: Duration,
+        asking: impl Future<Output = Answer>,
+    ) -> Result<Answer, crate::time::Elapsed> {
+        let probe = Probe::new();
+        let watched = probe.watching(asking);
+        tokio::pin!(watched);
+        let elapsed = async {
+            probe.until_connected().await;
+            self.time.sleep(waits::RPC_ATTEMPT, bound).await;
+        };
+        tokio::select! {
+            biased;
+            answered = &mut watched => Ok(answered),
+            () = elapsed => {
+                (self.rpcs.abandon)(probe.connection());
+                Err(crate::time::Elapsed)
             }
         }
     }
@@ -286,20 +332,6 @@ impl Gateway {
             .map_or(self.bounds.attempt, |timeout| {
                 timeout.min(self.bounds.attempt)
             })
-    }
-
-    async fn invoke_on(
-        &self,
-        header: CallHeader,
-        following: Following,
-        link: Link,
-        renewed: &mut bool,
-    ) -> Result<Conversation, Attempt> {
-        self.attempt(
-            |token| (self.rpcs.invoke)(header.clone(), token, following, link),
-            renewed,
-        )
-        .await
     }
 
     /// `header` with its timeout cut to what is left of it after `spent`, or nothing once none is left. The
@@ -336,9 +368,9 @@ impl Gateway {
             .map_err(RpcFailed::NoToken)
     }
 
-    /// Gives up the connection the rpcs share, which an attempt that was never answered used.
+    /// Gives up the connection the rpcs share, which a stream that broke ran on, as far as the sdk can tell which.
     pub(crate) fn abandon_connection(&self) {
-        (self.rpcs.abandon)();
+        (self.rpcs.abandon)(None);
     }
 
     /// Opens an `Attach` stream on the call the header names.
@@ -396,16 +428,11 @@ impl Gateway {
         let mut renewed = false;
         for _asking in 0..READ_ASKINGS {
             match self
-                .time
-                .timeout(
-                    waits::RPC_ATTEMPT,
-                    self.bounds.attempt,
-                    self.attempt(&start, &mut renewed),
-                )
+                .asked_within(self.bounds.attempt, &start, &mut renewed)
                 .await
             {
-                Ok(answered) => return answered.map_err(Attempt::failed),
-                Err(_elapsed) => self.abandon_connection(),
+                Err(Attempt::Silent) => {}
+                answered => return answered.map_err(Attempt::failed),
             }
         }
         Err(Attempt::Silent.failed())

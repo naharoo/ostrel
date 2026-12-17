@@ -160,7 +160,12 @@ async fn a_read_refused_unauthenticated_is_asked_again_with_a_token_that_was_slo
 -> Result<(), RpcFailed> {
     let fake = FakeGateway::answering(Vec::new()).reporting(vec![
         Err((Code::Unauthenticated, "the token expired")),
-        Ok(CallStatus::default()),
+        Ok(CallStatus {
+            call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            state: CallState::Completed.into(),
+            ..CallStatus::default()
+        }),
     ]);
     let gateway = gateway(fake.rpcs(), renewing_slowly(Duration::from_secs(30)));
 

@@ -3,6 +3,7 @@
 use std::error::Error;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -52,12 +53,24 @@ where
 
 /// What failed before a byte of a request was written: the request may be sent again, on any connection, without
 /// the node having run it.
-#[derive(Debug, thiserror::Error)]
-#[error("the request was never written: {message}")]
+#[derive(Debug, Clone)]
 pub(crate) struct Unwritten {
     message: String,
-    #[source]
-    cause: Option<Box<dyn Error + Send + Sync>>,
+    cause: Option<Arc<dyn Error + Send + Sync>>,
+}
+
+impl std::fmt::Display for Unwritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the request was never written: {}", self.message)
+    }
+}
+
+impl Error for Unwritten {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.cause
+            .as_deref()
+            .map(|cause| cause as &(dyn Error + 'static))
+    }
 }
 
 impl Unwritten {
@@ -79,7 +92,7 @@ impl Unwritten {
     fn of(reason: &str, cause: impl Error + Send + Sync + 'static) -> Self {
         Self {
             message: format!("{reason}: {cause}"),
-            cause: Some(Box::new(cause)),
+            cause: Some(Arc::new(cause)),
         }
     }
 }
@@ -272,36 +285,163 @@ pub(crate) struct OwnedChannel {
     pool: Arc<Pool>,
 }
 
+/// Which connection of a channel a request was sent on: a connection that was given up and one made after it are
+/// never the same, however alike their nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Generation(u64);
+
+/// The generation the next connection made by any channel is given, so that a connection of one channel is never
+/// taken for one of another.
+static GENERATIONS: AtomicU64 = AtomicU64::new(0);
+
 struct Pool {
     dialer: Dialer,
-    held: Mutex<Option<Sender>>,
+    held: Mutex<Option<(Generation, Sender)>>,
     /// Held while a connection is made, so that requests that start together wait for one dial.
     dialing: tokio::sync::Mutex<()>,
+    /// How many dials ended, and how the last one did if it failed: a request that waited for a dial that failed
+    /// takes its failure and does not dial again, so that those that start together against a node that does not
+    /// answer wait one bound between them and not one each.
+    dials: Mutex<Dials>,
+}
+
+#[derive(Default)]
+struct Dials {
+    ended: u64,
+    failed: Option<Unwritten>,
 }
 
 impl Pool {
-    fn held(&self) -> MutexGuard<'_, Option<Sender>> {
+    fn held(&self) -> MutexGuard<'_, Option<(Generation, Sender)>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn live(&self) -> Option<Sender> {
-        self.held()
-            .as_ref()
-            .filter(|sender| !sender.is_closed())
-            .cloned()
+    fn dials(&self) -> MutexGuard<'_, Dials> {
+        self.dials.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn sender(&self) -> Result<Sender, Unwritten> {
-        if let Some(sender) = self.live() {
-            return Ok(sender);
+    fn live(&self) -> Option<(Sender, Generation)> {
+        self.held()
+            .as_ref()
+            .filter(|(_generation, sender)| !sender.is_closed())
+            .map(|(generation, sender)| (sender.clone(), *generation))
+    }
+
+    async fn sender(&self) -> Result<(Sender, Generation), Unwritten> {
+        if let Some(live) = self.live() {
+            return Ok(live);
         }
-        let _dialing = self.dialing.lock().await;
-        if let Some(sender) = self.live() {
-            return Ok(sender);
+        let _dialing = Probe::dialing();
+        let seen = self.dials().ended;
+        let _turn = self.dialing.lock().await;
+        if let Some(live) = self.live() {
+            return Ok(live);
         }
-        let sender = self.dialer.dial().await?;
-        *self.held() = Some(sender.clone());
-        Ok(sender)
+        if let Some(failure) = self.failure_after(seen) {
+            return Err(failure);
+        }
+        match self.dialer.dial().await {
+            Ok(sender) => {
+                let generation = Generation(GENERATIONS.fetch_add(1, Ordering::SeqCst));
+                *self.held() = Some((generation, sender.clone()));
+                let mut dials = self.dials();
+                dials.ended += 1;
+                dials.failed = None;
+                Ok((sender, generation))
+            }
+            Err(failure) => {
+                let mut dials = self.dials();
+                dials.ended += 1;
+                dials.failed = Some(failure.clone());
+                Err(failure)
+            }
+        }
+    }
+
+    /// The failure of a dial that ended after `seen` dials had, if the last one failed.
+    fn failure_after(&self, seen: u64) -> Option<Unwritten> {
+        let dials = self.dials();
+        (dials.ended > seen).then(|| dials.failed.clone()).flatten()
+    }
+}
+
+tokio::task_local! {
+    static PROBE: Arc<Probe>;
+}
+
+/// What the gateway learns of an rpc from the channel it runs on: whether it still waits for a connection, which
+/// the bound of an attempt does not count, and which connection it was sent on, which is the one to give up if the
+/// node never answers it.
+#[derive(Default)]
+pub(crate) struct Probe {
+    dialing: AtomicUsize,
+    changed: tokio::sync::Notify,
+    connection: Mutex<Option<Generation>>,
+}
+
+/// An rpc that waits for a connection, until it is dropped.
+pub(crate) struct Dialing(Option<Arc<Probe>>);
+
+impl Drop for Dialing {
+    fn drop(&mut self) {
+        if let Some(probe) = &self.0 {
+            probe.dialing.fetch_sub(1, Ordering::SeqCst);
+            probe.changed.notify_waiters();
+        }
+    }
+}
+
+impl Probe {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// `rpc`, which reports to this probe whatever channel it runs on.
+    pub(crate) async fn watching<F: Future>(self: &Arc<Self>, rpc: F) -> F::Output {
+        PROBE.scope(Arc::clone(self), rpc).await
+    }
+
+    /// The probe of the rpc that is running, which an rpc outside any probe has none of.
+    fn current() -> Option<Arc<Self>> {
+        PROBE.try_with(Arc::clone).ok()
+    }
+
+    fn dialing() -> Dialing {
+        let probe = Self::current();
+        if let Some(probe) = &probe {
+            probe.dialing.fetch_add(1, Ordering::SeqCst);
+        }
+        Dialing(probe)
+    }
+
+    fn sent_on(generation: Generation) {
+        if let Some(probe) = Self::current() {
+            *probe
+                .connection
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(generation);
+        }
+    }
+
+    /// Resolves once the rpc waits for no connection: at once for one that waited for none.
+    pub(crate) async fn until_connected(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.dialing.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// The connection the rpc was sent on, if it was sent.
+    pub(crate) fn connection(&self) -> Option<Generation> {
+        *self
+            .connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -314,7 +454,8 @@ impl Pool {
             .dialer
             .addressed(request)
             .map_err(Unwritten::into_failure)?;
-        let mut sender = self.sender().await.map_err(Unwritten::into_failure)?;
+        let (mut sender, generation) = self.sender().await.map_err(Unwritten::into_failure)?;
+        Probe::sent_on(generation);
         sender.ready().await.map_err(|error| {
             Unwritten::of("the connection closed before the request was sent", error).into_failure()
         })?;
@@ -337,6 +478,7 @@ impl OwnedChannel {
                 dialer,
                 held: Mutex::new(None),
                 dialing: tokio::sync::Mutex::new(()),
+                dials: Mutex::new(Dials::default()),
             }),
         }
     }
@@ -347,10 +489,17 @@ impl OwnedChannel {
         Self::new(self.pool.dialer.clone())
     }
 
-    /// Gives the connection the requests share up: the requests that start after it make a new one, and those
-    /// open on the old one go on over it.
-    pub(crate) fn give_up(&self) {
-        *self.pool.held() = None;
+    /// Gives up the connection the requests share, if `failed` is it or says nothing of which one failed: the
+    /// requests that start after it make a new one, and those open on the old one go on over it. A connection
+    /// made since `failed` was sent on is not the one that failed and is kept.
+    pub(crate) fn give_up(&self, failed: Option<Generation>) {
+        let mut held = self.pool.held();
+        if failed.is_none_or(|failed| {
+            held.as_ref()
+                .is_some_and(|(generation, _sender)| *generation == failed)
+        }) {
+            *held = None;
+        }
     }
 
     /// Whether the channel holds a connection that is not known to be closed.

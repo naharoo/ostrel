@@ -16,3 +16,7 @@ The SDK waited for a node by constants: 10 s to connect, 10 s for an attempt to 
 ## Consequences
 
 A node that takes more than the attempt bound to answer an `Invoke` (a long admission) is given up and, for a keyed call, submitted again, which attaches to the call it may have admitted. A call whose timeout is shorter than the bound ends at its deadline, as before. Tests that measured the window of resubmission with answers delayed past 10 s now run on clients whose attempt bound is an hour.
+
+## Amendment (2026-12-17)
+
+The attempt bound is counted from the moment the rpc has a connection to be sent on, not from the moment it starts: a dial, and a wait behind another request's dial, is the connection attempt's to bound, and one that runs out ends the request as never written, which a keyed or unkeyed call is submitted again after on a fresh connection. A token the gateway refused is renewed outside the bound, and the asking is made again within a bound of its own; so the token is fetched outside the bound for the first token and for a renewal alike. The connection an attempt that was never answered gives up is the one the attempt was sent on: a connection made since is kept. Requests that wait for a dial that fails take its failure and do not dial again, so that they wait one connect bound between them. The silence of a node is a variant of its own (`NoNodeAnswered`), never a message a node could repeat.

@@ -16,3 +16,7 @@ What the sdk does with the proof is unchanged: the `Invoke` is sent once more on
 ## Consequences
 
 A call started as its connection closes no longer ends `UNAVAILABLE` for the caller to decide: it is served. A connection that breaks after `hyper` took the request is still ambiguous and still ends as before.
+
+## Amendment (2026-12-17)
+
+"Passed its bound" means the bound of the connection attempt. The bound of an attempt counts from the moment the request has a connection (see [ADR 0627](0627-the-bounds-of-a-client-are-settings-and-a-first-rpc-a-node-does-not-answer-is-bounded.md)), so a dial never ends a request as silence: it ends it as unwritten, whichever of the two bounds is the shorter.

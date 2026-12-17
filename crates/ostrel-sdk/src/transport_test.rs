@@ -663,7 +663,7 @@ async fn every_rpc_shares_one_connection_until_the_sdk_gives_it_up_and_the_next_
         "two attaches on one connection"
     );
 
-    (rpcs.abandon)();
+    (rpcs.abandon)(None);
     let _third = attached(&rpcs).await;
 
     assert_eq!(connections.load(Ordering::SeqCst), 2);
@@ -684,7 +684,7 @@ async fn a_call_open_when_the_sdk_gives_the_connection_up_goes_on_over_the_conne
     .await
     .expect("the node answers");
 
-    (rpcs.abandon)();
+    (rpcs.abandon)(None);
     open.detach().await;
 
     let told = tokio::time::timeout(NODE_PATIENCE, detaches.recv()).await;
@@ -2347,6 +2347,187 @@ async fn a_fresh_channel_makes_a_connection_of_its_own() {
     );
 }
 
+/// A node that accepts every connection and never says a word, and how many it accepted.
+async fn never_speaking() -> (Arc<AtomicUsize>, SocketAddr) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the test's own port");
+    let address = listener.local_addr().expect("the test's own address");
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((peer, _address)) = listener.accept().await {
+            held.push(peer);
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    (accepted, address)
+}
+
+async fn until_accepted(accepted: &Arc<AtomicUsize>, count: usize) {
+    crate::test_support::within_real_time("the node accepting", async {
+        while accepted.load(Ordering::SeqCst) < count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// A channel to a node over TLS, which a node that never speaks leaves in the handshake: the dial is what runs out.
+fn dialing_within(address: SocketAddr, connect: Duration) -> OwnedChannel {
+    OwnedChannel::new(
+        Dialer::new(
+            &format!("https://{address}").parse().expect("an endpoint"),
+            Some(client_config(Some(self_signed().as_bytes())).expect("a configuration")),
+            connect,
+            Runner::tokio(),
+        )
+        .expect("a dialer"),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_that_wait_for_a_dial_that_failed_take_its_failure_and_do_not_dial_again() {
+    let (accepted, address) = never_speaking().await;
+    let channel = dialing_within(address, Duration::from_secs(1));
+    let first = tokio::spawn(read_status(channel.clone()));
+    until_accepted(&accepted, 1).await;
+
+    let waiting: Vec<_> = (0..3)
+        .map(|_| tokio::spawn(read_status(channel.clone())))
+        .collect();
+    let mut answers = vec![first.await.expect("the task ends")];
+    for waited in waiting {
+        answers.push(waited.await.expect("the task ends"));
+    }
+
+    assert!(
+        answers.iter().all(|answer| answer
+            .as_ref()
+            .is_err_and(|status| status.code() == tonic::Code::Unavailable)),
+        "{answers:?}"
+    );
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        1,
+        "one dial, whose failure the requests that waited for it were told"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_starts_after_a_dial_failed_dials_again() {
+    let (accepted, address) = never_speaking().await;
+    let channel = dialing_within(address, Duration::from_millis(200));
+
+    let first = read_status(channel.clone()).await;
+    let second = read_status(channel.clone()).await;
+
+    assert!(first.is_err() && second.is_err());
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_late_abandonment_of_a_connection_that_was_given_up_already_keeps_the_one_made_since() {
+    use crate::channel::Probe;
+    let (node, _detaches) = FakeNode::new();
+    let (_received, upstream) = served(node).await;
+    let (connections, address) = counting_proxy(upstream).await;
+    let channel = channel_to(&format!("http://{address}"), None);
+    let first = Probe::new();
+    first
+        .watching(read_status(channel.clone()))
+        .await
+        .expect("the node answers");
+    let failed = first.connection();
+    assert!(failed.is_some(), "the request was sent on a connection");
+    channel.give_up(None);
+    read_status(channel.clone())
+        .await
+        .expect("the node answers");
+
+    channel.give_up(failed);
+    read_status(channel.clone())
+        .await
+        .expect("the node answers");
+
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        2,
+        "the abandonment of the first connection left the second, which did not fail"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dial_that_runs_out_its_own_bound_inside_the_bound_of_an_attempt_ends_the_request_unwritten_and_it_is_submitted_again()
+ {
+    let (accepted, address) = never_speaking().await;
+    let manual = crate::manual_time::ManualTime::new();
+    let endpoint: Endpoint = format!("https://{address}")
+        .parse()
+        .expect("the test's own endpoint");
+    let authority = written("authority.pem", self_signed().as_bytes());
+    let bounds = Bounds::default().connect(Duration::from_millis(500));
+    let rpcs = Connection::to_within(
+        &endpoint,
+        Some(&authority),
+        &bounds,
+        crate::channel::Runner::tokio(),
+    )
+    .await
+    .expect("a lazy connection needs no node yet")
+    .rpcs(&manual.time());
+    let credentials = Credentials::ClientSecret {
+        client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    };
+    let tokens = TokenSource {
+        read_file: crate::test_support::no_assertion(),
+        ask: Arc::new(|_form| {
+            Box::pin(async {
+                Ok(EndpointAnswer {
+                    status: 200,
+                    body: br#"{"access_token": "at-1", "expires_in": 900}"#.to_vec(),
+                })
+            })
+        }),
+    };
+    let gateway = Arc::new(crate::gateway::Gateway::new(
+        rpcs,
+        ClientTokens::new(credentials, tokens, &manual.time()),
+        crate::backoff::ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
+        manual.time(),
+    ));
+    let invoking = {
+        let gateway = Arc::clone(&gateway);
+        tokio::spawn(async move {
+            gateway
+                .invoke(
+                    ostrel_proto::ostrel::gateway::v1::CallHeader::default(),
+                    crate::gateway::Following::Result,
+                )
+                .await
+                .map(drop)
+        })
+    };
+    until_accepted(&accepted, 1).await;
+
+    manual.advance(Bounds::DEFAULT_ATTEMPT);
+    let ended = crate::test_support::within_real_time("the invoke ending", invoking)
+        .await
+        .expect("the task ends");
+
+    assert!(
+        matches!(&ended, Err(crate::gateway::RpcFailed::Refused { .. })),
+        "the dial gave up on its own bound, which proves nothing was written, and no node was taken for silent: {ended:?}"
+    );
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        2,
+        "the request was submitted again on a connection of its own"
+    );
+}
+
 #[tokio::test]
 async fn a_channel_that_gave_its_connection_up_makes_a_new_one_for_the_next_request() {
     let (node, _detaches) = FakeNode::new();
@@ -2358,7 +2539,7 @@ async fn a_channel_that_gave_its_connection_up_makes_a_new_one_for_the_next_requ
         .expect("the node answers");
     assert!(channel.is_connected());
 
-    channel.give_up();
+    channel.give_up(None);
 
     assert!(!channel.is_connected());
     read_status(channel.clone())

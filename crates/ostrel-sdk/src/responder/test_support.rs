@@ -463,7 +463,7 @@ impl FakeNode {
         let node = Arc::clone(self);
         let abandoned = Arc::clone(self);
         GatewayRpcs {
-            abandon: Arc::new(move || {
+            abandon: Arc::new(move |_failed| {
                 abandoned.abandons.fetch_add(1, Ordering::SeqCst);
             }),
             session: Arc::new(move |hello, token| {

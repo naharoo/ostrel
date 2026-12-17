@@ -341,7 +341,7 @@ impl FakeGateway {
         let streamed = Arc::clone(self);
         let abandoned = Arc::clone(self);
         GatewayRpcs {
-            abandon: Arc::new(move || {
+            abandon: Arc::new(move |_failed| {
                 abandoned
                     .abandons
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -699,7 +699,7 @@ pub(crate) fn refusing_every_call() -> GatewayRpcs {
         cancel: refused(),
         call_status: refused(),
         session: refused(),
-        abandon: Arc::new(|| {}),
+        abandon: Arc::new(|_failed| {}),
     }
 }
 
