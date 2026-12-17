@@ -157,6 +157,25 @@ impl FakeOidcIssuer {
         locked(&self.state).refuse_next = Some(error);
     }
 
+    /// What a browser sent to `authorization_url` would be redirected to, without the browser: the address to
+    /// return to with a code and the state, or with an error. Empty where the issuer would show an error page
+    /// instead of redirecting. The request is recorded as one the endpoint served.
+    pub fn sign_in(&self, authorization_url: &str) -> String {
+        let target = authorization_url
+            .split_once("/authorize")
+            .map_or("", |(_base, rest)| rest);
+        let query = target.strip_prefix('?').unwrap_or("");
+        let request = Request {
+            method: "GET".to_owned(),
+            path: "/authorize".to_owned(),
+            query: parse_pairs(query),
+            authorization: None,
+            body: Vec::new(),
+        };
+        let reply = authorize(&mut locked(&self.state), &request);
+        reply.location.unwrap_or_default()
+    }
+
     /// The requests the authorization endpoint served, in order.
     pub fn authorization_requests(&self) -> Vec<AuthorizationRequest> {
         locked(&self.state).authorizations.clone()
@@ -213,6 +232,13 @@ fn percent_decode(text: &str) -> String {
         }
     }
     String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// The decoded parameters of the query of `url`.
+pub fn query_of(url: &str) -> BTreeMap<String, String> {
+    url.split_once('?')
+        .map(|(_before, query)| query.split('#').next().unwrap_or(query))
+        .map_or_else(BTreeMap::new, parse_pairs)
 }
 
 fn parse_pairs(text: &str) -> BTreeMap<String, String> {

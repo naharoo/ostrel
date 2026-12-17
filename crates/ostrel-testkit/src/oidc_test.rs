@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
@@ -504,4 +505,41 @@ async fn the_requests_the_issuer_served_are_recorded() {
     assert_eq!(tokens.len(), 1);
     assert_eq!(tokens[0].form["code"], code);
     assert_eq!(tokens[0].form["code_verifier"], VERIFIER);
+}
+
+#[tokio::test]
+async fn a_browser_less_sign_in_gives_what_the_browser_would_be_redirected_to() {
+    let issuer = issuer().await;
+    let url = authorize_url(&issuer, &[]);
+
+    let target = issuer.sign_in(&url);
+
+    assert!(target.starts_with(&format!("{REDIRECT}?code=")), "{target}");
+    assert!(target.ends_with("&state=st-1"), "{target}");
+    assert_eq!(issuer.authorization_requests().len(), 1);
+    let code = code_of(&target);
+    let response = exchange(&issuer, &exchange_form(&code, VERIFIER, REDIRECT), Some("shh")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_browser_less_sign_in_of_an_unregistered_address_says_what_the_browser_would_see() {
+    let issuer = issuer().await;
+    let url = authorize_url(&issuer, &[("redirect_uri", "https://evil.example/cb")]);
+
+    assert_eq!(issuer.sign_in(&url), "");
+}
+
+#[test]
+fn the_query_of_a_url_is_decoded_and_stops_at_a_fragment() {
+    assert_eq!(
+        query_of("https://x.example/cb?a=1&b=two%20words&c=a%2Bb+c&d=#frag"),
+        BTreeMap::from([
+            ("a".to_owned(), "1".to_owned()),
+            ("b".to_owned(), "two words".to_owned()),
+            ("c".to_owned(), "a+b c".to_owned()),
+            ("d".to_owned(), String::new()),
+        ])
+    );
+    assert_eq!(query_of("https://x.example/cb"), BTreeMap::new());
 }
