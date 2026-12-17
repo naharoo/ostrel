@@ -4,8 +4,10 @@ use crate::{
     ListenerConfig, ListenerKind, UserTokens, ViolationKind,
 };
 
-/// The floor above the larger cap, spelled out so that changing the allowance fails a test.
-const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17;
+/// The floor above the larger cap, spelled out so that changing the allowance fails a test: 17 bytes of gRPC
+/// framing and nested fields, 286 of a sealed payload's envelope (3 of header, a 255-byte DEK id, a 12-byte nonce
+/// and a 16-byte tag) and 2048 of the names an op's frame carries.
+const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17 + 286 + 2048;
 
 fn listener(name: &str, kind: &str, bind: &str) -> ListenerConfig {
     parse_section(&format!(
