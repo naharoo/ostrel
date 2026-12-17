@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use ostrel_backend::BackendError;
 use ostrel_backend::CLAIM_REPLAY_WINDOW;
@@ -10,6 +10,10 @@ use ostrel_proto::identifiers::Ts;
 #[derive(Debug, Default)]
 pub(crate) struct ClaimReplaysState {
     claims: BTreeMap<ClaimId, ClaimReplay>,
+    /// The claims in the order they were remembered, which is the order of their time since Backend time never
+    /// goes back, so the ones past the window are always at the front. A claim id remembered again has an
+    /// earlier entry here that the claim itself has outlived.
+    by_age: VecDeque<(Ts, ClaimId)>,
 }
 
 #[derive(Debug)]
@@ -49,7 +53,7 @@ impl ClaimReplaysState {
         request: &ClaimRequest,
         now: Ts,
     ) -> Result<Option<Claimed>, ClaimReplayError> {
-        self.claims.retain(|_, claim| claim.is_replayable(now));
+        self.forget_past_the_window(now);
         match self.claims.get(&request.claim_id) {
             None => Ok(None),
             Some(claim) if claim.request.is_the_same_claim_as(request) => {
@@ -61,12 +65,40 @@ impl ClaimReplaysState {
         }
     }
 
+    /// How many claims are remembered.
+    #[cfg(test)]
+    pub(crate) fn remembered(&self) -> usize {
+        self.claims.len()
+    }
+
+    fn forget_past_the_window(&mut self, now: Ts) {
+        while let Some((claimed_at, claim_id)) = self.by_age.front() {
+            let replayable = self
+                .claims
+                .get(claim_id)
+                .is_some_and(|claim| claim.claimed_at == *claimed_at && claim.is_replayable(now));
+            if replayable {
+                return;
+            }
+            let outlived = self
+                .claims
+                .get(claim_id)
+                .is_some_and(|claim| claim.claimed_at != *claimed_at);
+            if let Some((_, claim_id)) = self.by_age.pop_front()
+                && !outlived
+            {
+                let _forgotten = self.claims.remove(&claim_id);
+            }
+        }
+    }
+
     /// Keeps what `request` was answered, without the forwarded token of its invocations: a replay is given the
     /// token of the call as it stands then, so this cache never outlives a call's token.
     pub(crate) fn remember(&mut self, request: ClaimRequest, mut claimed: Claimed, now: Ts) {
         for invocation in &mut claimed.invocations {
             invocation.forwarded_token = None;
         }
+        self.by_age.push_back((now, request.claim_id.clone()));
         self.claims.insert(
             request.claim_id.clone(),
             ClaimReplay {
