@@ -233,3 +233,54 @@ impl Dialer {
         Ok(sender)
     }
 }
+
+/// The one connection the requests of a client share, made when the first needs it and again after it closed.
+#[derive(Clone)]
+pub(crate) struct OwnedChannel {
+    pool: Arc<Pool>,
+}
+
+struct Pool {
+    dialer: Dialer,
+}
+
+impl OwnedChannel {
+    pub(crate) fn new(dialer: Dialer) -> Self {
+        Self {
+            pool: Arc::new(Pool { dialer }),
+        }
+    }
+
+    /// A channel to the same node on a connection of its own, so that a request sent on it is not sent on the
+    /// connection that failed an earlier one.
+    pub(crate) fn fresh(&self) -> Self {
+        Self::new(self.pool.dialer.clone())
+    }
+
+    /// Gives the connection the requests share up: the requests that start after it make a new one, and those
+    /// open on the old one go on over it.
+    pub(crate) fn give_up(&self) {}
+
+    /// Whether the channel holds a connection that is not known to be closed.
+    #[cfg(test)]
+    pub(crate) fn is_connected(&self) -> bool {
+        false
+    }
+}
+
+impl tonic::codegen::Service<http::Request<tonic::body::Body>> for OwnedChannel {
+    type Response = http::Response<hyper::body::Incoming>;
+    type Error = Box<dyn Error + Send + Sync>;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(
+        &mut self,
+        _context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _request: http::Request<tonic::body::Body>) -> Self::Future {
+        Box::pin(async { Err(Unwritten::because("requests are not sent yet").into()) })
+    }
+}

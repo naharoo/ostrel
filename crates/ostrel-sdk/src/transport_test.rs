@@ -2178,3 +2178,194 @@ async fn a_dialer_gives_up_on_a_node_that_accepts_and_never_speaks_after_the_con
     assert!(refused.to_string().contains("time"), "{refused}");
     held.abort();
 }
+
+// ---- the channel
+
+use crate::channel::OwnedChannel;
+use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+
+fn channel_to(endpoint: &str, authority: Option<&[u8]>) -> OwnedChannel {
+    OwnedChannel::new(dialer(endpoint, authority))
+}
+
+async fn read_status(channel: OwnedChannel) -> Result<CallStatus, Status> {
+    let mut client = GatewayClient::new(channel);
+    let mut request = Request::new(GetCallRequest {
+        call_id: CALL.to_owned(),
+        include_result: false,
+        on_behalf_of: String::new(),
+    });
+    request.metadata_mut().insert(
+        "authorization",
+        value("Bearer at-1").expect("a metadata value"),
+    );
+    crate::test_support::within_real_time("the status", client.get_call(request))
+        .await
+        .map(Response::into_inner)
+}
+
+#[tokio::test]
+async fn a_channel_carries_an_rpc_of_the_generated_client_to_a_plaintext_node() {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, address) = served(node).await;
+
+    let status = read_status(channel_to(&format!("http://{address}"), None)).await;
+
+    assert_eq!(status.expect("the node answers").call_id, CALL);
+}
+
+#[tokio::test]
+async fn a_channel_carries_an_rpc_of_the_generated_client_to_a_tls_node() {
+    let gateway = identity_of_loopback();
+    let (node, _detaches) = FakeNode::new();
+    let address = served_over_tls(node, &gateway).await;
+
+    let status = read_status(channel_to(
+        &format!("https://{address}"),
+        Some(gateway.cert_pem.as_bytes()),
+    ))
+    .await;
+
+    assert_eq!(status.expect("the node answers").call_id, CALL);
+}
+
+#[tokio::test]
+async fn a_channel_connects_when_the_first_request_needs_it_and_every_request_shares_the_connection()
+ {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, upstream) = served(node).await;
+    let (connections, address) = counting_proxy(upstream).await;
+    let channel = channel_to(&format!("http://{address}"), None);
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "nothing connects before a request"
+    );
+
+    for _ in 0..3 {
+        read_status(channel.clone())
+            .await
+            .expect("the node answers");
+    }
+
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn requests_that_start_together_on_a_new_channel_make_one_connection() {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, upstream) = served(node).await;
+    let (connections, address) = counting_proxy(upstream).await;
+    let channel = channel_to(&format!("http://{address}"), None);
+
+    let asking: Vec<_> = (0..8)
+        .map(|_| tokio::spawn(read_status(channel.clone())))
+        .collect();
+    let mut answers = Vec::new();
+    for asked in asking {
+        answers.push(asked.await.expect("the task ends"));
+    }
+
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_fresh_channel_makes_a_connection_of_its_own() {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, upstream) = served(node).await;
+    let (connections, address) = counting_proxy(upstream).await;
+    let channel = channel_to(&format!("http://{address}"), None);
+    read_status(channel.clone())
+        .await
+        .expect("the node answers");
+
+    read_status(channel.fresh())
+        .await
+        .expect("the node answers");
+    read_status(channel.clone())
+        .await
+        .expect("the node answers");
+
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        2,
+        "the shared one and the fresh one"
+    );
+}
+
+#[tokio::test]
+async fn a_channel_that_gave_its_connection_up_makes_a_new_one_for_the_next_request() {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, upstream) = served(node).await;
+    let (connections, address) = counting_proxy(upstream).await;
+    let channel = channel_to(&format!("http://{address}"), None);
+    read_status(channel.clone())
+        .await
+        .expect("the node answers");
+    assert!(channel.is_connected());
+
+    channel.give_up();
+
+    assert!(!channel.is_connected());
+    read_status(channel.clone())
+        .await
+        .expect("the node answers");
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_channel_whose_connection_the_node_closed_makes_a_new_one_for_the_next_request() {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, upstream) = served(node).await;
+    let (connections, severed, address) = severable_proxy(upstream).await;
+    let channel = channel_to(&format!("http://{address}"), None);
+    read_status(channel.clone())
+        .await
+        .expect("the node answers");
+
+    severed.send_replace(1);
+    while channel.is_connected() {
+        tokio::task::yield_now().await;
+    }
+
+    read_status(channel.clone())
+        .await
+        .expect("the node answers");
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+}
+
+/// [`counting_proxy`] whose connections the test can cut: the returned sender, once it sends a number above the
+/// last, ends every connection the proxy carries.
+async fn severable_proxy(
+    upstream: SocketAddr,
+) -> (
+    Arc<AtomicUsize>,
+    tokio::sync::watch::Sender<u32>,
+    SocketAddr,
+) {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (severed, cut) = tokio::sync::watch::channel(0);
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the test's own port");
+    let address = listener.local_addr().expect("the test's own address");
+    let counted = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        while let Ok((mut downstream, _peer)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut cut = cut.clone();
+            let born = *cut.borrow();
+            tokio::spawn(async move {
+                let Ok(mut towards) = tokio::net::TcpStream::connect(upstream).await else {
+                    return;
+                };
+                tokio::select! {
+                    _carried = copy_bidirectional(&mut downstream, &mut towards) => {}
+                    _cut = cut.wait_for(|number| *number > born) => {}
+                }
+            });
+        }
+    });
+    (accepted, severed, address)
+}
