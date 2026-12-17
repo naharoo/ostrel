@@ -39,7 +39,7 @@ pub use jwks_warmup::{
 pub use keygen::{GeneratedSigningKey, KeygenError, generate_signing_key};
 pub use metadata::{
     AUTHORIZATION_SERVER_METADATA_PATH, AuthorizationServerMetadata, JWKS_PATH,
-    OPENID_CONFIGURATION_PATH, TOKEN_ENDPOINT_PATH,
+    OPENID_CONFIGURATION_PATH, TOKEN_ENDPOINT_PATH, token_endpoint_url_of_listener,
 };
 pub use private_key_jwt::{PrivateKeyJwt, PrivateKeyJwtError, VerifiedAssertion};
 pub use rate_limit::{RateLimit, RateLimited, TokenLimitsRefused};

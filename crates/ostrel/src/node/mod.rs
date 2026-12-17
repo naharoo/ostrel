@@ -34,7 +34,9 @@ use std::sync::Arc;
 use axum::Router;
 use kind_tasks::{KindLoop, run_kinds};
 use ostrel_auth::cel::CelCompiler;
-use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
+use ostrel_auth::client::{
+    AuthorizationServerMetadata, JwksWarmup, TrustedProxies, token_endpoint_url_of_listener,
+};
 use ostrel_backend::types::{NodeCounts, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{
@@ -458,6 +460,11 @@ async fn starting(
                 clock,
                 client_config,
                 Vec::new(),
+                token_endpoint_url_of_listener(
+                    false,
+                    config.control.bind.host(),
+                    config.control.bind.port(),
+                ),
                 metrics.auth_failures(),
             )),
             _ => admin_api,
@@ -625,6 +632,11 @@ async fn starting(
                     clock,
                     client_config,
                     listener.trusted_proxies.clone(),
+                    token_endpoint_url_of_listener(
+                        listener.tls.is_some(),
+                        listener.bind.host(),
+                        listener.bind.port(),
+                    ),
                     metrics.auth_failures(),
                 )),
                 None => routes,
@@ -893,12 +905,14 @@ fn grpc_routes(service: GatewayService) -> Router {
 /// The OAuth routes of a port, on the token endpoint limits every port of the node shares: a second set per
 /// port would double what one source may spend against the token endpoint. Token time and the time the
 /// limits are decided at both come from the node's clock. `trusted_proxies` are the proxies whose
-/// `X-Forwarded-For` names the client; the control port trusts none.
+/// `X-Forwarded-For` names the client; the control port trusts none. `token_endpoint_url` is where the port
+/// serves the token endpoint, which an assertion may name as its audience.
 fn oauth_routes(
     client: &ClientAuthentication,
     clock: &'static NodeClock,
     client_config: &ClientAuthConfig,
     trusted_proxies: Vec<Cidr>,
+    token_endpoint_url: String,
     failures: AuthFailures,
 ) -> Router {
     OAuthRoutes::new(
@@ -909,6 +923,7 @@ fn oauth_routes(
         wall_clock(clock),
     )
     .limited_at(steady_clock(clock))
+    .arriving_at(&token_endpoint_url)
     .counting(failures)
     .into_router()
 }

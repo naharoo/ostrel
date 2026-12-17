@@ -150,7 +150,7 @@ impl PrivateKeyJwt {
         assertion: &ClientAssertion,
         requested_client_id: Option<&str>,
         registry: &'r ClientRegistry,
-        _arrived_at: Option<&str>,
+        arrived_at: Option<&str>,
         now: SystemTime,
     ) -> Result<VerifiedAssertion<'r>, PrivateKeyJwtError> {
         let jws = UnverifiedJws::parse(assertion.expose())?;
@@ -167,7 +167,7 @@ impl PrivateKeyJwt {
         if verified.claims.get("sub").and_then(Value::as_str) != Some(client_id.as_str()) {
             return Err(PrivateKeyJwtError::SubjectMismatch);
         }
-        let expires_at = self.check_claims(&client_id, &verified.claims, now)?;
+        let expires_at = self.check_claims(&client_id, &verified.claims, arrived_at, now)?;
         if expires_at > now + MAX_ASSERTION_LIFETIME {
             return Err(PrivateKeyJwtError::LifetimeTooLong);
         }
@@ -209,12 +209,14 @@ impl PrivateKeyJwt {
         Ok(verified.client)
     }
 
-    /// `iss`, `aud` (the token endpoint or the issuer), `exp`, `nbf` and `iat`, with no clock skew but a leeway of
-    /// `iat` alone: an assertion is signed by the Client for this request, so no expiry is stretched.
+    /// `iss`, `aud` (the token endpoint, the issuer or the URL the request arrived at), `exp`, `nbf` and `iat`,
+    /// with no clock skew but a leeway of `iat` alone: an assertion is signed by the Client for this request, so no
+    /// expiry is stretched.
     fn check_claims(
         &self,
         client_id: &str,
         claims: &serde_json::Map<String, Value>,
+        arrived_at: Option<&str>,
         now: SystemTime,
     ) -> Result<SystemTime, PrivateKeyJwtError> {
         let rules = |audience| ClaimRules {
@@ -223,11 +225,17 @@ impl PrivateKeyJwt {
             clock_skew: Duration::ZERO,
             issued_at_leeway: ISSUED_AT_LEEWAY,
         };
-        match rules(&self.token_endpoint).check(claims, now) {
-            Err(ClaimError::AudienceMismatch) => rules(&self.issuer).check(claims, now),
-            other => other,
+        let audiences = [self.token_endpoint.as_str(), self.issuer.as_str()]
+            .into_iter()
+            .chain(arrived_at);
+        let mut outcome = Err(ClaimError::AudienceMismatch);
+        for audience in audiences {
+            outcome = rules(audience).check(claims, now);
+            if outcome != Err(ClaimError::AudienceMismatch) {
+                break;
+            }
         }
-        .map_err(PrivateKeyJwtError::Claims)
+        outcome.map_err(PrivateKeyJwtError::Claims)
     }
 
     async fn key_set(
