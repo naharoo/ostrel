@@ -1282,8 +1282,15 @@ async fn registered_on(
 
 /// The request payload and attempt of the next invocation of `session`, answered at once.
 async fn answered_invocation(session: &mut Session) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let session_server_frame::Frame::Invocation(invocation) = next_frame(session).await? else {
-        return Err("the session was given no invocation".into());
+    // The acknowledgement of a result answered just before may come first: it is not what is waited for.
+    let invocation = loop {
+        let frame = next_frame(session).await?;
+        if let session_server_frame::Frame::Invocation(invocation) = frame {
+            break invocation;
+        }
+        if !matches!(frame, session_server_frame::Frame::ResultAck(_)) {
+            return Err(format!("the session was given no invocation but {frame:?}").into());
+        }
     };
     session
         .send(pass_result(
