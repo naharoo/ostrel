@@ -144,6 +144,7 @@ fn a_decided_outcome_keeps_its_code_and_details_but_not_what_the_backend_records
         attempts: 7,
         retry_after: None,
         call_id: "c_other".to_owned(),
+        quota_limit: None,
     };
 
     assert_eq!(

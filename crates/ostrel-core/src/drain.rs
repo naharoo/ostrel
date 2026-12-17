@@ -41,7 +41,7 @@ impl Default for Drain {
 
 impl DrainSignal {
     /// Whether the node drains now. A node whose switch is gone is gone with it, as it is for [`Self::drained`].
-    pub(crate) fn is_draining(&self) -> bool {
+    pub fn is_draining(&self) -> bool {
         *self.draining.borrow() || self.draining.has_changed().is_err()
     }
 

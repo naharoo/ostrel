@@ -43,6 +43,11 @@ impl<'node> Heartbeat<'node> {
                     .counts
                     .map_or(String::new(), |counts| counts.sessions.to_string()),
             )
+            .text(
+                self.node
+                    .counts
+                    .map_or(String::new(), |counts| u8::from(counts.draining).to_string()),
+            )
     }
 
     pub(crate) fn outcome(&self, reply: Value) -> Result<()> {
@@ -67,10 +72,12 @@ fn node_lease_id(node_id: NodeId) -> String {
     expiry_id(&ExpirySubject::Node(node_id)).to_string()
 }
 
-/// Reads the connections and the Sessions a node published, both empty for a node that published none.
+/// Reads the connections, the Sessions and whether it drains that a node published, all empty for a node that
+/// published none.
 fn counts(row: &mut Fields) -> Result<Option<NodeCounts>> {
     let connections = row.text()?;
     let sessions = row.text()?;
+    let draining = row.text()?;
     if connections.is_empty() && sessions.is_empty() {
         return Ok(None);
     }
@@ -83,6 +90,7 @@ fn counts(row: &mut Fields) -> Result<Option<NodeCounts>> {
     Ok(Some(NodeCounts {
         connections: read(&connections, row)?,
         sessions: read(&sessions, row)?,
+        draining: read(&draining, row)? == 1,
     }))
 }
 

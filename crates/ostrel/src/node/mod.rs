@@ -318,11 +318,14 @@ async fn starting(
     );
     late_seal.set(Arc::clone(&seal));
     let write_tasks = WriteTasks::default();
+    let streams = Drain::new();
     let published: &'static (dyn Fn() -> NodeCounts + Send + Sync) = Box::leak(Box::new({
         let metrics = Arc::clone(&metrics);
+        let draining = streams.signal();
         move || NodeCounts {
             connections: metrics.open_connections(),
             sessions: u64::try_from(metrics.sessions().current()).unwrap_or_default(),
+            draining: draining.is_draining(),
         }
     }));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(
@@ -409,7 +412,6 @@ async fn starting(
     tokio::pin!(loops);
     let mut housekeeping = Housekeeping::new(switch, loops);
 
-    let streams = Drain::new();
     readiness.satisfy(ReadinessCheck::TasksRunning);
     let mut ports = Switch::watched_by(Arc::clone(&readiness));
     let mut ops = Switch::new();
