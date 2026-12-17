@@ -52,8 +52,13 @@ pub struct Browser {
     session: String,
 }
 
-fn capabilities() -> Value {
-    json!({"capabilities": {"alwaysMatch": {"browserName": "firefox"}}})
+fn capabilities(accept_insecure_certs: bool) -> Value {
+    let wanted = if accept_insecure_certs {
+        json!({"browserName": "firefox", "acceptInsecureCerts": true})
+    } else {
+        json!({"browserName": "firefox"})
+    };
+    json!({"capabilities": {"alwaysMatch": wanted}})
 }
 
 fn value_of(answer: &Value) -> Result<Value, BrowserError> {
@@ -90,6 +95,15 @@ fn free_port() -> Result<u16, BrowserError> {
 impl Browser {
     /// Starts Firefox on its own ports in this test's network namespace and opens a session.
     pub async fn start() -> Result<Self, BrowserError> {
+        Self::start_with(false).await
+    }
+
+    /// As [`Browser::start`], for a browser that accepts the certificate of a page that has made itself one.
+    pub async fn start_accepting_insecure_certs() -> Result<Self, BrowserError> {
+        Self::start_with(true).await
+    }
+
+    async fn start_with(accept_insecure_certs: bool) -> Result<Self, BrowserError> {
         let hostname = std::env::var("HOSTNAME").map_err(|_missing| BrowserError::NoHostname)?;
         let (port, publish, subscribe) = (free_port()?, free_port()?, free_port()?);
         let options = format!(
@@ -125,7 +139,7 @@ impl Browser {
         ready?;
         let answer: Value = client
             .post(format!("{base}/session"))
-            .json(&capabilities())
+            .json(&capabilities(accept_insecure_certs))
             .send()
             .await?
             .json()
@@ -273,6 +287,12 @@ impl Browser {
         Ok(())
     }
 
+    /// Forgets every cookie of the page, which is how a person leaves the browser.
+    pub async fn forget_cookies(&self) -> Result<(), BrowserError> {
+        self.command("DELETE", "/cookie", None).await?;
+        Ok(())
+    }
+
     /// The cookies of the page as the browser keeps them, which includes those a script cannot read.
     pub async fn cookies(&self) -> Result<Vec<Value>, BrowserError> {
         Ok(self
@@ -314,7 +334,9 @@ impl Browser {
             .collect())
     }
 
-    /// Shows the page in the theme asked: the document's `color-scheme`, which the page's own toggle sets too.
+    /// Shows the page in the theme asked: the document's `color-scheme`, which the page's own toggle sets too,
+    /// and returns once the colours have finished their transition, so that a screenshot shows the theme and not
+    /// the way to it.
     pub async fn theme(&self, dark: bool) -> Result<(), BrowserError> {
         let scheme = if dark { "dark" } else { "light" };
         self.run(
@@ -322,11 +344,33 @@ impl Browser {
             vec![json!(scheme)],
         )
         .await?;
+        self.until_true(
+            "the colours settled",
+            GRACE,
+            "return document.getAnimations().filter(a => a instanceof CSSTransition).length === 0;",
+        )
+        .await?;
+        self.painted().await
+    }
+
+    /// Returns once the browser has painted two frames since this was asked, which is what a screenshot of a
+    /// page that has just changed needs to show the change.
+    pub async fn painted(&self) -> Result<(), BrowserError> {
+        self.command(
+            "POST",
+            "/execute/async",
+            Some(json!({
+                "script": "const done = arguments[arguments.length - 1]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)));",
+                "args": [],
+            })),
+        )
+        .await?;
         Ok(())
     }
 
     /// Writes a PNG of the page to `path`.
     pub async fn screenshot(&self, path: &Path) -> Result<(), BrowserError> {
+        self.painted().await?;
         let shot = self.command("GET", "/screenshot", None).await?;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(shot.as_str().unwrap_or(""))

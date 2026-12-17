@@ -5,8 +5,12 @@ use super::*;
 #[test]
 fn the_capabilities_ask_for_firefox_and_nothing_else() {
     assert_eq!(
-        capabilities(),
+        capabilities(false),
         json!({"capabilities": {"alwaysMatch": {"browserName": "firefox"}}})
+    );
+    assert_eq!(
+        capabilities(true),
+        json!({"capabilities": {"alwaysMatch": {"browserName": "firefox", "acceptInsecureCerts": true}}})
     );
 }
 

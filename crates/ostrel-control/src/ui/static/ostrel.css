@@ -665,5 +665,6 @@ dialog.dlg .form-stack { display: grid; gap: var(--sp-3); }
 progress { width: 100%; }
 .live .btn-ghost { color: var(--text); }
 .node-rows { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--sp-3); }
-.node-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
+.p-product .node-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
 .node-row .tag { white-space: nowrap; }
+.p-product .node-row .muted { flex-basis: 100%; }

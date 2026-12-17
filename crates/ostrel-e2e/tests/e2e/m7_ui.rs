@@ -59,12 +59,12 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     })
 }
 
-fn screens() -> PathBuf {
+pub(crate) fn screens() -> PathBuf {
     std::env::var_os("OSTREL_SCREENSHOTS")
         .map_or_else(|| PathBuf::from("/work/.brief/screens-7b"), PathBuf::from)
 }
 
-const WAIT: Duration = Duration::from_secs(20);
+pub(crate) const WAIT: Duration = Duration::from_secs(20);
 
 mod pages {
     use super::*;
