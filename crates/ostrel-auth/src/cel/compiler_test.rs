@@ -1225,7 +1225,7 @@ fn no_warning_for_a_key_tells_an_operator_that_callers_nobody_identified_share_a
 #[test]
 fn a_contract_expression_compiled_twice_is_compiled_once_and_both_evaluate_alike() {
     let compiler = compiler();
-    let source = "client.id + ':' + op";
+    let source = "client.id + ':' + op.id";
 
     let first = compiler
         .compile_contract_expression::<String>(CelEnvironment::Scope, source)
@@ -1239,7 +1239,7 @@ fn a_contract_expression_compiled_twice_is_compiled_once_and_both_evaluate_alike
 }
 
 #[test]
-fn another_text_another_environment_or_another_result_type_is_compiled_again() {
+fn another_text_or_another_environment_is_compiled_again() {
     let compiler = compiler();
 
     compiler
@@ -1249,7 +1249,7 @@ fn another_text_another_environment_or_another_result_type_is_compiled_again() {
         .compile_contract_expression::<String>(CelEnvironment::Scope, "tenant")
         .unwrap();
     compiler
-        .compile_contract_expression::<String>(CelEnvironment::IdempotencyKey, "client.id")
+        .compile_contract_expression::<bool>(CelEnvironment::AuthzServe, "true")
         .unwrap();
 
     assert_eq!(compiler.compilations(), 3);
