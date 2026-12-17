@@ -98,6 +98,16 @@ enum Joined {
     },
 }
 
+impl Attachment {
+    /// The same attachment whose handle, if it runs, re-attaches with the context `trace` names.
+    fn tracing(self, trace: Option<ostrel_proto::ostrel::gateway::v1::TraceContext>) -> Self {
+        match self {
+            Self::Running(handle) => Self::Running(handle.tracing(trace)),
+            ended @ Self::Ended(_) => ended,
+        }
+    }
+}
+
 impl Joined {
     fn into_attachment(self) -> Attachment {
         match self {
@@ -231,8 +241,10 @@ impl Client {
     /// counts toward none of the `SUBMISSIONS`, and a token the gateway refused is renewed once in a submission: a submission is sent at most three times, a keyed call at most three times `SUBMISSIONS`.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         let span = CallSpan::begin(call.op());
-        let started =
-            Box::pin(self.start_following(call.traced(span.trace()), Following::Result)).await;
+        let trace = span.trace();
+        let started = Box::pin(self.start_following(call.traced(trace.clone()), Following::Result))
+            .await
+            .map(|attachment| attachment.tracing(trace));
         span.started(&started);
         started
     }
@@ -392,9 +404,11 @@ impl Client {
         observe: impl FnMut(ProgressReport),
     ) -> Completion {
         let span = CallSpan::begin(call.op());
+        let trace = span.trace();
         let started = self
-            .start_following(call.traced(span.trace()), Following::Result)
-            .await;
+            .start_following(call.traced(trace.clone()), Following::Result)
+            .await
+            .map(|attachment| attachment.tracing(trace));
         span.started(&started);
         let completion = match started {
             Ok(Attachment::Running(handle)) => handle.result_reporting(observe).await,
@@ -410,9 +424,11 @@ impl Client {
     /// fails with the outcome it ended with.
     pub async fn start_broadcast(&self, call: Call) -> Result<BroadcastHandle, Failure> {
         let span = CallSpan::begin(call.op());
+        let trace = span.trace();
         let started = self
-            .start_following(call.traced(span.trace()), Following::Branches)
-            .await;
+            .start_following(call.traced(trace.clone()), Following::Branches)
+            .await
+            .map(|attachment| attachment.tracing(trace));
         span.started(&started);
         Self::broadcast_of(started?)
     }
