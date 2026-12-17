@@ -53,7 +53,7 @@ retry:
   prefer_different_responder: false
 max_redeliveries: 2
 expose: [internal, public]
-group_selection: { mode: TARGETED, preferred: [a, b], target: \"'tenant-' + tenant\" }
+group_selection: { mode: TARGETED, preferred: [a, b], target: \"'tenant-' + tenant\", prefer_instance_labels: { zone: b }, prefer_instance_wait: 3s }
 collect: { policy: QUORUM, quorum: 2 }
 stream: { window_items: 32, window_bytes: 512KiB, max_item_bytes: 256KiB, max_items: 1000, idle_timeout: 1m, validate_items: false }
 progress_interval: 10s
@@ -102,8 +102,8 @@ forward_token: true
                 mode: Some(group_selection::Mode::Targeted),
                 preferred: vec![group("a"), group("b")],
                 target: Some(CelExpression::new("'tenant-' + tenant")),
-                prefer_instance_labels: BTreeMap::new(),
-                prefer_instance_wait: None,
+                prefer_instance_labels: BTreeMap::from([("zone".to_owned(), "b".to_owned())]),
+                prefer_instance_wait: Some(ConfigDuration::from_secs(3)),
             },
             collect: CollectDefaults {
                 policy: Some(collect::Policy::Quorum),

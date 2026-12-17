@@ -221,7 +221,7 @@ fn unknown_key_cases_from_defaults_to_metadata() -> Vec<(String, &'static str)> 
             format!(
                 "{MINIMAL_CONFIG}defaults:\n  op_policy:\n    group_selection:\n      bogus: 1\n"
             ),
-            "unknown field `bogus`, expected one of mode, preferred, target",
+            "unknown field `bogus`, expected one of mode, preferred, target, prefer_instance_labels, prefer_instance_wait",
         ),
         (
             format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    collect:\n      bogus: 1\n"),
