@@ -179,3 +179,18 @@ fn each_bar_says_in_its_title_which_attempt_it_is_how_it_ended_and_how_long_it_t
         ]
     );
 }
+
+#[test]
+fn an_attempt_a_node_claimed_after_the_instant_the_page_was_read_took_no_time() {
+    let attempts = vec![running(1, 20)];
+
+    let axis = branch(attempts, 10).attempt_axis(&call(30), false);
+
+    assert_eq!(
+        axis.bars
+            .iter()
+            .map(|bar| (bar.width.as_str(), bar.title.as_str()))
+            .collect::<Vec<_>>(),
+        [("0.50", "Attempt 1: running for 0 ms")]
+    );
+}
