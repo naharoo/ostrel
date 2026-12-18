@@ -5,19 +5,23 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::{NodeId, Ts};
 
+use super::scenarios::CLAIM_TTL;
+
 use super::dedup::concurrently;
 use super::dispatch_and_claim::{
     admitted, claimed, combined, only_dispatched, responder, state_of,
 };
 use super::group_concurrency::{amend, finish, limited, place};
 use super::samples::{
-    claim_request, dispatch_to, group, later, local_claim, registration, session, unicast_attempt,
+    attempt_span_id, claim_request, dispatch_to, group, later, local_claim, registration, session,
+    unicast_attempt,
 };
 use super::scenarios::GROUP as GROUP_NAME;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::types::{
-    CallState, ClaimContinuation, DispatchSpec, DispatchedClaim, InstancePreference,
-    MAX_BACKEND_TIME_MICROS, Made, NewCall, NotClaimed, Registration, Transition,
+    CallState, ClaimContinuation, ClaimId, DispatchSpec, DispatchedClaim, ExpiryKind,
+    ExpirySubject, InstancePreference, MAX_BACKEND_TIME_MICROS, Made, NewCall, NotClaimed,
+    Registration, Target, Transition,
 };
 use crate::{Backend, BackendError, CLAIM_PASS_BOUND, CLAIM_REPLAY_WINDOW};
 
@@ -89,6 +93,49 @@ pub async fn f444_an_older_invocation_of_any_op_the_registration_serves_holds_th
             .collect::<Vec<_>>(),
         vec![unicast_attempt(older.call_id, 1)],
         "and the claim path does take the older one first"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let both = responder(
+        backend,
+        "s1",
+        GROUP_NAME,
+        &[placing.clone(), amending.clone()],
+        5,
+    )
+    .await?;
+    let in_unassigned = admitted(backend, &amending).await?;
+    backend
+        .dispatch(
+            &in_unassigned.call_id,
+            DispatchSpec {
+                target: Target::Unassigned {
+                    allowed_groups: None,
+                    span_id: attempt_span_id(),
+                },
+                ..dispatch_to(&both.group, in_unassigned.deadline)
+            },
+        )
+        .await?;
+    let behind_it = admitted(backend, &placing).await?;
+    let (_, because) = only_dispatched(combined(backend, &behind_it, &both, "claim-3").await?)?;
+    assert_eq!(
+        because,
+        NotClaimed::OlderInvocationWaits,
+        "an older invocation of the other op in the unassigned queue holds the step as well"
+    );
+    let taken = backend
+        .claim_invocations(claim_request(&both, "plain-claim-2", 1))
+        .await?;
+    assert_eq!(
+        taken
+            .invocations
+            .iter()
+            .map(|invocation| invocation.attempt_ref.clone())
+            .collect::<Vec<_>>(),
+        vec![unicast_attempt(in_unassigned.call_id, 1)],
+        "and the claim path does take it first"
     );
     Ok(())
 }
@@ -184,6 +231,16 @@ pub async fn f446_a_call_whose_queue_expiry_has_come_is_only_dispatched_and_left
         "a claim does not take it either: it stays queued for its Queue reaper"
     );
     assert_eq!(state_of(backend, &call.call_id).await?, CallState::Queued);
+    let due = backend
+        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 100, CLAIM_TTL)
+        .await?;
+    assert_eq!(
+        due.iter()
+            .map(|entry| entry.subject().clone())
+            .collect::<Vec<_>>(),
+        vec![ExpirySubject::Attempt(unicast_attempt(call.call_id, 1))],
+        "and the Queue reaper is handed the call"
+    );
 
     let still_open = admitted(backend, &create).await?;
     let one_microsecond = later(backend.now().await?, Duration::from_micros(1));

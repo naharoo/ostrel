@@ -1,7 +1,7 @@
 //! `call_status`: what a party waiting on a call reads of it. It is the projection of the call's record at every
 //! state, and it carries the facts a wait needs without the rest of the record.
 
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
@@ -362,6 +362,18 @@ pub async fn f458_a_call_that_has_expired_has_no_status_as_it_has_no_record<F: B
         backend.call_status(&id).await?.is_some(),
         "before its expiry the call has a status"
     );
+
+    let just_before = Ts::try_from(expires_at.unix_micros() - 1).map_err(|_unrepresentable| {
+        ConformanceError::Setup {
+            what: "the instant before an expiry is representable",
+        }
+    })?;
+    fixture.clock().set(just_before)?;
+    assert!(
+        backend.call(&id).await?.is_some(),
+        "a microsecond before its expiry the call has its record"
+    );
+    assert!(backend.call_status(&id).await?.is_some(), "and its status");
 
     fixture.clock().set(expires_at)?;
     assert_eq!(
