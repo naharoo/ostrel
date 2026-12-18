@@ -67,7 +67,7 @@ async fn a_responder_that_drains_is_handed_no_further_call_by_its_node_whatever_
 -> Test {
     let cluster = cluster_serving_contracts(2).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
-    let mut draining = cluster.responder_through(&relay.endpoint(), 0, "warehouse", 2)?;
+    let draining = cluster.responder_through(&relay.endpoint(), 0, "warehouse", 2)?;
     let other = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     draining.until_ready(GRACE).await?;
