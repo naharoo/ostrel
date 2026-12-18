@@ -307,7 +307,7 @@ async fn a_node_whose_drain_outlasts_its_lease_is_alive_to_the_cluster_after_the
     let stuck = h2_client_with_an_unfinished_request(cluster.data_address(0)).await?;
     cluster.nodes[0].terminate()?;
     until("the node refusing readiness", GRACE, || async {
-        crate::support::not_ready(cluster.nodes[0].ready_status().await)
+        not_ready(cluster.nodes[0].ready_status().await)
     })
     .await?;
 

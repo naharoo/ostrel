@@ -827,7 +827,7 @@ fn an_embedding_that_fixes_the_draws_is_told_apart_from_chance() {
         span_ids: SpanIdDraw { below: &|_| 7 },
     };
     let settings = DevSettings::built_in();
-    let (embedding, _bound) = Embedding::on(Arc::new(ostrel_backend::SystemClock));
+    let (embedding, _bound) = Embedding::on(Arc::new(SystemClock));
     let start = Start::Embedded {
         settings: &settings,
         embedding: embedding.drawing_by(fixed),
