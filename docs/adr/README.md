@@ -685,4 +685,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0742](0742-a-test-feature-of-the-sdk-runs-a-hook-between-a-dial-and-the-first-write.md) | A test feature of the sdk runs a hook between a dial and the first write | Accepted |
 | [0743](0743-a-user-holds-a-capped-number-of-long-streams-on-a-grpc-listener-of-one-node.md) | A user holds a capped number of long streams on a gRPC listener of one node | Accepted. Amends [0590](0590-a-user-holds-a-capped-number-of-event-streams-per-node-and-a-request-body-has-a-time-bound-of-its-own.md) |
 | [0744](0744-ostrel-dev-takes-a-control-bind-and-says-so-loudly-where-it-is-not-loopback.md) | ostrel dev takes a control bind and says so loudly where it is not loopback | Accepted. Amends [0683](0683-ostrel-dev-has-no-control-bind.md) |
-
+| [0745](0745-an-embedded-node-judges-sdks-against-a-release-a-program-names.md) | An embedded node judges SDKs against a release a program names | Accepted |

@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use ostrel_backend::Clock;
+use ostrel_core::sdk_support::SdkVersion;
 use tokio::sync::oneshot;
 
 use super::draws::Draws;
@@ -50,6 +51,7 @@ pub struct Embedding {
     stop_at: Option<StartStep>,
     draws: Draws,
     decoration: Option<DecorateBackend>,
+    release: Option<SdkVersion>,
 }
 
 impl Embedding {
@@ -67,6 +69,7 @@ impl Embedding {
             stop_at: None,
             draws: Draws::RANDOM,
             decoration: None,
+            release: None,
         };
         (embedding, bound)
     }
@@ -93,6 +96,20 @@ impl Embedding {
     pub fn decorating(mut self, decoration: DecorateBackend) -> Self {
         self.decoration = Some(decoration);
         self
+    }
+
+    /// Has the node judge the SDKs of its callers against `release` instead of this binary's own, so that a test
+    /// can present an SDK below the window of the line: the binary's release is 0.1.0, and no SDK is below that
+    /// window. Only an embedded node has it, never `serve` or `dev`, and like `stopping_at` it is no feature, so
+    /// that the test that uses it is not skipped unseen by `cargo nextest run -p ostrel`.
+    #[must_use]
+    pub fn serving_release(mut self, release: SdkVersion) -> Self {
+        self.release = Some(release);
+        self
+    }
+
+    pub(super) fn release(&self) -> Option<SdkVersion> {
+        self.release
     }
 
     pub(super) fn draws(&self) -> Draws {

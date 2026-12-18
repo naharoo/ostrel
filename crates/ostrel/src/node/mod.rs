@@ -643,7 +643,7 @@ async fn starting(
             metrics.sessions(),
             metrics.auth_failures(),
         );
-        let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
+        let sdks = SupportWindow::new(start.release(), &config.sdk);
         for (listener, tls) in served_listeners.iter().zip(tls_acceptors) {
             unless_asked_to_stop!(checkpoints, StartStep::Listener);
             let bound_listener = start

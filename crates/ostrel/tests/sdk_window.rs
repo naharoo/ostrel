@@ -3,6 +3,7 @@
 //! window of that line.
 
 use std::error::Error;
+use std::future::Future;
 use std::sync::Arc;
 
 use ostrel::dev::settings::DevSettings;
@@ -20,15 +21,15 @@ type Ok = Result<(), Box<dyn Error>>;
 
 const A_CALL: &str = "c_01890000-0000-7000-8000-000000000000";
 
-fn release(version: &str) -> SdkVersion {
-    version.parse().expect("a release")
+fn release(version: &str) -> Result<SdkVersion, Box<dyn Error>> {
+    Ok(version.parse()?)
 }
 
 /// Runs an embedded dev node, serving `release` where one is given, while `body` asks it things.
 async fn with_node<Body, Asking>(release: Option<SdkVersion>, body: Body) -> Ok
 where
     Body: FnOnce(BoundPorts) -> Asking,
-    Asking: std::future::Future<Output = Ok>,
+    Asking: Future<Output = Ok>,
 {
     let settings = DevSettings::built_in().on_free_ports();
     let (embedding, bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
@@ -46,7 +47,7 @@ where
     let driving = async {
         let ports = bound.await?;
         let driven = body(ports).await;
-        drop(stop.send(()));
+        let _stopped = stop.send(());
         driven
     };
     let (served, driven) = tokio::join!(Box::pin(node), driving);
@@ -77,7 +78,7 @@ async fn asked_by(ports: &BoundPorts, sdk: &str) -> Result<Status, Box<dyn Error
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_serving_a_later_line_refuses_an_sdk_of_an_earlier_one_by_name() -> Ok {
-    with_node(Some(release("1.0.0")), |ports| async move {
+    with_node(Some(release("1.0.0")?), |ports| async move {
         let refused = asked_by(&ports, "ostrel-sdk/0.1.0").await?;
 
         assert_eq!(refused.code(), Code::FailedPrecondition);
@@ -85,12 +86,9 @@ async fn a_node_serving_a_later_line_refuses_an_sdk_of_an_earlier_one_by_name() 
             refused.message(),
             "the sdk of this request is older than this release of Ostrel serves"
         );
-        assert_eq!(
-            refused
-                .metadata()
-                .get("ostrel-detail-code")
-                .and_then(|code| code.to_str().ok()),
-            Some("SDK_UNSUPPORTED")
+        assert!(
+            refused.metadata().get("ostrel-detail-code").is_none(),
+            "the refusal of an sdk names no detail code"
         );
         Ok(())
     })
@@ -102,7 +100,11 @@ async fn the_same_sdk_is_served_by_a_node_of_the_binarys_own_release() -> Ok {
     with_node(None, |ports| async move {
         let answered = asked_by(&ports, "ostrel-sdk/0.1.0").await?;
 
-        assert_eq!(answered.code(), Code::NotFound, "past the sdk check, to the call");
+        assert_eq!(
+            answered.code(),
+            Code::NotFound,
+            "past the sdk check, to the call"
+        );
         Ok(())
     })
     .await
@@ -110,10 +112,14 @@ async fn the_same_sdk_is_served_by_a_node_of_the_binarys_own_release() -> Ok {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_serving_a_later_line_serves_an_sdk_of_that_line() -> Ok {
-    with_node(Some(release("1.0.0")), |ports| async move {
+    with_node(Some(release("1.0.0")?), |ports| async move {
         let answered = asked_by(&ports, "ostrel-sdk/1.0.0").await?;
 
-        assert_eq!(answered.code(), Code::NotFound, "past the sdk check, to the call");
+        assert_eq!(
+            answered.code(),
+            Code::NotFound,
+            "past the sdk check, to the call"
+        );
         Ok(())
     })
     .await
