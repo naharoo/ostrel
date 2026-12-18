@@ -815,7 +815,11 @@ impl<'a> ResponderSessions<'a> {
             }
             ClaimOutcome::Took(taken)
         } else if held.is_continuing(reg_id) {
-            ClaimOutcome::Unfinished
+            if passed_over {
+                ClaimOutcome::UnfinishedPassedOver
+            } else {
+                ClaimOutcome::Unfinished
+            }
         } else if failed {
             ClaimOutcome::Failed
         } else if passed_over {

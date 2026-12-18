@@ -5807,12 +5807,12 @@ async fn a_chain_whose_early_claim_passed_over_an_invocation_says_so_though_its_
         ),
         (
             vec![
-                (0, ClaimOutcome::Unfinished),
+                (0, ClaimOutcome::UnfinishedPassedOver),
                 (0, ClaimOutcome::TookNothing)
             ],
             2
         ),
-        "the first claim stopped at the bound with entries left to read, which wakes the next registration as a claim that took something does; the second ran out of entries"
+        "the first claim stopped at the bound with entries left to read and passed over an invocation another registration may take, which its wake must reach; the second ran out of entries"
     );
 }
 

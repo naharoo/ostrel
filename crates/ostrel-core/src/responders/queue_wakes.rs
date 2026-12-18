@@ -99,6 +99,9 @@ struct Slot {
     released: bool,
     /// The chain of claims the registration is in, which decides whom a claim that stops at the bound wakes.
     chain: Chain,
+    /// The wake the chain was begun by, which a claim of the chain that passed over an invocation another
+    /// registration may take hands on, once, as a claim that answers a wake does.
+    chain_wake: Option<Wake>,
     waker: Option<Waker>,
 }
 
@@ -205,6 +208,7 @@ impl QueueWakes {
                 held_until: None,
                 released: false,
                 chain: Chain::Over,
+                chain_wake: None,
                 waker: None,
             },
         );
@@ -843,10 +847,16 @@ impl State {
             }
         };
         slot.chain = match (&wake, slot.chain) {
-            (Some(wake), _) if wake.fed_by_unfinished => Chain::Unfinished,
+            (Some(wake), Chain::Over) if wake.fed_by_unfinished => Chain::Unfinished,
+            (Some(wake), chain) if wake.fed_by_unfinished => chain,
             (Some(_), _) | (None, Chain::Over) => Chain::Plain,
             (None, chain @ (Chain::Plain | Chain::Unfinished)) => chain,
         };
+        if let Some(wake) = &wake
+            && (!wake.fed_by_unfinished || slot.chain_wake.is_none())
+        {
+            slot.chain_wake = Some(wake.clone());
+        }
         let owed = if repeating || released {
             None
         } else {
@@ -876,12 +886,18 @@ impl State {
         let group = slot.group.clone();
         let ops = slot.ops.clone();
         let unfinished_chain = slot.chain == Chain::Unfinished;
-        if !matches!(
+        let goes_on = matches!(
             outcome,
             ClaimOutcome::Unfinished | ClaimOutcome::UnfinishedPassedOver
-        ) {
+        );
+        if !goes_on {
             slot.chain = Chain::Over;
         }
+        let chain_wake = if goes_on && !matches!(outcome, ClaimOutcome::UnfinishedPassedOver) {
+            None
+        } else {
+            slot.chain_wake.take()
+        };
         if let Some(again) = again {
             slot.phase = Phase::Woken(again);
             slot.hold(instant_after(self.clock.now(), QueueWakes::WAKE_HOLD));
@@ -889,11 +905,26 @@ impl State {
         }
         match outcome {
             ClaimOutcome::Took(taken) => self.wake_next_for(reg_id, &group, taken, Wake::plain),
-            ClaimOutcome::Unfinished | ClaimOutcome::UnfinishedPassedOver if unfinished_chain => {}
-            ClaimOutcome::Unfinished | ClaimOutcome::UnfinishedPassedOver => {
-                self.wake_next_for(reg_id, &group, ops, Wake::from_unfinished);
+            ClaimOutcome::Unfinished => {
+                if !unfinished_chain {
+                    self.wake_next_for(reg_id, &group, ops, Wake::from_unfinished);
+                }
             }
-            ClaimOutcome::NotMade | ClaimOutcome::Failed | ClaimOutcome::PassedOver => {
+            ClaimOutcome::UnfinishedPassedOver => {
+                if unfinished_chain {
+                    if let Some(wake) = chain_wake {
+                        self.pass(reg_id, &group, &wake);
+                    }
+                } else {
+                    self.wake_next_for(reg_id, &group, ops, Wake::from_unfinished);
+                }
+            }
+            ClaimOutcome::PassedOver => {
+                if let Some(wake) = wake.or(chain_wake) {
+                    self.pass(reg_id, &group, &wake);
+                }
+            }
+            ClaimOutcome::NotMade | ClaimOutcome::Failed => {
                 if let Some(wake) = wake {
                     self.pass(reg_id, &group, &wake);
                 }
