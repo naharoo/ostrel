@@ -78,15 +78,47 @@ async fn ping(pool: &CommandPool) -> Result<String, BackendError> {
         .map_err(crate::error::command_failed)
 }
 
-/// The keepalive timer is armed on a socket the kernel keeps `SO_KEEPALIVE` set on while it is idle.
+/// The keepalive timer is armed on a socket the kernel keeps `SO_KEEPALIVE` set on while it is idle, with the
+/// idle time the adapter asks for.
 #[cfg(target_os = "linux")]
 mod keepalive {
+    use std::time::Duration;
+
     const KEEPALIVE_TIMER: &str = "02";
 
     const ESTABLISHED: &str = "01";
 
+    /// The idle time before the first probe, as the guide for operators names it, written out here so that a
+    /// change of the adapter's constant fails the test that reads the kernel's timer.
+    const IDLE: Duration = Duration::from_secs(30);
+
+    /// How much of the idle time a socket may have used by the time its timer is read: the read follows the
+    /// connection by the commands of a test, which take milliseconds.
+    const USED: Duration = Duration::from_secs(5);
+
+    /// What the kernel lists of a socket's timer: its kind, and the time left on it (`/proc/net/tcp` writes it in
+    /// hundredths of a second).
+    pub(super) struct Timer {
+        kind: String,
+        left: Duration,
+    }
+
+    impl Timer {
+        /// Whether the timer is the keepalive's, armed for the idle time the adapter asks for: at most the idle
+        /// time, never more, and not much less a moment after the socket was set.
+        pub(super) fn is_keepalive_armed_for_the_idle_time(&self) -> bool {
+            self.kind == KEEPALIVE_TIMER && self.left <= IDLE && self.left > IDLE - USED
+        }
+    }
+
+    impl std::fmt::Debug for Timer {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "timer {} with {:?} left", self.kind, self.left)
+        }
+    }
+
     /// The timers of this process's established sockets to `port`, as the kernel lists them: one entry per socket.
-    pub(super) fn timers_of_sockets_to(port: u16) -> Vec<String> {
+    pub(super) fn timers_of_sockets_to(port: u16) -> Vec<Timer> {
         let remote_port = format!(":{port:04X}");
         ["/proc/net/tcp", "/proc/net/tcp6"]
             .iter()
@@ -98,17 +130,39 @@ mod keepalive {
                     .filter_map(|line| {
                         let fields: Vec<&str> = line.split_whitespace().collect();
                         let remote = fields.get(2)?;
-                        let timer = fields.get(5)?.split(':').next()?;
+                        let (kind, left) = fields.get(5)?.split_once(':')?;
+                        let hundredths = u64::from_str_radix(left, 16).ok()?;
                         (remote.ends_with(&remote_port) && fields.get(3) == Some(&ESTABLISHED))
-                            .then(|| timer.to_owned())
+                            .then(|| Timer {
+                                kind: kind.to_owned(),
+                                left: Duration::from_millis(hundredths * 10),
+                            })
                     })
                     .collect::<Vec<_>>()
             })
             .collect()
     }
 
-    pub(super) fn is_keepalive(timer: &str) -> bool {
-        timer == KEEPALIVE_TIMER
+    /// Reads the sockets to `port` until there are `sockets` of them: a connection the server closed is closed
+    /// here by the task that drives it, which a read straight after the close can still find open. Fails at
+    /// `bound`, saying what it last saw.
+    pub(super) async fn timers_of_exactly(
+        port: u16,
+        sockets: usize,
+        bound: Duration,
+    ) -> Vec<Timer> {
+        let deadline = tokio::time::Instant::now() + bound;
+        loop {
+            let timers = timers_of_sockets_to(port);
+            if timers.len() == sockets {
+                return timers;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the sockets to the server never numbered {sockets}: {timers:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 
@@ -119,7 +173,7 @@ fn port_of(redis: &TestRedis) -> u16 {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn every_command_connection_has_tcp_keepalive_set_on_its_socket() {
+async fn every_command_connection_has_tcp_keepalive_set_on_its_socket_for_the_idle_time_asked() {
     let redis = TestRedis::start().await;
     let pool = open(&redis, 3, TIMEOUT).await;
     ping(&pool).await.unwrap();
@@ -128,14 +182,16 @@ async fn every_command_connection_has_tcp_keepalive_set_on_its_socket() {
 
     assert_eq!(timers.len(), 3, "{timers:?}");
     assert!(
-        timers.iter().all(|timer| keepalive::is_keepalive(timer)),
+        timers
+            .iter()
+            .all(keepalive::Timer::is_keepalive_armed_for_the_idle_time),
         "{timers:?}"
     );
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_pub_sub_connection_has_tcp_keepalive_set_on_its_socket() {
+async fn a_pub_sub_connection_has_tcp_keepalive_set_on_its_socket_for_the_idle_time_asked() {
     let redis = TestRedis::start().await;
     let pool = open(&redis, 1, TIMEOUT).await;
     let (sender, _pushes) = tokio::sync::mpsc::unbounded_channel();
@@ -145,25 +201,28 @@ async fn a_pub_sub_connection_has_tcp_keepalive_set_on_its_socket() {
 
     assert_eq!(timers.len(), 2, "{timers:?}");
     assert!(
-        timers.iter().all(|timer| keepalive::is_keepalive(timer)),
+        timers
+            .iter()
+            .all(keepalive::Timer::is_keepalive_armed_for_the_idle_time),
         "{timers:?}"
     );
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_replacement_connection_has_tcp_keepalive_set_on_its_socket() {
+async fn a_replacement_connection_has_tcp_keepalive_set_on_its_socket_for_the_idle_time_asked() {
     let redis = TestRedis::start().await;
     let pool = open(&redis, 1, TIMEOUT).await;
     kill_pool_connections(&redis).await;
     assert!(ping(&pool).await.is_err(), "the killed connection answers");
     ping(&pool).await.unwrap();
 
-    let timers = keepalive::timers_of_sockets_to(port_of(&redis));
+    let timers = keepalive::timers_of_exactly(port_of(&redis), 1, FAILURE_BOUND).await;
 
-    assert_eq!(timers.len(), 1, "{timers:?}");
     assert!(
-        timers.iter().all(|timer| keepalive::is_keepalive(timer)),
+        timers
+            .iter()
+            .all(keepalive::Timer::is_keepalive_armed_for_the_idle_time),
         "{timers:?}"
     );
 }
