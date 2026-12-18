@@ -690,7 +690,7 @@ async fn starting(
                     stops: stops.clone(),
                     waits: edge_waits(clock),
                     logged_user_attributes: config.observability.log_user_attributes.clone(),
-                    user_streams: grpc_edge::user_streams(),
+                    user_streams: grpc_edge::user_streams(listener),
                     seats: Arc::clone(&seats),
                 }),
                 ListenerKind::Http => http_routes(

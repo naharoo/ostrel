@@ -40,7 +40,7 @@ fn the_config_hash_is_the_digest_of_the_canonical_rendering_whatever_the_build()
         entry.details[1],
         (
             "config_hash",
-            "sha256:4059470f463938ea9791f8873cac28af9ceaf012e00143fd99c46021fe1fe047".to_owned()
+            "sha256:1bc7666227eb23b1813f0db3533af94f4f42c2b8e0c26b5b9f880a0aecdb9b88".to_owned()
         )
     );
 }

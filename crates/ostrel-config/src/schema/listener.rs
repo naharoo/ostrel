@@ -27,6 +27,10 @@ pub struct ListenerConfig {
     pub max_connections: u32,
     #[serde(default = "default_max_concurrent_streams_per_connection")]
     pub max_concurrent_streams_per_connection: u32,
+    /// The most long streams (`Invoke` and `Attach`) one user may hold open on a `grpc` Listener of one node. An
+    /// `http` Listener caps a user's event streams by `http.max_event_streams_per_user` and ignores this.
+    #[serde(default = "default_max_streams_per_user")]
+    pub max_streams_per_user: u32,
     #[serde(default)]
     pub keepalive: KeepaliveConfig,
     /// Networks of proxies whose `X-Forwarded-For` names the client.
@@ -69,6 +73,10 @@ const fn default_max_connections() -> u32 {
 
 const fn default_max_concurrent_streams_per_connection() -> u32 {
     1000
+}
+
+const fn default_max_streams_per_user() -> u32 {
+    64
 }
 
 config_enum! {

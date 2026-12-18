@@ -53,6 +53,7 @@ pub(crate) fn listener(require_client_auth: bool) -> ListenerConfig {
         serve_oauth: None,
         max_connections: 10_000,
         max_concurrent_streams_per_connection: 1_000,
+        max_streams_per_user: 64,
         keepalive: KeepaliveConfig::default(),
         trusted_proxies: Vec::new(),
         max_message_bytes: ostrel_config::ByteSize::from_mib(32),

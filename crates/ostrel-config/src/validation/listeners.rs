@@ -73,6 +73,10 @@ fn check_listener(
         format!("{key}.max_concurrent_streams_per_connection"),
         listener.max_concurrent_streams_per_connection,
     );
+    report.positive(
+        format!("{key}.max_streams_per_user"),
+        listener.max_streams_per_user,
+    );
     report.positive_duration(
         format!("{key}.keepalive.interval"),
         listener.keepalive.interval,

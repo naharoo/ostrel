@@ -1,6 +1,6 @@
 # 0743. A user holds a capped number of long streams on a gRPC listener of one node
 
-- Status: Accepted. Amends [0590](0590-a-user-holds-a-capped-number-of-event-streams-per-node-and-a-request-body-has-a-time-bound-of-its-own.md)
+- Status: Accepted. Amends [0590](0590-a-user-holds-a-capped-number-of-event-streams-per-node-and-a-request-body-has-a-time-bound-of-its-own.md); amended by [0714](0714-the-cap-of-a-user-s-long-grpc-streams-is-the-listener-key-max-streams-per-user-64-by-default.md)
 - Date: 2026-12-18
 
 ## Context
