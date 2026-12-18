@@ -320,6 +320,40 @@ fn led_to_counters(
     (redeliveries, retries)
 }
 
+/// The counters of a deprecated op's calls and of the items appended to streams.
+fn auxiliary_counters(
+    registry: &mut Registry,
+) -> (Family<OpLabels, Counter>, Family<StreamItemLabels, Counter>) {
+    let deprecated_calls = counters(
+        registry,
+        "ostrel_deprecated_calls",
+        "Calls admitted to an op its contract deprecates",
+    );
+    let stream_items = counters(
+        registry,
+        "ostrel_stream_items",
+        "Items appended to the channels of streams",
+    );
+    (deprecated_calls, stream_items)
+}
+
+/// The counters of where a dispatch of a call went: claimed for a registration of the node at once, or queued.
+fn dispatch_counters(
+    registry: &mut Registry,
+) -> (Family<OpLabels, Counter>, Family<OpLabels, Counter>) {
+    let local = counters(
+        registry,
+        "ostrel_dispatch_local",
+        "Calls queued and claimed for a registration of this node in one Backend step",
+    );
+    let remote = counters(
+        registry,
+        "ostrel_dispatch_remote",
+        "Calls queued for a claim, whether or not this node tried to claim them for a registration of its own",
+    );
+    (local, remote)
+}
+
 /// Every metric a node exposes. A node holds one, shared by everything that measures.
 #[derive(Debug)]
 pub struct Metrics {
@@ -328,6 +362,8 @@ pub struct Metrics {
     exemplars: bool,
     admission_duration: HistogramFamily<OpLabels>,
     deprecated_calls: Family<OpLabels, Counter>,
+    dispatch_local: Family<OpLabels, Counter>,
+    dispatch_remote: Family<OpLabels, Counter>,
     stream_items: Family<StreamItemLabels, Counter>,
     calls: Family<CallLabels, Counter>,
     dedup: Family<DedupLabels, Counter>,
@@ -366,16 +402,8 @@ impl Metrics {
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let attempts = Family::default();
         let (redeliveries, retries) = led_to_counters(&mut registry);
-        let deprecated_calls = counters(
-            &mut registry,
-            "ostrel_deprecated_calls",
-            "Calls admitted to an op its contract deprecates",
-        );
-        let stream_items = counters(
-            &mut registry,
-            "ostrel_stream_items",
-            "Items appended to the channels of streams",
-        );
+        let (deprecated_calls, stream_items) = auxiliary_counters(&mut registry);
+        let (dispatch_local, dispatch_remote) = dispatch_counters(&mut registry);
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let backend_errors = Family::default();
@@ -434,6 +462,8 @@ impl Metrics {
             group_label,
             admission_duration,
             deprecated_calls,
+            dispatch_local,
+            dispatch_remote,
             stream_items,
             calls,
             dedup,
@@ -490,6 +520,21 @@ impl Metrics {
         self.deprecated_calls
             .get_or_create(&OpLabels { op: op.to_string() })
             .inc();
+    }
+
+    /// A call of `op` was queued and claimed for a registration of this node in one step. Both dispatch series of
+    /// `op` show from now on, the one not counted at zero.
+    pub fn dispatched_locally(&self, op: &OpId) {
+        let labels = OpLabels { op: op.to_string() };
+        let _remote = self.dispatch_remote.get_or_create(&labels);
+        self.dispatch_local.get_or_create(&labels).inc();
+    }
+
+    /// A call of `op` was queued in a group's queue for a claim.
+    pub fn dispatched_remotely(&self, op: &OpId) {
+        let labels = OpLabels { op: op.to_string() };
+        let _local = self.dispatch_local.get_or_create(&labels);
+        self.dispatch_remote.get_or_create(&labels).inc();
     }
 
     /// An item was appended to a channel of a stream of `op`.

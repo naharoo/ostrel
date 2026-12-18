@@ -199,6 +199,7 @@ housekeeping:
   stop_grace: duration               # [SD] default unset (strict L32/L33); optional bound on stopping attempts (§11.11)
   claim_grace: duration              # [SD] 5s  minimum queue expiry (§11.5)
   invoke_keepalive_interval: duration   # [SD] 30s application keepalive on Invoke/Attach (§6.6); at most 1h, which a caller reads as its longest
+  local_group_weight: int            # [SD] 0 (off)  extra draw shares of an ANY call for each eligible group the admitting node holds credits of (§11.4)
 
 sdk:
   supported_minor_window: int        # 4  (L119)

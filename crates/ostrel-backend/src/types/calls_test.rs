@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use ostrel_proto::identifiers::{NodeId, RegId};
+use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{AppError, Outcome, OutcomeCode};
-use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::*;
 
@@ -413,4 +414,181 @@ fn an_admission_that_differs_in_any_other_field_is_another_call() {
     for other in others {
         assert!(!sent.is_the_same_call_as(&other), "{other:?}");
     }
+}
+
+fn attempt(number: u32) -> AttemptNumber {
+    AttemptNumber::try_from(number).unwrap()
+}
+
+fn dispatched(number: u32) -> DispatchedAttempt {
+    DispatchedAttempt {
+        attempt: attempt(number),
+        span_id: span(1),
+        queued_at: later(),
+        unclaimed_end: None,
+    }
+}
+
+fn branch(branch: Branch, dispatched_attempts: &[u32]) -> BranchRecord {
+    BranchRecord {
+        branch,
+        state: CallState::Running,
+        current_attempt: AttemptNumber::FIRST,
+        retries: 0,
+        redeliveries: 0,
+        pending_outcome: None,
+        outcome: None,
+        attempts: Vec::new(),
+        queued_group: None,
+        passed_over: Vec::new(),
+        dispatched: dispatched_attempts
+            .iter()
+            .copied()
+            .map(dispatched)
+            .collect(),
+        scheduled_retries: Vec::new(),
+    }
+}
+
+fn record(branches: Vec<BranchRecord>) -> CallRecord {
+    CallRecord {
+        init: CallRecordInit {
+            op_id: "acme.orders.v1.Orders/Create".to_owned(),
+            tenant: "tenant-a".to_owned(),
+            policy: Some(PolicySnapshot {
+                dispatch: Dispatch::Unicast.into(),
+                timeout_ms: 60_000,
+                encrypt_payloads: true,
+                ..PolicySnapshot::default()
+            }),
+            ..CallRecordInit::default()
+        },
+        forwarded_token: None,
+        dedup: None,
+        admitted_at: later(),
+        deadline: later(),
+        wait_until: None,
+        state: CallState::Running,
+        cancel: None,
+        collect: None,
+        branches,
+        decided_outcome: None,
+        progress: None,
+        outcome: None,
+        expires_at: None,
+        span_id: span(1),
+    }
+}
+
+#[test]
+fn a_branch_that_was_never_dispatched_made_no_attempt() {
+    assert_eq!(branch(Branch::Unicast, &[]).attempts_made(), 0);
+}
+
+#[test]
+fn a_branch_has_made_the_number_of_its_last_dispatched_attempt() {
+    assert_eq!(branch(Branch::Unicast, &[1, 2, 3]).attempts_made(), 3);
+}
+
+#[test]
+fn the_last_attempt_is_the_greatest_whatever_the_order_dispatched_lists_them_in() {
+    assert_eq!(branch(Branch::Unicast, &[4, 1, 2]).attempts_made(), 4);
+}
+
+#[test]
+fn a_status_carries_the_identity_and_policy_of_the_record() {
+    let status = CallStatus::of_record(&record(vec![branch(Branch::Unicast, &[1])]));
+
+    assert_eq!(
+        (status.op_id, status.tenant, status.policy),
+        (
+            "acme.orders.v1.Orders/Create".to_owned(),
+            "tenant-a".to_owned(),
+            Some(StatusPolicy {
+                dispatch: Dispatch::Unicast.into(),
+                timeout_ms: 60_000,
+                encrypt_payloads: true,
+            })
+        )
+    );
+}
+
+#[test]
+fn a_record_without_a_policy_has_a_status_without_one() {
+    let mut without = record(vec![branch(Branch::Unicast, &[])]);
+    without.init.policy = None;
+
+    assert_eq!(CallStatus::of_record(&without).policy, None);
+}
+
+#[test]
+fn a_cancel_mark_is_a_requested_cancel_and_none_is_not() {
+    let mut cancelling = record(vec![branch(Branch::Unicast, &[1])]);
+    assert!(!CallStatus::of_record(&cancelling).cancel_requested);
+
+    cancelling.cancel = Some(CancelMark {
+        requested_at: later(),
+        reason: "no longer wanted".to_owned(),
+        by: "client".to_owned(),
+    });
+
+    assert!(CallStatus::of_record(&cancelling).cancel_requested);
+}
+
+#[test]
+fn the_unicast_branch_gives_the_pending_outcome_and_a_record_without_one_gives_none() {
+    let mut stopping = branch(Branch::Unicast, &[1]);
+    stopping.pending_outcome = Some(cancelled());
+
+    assert_eq!(
+        CallStatus::of_record(&record(vec![stopping])).unicast,
+        Some(UnicastStatus {
+            pending_outcome: Some(cancelled())
+        })
+    );
+    let group = Branch::Group("workers".parse().unwrap());
+    assert_eq!(
+        CallStatus::of_record(&record(vec![branch(group, &[1])])).unicast,
+        None
+    );
+}
+
+#[test]
+fn the_attempts_of_a_status_sum_those_of_every_branch() {
+    let first = Branch::Group("blue".parse().unwrap());
+    let second = Branch::Group("green".parse().unwrap());
+    let status = CallStatus::of_record(&record(vec![branch(first, &[1, 2]), branch(second, &[1])]));
+
+    assert_eq!(status.attempts, 3);
+}
+
+#[test]
+fn the_state_deadline_outcome_and_decided_outcome_are_the_records() {
+    let mut ended = record(vec![branch(Branch::Unicast, &[1])]);
+    ended.state = CallState::Completed;
+    ended.outcome = Some(cancelled());
+    ended.decided_outcome = Some(DecidedOutcome {
+        outcome: cancelled(),
+        branches: Vec::new(),
+    });
+
+    let status = CallStatus::of_record(&ended);
+
+    assert_eq!(
+        (
+            status.state,
+            status.deadline,
+            status.outcome,
+            status.decided_outcome
+        ),
+        (
+            CallState::Completed,
+            later(),
+            Some(cancelled()),
+            Some(DecidedOutcome {
+                outcome: cancelled(),
+                branches: Vec::new()
+            })
+        )
+    );
 }

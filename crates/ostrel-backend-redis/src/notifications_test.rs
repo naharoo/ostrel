@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU32;
+use std::pin::Pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use ostrel_backend::types::{StreamDirection, StreamRef};
@@ -1336,5 +1338,147 @@ async fn a_dropped_subscription_leaves_a_channel_another_one_holds_subscribed() 
     assert_eq!(
         next_event(&mut second).await,
         Event::ContractsChanged { seq: Seq::from(9) }
+    );
+}
+
+/// Two calls whose channels the two connections own, one each.
+fn a_call_of_each_connection() -> (
+    ostrel_proto::identifiers::CallId,
+    ostrel_proto::identifiers::CallId,
+) {
+    let two = NonZeroU32::new(2).unwrap();
+    let calls = calls_on_two_connections();
+    let owned_by = |index| {
+        *calls
+            .iter()
+            .find(|call_id| connection_of(&format!("test:call:{call_id}"), two) == index)
+            .unwrap()
+    };
+    (owned_by(0), owned_by(1))
+}
+
+fn connection_of_call(call_id: ostrel_proto::identifiers::CallId) -> usize {
+    connection_of(&format!("test:call:{call_id}"), NonZeroU32::new(2).unwrap())
+}
+
+/// Polls `future` once and gives it back, so a test can ask what it has done up to its first wait.
+async fn poll_once<F: Future + Unpin>(future: &mut F) -> bool {
+    poll_fn(|cx| Poll::Ready(Pin::new(&mut *future).poll(cx).is_ready())).await
+}
+
+#[tokio::test]
+async fn a_subscribe_takes_the_turn_of_the_connections_that_own_its_channels_and_no_other() {
+    let redis = TestRedis::start().await;
+    let notifications = open_over(&redis, "test:", 2).await;
+    let (on_first, on_second) = a_call_of_each_connection();
+    let outside = notifications
+        .changes
+        .of_connection(connection_of_call(on_first))
+        .await;
+
+    let first_channel = [Channel::Call(on_first)];
+    let mut waiting = Box::pin(notifications.subscribe(&first_channel));
+    let finished = poll_once(&mut waiting).await;
+
+    assert!(!finished);
+    assert_eq!(
+        notifications.hub.subscriptions().len(),
+        0,
+        "it waits for the turn before it enters the hub"
+    );
+    let other = tokio::time::timeout(WAIT, notifications.subscribe(&[Channel::Call(on_second)]))
+        .await
+        .expect("a subscribe of a channel of the other connection does not wait for the held turn")
+        .unwrap();
+    assert_eq!(notifications.hub.subscriptions().len(), 1);
+    drop(outside);
+    let held = tokio::time::timeout(WAIT, waiting)
+        .await
+        .expect("the subscribe has its turn once the held one is given back")
+        .unwrap();
+    assert_eq!(notifications.hub.subscriptions().len(), 2);
+    drop((held, other));
+}
+
+#[tokio::test]
+async fn an_unsubscribe_takes_the_turn_of_the_connections_that_own_its_channels_and_no_other() {
+    let redis = TestRedis::start().await;
+    let notifications = open_over(&redis, "test:", 2).await;
+    let (on_first, on_second) = a_call_of_each_connection();
+    let _events = notifications
+        .subscribe(&[Channel::Call(on_first), Channel::Call(on_second)])
+        .await
+        .unwrap();
+    let outside = notifications
+        .changes
+        .of_connection(connection_of_call(on_first))
+        .await;
+    let name_of = |call_id| format!("test:call:{call_id}");
+
+    let first_channel = [Channel::Call(on_first)];
+    let mut waiting = Box::pin(notifications.unsubscribe(&first_channel));
+    let finished = poll_once(&mut waiting).await;
+
+    assert!(!finished);
+    assert!(
+        notifications.hub.channels().contains(&name_of(on_first)),
+        "it waits for the turn before it leaves the hub"
+    );
+    tokio::time::timeout(WAIT, notifications.unsubscribe(&[Channel::Call(on_second)]))
+        .await
+        .expect(
+            "an unsubscribe of a channel of the other connection does not wait for the held turn",
+        )
+        .unwrap();
+    assert!(!notifications.hub.channels().contains(&name_of(on_second)));
+    drop(outside);
+    tokio::time::timeout(WAIT, waiting)
+        .await
+        .expect("the unsubscribe has its turn once the held one is given back")
+        .unwrap();
+    assert!(!notifications.hub.channels().contains(&name_of(on_first)));
+}
+
+#[tokio::test]
+async fn the_close_of_a_dropped_subscription_decides_which_channels_nobody_holds_under_the_turns_of_their_connections()
+ {
+    let redis = TestRedis::start().await;
+    let notifications = open_over(&redis, "test:", 2).await;
+    let (call_id, _other) = a_call_of_each_connection();
+    let name = format!("test:call:{call_id}");
+    let dropped = notifications
+        .subscribe(&[Channel::Call(call_id)])
+        .await
+        .unwrap();
+    let outside = notifications
+        .changes
+        .of_connection(connection_of_call(call_id))
+        .await;
+
+    drop(dropped);
+    tokio::task::yield_now().await;
+    let arrived = Subscription::new(vec![name.clone()]);
+    notifications.hub.add(&arrived);
+    drop(outside);
+
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let _turn = notifications
+                .changes
+                .of_connection(connection_of_call(call_id))
+                .await;
+            if notifications.hub.channels().contains(&name) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the subscription that arrived while the closer waited holds the channel");
+    let closed = subscriber_counts(&redis, &[name.as_str()]).await;
+    assert_eq!(
+        closed,
+        [(name, 1)],
+        "the closer saw the channel held by the subscription that arrived while it waited for the turn, so it did not unsubscribe it"
     );
 }

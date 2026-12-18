@@ -22,7 +22,7 @@ use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply, unclaimed};
 use crate::test_support::{
-    A_QUARTER_SECOND, CallFixture, CallSettings, SteppedClock, a_quarter_second_after,
+    A_QUARTER_SECOND, CallFixture, CallSettings, SteppedClock, a_quarter_second_after, asking_node,
     at_least_once, authz_defaults, cel_compiler, config, jittered_fully, local_clock, logging,
     new_call, retrying, until_waiting_on,
 };
@@ -128,6 +128,7 @@ impl Node {
             Dispatcher::new(
                 &self.fixture.backend,
                 &self.clock,
+                asking_node(),
                 &housekeeping(),
                 first_group(),
             )
@@ -147,6 +148,7 @@ impl Node {
             Dispatcher::new(
                 &self.fixture.backend,
                 &self.clock,
+                asking_node(),
                 housekeeping,
                 first_group(),
             ),
@@ -544,6 +546,8 @@ async fn the_queue_reaper_selects_the_group_its_draw_names_again_and_gives_the_i
         live_registrations: registrations,
         advertised_credits: credits,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     };
     node.fixture.backend.set_members(
         &create,
@@ -554,7 +558,13 @@ async fn the_queue_reaper_selects_the_group_its_draw_names_again_and_gives_the_i
     let second = GroupDraw { below: &|_bound| 1 };
     let reapers = Reapers::new(
         &node.fixture.backend,
-        Dispatcher::new(&node.fixture.backend, &node.clock, &config, second),
+        Dispatcher::new(
+            &node.fixture.backend,
+            &node.clock,
+            asking_node(),
+            &config,
+            second,
+        ),
         &config,
         shortest(),
     );
@@ -747,6 +757,7 @@ async fn the_attempt_lease_reaper_redelivers_with_the_one_id_the_span_id_draw_of
         Dispatcher::new(
             &node.fixture.backend,
             &node.clock,
+            asking_node(),
             &housekeeping(),
             first_group(),
         )
@@ -1108,17 +1119,16 @@ fn two_reapers_racing_over_one_entry_make_one_transition() {
                         let clock = NodeClock::sync(local as Arc<dyn Clock>, &fixture.backend)
                             .await
                             .expect("the fake Backend answers its time");
-                        let reapers = Reapers::new(
-                            &fixture.backend,
-                            Dispatcher::new(
-                                &fixture.backend,
-                                &clock,
-                                &housekeeping(),
-                                first_group(),
-                            ),
-                            &housekeeping(),
-                            shortest(),
+                        let backend = &fixture.backend;
+                        let housekeeping = housekeeping();
+                        let dispatcher = Dispatcher::new(
+                            backend,
+                            &clock,
+                            asking_node(),
+                            &housekeeping,
+                            first_group(),
                         );
+                        let reapers = Reapers::new(backend, dispatcher, &housekeeping, shortest());
                         start.wait();
                         reapers.handle(&unclaimed(), &claimed[0]).await
                     })
@@ -1623,6 +1633,8 @@ async fn the_retry_reaper_dispatches_the_attempt_a_due_retry_waited_for() {
             live_registrations: 1,
             advertised_credits: 4,
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         }],
     );
     node.advance(Duration::from_secs(1));

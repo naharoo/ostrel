@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, ReportId, Resolve, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
-    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, ReportId, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, SpanId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Target, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -149,8 +150,8 @@ impl Backend for TappedBackend {
         self.inner.deregister(reg_id).await
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        self.inner.members(op).await
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        self.inner.members(op, asker).await
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
@@ -175,6 +176,21 @@ impl Backend for TappedBackend {
         recorded(&self.tap.dispatches_made).push(target);
         self.tap.changed.notify_waiters();
         Ok(transition)
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let target = d.target.clone();
+        recorded(&self.tap.dispatched).push(target.clone());
+        self.tap.changed.notify_waiters();
+        let outcome = self.inner.dispatch_and_claim(call, d, claim).await?;
+        recorded(&self.tap.dispatches_made).push(target);
+        self.tap.changed.notify_waiters();
+        Ok(outcome)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
@@ -208,6 +224,10 @@ impl Backend for TappedBackend {
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         self.inner.call(id).await
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        self.inner.call_status(id).await
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

@@ -9,7 +9,7 @@ use super::group_concurrency::{amend, place, queued_in, queued_unassigned};
 use super::retrying::{by_id, cancel_request, create, lost, register_responder};
 use super::samples::{
     ATTEMPT_LEASE_TTL, CAPACITY, LEASE_TTL, claim_request, dispatch_to, group, later, new_call,
-    node, registration, session, unicast_attempt,
+    nobody, node, registration, session, unicast_attempt,
 };
 use super::scenarios::{GROUP, decided, ok_result, queue, run};
 use super::{
@@ -772,7 +772,7 @@ pub async fn f406_a_claim_uses_the_credits_of_its_registration_and_a_renewal_set
     let free = || async { Ok::<_, ConformanceError>(counts(backend).await?.free_credits) };
     let credits = |free: u64| per_group(&[(&create, GROUP, free)]);
     let advertised_to_dispatch = || async {
-        let members = backend.members(&create).await?;
+        let members = backend.members(&create, &nobody()).await?;
         Ok::<_, ConformanceError>(
             members
                 .iter()

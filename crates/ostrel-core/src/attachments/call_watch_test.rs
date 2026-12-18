@@ -417,3 +417,16 @@ async fn a_watch_that_holds_no_subscription_wakes_for_nothing() {
 
     assert_eq!(woken_within_bound(&mut watch).await, None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_with_a_local_wake_resolves_when_the_node_completes_the_call_though_the_backend_says_nothing()
+ {
+    let wakes = crate::local_call_wakes::LocalCallWakes::new();
+    let call_id = CallId::generate();
+    let mut watch = CallWatch::unwatched(call_id).with_local(wakes.watching(call_id));
+    assert!(is_pending(&mut watch).await, "nothing completed yet");
+
+    wakes.completed(call_id);
+
+    assert!(!is_pending(&mut watch).await);
+}

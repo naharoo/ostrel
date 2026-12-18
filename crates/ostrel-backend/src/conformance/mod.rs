@@ -12,6 +12,7 @@ mod admission_codes;
 mod audit;
 mod broadcast;
 mod call_listing;
+mod call_status;
 mod cancel_by_key;
 mod cancellation;
 mod claim;
@@ -25,6 +26,8 @@ mod deadline_pending;
 mod dedup;
 mod deks;
 mod dispatch;
+mod dispatch_and_claim;
+mod dispatch_and_claim_rules;
 mod dispatch_span_ids;
 mod event_stream;
 mod events;
@@ -41,6 +44,7 @@ mod group_concurrency;
 mod inflight_sweep;
 mod instance_preference;
 mod invocation_fields;
+mod local_slice;
 mod membership;
 mod meta;
 mod move_identity;
@@ -148,6 +152,13 @@ pub use call_listing::{
     f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
     f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
     f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
+};
+pub use call_status::{
+    f455_the_status_of_an_unknown_call_is_none_and_of_an_admitted_call_carries_the_facts_of_a_wait,
+    f456_the_status_is_the_projection_of_the_record_at_every_state_a_unicast_call_has,
+    f457_the_status_of_a_broadcast_has_no_unicast_branch_once_dispatched_and_carries_what_it_decided,
+    f458_a_call_that_has_expired_has_no_status_as_it_has_no_record,
+    f459_a_call_admitted_without_the_facts_of_a_status_has_the_status_of_its_record,
 };
 pub use cancel_by_key::{
     f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
@@ -268,7 +279,7 @@ pub use expiry::{
     f103_a_queue_expiry_handled_after_the_deadline_defers_to_deadline_handling,
     f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcome,
 };
-pub use factory::BackendFactory;
+pub use factory::{BackendFactory, StatusFact};
 pub use fault_tolerance::{
     f66_methods_retried_after_the_backend_was_unavailable_take_effect_once,
     f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,
@@ -470,6 +481,33 @@ pub use deadline_pending::{
     f308_a_cancel_before_the_call_deadline_keeps_the_pending_end_of_another_attempt_and_the_deadline_applied_after_it_decides,
     f309_a_cancel_one_microsecond_before_the_call_deadline_leaves_the_end_of_the_stopping_attempt_to_complete_the_call_with_the_end_of_another_attempt,
 };
+pub use dispatch_and_claim::{
+    f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave,
+    f433_dispatch_and_claim_uses_one_credit_and_wakes_nobody_with_a_queue_notification,
+    f434_dispatch_and_claim_is_idempotent_by_its_claim_id,
+    f435_a_call_that_is_not_admitted_is_only_dispatched,
+    f436_a_registration_that_is_not_live_for_the_session_is_not_claimed_for,
+    f437_a_registration_without_a_free_credit_is_not_claimed_for,
+    f438_a_group_at_its_limit_is_not_claimed_for,
+    f439_a_call_does_not_jump_an_older_invocation_the_registration_may_claim,
+    f440_an_older_invocation_the_registration_may_not_claim_does_not_hold_the_step,
+    f441_a_call_the_registration_is_kept_from_is_only_dispatched,
+    f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing,
+    f443_parallel_steps_for_one_group_hold_its_limit_exactly,
+};
+pub use dispatch_and_claim_rules::{
+    f444_an_older_invocation_of_any_op_the_registration_serves_holds_the_step,
+    f445_an_older_invocation_that_is_held_back_by_labels_a_full_group_or_its_expiry_does_not_hold_the_step,
+    f446_a_call_whose_queue_expiry_has_come_is_only_dispatched_and_left_to_the_queue_reaper,
+    f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_whatever_the_call_or_the_registration_is_in,
+    f448_a_claim_id_used_by_claim_invocations_or_by_the_step_is_a_conflict_for_the_other,
+    f449_a_step_that_is_sent_again_is_validated_before_it_is_recognised,
+    f450_a_step_sent_again_after_its_attempt_completed_answers_the_claim_without_an_outcome,
+    f451_a_step_sent_again_is_answered_by_what_it_did_and_a_degrade_is_not_remembered,
+    f452_a_step_sent_twice_at_once_claims_once_and_a_lost_reply_is_answered_by_the_repeat,
+    f453_when_two_refusals_hold_the_earlier_one_in_the_documented_order_is_the_answer,
+    f454_a_check_that_reaches_the_pass_bound_only_dispatches_and_loses_no_call,
+};
 pub use dispatch_span_ids::{
     f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_group_queue_and_the_unassigned_queue,
     f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_attempts_the_id_their_own_dispatch_carried,
@@ -522,6 +560,11 @@ pub use invocation_fields::{
     f207_an_invocation_of_a_call_without_them_carries_none_of_them,
     f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
     f394_an_invocation_says_whether_payload_encryption_applies_to_its_call,
+};
+pub use local_slice::{
+    f429_members_split_each_groups_registrations_and_credits_into_those_of_the_asking_node_and_the_total,
+    f430_a_node_with_no_registration_of_an_op_has_an_empty_slice_in_every_group,
+    f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_and_the_lease_of_its_registrations,
 };
 pub use retrying::{
     f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,
@@ -1062,6 +1105,37 @@ macro_rules! run_conformance {
             f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_is_beyond_the_time_range_is_invalid_and_writes_nothing,
             f427_a_reselected_invocation_keeps_the_instance_preference_it_was_dispatched_with_counted_from_the_reselection,
             f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_dispatched_with_so_its_redelivery_is_claimable_at_once,
+            f429_members_split_each_groups_registrations_and_credits_into_those_of_the_asking_node_and_the_total,
+            f430_a_node_with_no_registration_of_an_op_has_an_empty_slice_in_every_group,
+            f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_and_the_lease_of_its_registrations,
+            f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave,
+            f433_dispatch_and_claim_uses_one_credit_and_wakes_nobody_with_a_queue_notification,
+            f434_dispatch_and_claim_is_idempotent_by_its_claim_id,
+            f435_a_call_that_is_not_admitted_is_only_dispatched,
+            f436_a_registration_that_is_not_live_for_the_session_is_not_claimed_for,
+            f437_a_registration_without_a_free_credit_is_not_claimed_for,
+            f438_a_group_at_its_limit_is_not_claimed_for,
+            f439_a_call_does_not_jump_an_older_invocation_the_registration_may_claim,
+            f440_an_older_invocation_the_registration_may_not_claim_does_not_hold_the_step,
+            f441_a_call_the_registration_is_kept_from_is_only_dispatched,
+            f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing,
+            f443_parallel_steps_for_one_group_hold_its_limit_exactly,
+            f444_an_older_invocation_of_any_op_the_registration_serves_holds_the_step,
+            f445_an_older_invocation_that_is_held_back_by_labels_a_full_group_or_its_expiry_does_not_hold_the_step,
+            f446_a_call_whose_queue_expiry_has_come_is_only_dispatched_and_left_to_the_queue_reaper,
+            f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_whatever_the_call_or_the_registration_is_in,
+            f448_a_claim_id_used_by_claim_invocations_or_by_the_step_is_a_conflict_for_the_other,
+            f449_a_step_that_is_sent_again_is_validated_before_it_is_recognised,
+            f450_a_step_sent_again_after_its_attempt_completed_answers_the_claim_without_an_outcome,
+            f451_a_step_sent_again_is_answered_by_what_it_did_and_a_degrade_is_not_remembered,
+            f452_a_step_sent_twice_at_once_claims_once_and_a_lost_reply_is_answered_by_the_repeat,
+            f453_when_two_refusals_hold_the_earlier_one_in_the_documented_order_is_the_answer,
+            f454_a_check_that_reaches_the_pass_bound_only_dispatches_and_loses_no_call,
+            f455_the_status_of_an_unknown_call_is_none_and_of_an_admitted_call_carries_the_facts_of_a_wait,
+            f456_the_status_is_the_projection_of_the_record_at_every_state_a_unicast_call_has,
+            f457_the_status_of_a_broadcast_has_no_unicast_branch_once_dispatched_and_carries_what_it_decided,
+            f458_a_call_that_has_expired_has_no_status_as_it_has_no_record,
+            f459_a_call_admitted_without_the_facts_of_a_status_has_the_status_of_its_record,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

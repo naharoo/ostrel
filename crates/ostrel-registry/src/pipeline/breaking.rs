@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{CallFilter, Page, StateFilter};
+use ostrel_backend::types::{CallFilter, Page, RegFilter, StateFilter};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::OpId;
 
@@ -26,7 +26,20 @@ pub(crate) async fn ops_in_use(
 }
 
 async fn is_in_use(backend: &dyn Backend, op: &OpId) -> Result<bool, BackendError> {
-    if !backend.members(op).await?.is_empty() {
+    let registered = RegFilter {
+        op: Some(op.clone()),
+        ..RegFilter::default()
+    };
+    let one = Page {
+        after: None,
+        limit: NonZeroU32::MIN,
+    };
+    if !backend
+        .registrations(registered, one.clone())
+        .await?
+        .items
+        .is_empty()
+    {
         return Ok(true);
     }
     let filter = CallFilter {
@@ -34,11 +47,7 @@ async fn is_in_use(backend: &dyn Backend, op: &OpId) -> Result<bool, BackendErro
         state: Some(StateFilter::NonTerminal),
         ..CallFilter::default()
     };
-    let page = Page {
-        after: None,
-        limit: NonZeroU32::MIN,
-    };
-    Ok(!backend.calls(filter, page).await?.items.is_empty())
+    Ok(!backend.calls(filter, one).await?.items.is_empty())
 }
 
 /// What the breaking-change check lets through: the ops removed, and the breaking changes a forced push

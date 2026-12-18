@@ -28,7 +28,7 @@ use crate::node_clock::NodeClock;
 use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
-    BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
+    BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, asking_node,
     authz_defaults, backend_clock, cel_compiler, client_auth, config, create_order_payload,
     keyed_message, listener, op, orders_revision, synced_revisions, system_time, tenant_expression,
 };
@@ -486,8 +486,127 @@ async fn the_admission_writes_the_call_and_then_dispatches_it() {
     let calls = fixture.backend.take_calls();
     assert_eq!(calls.len(), 3, "{calls:?}");
     assert!(matches!(calls[0], FakeCall::Admit(_)));
-    assert_eq!(calls[1], FakeCall::Members { op: op(CREATE) });
+    assert_eq!(
+        calls[1],
+        FakeCall::Members {
+            op: op(CREATE),
+            asker: fixture.request.node_id
+        }
+    );
     assert!(matches!(calls[2], FakeCall::Dispatch { .. }));
+}
+
+#[tokio::test]
+async fn an_admitted_call_is_dispatched_and_claimed_for_a_seat_of_the_node_that_serves_its_group() {
+    use ostrel_backend::types::{Registration, SessionId};
+    use tokio::sync::mpsc;
+
+    use crate::local_seats::{LocalSeats, SeatTerms};
+
+    let fixture = fixture().await;
+    let node = fixture.request.node_id;
+    fixture.backend.set_members(
+        &op(CREATE),
+        vec![GroupInfo {
+            local_registrations: 1,
+            local_credits: 4,
+            ..group("eu", 1, 4)
+        }],
+    );
+    let reg_id = ostrel_proto::identifiers::RegId::generate();
+    let session_id = SessionId::try_from("session-here").unwrap();
+    fixture
+        .backend
+        .register(Registration {
+            reg_id,
+            client_id: "orders-app".to_owned(),
+            session_id: session_id.clone(),
+            node_id: node,
+            group: "eu".parse().unwrap(),
+            ops: vec![op(CREATE)],
+            capacity: 4,
+            labels: BTreeMap::new(),
+            lease_ttl: Duration::from_secs(600),
+            sdk: None,
+        })
+        .await
+        .unwrap();
+    let seats = LocalSeats::new();
+    let (sender, mut deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(
+        SeatTerms {
+            reg_id,
+            session_id,
+            group: "eu".parse().unwrap(),
+            ops: vec![op(CREATE)],
+        },
+        sender,
+    );
+    let metrics = metrics_of(&fixture);
+    fixture.backend.take_calls();
+
+    let admitted = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .dispatching_locally(Arc::clone(&seats), Duration::from_secs(30))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let calls = fixture.backend.take_calls();
+    assert!(matches!(calls[0], FakeCall::Admit(_)), "{calls:?}");
+    assert!(matches!(calls[1], FakeCall::Members { .. }), "{calls:?}");
+    assert!(
+        matches!(calls[2], FakeCall::DispatchAndClaim { .. }),
+        "{calls:?}"
+    );
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Running)
+    );
+    let delivery = deliveries
+        .try_recv()
+        .expect("the claimed invocation reached the seat");
+    assert_eq!(delivery.reg_id, reg_id);
+    assert_eq!(delivery.invocation.attempt_ref.call_id, admitted.call_id);
+    let exposition = metrics.render();
+    assert_eq!(
+        series_of_op(&exposition, "ostrel_dispatch_local_total", CREATE),
+        Some(1.0)
+    );
+    assert_eq!(
+        series_of_op(&exposition, "ostrel_dispatch_remote_total", CREATE),
+        Some(0.0)
+    );
+}
+
+#[tokio::test]
+async fn an_admitted_call_of_a_pipeline_with_no_seats_is_queued_and_counted_remote() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    let metrics = metrics_of(&fixture);
+
+    let admitted = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+    let exposition = metrics.render();
+    assert_eq!(
+        series_of_op(&exposition, "ostrel_dispatch_remote_total", CREATE),
+        Some(1.0)
+    );
+    assert_eq!(
+        series_of_op(&exposition, "ostrel_dispatch_local_total", CREATE),
+        Some(0.0)
+    );
 }
 
 #[tokio::test]
@@ -539,12 +658,14 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Calls(_)
             | FakeCall::Wait { .. }
             | FakeCall::Dispatch { .. }
+            | FakeCall::DispatchAndClaim { .. }
             | FakeCall::ClaimInvocations(_)
             | FakeCall::Complete { .. }
             | FakeCall::Progress(_)
             | FakeCall::Resolve(_)
             | FakeCall::Cancel { .. }
             | FakeCall::Call { .. }
+            | FakeCall::CallStatus { .. }
             | FakeCall::Result { .. }
             | FakeCall::BranchResults { .. }
             | FakeCall::ClaimExpired { .. }
@@ -849,6 +970,58 @@ async fn the_now_of_a_call_rule_is_the_wall_time_of_the_clock() {
     let admitted = pipeline.admit(fixture.request.clone()).await;
 
     assert!(admitted.is_ok(), "{admitted:?}");
+}
+
+#[tokio::test]
+async fn a_call_rule_of_a_revision_is_compiled_once_by_a_pipeline_that_caches_its_programs() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Bulk".to_owned();
+    let cache = Arc::new(CallRuleCache::default());
+    let caching = pipeline(&fixture).caching_programs_in(Arc::clone(&cache));
+
+    caching.admit(fixture.request.clone()).await.unwrap();
+    let after_the_first = fixture.cel.compilations();
+    caching.admit(fixture.request.clone()).await.unwrap();
+    caching.admit(fixture.request.clone()).await.unwrap();
+
+    assert_eq!(
+        fixture.cel.compilations(),
+        after_the_first,
+        "the second and third call of the revision compile nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_group_target_of_a_revision_is_compiled_once_by_a_pipeline_that_caches_its_targets() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Pinned".to_owned();
+    let caching = pipeline(&fixture).caching_targets_in(Arc::new(GroupTargetCache::default()));
+    let plain = pipeline(&fixture);
+
+    caching.admit(fixture.request.clone()).await.unwrap();
+    let after_the_first = fixture.cel.compilations();
+    caching.admit(fixture.request.clone()).await.unwrap();
+    let after_the_second = fixture.cel.compilations();
+    plain.admit(fixture.request.clone()).await.unwrap();
+
+    assert_eq!(
+        (after_the_second, fixture.cel.compilations()),
+        (after_the_first, after_the_second + 1),
+        "the second call of the revision compiles nothing; a pipeline that does not cache compiles the target again"
+    );
+}
+
+#[tokio::test]
+async fn a_pipeline_that_does_not_cache_compiles_the_call_rule_of_every_call() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Bulk".to_owned();
+    let plain = pipeline(&fixture);
+
+    plain.admit(fixture.request.clone()).await.unwrap();
+    let after_the_first = fixture.cel.compilations();
+    plain.admit(fixture.request.clone()).await.unwrap();
+
+    assert_eq!(fixture.cel.compilations(), after_the_first + 1);
 }
 
 #[tokio::test]
@@ -1468,6 +1641,8 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         live_registrations,
         advertised_credits,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -1507,7 +1682,10 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
         calls.get(1..),
         Some(
             &[
-                FakeCall::Members { op: op(CREATE) },
+                FakeCall::Members {
+                    op: op(CREATE),
+                    asker: fixture.request.node_id
+                },
                 FakeCall::Dispatch {
                     call_id: admitted.call_id,
                     spec: DispatchSpec {
@@ -1625,6 +1803,7 @@ async fn a_dispatch_that_fails_after_the_admission_leaves_the_call_to_the_watchd
     let reaper = Dispatcher::new(
         &fixture.backend,
         &fixture.clock,
+        asking_node(),
         &housekeeping(),
         GroupDraw { below: &|_bound| 0 },
     );
@@ -1706,6 +1885,7 @@ async fn a_reaper_that_dispatches_a_call_its_admitting_node_dispatched_starts_no
     let reaper = Dispatcher::new(
         &fixture.backend,
         &fixture.clock,
+        asking_node(),
         &housekeeping(),
         GroupDraw { below: &|_bound| 0 },
     );
@@ -1737,6 +1917,7 @@ async fn the_watchdog_finds_nothing_to_do_for_a_call_its_admitting_node_dispatch
     let reaper = Dispatcher::new(
         &fixture.backend,
         &fixture.clock,
+        asking_node(),
         &housekeeping(),
         GroupDraw { below: &|_bound| 0 },
     );

@@ -102,6 +102,8 @@ fn admit_sends_the_call_its_encoded_record_its_deadline_and_its_grace_in_microse
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -145,7 +147,9 @@ fn admit_sends_the_exchange_pattern_of_the_call_as_its_number() {
                 .text(0)
                 .bytes(b"")
                 .text(0)
-                .text(""),
+                .text("")
+                .text(60_000)
+                .text(0),
             "{pattern:?}"
         );
     }
@@ -194,6 +198,8 @@ fn admit_sends_the_idle_timeout_of_a_streaming_policy_in_microseconds_and_none_f
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
     assert_eq!(
         sent(&idle_less),
@@ -223,7 +229,9 @@ fn admit_sends_the_idle_timeout_of_a_streaming_policy_in_microseconds_and_none_f
             .text(0)
             .bytes(b"")
             .text(0)
-            .text(""),
+            .text("")
+            .text(60_000)
+            .text(0),
         "an idle timeout of zero is no timeout"
     );
 }
@@ -263,6 +271,8 @@ fn admit_sends_the_node_of_the_callers_stream_before_the_quotas() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -304,6 +314,8 @@ fn admit_sends_the_attempt_timers_in_microseconds() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -343,6 +355,8 @@ fn admit_sends_the_stop_grace_in_microseconds() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -469,6 +483,8 @@ fn an_attempt_timer_of_any_length_is_accepted_as_it_merely_never_comes_due() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -508,6 +524,8 @@ fn a_stop_grace_of_any_length_is_accepted_as_it_merely_never_ends() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -546,6 +564,8 @@ fn a_broadcast_call_is_sent_with_its_dispatch() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -589,6 +609,8 @@ fn the_group_limits_of_a_call_are_sent_for_the_claims_that_look_them_up() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -638,7 +660,9 @@ fn group_limits_without_a_limit_are_no_limit() {
             .text(0)
             .bytes(b"")
             .text(0)
-            .text(""))
+            .text("")
+            .text(60_000)
+            .text(0))
     );
 }
 
@@ -702,7 +726,9 @@ fn a_deadline_beyond_the_backend_time_range_is_rejected() {
             .text(0)
             .bytes(b"")
             .text(0)
-            .text(""))
+            .text("")
+            .text(60_000)
+            .text(0))
     );
 
     let beyond = NewCall {
@@ -952,6 +978,8 @@ fn admit_sends_the_result_retention_in_microseconds() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -990,6 +1018,8 @@ fn a_result_retention_of_any_length_is_accepted_as_it_merely_never_ends() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -1031,6 +1061,8 @@ fn admit_sends_the_tenant_scope_and_client_the_calls_listing_filters_on() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -1095,6 +1127,8 @@ fn admit_sends_the_key_the_request_hash_the_window_and_the_cache_limit_of_a_dedu
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -1390,6 +1424,8 @@ fn admit_sends_each_quota_of_the_call_after_the_dedup_claim() {
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
 }
 
@@ -1481,7 +1517,26 @@ fn admit_sends_the_span_id_of_the_call_as_sixteen_hex_digits_before_the_quotas()
             .bytes(b"")
             .text(0)
             .text("")
+            .text(60_000)
+            .text(0)
     );
+}
+
+#[test]
+fn admit_sends_the_call_timeout_and_whether_payloads_are_encrypted_last() {
+    for (encrypt, sent) in [(true, "1"), (false, "0")] {
+        let call = with_policy(|policy| {
+            policy.timeout_ms = 123_456;
+            policy.encrypt_payloads = encrypt;
+        });
+
+        let args = Admitting::new(&call).unwrap().args();
+
+        assert!(
+            format!("{args:?}").ends_with(&format!("\"123456\", \"{sent}\"]")),
+            "{args:?}"
+        );
+    }
 }
 
 #[test]
@@ -1501,7 +1556,8 @@ fn a_sampled_call_is_sent_with_the_flag_and_its_trace_id_and_another_with_neithe
         let args = Admitting::new(&call).unwrap().args();
 
         assert!(
-            format!("{args:?}").ends_with(&format!("\"{sampled}\", \"{trace_id}\"]")),
+            format!("{args:?}")
+                .ends_with(&format!("\"{sampled}\", \"{trace_id}\", \"60000\", \"0\"]")),
             "flags {flags}: {args:?}"
         );
     }

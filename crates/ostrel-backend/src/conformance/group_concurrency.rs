@@ -17,8 +17,8 @@ use super::retrying::{
     lost, of_attempt, queue_expired, run_leased, timed_out_for_retry,
 };
 use super::samples::{
-    ATTEMPT_LEASE_TTL, attempt_span_id, claim_request, dispatch_to, group, later, new_call, op,
-    redelivery_until, registration, session, unicast_attempt,
+    ATTEMPT_LEASE_TTL, attempt_span_id, claim_request, dispatch_to, group, later, new_call, nobody,
+    op, redelivery_until, registration, session, unicast_attempt,
 };
 use super::scenarios::{
     GROUP, app_error, attempt_outcome, call_outcome, call_with_timers, decided, ok_result,
@@ -1479,7 +1479,7 @@ pub async fn f201_members_reports_how_many_attempts_of_the_op_run_in_each_group<
     let running_of = |op: OpId| async move {
         Ok::<_, ConformanceError>(
             backend
-                .members(&op)
+                .members(&op, &nobody())
                 .await?
                 .into_iter()
                 .map(|info| (info.group, info.live_registrations, info.running_attempts))

@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use ostrel_auth::authz::{CallRuleCache, GroupTargetCache};
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
@@ -72,6 +73,7 @@ use crate::dispatch::dispatchable_call::preference_for;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
 use crate::json_transcoding::json_to_protobuf;
+use crate::local_seats::LocalSeats;
 use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{BackendTimeOutOfRange, NodeClock, instant_after, system_time};
 use crate::payload_log::{PayloadLine, log_payload, shown};
@@ -225,6 +227,9 @@ pub struct AdmissionPipeline<'a> {
     retries: RetryTimers,
     spans: Option<AdmitSpans>,
     seal: Arc<PayloadSeal>,
+    seats: Option<(Arc<LocalSeats>, Duration)>,
+    call_rules: Arc<CallRuleCache>,
+    group_targets: Arc<GroupTargetCache>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -261,7 +266,36 @@ impl<'a> AdmissionPipeline<'a> {
             retries: RetryTimers::disconnected(),
             spans: None,
             seal: Arc::new(PayloadSeal::disabled()),
+            seats: None,
+            call_rules: Arc::new(CallRuleCache::with_capacity(0)),
+            group_targets: Arc::new(GroupTargetCache::with_capacity(0)),
         }
+    }
+
+    /// A call this pipeline dispatches to a group one of `seats` serves is claimed for that seat in the same
+    /// Backend step, under a lease of `lease_ttl`.
+    #[must_use]
+    pub fn dispatching_locally(self, seats: Arc<LocalSeats>, lease_ttl: Duration) -> Self {
+        Self {
+            seats: Some((seats, lease_ttl)),
+            ..self
+        }
+    }
+
+    /// The contract `authz.call` rules this pipeline evaluates are compiled once per revision and request type
+    /// into `cache`, which a node shares among its pipelines.
+    #[must_use]
+    pub fn caching_programs_in(mut self, cache: Arc<CallRuleCache>) -> Self {
+        self.call_rules = cache;
+        self
+    }
+
+    /// The contract group target expressions this pipeline evaluates are compiled once per revision and request
+    /// type into `cache`, which a node shares among its pipelines.
+    #[must_use]
+    pub fn caching_targets_in(mut self, cache: Arc<GroupTargetCache>) -> Self {
+        self.group_targets = cache;
+        self
     }
 
     /// The protected fields of each call this pipeline admits are enveloped by `seal` before the Backend is
@@ -507,12 +541,21 @@ impl<'a> AdmissionPipeline<'a> {
         let dispatcher = Dispatcher::new(
             self.backend,
             self.clock,
+            self.node_id,
             &self.housekeeping,
             GroupDraw::UNIFORM,
         )
         .backing_off_by(self.backoff)
         .drawing_span_ids_by(self.span_ids)
         .arming_retries_on(self.retries.clone());
+        let dispatcher = match &self.seats {
+            Some((seats, lease_ttl)) => dispatcher.dispatching_locally(seats, *lease_ttl),
+            None => dispatcher,
+        };
+        let dispatcher = match &self.metrics {
+            Some(metrics) => dispatcher.counting_in(metrics),
+            None => dispatcher,
+        };
         let dispatcher = match self.waiters {
             Some(waiters) => dispatcher.holding(waiters),
             None => dispatcher,
@@ -579,7 +622,7 @@ impl<'a> AdmissionPipeline<'a> {
             request: &payload,
             now,
         };
-        authorize_call(&op.policy, &context, self.cel, self.auth.authz_defaults())?;
+        self.authorize(&op.policy, &context)?;
         let tightened = tighten_caller_options(&op.policy, &request.options)?;
         let key = call_key(&op, &payload, &tightened)?;
         let policy = tightened_policy(&op.policy, &tightened);
@@ -794,6 +837,21 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
+    /// Whether the op's call rule allows the call, compiled once per revision and request type where a cache is given.
+    fn authorize(
+        &self,
+        policy: &EffectiveOpPolicy,
+        context: &CallContext<'_>,
+    ) -> Result<(), Rejection> {
+        authorize_call(
+            policy,
+            context,
+            self.cel,
+            self.auth.authz_defaults(),
+            &self.call_rules,
+        )
+    }
+
     /// How the group of the call is chosen, with the group a TARGETED op pins it to resolved once, here.
     fn selection(
         &self,
@@ -803,7 +861,7 @@ impl<'a> AdmissionPipeline<'a> {
     ) -> Result<GroupSelection, Rejection> {
         match policy.group_selection.mode.value {
             group_selection::Mode::Targeted => {
-                let computed = resolve_target(policy, context, self.cel)?
+                let computed = resolve_target(policy, context, self.cel, &self.group_targets)?
                     .map(|target| {
                         GroupName::try_from(target.as_str()).map_err(Rejection::TargetNotAGroup)
                     })

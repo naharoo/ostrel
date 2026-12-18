@@ -5,9 +5,12 @@ use ostrel_proto::identifiers::{NodeId, RegId};
 
 use super::events::next_event;
 use super::samples::{
-    CAPACITY, LEASE_TTL, OWNING_CLIENT, cursor, first_page, group, later, op, registration, session,
+    CAPACITY, LEASE_TTL, OWNING_CLIENT, cursor, first_page, group, later, nobody, op, registration,
+    session,
 };
-use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
+use super::{
+    BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
+};
 use crate::types::{
     Channel, Deregistration, Event, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal,
     Registration, RegistrationInfo,
@@ -48,12 +51,14 @@ pub async fn f10_register_is_idempotent_by_reg_id<F: BackendFactory>(
     );
     assert_eq!(again, r.reg_id, "registering again returns the same reg_id");
     assert_eq!(
-        backend.members(&create).await?,
+        backend.members(&create, &nobody()).await?,
         vec![GroupInfo {
             group: default,
             live_registrations: 1,
             advertised_credits: u64::from(CAPACITY),
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         }],
         "one registration however often it is registered; it advertises its capacity until it renews"
     );
@@ -125,7 +130,7 @@ pub async fn f11_registering_again_rebinds_the_registration_to_its_new_session_a
         "the new Session renews it"
     );
     assert_eq!(
-        backend.members(&create).await?.len(),
+        backend.members(&create, &nobody()).await?.len(),
         1,
         "still one group with one registration"
     );
@@ -181,12 +186,14 @@ pub async fn f12_renew_extends_the_lease_of_live_registrations<F: BackendFactory
     fixture.clock().advance(Duration::from_secs(20))?;
 
     assert_eq!(
-        backend.members(&create).await?,
+        backend.members(&create, &nobody()).await?,
         vec![GroupInfo {
             group: group("default"),
             live_registrations: 2,
             advertised_credits: 2,
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         }],
         "renewed registrations outlive their first lease"
     );
@@ -225,12 +232,14 @@ pub async fn f13_an_expired_registration_is_absent_from_members_without_a_sweep<
     fixture.clock().advance(LEASE_TTL)?;
 
     assert_eq!(
-        backend.members(&create).await?,
+        backend.members(&create, &nobody()).await?,
         vec![GroupInfo {
             group: group("default"),
             live_registrations: 1,
             advertised_credits: u64::from(CAPACITY),
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         }],
         "a registration whose lease ends now is no member"
     );
@@ -255,7 +264,7 @@ pub async fn f13_an_expired_registration_is_absent_from_members_without_a_sweep<
     fixture.clock().advance(LEASE_TTL)?;
 
     assert_eq!(
-        backend.members(&create).await?,
+        backend.members(&create, &nobody()).await?,
         Vec::new(),
         "an op without live registrations has no groups"
     );
@@ -288,12 +297,14 @@ pub async fn f14_deregister_removes_the_registration<F: BackendFactory>(
     backend.deregister(&leaving.reg_id).await?;
 
     assert_eq!(
-        backend.members(&create).await?,
+        backend.members(&create, &nobody()).await?,
         vec![GroupInfo {
             group: group("default"),
             live_registrations: 1,
             advertised_credits: u64::from(CAPACITY),
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         }],
         "a deregistered registration is no member"
     );
@@ -318,7 +329,7 @@ pub async fn f14_deregister_removes_the_registration<F: BackendFactory>(
     backend.deregister(&RegId::generate()).await?;
 
     assert_eq!(
-        backend.members(&create).await?.len(),
+        backend.members(&create, &nobody()).await?.len(),
         1,
         "deregistering an absent registration changes nothing"
     );
@@ -486,19 +497,23 @@ pub async fn f16_advertised_credits_are_reflected_in_members_and_registrations<
         .await?;
 
     assert_eq!(
-        backend.members(&create).await?,
+        backend.members(&create, &nobody()).await?,
         vec![
             GroupInfo {
                 group: group("blue"),
                 live_registrations: 2,
                 advertised_credits: 7,
                 running_attempts: 0,
+                local_registrations: 0,
+                local_credits: 0,
             },
             GroupInfo {
                 group: group("green"),
                 live_registrations: 1,
                 advertised_credits: 5,
                 running_attempts: 0,
+                local_registrations: 0,
+                local_credits: 0,
             },
         ],
         "each group sums its registrations' last advertised credits, groups in name order"
@@ -508,7 +523,7 @@ pub async fn f16_advertised_credits_are_reflected_in_members_and_registrations<
 
     assert_eq!(
         backend
-            .members(&create)
+            .members(&create, &nobody())
             .await?
             .first()
             .map(|blue| blue.advertised_credits),
@@ -585,7 +600,7 @@ pub async fn f110_registering_a_live_reg_id_with_another_group_or_ops_is_a_confl
 
     assert_eq!(
         backend
-            .members(&create)
+            .members(&create, &nobody())
             .await?
             .first()
             .map(|info| info.group.clone()),
@@ -634,7 +649,10 @@ pub async fn f112_registrations_lists_live_registrations_by_filter_in_pages<F: B
         .registrations(listing(None, Some(group("blue"))), first_page(TEN))
         .await?;
     let by_both = backend
-        .registrations(listing(Some(cancel), Some(group("blue"))), first_page(TEN))
+        .registrations(
+            listing(Some(cancel.clone()), Some(group("blue"))),
+            first_page(TEN),
+        )
         .await?;
 
     assert_eq!(
@@ -696,6 +714,62 @@ pub async fn f112_registrations_lists_live_registrations_by_filter_in_pages<F: B
         matches!(rejected, Err(BackendError::Invalid { .. })),
         "a cursor the Backend did not hand out is invalid: {rejected:?}"
     );
+
+    an_op_listing_pages_through_a_deregistration(backend, &a, &b).await
+}
+
+/// Seven registrations like `both`, which serves two ops, join `only` and `both` in listing the op they share; that
+/// listing is paged two at a time, and the first registration of the third page is deregistered before it is read.
+async fn an_op_listing_pages_through_a_deregistration<B: Backend>(
+    backend: &FaultyBackend<B>,
+    only: &Registration,
+    both: &Registration,
+) -> Result<(), ConformanceError> {
+    let shared = only.ops.first().cloned().ok_or(ConformanceError::Setup {
+        what: "a registration serves an op",
+    })?;
+    let mut serving_create: Vec<RegId> = vec![only.reg_id, both.reg_id];
+    for _ in 0..7 {
+        let another = registration(&both.session_id, both.node_id, &group("pages"), &both.ops);
+        backend.register(another.clone()).await?;
+        serving_create.push(another.reg_id);
+    }
+    serving_create.sort();
+    let mut remaining = serving_create;
+    let mut after = None;
+    for round in 1..=4 {
+        let page = backend
+            .registrations(
+                RegFilter {
+                    op: Some(shared.clone()),
+                    group: None,
+                    node: None,
+                },
+                Page { after, limit: TWO },
+            )
+            .await?;
+        let wanted: Vec<RegId> = remaining.iter().take(2).copied().collect();
+        let listed: Vec<RegId> = page
+            .items
+            .iter()
+            .map(|info| info.registration.reg_id)
+            .collect();
+        assert_eq!(
+            listed, wanted,
+            "page {round} of the op's listing holds the next `limit` registrations, by reg_id"
+        );
+        remaining.drain(..wanted.len());
+        assert_eq!(
+            page.next.is_some(),
+            !remaining.is_empty(),
+            "a page has a next page exactly when registrations follow it (page {round})"
+        );
+        after = page.next;
+        if round == 2 {
+            let leaving = remaining.remove(0);
+            backend.deregister(&leaving).await?;
+        }
+    }
     Ok(())
 }
 
@@ -736,7 +810,7 @@ pub async fn f113_register_rejects_a_registration_without_ops_or_with_a_repeated
         "a registration lists each op once: {repeated:?}"
     );
     assert_eq!(
-        backend.members(&create).await?,
+        backend.members(&create, &nobody()).await?,
         Vec::new(),
         "a rejected registration stores nothing"
     );
@@ -840,7 +914,7 @@ pub async fn f137_a_registration_records_its_owning_client_and_only_that_client_
         "a registration without an owning client is invalid: {anonymous:?}"
     );
     assert_eq!(
-        backend.members(&create).await?.len(),
+        backend.members(&create, &nobody()).await?.len(),
         1,
         "a rejected registration stores nothing"
     );

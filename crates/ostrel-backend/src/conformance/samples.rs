@@ -16,8 +16,8 @@ use sha2::{Digest as _, Sha256};
 use super::conformance_start;
 use crate::types::{
     BranchTarget, ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject,
-    NewCall, Next, NodeInfo, Page, Registration, ReportId, ReportedProgress, RevisionNumber,
-    RevisionWrite, Seq, SessionId, SpanId, Target,
+    LocalClaim, NewCall, Next, NodeInfo, Page, Registration, ReportId, ReportedProgress,
+    RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, Target,
 };
 
 /// The lease every sample registration asks for.
@@ -104,6 +104,11 @@ pub(crate) fn node(version: &str) -> NodeInfo {
         counts: None,
         lease_ends_at: None,
     }
+}
+
+/// A node that registered nothing: asking `members` as it reads the totals and an empty slice.
+pub(crate) fn nobody() -> NodeId {
+    NodeId::generate()
 }
 
 /// A new registration of `ops` in `group` for a Session on `node_id`.
@@ -218,6 +223,17 @@ pub(crate) fn claim_request(registration: &Registration, claim_id: &str, max: u3
         max,
         lease_ttl: ATTEMPT_LEASE_TTL,
         continuation: None,
+    }
+}
+
+/// The claim `dispatch_and_claim` makes for `registration` by its own Session and node.
+pub(crate) fn local_claim(registration: &Registration, claim_id: &str) -> LocalClaim {
+    LocalClaim {
+        claim_id: parse::<ClaimId>(claim_id),
+        reg_id: registration.reg_id,
+        session_id: registration.session_id.clone(),
+        node_id: registration.node_id,
+        lease_ttl: ATTEMPT_LEASE_TTL,
     }
 }
 

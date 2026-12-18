@@ -288,7 +288,7 @@ fn unclaimed_end(mut fields: Fields) -> Result<Option<UnclaimedEnd>> {
 }
 
 /// Reads `1` or `0`, naming `what` when it is another number.
-fn flag(row: &mut Fields, what: &'static str) -> Result<bool> {
+pub(crate) fn flag(row: &mut Fields, what: &'static str) -> Result<bool> {
     match row.int()? {
         0 => Ok(false),
         1 => Ok(true),
@@ -354,7 +354,7 @@ fn cancel_mark(mut fields: Fields) -> Result<Option<CancelMark>> {
 
 /// Reads nothing, for no progress report, or the latest report encoded and the Backend time it was recorded at,
 /// which a report recorded before reports were stamped lacks.
-fn progress(mut fields: Fields) -> Result<Option<Progress>> {
+pub(crate) fn progress(mut fields: Fields) -> Result<Option<Progress>> {
     if fields.is_empty() {
         return Ok(None);
     }

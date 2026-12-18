@@ -628,7 +628,7 @@ fn every_branch(
     })
 }
 
-fn check_expiry(call_id: CallId, spec: &DispatchSpec) -> Result<(), QueueCallError> {
+pub(super) fn check_expiry(call_id: CallId, spec: &DispatchSpec) -> Result<(), QueueCallError> {
     if let Some(prefer) = &spec.prefer {
         prefer
             .check_wait()

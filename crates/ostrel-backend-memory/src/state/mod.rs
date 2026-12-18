@@ -16,6 +16,7 @@ mod contracts;
 mod dedup;
 mod deks;
 mod dispatch;
+mod dispatch_claim;
 mod expiry;
 mod group_places;
 mod layout;

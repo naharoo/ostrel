@@ -36,7 +36,7 @@ use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::registration_removal::RegistrationRemovals;
 use ostrel_core::stream_view::{StreamView, stream_view};
 use ostrel_core::trace_context::read_trace;
-use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
+use ostrel_proto::identifiers::{CallId, ContractPackage, NodeId, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, DeleteError, delete_contract};
@@ -216,10 +216,11 @@ fn config_read(
 fn ops_read(
     backend: &'static dyn Backend,
     latest: &'static LatestRevisions,
+    node_id: NodeId,
 ) -> impl Fn(Page) -> ReadFuture<Paged<OpView>> + Send + Sync + 'static {
     move |page| {
         Box::pin(async move {
-            list_ops(latest, backend, &page)
+            list_ops(latest, backend, &node_id, &page)
                 .await
                 .map_err(|error| listing_failure(&error, "the ops"))
         })
@@ -230,10 +231,11 @@ fn ops_read(
 fn op_read(
     backend: &'static dyn Backend,
     latest: &'static LatestRevisions,
+    node_id: NodeId,
 ) -> impl Fn(OpId) -> ReadFuture<Option<OpView>> + Send + Sync + 'static {
     move |id| {
         Box::pin(async move {
-            find_op(latest, backend, &id)
+            find_op(latest, backend, &node_id, &id)
                 .await
                 .map_err(|error| read_failure(&error, "the op"))
         })
@@ -583,6 +585,7 @@ pub struct Shown {
     pub listeners: Arc<[ListenerConfig]>,
     pub client_auth: Option<Arc<ClientAuth>>,
     pub seal: Arc<PayloadSeal>,
+    pub node_id: NodeId,
 }
 
 /// The Admin API's routes, bound to the node's contract pipeline.
@@ -598,6 +601,7 @@ pub fn admin_api(
         listeners,
         client_auth,
         seal,
+        node_id,
     } = shown;
     let Recording {
         audit,
@@ -614,8 +618,8 @@ pub fn admin_api(
         config: Read::new(config_read(canonical_config)),
         counts: Read::new(counts_read(parts.backend)),
         streams: Read::new(streams_read(parts.backend)),
-        ops: Read::new(ops_read(parts.backend, parts.latest)),
-        op: Read::new(op_read(parts.backend, parts.latest)),
+        ops: Read::new(ops_read(parts.backend, parts.latest, node_id)),
+        op: Read::new(op_read(parts.backend, parts.latest, node_id)),
         registrations: Read::new(registrations_read(parts.backend)),
         nodes: Read::new(nodes_read(parts.backend)),
         listeners: Read::new(listeners_read(listeners)),

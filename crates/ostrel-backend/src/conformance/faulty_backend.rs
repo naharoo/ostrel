@@ -13,13 +13,14 @@ use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery, PassOf};
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
+    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
+    WrappedDek,
 };
 use crate::{Backend, BackendError, Result};
 
@@ -200,8 +201,8 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.deregister(reg_id)).await
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        self.deliver(|| self.inner.members(op)).await
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        self.deliver(|| self.inner.members(op, asker)).await
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
@@ -220,6 +221,19 @@ impl<B: Backend> Backend for FaultyBackend<B> {
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
         self.deliver(|| self.inner.dispatch(call, d.clone())).await
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        self.deliver(|| {
+            self.inner
+                .dispatch_and_claim(call, d.clone(), claim.clone())
+        })
+        .await
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
@@ -250,6 +264,13 @@ impl<B: Backend> Backend for FaultyBackend<B> {
             hold.pass().await;
         }
         self.deliver(|| self.inner.call(id)).await
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        if let Some(hold) = self.faults.record_read_hold() {
+            hold.pass().await;
+        }
+        self.deliver(|| self.inner.call_status(id)).await
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

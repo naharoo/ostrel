@@ -17,13 +17,14 @@ use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, TraceCont
 
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
-    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation,
+    LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Clock, ManualClock, Result};
 
@@ -203,7 +204,7 @@ impl Backend for RecordingBackend {
         self.refuse("deregister")
     }
 
-    async fn members(&self, _op: &OpId) -> Result<Vec<GroupInfo>> {
+    async fn members(&self, _op: &OpId, _asker: &NodeId) -> Result<Vec<GroupInfo>> {
         self.refuse("members")
     }
 
@@ -226,6 +227,15 @@ impl Backend for RecordingBackend {
 
     async fn dispatch(&self, _call: &CallId, _d: DispatchSpec) -> Result<Transition> {
         self.refuse("dispatch")
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        _call: &CallId,
+        _d: DispatchSpec,
+        _claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        self.refuse("dispatch_and_claim")
     }
 
     async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Claimed> {
@@ -256,6 +266,10 @@ impl Backend for RecordingBackend {
 
     async fn call(&self, _id: &CallId) -> Result<Option<CallRecord>> {
         self.refuse("call")
+    }
+
+    async fn call_status(&self, _id: &CallId) -> Result<Option<CallStatus>> {
+        self.refuse("call_status")
     }
 
     async fn calls(&self, _f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {

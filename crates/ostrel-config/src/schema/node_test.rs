@@ -62,7 +62,35 @@ fn housekeeping_defaults_match_the_spec() {
             stop_grace: None,
             claim_grace: ConfigDuration::from_secs(5),
             invoke_keepalive_interval: ConfigDuration::from_secs(30),
+            local_group_weight: 0,
         }
+    );
+}
+
+#[test]
+fn housekeeping_local_group_weight_is_off_until_configured() {
+    let configured: HousekeepingConfig = parse_section("local_group_weight: 3\n");
+
+    assert_eq!(
+        (
+            HousekeepingConfig::default().local_group_weight,
+            configured.local_group_weight
+        ),
+        (0, 3)
+    );
+}
+
+#[test]
+fn housekeeping_rejects_a_negative_local_group_weight() {
+    let error =
+        crate::test_support::section_error::<HousekeepingConfig>("local_group_weight: -1\n");
+
+    assert_eq!(
+        error.location(),
+        Some(crate::Location {
+            line: 1,
+            column: 21
+        })
     );
 }
 

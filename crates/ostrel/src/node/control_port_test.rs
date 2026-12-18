@@ -1250,14 +1250,18 @@ mod bindings {
      {
         let (backend, latest) = two_revisions().await;
 
-        let listed = ops_read(backend, latest)(first_page()).await.unwrap();
-        let found = op_read(backend, latest)(FORWARD.parse().unwrap())
+        let listed = ops_read(backend, latest, NodeId::generate())(first_page())
+            .await
+            .unwrap();
+        let found = op_read(backend, latest, NodeId::generate())(FORWARD.parse().unwrap())
             .await
             .unwrap()
             .unwrap();
-        let other = op_read(backend, latest)("acme.tokens.v1.Tokens/Other".parse().unwrap())
-            .await
-            .unwrap();
+        let other = op_read(backend, latest, NodeId::generate())(
+            "acme.tokens.v1.Tokens/Other".parse().unwrap(),
+        )
+        .await
+        .unwrap();
 
         let ids: Vec<_> = listed.items.iter().map(|op| op.id.to_string()).collect();
         assert_eq!(ids, vec![FORWARD.to_owned()]);
