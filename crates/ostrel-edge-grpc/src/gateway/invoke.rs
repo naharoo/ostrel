@@ -23,8 +23,9 @@ use crate::gateway::status::{ProtocolViolation, parse_cancel_reason};
 use ostrel_core::caller_stream::{CallerStream, StreamFrame, Takes};
 
 /// Serves one `Invoke` of a caller the node authenticated: it reads the call header, admits the call and
-/// answers with the frames of its stream. Only a frame the protocol does not allow fails the RPC; every
-/// refusal of the call itself travels in a `Final` frame.
+/// answers with the frames of its stream. A frame the protocol does not allow fails the RPC, and so does a user
+/// who holds the most streams the Listener allows, each with a status; every other refusal of the call travels
+/// in a `Final` frame.
 pub(crate) async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
@@ -34,13 +35,13 @@ pub(crate) async fn serve(
     mut frames: ClientFrames<InvokeClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
     let header = first_header(&mut frames).await?;
-    let place = service
+    let slot = service
         .hold_user_stream(&authenticated, &header.on_behalf_of)
         .await?;
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
-        let _place = place;
+        let _slot = slot;
         converse(
             &service,
             &authenticated,

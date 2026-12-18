@@ -44,12 +44,14 @@ impl CallerAuthentication {
         }
     }
 
-    /// The same authentication, verifying the user tokens that [`CallerAuthentication::user_of`] reads with
-    /// `users`.
+    /// The same authentication, reading the user tokens that [`CallerAuthentication::user_of`] verifies with
+    /// `users`, so that a refusal there is not counted a second time beside the one the admission counts.
     #[must_use]
     pub fn reading_users_for_stream_caps_by(self, users: Arc<UserAuth>) -> Self {
-        let _unused = users;
-        self
+        Self {
+            auth: self.auth.clone().with_user_auth(users),
+            ..self
+        }
     }
 
     /// The Listener the callers reach this node on, which the admission of every call reads.
@@ -97,8 +99,9 @@ impl CallerAuthentication {
     }
 
     /// The attributes of the user the user token of a request names, verified as the admission verifies them,
-    /// or none where the request names none or the node refuses the token. A refusal is not counted here: the
-    /// admission of the same request refuses it again and counts it once.
+    /// or none where the request names none or the node refuses the token. What it reads with is a silent auth
+    /// ([`CallerAuthentication::reading_users_for_stream_caps_by`]): the admission of the same request refuses
+    /// a refused token again and is the one that counts it.
     pub async fn user_of(
         &self,
         authenticated: &AuthenticatedCaller,

@@ -579,6 +579,8 @@ struct Programmed {
     /// What the next writes into a channel answer, in order; a write past them is taken.
     write_answers: VecDeque<Result<(), WriteRefused>>,
     write_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Held, once asked, by the cancels of calls whose caller left.
+    departed_cancel_gate: Option<Arc<tokio::sync::Semaphore>>,
     read_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// The grants the next credit grants come back holding, as the total they kept; a grant past them gives back
     /// the grants it was given.
@@ -1157,6 +1159,13 @@ impl FakeNode {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         self.programmed().read_gate = Some(Arc::clone(&gate));
         ReadGate(gate)
+    }
+
+    /// Every cancel of a call whose caller left is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_departed_cancels(&self) -> DepartedCancelGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().departed_cancel_gate = Some(Arc::clone(&gate));
+        DepartedCancelGate(gate)
     }
 
     /// Every write into a channel is held, once asked, until the returned gate lets one through.
@@ -2234,6 +2243,10 @@ impl FakeNode {
                 node.asked().cancelled.push((by, call_id, reason));
                 node.asked().unruled.push(call_id);
                 node.asked_something.notify_waiters();
+                let gate = node.programmed().departed_cancel_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
                 node.programmed()
                     .cancels
                     .pop_front()
@@ -2687,6 +2700,24 @@ pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
     (logs, tracing::subscriber::set_default(subscriber))
 }
 
+/// How many frames a stream may still carry before the test gives up on its end.
+const FRAMES_BEFORE_THE_END: usize = 64;
+
+/// Reads `frames` to the end of the stream, which fails the test, saying what the last frame was, where more
+/// than [`FRAMES_BEFORE_THE_END`] arrive first.
+pub(crate) async fn until_the_stream_ends<T: std::fmt::Debug>(
+    frames: &mut FrameStream<T>,
+) -> Vec<Result<T, Status>> {
+    let mut read = Vec::new();
+    for _ in 0..FRAMES_BEFORE_THE_END {
+        match within_real_time("the next frame of the stream", next_frame(frames)).await {
+            None => return read,
+            Some(frame) => read.push(frame),
+        }
+    }
+    panic!("the stream did not end within {FRAMES_BEFORE_THE_END} frames; the last were {read:?}");
+}
+
 /// Lets the watches a test held open, one at a time.
 pub(crate) struct WatchGate(Arc<tokio::sync::Semaphore>);
 
@@ -2736,6 +2767,15 @@ impl CompletionGate {
 pub(crate) struct ReadGate(Arc<tokio::sync::Semaphore>);
 
 impl ReadGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the cancels of calls whose caller left, which a test held, through one at a time.
+pub(crate) struct DepartedCancelGate(Arc<tokio::sync::Semaphore>);
+
+impl DepartedCancelGate {
     pub(crate) fn open_one(&self) {
         self.0.add_permits(1);
     }

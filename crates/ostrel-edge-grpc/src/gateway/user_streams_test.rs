@@ -56,26 +56,26 @@ fn a_refused_stream_counts_for_nothing_and_a_released_one_gives_its_place_back()
 
     let _again = streams
         .open(&ada)
-        .expect("the released place is free again");
+        .expect("the released slot is free again");
     streams
         .open(&ada)
-        .expect_err("and only the one place: the refusal counted for nothing");
+        .expect_err("and only the one slot: the refusal counted for nothing");
 }
 
 #[test]
 fn the_cap_is_for_each_user_and_a_subject_of_another_issuer_is_another_user() {
     let streams = UserStreams::new(1);
-    let _ada = streams.open(&user("idp", "ada")).expect("ada's place");
+    let _ada = streams.open(&user("idp", "ada")).expect("ada's slot");
 
     streams
         .open(&user("idp", "grace"))
-        .expect("another user has a place of its own");
+        .expect("another user has a slot of its own");
     streams
         .open(&user("other-idp", "ada"))
         .expect("the same subject at another issuer is another user");
     streams
         .open(&user("idp", "ada"))
-        .expect_err("ada holds her place");
+        .expect_err("ada holds her slot");
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn a_cap_of_nothing_refuses_every_user() {
 
     let refused = streams
         .open(&user("idp", "ada"))
-        .expect_err("no place at all");
+        .expect_err("no slot at all");
 
     assert_eq!(refused, UserStreamsFull { cap: 0 });
     assert_eq!(streams.users_holding_streams(), 0);

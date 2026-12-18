@@ -1,4 +1,4 @@
-//! How many long streams (`Invoke` and `Attach`) one user holds open on a listener of one node, and the place
+//! How many long streams (`Invoke` and `Attach`) one user holds open on a listener of one node, and the stream slot
 //! each of them holds.
 
 use std::collections::HashMap;
@@ -48,7 +48,7 @@ pub struct UserStreamsFull {
     pub cap: usize,
 }
 
-/// A place a user holds for one stream, which is given back when this is dropped.
+/// The stream slot a user holds for one stream, which is given back when this is dropped.
 #[derive(Debug)]
 pub struct UserStreamSlot {
     user: User,
@@ -69,7 +69,7 @@ impl UserStreams {
         Self::new(usize::MAX)
     }
 
-    /// A place for the user `attributes` name, none where they name no user, or the refusal where the user holds
+    /// A stream slot for the user `attributes` name, none where they name no user, or the refusal where the user holds
     /// the cap already. The count is read and raised in one step.
     pub(crate) fn open(
         &self,
@@ -99,8 +99,8 @@ impl UserStreams {
         self.cap
     }
 
-    /// Whether `other` counts the places of the same listener: clones do, streams made apart do not.
-    pub fn shares_places_with(&self, other: &Self) -> bool {
+    /// Whether `other` counts the slots of the same listener: clones do, streams made apart do not.
+    pub fn shares_slots_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.held, &other.held)
     }
 

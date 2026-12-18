@@ -658,7 +658,8 @@ async fn starting(
                         caller_auth.clone(),
                         wall_clock(clock),
                     )
-                    .counting(metrics.auth_failures()),
+                    .counting(metrics.auth_failures())
+                    .reading_users_for_stream_caps_by(Arc::new(users.saying_nothing())),
                     drain: streams.signal(),
                     sdks: sdks.clone(),
                     node_id,

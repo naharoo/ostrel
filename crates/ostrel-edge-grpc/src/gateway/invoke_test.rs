@@ -21,7 +21,8 @@ use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_f
 use crate::gateway::frames::{accepted, branch_frame, final_outcome};
 use crate::gateway::test_support::{
     CLIENT, FakeNode, USER, access_token, admitted_call, authenticated_client, cancel_stopping,
-    capturing_logs, conversation_ended, listener, node_id, ok_outcome, public_authentication,
+    authentication_trusting_users, capturing_logs, conversation_ended, listener, node_id,
+    ok_outcome, public_authentication, until_the_stream_ends,
 };
 
 /// One `Invoke`: the client frames the test sends, and what the conversation answered.
@@ -126,6 +127,10 @@ impl Invoke {
 
     async fn ended(&mut self) -> bool {
         next_frame(self.stream()).await.is_none()
+    }
+
+    async fn until_ended(&mut self) -> Vec<Result<InvokeServerFrame, Status>> {
+        until_the_stream_ends(self.stream()).await
     }
 
     async fn send(&self, frame: invoke_client_frame::Frame) {
@@ -1229,7 +1234,7 @@ async fn a_user_under_the_cap_is_admitted_and_a_place_ended_is_given_back() {
     first
         .send(invoke_client_frame::Frame::Detach(Detach {}))
         .await;
-    while !first.ended().await {}
+    first.until_ended().await;
 
     let mut second = user_invoke(&node).await;
 
@@ -1272,4 +1277,96 @@ async fn a_user_token_the_node_refuses_holds_no_place_and_reaches_the_admission_
         )
     );
     assert_eq!(node.asked().admitted.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_the_admission_refused_after_the_user_took_a_slot_gives_the_slot_back() {
+    let node = FakeNode::capping_user_streams(1);
+    node.will_admit_for(
+        user_caller(),
+        Err(AdmissionError::Rejected(Rejection::UserTokenRequired)),
+    )
+    .will_admit_for(user_caller(), Ok(admitted_call(CallId::generate())))
+    .will_keep_waiting(Duration::from_hours(1), 10);
+    let mut refused = user_invoke(&node).await;
+    assert_eq!(
+        refused.next_frame().await,
+        final_outcome(
+            AdmissionError::Rejected(Rejection::UserTokenRequired).outcome(),
+            &[]
+        )
+    );
+    refused.until_ended().await;
+
+    let mut second = user_invoke(&node).await;
+
+    second.next_frame().await;
+    assert_eq!(node.asked().admitted.len(), 2);
+}
+
+/// An `Attach` of the user the fixtures' token names to `call_id`, on a listener that trusts its issuer.
+async fn user_attach_to(
+    node: &FakeNode,
+    call_id: CallId,
+) -> (
+    FrameSink<ostrel_proto::ostrel::gateway::v1::AttachClientFrame>,
+    Result<FrameStream<InvokeServerFrame>, Status>,
+) {
+    use ostrel_proto::ostrel::gateway::v1::{AttachClientFrame, AttachHeader, attach_client_frame};
+    let (client, frames) = frame_channel::<AttachClientFrame>();
+    client
+        .send(AttachClientFrame {
+            frame: Some(attach_client_frame::Frame::Header(AttachHeader {
+                call_id: call_id.to_string(),
+                on_behalf_of: access_token().await,
+                ..AttachHeader::default()
+            })),
+        })
+        .await
+        .expect("the conversation reads");
+    let streams = crate::gateway::attach::serve(
+        &node.service_authenticating(authentication_trusting_users()),
+        authenticated_client().await,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
+        Box::pin(frames),
+    )
+    .await;
+    (client, streams)
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_invoke_and_attach_streams_of_a_user_are_one_count() {
+    let call_id = CallId::generate();
+    let node = waiting_node(1);
+    node.will_attach(Ok(ostrel_core::attachments::Attached::Waiting(
+        ostrel_core::attachments::Attachment::new(call_id, crate::gateway::test_support::deadline()),
+    )));
+    let mut invoke_held = user_invoke(&node).await;
+    invoke_held.next_frame().await;
+
+    let (_refused_client, attach_refused) = user_attach_to(&node, call_id).await;
+    let attach_refused = attach_refused
+        .err()
+        .expect("the invoke holds the one slot");
+    invoke_held
+        .send(invoke_client_frame::Frame::Detach(Detach {}))
+        .await;
+    invoke_held.until_ended().await;
+    let (_attach_client, attach_held) = user_attach_to(&node, call_id).await;
+    let mut attach_held = attach_held.expect("the invoke gave its slot back");
+    let invoke_refused = user_invoke(&node).await.refusal();
+
+    assert_eq!(attach_refused.code(), Code::ResourceExhausted);
+    assert_eq!(invoke_refused.code(), Code::ResourceExhausted);
+    assert_eq!(
+        invoke_refused.message(),
+        "the user holds 1 streams on this listener, the most it allows"
+    );
+    assert!(
+        crate::gateway::test_support::within_real_time("the attach to speak", next_frame(&mut attach_held))
+            .await
+            .is_some(),
+        "the attach is open"
+    );
 }

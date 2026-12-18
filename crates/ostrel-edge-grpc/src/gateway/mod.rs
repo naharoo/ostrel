@@ -77,7 +77,7 @@ pub struct GatewayService {
     pub waits: Waits,
     /// The attributes of a call's user that its log lines carry (`observability.log_user_attributes`).
     pub logged_user_attributes: Vec<String>,
-    /// The long streams each user holds on this Listener of this node.
+    /// The stream slots each user holds on this Listener of this node.
     pub user_streams: UserStreams,
 }
 
@@ -156,9 +156,9 @@ impl GatewayService {
         })
     }
 
-    /// The place the user of a request holds for the stream it opens, none where the request names no user the
-    /// node accepts, or the status that refuses it where the user holds the most streams the Listener allows.
-    /// A user token the node refuses holds no place: the admission that follows refuses it and counts it.
+    /// The stream slot the user of a request holds for the stream it opens, none where the request names no user
+    /// the node accepts, or the status that refuses it where the user holds the most streams the Listener allows.
+    /// A user token the node refuses holds no slot: the admission that follows refuses it and counts it.
     pub(crate) async fn hold_user_stream(
         &self,
         authenticated: &AuthenticatedCaller,

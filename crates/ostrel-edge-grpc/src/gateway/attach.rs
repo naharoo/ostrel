@@ -29,8 +29,9 @@ use crate::gateway::status::{
 use ostrel_core::caller_stream::Takes;
 
 /// Serves one `Attach` of a caller the node authenticated: it reads the attach header and waits on the call
-/// it names for the party, with a deadline of the attachment's own. Only a frame the protocol does not allow
-/// fails the RPC; every refusal of the attachment travels in a `Final` frame.
+/// it names for the party, with a deadline of the attachment's own. A frame the protocol does not allow fails
+/// the RPC, and so does a user who holds the most streams the Listener allows, each with a status; every other
+/// refusal of the attachment travels in a `Final` frame.
 pub(crate) async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
@@ -42,13 +43,13 @@ pub(crate) async fn serve(
     let call_id = parse_call_id(&header.call_id).map_err(|not_a_call| not_a_call.status())?;
     let expected_op =
         parse_expected_op(&header.expected_op).map_err(|not_an_op| not_an_op.status())?;
-    let place = service
+    let slot = service
         .hold_user_stream(&authenticated, &header.on_behalf_of)
         .await?;
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
-        let _place = place;
+        let _slot = slot;
         converse(
             &service,
             &authenticated,
