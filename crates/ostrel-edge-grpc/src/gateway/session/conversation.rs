@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
+use ostrel_core::local_seats::LocalDelivery;
 use ostrel_core::responders::{
     AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
     RegistrationRequest, Reopened, ResultAck, Unauthenticated,
 };
-use ostrel_core::local_seats::LocalDelivery;
 use ostrel_core::stop_notices::StopInbox;
 use ostrel_core::stream_reader::StreamItem;
 use ostrel_core::stream_writer::WriteRefused;

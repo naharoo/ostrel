@@ -24,12 +24,12 @@ use ostrel_core::attachments::{
     Waiting,
 };
 use ostrel_core::call_log::LogTrace;
-use ostrel_core::local_seats::LocalSeats;
 use ostrel_core::cancellation::{
     CallMove, CallRole, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
+use ostrel_core::local_seats::LocalSeats;
 use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity, ClaimContinuation,

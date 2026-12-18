@@ -81,7 +81,11 @@ fn a_node_with_no_user_issuer_warms_the_key_sets_of_its_federation_alone() {
     )
     .expect("an empty federation builds");
 
-    let targets = warmed_key_sets(&federation, None, &UserAuth::verified(None, RefusalLog::silent()));
+    let targets = warmed_key_sets(
+        &federation,
+        None,
+        &UserAuth::verified(None, RefusalLog::silent()),
+    );
 
     assert_eq!(names(targets), Vec::<String>::new());
 }

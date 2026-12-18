@@ -263,8 +263,11 @@ fn rejects_a_listener_that_lets_a_user_hold_no_stream() {
     config.listeners[0].max_streams_per_user = 0;
     assert_eq!(
         violations(&config),
-        [("listeners[0].max_streams_per_user", ViolationKind::NotPositive)]
-            .map(|(key, kind)| (key.to_owned(), kind))
+        [(
+            "listeners[0].max_streams_per_user",
+            ViolationKind::NotPositive
+        )]
+        .map(|(key, kind)| (key.to_owned(), kind))
     );
 }
 

@@ -108,7 +108,7 @@ pub(super) fn pipeline(fixture: &Fixture) -> AdmissionPipeline<'_> {
             authz_defaults(),
             ostrel_auth::user_auth::RefusalLog::silent(),
         )
-            .with_user_auth(Arc::clone(&fixture.user_auth)),
+        .with_user_auth(Arc::clone(&fixture.user_auth)),
     )
 }
 
@@ -3323,7 +3323,7 @@ fn pipeline_with<'a>(fixture: &'a Fixture, quotas: &[QuotaConfig]) -> AdmissionP
             authz_defaults(),
             ostrel_auth::user_auth::RefusalLog::silent(),
         )
-            .with_user_auth(Arc::clone(&fixture.user_auth)),
+        .with_user_auth(Arc::clone(&fixture.user_auth)),
         &fixture.cel,
         &config().metadata,
         &housekeeping(),

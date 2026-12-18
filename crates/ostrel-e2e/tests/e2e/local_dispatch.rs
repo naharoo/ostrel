@@ -26,7 +26,8 @@ async fn dispatched(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_to_a_group_registered_on_its_own_node_is_dispatched_locally_and_completes() -> Test {
+async fn a_call_to_a_group_registered_on_its_own_node_is_dispatched_locally_and_completes() -> Test
+{
     let cluster = cluster_serving_contracts(1).await?;
     let responder = cluster.responder(0, "warehouse", 2)?;
     let caller = cluster.client(0).await?;

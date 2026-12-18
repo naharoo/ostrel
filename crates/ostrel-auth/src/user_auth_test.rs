@@ -141,7 +141,12 @@ fn a_verified_user_auth_names_the_key_sets_of_its_issuers_for_the_warmup() {
 
 #[test]
 fn a_verified_user_auth_without_issuers_warms_nothing() {
-    assert_eq!(UserAuth::verified(None, RefusalLog::silent()).warmup_targets().len(), 0);
+    assert_eq!(
+        UserAuth::verified(None, RefusalLog::silent())
+            .warmup_targets()
+            .len(),
+        0
+    );
 }
 
 // The unverified path of a dev node.

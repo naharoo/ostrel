@@ -99,9 +99,14 @@ fn authentication_for(method: &str) -> ClientAuthentication {
     let config = ClusterConfig::from_yaml(&config_with(method)).expect("the fixture parses");
     let checked =
         CheckedConfig::of(config.clone(), Secrets::Skip, &secrets).expect("the fixture checks");
-    client_auth(&config, &secrets, checked.federation, Arc::new(|_throttled| {}))
-        .expect("the client auth builds")
-        .expect("the config has an auth.client section")
+    client_auth(
+        &config,
+        &secrets,
+        checked.federation,
+        Arc::new(|_throttled| {}),
+    )
+    .expect("the client auth builds")
+    .expect("the config has an auth.client section")
 }
 
 /// The client auth of a node whose token limit is two requests in all, which tells `observer` of each it refuses.

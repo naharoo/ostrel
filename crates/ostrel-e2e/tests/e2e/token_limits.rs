@@ -117,7 +117,8 @@ async fn a_burst_past_the_token_endpoints_limit_is_refused_and_the_slot_that_ref
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_token_requests_a_limit_refused_are_counted_by_the_limit_and_the_grants_are_not() -> Test {
+async fn the_token_requests_a_limit_refused_are_counted_by_the_limit_and_the_grants_are_not() -> Test
+{
     let mut options = options(1);
     options.extra = Extra {
         options: ConfigOptions {

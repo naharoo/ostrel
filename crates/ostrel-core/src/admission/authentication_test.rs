@@ -328,7 +328,10 @@ async fn a_silent_refusal_log_says_no_refusal() {
         .await
         .expect_err("a node with no user issuer refuses every user token");
 
-    assert_eq!(logs.lines_with("the user token was refused"), Vec::<String>::new());
+    assert_eq!(
+        logs.lines_with("the user token was refused"),
+        Vec::<String>::new()
+    );
 }
 
 #[test]

@@ -218,7 +218,12 @@ async fn a_result_recorded_by_a_responder_of_the_callers_own_node_answers_the_ca
     let done = final_of(&mut caller).await?;
 
     assert_eq!(
-        triple(done.outcome.as_ref().ok_or("the final frame has no outcome")?).0,
+        triple(
+            done.outcome
+                .as_ref()
+                .ok_or("the final frame has no outcome")?
+        )
+        .0,
         WireCode::Ok
     );
     Ok(())

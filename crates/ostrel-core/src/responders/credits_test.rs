@@ -252,7 +252,10 @@ fn an_attempt_delivered_locally_to_a_registration_the_session_gave_up_stays_with
 
     held.delivered_locally(&reg_id, running.clone());
 
-    assert!(held.holds_attempt(&running), "its heartbeat keeps the lease");
+    assert!(
+        held.holds_attempt(&running),
+        "its heartbeat keeps the lease"
+    );
     assert_eq!(held.renewals(), Vec::new());
     assert!(held.ended(&running));
 }
