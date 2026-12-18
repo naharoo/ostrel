@@ -1,0 +1,134 @@
+use std::cell::Cell;
+
+use ostrel_config::CelExpression;
+use prost_reflect::prost::Message as _;
+use prost_reflect::prost_types::FileDescriptorSet;
+use prost_reflect::{DescriptorPool, MessageDescriptor};
+
+use super::super::test_support::compiler;
+use super::*;
+use crate::cel::test_support::{order, scalars};
+
+fn expression(source: &str) -> CelExpression {
+    CelExpression::new(source)
+}
+
+/// The compiler the cache is told to call, counting its compiles.
+struct Compiles {
+    count: Cell<usize>,
+}
+
+impl Compiles {
+    fn new() -> Self {
+        Self {
+            count: Cell::new(0),
+        }
+    }
+
+    fn rule(
+        &self,
+        cache: &CallRuleCache,
+        source: &str,
+        request: &MessageDescriptor,
+    ) -> Result<Arc<CallRule>, CompileError> {
+        cache.rule(&expression(source), request, || {
+            self.count.set(self.count.get() + 1);
+            CallRule::compile_contract(&compiler(), &expression(source), request.clone())
+        })
+    }
+}
+
+/// The same message of the same schema, from a pool of its own, as another revision of the contract has.
+fn in_another_revision(descriptor: &MessageDescriptor) -> MessageDescriptor {
+    let set = FileDescriptorSet {
+        file: descriptor.parent_pool().file_descriptor_protos().cloned().collect(),
+    };
+    DescriptorPool::decode(set.encode_to_vec().as_slice())
+        .unwrap()
+        .get_message_by_name(descriptor.full_name())
+        .unwrap()
+}
+
+#[test]
+fn a_rule_met_again_for_the_same_request_type_is_compiled_once() {
+    let (cache, compiles) = (CallRuleCache::default(), Compiles::new());
+
+    let first = compiles.rule(&cache, "true", &order()).unwrap();
+    let second = compiles.rule(&cache, "true", &order()).unwrap();
+
+    assert_eq!(
+        (compiles.count.get(), Arc::ptr_eq(&first, &second)),
+        (1, true)
+    );
+}
+
+#[test]
+fn another_revision_of_the_request_type_compiles_the_rule_anew() {
+    let (cache, compiles) = (CallRuleCache::default(), Compiles::new());
+    let next_revision = in_another_revision(&order());
+
+    compiles.rule(&cache, "true", &order()).unwrap();
+    compiles.rule(&cache, "true", &next_revision).unwrap();
+    compiles.rule(&cache, "true", &next_revision).unwrap();
+
+    assert_eq!(compiles.count.get(), 2);
+}
+
+#[test]
+fn a_rule_of_another_request_type_is_not_shared() {
+    let (cache, compiles) = (CallRuleCache::default(), Compiles::new());
+
+    let of_order = compiles.rule(&cache, "true", &order()).unwrap();
+    let of_scalars = compiles.rule(&cache, "true", &scalars()).unwrap();
+
+    assert_eq!(
+        (compiles.count.get(), Arc::ptr_eq(&of_order, &of_scalars)),
+        (2, false)
+    );
+}
+
+#[test]
+fn another_text_for_the_same_request_type_is_not_shared() {
+    let (cache, compiles) = (CallRuleCache::default(), Compiles::new());
+
+    compiles.rule(&cache, "true", &order()).unwrap();
+    let other = compiles.rule(&cache, "false", &order()).unwrap();
+
+    assert_eq!((compiles.count.get(), other.source()), (2, "false"));
+}
+
+#[test]
+fn a_rule_that_does_not_compile_is_refused_every_time_and_never_kept() {
+    let (cache, compiles) = (CallRuleCache::default(), Compiles::new());
+
+    let first = compiles.rule(&cache, "request.id ==", &order()).unwrap_err();
+    let second = compiles.rule(&cache, "request.id ==", &order()).unwrap_err();
+
+    assert_eq!((compiles.count.get(), first), (2, second));
+}
+
+#[test]
+fn a_rule_beyond_the_bound_is_compiled_for_its_call_and_the_kept_ones_stay() {
+    let (cache, compiles) = (CallRuleCache::with_capacity(2), Compiles::new());
+    let first = compiles.rule(&cache, "true", &order()).unwrap();
+    compiles.rule(&cache, "false", &order()).unwrap();
+
+    compiles.rule(&cache, "1 == 1", &order()).unwrap();
+    compiles.rule(&cache, "1 == 1", &order()).unwrap();
+    let again = compiles.rule(&cache, "true", &order()).unwrap();
+
+    assert_eq!(
+        (compiles.count.get(), Arc::ptr_eq(&first, &again)),
+        (4, true),
+        "the two kept rules cost nothing again and the third is compiled at each call"
+    );
+}
+
+#[test]
+fn a_rule_a_call_holds_survives_the_cache_being_full() {
+    let (cache, compiles) = (CallRuleCache::with_capacity(1), Compiles::new());
+    let held = compiles.rule(&cache, "true", &order()).unwrap();
+    compiles.rule(&cache, "false", &order()).unwrap();
+
+    assert_eq!(held.source(), "true");
+}

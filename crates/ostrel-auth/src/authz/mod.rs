@@ -5,6 +5,7 @@
 //! op's effective Op Policy; this module compiles the chosen rule and evaluates it.
 
 mod attach;
+mod call_rule_cache;
 mod decision;
 mod defaults;
 mod rule;
@@ -12,6 +13,7 @@ mod rule;
 mod test_support;
 
 pub use attach::authorize_attach;
+pub use call_rule_cache::{CALL_RULE_CACHE_CAPACITY, CallRuleCache};
 pub use decision::{AuthzDecision, Denial};
 pub use defaults::{AuthzDefaultRules, AuthzDefaultsError};
 pub use rule::{CallRule, CancelRule, ServeRule};
