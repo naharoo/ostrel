@@ -100,5 +100,67 @@ fn another_key_does_not_open() {
 fn the_cipher_clears_the_round_keys_it_expanded_when_it_is_dropped() {
     fn clears_on_drop<T: ZeroizeOnDrop>() {}
 
-    clears_on_drop::<Cipher>();
+    clears_on_drop::<Aes256Gcm>();
+}
+
+/// The lengths of associated data that cross a block of AES: none, one block and two.
+const AAD_LENGTHS: [usize; 3] = [0, 16, 32];
+
+fn associated_data(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|index| u8::try_from(index % 241).expect("below 241"))
+        .collect()
+}
+
+fn sealed_by_ring_with(plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
+    let mut in_out = plaintext.to_vec();
+    ring_key()
+        .seal_in_place_append_tag(
+            RingNonce::assume_unique_for_key(NONCE),
+            Aad::from(aad),
+            &mut in_out,
+        )
+        .expect("ring seals");
+    in_out
+}
+
+#[test]
+fn what_the_cipher_seals_is_what_ring_seals_whatever_the_lengths_of_the_payload_and_of_the_associated_data()
+ {
+    for aad_len in AAD_LENGTHS {
+        let aad = associated_data(aad_len);
+        for len in LENGTHS {
+            let mut sealed = plaintext(len);
+
+            Cipher::of(&dek())
+                .seal(&NONCE, &aad, &mut sealed)
+                .expect("the payload seals");
+
+            assert_eq!(
+                sealed,
+                sealed_by_ring_with(&plaintext(len), &aad),
+                "{len} bytes under {aad_len} bytes of associated data"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_ring_sealed_opens_whatever_the_lengths_of_the_payload_and_of_the_associated_data() {
+    for aad_len in AAD_LENGTHS {
+        let aad = associated_data(aad_len);
+        for len in LENGTHS {
+            let mut sealed = sealed_by_ring_with(&plaintext(len), &aad);
+
+            Cipher::of(&dek())
+                .open(&NONCE, &aad, &mut sealed)
+                .expect("the payload opens");
+
+            assert_eq!(
+                sealed,
+                plaintext(len),
+                "{len} bytes under {aad_len} bytes of associated data"
+            );
+        }
+    }
 }

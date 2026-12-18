@@ -16,10 +16,13 @@ pub(crate) type Nonce = [u8; NONCE_LEN];
 pub(crate) struct Refused;
 
 /// AES-256-GCM under one key. Dropping it clears the round keys expanded from the key and the hash key
-/// derived from it, which `ring` keeps in a schedule of its own that clears nothing.
+/// derived from it, which `ring` keeps in a schedule of its own that clears nothing: the guarantee is the
+/// `zeroize` feature of `aes-gcm`, and the build fails without it.
 pub(crate) struct Cipher(Aes256Gcm);
 
-impl zeroize::ZeroizeOnDrop for Cipher {}
+const _: () = clears_on_drop::<Aes256Gcm>();
+
+const fn clears_on_drop<T: zeroize::ZeroizeOnDrop>() {}
 
 impl Cipher {
     #[expect(

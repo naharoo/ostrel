@@ -72,6 +72,25 @@ async fn unwrapping_gives_back_the_key_that_was_made() {
 }
 
 #[tokio::test]
+async fn a_dek_the_provider_wrapped_opens_under_ring_with_the_master_key_and_the_dek_id() {
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+    let (plain, wrapped) = new_dek(&current()).await;
+    let (nonce, sealed) = wrapped.wrapped_key.split_at(12);
+    let master = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &[1; 32]).expect("a 256-bit key"));
+    let mut in_out = sealed.to_vec();
+
+    let opened = master
+        .open_in_place(
+            Nonce::try_assume_unique_for_key(nonce).expect("a 12-byte nonce"),
+            Aad::from(wrapped.dek_id.as_bytes()),
+            &mut in_out,
+        )
+        .expect("ring opens what the provider wrapped");
+
+    assert_eq!(opened, plain.as_bytes());
+}
+
+#[tokio::test]
 async fn two_new_deks_have_different_ids_and_keys() {
     let provider = current();
     let (first, first_wrapped) = new_dek(&provider).await;
