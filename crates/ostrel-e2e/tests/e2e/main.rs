@@ -77,6 +77,7 @@ mod m7_ui;
 mod m8_connection_break;
 mod m8_failover;
 mod m8_http_edge;
+mod m8_keycloak;
 mod m8_revision_swept;
 mod m8_waiter_bound;
 mod m8_write_races;

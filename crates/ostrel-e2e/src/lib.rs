@@ -21,6 +21,7 @@ pub mod h2_streams;
 pub mod http_client;
 pub mod interference;
 pub mod issuer;
+pub mod keycloak;
 pub mod lease_jump;
 pub mod metrics;
 pub mod node;
