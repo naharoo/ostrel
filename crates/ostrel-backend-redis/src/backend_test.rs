@@ -3017,6 +3017,50 @@ mod test_clock {
     }
 
     #[tokio::test]
+    async fn the_registrations_of_one_op_are_read_from_that_ops_members_and_not_by_walking_every_registration()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at(&redis, 1_000).await;
+        let serving = registration("blue");
+        backend.register(serving.clone()).await.unwrap();
+        redis
+            .admin()
+            .await
+            .zrem::<_, _, ()>("test:regs", serving.reg_id.to_string())
+            .await
+            .unwrap();
+        let of_the_op = RegFilter {
+            op: Some(create()),
+            ..RegFilter::default()
+        };
+        let one = Page {
+            after: None,
+            limit: NonZeroU32::MIN,
+        };
+
+        let listed = backend.registrations(of_the_op, one.clone()).await.unwrap();
+
+        assert_eq!(
+            listed
+                .items
+                .iter()
+                .map(|info| info.registration.reg_id)
+                .collect::<Vec<_>>(),
+            vec![serving.reg_id],
+            "found by the op's members although the set of every registration no longer holds it"
+        );
+        let of_every_op = backend
+            .registrations(RegFilter::default(), one)
+            .await
+            .unwrap();
+        assert_eq!(
+            of_every_op.items.len(),
+            0,
+            "while a listing of every registration reads that set, which is how the arrangement is told apart"
+        );
+    }
+
+    #[tokio::test]
     async fn a_registration_its_native_expiry_deleted_is_still_swept_and_announced() {
         let redis = TestRedis::start().await;
         let (backend, clock) = connect_at(&redis, 1_000).await;
