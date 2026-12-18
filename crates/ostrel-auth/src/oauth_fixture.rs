@@ -1,5 +1,5 @@
 //! A client auth with fixed keys and Clients, which the unit tests of both edges authenticate callers and answer
-//! OAuth requests with. It is built only with the `test-support` feature.
+//! OAuth requests with. It is built only with the `test-support` feature, and in the tests of this crate.
 
 #![expect(
     clippy::unwrap_used,
