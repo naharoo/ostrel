@@ -2601,7 +2601,7 @@ fn claim_sizes(node: &FakeNode) -> Vec<Option<u32>> {
 #[tokio::test(start_paused = true)]
 async fn a_wake_and_a_grant_that_are_ready_together_are_taken_in_that_order_the_wake_first() {
     let node = node_that_claims_on_wakes();
-    let (mut session, calls) = credited_session(&node, reg_id(), "orders").await;
+    let (session, calls) = credited_session(&node, reg_id(), "orders").await;
 
     calls.queue();
     session.send(grant(1)).await;
@@ -2617,7 +2617,7 @@ async fn a_wake_and_a_grant_that_are_ready_together_are_taken_in_that_order_the_
 #[tokio::test(start_paused = true)]
 async fn a_wake_that_follows_a_grant_the_session_booked_claims_with_every_credit() {
     let node = node_that_claims_on_wakes();
-    let (mut session, calls) = credited_session(&node, reg_id(), "orders").await;
+    let (session, calls) = credited_session(&node, reg_id(), "orders").await;
 
     session.send(grant(1)).await;
     node.until_claims(3).await;
