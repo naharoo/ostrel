@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_auth::authz::CallRuleCache;
+use ostrel_auth::authz::{CallRuleCache, GroupTargetCache};
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
@@ -229,6 +229,7 @@ pub struct AdmissionPipeline<'a> {
     seal: Arc<PayloadSeal>,
     seats: Option<(Arc<LocalSeats>, Duration)>,
     call_rules: Arc<CallRuleCache>,
+    group_targets: Arc<GroupTargetCache>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -267,6 +268,7 @@ impl<'a> AdmissionPipeline<'a> {
             seal: Arc::new(PayloadSeal::disabled()),
             seats: None,
             call_rules: Arc::new(CallRuleCache::with_capacity(0)),
+            group_targets: Arc::new(GroupTargetCache::with_capacity(0)),
         }
     }
 
@@ -285,6 +287,14 @@ impl<'a> AdmissionPipeline<'a> {
     #[must_use]
     pub fn caching_programs_in(mut self, cache: Arc<CallRuleCache>) -> Self {
         self.call_rules = cache;
+        self
+    }
+
+    /// The contract group target expressions this pipeline evaluates are compiled once per revision and request
+    /// type into `cache`, which a node shares among its pipelines.
+    #[must_use]
+    pub fn caching_targets_in(mut self, cache: Arc<GroupTargetCache>) -> Self {
+        self.group_targets = cache;
         self
     }
 
@@ -842,7 +852,7 @@ impl<'a> AdmissionPipeline<'a> {
     ) -> Result<GroupSelection, Rejection> {
         match policy.group_selection.mode.value {
             group_selection::Mode::Targeted => {
-                let computed = resolve_target(policy, context, self.cel)?
+                let computed = resolve_target(policy, context, self.cel, &self.group_targets)?
                     .map(|target| {
                         GroupName::try_from(target.as_str()).map_err(Rejection::TargetNotAGroup)
                     })

@@ -1,4 +1,5 @@
-//! The compiled `authz.call` rules of the contract revisions a node has admitted calls of.
+//! The programs compiled from the contract expressions that read an op's request, kept for the revisions a node
+//! has admitted calls of.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -7,12 +8,12 @@ use ostrel_config::CelExpression;
 use prost_reflect::MessageDescriptor;
 
 use super::CallRule;
-use crate::cel::CompileError;
+use crate::cel::{CompileError, CompiledExpression};
 
 /// How many distinct rules the cache keeps, the bound the CEL compiler keeps its own programs by.
 pub const CALL_RULE_CACHE_CAPACITY: usize = 4_096;
 
-/// The compiled `authz.call` rules by their text and request type.
+/// The programs compiled from expressions that read an op's request, by their text and request type.
 ///
 /// What a compiled rule depends on is its text and the request type it was compiled against, which is a type of
 /// one revision's descriptor pool, so a revision that changes the request type compiles anew. A descriptor is
@@ -21,19 +22,19 @@ pub const CALL_RULE_CACHE_CAPACITY: usize = 4_096;
 /// The first [`CALL_RULE_CACHE_CAPACITY`] distinct rules are kept and none is ever evicted: a rule beyond the
 /// bound is compiled for the call that needs it and dropped, and every call holds the rule it evaluates by `Arc`.
 #[derive(Debug)]
-pub struct CallRuleCache {
+pub struct ProgramCache<T> {
     capacity: usize,
-    kept: Mutex<Kept>,
+    kept: Mutex<Kept<T>>,
 }
 
-#[derive(Debug, Default)]
-struct Kept {
+#[derive(Debug)]
+struct Kept<T> {
     len: usize,
-    by_text: HashMap<String, Vec<(MessageDescriptor, Arc<CallRule>)>>,
+    by_text: HashMap<String, Vec<(MessageDescriptor, Arc<T>)>>,
 }
 
-impl Kept {
-    fn get(&self, source: &str, request: &MessageDescriptor) -> Option<Arc<CallRule>> {
+impl<T> Kept<T> {
+    fn get(&self, source: &str, request: &MessageDescriptor) -> Option<Arc<T>> {
         self.by_text
             .get(source)?
             .iter()
@@ -42,17 +43,20 @@ impl Kept {
     }
 }
 
-impl Default for CallRuleCache {
+impl<T> Default for ProgramCache<T> {
     fn default() -> Self {
         Self::with_capacity(CALL_RULE_CACHE_CAPACITY)
     }
 }
 
-impl CallRuleCache {
+impl<T> ProgramCache<T> {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             capacity,
-            kept: Mutex::new(Kept::default()),
+            kept: Mutex::new(Kept {
+                len: 0,
+                by_text: HashMap::new(),
+            }),
         }
     }
 
@@ -62,8 +66,8 @@ impl CallRuleCache {
         &self,
         source: &CelExpression,
         request: &MessageDescriptor,
-        compile: impl FnOnce() -> Result<CallRule, CompileError>,
-    ) -> Result<Arc<CallRule>, CompileError> {
+        compile: impl FnOnce() -> Result<T, CompileError>,
+    ) -> Result<Arc<T>, CompileError> {
         if let Some(kept) = self.kept().get(source.as_str(), request) {
             return Ok(kept);
         }
@@ -82,10 +86,16 @@ impl CallRuleCache {
         Ok(compiled)
     }
 
-    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept<T>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+/// The compiled `authz.call` rules of a contract's ops.
+pub type CallRuleCache = ProgramCache<CallRule>;
+
+/// The compiled group target expressions of a contract's ops.
+pub type GroupTargetCache = ProgramCache<CompiledExpression<String>>;
 
 #[cfg(test)]
 #[path = "call_rule_cache_test.rs"]

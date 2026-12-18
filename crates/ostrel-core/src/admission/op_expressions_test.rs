@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use ostrel_auth::authz::{AuthzDecision, CallRule, CallRuleCache, Denial};
+use ostrel_auth::authz::{AuthzDecision, CallRule, CallRuleCache, Denial, GroupTargetCache};
 use ostrel_auth::cel::{
     Attributes, CelEnvironment, ClientIdentity, CompileError, CompiledExpression, EvaluationError,
     RequestSchema, Variables,
@@ -191,7 +191,12 @@ fn a_contract_call_rule_that_no_longer_compiles_makes_the_policy_invalid() {
 fn target(policy: &EffectiveOpPolicy, caller: &Caller) -> Result<Option<String>, Rejection> {
     let op = create();
     let request = create_order(2);
-    resolve_target(policy, &context(&op, caller, &request), &cel_compiler())
+    resolve_target(
+        policy,
+        &context(&op, caller, &request),
+        &cel_compiler(),
+        &GroupTargetCache::with_capacity(0),
+    )
 }
 
 #[test]

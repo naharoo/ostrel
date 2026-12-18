@@ -13,7 +13,9 @@ mod rule;
 mod test_support;
 
 pub use attach::authorize_attach;
-pub use call_rule_cache::{CALL_RULE_CACHE_CAPACITY, CallRuleCache};
+pub use call_rule_cache::{
+    CALL_RULE_CACHE_CAPACITY, CallRuleCache, GroupTargetCache, ProgramCache,
+};
 pub use decision::{AuthzDecision, Denial};
 pub use defaults::{AuthzDefaultRules, AuthzDefaultsError};
 pub use rule::{CallRule, CancelRule, ServeRule};

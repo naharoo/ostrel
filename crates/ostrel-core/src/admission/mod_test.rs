@@ -992,6 +992,27 @@ async fn a_call_rule_of_a_revision_is_compiled_once_by_a_pipeline_that_caches_it
 }
 
 #[tokio::test]
+async fn a_group_target_of_a_revision_is_compiled_once_by_a_pipeline_that_caches_its_targets() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Pinned".to_owned();
+    let caching = pipeline(&fixture)
+        .caching_targets_in(Arc::new(ostrel_auth::authz::GroupTargetCache::default()));
+    let plain = pipeline(&fixture);
+
+    caching.admit(fixture.request.clone()).await.unwrap();
+    let after_the_first = fixture.cel.compilations();
+    caching.admit(fixture.request.clone()).await.unwrap();
+    let after_the_second = fixture.cel.compilations();
+    plain.admit(fixture.request.clone()).await.unwrap();
+
+    assert_eq!(
+        (after_the_second, fixture.cel.compilations()),
+        (after_the_first, after_the_second + 1),
+        "the second call of the revision compiles nothing; a pipeline that does not cache compiles the target again"
+    );
+}
+
+#[tokio::test]
 async fn a_pipeline_that_does_not_cache_compiles_the_call_rule_of_every_call() {
     let mut fixture = fixture().await;
     fixture.request.op = "acme.orders.v1.Orders/Bulk".to_owned();

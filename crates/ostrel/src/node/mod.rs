@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use axum::Router;
 use kind_tasks::{KindLoop, KindsReport, run_kinds};
-use ostrel_auth::authz::CallRuleCache;
+use ostrel_auth::authz::{CallRuleCache, GroupTargetCache};
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{
     AuthorizationServerMetadata, JwksWarmup, TrustedProxies, token_endpoint_url_of_listener,
@@ -571,7 +571,8 @@ async fn starting(
             .holding_waiters(waiters)
             .dispatching_locally(Arc::clone(&seats), claim_lease)
             .sealing_by(Arc::clone(&seal))
-            .caching_programs_in(Arc::new(CallRuleCache::default())),
+            .caching_programs_in(Arc::new(CallRuleCache::default()))
+            .caching_targets_in(Arc::new(GroupTargetCache::default())),
         ));
         let waiting = Dispatcher::new(
             backend,
