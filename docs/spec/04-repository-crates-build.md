@@ -42,6 +42,7 @@ ostrel/
 ├── scripts/                    # [SD] release, image and `kind` acceptance scripts the justfile and the workflows call
 ├── .github/workflows/          # [SD] `ci.yml` (the gate, the end-to-end shards, `kind`) and `release.yml` (binaries and image)
 ├── .config/nextest.toml        # [SD] test groups and the CI profile
+├── .openidea/                  # [SD] a `.gitignore` for the per-user state of an IDE
 ├── Dockerfile                  # [SD] the release image on the prebuilt binary (§4.3)
 ├── sdks/                       # created when M9 starts
 │   ├── java/                   # Gradle project: ostrel-sdk (runtime), ostrel-testkit

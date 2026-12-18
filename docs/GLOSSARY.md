@@ -18,6 +18,8 @@ Rules:
 | shape, mode (of a call's message flow) | **Exchange Pattern** |
 | broker, store, storage, database (for the shared-state adapter) | **Backend** |
 
+The one allowed use of "provider" is **Key provider**, the implementation of the `KeyProvider` port that wraps and unwraps DEKs (`static`, `aws-kms`); it never names a party that serves calls.
+
 ## Topology
 
 | Term | Definition |
@@ -103,11 +105,12 @@ Rules:
 | **Audit record** | One entry of the audit log: what happened (`action`), the actor (surface, subject, client id, address), the target, the details, the outcome (`accepted`, `denied` or `unconfirmed`) and the trace id; written for every write of the Admin API whether it was allowed or refused, kept for `audit.retention`, then removed by the `Audit` sweep. |
 | **Operator** | The holder of the `operator` control role, or a control principal acting as one; an operator's cancel ends a call with `by` `control:<subject>`, needs no `authz.cancel`, and is recorded with its reason. |
 | **Unconfirmed write** | A write of the Admin API after which the Backend failed in a way that may have applied it: answered 503, recorded `unconfirmed` (never `denied`), and `ostrel ctl` leaves with 3. |
-| **Discovery route** | `GET /api/v1/login` on the control port: it tells anyone the issuer and client id of `auth.control.cli` (and its scopes), asks no token and is not audited, so that `ostrel ctl login` learns where to log in. |
+| **Discovery route** | `GET /api/v1/login` on the control port: it tells anyone the issuer and client id of `auth.control.cli` (its scopes, and its `audience` where the file sets one), asks no token and is not audited, so that `ostrel ctl login` learns where to log in. |
 | **Forced push** | A push by an admin with `force: true` that overrides the breaking changes of the new revision, except removing an op in use; stored with the revision's `forced` flag. |
 | **Servability** | Whether an op can be called through a visibility label it exposes: some Listener serving the label supports the op's exchange pattern and dispatch; an unservable label rejects a push (`NOT_SERVABLE`) and makes a loaded op unusable through that label. |
 | **Loaded revision** | A revision as a node holds it: its own descriptor pool and every op re-validated against the node's config, valid or INVALID with its reasons. |
 | **INVALID op** | An op of a loaded revision whose options no longer read, or that breaks a semantic rule or a cap under the current config; calls to it are rejected with `POLICY_INVALID`. |
+| **Unreadable** | What a call is told when the revision it ran under has been deleted by the revision sweep: nothing of it is validated or transcoded by another revision, so a result is never told by a revision it was not produced under. |
 | **Schema validation** | Checking a payload against its message type of the call's revision: its size limit, its decoding and the enforced subset of the `buf.validate` (protovalidate) rules on its fields; rules outside the subset are ignored with a push warning. |
 | **Responder compatibility** | Whether a responder's contract can serve the ops it registers: each exists in both it and the latest revision, and one of the two is free of breaking changes towards the other. |
 
@@ -224,6 +227,15 @@ Rules:
 | **Attach rule** | The fixed rule for `Attach` and `GetCall`: the creating client, or a party in the call's non-empty dedup scope. |
 | **Anonymous caller** | A caller with neither a client id nor a dedup scope; denied attach and cancel whatever the rules say. |
 | **DEK** | Data encryption key: a random key that encrypts payloads at rest, stored in the Backend wrapped by a master key and identified by `dek_id` [SD: `d_` + UUIDv7]. |
+| **Key provider** | The implementation of the `KeyProvider` port in `ostrel-crypto` that makes a DEK and wraps it, or unwraps a wrapped one: `static` (master keys from the config) or `aws-kms` (AWS KMS, behind a build feature). `crypto.payload_encryption.provider` names it; `none` is no encryption. |
+| **DEK scope** | What one DEK serves, set by `crypto.payload_encryption.aws_kms.dek_scope`: `cluster`, `tenant` or `tenant_op` (the default). A node holds one current DEK per scope and rotates it after `dek_rotation.max_age` or `max_uses`; with `tenant_keys` the scope also chooses the master key. |
+| **Envelope** | What the Backend holds in place of a protected payload when encryption is on: a version byte, the provider, the `dek_id`, a random nonce and the AES-256-GCM ciphertext with its tag. Its associated data names the call, the op, the **Purpose** and the item's sequence, so an envelope moved to another call, purpose or position fails to open. |
+| **Purpose** | The kind of field an envelope seals (`Purpose` in `ostrel-crypto`): `request`, `result`, `app_error`, `item_up`, `item_down`, `metadata`, `forward`, `token` or `user_attributes`. It is part of the envelope's associated data. |
+| **Payload seal** | The core's one path from a protected field to the Backend and back (`PayloadSeal` in `ostrel-core`): it envelopes each protected field before the Backend sees it and opens it after it leaves, and passes every payload through unchanged where no key provider is configured. The Backend never learns a key. |
+| **Payload inspection** | An admin's read of one call's request or result as JSON (`GET /calls/{id}/payload`, and the "reveal" of the UI), allowed only where the op is **inspectable** in the revision the call ran under, always audited as `payload.viewed` whether it was allowed or refused, and never offered over MCP. |
+| **Inspectable** | The op option, off by default, that allows **Payload inspection** of the op's calls; a call of an op that is not inspectable cannot be revealed by any role. |
+| **Session cookie** | The UI's login state: an encrypted and signed cookie (`__Host-ostrel_session` behind TLS) that holds the person's subject, issuer, control attributes, the session's start and end and a CSRF secret. The node keeps nothing for it; the key is `control.session.cookie_key_env` or `_file`. |
+| **CSRF token** | The value a state-changing request of the UI (a form or an htmx POST) carries beside the **Session cookie**, bound to the CSRF secret the session holds; a POST without it, or with another session's, is refused and audited. |
 | **CEL environment** | Where a CEL expression appears (attribute mapping, `authz.call`, `idempotency.scope`, …); it fixes the expression's variables, result type and what an evaluation error means. |
 | **Contract expression** | A CEL expression from a contract's IDL options (`authz.*`, `idempotency.scope`, `group_selection.target`, quota `key`), compiled at contract push; the others are config expressions, compiled at config load. |
 | **Default-request probe** | The one evaluation of a contract expression at push, against a request with every field at its default and empty identities, that surfaces type errors the compile-time check cannot see. |
@@ -297,7 +309,7 @@ Rules:
 | **Bulk cancel** | An operator's cancel of the calls a filter names, at most 1,000 cancels over at most 10,000 calls looked at; its record says how many it cancelled and whether there were `more`. |
 | **Canonical config** | The one rendering of a node's effective config (every default applied): JSON with sorted keys and no whitespace, each secret as the `*_env` or `*_file` key that references it. Its **Config hash** is `sha256:` and the SHA-256 of it in hex, which `node.started` records and `GET /config` serves. |
 | **Credentials cache** | The file of `ostrel ctl login` (`~/.config/ostrel/credentials.json`, mode 0600 in a directory of 0700) that keeps one login per control plane URL, with the issuer that issued it. `OSTREL_TOKEN` wins over it. |
-| **Inert section** | A config section a node accepts and does nothing with in this release (`control.session`, `control.mcp`, `auth.control.ui`, the KMS keys), listed once in `INERT_SECTIONS` in `ostrel-config`: a node warns once at start for each one the file sets, and `ostrel config check` prints `SECTION_INERT`. |
+| **Inert section** | A config section a node accepts and does nothing with in a release that has not built what reads it, listed once in `INERT_SECTIONS` in `ostrel-config`: a node warns once at start for each one the file sets, and `ostrel config check` prints `SECTION_INERT`. This release has none, so the list is empty. |
 | **Reaper kind**, **Sweeper family** | A reaper (one of the eleven kinds) or a sweeper (one of the nine families, labelled `sweeper:<family>`) that runs on a task of its own with its own interval and jitter, so a slow pass of one stops no other; a node withdraws `TasksRunning` for a kind that cannot be kept running. |
 | **Given up** | The state of a reaper kind or sweeper family that panicked more than five times within a minute, or ended while the node served: it is started no more, `ostrel_housekeeping_given_up` counts it, the node is not ready (`TasksRunning` withdrawn), and the node ends itself over it unless it was already stopping, in which case a kind given up while it drains does not turn the stop into an abort. |
 | **Draining** | What a node is from the first step of its shutdown: not ready, and ending when its connections are gone. Its `draining` flag is published with its counts at each renewal of its lease, so `GET /nodes` shows it at most one heartbeat late. |
