@@ -26,7 +26,6 @@ ostrel-registry = { path = "../ostrel-registry", optional = true }
 ostrel-sdk = { path = "../ostrel-sdk" }
 prost = { workspace = true }
 ring = { workspace = true, optional = true }
-prost-types = { workspace = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "rt-multi-thread", "sync", "time"] }

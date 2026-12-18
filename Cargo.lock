@@ -3109,7 +3109,6 @@ dependencies = [
  "ostrel-registry",
  "ostrel-sdk",
  "prost",
- "prost-types",
  "reqwest",
  "ring",
  "serde_json",
