@@ -1634,6 +1634,48 @@ mod retries {
     }
 
     #[tokio::test]
+    async fn a_retry_that_is_due_draws_its_group_without_the_locality_weight() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture
+            .backend
+            .set_members(&create(), local_us_and_remote_eu());
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        let draw = |_bound: std::num::NonZeroUsize| 2;
+        let housekeeping = weighted_housekeeping();
+
+        let dispatched = Dispatcher::new(
+            &fixture.backend,
+            &node.clock,
+            asking_node(),
+            &housekeeping,
+            GroupDraw { below: &draw },
+        )
+        .retry_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.call_id,
+            &Branch::Unicast,
+        )
+        .await
+        .expect("the retry is dispatched");
+
+        assert!(
+            matches!(&dispatched, Dispatched::Queued { group, .. } if group.as_str() == "eu"),
+            "a retry is steered by the call's own selection, never towards the node that runs the reaper: {dispatched:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_retry_that_is_due_dispatches_the_next_attempt_and_only_once() {
         let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
         fixture.backend.set_members(&create(), Vec::new());
@@ -2798,6 +2840,53 @@ async fn an_any_call_is_drawn_among_the_groups_as_today_while_the_locality_weigh
         Box::pin(queued_group_for_the_draw_two_at_weight(0)).await,
         "eu".parse::<GroupName>()
             .expect("the test group name is valid")
+    );
+}
+
+fn local_us_and_remote_eu() -> Vec<GroupInfo> {
+    let local_us = GroupInfo {
+        local_registrations: 1,
+        local_credits: 2,
+        ..group("us", 1, 2)
+    };
+    vec![group("eu", 2, 4), local_us]
+}
+
+fn weighted_housekeeping() -> HousekeepingConfig {
+    HousekeepingConfig {
+        local_group_weight: 3,
+        ..housekeeping()
+    }
+}
+
+#[tokio::test]
+async fn the_watchdog_of_a_call_another_node_admitted_draws_without_the_locality_weight() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, local_us_and_remote_eu());
+    let entry = expired(&fixture);
+    let draw = |_bound: std::num::NonZeroUsize| 2;
+    let housekeeping = weighted_housekeeping();
+
+    let dispatched = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        asking_node(),
+        &housekeeping,
+        GroupDraw { below: &draw },
+    )
+    .dispatch_due(
+        &entry,
+        &crate::test_backend::unclaimed(),
+        fixture.admitted.call_id,
+    )
+    .await
+    .expect("the watchdog dispatches the call");
+
+    assert!(
+        matches!(&dispatched, Dispatched::Queued { group, .. } if group.as_str() == "eu"),
+        "the reaping node's own groups give the call no weight, as the admitting node's would: {dispatched:?}"
     );
 }
 
