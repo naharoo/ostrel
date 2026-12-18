@@ -292,15 +292,20 @@ async fn a_request_on_the_ops_port_that_never_ends_does_not_keep_the_node_from_e
     Ok(())
 }
 
+/// A drain timeout that no real wait of the scenario reaches, which runs on real time while the scenario's waits
+/// are bounded by `GRACE` each.
+const DRAIN_TIMEOUT_NO_WAIT_REACHES: Duration = Duration::from_hours(1);
+
 /// The mutation that fails it: the drain stops the lease heartbeat, so the node's lease lapses and is never
 /// renewed again while a connection holds the drain open past it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_whose_drain_outlasts_its_lease_is_alive_to_the_cluster_after_the_clock_has_passed_the_lease()
 -> Test {
-    let cluster = cluster_with(crate::support::with_tokens_out_of_reach_of_the_clock(
+    let mut options = crate::support::with_tokens_out_of_reach_of_the_clock(
         crate::support::on_a_manual_clock(2),
-    ))
-    .await?;
+    );
+    options.timing.drain_timeout = DRAIN_TIMEOUT_NO_WAIT_REACHES;
+    let cluster = cluster_with(options).await?;
     let id_of =
         |text: String| ostrel_e2e::node_records::node_id_of(&text).ok_or("a scrape names no node");
     let draining_id = id_of(cluster.nodes[0].metrics().await?)?;
@@ -328,11 +333,12 @@ async fn a_node_whose_drain_outlasts_its_lease_is_alive_to_the_cluster_after_the
     )
     .await?;
 
+    assert_eq!(listed, serde_json::Value::Bool(true));
     assert!(
         cluster.nodes[0].pid().is_some(),
         "the drain is still held open by the connection, which is the point of the scenario"
     );
-    drop((stuck, listed));
+    drop(stuck);
     Ok(())
 }
 
