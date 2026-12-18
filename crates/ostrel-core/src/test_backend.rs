@@ -225,6 +225,8 @@ pub(crate) enum FailingMethod {
     Members,
     /// The combined dispatch and claim fails as never sent.
     DispatchAndClaim,
+    /// The combined dispatch and claim is applied and its answer is lost: the call answers `Ambiguous`.
+    DispatchAndClaimAnswerLost,
     /// The listing of the live registrations fails as never sent.
     Registrations,
     Register,
@@ -732,6 +734,11 @@ struct FakeState {
     dispatch_replies: VecDeque<TransitionReply>,
     /// Why the next `dispatch_and_claim` calls only dispatch, in order, whatever the registration holds.
     claim_degrades: VecDeque<NotClaimed>,
+    /// The answer of every `dispatch_and_claim` that claimed, by claim id, which a repeat of the step answers
+    /// again whatever became of the call.
+    dispatch_claim_replays: HashMap<ClaimId, DispatchedClaim>,
+    /// The gates the next `dispatch_and_claim` calls wait at, after they were recorded and before they apply.
+    dispatch_claim_holds: VecDeque<Arc<AdmitGate>>,
     wait_replies: VecDeque<TransitionReply>,
     resolve_replies: VecDeque<TransitionReply>,
     complete_replies: VecDeque<CompleteReply>,
@@ -1055,6 +1062,16 @@ impl FakeBackend {
     /// decide by what the fake holds.
     pub(crate) fn script_claim_degrades(&self, because: impl IntoIterator<Item = NotClaimed>) {
         self.state().claim_degrades.extend(because);
+    }
+
+    /// The next `dispatch_and_claim` call waits, after it was recorded and before it applies, until the
+    /// returned gate is released.
+    pub(crate) fn hold_next_dispatch_and_claim(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state()
+            .dispatch_claim_holds
+            .push_back(Arc::clone(&gate));
+        gate
     }
 
     /// The next `wait` calls are answered by `replies`, in order; later calls behave normally.
@@ -1809,12 +1826,50 @@ impl FakeBackend {
         Ok(states)
     }
 
-    /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
-    /// the `Queue` entry of the enqueued invocation.
+    /// `dispatch_and_claim` with the loss of its answer a test scripted: the step is applied and the call
+    /// answers `Ambiguous`, whether the step is new or a repeat.
+    fn apply_dispatch_and_claim(
+        &self,
+        call_id: CallId,
+        spec: &DispatchSpec,
+        claim: &LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let answer = self.apply_dispatch_and_claim_once_per_claim(call_id, spec, claim)?;
+        if failing(&mut self.state(), FailingMethod::DispatchAndClaimAnswerLost) {
+            return scripted(|source| BackendError::Ambiguous { source });
+        }
+        Ok(answer)
+    }
+
+    /// `dispatch_and_claim` with the repeat of a claimed step answered again as the port specifies.
+    fn apply_dispatch_and_claim_once_per_claim(
+        &self,
+        call_id: CallId,
+        spec: &DispatchSpec,
+        claim: &LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        if let Some(claimed) = self
+            .state()
+            .dispatch_claim_replays
+            .get(&claim.claim_id)
+            .cloned()
+        {
+            return Ok(claimed);
+        }
+        let answer = self.dispatch_and_claim_once(call_id, spec, claim)?;
+        let mut state = self.state();
+        if matches!(answer, DispatchedClaim::Claimed { .. }) {
+            state
+                .dispatch_claim_replays
+                .insert(claim.claim_id.clone(), answer.clone());
+        }
+        Ok(answer)
+    }
+
     /// `dispatch_and_claim` as the port specifies it, for the rules the fake models: a scripted degrade first,
     /// then a registration that is not live for its Session, then an older invocation the registration may
     /// claim, and otherwise the dispatch followed by the claim of that one call.
-    fn apply_dispatch_and_claim(
+    fn dispatch_and_claim_once(
         &self,
         call_id: CallId,
         spec: &DispatchSpec,
@@ -1879,6 +1934,8 @@ impl FakeBackend {
         })
     }
 
+    /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
+    /// the `Queue` entry of the enqueued invocation.
     fn apply_dispatch(&self, call_id: CallId, spec: &DispatchSpec) -> Result<Transition> {
         let mut state = self.state();
         match state.dispatch_replies.pop_front() {
@@ -4752,6 +4809,11 @@ impl Backend for FakeBackend {
             spec: d.clone(),
             claim: claim.clone(),
         });
+        let hold = self.state().dispatch_claim_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         self.apply_dispatch_and_claim(*call, &d, &claim)
     }
 
