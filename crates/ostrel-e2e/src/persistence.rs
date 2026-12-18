@@ -42,15 +42,24 @@ impl Patience for OnTheClock {
     }
 }
 
-/// The answer of `attempt`, made again while it fails, or the last failure once the patience is spent.
+/// Whether an HTTP status is one a cluster that is coming up gives: a node refuses a token (401) until it has
+/// fetched the keys of the issuer, and a Service that has no endpoints yet answers as a gateway (502 to 504).
+/// Every other status says something about the request, and repeating the request does not change it.
+pub fn warm_up_refusal(status: u16) -> bool {
+    matches!(status, 401 | 502..=504)
+}
+
+/// The answer of `attempt`, made again while it fails with a failure `outlasts` says is one to wait out, or the
+/// failure that is not, or the last failure once the patience is spent.
 pub async fn until_answered<T, E>(
     patience: &impl Patience,
+    outlasts: impl Fn(&E) -> bool,
     mut attempt: impl AsyncFnMut() -> Result<T, E>,
 ) -> Result<T, E> {
     loop {
         match attempt().await {
             Ok(answer) => return Ok(answer),
-            Err(refused) if patience.spent() => return Err(refused),
+            Err(refused) if !outlasts(&refused) || patience.spent() => return Err(refused),
             Err(_outlasted) => patience.pause().await,
         }
     }
