@@ -311,3 +311,11 @@ F452 two identical steps at once claim once, one answered as new and the other a
 F453 where two refusals hold, the earlier in the documented order answers: `CallNotAdmitted`, `RegistrationNotLive`, `NoCredits`, `GroupAtLimit`, `QueueExpired`, `KeptFromTheRegistration`, `OlderInvocationWaits`, each adjacent pair.
 
 F454 a check that reaches the claim's pass bound only dispatches and loses no call: behind exactly the bound of invocations the registration is kept from the step claims, behind one more it is answered `OlderInvocationWaits`, and the claim path with its continuation reaches the call.
+
+F455 the status of a call nobody admitted is `None`; the status of an admitted call carries its op, tenant, the policy's dispatch, timeout and payload encryption, its state and deadline, and nothing decided.
+
+F456 the status of a unicast call is exactly the projection of its record while it is claimed, while it reports progress, backs off, is redelivered (attempts count the redelivery, not a retry that is only scheduled), is completed with its outcome, and is stopping under a cancel (the cancel stands and the outcome Ostrel decided is pending).
+
+F457 the status of a Broadcast is the projection of its record: before its dispatch it is the one unicast branch every call is, once dispatched it has none, counts one attempt per branch, and carries the outcome its collect decided with each branch as it stood.
+
+F458 a call whose record has expired has no status, at the instant its record is gone.

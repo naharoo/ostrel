@@ -13,13 +13,14 @@ use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery, PassOf};
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
-    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
+    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
+    WrappedDek,
 };
 use crate::{Backend, BackendError, Result};
 
@@ -263,6 +264,13 @@ impl<B: Backend> Backend for FaultyBackend<B> {
             hold.pass().await;
         }
         self.deliver(|| self.inner.call(id)).await
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        if let Some(hold) = self.faults.record_read_hold() {
+            hold.pass().await;
+        }
+        self.deliver(|| self.inner.call_status(id)).await
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

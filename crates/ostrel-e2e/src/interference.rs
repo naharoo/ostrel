@@ -43,7 +43,7 @@ pub const LAUNCH_TOKEN_VAR: &str = "OSTREL_E2E_LAUNCH_TOKEN";
 
 /// The methods of the `Backend` port, each of which the node asks the interference about before it calls the
 /// Backend, so that a `hold` directive can act on any of them.
-pub(crate) const HOLDABLE_METHODS: [&str; 49] = [
+pub(crate) const HOLDABLE_METHODS: [&str; 50] = [
     "now",
     "layout_version",
     "migrate",
@@ -73,6 +73,7 @@ pub(crate) const HOLDABLE_METHODS: [&str; 49] = [
     "progress",
     "cancel",
     "call",
+    "call_status",
     "calls",
     "result",
     "branch_results",

@@ -10,13 +10,14 @@ use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
-    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
+    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
+    WrappedDek,
 };
 #[cfg(doc)]
 use crate::types::{Made, Moved};
@@ -155,6 +156,10 @@ pub trait Backend: Send + Sync + 'static {
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>>;
+    /// What a party waiting on a call reads of it: the [`CallStatus`] the record projects to, and no more than
+    /// the facts of it that a wait needs, so an adapter reads and sends little. `None` for a call that is
+    /// unknown or has expired, as [`Self::call`] answers.
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>>;
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
     /// The results of a Broadcast's branches as they stand, readable while the call runs: before the decision the

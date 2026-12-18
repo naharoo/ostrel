@@ -17,14 +17,14 @@ use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, TraceCont
 
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
-    LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation,
+    LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Clock, ManualClock, Result};
 
@@ -266,6 +266,10 @@ impl Backend for RecordingBackend {
 
     async fn call(&self, _id: &CallId) -> Result<Option<CallRecord>> {
         self.refuse("call")
+    }
+
+    async fn call_status(&self, _id: &CallId) -> Result<Option<CallStatus>> {
+        self.refuse("call_status")
     }
 
     async fn calls(&self, _f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {

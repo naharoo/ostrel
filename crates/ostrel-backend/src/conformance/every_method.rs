@@ -126,6 +126,7 @@ async fn call_call_methods(backend: &dyn Backend, s: &Samples) -> Vec<MethodCall
                 .await,
         ),
         outcome("call", backend.call(&s.call_id).await),
+        outcome("call_status", backend.call_status(&s.call_id).await),
         outcome(
             "calls",
             backend.calls(CallFilter::default(), first_page()).await,

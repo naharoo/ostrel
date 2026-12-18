@@ -12,6 +12,7 @@ mod admission_codes;
 mod audit;
 mod broadcast;
 mod call_listing;
+mod call_status;
 mod cancel_by_key;
 mod cancellation;
 mod claim;
@@ -151,6 +152,12 @@ pub use call_listing::{
     f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
     f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
     f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
+};
+pub use call_status::{
+    f455_the_status_of_an_unknown_call_is_none_and_of_an_admitted_call_carries_the_facts_of_a_wait,
+    f456_the_status_is_the_projection_of_the_record_at_every_state_a_unicast_call_has,
+    f457_the_status_of_a_broadcast_has_no_unicast_branch_once_dispatched_and_carries_what_it_decided,
+    f458_a_call_that_has_expired_has_no_status_as_it_has_no_record,
 };
 pub use cancel_by_key::{
     f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
@@ -1123,6 +1130,10 @@ macro_rules! run_conformance {
             f452_a_step_sent_twice_at_once_claims_once_and_a_lost_reply_is_answered_by_the_repeat,
             f453_when_two_refusals_hold_the_earlier_one_in_the_documented_order_is_the_answer,
             f454_a_check_that_reaches_the_pass_bound_only_dispatches_and_loses_no_call,
+            f455_the_status_of_an_unknown_call_is_none_and_of_an_admitted_call_carries_the_facts_of_a_wait,
+            f456_the_status_is_the_projection_of_the_record_at_every_state_a_unicast_call_has,
+            f457_the_status_of_a_broadcast_has_no_unicast_branch_once_dispatched_and_carries_what_it_decided,
+            f458_a_call_that_has_expired_has_no_status_as_it_has_no_record,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

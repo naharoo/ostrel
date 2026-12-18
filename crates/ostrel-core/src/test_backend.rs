@@ -33,16 +33,17 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
-    CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts, CollectRule,
-    Completion, ContractChange, ContractChanges, ContractDeletion, Cursor, DecidedOutcome,
-    DedupRecord, DedupRecordState, DedupTerms, Deregistration, DispatchSpec, DispatchedAttempt,
-    DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo,
-    Invocation, LeaseState, LedTo, LocalClaim, Made, Moved, NewCall, Next, NodeInfo, NotClaimed,
-    Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    ReportId, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
+    CallState, CallStatus, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts,
+    CollectRule, Completion, ContractChange, ContractChanges, ContractDeletion, Cursor,
+    DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, Deregistration, DispatchSpec,
+    DispatchedAttempt, DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind,
+    ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, LocalClaim, Made, Moved, NewCall,
+    Next, NodeInfo, NotClaimed, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
+    StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
+    WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -152,6 +153,9 @@ pub(crate) enum FakeCall {
         request: CancelRequest,
     },
     Call {
+        call_id: CallId,
+    },
+    CallStatus {
         call_id: CallId,
     },
     Result {
@@ -2262,6 +2266,24 @@ impl FakeBackend {
             queued_attempt,
             now,
         ))
+    }
+
+    /// A read of a call's record, which a test may fail, hold or lose.
+    async fn read_record(&self, id: &CallId) -> Result<Option<CallRecord>> {
+        if failing(&mut self.state(), FailingMethod::Call) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let read = if self.state().lost_records.contains(id) {
+            None
+        } else {
+            self.stored_record(id)
+        };
+        let hold = self.state().call_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+        Ok(read)
     }
 
     /// The call as the port returns it: the record a test set, else the admitted call's, which has exactly one
@@ -4794,20 +4816,15 @@ impl Backend for FakeBackend {
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         self.record(FakeCall::Call { call_id: *id });
-        if failing(&mut self.state(), FailingMethod::Call) {
-            return scripted(|source| BackendError::NotExecuted { source });
-        }
-        let read = if self.state().lost_records.contains(id) {
-            None
-        } else {
-            self.stored_record(id)
-        };
-        let hold = self.state().call_holds.pop_front();
-        if let Some(gate) = hold {
-            gate.entered.notify_one();
-            gate.release.notified().await;
-        }
-        Ok(read)
+        self.read_record(id).await
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        self.record(FakeCall::CallStatus { call_id: *id });
+        Ok(self
+            .read_record(id)
+            .await?
+            .map(|record| CallStatus::of_record(&record)))
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

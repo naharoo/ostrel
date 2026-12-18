@@ -239,6 +239,7 @@ async fn a_call_of_any_backend_method_the_interference_holds_never_answers() {
     assert_held!("cluster_counts", |backend| backend.cluster_counts());
     assert_held!("contracts", |backend| backend.contracts(Seq::ZERO));
     assert_held!("call", |backend| backend.call(&call_id));
+    assert_held!("call_status", |backend| backend.call_status(&call_id));
     assert_held!("result", |backend| backend.result(&call_id));
     assert_held!("branch_results", |backend| backend
         .branch_results(&call_id, &BTreeSet::new()));

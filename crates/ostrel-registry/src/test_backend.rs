@@ -14,8 +14,8 @@ use bytes::Bytes;
 use futures_core::Stream;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    CallFilter, CallRecord, CallSelector, CallState, CallStatus, CallSummary, CancelRequest,
+    CancelResult, Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChange, ContractChanges, ContractDeletion, Cursor, DedupRecord, Deregistration,
     DispatchSpec, DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
     LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
@@ -716,6 +716,10 @@ impl Backend for FakeBackend {
 
     async fn call(&self, _id: &CallId) -> Result<Option<CallRecord>> {
         refused("call")
+    }
+
+    async fn call_status(&self, _id: &CallId) -> Result<Option<CallStatus>> {
+        refused("call_status")
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
