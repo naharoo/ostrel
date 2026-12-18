@@ -140,5 +140,7 @@ mod on_redis_over_tls {
 /// The rule the guide recommends, which no other suite here runs: the whole suite as a user that may do nothing
 /// else.
 mod on_redis_under_the_guides_acl {
-    ostrel_backend::run_conformance!(super::RedisFactory::under_the_guides_acl(super::Server::Redis));
+    ostrel_backend::run_conformance!(super::RedisFactory::under_the_guides_acl(
+        super::Server::Redis
+    ));
 }

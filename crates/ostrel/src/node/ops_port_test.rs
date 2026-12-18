@@ -369,23 +369,35 @@ fn polled_once<T>(waiting: std::pin::Pin<&mut impl Future<Output = T>>) -> std::
 }
 
 #[tokio::test]
-async fn prestop_answers_ok_only_once_the_clock_of_the_node_has_passed_the_seconds_it_was_asked_to_wait() {
+async fn prestop_answers_ok_only_once_the_clock_of_the_node_has_passed_the_seconds_it_was_asked_to_wait()
+ {
     let (clock, readiness) = on_a_held_clock();
     let mut waiting = std::pin::pin!(get(readiness, "/prestop?seconds=5"));
     assert!(polled_once(waiting.as_mut()).is_pending());
 
-    clock.advance(Duration::from_secs(4)).expect("the clock moves");
-    assert!(polled_once(waiting.as_mut()).is_pending(), "a second early it still waits");
-    clock.advance(Duration::from_secs(1)).expect("the clock moves");
+    clock
+        .advance(Duration::from_secs(4))
+        .expect("the clock moves");
+    assert!(
+        polled_once(waiting.as_mut()).is_pending(),
+        "a second early it still waits"
+    );
+    clock
+        .advance(Duration::from_secs(1))
+        .expect("the clock moves");
     let answered = tokio::time::timeout(Duration::from_secs(60), waiting)
         .await
         .expect("the wait ends once the clock reached it");
 
-    assert_eq!((answered.status, answered.body.as_str()), (StatusCode::OK, "ok"));
+    assert_eq!(
+        (answered.status, answered.body.as_str()),
+        (StatusCode::OK, "ok")
+    );
 }
 
 #[tokio::test]
-async fn prestop_for_no_seconds_answers_at_once_and_so_does_a_request_that_names_none_as_a_refusal() {
+async fn prestop_for_no_seconds_answers_at_once_and_so_does_a_request_that_names_none_as_a_refusal()
+{
     let (_clock, readiness) = on_a_held_clock();
 
     let none = get(Arc::clone(&readiness), "/prestop?seconds=0").await;
@@ -396,7 +408,10 @@ async fn prestop_for_no_seconds_answers_at_once_and_so_does_a_request_that_names
     assert_eq!(none.status, StatusCode::OK);
     for refused in [unnamed, negative, text] {
         assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-        assert_eq!(refused.body, "seconds is a whole number of seconds from 0 to 60");
+        assert_eq!(
+            refused.body,
+            "seconds is a whole number of seconds from 0 to 60"
+        );
     }
 }
 
@@ -405,7 +420,9 @@ async fn prestop_waits_at_most_sixty_seconds_and_refuses_more() {
     let (clock, readiness) = on_a_held_clock();
     let mut longest = std::pin::pin!(get(Arc::clone(&readiness), "/prestop?seconds=60"));
     assert!(polled_once(longest.as_mut()).is_pending());
-    clock.advance(Duration::from_secs(60)).expect("the clock moves");
+    clock
+        .advance(Duration::from_secs(60))
+        .expect("the clock moves");
     let answered = tokio::time::timeout(Duration::from_secs(60), longest)
         .await
         .expect("the longest wait ends");
@@ -422,5 +439,9 @@ async fn prestop_answers_the_same_while_the_node_drains_and_is_not_ready() {
 
     let answered = get(readiness, "/prestop?seconds=0").await;
 
-    assert_eq!(answered.status, StatusCode::OK, "a node that is not ready is the one a stop waits on");
+    assert_eq!(
+        answered.status,
+        StatusCode::OK,
+        "a node that is not ready is the one a stop waits on"
+    );
 }
