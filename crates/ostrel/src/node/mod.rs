@@ -45,7 +45,7 @@ use ostrel_backend::types::{NodeCounts, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{
     BackendKind, CanonicalConfig, CanonicalConfigError, Cidr, ClientAuthConfig, ClusterConfig,
-    ListenerConfig, ListenerKind, SecretSource,
+    HostPort, ListenerConfig, ListenerKind, SecretSource,
 };
 use ostrel_control::ClientSource;
 use ostrel_control::admin_api::{WriteTasks, login_route};
@@ -176,11 +176,12 @@ pub async fn serve_decorated(
 /// Runs a dev node, which says what it is on `banner` before it binds a port, until `shutdown` resolves.
 pub async fn dev(
     cli: &Cli,
+    control_bind: Option<HostPort>,
     secrets: &SecretSource<'_>,
     banner: &mut dyn Write,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
-    let settings = DevSettings::load(&cli.config, &|path| path.exists())?;
+    let settings = DevSettings::load(&cli.config, &|path| path.exists(), control_bind)?;
     run(
         Start::Dev {
             settings: &settings,

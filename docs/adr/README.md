@@ -679,8 +679,10 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0680](0680-axe-core-is-vendored-for-the-accessibility-scenarios-and-injected-through-webdriver-never-embedded-in-the-prod.md) | axe-core is vendored for the accessibility scenarios and injected through WebDriver, never embedded in the product | Accepted |
 | [0681](0681-the-review-of-each-page-beside-its-reference-page-is-indexed-and-a-departure-is-either-already-decided-or-writ.md) | The review of each page beside its reference page is indexed, and a departure is either already decided or written as new | Accepted |
 | [0682](0682-a-finished-broadcast-call-offers-no-reveal-of-a-result.md) | A finished Broadcast call offers no reveal of a result | Accepted |
-| [0683](0683-ostrel-dev-has-no-control-bind.md) | ostrel dev has no --control-bind | Accepted |
+| [0683](0683-ostrel-dev-has-no-control-bind.md) | ostrel dev has no --control-bind | Accepted. Amended by [0744](0744-ostrel-dev-takes-a-control-bind-and-says-so-loudly-where-it-is-not-loopback.md) |
 | [0700](0700-the-roadmap-gains-m8-same-node-locality-and-the-polyglot-sdks-become-m9.md) | The roadmap gains M8, same-node locality, and the polyglot SDKs become M9 | Accepted |
 | [0741](0741-the-addresses-of-a-host-share-the-connect-bound-in-turn.md) | The addresses of a host share the connect bound in turn | Accepted. Amends [0639](0639-the-sdk-owns-the-connection-under-its-generated-client.md) |
 | [0742](0742-a-test-feature-of-the-sdk-runs-a-hook-between-a-dial-and-the-first-write.md) | A test feature of the sdk runs a hook between a dial and the first write | Accepted |
 | [0743](0743-a-user-holds-a-capped-number-of-long-streams-on-a-grpc-listener-of-one-node.md) | A user holds a capped number of long streams on a gRPC listener of one node | Accepted. Amends [0590](0590-a-user-holds-a-capped-number-of-event-streams-per-node-and-a-request-body-has-a-time-bound-of-its-own.md) |
+| [0744](0744-ostrel-dev-takes-a-control-bind-and-says-so-loudly-where-it-is-not-loopback.md) | ostrel dev takes a control bind and says so loudly where it is not loopback | Accepted. Amends [0683](0683-ostrel-dev-has-no-control-bind.md) |
+

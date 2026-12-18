@@ -207,8 +207,20 @@ async fn running<T, F: Future<Output = Result<T, Box<dyn Error>>>>(
     logs: &Captured,
     body: impl FnOnce(Ports) -> F,
 ) -> Result<(Result<(), StartupAbort>, T), Box<dyn Error>> {
+    running_with_control_bind(cli, None, secrets, banner, logs, body).await
+}
+
+/// [`running`] for a node asked to bind its control port to `control_bind`.
+async fn running_with_control_bind<T, F: Future<Output = Result<T, Box<dyn Error>>>>(
+    cli: &Cli,
+    control_bind: Option<ostrel_config::HostPort>,
+    secrets: &SecretSource<'_>,
+    banner: &mut dyn Write,
+    logs: &Captured,
+    body: impl FnOnce(Ports) -> F,
+) -> Result<(Result<(), StartupAbort>, T), Box<dyn Error>> {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let node = dev(cli, secrets, banner, async move {
+    let node = dev(cli, control_bind, secrets, banner, async move {
         let _asked = stopped.await;
     })
     .with_subscriber(logger_of(logs));
@@ -348,7 +360,8 @@ async fn a_dev_node_that_cannot_show_its_banner_binds_no_port() -> Ok {
     let logs = Captured::default();
 
     let aborted = Box::pin(
-        dev(&cli, &secrets, &mut Closed, std::future::pending()).with_subscriber(logger_of(&logs)),
+        dev(&cli, None, &secrets, &mut Closed, std::future::pending())
+            .with_subscriber(logger_of(&logs)),
     )
     .await;
 
@@ -377,7 +390,8 @@ async fn a_dev_node_refuses_a_bind_that_is_not_loopback_before_it_prints_or_bind
     let logs = Captured::default();
 
     let aborted = Box::pin(
-        dev(&cli, &secrets, &mut banner, std::future::pending()).with_subscriber(logger_of(&logs)),
+        dev(&cli, None, &secrets, &mut banner, std::future::pending())
+            .with_subscriber(logger_of(&logs)),
     )
     .await;
 
@@ -1378,5 +1392,46 @@ fn every_socket_the_node_binds_in_any_crate_it_links_goes_through_the_one_place_
         );
     }
     assert_eq!(unlogged_binds_of(&files), Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_asked_for_a_control_bind_listens_there_and_names_the_exposure_in_its_banner()
+-> Ok {
+    let path = config_file("control-bind", &production())?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+    let asked: ostrel_config::HostPort = "0.0.0.0:0".parse()?;
+
+    let (served, control_accepts) = running_with_control_bind(
+        &cli,
+        Some(asked.clone()),
+        &secrets,
+        &mut banner,
+        &Captured::default(),
+        |ports| async move {
+            let control = ports.control.ok_or("the node bound no control port")?;
+            Ok(accepting(control)?)
+        },
+    )
+    .await?;
+
+    assert!(served.is_ok(), "a node that drained exits zero");
+    assert!(
+        control_accepts,
+        "the control port answers on the loopback of an all-interfaces bind"
+    );
+    let shown = String::from_utf8(banner)?;
+    assert_eq!(
+        shown,
+        banner::text(&DevSettings::from_file(&path)?.with_control_bind(asked))
+    );
+    assert!(
+        shown.contains(
+            "THE CONTROL PORT IS OPEN TO THE NETWORK: `--control-bind` put it on\n  0.0.0.0:0,"
+        ),
+        "{shown}"
+    );
     Ok(())
 }

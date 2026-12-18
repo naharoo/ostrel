@@ -209,9 +209,10 @@ pub async fn run_decorated(cli: &Cli, io: &mut Io<'_>, decorate: DecorateBackend
                 Err(abort) => refuse(io.err, &abort),
             }
         }
-        Command::Dev => {
+        Command::Dev { control_bind } => {
             match Box::pin(node::dev(
                 cli,
+                control_bind.clone(),
                 &io.secrets,
                 &mut *io.err,
                 signals::terminated(),

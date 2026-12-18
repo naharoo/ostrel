@@ -1,6 +1,6 @@
 # 0683. ostrel dev has no --control-bind
 
-- Status: Accepted
+- Status: Accepted. Amended by [0744](0744-ostrel-dev-takes-a-control-bind-and-says-so-loudly-where-it-is-not-loopback.md)
 - Date: 2026-12-17
 
 ## Context

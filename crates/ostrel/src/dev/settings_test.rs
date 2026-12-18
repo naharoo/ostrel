@@ -535,7 +535,7 @@ fn free_ports_change_nothing_but_the_ports() {
 
 // ---- --control-bind
 
-fn bind(address: &str) -> ostrel_config::HostPort {
+fn bind(address: &str) -> HostPort {
     address.parse().expect("an address")
 }
 
@@ -550,7 +550,12 @@ fn a_control_bind_that_is_not_loopback_replaces_the_control_bind_and_is_named_as
 
     assert_eq!(
         binds(&settings),
-        ["127.0.0.1:7700", "127.0.0.1:7710", "0.0.0.0:7791", "127.0.0.1:9090"]
+        [
+            "127.0.0.1:7700",
+            "127.0.0.1:7710",
+            "0.0.0.0:7791",
+            "127.0.0.1:9090"
+        ]
     );
     assert_eq!(settings.exposed_control, Some(bind("0.0.0.0:7791")));
 }
@@ -611,12 +616,8 @@ ops:
 
 #[test]
 fn the_flag_opens_the_control_port_and_nothing_else_the_other_binds_are_still_refused() {
-    let refused = DevSettings::load(
-        fixture_open().path(),
-        &|_| true,
-        Some(bind("0.0.0.0:7791")),
-    )
-    .err();
+    let refused =
+        DevSettings::load(fixture_open().path(), &|_| true, Some(bind("0.0.0.0:7791"))).err();
 
     assert_eq!(
         refused.map(|refusal| refusal.to_string()),

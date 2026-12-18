@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ostrel_auth::client::TokenSigningAlgorithm;
-use ostrel_config::SigningAlgorithm;
+use ostrel_config::{HostPort, SigningAlgorithm};
 use tracing::level_filters::LevelFilter;
 
 /// Where the config file is mounted in the Kubernetes objects Ostrel ships.
@@ -61,7 +61,12 @@ pub enum Command {
     /// Run a node: its data Listeners, its control port, its ops port and its housekeeping.
     Serve,
     /// Run a single-process node for development: no authentication, the in-memory Backend, loopback only.
-    Dev,
+    Dev {
+        /// Bind the control port, whose UI has no login, to this address instead of the config's. The only way a
+        /// dev node listens beyond loopback: anyone who reaches that address is an admin of the node.
+        #[arg(long, value_name = "HOST:PORT")]
+        control_bind: Option<HostPort>,
+    },
     /// Initialise or upgrade the Backend's data layout.
     Migrate,
     Config {

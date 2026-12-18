@@ -109,7 +109,8 @@ OSTREL DEV MODE. THIS NODE IS NOT SECURE: DO NOT LET ANYONE ELSE REACH IT.
 
 #[test]
 fn a_control_port_the_flag_opened_to_the_network_is_named_in_the_banner() {
-    let settings = DevSettings::built_in().with_control_bind("0.0.0.0:7791".parse().expect("an address"));
+    let settings =
+        DevSettings::built_in().with_control_bind("0.0.0.0:7791".parse().expect("an address"));
 
     assert_eq!(
         text(&settings),
@@ -143,7 +144,8 @@ OSTREL DEV MODE. THIS NODE IS NOT SECURE: DO NOT LET ANYONE ELSE REACH IT.
 
 #[test]
 fn a_control_bind_on_loopback_changes_the_address_in_the_banner_and_nothing_else() {
-    let settings = DevSettings::built_in().with_control_bind("127.0.0.1:7791".parse().expect("an address"));
+    let settings =
+        DevSettings::built_in().with_control_bind("127.0.0.1:7791".parse().expect("an address"));
 
     assert_eq!(
         text(&settings),

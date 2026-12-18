@@ -77,13 +77,16 @@ fn dev_takes_a_control_bind() {
     let Command::Dev { control_bind } = cli.command else {
         panic!("a dev command");
     };
-    assert_eq!(control_bind, Some("0.0.0.0:7791".parse().expect("an address")));
+    assert_eq!(
+        control_bind,
+        Some("0.0.0.0:7791".parse().expect("an address"))
+    );
 }
 
 #[test]
 fn a_control_bind_that_is_no_address_is_refused_with_why() {
-    let refused = Cli::try_parse_from(["ostrel", "dev", "--control-bind", "7791"])
-        .expect_err("no host");
+    let refused =
+        Cli::try_parse_from(["ostrel", "dev", "--control-bind", "7791"]).expect_err("no host");
 
     assert_eq!(refused.kind(), clap::error::ErrorKind::ValueValidation);
     assert!(
