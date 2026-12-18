@@ -359,10 +359,11 @@ async fn a_session_that_holds_no_registration_renews_nothing() {
         expires_at: SystemTime::now() + Duration::from_mins(15),
     });
     let instance = (node.responders.instance)(token);
-    let session = Session {
+    let session = Session::new(
         instance,
-        registrations: SessionRegistrations::default(),
-    };
+        SessionRegistrations::default(),
+        ostrel_core::local_seats::LocalSeats::new(),
+    );
 
     let mut session = session;
     let begun = (node.responders.begin_heartbeat)(&mut session, Vec::new());

@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ostrel_core::admission::rejection::Rejection;
+use ostrel_core::local_seats::LocalSeats;
 use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendChannel, BackendError, BegunClaim,
@@ -16,6 +17,8 @@ use ostrel_core::responders::{
 };
 use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 
+use super::seating::Seating;
+
 /// The Session one node keeps for a responder instance: the instance its `Hello` named and the
 /// registrations it holds with their credits.
 ///
@@ -25,6 +28,23 @@ use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 pub struct Session {
     pub instance: ResponderInstance,
     pub registrations: SessionRegistrations,
+    pub(crate) seating: Seating,
+}
+
+impl Session {
+    /// The Session of `instance` holding `registrations`, taking its seats in `seats`.
+    #[must_use]
+    pub fn new(
+        instance: ResponderInstance,
+        registrations: SessionRegistrations,
+        seats: Arc<LocalSeats>,
+    ) -> Self {
+        Self {
+            seating: Seating::new(seats, instance.session_id.clone()),
+            instance,
+            registrations,
+        }
+    }
 }
 
 /// What a use case answers once it has read the Backend.

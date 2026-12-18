@@ -6,6 +6,7 @@ use ostrel_core::responders::{
     AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
     RegistrationRequest, Reopened, ResultAck, Unauthenticated,
 };
+use ostrel_core::local_seats::LocalDelivery;
 use ostrel_core::stop_notices::StopInbox;
 use ostrel_core::stream_reader::StreamItem;
 use ostrel_core::stream_writer::WriteRefused;
@@ -46,7 +47,7 @@ pub(crate) async fn converse(
     sink: &FrameSink<wire::SessionServerFrame>,
 ) {
     let Opened {
-        session,
+        mut session,
         sdk,
         registrations,
         gone,
@@ -54,6 +55,11 @@ pub(crate) async fn converse(
         open: _counted_until_the_session_ends,
     } = opened;
     let session_id = session.instance.session_id.to_string();
+    for (_reg_ref, rebound) in &registrations {
+        if let Ok(registered) = rebound {
+            session.seating.enrol(registered);
+        }
+    }
     let opening = std::iter::once(welcome(
         &session.instance,
         service.node_id,
@@ -142,6 +148,8 @@ enum Woke {
     Drained,
     ClaimDue,
     Queued(RegId),
+    /// The node claimed an invocation for a registration of this Session in the step of its dispatch.
+    Local(LocalDelivery),
     /// A registration whose last turn made as many claims as a turn may and has more to go on from.
     Continuing(RegId),
     /// A subscription the Session asked for came back, or the task that was to bring it failed and the answer
@@ -181,6 +189,10 @@ async fn exchange(
     let mut reopening: HashMap<TaskId, RegId> = HashMap::new();
     let mut stance = Stance::new();
     loop {
+        session.seating.retain_held(&session.registrations);
+        if stance.draining || stance.claims() != Claims::Any {
+            session.seating.withdraw_all();
+        }
         stance.note_expiry(service, &session);
         if std::mem::take(&mut stance.registered_meanwhile)
             && !stance.draining
@@ -203,6 +215,7 @@ async fn exchange(
         let woke = tokio::select! {
             biased;
             Some(event) = flight.next_event() => Woke::Flight(event),
+            delivery = session.seating.next_delivery() => Woke::Local(delivery),
             () = drain.drained(), if stance.ending.is_none() && stance.node == NodeState::Serving => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
@@ -221,6 +234,13 @@ async fn exchange(
                 Step::Go(session)
             }
             Woke::Flight(event) => flight_event(service, session, flight, event, sink).await,
+            Woke::Local(LocalDelivery { reg_id, invocation }) => {
+                session
+                    .registrations
+                    .delivered_locally(&reg_id, invocation.attempt_ref.clone());
+                flight.begin_opening(service, reg_id, invocation);
+                Step::Go(session)
+            }
             Woke::Stopped(attempt) => stopped(service, session, attempt, flight, true, sink).await,
             Woke::ClaimDue => {
                 due(
@@ -446,6 +466,7 @@ async fn answer_frame(
             register(service, session, reg_ref, request, sink).await
         }
         Ok(Asked::Deregister(reg_id)) => {
+            session.seating.give_up(&reg_id);
             let session = match settle_claim_of(service, session, flight, &reg_id, sink).await {
                 Step::Go(session) => session,
                 Step::Over => return Step::Over,
@@ -726,6 +747,7 @@ async fn book_done(
         Done::Heartbeat(begun, asked) => {
             match (service.responders.finish_heartbeat)(session, &begun, asked) {
                 Ok(heartbeated) => {
+                    session.seating.retain_held(&session.registrations);
                     forget_gone(flight, &heartbeated.states);
                     written(
                         sink,
@@ -971,9 +993,12 @@ async fn register(
     request: RegistrationRequest,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
-    let (session, registration) = (service.responders.register)(session, request).await;
+    let (mut session, registration) = (service.responders.register)(session, request).await;
     let answered = match registration {
-        Ok(registration) => Ok(registration),
+        Ok(registration) => {
+            session.seating.enrol(&registration);
+            Ok(registration)
+        }
         Err(RegisterError::Refused(refused)) => Err(refused),
         Err(error @ (RegisterError::Backend(_) | RegisterError::LeaseUnrepresentable)) => {
             tracing::warn!(reason = %error, "a registration of a session could not be written");
