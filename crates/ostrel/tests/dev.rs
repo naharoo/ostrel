@@ -1396,6 +1396,50 @@ fn every_socket_the_node_binds_in_any_crate_it_links_goes_through_the_one_place_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_asked_for_a_control_bind_that_clashes_with_another_bind_is_refused_before_it_binds_anything()
+-> Ok {
+    for (name, yaml, key, other) in [
+        (
+            "control-clash-listener",
+            production().replacen("127.0.0.1:0", "127.0.0.1:17711", 1),
+            "control.bind",
+            "listeners[0].bind",
+        ),
+        (
+            "control-clash-ops",
+            production().replace("ops:\n  bind: 127.0.0.1:0", "ops:\n  bind: 127.0.0.1:17711"),
+            "control.bind",
+            "ops.bind",
+        ),
+    ] {
+        let path = config_file(name, &yaml)?;
+        let cli = dev_cli(&path)?;
+        let secrets = recording!(Asked::new());
+        let mut banner = Vec::new();
+        let logs = Captured::default();
+        let asked: ostrel_config::HostPort = "0.0.0.0:17711".parse()?;
+
+        let aborted = Box::pin(
+            dev(&cli, Some(asked), &secrets, &mut banner, std::future::pending())
+                .with_subscriber(logger_of(&logs)),
+        )
+        .await;
+
+        let refusal = aborted
+            .err()
+            .map(|abort| abort.to_string())
+            .ok_or("the node started")?;
+        assert!(
+            refusal.contains(key) && refusal.contains(other),
+            "{name}: the refusal names both binds: {refusal}"
+        );
+        assert_eq!(banner, Vec::<u8>::new(), "{name}");
+        assert_eq!(bound_count(&logs), 0, "{name}: no port was bound");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_dev_node_asked_for_a_control_bind_listens_there_and_names_the_exposure_in_its_banner()
 -> Ok {
     let path = config_file("control-bind", &production())?;
@@ -1403,13 +1447,14 @@ async fn a_dev_node_asked_for_a_control_bind_listens_there_and_names_the_exposur
     let secrets = recording!(Asked::new());
     let mut banner = Vec::new();
     let asked: ostrel_config::HostPort = "0.0.0.0:0".parse()?;
+    let logs = Captured::default();
 
     let (served, control_accepts) = running_with_control_bind(
         &cli,
         Some(asked.clone()),
         &secrets,
         &mut banner,
-        &Captured::default(),
+        &logs,
         |ports| async move {
             let control = ports.control.ok_or("the node bound no control port")?;
             Ok(accepting(control)?)
@@ -1417,6 +1462,15 @@ async fn a_dev_node_asked_for_a_control_bind_listens_there_and_names_the_exposur
     )
     .await?;
 
+    let control_address = logs
+        .lines()
+        .iter()
+        .find_map(|line| ports::address_bound(line, "control"))
+        .ok_or("the node did not log its control address")?;
+    assert!(
+        control_address.ip().is_unspecified(),
+        "the node bound the host the flag named and not the loopback: {control_address}"
+    );
     assert!(served.is_ok(), "a node that drained exits zero");
     assert!(
         control_accepts,
