@@ -1,6 +1,6 @@
 # 0645. The config hash covers the loaded clients as digests, and means the same config at the same version
 
-- Status: Accepted
+- Status: Accepted. Amends [0380](0380-the-config-hash-is-the-sha-256-of-the-canonical-rendering-of-the-effective-config.md)
 - Date: 2026-12-17
 
 ## Context

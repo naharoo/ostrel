@@ -1,6 +1,6 @@
 # 0557. The example manifests leave the replica count to the autoscaler, name Kubernetes 1.30 for the native preStop sleep and say how the migrate Job is rolled
 
-- Status: Accepted. Amends [0535](0535-the-example-manifests-differ-from-the-sketch-of-the-appendix-in-what-the-node-as-built-reads-and-serves.md), [0536](0536-the-node-pod-waits-before-it-stops-because-a-node-with-nothing-to-drain-stops-before-the-service-withdraws-it.md)
+- Status: Accepted. Amends [0535](0535-the-example-manifests-differ-from-the-sketch-of-the-appendix-in-what-the-node-as-built-reads-and-serves.md), [0536](0536-the-node-pod-waits-before-it-stops-because-a-node-with-nothing-to-drain-stops-before-the-service-withdraws-it.md). Amended by [0650](0650-the-ops-port-answers-prestop-after-the-wait-it-is-asked-for-so-a-prestop-hook-waits-on-every-kubernetes-version.md)
 - Date: 2026-12-16
 
 ## Context

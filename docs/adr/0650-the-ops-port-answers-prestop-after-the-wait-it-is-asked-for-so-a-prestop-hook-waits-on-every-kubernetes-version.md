@@ -1,13 +1,13 @@
 # 0650. The ops port answers /prestop after the wait it is asked for, so a preStop hook waits on every Kubernetes version
 
-- Status: Accepted. Amends [0536](0536-the-node-pod-waits-before-it-stops-because-a-node-with-nothing-to-drain-stops-before-the-service-withdraws-it.md)
+- Status: Accepted. Amends [0536](0536-the-node-pod-waits-before-it-stops-because-a-node-with-nothing-to-drain-stops-before-the-service-withdraws-it.md), [0557](0557-the-example-manifests-leave-the-replica-count-to-the-autoscaler-name-kubernetes-1-30-for-the-native-prestop-sleep-and-say-how-the-migrate-job-is-rolled.md)
 - Date: 2026-12-18
 
 ## Context
 
 The example Deployment waited 5 s in `preStop` with the native `sleep` action, which needs Kubernetes 1.30; the image
 has no shell, so on an older cluster no hook could wait. The milestone's plan built the alternative by default and
-kept "state 1.30 instead" as the recommendation.
+kept "state 1.30 instead" as the recommendation, which ADR 0557 had taken.
 
 ## Decision
 
