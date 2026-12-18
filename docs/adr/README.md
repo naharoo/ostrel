@@ -24,7 +24,7 @@ File names are `NNNN-kebab-case-title.md`.
 
 ## Index
 
-ADRs 0640 to 0651 are work package 7d of M7's (0652 to 0669 are left unused); 0670 to 0683 are taken by 7a's fixes, 7c and 7b.
+ADRs 0640 to 0652 are work package 7d of M7's (0653 to 0669 are left unused); 0670 to 0683 are taken by 7a's fixes, 7c and 7b.
 
 ADR 0675 was taken after 0674 by the owned connection of work package 7c of M7, since 0639 is the one number of 0591 to 0669 that package had left. ADRs 0670 to 0674 were taken by the fix round of the auth and the edges of work package 7a of M7, because 0591 to 0669 are reserved for the later work packages of M7 and 0700 is on `master`.
 ADRs 0670 to 0674 were taken by the fix round of the auth and the edges of work package 7a of M7, because 0591 to 0669 are reserved for the later work packages of M7 and 0700 is on `master`. ADRs 0615 to 0677 were taken by the later work packages and fix rounds of M7 (7a and 7c); 7b's last stage continues at 0678.
@@ -668,6 +668,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0649](0649-the-lines-of-a-reaper-a-claim-a-lease-loss-and-a-retry-timer-keep-no-trace-for-now.md) | The lines of a reaper, a claim, a lease loss and a retry timer keep no trace for now | Accepted |
 | [0650](0650-the-ops-port-answers-prestop-after-the-wait-it-is-asked-for-so-a-prestop-hook-waits-on-every-kubernetes-version.md) | The ops port answers /prestop after the wait it is asked for, so a preStop hook waits on every Kubernetes version | Accepted. Amends [0536](0536-the-node-pod-waits-before-it-stops-because-a-node-with-nothing-to-drain-stops-before-the-service-withdraws-it.md) |
 | [0651](0651-the-nodeport-that-went-unanswered-was-the-ipv6-address-of-the-kind-node-and-not-a-stale-endpoint.md) | The NodePort that went unanswered was the IPv6 address of the kind node, and not a stale endpoint | Accepted |
+| [0652](0652-a-group-whose-registrations-cannot-take-a-backlog-claims-it-again-without-end.md) | A group whose registrations cannot take a backlog claims it again without end | Accepted |
 | [0670](0670-the-jti-of-an-assertion-is-used-up-after-the-clients-bucket-is-spent-so-a-throttled-assertion-may-be-sent-again.md) | The jti of an assertion is used up after the Client's bucket is spent, so a throttled assertion may be sent again | Accepted. Amends [0582](0582-the-jti-of-a-private-key-jwt-assertion-is-kept-on-the-node-until-its-expiry-in-a-cache-of-100000-that-refuses-new-assertions-when-full.md) |
 | [0671](0671-an-iat-of-a-client-assertion-may-be-ten-seconds-ahead-of-the-nodes-clock-and-nothing-else-gets-leeway.md) | An iat of a client assertion may be ten seconds ahead of the node's clock, and nothing else gets leeway | Accepted. Amends [0581](0581-a-private-key-jwt-assertion-is-checked-with-no-clock-skew-an-expiry-of-at-most-five-minutes-a-subject-equal-to-its-issuer-and-a-jti.md) |
 | [0672](0672-the-url-a-listener-serves-the-token-endpoint-at-is-an-audience-of-a-client-assertion-beside-the-endpoint-and-the-issuer.md) | The URL a listener serves the token endpoint at is an audience of a client assertion, beside the endpoint and the issuer | Accepted. Amends [0581](0581-a-private-key-jwt-assertion-is-checked-with-no-clock-skew-an-expiry-of-at-most-five-minutes-a-subject-equal-to-its-issuer-and-a-jti.md) |

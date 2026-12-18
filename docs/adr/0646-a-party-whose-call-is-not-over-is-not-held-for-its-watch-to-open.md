@@ -26,7 +26,13 @@ did was told after it. On Redis at 64 calls in flight the subscription takes 37 
 
 ## Consequences
 
-- Measured on Redis (`docs/benchmarks/m7.md`): one call in flight p50 1.624 to 1.510 ms and 570 to 633 calls/s; 64
-  in flight unchanged within the spread, where Redis is the limit.
+- Measured on Redis, before and after on the same tip, three alternating series of five runs each on a quiet
+  machine (`docs/benchmarks/m7.md`): **no difference shown**, at one call in flight or at 64, in p50 or in calls a
+  second (1 in flight 1.408 to 1.614 ms before and 1.399 to 1.565 after; 64 in flight 37.641 to 41.987 before and
+  37.649 to 40.176 after). The first measurement recorded here, a 7 % lower p50 at one call in flight, was a
+  comparison of two days of a busy machine with a loop that made three reads, and a 9.4 % loss at 64 in flight was
+  read past in the same table; neither stands under one standard for gains and losses. The change is not supported
+  by a measured gain: it removes a wait the code shows and no run here can see. Keeping it, or reverting it, is the
+  maintainer's decision.
 - A call that ends before its subscription does costs one subscription the party no longer waits for, which is
   dropped with the party.
