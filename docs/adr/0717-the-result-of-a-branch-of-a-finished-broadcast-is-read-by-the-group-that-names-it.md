@@ -17,4 +17,4 @@
 
 ## Consequences
 
-The core can show every branch. The route's `branch` query key and the reveal on the call page are not built: `ostrel-control` is where they go.
+The core can show every branch, and the route's `branch` query key (with `part=result` only, audited with the branch) reaches it. The reveal on the call page is not built: [ADR 0682](0682-a-finished-broadcast-call-offers-no-reveal-of-a-result.md) decides the page offers none, and the row of `docs/DEFERRED.md` says why it stays so.

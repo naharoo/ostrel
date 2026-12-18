@@ -1,4 +1,5 @@
-//! `GET /calls/{id}/payload?part=request|result`: one payload of a call, shown as JSON to an admin.
+//! `GET /calls/{id}/payload?part=request|result[&branch=<group>]`: one payload of a call, shown as JSON to an
+//! admin. A `branch` names the group whose branch of a finished Broadcast has its result shown.
 //!
 //! The route is open to every role so that a refusal for want of the admin role is recorded as a refused view of
 //! a payload and not as a bare denial. The role is handed to the read as a clearance, and the read judges it
@@ -10,7 +11,7 @@ use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use ostrel_auth::control::ControlRole;
 use ostrel_core::inspection::{Clearance, Inspected, InspectionRefused, PayloadPart};
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, GroupName};
 
 use super::query::{Query, QueryError};
 use super::response::{self, ProblemResponse};
@@ -26,15 +27,33 @@ const fn part_name(part: PayloadPart) -> &'static str {
     }
 }
 
-fn parse_part(uri: &Uri) -> Result<PayloadPart, QueryError> {
-    let query = Query::parse(uri, &["part"])?;
+/// What a query asks to see: a part of the call, and the branch of its result when it names one.
+struct Asked {
+    part: PayloadPart,
+    branch: Option<String>,
+}
+
+fn parse_asked(uri: &Uri) -> Result<Asked, QueryError> {
+    let query = Query::parse(uri, &["part", "branch"])?;
     let part = match query.required("part")? {
         "request" => PayloadPart::Request,
         "result" => PayloadPart::Result,
         _other => return Err(QueryError::InvalidPart),
     };
+    let branch = query
+        .filter("branch")?
+        .map(|group| {
+            group
+                .parse::<GroupName>()
+                .map(|_named| group.to_owned())
+                .map_err(|_invalid| QueryError::InvalidBranch(group.to_owned()))
+        })
+        .transpose()?;
+    if branch.is_some() && part == PayloadPart::Request {
+        return Err(QueryError::BranchOfTheRequest);
+    }
     query.refuse_paging()?;
-    Ok(part)
+    Ok(Asked { part, branch })
 }
 
 /// The problem a refusal of the read is answered with, and the text the audit record keeps of it.
@@ -75,13 +94,15 @@ fn refusal_problem(refusal: &InspectionRefused) -> (ProblemResponse, String) {
 
 /// The answer for a payload that is shown. The payload is already canonical JSON, so it is spliced into the
 /// answer and not parsed and written again.
-fn shown(call_id: &str, inspected: &Inspected) -> Response {
+fn shown(call_id: &str, branch: Option<&str>, inspected: &Inspected) -> Response {
     let error_type = inspected
         .error_type
         .as_deref()
         .map_or_default(|error_type| format!(",\"type\":{}", serde_json::Value::from(error_type)));
+    let branch =
+        branch.map_or_default(|group| format!(",\"branch\":{}", serde_json::Value::from(group)));
     let body = format!(
-        "{{\"callId\":{},\"part\":{}{error_type},\"payload\":{}}}",
+        "{{\"callId\":{},\"part\":{}{branch}{error_type},\"payload\":{}}}",
         serde_json::Value::from(call_id),
         serde_json::Value::from(part_name(inspected.part)),
         String::from_utf8_lossy(&inspected.json),
@@ -96,17 +117,24 @@ fn shown(call_id: &str, inspected: &Inspected) -> Response {
 pub(super) async fn payload(state: &AdminApiState, caller: &Caller, request: Request) -> Response {
     let uri = request.uri().clone();
     let named = path::params::<String>(request).await.unwrap_or_default();
-    let part = parse_part(&uri);
-    let part_text = part.as_ref().ok().map(|part| part_name(*part));
+    let asked = parse_asked(&uri);
+    let part_text = asked.as_ref().ok().map(|asked| part_name(asked.part));
+    let branch_text = asked.as_ref().ok().and_then(|asked| asked.branch.clone());
     let refused = |answer: ProblemResponse, detail: &str| {
-        audit::record_payload_view_refused(&state.audit, &caller.actor, &named, part_text, detail);
+        audit::record_payload_view_refused(
+            &state.audit,
+            &caller.actor,
+            &named,
+            (part_text, branch_text.as_deref()),
+            detail,
+        );
         answer.into_response()
     };
     let Ok(id) = named.parse::<CallId>() else {
         return refused(response::missing(NO_SUCH_CALL), NO_SUCH_CALL);
     };
-    let part = match part {
-        Ok(part) => part,
+    let Asked { part, branch } = match asked {
+        Ok(asked) => asked,
         Err(error) => return refused(response::query_problem(&error), &error.to_string()),
     };
     let clearance = if caller.principal.role.holds(ControlRole::Admin) {
@@ -114,15 +142,20 @@ pub(super) async fn payload(state: &AdminApiState, caller: &Caller, request: Req
     } else {
         Clearance::NotAdmin
     };
-    match state.reads.payload.read((id, part, None, clearance)).await {
+    match state
+        .reads
+        .payload
+        .read((id, part, branch.clone(), clearance))
+        .await
+    {
         Ok(Ok(inspected)) => {
             audit::record_payload_viewed(
                 &state.audit,
                 &caller.actor,
                 &named,
-                part_name(inspected.part),
+                (part_name(inspected.part), branch.as_deref()),
             );
-            shown(&named, &inspected)
+            shown(&named, branch.as_deref(), &inspected)
         }
         Ok(Err(refusal)) => {
             let (problem, detail) = refusal_problem(&refusal);
