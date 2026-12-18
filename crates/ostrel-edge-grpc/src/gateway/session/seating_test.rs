@@ -309,6 +309,33 @@ async fn a_registration_a_responder_gave_up_leaves_its_seat_while_the_session_go
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_registration_a_responder_gave_up_leaves_its_seat_though_the_node_could_not_remove_it() {
+    let node = FakeNode::new();
+    node.will_deregister(Err(ostrel_core::responders::RegistrationError::Backend(
+        ostrel_core::responders::BackendError::Conflict {
+            detail: "the registration is held by another session".to_owned(),
+        },
+    )));
+    let mut session = registered_session(&node).await;
+    assert!(
+        reserve_orders(&node).is_some(),
+        "the seat is there before the registration is given up"
+    );
+    session
+        .send(session_frame(Client::Deregister(Deregister {
+            reg_id: reg_id().to_string(),
+        })))
+        .await;
+    after_every_frame_sent_so_far(&mut session).await;
+
+    assert_eq!(node.asked().deregistered, vec![reg_id()]);
+    assert!(
+        reserve_orders(&node).is_none(),
+        "the registration is still held, and no call is claimed for what its responder gave up"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_registration_whose_lease_the_backend_lost_leaves_its_seat() {
     let node = FakeNode::new();
     node.will_renew(Ok(vec![(reg_id(), LeaseState::Gone)]));
