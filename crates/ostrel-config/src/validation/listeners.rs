@@ -1,5 +1,9 @@
+use ostrel_proto::frame_bounds::BOUNDED_FIELDS_BYTES;
+
 use super::{Condition, Report, UniqueNames, UserTokens, ViolationKind};
-use crate::{ClusterConfig, HostPort, HttpListenerConfig, ListenerConfig, ListenerKind};
+use crate::{
+    ClusterConfig, HostPort, HttpListenerConfig, ListenerConfig, ListenerKind, MetadataConfig,
+};
 
 pub(super) fn check_listeners(
     config: &ClusterConfig,
@@ -180,10 +184,6 @@ pub(super) fn check_default_expose(config: &ClusterConfig, report: &mut Report) 
     }
 }
 
-#[cfg(test)]
-#[path = "listeners_test.rs"]
-mod listeners_test;
-
 /// What a gRPC message adds to the payload it carries, at most: the 5 bytes the gRPC framing puts before every
 /// message, and the tag and the length of two nested length-delimited fields (the frame member and the payload
 /// field), each a one-byte tag and a length of at most 5 bytes.
@@ -196,9 +196,20 @@ pub const SEALED_PAYLOAD_OVERHEAD_BYTES: u64 = 3 + 255 + 12 + 16;
 
 /// The names an op's frame carries beside its payload, at most: a contract whose op, request, response and declared
 /// error names total more is refused (`OP_NAMES_TOO_LONG`).
-use ostrel_proto::frame_bounds::BOUNDED_FIELDS_BYTES;
-
 const OP_NAMES_BYTES: u64 = ostrel_proto::identifiers::MAX_OP_NAMES_BYTES as u64;
+
+/// The smallest `max_message_bytes` that carries a payload of `largest_cap` bytes with everything a message
+/// carries beside it: the framing, a sealed payload's envelope, the names of an op, every bounded field and the
+/// custom metadata `metadata` allows.
+#[must_use]
+pub fn least_message_bytes(largest_cap: u64, metadata: &MetadataConfig) -> u64 {
+    largest_cap
+        .saturating_add(MESSAGE_FRAMING_BYTES)
+        .saturating_add(SEALED_PAYLOAD_OVERHEAD_BYTES)
+        .saturating_add(OP_NAMES_BYTES)
+        .saturating_add(BOUNDED_FIELDS_BYTES)
+        .saturating_add(metadata.max_total_bytes.bytes())
+}
 
 fn check_message_limit(
     key: &str,
@@ -212,17 +223,19 @@ fn check_message_limit(
         report.push(key, ViolationKind::NotPositive);
         return;
     }
-    let least = config
-        .caps
-        .max_request_bytes
-        .bytes()
-        .max(config.caps.max_response_bytes.bytes())
-        .saturating_add(MESSAGE_FRAMING_BYTES)
-        .saturating_add(SEALED_PAYLOAD_OVERHEAD_BYTES)
-        .saturating_add(OP_NAMES_BYTES)
-        .saturating_add(BOUNDED_FIELDS_BYTES)
-        .saturating_add(config.metadata.max_total_bytes.bytes());
+    let least = least_message_bytes(
+        config
+            .caps
+            .max_request_bytes
+            .bytes()
+            .max(config.caps.max_response_bytes.bytes()),
+        &config.metadata,
+    );
     if largest < least {
         report.push(key, ViolationKind::TooSmallForCaps { least });
     }
 }
+
+#[cfg(test)]
+#[path = "listeners_test.rs"]
+mod listeners_test;
