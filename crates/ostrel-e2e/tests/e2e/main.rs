@@ -48,6 +48,7 @@ mod http_accepted;
 mod http_cors;
 mod http_dedup;
 mod http_events_drain;
+mod http_refused_token_count;
 mod http_request_stream_drain;
 mod http_slow_reader;
 mod http_statuses;
