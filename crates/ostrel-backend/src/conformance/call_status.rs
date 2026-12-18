@@ -5,12 +5,17 @@ use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
+use super::broadcast::retry_branch;
 use super::move_identity::{
-    Passing, accepted, admitted, applied, branch_attempt, broadcast_running,
+    Passing, accepted, admitted, applied, branch_attempt, broadcast_running, responder_in,
 };
 use super::progress::{claimed_on, report};
 use super::retrying::{by_id, cancel_request, lost};
-use super::samples::{ATTEMPT_LEASE_TTL, CALL_TIMEOUT, later, new_call, op, redelivery_until};
+use super::samples::{
+    ATTEMPT_LEASE_TTL, CALL_TIMEOUT, claim_request, dispatch_to, group, later, new_call, op,
+    redelivery_until,
+};
+use super::scenarios::GROUP as GROUP_NAME;
 use super::scenarios::{app_error, ok_result, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, StatusFact};
 use crate::Backend;
@@ -100,10 +105,48 @@ pub async fn f456_the_status_is_the_projection_of_the_record_at_every_state_a_un
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
+    a_call_that_waits_and_one_that_is_queued_and_not_claimed(factory).await?;
     a_call_that_is_queued_and_then_claimed(factory).await?;
     a_retry_that_is_scheduled_and_a_redelivery(factory).await?;
     a_completed_call_keeps_its_outcome(factory).await?;
     a_cancel_that_stops_an_attempt_is_pending_and_requested(factory).await
+}
+
+async fn a_call_that_waits_and_one_that_is_queued_and_not_claimed<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let operation = op("acme.orders.v1.Orders/Create");
+    let waiting = new_call(&operation, backend.now().await?);
+    backend.admit(waiting.clone()).await?;
+    let until = later(backend.now().await?, ATTEMPT_LEASE_TTL);
+    backend.wait(&waiting.call_id, until, None).await?;
+    let status =
+        assert_status_is_the_projection(backend, &waiting.call_id, "a call that waits").await?;
+    assert_eq!(
+        (status.state, status.attempts),
+        (CallState::Waiting, 0),
+        "a waiting call has not been dispatched, so it has no attempt"
+    );
+
+    let queued = new_call(&operation, backend.now().await?);
+    backend.admit(queued.clone()).await?;
+    backend
+        .dispatch(
+            &queued.call_id,
+            dispatch_to(&group(GROUP_NAME), queued.deadline),
+        )
+        .await?;
+    let status =
+        assert_status_is_the_projection(backend, &queued.call_id, "a call queued and not claimed")
+            .await?;
+    assert_eq!(
+        (status.state, status.attempts),
+        (CallState::Queued, 1),
+        "a queued call is on its first attempt, which no Responder holds yet"
+    );
+    Ok(())
 }
 
 async fn a_call_that_is_queued_and_then_claimed<F: BackendFactory>(
@@ -332,6 +375,57 @@ pub async fn f457_the_status_of_a_broadcast_has_no_unicast_branch_once_dispatche
         ),
         (OutcomeCode::Ok, vec!["eu", "us"]),
         "the decision with each branch as it stood, in the order of the dispatch"
+    );
+    a_broadcast_branch_that_retried_has_its_attempts_counted_once_dispatched(factory).await
+}
+
+async fn a_broadcast_branch_that_retried_has_its_attempts_counted_once_dispatched<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut time = Passing::new();
+    let (call, _whose) = broadcast_running(&fixture, CollectRule::All, &mut time).await?;
+    let retry_at = later(backend.now().await?, ATTEMPT_LEASE_TTL);
+    accepted(
+        backend
+            .complete(
+                &branch_attempt(call.call_id, "eu"),
+                app_error(true),
+                Next::RetryAt(retry_at),
+            )
+            .await?,
+    )?;
+    let status = assert_status_is_the_projection(
+        backend,
+        &call.call_id,
+        "a Broadcast whose branch backs off for a retry",
+    )
+    .await?;
+    assert_eq!(
+        status.attempts, 2,
+        "the retry that is scheduled and not dispatched is not an attempt: eu has one, us has one"
+    );
+
+    fixture.clock().set(retry_at)?;
+    backend
+        .dispatch(&call.call_id, retry_branch("eu", 2, call.deadline))
+        .await?;
+    let retrying = responder_in(backend, "eu-again", "eu").await?;
+    backend
+        .claim_invocations(claim_request(&retrying, "claim-eu-again", 1))
+        .await?;
+    let status = assert_status_is_the_projection(
+        backend,
+        &call.call_id,
+        "a Broadcast whose branch runs its retry",
+    )
+    .await?;
+    assert_eq!(
+        status.attempts, 3,
+        "the retried branch has two attempts and the other one"
     );
     Ok(())
 }
