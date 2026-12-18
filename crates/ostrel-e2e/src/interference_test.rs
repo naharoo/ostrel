@@ -794,3 +794,43 @@ fn a_failure_of_the_next_call_and_a_hold_of_the_next_call_of_one_method_each_tak
     assert!(node.fails("grant"), "the failure is not spent by the hold");
     assert!(!node.fails("grant"), "the failure is spent");
 }
+
+#[test]
+fn releasing_the_pauses_tells_the_probe_of_the_launch_and_no_other_probe() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let file = crate::shared_clock::ClockFile::at(dir.0.join(crate::shared_clock::CLOCK_FILE_NAME));
+    let told = |launch: &'static str| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of its own");
+        let released = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let probe = crate::probe::serve_releasing(
+            &listener,
+            launch,
+            Arc::new(crate::armed_loops::Answer::default),
+            Arc::new(|| {}),
+            {
+                let released = Arc::clone(&released);
+                Arc::new(move || {
+                    released.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })
+            },
+        )
+        .expect("the probe serves");
+        file.write_probe_port(launch, probe.port())
+            .expect("the port is recorded");
+        (probe, released)
+    };
+    let (_probe, released) = told(LAUNCH);
+    let (_other_probe, other_released) = told(OTHER_LAUNCH);
+    scenario.pause_next(LAUNCH, "wait").expect("armed");
+
+    scenario.release_pauses(LAUNCH).expect("released");
+
+    assert_eq!(
+        (
+            released.load(std::sync::atomic::Ordering::SeqCst),
+            other_released.load(std::sync::atomic::Ordering::SeqCst)
+        ),
+        (1, 0)
+    );
+}

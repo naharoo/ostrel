@@ -71,6 +71,12 @@ pub trait Interference: Send + Sync {
         false
     }
 
+    /// Notified when a pause ended: a paused call looks at [`Self::still_paused`] again when it is, and at
+    /// no other time.
+    fn pause_ended(&self) -> Arc<tokio::sync::Notify> {
+        Arc::new(tokio::sync::Notify::new())
+    }
+
     /// Whether the gate on the reaper claims of `kind` stands: the answer of the first claim of an id that
     /// returns entries is lost, and the repeats of that id never reach the Backend, until the scenario opens
     /// the gate.

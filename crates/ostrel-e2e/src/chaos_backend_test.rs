@@ -672,6 +672,7 @@ async fn every_subscription_reports_what_it_delivers_in_the_order_it_is_read() {
 struct PausesTheFirstCall {
     asked: Mutex<usize>,
     ended: std::sync::atomic::AtomicBool,
+    notice: Arc<tokio::sync::Notify>,
 }
 
 impl Interference for PausesTheFirstCall {
@@ -691,6 +692,10 @@ impl Interference for PausesTheFirstCall {
 
     fn still_paused(&self, pause: &str) -> bool {
         pause == "first" && !self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn pause_ended(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.notice)
     }
 
     fn holds_claims(&self, _kind: ExpiryKind) -> bool {
@@ -724,10 +729,42 @@ async fn a_paused_call_goes_on_to_the_backend_once_its_pause_ended_and_the_call_
     interference
         .ended
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    interference.notice.notify_waiters();
 
     let answered = tokio::time::timeout(FAILURE_BOUND, paused)
         .await
         .expect("the paused call went on once its pause ended");
+
+    assert!(matches!(answered, Ok(None)), "{answered:?}");
+}
+
+/// A paused call looks again at its pause when it is told the pause ended and at no other time: the flag flips,
+/// the clock moves by a minute, and the call is still paused; the notice is what ends the pause.
+#[tokio::test(start_paused = true)]
+async fn a_paused_call_notices_the_end_of_its_pause_by_the_notice_and_not_by_the_time_that_passes()
+{
+    let interference = Arc::new(PausesTheFirstCall::default());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+    let call_id = CallId::generate();
+    let mut paused = Box::pin(backend.call(&call_id));
+    assert!(
+        paused.as_mut().now_or_never().is_none(),
+        "the call is paused"
+    );
+    interference
+        .ended
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    tokio::time::advance(Duration::from_mins(1)).await;
+    assert!(
+        paused.as_mut().now_or_never().is_none(),
+        "a minute of the clock did not end a pause nobody announced"
+    );
+    interference.notice.notify_waiters();
+    let answered = paused.await;
 
     assert!(matches!(answered, Ok(None)), "{answered:?}");
 }

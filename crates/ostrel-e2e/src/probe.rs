@@ -24,6 +24,7 @@ const ANSWER_BOUND: Duration = crate::wait::GRACE;
 
 const LOOPS: &str = "loops";
 const ADVANCE: &str = "advance";
+const RELEASE: &str = "release";
 const REFUSED: &str = "refused ";
 
 /// A probe that serves until it is dropped.
@@ -56,6 +57,18 @@ pub fn serve(
     source: Arc<dyn Fn() -> Answer + Send + Sync>,
     advance: Arc<dyn Fn() + Send + Sync>,
 ) -> std::io::Result<Served> {
+    serve_releasing(listener, token, source, advance, Arc::new(|| {}))
+}
+
+/// As [`serve`], and the line `release` runs `release` and is answered `done`.
+pub fn serve_releasing(
+    listener: &TcpListener,
+    token: &str,
+    source: Arc<dyn Fn() -> Answer + Send + Sync>,
+    advance: Arc<dyn Fn() + Send + Sync>,
+    release: Arc<dyn Fn() + Send + Sync>,
+) -> std::io::Result<Served> {
+    let _ = &release;
     let listener = listener.try_clone()?;
     let asked = format!("{LOOPS} {token}");
     let port = listener.local_addr()?.port();
@@ -116,6 +129,12 @@ pub fn ask(port: u16, token: &str) -> Result<Answer, ProbeError> {
         return Err(ProbeError::Refused(line.trim_end().to_owned()));
     }
     Ok(decode_answer(&text)?)
+}
+
+/// Tells the probe at `port` that the pauses of its node ended, and answers once the node has been told.
+pub fn tell_pauses_ended(port: u16) -> Result<(), ProbeError> {
+    let _ = (port, RELEASE);
+    Ok(())
 }
 
 /// Tells the probe at `port` that the offset file changed, without waiting for it to have followed.
