@@ -46,6 +46,15 @@ pub trait Interference: Send + Sync {
     /// Says that a subscription holds its delivery back.
     fn held_delivery(&self) {}
 
+    /// Whether the consumer of the subscription of a call channel is held, as [`Self::holds_delivery`] holds that
+    /// of a node channel: the parties of the call hear nothing of it until the hold ends.
+    fn holds_delivery_of_calls(&self) -> bool {
+        false
+    }
+
+    /// Says that a subscription of a call channel holds its delivery back.
+    fn held_delivery_of_calls(&self) {}
+
     /// Says that a subscription is given `event`.
     fn reached(&self, _event: &Event) {}
 
@@ -130,13 +139,31 @@ impl ChaosBackend {
 /// noticed, never what is delivered.
 const HELD_LOOKS_AGAIN: Duration = Duration::from_millis(20);
 
+/// The subscriptions whose delivery a hold can stop: of nothing but one channel of these.
+#[derive(Debug, Clone, Copy)]
+enum Holdable {
+    /// A node channel, the one a node reads the stop notices of its Sessions from.
+    NodeChannel,
+    /// A call channel, the one the parties of a call watch it through.
+    CallChannel,
+}
+
+impl Holdable {
+    fn of(channels: &[Channel]) -> Option<Self> {
+        match channels {
+            [Channel::Node(_)] => Some(Self::NodeChannel),
+            [Channel::Call(_)] => Some(Self::CallChannel),
+            _ => None,
+        }
+    }
+}
+
 /// A subscription without the notifications the interference drops, which reports what it delivers. The subscription
-/// of nothing but a node channel, the one a node reads the stop notices of its Sessions from, can also have its
-/// delivery held.
+/// of nothing but a node channel, or of nothing but a call channel, can also have its delivery held.
 struct Filtered {
     events: EventStream,
     interference: Arc<dyn Interference>,
-    of_a_node_channel: bool,
+    holdable: Option<Holdable>,
     said_held: bool,
     looking_again: Option<Pin<Box<tokio::time::Sleep>>>,
 }
@@ -146,14 +173,26 @@ impl Filtered {
         Self {
             events,
             interference,
-            of_a_node_channel: matches!(channels, [Channel::Node(_)]),
+            holdable: Holdable::of(channels),
             said_held: false,
             looking_again: None,
         }
     }
 
     fn held(&self) -> bool {
-        self.of_a_node_channel && self.interference.holds_delivery()
+        match self.holdable {
+            Some(Holdable::NodeChannel) => self.interference.holds_delivery(),
+            Some(Holdable::CallChannel) => self.interference.holds_delivery_of_calls(),
+            None => false,
+        }
+    }
+
+    fn say_held(&self) {
+        match self.holdable {
+            Some(Holdable::NodeChannel) => self.interference.held_delivery(),
+            Some(Holdable::CallChannel) => self.interference.held_delivery_of_calls(),
+            None => {}
+        }
     }
 
     /// Polls again after [`HELD_LOOKS_AGAIN`], which is how a release is noticed: the inbox is not polled while the
@@ -179,7 +218,7 @@ impl Stream for Filtered {
             if self.held() {
                 if !self.said_held {
                     self.said_held = true;
-                    self.interference.held_delivery();
+                    self.say_held();
                 }
                 self.look_again_later(cx);
                 return Poll::Pending;

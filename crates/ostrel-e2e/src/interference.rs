@@ -15,7 +15,8 @@
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
 //! `hold notifications` holds the consumer of the subscription of the node's own channel: it says
 //! `held notifications` and reads nothing until the directive is released, so the notifications pile up in the
-//! subscription's inbox; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop notice
+//! subscription's inbox; `hold call-notifications` holds the consumer of each subscription of a call channel the
+//! same way and says `held call-notifications`; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop notice
 //! a subscription delivers, `report ContractsChanged` says `reached ContractsChanged <seq>` for each change of
 //! the contracts, in the order a subscription delivers them. The node reads its Backend notifications from one
 //! pub/sub connection, in publish order, so a change of the contracts published after other notices is reached
@@ -253,6 +254,14 @@ impl Interference for FileInterference {
         self.acknowledge("held", "notifications");
     }
 
+    fn holds_delivery_of_calls(&self) -> bool {
+        self.armed("hold", "call-notifications")
+    }
+
+    fn held_delivery_of_calls(&self) {
+        self.acknowledge("held", "call-notifications");
+    }
+
     fn reached(&self, event: &Event) {
         if let Event::CancelAttempt { attempt, .. } = event
             && self.armed("report", "CancelAttempt")
@@ -349,6 +358,14 @@ impl Interventions {
     /// node says `held notifications` when a subscription holds one back.
     pub fn hold_delivery(&self, launch: &str) -> std::io::Result<()> {
         self.arm(launch, "hold notifications")
+    }
+
+    /// Has the node of the launch `launch` hold the consumer of each subscription of a call channel, as
+    /// [`Self::hold_delivery`] does that of its node channel, until [`Self::disarm`]: a party of a call on that
+    /// node hears nothing of the call. The node says `held call-notifications` when a subscription holds one
+    /// back.
+    pub fn hold_delivery_of_calls(&self, launch: &str) -> std::io::Result<()> {
+        self.arm(launch, "hold call-notifications")
     }
 
     /// Has the node of the launch `launch` say `reached CancelAttempt <call id>` for each stop notice that
