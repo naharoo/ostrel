@@ -74,7 +74,7 @@ Tokens are signed with the one `active` key of the keys in `OSTREL_SIGNING_KEYS`
 2. Make the new key `active` and the old one `verify_only`; restart the nodes. Tokens signed by either verify on any node meanwhile.
 3. After `auth.client.token_ttl` and your clock skew have passed, remove the old key; restart the nodes.
 
-The two restarts of the first two steps are run by a scenario with calls made throughout (`key_rotation`); the third is not.
+All three restarts are run by scenarios with calls made throughout (`key_rotation`): the first two keep the old key's tokens verifying on every node, and after the third every node refuses a token of the removed key and accepts one of the new.
 
 ## Rotating a payload master key
 
