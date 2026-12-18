@@ -98,6 +98,11 @@ pub(crate) const HOLDABLE_METHODS: [&str; 50] = [
     "audit",
 ];
 
+/// The name under which a scenario pauses the answer of the next claim of a registration, after the Backend applied
+/// it: the claim is in flight for its Session, which cannot see what it took, and a call queued meanwhile is not
+/// among it. It is no method of the port, so only a pause takes it.
+pub const CLAIM_ANSWER: &str = "claim_invocations_answered";
+
 fn claim_subject(kind: ExpiryKind) -> String {
     format!("claim_expired:{kind}")
 }
@@ -384,7 +389,9 @@ impl Interventions {
     /// A paused call wakes only when the probe of its node is told, and only a node on a manual clock has a
     /// probe: a pause on any other node is refused, for no release could end it.
     pub fn pause_next(&self, launch: &str, method: &str) -> std::io::Result<String> {
-        Self::refuse_an_unknown_method(method)?;
+        if method != CLAIM_ANSWER {
+            Self::refuse_an_unknown_method(method)?;
+        }
         self.probe_port_of(launch)?;
         let number = self.armed_holds.fetch_add(1, Ordering::Relaxed) + 1;
         self.arm(launch, &format!("pause-next {method} {number}"))?;

@@ -345,7 +345,9 @@ impl Backend for ChaosBackend {
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.gate("claim_invocations").await?;
-        self.inner.claim_invocations(c).await
+        let claimed = self.inner.claim_invocations(c).await;
+        self.gate(crate::interference::CLAIM_ANSWER).await?;
+        claimed
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
