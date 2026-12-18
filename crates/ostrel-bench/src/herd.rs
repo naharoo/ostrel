@@ -117,10 +117,16 @@ impl Herd {
             backend.register(registration.clone()).await?;
             let enrollment = wakes.enroll(registration.reg_id, &group, std::slice::from_ref(&op));
             enrollment.credited(true);
-            let channels = [Channel::Queue {
-                op: op.clone(),
-                group: QueueGroup::Group(group.clone()),
-            }];
+            let channels = [
+                Channel::Queue {
+                    op: op.clone(),
+                    group: QueueGroup::Group(group.clone()),
+                },
+                Channel::Queue {
+                    op: op.clone(),
+                    group: QueueGroup::Unassigned,
+                },
+            ];
             let feed = wakes
                 .open_feed(backend.as_ref(), enrollment.feed_ticket(), &channels)
                 .await?;
