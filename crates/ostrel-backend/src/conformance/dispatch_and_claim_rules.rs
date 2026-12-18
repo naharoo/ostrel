@@ -318,6 +318,75 @@ pub async fn f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_wha
     .await?;
     assert_eq!(state_of(backend, &late.call_id).await?, CallState::Admitted);
     assert_eq!(queued_depth(backend).await?, 0);
+
+    let serving = responder(backend, "s4", GROUP_NAME, std::slice::from_ref(&placing), 9).await?;
+    let running = admitted(backend, &placing).await?;
+    backend
+        .dispatch(
+            &running.call_id,
+            dispatch_to(&serving.group, running.deadline),
+        )
+        .await?;
+    let taken = backend
+        .claim_invocations(claim_request(&serving, "claim-run", 1))
+        .await?;
+    assert_eq!(
+        taken.invocations.len(),
+        1,
+        "the registration claims the call"
+    );
+    let finished = admitted(backend, &placing).await?;
+    backend
+        .dispatch(
+            &finished.call_id,
+            dispatch_to(&serving.group, finished.deadline),
+        )
+        .await?;
+    let taken = backend
+        .claim_invocations(claim_request(&serving, "claim-finish", 1))
+        .await?;
+    let [attempt] = taken.invocations.as_slice() else {
+        return Err(ConformanceError::Setup {
+            what: "the registration claims the second call",
+        });
+    };
+    finish(backend, &attempt.attempt_ref).await?;
+    let queued = admitted(backend, &placing).await?;
+    backend
+        .dispatch(
+            &queued.call_id,
+            dispatch_to(&serving.group, queued.deadline),
+        )
+        .await?;
+    for (state, call) in [
+        (CallState::Queued, &queued),
+        (CallState::Running, &running),
+        (CallState::Completed, &finished),
+    ] {
+        misused(
+            backend,
+            call,
+            GROUP_NAME,
+            &elsewhere,
+            &format!("claim-group-{state:?}"),
+            &format!("a {state:?} call for another group's registration"),
+        )
+        .await?;
+        misused(
+            backend,
+            call,
+            GROUP_NAME,
+            &narrow,
+            &format!("claim-op-{state:?}"),
+            &format!("a {state:?} call of an op the registration does not serve"),
+        )
+        .await?;
+        assert_eq!(
+            state_of(backend, &call.call_id).await?,
+            state,
+            "which left the call as it was"
+        );
+    }
     Ok(())
 }
 
