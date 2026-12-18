@@ -259,3 +259,7 @@ F426 a record a sweep looked at while its call lived is deleted by a later sweep
 F427 a reselected invocation keeps the instance preference it was dispatched with, its wait counted from the reselection: a registration of the group it landed in without the preferred labels passes it over until the wait has passed since the reselection.
 
 F428 a dispatch without a preference clears the one the call was dispatched with: the redelivery that follows it carries none and is claimable at once by a registration without the labels the first dispatch preferred.
+
+F470 an attempt in flight of a registration that was deregistered still completes its call: the removal (an operator's forced removal) answers `Removed`, the attempt's result is accepted as the final one, the call ends `COMPLETED` with the result the attempt gave and not as a lost responder, and the registration is no member of its op.
+
+F471 a registration that was deregistered claims nothing, whatever the claim says it holds, and the call it left queued is taken by a live registration of its group.
