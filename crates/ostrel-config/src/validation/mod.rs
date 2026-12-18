@@ -84,7 +84,7 @@ pub enum ViolationKind {
     #[error("must be at most {limit}")]
     TooLarge { limit: u64 },
     #[error(
-        "must be at least {least} bytes, the larger of `caps.max_request_bytes` and `caps.max_response_bytes` and the framing of a message"
+        "must be at least {least} bytes: the larger of `caps.max_request_bytes` and `caps.max_response_bytes`, the framing of a message, a sealed payload's envelope, the names of an op, the bounded fields of a call, and `metadata.max_total_bytes` with the framing of its `metadata.max_entries` entries"
     )]
     TooSmallForCaps { least: u64 },
     #[error("must be between 0 and 1")]
