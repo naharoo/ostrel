@@ -195,6 +195,11 @@ pub trait Backend: Send + Sync + 'static {
         // → NotFound and nothing changes; a COMPLETED record → Finished with the call's outcome, made = Replay. A reason
         // over 256 characters is Invalid whatever the selector (ADR 0109)
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>>;
+        // [SD] What a party waiting on a call reads of it (ADR 0710): the projection of `call` onto the facts a wait needs (op, tenant,
+        // the policy's dispatch, timeout and payload encryption, state, deadline, cancel mark, progress, outcome, the unicast branch's
+        // pending outcome, the decided outcome with its branches, the attempts made), so an adapter reads and sends little. None for
+        // an unknown or expired call, as `call` answers.
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>>;
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
         // Broadcast: the results of the branches as they stand (ADR 0143): before the decision the terminal branches in the

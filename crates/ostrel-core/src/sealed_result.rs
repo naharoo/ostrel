@@ -3,7 +3,7 @@
 //! associated data and opens for every duplicate it is served to.
 
 use bytes::Bytes;
-use ostrel_backend::types::{AppErrorBlob, AttemptResult, CallRecord};
+use ostrel_backend::types::{AppErrorBlob, AttemptResult, CallRecord, CallStatus};
 use ostrel_crypto::Purpose;
 use ostrel_proto::detail_code::INVALID_RESPONSE;
 use ostrel_proto::identifiers::Ts;
@@ -57,6 +57,15 @@ impl<'a> Opening<'a> {
 impl ResultHome {
     pub(crate) fn of_record(record: &CallRecord) -> Self {
         Self::of_init(&record.init, record.deadline)
+    }
+
+    pub(crate) fn of_status(status: &CallStatus) -> Self {
+        Self {
+            deadline: status.deadline,
+            op_id: status.op_id.clone(),
+            tenant: status.tenant.clone(),
+            encrypt_payloads: status.policy.is_some_and(|policy| policy.encrypt_payloads),
+        }
     }
 
     pub(crate) fn of_init(init: &CallRecordInit, deadline: Ts) -> Self {

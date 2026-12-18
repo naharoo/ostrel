@@ -424,11 +424,11 @@ impl<'a> Attachments<'a> {
     /// that the rules let this party wait on the call, so a read does not apply them again.
     async fn read(&self, attachment: &Attachment) -> Result<Read, CallRefused> {
         let call_id = attachment.call_id();
-        let record = read_once_more(|| self.backend.call(&call_id))
+        let status = read_once_more(|| self.backend.call_status(&call_id))
             .await
             .map_err(CallRefused::Backend)?
             .ok_or(CallRefused::NotFound { call_id })?;
-        let found = Found::of_record(call_id, Some(&record))?;
+        let found = Found::of_status(call_id, &status)?;
         let now = self.backend_now(call_id)?;
         let step = step(&found, attachment, now, self.poll_interval);
         let progress = match (&step, &found) {
@@ -443,7 +443,7 @@ impl<'a> Attachments<'a> {
         Ok(Read {
             step,
             progress,
-            home: ResultHome::of_record(&record),
+            home: ResultHome::of_status(&status),
         })
     }
 

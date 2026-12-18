@@ -385,6 +385,7 @@ async fn no_method_fails_as_not_implemented() {
         "progress",
         "cancel",
         "call",
+        "call_status",
         "calls",
         "result",
         "branch_results",
@@ -1238,6 +1239,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "client_id",
             "deadline",
             "dispatch_grace",
+            "encrypt",
             "init",
             "op",
             "pattern",
@@ -1247,6 +1249,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "span",
             "state",
             "tenant",
+            "timeout_ms",
             "trace_id",
         ]
     );

@@ -180,7 +180,7 @@ async fn a_wake_of_a_unicast_call_reads_the_call_alone_and_reports_no_branch() {
     );
     assert_eq!(
         fixture.backend.take_calls(),
-        vec![FakeCall::Call {
+        vec![FakeCall::CallStatus {
             call_id: fixture.call_id
         }],
         "the cost of a wake of a unicast call is the one read of the call, as it was before branches"
@@ -211,7 +211,7 @@ async fn a_wake_of_a_broadcast_reads_the_branches_and_then_the_call_once_and_rep
                 call_id: fleet.call_id,
                 excluded: given(&[]),
             },
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: fleet.call_id
             },
         ],
@@ -325,7 +325,7 @@ async fn a_decided_broadcast_answers_with_every_branch_the_party_was_not_given_i
                 call_id: fleet.call_id,
                 excluded: given(&["eu"]),
             },
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: fleet.call_id
             },
         ],
@@ -698,14 +698,14 @@ async fn a_wake_of_a_joined_caller_reads_the_call_to_learn_its_kind_before_the_b
     assert_eq!(
         the_calls(&fleet),
         vec![
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: fleet.call_id
             },
             FakeCall::BranchResults {
                 call_id: fleet.call_id,
                 excluded: given(&[]),
             },
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: fleet.call_id
             },
         ],
@@ -738,10 +738,10 @@ async fn a_joined_caller_of_a_unicast_call_is_sent_no_branch_and_no_branch_is_re
     assert_eq!(
         fixture.backend.take_calls(),
         vec![
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: fixture.call_id
             },
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: fixture.call_id
             },
         ]
@@ -768,7 +768,7 @@ async fn a_joined_caller_whose_first_read_finds_no_record_is_refused_not_found()
     );
     assert_eq!(
         the_calls(&fleet),
-        vec![FakeCall::Call {
+        vec![FakeCall::CallStatus {
             call_id: fleet.call_id
         }]
     );
@@ -795,7 +795,7 @@ async fn a_joined_caller_whose_first_read_fails_twice_is_refused_with_the_failur
     assert_eq!(
         the_calls(&fleet),
         vec![
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: fleet.call_id
             };
             2
@@ -911,7 +911,7 @@ async fn a_wake_of_a_broadcast_carries_the_latest_report_of_its_call_from_the_sa
                 call_id: fleet.call_id,
                 excluded: given(&[]),
             },
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: fleet.call_id
             },
         ]
@@ -947,7 +947,7 @@ async fn a_wake_of_a_unicast_call_carries_the_report_its_record_holds_with_the_t
     );
     assert_eq!(
         fixture.backend.take_calls(),
-        vec![FakeCall::Call {
+        vec![FakeCall::CallStatus {
             call_id: fixture.call_id
         }],
         "the report comes from the read of the call the wake already makes"
@@ -972,7 +972,7 @@ async fn a_caller_that_joined_a_call_has_the_kind_of_the_call_read_once_for_all_
     assert_eq!(
         fixture.backend.take_calls(),
         vec![
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: fixture.call_id
             };
             3
@@ -1002,7 +1002,7 @@ async fn a_caller_that_joined_a_broadcast_has_its_branches_read_by_every_poll_an
 
     let reads_of_the_call = the_calls(&fleet)
         .into_iter()
-        .filter(|call| matches!(call, FakeCall::Call { .. }))
+        .filter(|call| matches!(call, FakeCall::CallStatus { .. }))
         .count();
     assert_eq!(
         (
@@ -1148,7 +1148,7 @@ async fn a_wake_for_progress_of_a_unicast_call_reads_the_call_alone_and_carries_
     );
     assert_eq!(
         fixture.backend.take_calls(),
-        vec![FakeCall::Call {
+        vec![FakeCall::CallStatus {
             call_id: fixture.call_id
         }]
     );
@@ -1177,7 +1177,7 @@ async fn a_wake_for_progress_of_a_broadcast_reads_the_call_alone_and_reports_no_
     );
     assert_eq!(
         the_calls(&fleet),
-        vec![FakeCall::Call {
+        vec![FakeCall::CallStatus {
             call_id: fleet.call_id
         }],
         "the read of the branches is not made"
@@ -1213,7 +1213,7 @@ async fn a_wake_for_progress_of_a_decided_broadcast_answers_with_the_decided_sna
     assert_eq!(polled.progress, None);
     assert_eq!(
         the_calls(&fleet),
-        vec![FakeCall::Call {
+        vec![FakeCall::CallStatus {
             call_id: fleet.call_id
         }]
     );
