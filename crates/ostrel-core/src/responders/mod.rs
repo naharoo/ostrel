@@ -61,6 +61,7 @@ pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{Dispatcher, GroupDraw};
+use crate::local_call_wakes::LocalCallWakes;
 use crate::node_clock::NodeClock;
 use crate::payload_seal::PayloadSeal;
 use crate::retry_decision::BackoffDraw;
@@ -280,6 +281,7 @@ pub struct ResponderSessions<'a> {
     span_ids: SpanIdDraw<'a>,
     retries: RetryTimers,
     seal: Arc<PayloadSeal>,
+    local_wakes: Option<Arc<LocalCallWakes>>,
 }
 
 struct Waking {
@@ -320,6 +322,16 @@ impl<'a> ResponderSessions<'a> {
             span_ids: SpanIdDraw::RANDOM,
             retries: RetryTimers::disconnected(),
             seal: Arc::new(PayloadSeal::disabled()),
+            local_wakes: None,
+        }
+    }
+
+    /// A result this node records wakes the parties of its call that wait on this node.
+    #[must_use]
+    pub fn waking_locally(self, wakes: Arc<LocalCallWakes>) -> Self {
+        Self {
+            local_wakes: Some(wakes),
+            ..self
         }
     }
 
@@ -979,7 +991,11 @@ impl<'a> ResponderSessions<'a> {
             &self.retries,
             &self.seal,
         )
-        .await
+        .await?;
+        if let Some(wakes) = &self.local_wakes {
+            wakes.completed(attempt.call_id);
+        }
+        Ok(())
     }
 
     /// Frees the capacity of an attempt whose result the Backend answered as it does an attempt that is over, and

@@ -38,6 +38,7 @@ use crate::backend_read::read_once_more;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
 use crate::call_deadline::{DeadlineReached, reach_deadline};
 use crate::call_log::LogTrace;
+use crate::local_call_wakes::LocalCallWakes;
 use crate::node_clock::{NodeClock, wait_on};
 use crate::payload_seal::PayloadSeal;
 use crate::sealed_result::{
@@ -94,6 +95,7 @@ pub struct Attachments<'a> {
     poll_interval: Duration,
     spans: Option<(AdmitSpans, SpanIdDraw<'a>)>,
     seal: Arc<PayloadSeal>,
+    local_wakes: Option<Arc<LocalCallWakes>>,
 }
 
 impl<'a> Attachments<'a> {
@@ -110,7 +112,15 @@ impl<'a> Attachments<'a> {
             poll_interval: housekeeping.poll_interval.as_duration(),
             spans: None,
             seal: Arc::new(PayloadSeal::disabled()),
+            local_wakes: None,
         }
+    }
+
+    /// The watches of this node's attachments also resolve when the node completes their call itself.
+    #[must_use]
+    pub fn waking_locally(mut self, wakes: Arc<LocalCallWakes>) -> Self {
+        self.local_wakes = Some(wakes);
+        self
     }
 
     /// The results a call kept are opened by `seal` where a party is answered with them.
@@ -131,7 +141,15 @@ impl<'a> Attachments<'a> {
     /// A watch of the call, to open before the first read of it: it resolves each time the Backend announces a
     /// change of the call, so the party reads it at once instead of at its next poll.
     pub async fn watch(&self, call_id: CallId) -> CallWatch {
-        CallWatch::open(self.backend, self.clock.local(), call_id).await
+        let local = self
+            .local_wakes
+            .as_ref()
+            .map(|wakes| wakes.watching(call_id));
+        let watch = CallWatch::open(self.backend, self.clock.local(), call_id).await;
+        match local {
+            Some(local) => watch.with_local(local),
+            None => watch,
+        }
     }
 
     /// Attaches a party to the call: it gets the outcome at once if the call has finished, else an attachment

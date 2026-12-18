@@ -60,6 +60,7 @@ use ostrel_core::dispatch::retry_timers::{RetryTimerQueue, RetryTimers, retry_ti
 use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::drain::Drain;
 use ostrel_core::jitter::IntervalJitter;
+use ostrel_core::local_call_wakes::LocalCallWakes;
 use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::payload_seal::LateSeal;
 
@@ -584,6 +585,7 @@ async fn starting(
                 () = waiters_stop => {}
             }
         });
+        let local_wakes = LocalCallWakes::new();
         let attachments: &'static Attachments<'static> = Box::leak(Box::new(
             Attachments::new(
                 backend,
@@ -595,7 +597,8 @@ async fn starting(
                 AdmitSpans::new(Arc::clone(&span_sink), span_detail.clone(), sampling),
                 draws.span_ids,
             )
-            .opening_by(Arc::clone(&seal)),
+            .opening_by(Arc::clone(&seal))
+            .waking_locally(Arc::clone(&local_wakes)),
         ));
         let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
             Cancellations::new(
@@ -622,6 +625,7 @@ async fn starting(
             .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())
             .sealing_by(Arc::clone(&seal))
+            .waking_locally(local_wakes)
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();

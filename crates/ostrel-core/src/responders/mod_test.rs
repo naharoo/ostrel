@@ -2971,7 +2971,7 @@ async fn a_result_the_node_recorded_wakes_its_own_parties_of_the_call_and_one_it
  {
     use futures_util::FutureExt as _;
     let mut running = running().await;
-    let wakes = crate::local_call_wakes::LocalCallWakes::new();
+    let wakes = LocalCallWakes::new();
     let watching = wakes.watching(running.attempt.call_id);
     running
         .fixture
@@ -2979,8 +2979,7 @@ async fn a_result_the_node_recorded_wakes_its_own_parties_of_the_call_and_one_it
         .script_completes(vec![crate::test_backend::CompleteReply::NotExecuted]);
     let cel = cel_compiler();
     let defaults = authz_defaults();
-    let sessions =
-        sessions(&running.fixture, &cel, &defaults).waking_locally(std::sync::Arc::clone(&wakes));
+    let sessions = sessions(&running.fixture, &cel, &defaults).waking_locally(Arc::clone(&wakes));
 
     sessions
         .complete(

@@ -3176,7 +3176,7 @@ mod opened_results {
 async fn a_node_that_completes_a_call_wakes_its_own_watch_though_the_backend_notifies_nothing() {
     let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
     let call_id = node.call_id();
-    let wakes = crate::local_call_wakes::LocalCallWakes::new();
+    let wakes = LocalCallWakes::new();
     let mut watch = node
         .attachments()
         .waking_locally(Arc::clone(&wakes))
