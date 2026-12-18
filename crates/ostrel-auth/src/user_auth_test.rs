@@ -537,3 +537,40 @@ async fn a_refusal_right_after_the_one_said_for_the_second_interval_is_not_said(
     let lines = said.0.lock().unwrap().clone();
     assert_eq!(lines.len(), 2, "{lines:?}");
 }
+
+#[tokio::test]
+async fn an_auth_that_says_nothing_refuses_as_the_one_it_came_from_and_ticks_nothing_in_its_log() {
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let auth = throttled(&clock);
+    let silent = auth.saying_nothing();
+
+    let refused_silently = refuse_forged(&silent).await;
+    let refused = refuse_forged(&auth).await;
+    clock.forward(REFUSAL_LOG_INTERVAL);
+    refuse_forged(&auth).await;
+
+    assert_eq!(refused_silently, refused);
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines.iter().all(|line| line.contains("[not said: 0]")),
+        "the refusals of the silent auth were not counted into the log of the other: {lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_auth_that_says_nothing_says_nothing_however_often_it_refuses() {
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let silent = throttled(&clock).saying_nothing();
+
+    refuse_forged(&silent).await;
+    clock.forward(REFUSAL_LOG_INTERVAL);
+    refuse_forged(&silent).await;
+
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines, Vec::<String>::new());
+}

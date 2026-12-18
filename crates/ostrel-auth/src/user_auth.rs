@@ -111,18 +111,18 @@ pub struct UserAuth {
 
 enum Reading {
     /// The signature, the issuer, the audience and the time claims are verified, and the issuer's mappings apply.
-    Verified(TokenIssuers),
+    Verified(Arc<TokenIssuers>),
     /// Nothing is verified; see [`UserAuth::unverified_claims`].
-    UnverifiedClaims(TokenIssuers),
+    UnverifiedClaims(Arc<TokenIssuers>),
 }
 
 impl UserAuth {
     /// The user auth of a node that verifies every token with `issuers`, the issuers of its `auth.user`; a node
     /// that has none trusts no issuer, so every user token is refused.
     pub fn verified(issuers: Option<TokenIssuers>) -> Self {
-        Self::reading(Reading::Verified(
+        Self::reading(Reading::Verified(Arc::new(
             issuers.unwrap_or_else(TokenIssuers::none),
-        ))
+        )))
     }
 
     fn reading(reading: Reading) -> Self {
@@ -138,14 +138,29 @@ impl UserAuth {
         Self { refusals, ..self }
     }
 
+    /// An auth that reads tokens as this one does, with the same issuers and the same key caches, and says
+    /// nothing of the tokens it refuses.
+    #[must_use]
+    pub fn saying_nothing(&self) -> Self {
+        Self {
+            reading: match &self.reading {
+                Reading::Verified(issuers) => Reading::Verified(Arc::clone(issuers)),
+                Reading::UnverifiedClaims(configured) => {
+                    Reading::UnverifiedClaims(Arc::clone(configured))
+                }
+            },
+            refusals: RefusalLog::on_the_process_clock(),
+        }
+    }
+
     /// The user auth of a dev node: a token is parsed and its claims are used as they are. The mapping of the
     /// `configured` issuer the token's `iss` names applies to them; a token that names none gets the fixed
     /// mapping of `subject` from `sub`, [`UNVERIFIED_ISSUER`] as `issuer` and no other attribute. Nothing about
     /// the token is verified, and no key of an issuer is fetched. Only the dev composition path names this.
     pub fn unverified_claims(configured: Option<TokenIssuers>) -> Self {
-        Self::reading(Reading::UnverifiedClaims(
+        Self::reading(Reading::UnverifiedClaims(Arc::new(
             configured.unwrap_or_else(TokenIssuers::none),
-        ))
+        )))
     }
 
     /// The attributes of the user `token` names, or why it is refused.
