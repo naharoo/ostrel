@@ -156,6 +156,10 @@ pub const HTTP_POLL_LABEL: &str = "http-poll";
 /// instance is `http-hold:<call id>`.
 pub const HTTP_HOLD_LABEL: &str = "http-hold";
 
+/// The label of the wait that ends a request body at `http.body_read_timeout`, one loop for every body: a body that
+/// arrives whole leaves no entry asleep.
+pub const BODY_READ_LABEL: &str = "body-read";
+
 /// The label of the loops that tell an event stream of the HTTP edge it is still answering: an instance is
 /// `http-keepalive:<call id>`.
 pub const HTTP_KEEPALIVE_LABEL: &str = "http-keepalive";

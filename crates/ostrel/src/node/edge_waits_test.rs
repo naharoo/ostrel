@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_core::armed_waits::{Armed, Waits as Announced};
+use ostrel_core::armed_waits::{Armed, BODY_READ_LABEL, Waits as Announced};
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::waits::{Wait, Waits};
 use ostrel_proto::identifiers::Ts;
@@ -382,4 +382,39 @@ async fn the_body_read_wait_ends_when_the_nodes_clock_reaches_it() {
     ));
 
     asleep_until_the_clock_moves(&body_read_wait(clock), &local).await;
+}
+
+#[tokio::test]
+async fn the_body_read_wait_sleeps_under_its_label_until_the_clock_reaches_it() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let backend = MemoryBackend::new(Arc::clone(&local) as Arc<dyn Clock>);
+    let clock: &'static NodeClock = Box::leak(Box::new(
+        NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+            .await
+            .unwrap(),
+    ));
+    let mut sleeping = body_read_wait(clock).sleep(SLEEP);
+
+    assert_eq!(poll_once(&mut sleeping), Poll::Pending);
+    assert_eq!(
+        entries_of(BODY_READ_LABEL),
+        vec![Armed {
+            generation: 1,
+            asleep: true
+        }],
+        "the body read is asleep under its label"
+    );
+
+    local.advance(SLEEP).unwrap();
+    assert_eq!(
+        entries_of(BODY_READ_LABEL),
+        vec![Armed {
+            generation: 1,
+            asleep: false
+        }],
+        "the move that reaches the wait is seen as awake at once"
+    );
+    assert_eq!(poll_once(&mut sleeping), Poll::Ready(()));
 }
