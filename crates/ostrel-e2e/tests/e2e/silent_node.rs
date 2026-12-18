@@ -1,4 +1,4 @@
-//! A node that accepts a connection and never answers on it (M7c, decision 38): the SDK gives the first rpc up
+//! A node that accepts a connection and never answers on it: the SDK gives the first rpc up
 //! after its attempt bound, which a manual clock moves, and goes on over a connection of its own.
 //!
 //! The link is a relay in front of the node. A connection that is silent is one the relay was told to swallow:

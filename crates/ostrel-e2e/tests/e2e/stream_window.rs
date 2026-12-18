@@ -96,7 +96,7 @@ async fn a_push_of_a_streaming_op_whose_window_of_bytes_is_below_its_largest_ite
     Ok(())
 }
 
-/// A cluster whose defaults make every op retry four times (decision 34): a streaming op ignores them and is
+/// A cluster whose defaults make every op retry four times: a streaming op ignores them and is
 /// accepted, and one that asks for retries itself is refused `RETRY_STREAMS`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_streaming_op_ignores_the_retry_attempts_its_cluster_sets_and_one_that_asks_for_them_itself_is_refused()

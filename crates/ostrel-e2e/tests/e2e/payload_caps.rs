@@ -1,4 +1,4 @@
-//! A payload at each cap is carried over gRPC by the SDK (M7c, decision 33): a request of exactly the largest the
+//! A payload at each cap is carried over gRPC by the SDK: a request of exactly the largest the
 //! cluster allows reaches a Rust Responder whole, and a reply of exactly the largest comes back whole, each in one
 //! message that the listener's `max_message_bytes` (32 MiB) holds beside the framing, the sealed-payload envelope
 //! and the names of the op, and that the SDK decodes under its own limit (32 MiB). One byte over either cap is

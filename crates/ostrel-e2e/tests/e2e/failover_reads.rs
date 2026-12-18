@@ -1,9 +1,9 @@
-//! What a party is told while a node is still on connections to a primary Sentinel replaced (M7c, decision 31): a
+//! What a party is told while a node is still on connections to a primary Sentinel replaced: a
 //! read the node makes is made once more on the next connection of its pool, and a result a Responder reports while
 //! the primary is lost is delivered again after the backoff of the Responder and not at its next heartbeat.
 //!
 //! The scenarios of `m6_acceptance` allow a refusal on each connection of the pool; the first of these allows one
-//! for every two connections, which is what the repeat of a read can achieve (ADR 0623: a repeat that lands on
+//! for every two connections, which is what the repeat of a read can achieve (a repeat that lands on
 //! another replaced connection fails too). The repeat itself is pinned by the unit tests of `backend_read` and
 //! `attachments`: the connections of the nodes of this harness are replaced before the first probe, so removing the
 //! repeat does not change what a scenario here sees.

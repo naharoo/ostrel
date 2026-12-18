@@ -1,4 +1,4 @@
-//! An attribute of a user that is an integer above 2^53 reaches a Rust Responder exactly (M7c, decision 37): the
+//! An attribute of a user that is an integer above 2^53 reaches a Rust Responder exactly: the
 //! identity of a call carries each attribute in its type, so the 64-bit integer an issuer's claim maps to is not
 //! turned into a double on the way and the call is not refused for it.
 

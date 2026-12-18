@@ -1139,14 +1139,14 @@ mod reference {
     }
 
     /// What each built page departs from its reference page in, each line saying which kind it is: `[list]` is a
-    /// row of the milestone's "What the prototype shows that the product will not, or not as shown", `[0608]` is
-    /// ADR 0608, and `[NEW]` is a departure the maintainer has not been told of before this review.
+    /// row of the milestone's "What the prototype shows that the product will not, or not as shown", `[decided]` is
+    /// a departure an ADR decided, and `[NEW]` is a departure the maintainer has not been told of before this review.
     const DEPARTURES: &[(&str, &[&str])] = &[
         (
             "overview",
             &[
                 "[list] The Traffic chart, the notes and sparklines under the counts, the per-node sparkline, \"the queue has grown for a minute\" are dropped; Recent calls is the calls in progress; nodes are named by id; the rail's badges and the problem pill come from current values and are absent while nothing is wrong.",
-                "[0608] \"Jump to…\" is a link to the calls, \"Find a call\"; free credits per group are text, not bars.",
+                "[decided] \"Jump to…\" is a link to the calls, \"Find a call\"; free credits per group are text, not bars.",
                 "[NEW] The Capacity panel is \"Free credits per group\" and sits under the calls; the links of the panels read \"All calls in progress\" and \"All nodes\" where the reference says \"Details\".",
             ],
         ),
@@ -1154,7 +1154,7 @@ mod reference {
             "calls",
             &[
                 "[list] The canned answer of Cancel matching is the route's real one; Previous and Next go by the cursors visited.",
-                "[0608] The search box is a link.",
+                "[decided] The search box is a link.",
                 "[NEW] Since starts at \"Any time\" where the reference starts at 1 h: the Admin API has no default window, and a default would hide calls.",
                 "[NEW] Cancel matching is disabled until a filter is named, since the route refuses an empty filter; the reference shows it enabled.",
                 "[NEW] No \"Clear\" link beside Apply.",
@@ -1170,7 +1170,7 @@ mod reference {
             "call-running",
             &[
                 "[list] The cause of a lost lease in brackets is not shown; the progress bar and the deadline bar are text (\"Deadline in 7 s\") or absent until the Handler reports progress.",
-                "[0608] The attempts are a list with no time axis.",
+                "[decided] The attempts are a list with no time axis.",
                 "[NEW] The status strip does not say \"Attempt 2 of up to 4\" or the group; the Attempts panel says \"1 · 0 retries · 0 redeliveries\".",
                 "[NEW] An attempt shows its client and group where the reference shows the instance and the node by pod name; the instance label appears when the registration has one.",
                 "[NEW] The Payloads panel is \"Reveal\", naming the role it needs; it does not say that an op is not inspectable (the route says so on the reveal, in place).",
@@ -1180,7 +1180,7 @@ mod reference {
             "call-done",
             &[
                 "[list] Reveal request is not offered on a finished call (§27.5), only Reveal result.",
-                "[0608] The attempts are a list with no time axis.",
+                "[decided] The attempts are a list with no time axis.",
                 "[NEW] No \"took 2.7 s\" durations, no \"retry 1 scheduled after 1.84 s backoff\" or \"a different Responder\" lines, no \"Pinned group\" row and no \"look up\" link beside the idempotency key.",
             ],
         ),
@@ -1194,7 +1194,7 @@ mod reference {
         (
             "op",
             &[
-                "[0608] The groups' free credits are numbers, not bars.",
+                "[decided] The groups' free credits are numbers, not bars.",
                 "[list] Running is the sum of `runningAttempts` of the op's groups.",
                 "[NEW] The effective policy is one alphabetical table of the route's flat map, not grouped under ROUTING and TIME headings; the subtitle gives the raw pattern, dispatch and delivery names; the layer badges carry no glyph before the name.",
                 "[NEW] The Groups panel has no Queued row and the strip has no \"out of credits\" pill (the Overview's Needs attention names a group out of credits).",
@@ -1204,7 +1204,7 @@ mod reference {
             "registrations",
             &[
                 "[list] The Last minute column and \"leases renew every 5 s\" are dropped; Queued is from the counts.",
-                "[0608] Credits are text, not bars.",
+                "[decided] Credits are text, not bars.",
                 "[NEW] No Contract, Running or Advertised-credits-bar column in the Groups table; no Op, Group or Node filters although the route takes them; no banner for a group without credits.",
                 "[NEW] The registrations table lists every op of a registration in full where the reference says \"3 ops\"; with many columns the Remove button needs the table's horizontal scroll at 1440 px.",
             ],
@@ -1272,7 +1272,7 @@ mod reference {
 
     fn index_of(shots: &[(String, String, &'static str, &'static str)]) -> String {
         let mut parts: Vec<String> = vec![String::from(
-            "# The built pages beside their reference pages\n\nEach row pairs the reference page of `docs/design/ui/` (left) with the built page (right), at one viewport (1440 x 1000), in both themes and, where a page differs by role, for each role. `[list]` marks a departure that the milestone's \"What the prototype shows that the product will not, or not as shown\" already lists, `[0608]` one that ADR 0608 records, and `[NEW]` one this review found and that the maintainer is told of here for the first time.\n\n",
+            "# The built pages beside their reference pages\n\nEach row pairs the reference page of `docs/design/ui/` (left) with the built page (right), at one viewport (1440 x 1000), in both themes and, where a page differs by role, for each role. `[list]` marks a departure that the milestone's \"What the prototype shows that the product will not, or not as shown\" already lists, `[decided]` one that an ADR records, and `[NEW]` one this review found and that the maintainer is told of here for the first time.\n\n",
         )];
         for (name, departures) in DEPARTURES {
             let mine: Vec<&(String, String, &'static str, &'static str)> =
@@ -1307,7 +1307,7 @@ mod reference {
         for (name, departures) in DEPARTURES {
             for departure in *departures {
                 assert!(
-                    ["[list] ", "[0608] ", "[NEW] "]
+                    ["[list] ", "[decided] ", "[NEW] "]
                         .iter()
                         .any(|kind| departure.starts_with(kind)),
                     "{name}: {departure}"
