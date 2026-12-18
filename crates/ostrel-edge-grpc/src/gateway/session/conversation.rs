@@ -179,6 +179,8 @@ enum Woke {
     Queued(RegId),
     /// The node claimed an invocation for a registration of this Session in the step of its dispatch.
     Local(Box<LocalDelivery>),
+    /// Every invocation the node claimed for the Session was read, or its slot given back.
+    Quiet,
     /// A registration whose last turn made as many claims as a turn may and has more to go on from.
     Continuing(RegId),
     /// A subscription the Session asked for came back, or the task that was to bring it failed and the answer
@@ -218,8 +220,8 @@ async fn exchange(
     let mut reopening: HashMap<TaskId, RegId> = HashMap::new();
     let mut stance = Stance::new();
     loop {
-        keep_seats(&mut session, &stance);
         stance.note_expiry(service, &session);
+        keep_seats(&mut session, &stance);
         if stance.take_reopening_due() {
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
@@ -231,14 +233,18 @@ async fn exchange(
         {
             return;
         }
-        if stance.ending.is_some() && flight.is_idle() {
+        if stance.ending.is_some() && flight.is_idle() && session.seating.is_quiet() {
             return stance.conclude(sink).await;
         }
         let continuing = continuing_of(&session, flight, stance.claims() == Claims::Any);
+        let awaiting_slots =
+            (stance.drained_owed || stance.ending.is_some()) && !session.seating.is_quiet();
+        let quiet = session.seating.until_quiet();
         let woke = tokio::select! {
             biased;
             Some(event) = flight.next_event() => Woke::Flight(event),
             delivery = session.seating.next_delivery() => Woke::Local(Box::new(delivery)),
+            () = quiet, if awaiting_slots => Woke::Quiet,
             () = drain.drained(), if stance.ending.is_none() && stance.node == NodeState::Serving => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
@@ -257,6 +263,7 @@ async fn exchange(
                 Step::go(session)
             }
             Woke::Flight(event) => flight_event(service, session, flight, event, sink).await,
+            Woke::Quiet => Step::go(session),
             Woke::Local(delivery) => {
                 begin_local(service, &mut session, flight, *delivery);
                 Step::go(session)
@@ -338,10 +345,12 @@ fn continuing_of(session: &Session, flight: &Flight, may_claim: bool) -> Option<
         .find(|reg_id| !flight.is_claiming(reg_id))
 }
 
-/// Whether the Session holds no claim whose answer is unknown and has no step in flight or waiting: what
-/// `Drained` promises.
+/// Whether the Session holds no claim whose answer is unknown, has no step in flight or waiting, and has no
+/// invocation the node claimed for it still on its way: what `Drained` promises.
 fn is_settled(session: &Session, flight: &Flight) -> bool {
-    flight.is_idle() && session.registrations.unanswered_claims().is_empty()
+    flight.is_idle()
+        && session.registrations.unanswered_claims().is_empty()
+        && session.seating.is_quiet()
 }
 
 /// What a claim tick asks: to ask for the subscriptions that are closed, and to claim for every registration, or

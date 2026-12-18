@@ -24,8 +24,10 @@ claim's answer is booked (a credit spent, the attempt in flight, no claim made: 
 A seat lives as long as its registration: it is given up on a deregister, on a lease the Backend lost, by a
 responder that drains and by a node that drains. A seat is picked in turn, not by credits, so a seat with none
 is a degrade (one wasted step, then today's path); an edge that tracks credits may enrol and withdraw seats to
-match. What the node already claimed for a Session that then ends is the Session dying after it took a delivery,
-which the lease covers.
+match. A Session that drains or ends does not settle while a slot is reserved or a delivery is unread: it
+sends `Drained`, or concludes, only once every invocation the node claimed for it was written to its Responder (or
+its slot was given back unused). Seats are withdrawn first, so the wait is bounded by one Backend step and its repeats.
+Only a Session that dies (a broken stream, a stopped reader) leaves what the node claimed to the lease.
 
 ## Alternatives considered
 

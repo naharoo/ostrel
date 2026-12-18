@@ -549,3 +549,68 @@ async fn a_session_whose_token_ran_out_gives_up_its_seats_while_it_waits_for_a_s
         )
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_slot_given_back_unused_lets_a_session_that_stopped_sending_end() {
+    let node = FakeNode::new();
+    let mut session = registered_session(&node).await;
+    let seat = reserve_orders(&node).expect("the registration took a seat");
+    session.hang_up();
+    until_the_session_waits().await;
+
+    drop(seat);
+
+    let ended = tokio::time::timeout(std::time::Duration::from_mins(5), session.ended()).await;
+    assert_eq!(
+        ended,
+        Ok(true),
+        "the call the node declined to claim leaves the Session nothing to wait for"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slot_given_back_unused_lets_a_responder_that_drained_be_told_drained() {
+    let node = FakeNode::new();
+    let mut session = acknowledging_session(&node).await;
+    let seat = reserve_orders(&node).expect("the registration took a seat");
+    session
+        .send(session_frame(Client::Drain(wire::Drain {})))
+        .await;
+    until_the_session_waits().await;
+
+    drop(seat);
+
+    assert_eq!(session.next_frame().await, drained());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_token_ran_out_takes_no_more_claims_while_a_step_is_still_in_flight() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]))
+        .will_renew_token(Ok(spent_token()));
+    let claims = node.will_hold_the_claims();
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+    session
+        .send(session_frame(Client::Reauth(wire::ReAuth {
+            access_token: "a-token-that-is-spent".to_owned(),
+        })))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::ReauthOk(_))
+    ));
+    until_the_session_waits().await;
+
+    assert!(
+        reserve_orders(&node).is_none(),
+        "no further call is claimed for a Session that is closing"
+    );
+    claims.open_one();
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt))
+    );
+}
