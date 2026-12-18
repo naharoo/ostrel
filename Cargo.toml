@@ -31,6 +31,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 anyhow = "1.0.105"
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 askama = { version = "0.16.1", default-features = false, features = ["derive", "std"] }

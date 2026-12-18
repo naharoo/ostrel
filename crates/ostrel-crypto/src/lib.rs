@@ -1,5 +1,6 @@
 //! Payload envelope encryption and the key provider port with its providers.
 
+mod aead;
 #[cfg(feature = "aws-kms")]
 mod aws_kms;
 mod dek;
