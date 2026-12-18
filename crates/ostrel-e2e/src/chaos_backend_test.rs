@@ -854,3 +854,93 @@ async fn a_call_of_another_method_than_the_one_the_interference_fails_answers_as
 
     assert!(matches!(answered, Ok(None)), "{answered:?}");
 }
+
+/// Pauses the one method it is told to, and records every method it is asked about, in order.
+struct PausesOneMethod {
+    method: &'static str,
+    asked: Mutex<Vec<&'static str>>,
+    ended: std::sync::atomic::AtomicBool,
+    notice: Arc<tokio::sync::Notify>,
+}
+
+impl Interference for PausesOneMethod {
+    fn delivers(&self, _event: &Event) -> bool {
+        true
+    }
+
+    fn holds(&self, _method: &'static str) -> bool {
+        false
+    }
+
+    fn pauses(&self, method: &'static str) -> Option<String> {
+        self.asked.lock().expect("not poisoned").push(method);
+        (method == self.method).then(|| "answer".to_owned())
+    }
+
+    fn still_paused(&self, pause: &str) -> bool {
+        pause == "answer" && !self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn pause_ended(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.notice)
+    }
+
+    fn holds_claims(&self, _kind: ExpiryKind) -> bool {
+        false
+    }
+
+    fn lost_claim(&self, _kind: ExpiryKind, _entries: usize) {}
+}
+
+fn claim_of_a_registration() -> ostrel_backend::types::ClaimRequest {
+    ostrel_backend::types::ClaimRequest {
+        claim_id: ClaimId::generate(),
+        reg_id: RegId::generate(),
+        session_id: SessionId::try_from("session-1").expect("a session id"),
+        node_id: NodeId::generate(),
+        max: 1,
+        lease_ttl: Duration::from_secs(30),
+        continuation: None,
+    }
+}
+
+#[tokio::test]
+async fn a_claim_whose_answer_is_paused_asks_after_the_backend_answered_and_answers_once_the_pause_ended()
+ {
+    let interference = Arc::new(PausesOneMethod {
+        method: crate::interference::CLAIM_ANSWER,
+        asked: Mutex::default(),
+        ended: std::sync::atomic::AtomicBool::new(false),
+        notice: Arc::default(),
+    });
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+
+    let mut claiming = Box::pin(backend.claim_invocations(claim_of_a_registration()));
+    assert!(
+        claiming.as_mut().now_or_never().is_none(),
+        "the answer of the claim is paused"
+    );
+    assert_eq!(
+        *interference.asked.lock().expect("not poisoned"),
+        vec!["claim_invocations", crate::interference::CLAIM_ANSWER],
+        "the claim was asked about first, its answer after the Backend gave it"
+    );
+    interference
+        .ended
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    interference.notice.notify_waiters();
+
+    let answered = tokio::time::timeout(FAILURE_BOUND, claiming)
+        .await
+        .expect("the claim answered once its pause ended");
+
+    let direct = memory().claim_invocations(claim_of_a_registration()).await;
+    assert_eq!(
+        answered.is_ok(),
+        direct.is_ok(),
+        "the answer is the Backend's own"
+    );
+}

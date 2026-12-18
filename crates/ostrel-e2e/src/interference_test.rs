@@ -698,6 +698,34 @@ fn a_pause_of_the_next_call_names_its_line_and_is_refused_a_method_the_backend_d
 }
 
 #[test]
+fn a_pause_of_the_answer_of_a_claim_is_armed_by_its_own_name_and_no_other_directive_takes_that_name() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+
+    let line = scenario
+        .pause_next(LAUNCH, CLAIM_ANSWER)
+        .expect("a pause of the answer of a claim is armed");
+    let failed = scenario
+        .fail_next(LAUNCH, CLAIM_ANSWER)
+        .expect_err("an answer cannot be failed");
+    let held = scenario
+        .hold_next(LAUNCH, CLAIM_ANSWER)
+        .expect_err("an answer cannot be held for good");
+
+    assert_eq!(line, format!("paused {CLAIM_ANSWER} 1"));
+    assert_eq!(failed.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(held.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        node.pauses("claim_invocations"),
+        None,
+        "the claim itself is not paused, only its answer"
+    );
+    assert_eq!(node.pauses(CLAIM_ANSWER), Some(format!("{CLAIM_ANSWER} 1")));
+}
+
+#[test]
 fn a_pause_of_the_next_call_pauses_one_call_of_its_method_says_so_and_ends_when_released() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
