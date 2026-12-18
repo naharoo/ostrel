@@ -242,31 +242,74 @@ fn a_node_whose_count_is_not_a_number_is_unexpected() {
     );
 }
 
-#[test]
-fn a_node_whose_draining_flag_is_not_a_number_is_unexpected() {
-    let reply = Value::Array(vec![Value::Array(vec![
+fn row_with_counts_and_flag(flag: Option<&str>) -> Value {
+    let mut fields = vec![
         text(FIRST),
         text("1.0.0"),
         Value::Int(5),
         Value::Int(800),
         text("1"),
         text("0"),
-        text("yes"),
-    ])]);
+    ];
+    fields.extend(flag.map(text));
+    Value::Array(vec![Value::Array(fields)])
+}
 
-    let error = live_nodes(reply).unwrap_err();
-
-    let BackendError::Internal { source } = &error else {
+fn unexpected_reply(error: &BackendError) -> &RedisBackendError {
+    let BackendError::Internal { source } = error else {
         panic!("expected an internal error, got {error:?}");
     };
+    source
+        .downcast_ref::<RedisBackendError>()
+        .expect("a Redis adapter error")
+}
+
+#[test]
+fn a_node_whose_draining_flag_is_not_zero_or_one_is_unexpected_and_the_flag_is_shown() {
+    for (flag, shown) in [("yes", "\"yes\""), ("2", "\"2\""), ("", "\"\"")] {
+        let error = live_nodes(row_with_counts_and_flag(Some(flag))).unwrap_err();
+
+        assert_eq!(
+            unexpected_reply(&error),
+            &RedisBackendError::UnexpectedReply {
+                script: "nodes",
+                expected: "a draining flag of 0 or 1",
+                found: shown.to_owned(),
+            },
+            "the flag {flag:?}"
+        );
+    }
+}
+
+#[test]
+fn a_node_with_counts_and_no_draining_flag_is_unexpected() {
+    let error = live_nodes(row_with_counts_and_flag(None)).unwrap_err();
+
     assert_eq!(
-        source.downcast_ref::<RedisBackendError>(),
-        Some(&RedisBackendError::UnexpectedReply {
+        unexpected_reply(&error),
+        &RedisBackendError::UnexpectedReply {
             script: "nodes",
-            expected: "a count of connections or Sessions",
+            expected: "a string",
             found: "nil".to_owned(),
-        })
+        }
     );
+}
+
+#[test]
+fn a_node_whose_draining_flag_is_zero_or_one_is_listed_with_it() {
+    for (flag, draining) in [("0", false), ("1", true)] {
+        let listed = live_nodes(row_with_counts_and_flag(Some(flag))).unwrap();
+
+        assert_eq!(
+            listed[0].counts,
+            Some(NodeCounts {
+                connections: 1,
+                sessions: 0,
+                draining,
+            }),
+            "the flag {flag:?}"
+        );
+    }
 }
 
 #[test]
