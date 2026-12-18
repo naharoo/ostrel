@@ -170,6 +170,104 @@ fn a_claimed_attempt_spends_a_credit_and_counts_as_in_flight() {
 }
 
 #[test]
+fn an_attempt_delivered_locally_spends_a_credit_and_counts_as_in_flight() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 3).expect("the Session holds it");
+    let running = attempt();
+
+    held.delivered_locally(&reg_id, running.clone());
+
+    assert_eq!(claimable(&held, &reg_id), 2);
+    assert!(held.holds_attempt(&running));
+    assert_eq!(
+        held.renewals(),
+        vec![RegRenewal {
+            reg_id,
+            advertised_credits: 2
+        }]
+    );
+    assert!(held.ended(&running), "the attempt is the Session's to end");
+    assert_eq!(
+        held.grant_more(&reg_id, 4),
+        Ok(Granted {
+            credits: 4,
+            refused: 0
+        }),
+        "its end freed the capacity it held"
+    );
+}
+
+#[test]
+fn an_attempt_delivered_locally_is_no_claim_so_the_claims_numbering_stays() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    let before = held
+        .claim_id(&session(), &reg_id)
+        .expect("the Session holds it");
+
+    held.delivered_locally(&reg_id, attempt());
+
+    assert_eq!(
+        held.claim_id(&session(), &reg_id)
+            .expect("the Session holds it"),
+        before
+    );
+}
+
+#[test]
+fn an_attempt_delivered_locally_leaves_the_claim_whose_answer_is_unknown_to_be_repeated() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    held.claim_failed_asking_for(
+        &reg_id,
+        &answer_lost(),
+        first_try(),
+        None,
+        NonZeroU32::new(2).expect("two"),
+    )
+    .expect("the Session holds it");
+
+    held.delivered_locally(&reg_id, attempt());
+
+    assert_eq!(held.unanswered_claims(), vec![reg_id]);
+}
+
+#[test]
+fn an_attempt_delivered_locally_with_no_credit_left_spends_none_and_still_counts() {
+    let (mut held, reg_id) = holding(4);
+    let running = attempt();
+
+    held.delivered_locally(&reg_id, running.clone());
+
+    assert_eq!(claimable(&held, &reg_id), 0);
+    assert!(held.holds_attempt(&running));
+}
+
+#[test]
+fn an_attempt_delivered_locally_to_a_registration_the_session_gave_up_stays_with_the_session() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 4).expect("the Session holds it");
+    held.release(&reg_id).expect("the Session holds it");
+    let running = attempt();
+
+    held.delivered_locally(&reg_id, running.clone());
+
+    assert!(held.holds_attempt(&running), "its heartbeat keeps the lease");
+    assert_eq!(held.renewals(), Vec::new());
+    assert!(held.ended(&running));
+}
+
+#[test]
+fn an_attempt_delivered_locally_to_a_registration_the_session_never_held_stays_with_the_session() {
+    let mut held = SessionRegistrations::default();
+    let running = attempt();
+
+    held.delivered_locally(&RegId::generate(), running.clone());
+
+    assert!(held.holds_attempt(&running));
+}
+
+#[test]
 fn an_ended_attempt_frees_the_capacity_it_held_without_returning_its_credit() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 4).expect("the Session holds it");
