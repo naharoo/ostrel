@@ -227,7 +227,7 @@ async fn a_holder_that_leaves_its_lease_behind_keeps_it_until_the_ttl_has_run_ou
     let mut slept = slept;
     let mut moved = Duration::ZERO;
 
-    for step in [SAMPLE_INTERVAL, SAMPLE_INTERVAL] {
+    for step in [SAMPLE_INTERVAL; 3] {
         cluster.move_clock(step)?;
         moved += step;
         let standby = &cluster.nodes[0];
@@ -236,14 +236,10 @@ async fn a_holder_that_leaves_its_lease_behind_keeps_it_until_the_ttl_has_run_ou
         until_slept(slept).await?;
         answers.push(latest(standby));
     }
-    assert!(
-        moved < SAMPLER_LEASE_TTL,
-        "the two moves stay inside the lease the holder left"
+    assert_eq!(
+        moved, SAMPLER_LEASE_TTL,
+        "the last read is at the instant the lease the holder left would end"
     );
-    cluster.move_clock(SAMPLER_LEASE_TTL)?;
-    let standby = &cluster.nodes[0];
-    until_asked(standby, asked + answers.len() + 1).await?;
-    answers.push(latest(standby));
 
     assert_eq!(
         answers,
@@ -252,7 +248,7 @@ async fn a_holder_that_leaves_its_lease_behind_keeps_it_until_the_ttl_has_run_ou
             Some(SamplerLease::HeldBy(holder_id)),
             Some(SamplerLease::Held),
         ],
-        "the lease a holder left stays its own while it has not run out, and the standby takes it once it has"
+        "the lease a holder left stays its own until its ttl has run out on the Backend's clock, and the standby takes it at the first turn that finds it run out"
     );
     assert_eq!(lock(&leaving.tap.sampler_released).clone(), vec![holder_id]);
     Ok(())

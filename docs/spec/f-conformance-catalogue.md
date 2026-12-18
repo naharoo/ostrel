@@ -262,4 +262,4 @@ F428 a dispatch without a preference clears the one the call was dispatched with
 
 F470 an attempt in flight of a registration that was deregistered still completes its call: the removal (an operator's forced removal) answers `Removed`, the attempt's result is accepted as the final one, the call ends `COMPLETED` with the result the attempt gave and not as a lost responder, and the registration is no member of its op.
 
-F471 a registration that was deregistered claims nothing, whatever the claim says it holds, and the call it left queued is taken by a live registration of its group.
+F471 a registration that was deregistered claims nothing, however many invocations its claim says it can take, and the calls it left queued are taken by a live registration of its group, oldest first.

@@ -77,20 +77,29 @@ pub async fn f471_a_registration_that_was_deregistered_claims_nothing_and_the_qu
     );
     backend.register(removed.clone()).await?;
     backend.register(live.clone()).await?;
-    let queued = queued_call(backend, &create, GROUP).await?;
+    let first = queued_call(backend, &create, GROUP).await?;
+    let second = queued_call(backend, &create, GROUP).await?;
     backend.deregister(&removed.reg_id).await?;
 
     let by_the_removed = backend
         .claim_invocations(claim_request(&removed, "claim-removed", 1))
         .await?;
+    let by_the_removed_for_many = backend
+        .claim_invocations(claim_request(&removed, "claim-removed-for-many", 64))
+        .await?;
     let by_the_live = backend
-        .claim_invocations(claim_request(&live, "claim-live", 1))
+        .claim_invocations(claim_request(&live, "claim-live", 2))
         .await?;
 
     assert_eq!(
         by_the_removed,
         Claimed::default(),
-        "a registration that was removed takes no invocation, whatever it still thinks it holds"
+        "a registration that was removed takes no invocation"
+    );
+    assert_eq!(
+        by_the_removed_for_many,
+        Claimed::default(),
+        "a registration that was removed takes no invocation however many its claim says it can take"
     );
     assert_eq!(
         by_the_live
@@ -98,8 +107,8 @@ pub async fn f471_a_registration_that_was_deregistered_claims_nothing_and_the_qu
             .iter()
             .map(|invocation| invocation.attempt_ref.call_id)
             .collect::<Vec<_>>(),
-        vec![queued.call_id],
-        "the call the removed registration did not take is still queued and a live registration takes it"
+        vec![first.call_id, second.call_id],
+        "the calls the removed registration did not take are still queued and a live registration takes them, oldest first"
     );
     Ok(())
 }
