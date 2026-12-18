@@ -15,8 +15,8 @@ was taken. The plan asked for the capture, with the recommendation that the gap 
 - `scripts/kind-acceptance.sh` takes `CAPTURE=1`: while the nodes restart, a container on the network namespace of the
   `kind` node records the packets of the data NodePort and of the node port (`tcpdump`) and every event of the
   connection tracking (`conntrack -E`), into `capture/`. The kernel of the Docker host tracked connections here.
-- Three runs were captured, one on Kubernetes 1.36 and two more, 33 connections to the NodePort in each series of
-  eleven: every one made to the IPv4 address of the node reached `ESTABLISHED`; every one made to its IPv6 address
+- Three runs were captured, all on Kubernetes 1.36, with eleven connections to the NodePort of each family in each
+  run: every one made to the IPv4 address of the node reached `ESTABLISHED`; every one made to its IPv6 address
   (the docker network `kind` has IPv6) stayed `SYN_SENT [UNREPLIED]` until it was dropped. `kube-proxy` programs the
   NodePort for IPv4 only, so an IPv6 SYN to it is dropped and not refused.
 - The helper dials the node by its name, which resolves to both addresses, and the SDK's dialer tries the addresses
