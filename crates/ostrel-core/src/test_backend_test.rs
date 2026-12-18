@@ -11,11 +11,11 @@ use ostrel_backend::types::{
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallSelector, CallState, CallSummary,
     CancelRequest, CancelResult, Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest,
     Claimed, ClusterCounts, CollectRule, Completion, Cursor, DedupRecordState, DedupSpec,
-    DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made,
-    NewCall, Next, NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite,
-    SamplerLease, Seq, SessionId, StateFilter, StreamDirection, StreamItem, StreamRef, StreamState,
-    SweepKind, Target, Transition, WrappedDek, quota_key_hash,
+    DispatchSpec, DispatchedClaim, Event, ExpiryKind, ExpirySubject, GroupInfo, Invocation,
+    LeaseState, LedTo, Made, NewCall, Next, NodeInfo, NotClaimed, Page, Paged, QuotaCheck,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget,
+    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StateFilter, StreamDirection,
+    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_proto::identifiers::{
@@ -7933,4 +7933,144 @@ async fn the_fake_gives_a_preferring_invocation_at_once_to_a_registration_with_t
         .unwrap();
 
     assert_eq!((claimed.invocations.len(), claimed.passed_over), (1, false));
+}
+
+fn local_claim(registration: &Registration, claim: &str) -> ostrel_backend::types::LocalClaim {
+    ostrel_backend::types::LocalClaim {
+        claim_id: ClaimId::try_from(claim).unwrap(),
+        reg_id: registration.reg_id,
+        session_id: registration.session_id.clone(),
+        node_id: registration.node_id,
+        lease_ttl: LEASE_TTL,
+    }
+}
+
+async fn admitted_dispatchable(backend: &FakeBackend) -> NewCall {
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    call
+}
+
+#[tokio::test]
+async fn the_fake_dispatches_and_claims_a_call_for_a_live_registration() {
+    let backend = FakeBackend::new(backend_clock());
+    let registration = registration(RegId::generate(), &session_id(), "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let call = admitted_dispatchable(&backend).await;
+
+    let answered = backend
+        .dispatch_and_claim(
+            &call.call_id,
+            spec("eu", call.deadline),
+            local_claim(&registration, "claim-1"),
+        )
+        .await
+        .unwrap();
+
+    let DispatchedClaim::Claimed { moved, invocation } = answered else {
+        panic!("a live registration with nothing older claims the call: {answered:?}");
+    };
+    assert_eq!(
+        (moved.call.left, moved.call.entered),
+        (CallState::Admitted, CallState::Running)
+    );
+    assert_eq!(invocation.attempt_ref.call_id, call.call_id);
+}
+
+#[tokio::test]
+async fn the_fake_only_dispatches_for_a_registration_that_is_not_live_for_the_session() {
+    let backend = FakeBackend::new(backend_clock());
+    let registration = registration(RegId::generate(), &session_id(), "eu", vec![create()], 4);
+    let call = admitted_dispatchable(&backend).await;
+
+    let answered = backend
+        .dispatch_and_claim(
+            &call.call_id,
+            spec("eu", call.deadline),
+            local_claim(&registration, "claim-1"),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(
+            answered,
+            DispatchedClaim::Dispatched {
+                because: NotClaimed::RegistrationNotLive,
+                transition: Transition::Applied(_)
+            }
+        ),
+        "{answered:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_only_dispatches_while_an_older_invocation_of_the_registration_waits() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_older, registration) = queued(&backend, "eu").await;
+    let call = admitted_dispatchable(&backend).await;
+
+    let answered = backend
+        .dispatch_and_claim(
+            &call.call_id,
+            spec("eu", call.deadline),
+            local_claim(&registration, "claim-1"),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(
+            answered,
+            DispatchedClaim::Dispatched {
+                because: NotClaimed::OlderInvocationWaits,
+                ..
+            }
+        ),
+        "{answered:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_slice_of_the_asking_node_sums_its_live_registrations_of_the_group() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let here = registration(RegId::generate(), &session_id(), "eu", vec![create()], 3);
+    let elsewhere = registration(RegId::generate(), &session_id(), "eu", vec![create()], 5);
+    backend.register(here.clone()).await.unwrap();
+    backend.register(elsewhere).await.unwrap();
+
+    let info = backend.members(&create(), &here.node_id).await.unwrap();
+
+    assert_eq!(
+        info.iter()
+            .map(|group| (
+                group.live_registrations,
+                group.advertised_credits,
+                group.local_registrations,
+                group.local_credits
+            ))
+            .collect::<Vec<_>>(),
+        vec![(2, 8, 1, 3)],
+        "the group totals and the asker's share of them"
+    );
+    let stranger = backend
+        .members(&create(), &NodeId::generate())
+        .await
+        .unwrap();
+    assert_eq!(
+        stranger
+            .iter()
+            .map(|group| (group.local_registrations, group.local_credits))
+            .collect::<Vec<_>>(),
+        vec![(0, 0)],
+        "a node with none of the group's registrations has an empty slice"
+    );
+
+    clock.advance(LEASE_TTL + Duration::from_secs(1)).unwrap();
+    assert_eq!(
+        backend.members(&create(), &here.node_id).await.unwrap(),
+        Vec::new(),
+        "a lapsed registration is in no slice and its group is gone"
+    );
 }
