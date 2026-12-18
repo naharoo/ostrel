@@ -2912,6 +2912,66 @@ async fn a_connection_cut_between_its_dial_and_the_first_write_is_the_one_the_ca
     }
 }
 
+#[tokio::test]
+async fn a_request_that_starts_while_the_hook_holds_a_new_connection_waits_for_the_hook_and_does_not_write_on_it()
+ {
+    use crate::channel::Probe;
+    let (node, _detaches) = FakeNode::new();
+    let (received, address) = served(node).await;
+    let (entered, mut hook_entered) = unbounded_channel::<()>();
+    let (release, released) = tokio::sync::watch::channel(false);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hook: AfterDial = {
+        let (received, seen) = (Arc::clone(&received), Arc::clone(&seen));
+        Arc::new(move |_dialed| {
+            let (entered, mut released) = (entered.clone(), released.clone());
+            let (received, seen) = (Arc::clone(&received), Arc::clone(&seen));
+            Box::pin(async move {
+                entered.send(()).expect("the test listens");
+                let _opened = released.wait_for(|opened| *opened).await;
+                seen.lock()
+                    .expect("the test's own record")
+                    .push(received.lock().expect("the test's own requests").len());
+            })
+        })
+    };
+    let channel = OwnedChannel::new(
+        dialer(&format!("http://{address}"), None).calling_after_dial(hook),
+    );
+    let first = tokio::spawn(read_status(channel.clone()));
+    crate::test_support::within_real_time("the hook to be entered", hook_entered.recv())
+        .await
+        .expect("the hook is called");
+    let probe = Probe::new();
+    let mut second = tokio::spawn({
+        let (probe, channel) = (Arc::clone(&probe), channel.clone());
+        async move { probe.watching(read_status(channel)).await }
+    });
+
+    tokio::select! {
+        () = probe.until_dialing() => {}
+        served = &mut second => panic!(
+            "the second request was served while the hook held the connection: {served:?}"
+        ),
+    }
+    release.send_replace(true);
+
+    first
+        .await
+        .expect("the task ends")
+        .expect("the node answers the first");
+    second
+        .await
+        .expect("the task ends")
+        .expect("the node answers the second");
+    assert_eq!(
+        *seen.lock().expect("the test's own record"),
+        [0],
+        "the node had received nothing when the hook ended"
+    );
+    assert_eq!(received.lock().expect("the test's own requests").len(), 2);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_connected_with_a_hook_calls_it_once_for_the_connection_its_first_call_dials() {
     let (node, _detaches) = FakeNode::new();

@@ -209,12 +209,9 @@ async fn the_last_address_that_failed_names_why_the_host_could_not_be_reached() 
 async fn the_only_address_of_a_host_has_the_whole_bound() {
     let attempts = Attempts::start();
 
-    let refused = in_turn::<u8, _, _>(
-        vec![address(1)],
-        attempts.connector(vec![Reach::Silent]),
-    )
-    .await
-    .expect_err("the address never answers");
+    let refused = in_turn::<u8, _, _>(vec![address(1)], attempts.connector(vec![Reach::Silent]))
+        .await
+        .expect_err("the address never answers");
 
     assert_eq!(attempts.elapsed(), BOUND);
     assert_eq!(

@@ -328,7 +328,8 @@ impl Dialer {
     }
 }
 
-/// Resolves a host and connects to what it resolved to.
+/// Resolves a host and connects to what it resolved to, all within `bound`: the time the resolution took is not
+/// there for the addresses to share.
 async fn reach<T, F, Fut>(
     resolved: impl Future<Output = io::Result<Vec<SocketAddr>>>,
     bound: Duration,
@@ -338,10 +339,11 @@ where
     F: FnMut(SocketAddr) -> Fut,
     Fut: Future<Output = io::Result<T>>,
 {
+    let started = tokio::time::Instant::now();
     let addresses = resolved
         .await
         .map_err(|error| Unwritten::of("the host could not be resolved", error))?;
-    connect_in_turn(addresses, bound, connect).await
+    connect_in_turn(addresses, bound.saturating_sub(started.elapsed()), connect).await
 }
 
 /// Connects to `addresses` in turn, and gives each the share of what is left of `bound` that its position leaves
@@ -539,6 +541,20 @@ impl Probe {
             tokio::pin!(changed);
             changed.as_mut().enable();
             if self.dialing.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Resolves once the rpc waits for a connection.
+    #[cfg(test)]
+    pub(crate) async fn until_dialing(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.dialing.load(Ordering::SeqCst) > 0 {
                 return;
             }
             changed.await;
