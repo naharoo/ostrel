@@ -123,3 +123,20 @@ async fn a_minted_token_carries_exactly_the_claims_it_was_given_and_verifies() {
     );
     assert!(verified.is_ok(), "{verified:?}");
 }
+
+#[tokio::test]
+async fn a_token_issued_at_a_time_carries_that_time_and_expires_a_lifetime_after_it() {
+    let issuer = Issuer::start().await.expect("the issuer starts");
+    let token = issuer
+        .token_issued_at("e2e-admin", 1_000_000, Duration::from_secs(90))
+        .expect("the issuer signs");
+
+    let claims = token.split('.').nth(1).expect("a token has claims");
+    let claims: Value = serde_json::from_slice(&BASE64URL.decode(claims).expect("base64url"))
+        .expect("the claims are JSON");
+
+    assert_eq!(claims["aud"], CONTROL_AUDIENCE);
+    assert_eq!(claims["sub"], "e2e-admin");
+    assert_eq!(claims["iat"], 1_000_000);
+    assert_eq!(claims["exp"], 1_000_090);
+}
