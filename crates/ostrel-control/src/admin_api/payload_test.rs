@@ -460,3 +460,127 @@ async fn an_id_that_is_no_call_id_is_a_404_before_the_read_and_is_audited_as_den
         "{audited}"
     );
 }
+
+fn the_result_of_a_branch() -> Result<Result<Inspected, InspectionRefused>, ReadError> {
+    Ok(Ok(shown(
+        PayloadPart::Result,
+        None,
+        &json!({"region": "asia"}),
+    )))
+}
+
+#[tokio::test]
+async fn an_admin_is_shown_the_result_of_the_branch_the_query_names_and_the_read_is_asked_for_that_branch()
+ {
+    let (app, asked) = inspecting(the_result_of_a_branch);
+
+    let (status, body) = get_json(app, &path("?part=result&branch=asia"), &admin_token()).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"callId": CALL, "part": "result", "branch": "asia", "payload": {"region": "asia"}})
+    );
+    assert_eq!(
+        asked.received(),
+        [(
+            CALL.parse().unwrap(),
+            PayloadPart::Result,
+            Some("asia".to_owned()),
+            Clearance::Admin
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_branch_that_is_shown_is_audited_with_the_part_and_the_branch() {
+    let (app, _asked) = inspecting(the_result_of_a_branch);
+    let log = CapturedLog::default();
+
+    let (status, _body) = {
+        let _guard = log.guard();
+        get_json(app, &path("?part=result&branch=asia"), &admin_token()).await
+    };
+
+    assert_eq!(status, StatusCode::OK);
+    let audited = log.text();
+    assert!(
+        audited.contains(&format!(
+            "action=payload.viewed target={CALL} outcome=accepted"
+        )) && audited.contains("details=branch=asia; part=result"),
+        "{audited}"
+    );
+}
+
+#[tokio::test]
+async fn a_branch_that_is_refused_by_the_read_is_audited_with_the_part_and_the_branch() {
+    let (app, _asked) = inspecting(|| {
+        Ok(Err(InspectionRefused::NoSuchBranch {
+            group: "asia".to_owned(),
+        }))
+    });
+    let log = CapturedLog::default();
+
+    let (status, body) = {
+        let _guard = log.guard();
+        get_json(app, &path("?part=result&branch=asia"), &admin_token()).await
+    };
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        body["detail"],
+        "the Broadcast has no branch for the group `asia`"
+    );
+    let audited = log.text();
+    assert!(
+        audited.contains(
+            "details=branch=asia; detail=the Broadcast has no branch for the group `asia`; part=result"
+        ),
+        "{audited}"
+    );
+}
+
+#[tokio::test]
+async fn a_branch_that_cannot_be_read_is_refused_before_the_read_and_audited_as_denied() {
+    for (case, query, detail) in [
+        (
+            "a branch of the request",
+            "?part=request&branch=asia",
+            "the `branch` names a branch of a result: it goes with `part=result`",
+        ),
+        (
+            "an empty branch",
+            "?part=result&branch=",
+            "the query's `branch` is empty",
+        ),
+        (
+            "a branch that is no group name",
+            "?part=result&branch=Not%20A%20Group",
+            "the `branch` is not a group name: Not A Group",
+        ),
+        (
+            "a branch named twice",
+            "?part=result&branch=asia&branch=eu",
+            "the query names `branch` twice",
+        ),
+    ] {
+        let (app, asked) = inspecting(never);
+        let log = CapturedLog::default();
+
+        let (status, body) = {
+            let _guard = log.guard();
+            get_json(app, &path(query), &admin_token()).await
+        };
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}");
+        assert_eq!(body["detail"], detail, "{case}");
+        assert!(asked.received().is_empty(), "{case}");
+        let audited = log.text();
+        assert!(
+            audited.contains(&format!(
+                "action=payload.viewed target={CALL} outcome=denied"
+            )) && audited.contains(&format!("detail={detail}")),
+            "{case}: {audited}"
+        );
+    }
+}
