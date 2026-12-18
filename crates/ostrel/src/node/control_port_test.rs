@@ -3,6 +3,7 @@ use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits};
 use ostrel_auth::control::{ControlPrincipal, ControlRole};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::ClusterConfig;
+use ostrel_core::inspection::{Clearance, PayloadPart};
 use ostrel_registry::ContractRules;
 use ostrel_registry::op_policy::ClusterPolicy;
 use ostrel_registry::pipeline::{PipelineError, PushMode, PushRequest};
@@ -60,9 +61,8 @@ fn endpoints() -> (ContractCheck, ContractPush) {
 }
 
 /// The payload read of a node whose Backend holds no call and no contract.
-fn payload_of_an_empty_node() -> impl Fn(
-    (CallId, PayloadPart, Option<String>, Clearance),
-) -> ReadFuture<Result<Inspected, InspectionRefused>> {
+fn payload_of_an_empty_node()
+-> impl Fn(PayloadAsked) -> ReadFuture<Result<Inspected, InspectionRefused>> {
     let config = ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses");
     let cel = CelCompiler::new(
         CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),

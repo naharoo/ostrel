@@ -342,10 +342,11 @@ fn pass_of_encoded_len(total: usize) -> String {
     }
 }
 
-fn metadata_at_its_bound() -> std::collections::HashMap<String, String> {
+fn metadata_at_its_bound()
+-> Result<std::collections::HashMap<String, String>, Box<dyn std::error::Error>> {
     let config = MetadataConfig::default();
     let entries = config.max_entries as usize;
-    let total = usize::try_from(config.max_total_bytes.bytes()).expect("a size");
+    let total = usize::try_from(config.max_total_bytes.bytes())?;
     let key = |index: usize| format!("x-ostrel-meta-{index:02}");
     let mut metadata: std::collections::HashMap<String, String> = (0..entries)
         .map(|index| (key(index), "v".repeat(total / entries - key(index).len())))
@@ -354,7 +355,7 @@ fn metadata_at_its_bound() -> std::collections::HashMap<String, String> {
     if let Some(first) = metadata.get_mut(&key(0)) {
         first.push_str(&"v".repeat(total - used));
     }
-    metadata
+    Ok(metadata)
 }
 
 fn trace_at_its_bound() -> TraceContext {
@@ -410,7 +411,7 @@ async fn every_bounded_field_at_its_bound_beside_a_payload_at_the_cap(encrypt: b
     let subject = "s".repeat(3000);
     let tenant = "t".repeat(MAX_TENANT_BYTES);
     let token = user_token_at_its_bound(&idp, &subject, &tenant)?;
-    let metadata = metadata_at_its_bound();
+    let metadata = metadata_at_its_bound()?;
     let trace = trace_at_its_bound();
     let key = "k".repeat(MAX_IDEMPOTENCY_KEY_BYTES);
     let header = ostrel_proto::ostrel::gateway::v1::CallHeader {
@@ -474,11 +475,11 @@ async fn every_bounded_field_at_its_bound_beside_a_payload_at_the_cap(encrypt: b
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_beside_every_bounded_field_at_its_bound_through_a_listener_at_the_floor()
 -> Test {
-    every_bounded_field_at_its_bound_beside_a_payload_at_the_cap(false).await
+    Box::pin(every_bounded_field_at_its_bound_beside_a_payload_at_the_cap(false)).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_beside_every_bounded_field_at_its_bound_through_a_listener_at_the_floor_when_payloads_are_sealed_at_rest()
 -> Test {
-    every_bounded_field_at_its_bound_beside_a_payload_at_the_cap(true).await
+    Box::pin(every_bounded_field_at_its_bound_beside_a_payload_at_the_cap(true)).await
 }

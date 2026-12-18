@@ -73,7 +73,7 @@ impl Seating {
 
     /// Ready once the Session is quiet, which is not before every slot the node reserved was delivered into and
     /// read, or given back. Takes every slot while it waits, so it is awaited only once seats are withdrawn.
-    pub(crate) fn until_quiet(&self) -> impl Future<Output = ()> + use<> {
+    fn until_quiet(&self) -> impl Future<Output = ()> + use<> {
         let deliveries = self.deliveries.clone();
         async move {
             match deliveries.reserve_many(LOCAL_DELIVERIES_PARKED).await {
@@ -83,12 +83,19 @@ impl Seating {
         }
     }
 
-    /// The next invocation the node claimed for one of the Session's registrations. Never ready once the
-    /// Session ends, which drops the channel with it.
-    pub(crate) async fn next_delivery(&mut self) -> LocalDelivery {
-        match self.parked.recv().await {
-            Some(delivery) => delivery,
-            None => std::future::pending().await,
+    /// The next invocation the node claimed for one of the Session's registrations, or none once the Session is
+    /// quiet when `awaiting_slots` says it waits for that. Never ready once the Session ends, which drops the
+    /// channel with it.
+    pub(crate) async fn next_wake(&mut self, awaiting_slots: bool) -> Option<LocalDelivery> {
+        let quiet = self.until_quiet();
+        let awaiting_slots = awaiting_slots && !self.is_quiet();
+        tokio::select! {
+            biased;
+            delivery = self.parked.recv() => match delivery {
+                Some(delivery) => Some(delivery),
+                None => std::future::pending().await,
+            },
+            () = quiet, if awaiting_slots => None,
         }
     }
 }

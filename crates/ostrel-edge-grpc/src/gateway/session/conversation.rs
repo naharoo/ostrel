@@ -177,10 +177,9 @@ enum Woke {
     Drained,
     ClaimDue,
     Queued(RegId),
-    /// The node claimed an invocation for a registration of this Session in the step of its dispatch.
-    Local(Box<LocalDelivery>),
-    /// Every invocation the node claimed for the Session was read, or its slot given back.
-    Quiet,
+    /// The node claimed an invocation for a registration of this Session in the step of its dispatch, or, with
+    /// none, every invocation it claimed was read and its slots are given back.
+    Local(Option<Box<LocalDelivery>>),
     /// A registration whose last turn made as many claims as a turn may and has more to go on from.
     Continuing(RegId),
     /// A subscription the Session asked for came back, or the task that was to bring it failed and the answer
@@ -237,14 +236,10 @@ async fn exchange(
             return stance.conclude(sink).await;
         }
         let continuing = continuing_of(&session, flight, stance.claims() == Claims::Any);
-        let awaiting_slots =
-            (stance.drained_owed || stance.ending.is_some()) && !session.seating.is_quiet();
-        let quiet = session.seating.until_quiet();
         let woke = tokio::select! {
             biased;
             Some(event) = flight.next_event() => Woke::Flight(event),
-            delivery = session.seating.next_delivery() => Woke::Local(Box::new(delivery)),
-            () = quiet, if awaiting_slots => Woke::Quiet,
+            delivery = session.seating.next_wake(stance.awaits_slots()) => Woke::Local(delivery.map(Box::new)),
             () = drain.drained(), if stance.ending.is_none() && stance.node == NodeState::Serving => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
@@ -263,8 +258,7 @@ async fn exchange(
                 Step::go(session)
             }
             Woke::Flight(event) => flight_event(service, session, flight, event, sink).await,
-            Woke::Quiet => Step::go(session),
-            Woke::Local(delivery) => {
+            Woke::Local(Some(delivery)) => {
                 begin_local(service, &mut session, flight, *delivery);
                 Step::go(session)
             }
@@ -280,7 +274,7 @@ async fn exchange(
                 );
                 Step::go(session)
             }
-            Woke::Reopened(None) => Step::go(session),
+            Woke::Local(None) | Woke::Reopened(None) => Step::go(session),
             Woke::Reopened(Some((reg_id, outcome))) => {
                 let open = session.registrations.watch_reopened(&reg_id, outcome);
                 flight.want_if(open && !stance.draining, reg_id);
@@ -430,6 +424,11 @@ impl Stance {
         if self.node == NodeState::Draining && !flight.holds_a_stream() {
             self.ending.get_or_insert(Ending::GoAway);
         }
+    }
+
+    /// Whether the Session waits for the invocations the node claimed for it to be read: it owes `Drained` or ends.
+    fn awaits_slots(&self) -> bool {
+        self.drained_owed || self.ending.is_some()
     }
 
     fn claims(&self) -> Claims {

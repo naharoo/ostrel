@@ -66,6 +66,9 @@ impl<Q, T> Read<Q, T> {
     }
 }
 
+/// What a payload read is asked: a call, a part, the group of a branch of a finished Broadcast, and the clearance.
+pub type PayloadAsked = (CallId, PayloadPart, Option<String>, Clearance);
+
 /// Every read of the Admin API.
 #[derive(Clone)]
 pub struct AdminReads {
@@ -77,10 +80,7 @@ pub struct AdminReads {
     pub call: Read<CallId, Option<CallRecord>>,
     /// One payload of a call as JSON, or why it is not shown, for an asker with the given clearance: a part, or
     /// the result of the branch of a Broadcast that the group names.
-    pub payload: Read<
-        (CallId, PayloadPart, Option<String>, Clearance),
-        Result<Inspected, InspectionRefused>,
-    >,
+    pub payload: Read<PayloadAsked, Result<Inspected, InspectionRefused>>,
     /// The canonical rendering of the config this node runs on.
     pub config: Read<(), CanonicalConfig>,
     /// The cluster's counts now.

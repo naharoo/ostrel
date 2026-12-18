@@ -461,6 +461,10 @@ async fn an_id_that_is_no_call_id_is_a_404_before_the_read_and_is_audited_as_den
     );
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature is the one a scripted read answers with"
+)]
 fn the_result_of_a_branch() -> Result<Result<Inspected, InspectionRefused>, ReadError> {
     Ok(Ok(shown(
         PayloadPart::Result,

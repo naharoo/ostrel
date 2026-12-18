@@ -189,7 +189,6 @@ mod worst_case_frame {
         AttemptRef, CallHeader, ExchangePattern, Identity, InvokeClientFrame, SessionServerFrame,
         StreamLimits, invoke_client_frame, session_server_frame,
     };
-    use prost::Message as _;
     use prost_types::{Duration, Timestamp};
 
     use super::*;
@@ -249,18 +248,18 @@ mod worst_case_frame {
         (name(), name(), name(), (0..8).map(|_| name()).collect())
     }
 
-    fn timestamp() -> Option<Timestamp> {
-        Some(Timestamp {
+    fn timestamp() -> Timestamp {
+        Timestamp {
             seconds: i64::MAX / 1000,
             nanos: 999_999_999,
-        })
+        }
     }
 
-    fn duration() -> Option<Duration> {
-        Some(Duration {
+    fn duration() -> Duration {
+        Duration {
             seconds: i64::MAX / 1000,
             nanos: 999_999_999,
-        })
+        }
     }
 
     #[test]
@@ -276,7 +275,7 @@ mod worst_case_frame {
             op,
             revision: u32::MAX,
             exchange_pattern: ExchangePattern::Channel as i32,
-            deadline: timestamp(),
+            deadline: Some(timestamp()),
             attempt: u32::MAX,
             idempotency_key: "k".repeat(MAX_IDEMPOTENCY_KEY_BYTES),
             payload: Some(vec![0; CAP + SEALED_PAYLOAD_OVERHEAD]),
@@ -290,10 +289,10 @@ mod worst_case_frame {
             tenant: "t".repeat(MAX_TENANT_BYTES),
             forwarded_token: "j".repeat(MAX_USER_TOKEN_BYTES),
             initial_credits: u32::MAX,
-            lease_expires_at: timestamp(),
+            lease_expires_at: Some(timestamp()),
             declared_errors,
-            progress_interval: duration(),
-            attempt_deadline: timestamp(),
+            progress_interval: Some(duration()),
+            attempt_deadline: Some(timestamp()),
             request_type,
             response_type,
             stream: Some(StreamLimits {
@@ -303,7 +302,7 @@ mod worst_case_frame {
                 max_items: u64::MAX,
             }),
             reg_id: format!("r_{}", "0".repeat(36)),
-            time_left: duration(),
+            time_left: Some(duration()),
             initial_credit_bytes: u64::MAX,
         };
         let frame = SessionServerFrame {
@@ -327,8 +326,8 @@ mod worst_case_frame {
             payload: Some(vec![0; CAP]),
             on_behalf_of: "j".repeat(MAX_USER_TOKEN_BYTES),
             idempotency_key: "k".repeat(MAX_IDEMPOTENCY_KEY_BYTES),
-            timeout: duration(),
-            wait_for_responder: duration(),
+            timeout: Some(duration()),
+            wait_for_responder: Some(duration()),
             max_attempts: u32::MAX,
             target_group: "g".repeat(64),
             metadata: metadata_at_its_bound(),

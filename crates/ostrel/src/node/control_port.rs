@@ -12,8 +12,8 @@ use ostrel_config::{AuthConfig, CanonicalConfig, ListenerConfig};
 use ostrel_control::ClientSource;
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, AdminWrites, BulkCancelled, BulkProgress, CancelAnswer,
-    ContractCheck, ContractDeletion, ContractPush, LoginDiscovery, Read, ReadError, ReadFuture,
-    RemovedRegistration, Write, WriteError, WriteFuture, WriteTasks, router,
+    ContractCheck, ContractDeletion, ContractPush, LoginDiscovery, PayloadAsked, Read, ReadError,
+    ReadFuture, RemovedRegistration, Write, WriteError, WriteFuture, WriteTasks, router,
 };
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
@@ -26,7 +26,7 @@ use ostrel_core::contract_listing::{
     ContractView, RevisionMeta, RevisionNumber, find_contract, find_revision, list_contracts,
     list_revisions,
 };
-use ostrel_core::inspection::{Clearance, Inspected, Inspection, InspectionRefused, PayloadPart};
+use ostrel_core::inspection::{Inspected, Inspection, InspectionRefused};
 use ostrel_core::key_paging::page_by_key;
 use ostrel_core::live_counts::{LiveCounts, live_counts};
 use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
@@ -188,12 +188,8 @@ fn payload_read(
     backend: &'static dyn Backend,
     latest: &'static LatestRevisions,
     seal: Arc<PayloadSeal>,
-) -> impl Fn(
-    (CallId, PayloadPart, Option<String>, Clearance),
-) -> ReadFuture<Result<Inspected, InspectionRefused>>
-+ Send
-+ Sync
-+ 'static {
+) -> impl Fn(PayloadAsked) -> ReadFuture<Result<Inspected, InspectionRefused>> + Send + Sync + 'static
+{
     move |(call_id, part, branch, clearance)| {
         let seal = Arc::clone(&seal);
         Box::pin(async move {

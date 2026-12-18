@@ -62,7 +62,7 @@ pub use self::login::{LoginDiscovery, login_route};
 pub(crate) use self::mcp_gate::{
     Authenticated, MCP_SURFACE, ToolCall, ToolOutcome, authenticate_request, record_tool_call,
 };
-pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
+pub use self::reads::{AdminReads, OpView, PayloadAsked, Read, ReadError, ReadFuture};
 pub use self::writes::{
     AdminWrites, BulkCancelled, BulkProgress, CancelAnswer, ContractDeletion, RemovedRegistration,
     Write, WriteError, WriteFuture, WriteTasks,
