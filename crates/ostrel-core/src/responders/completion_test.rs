@@ -1660,13 +1660,17 @@ mod arming {
         .await
     }
 
-    fn the_retry_of(fixture: &Fixture, at: Ts) -> ArmedRetry {
+    async fn the_retry_of(fixture: &Fixture, at: Ts) -> ArmedRetry {
         ArmedRetry {
             call_id: fixture.call_id,
             branch: Branch::Unicast,
             attempt: AttemptNumber::try_from(2)
                 .expect("the retry of the first attempt is the second"),
             at,
+            trace: Some(
+                crate::test_support::trace_of_the_sample_call(&fixture.backend, fixture.call_id)
+                    .await,
+            ),
         }
     }
 
@@ -1685,7 +1689,10 @@ mod arming {
         let accepted = retryable_failure(&fixture, &retries).await;
 
         assert_eq!(accepted, Ok(()));
-        assert_eq!(queue.armed_so_far(), vec![the_retry_of(&fixture, retry_at)]);
+        assert_eq!(
+            queue.armed_so_far(),
+            vec![the_retry_of(&fixture, retry_at).await]
+        );
     }
 
     #[tokio::test]

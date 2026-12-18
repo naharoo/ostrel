@@ -1266,6 +1266,8 @@ mod arming {
         .expect("the expiry is handled");
 
         assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
+        let trace =
+            crate::test_support::trace_of_the_sample_call(&fixture.backend, fixture.call_id).await;
         assert_eq!(
             queue.armed_so_far(),
             vec![ArmedRetry {
@@ -1274,6 +1276,7 @@ mod arming {
                 attempt: AttemptNumber::try_from(2)
                     .expect("the retry of the first attempt is the second"),
                 at: retry_at,
+                trace: Some(trace),
             }]
         );
     }

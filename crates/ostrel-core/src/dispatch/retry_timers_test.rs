@@ -154,6 +154,7 @@ mod arming {
                     branch: Branch::Unicast,
                     attempt: number(4),
                     at: at(RETRY_AT + 7),
+                    trace: None,
                 }),
                 "the instant is the Backend's, not the one the resolution asked for"
             );
@@ -186,6 +187,7 @@ mod arming {
                     branch: branch.clone(),
                     attempt: number(2),
                     at: at(RETRY_AT),
+                    trace: None,
                 })
             );
         }
@@ -256,6 +258,7 @@ mod arming {
                 branch,
                 attempt: number(2),
                 at: at(RETRY_AT),
+                trace: None,
             })
         );
     }
@@ -376,6 +379,7 @@ impl Node {
             attempt: AttemptNumber::try_from(2)
                 .expect("the retry of the first attempt is the second"),
             at: self.retry_at(),
+            trace: None,
         }
     }
 
@@ -733,6 +737,7 @@ mod the_timer {
                     branch: second_branch,
                     attempt: AttemptNumber::FIRST,
                     at: at(due.unix_micros() + 1_000_000),
+                    trace: None,
                 });
                 first_call.until_sleeping(2).await
             })
@@ -1058,6 +1063,8 @@ mod arming_by_a_dispatch {
             matches!(dispatched, Dispatched::Retried(_)),
             "{dispatched:?}"
         );
+        let trace =
+            crate::test_support::trace_of_the_sample_call(&fixture.backend, fixture.call_id).await;
         assert_eq!(
             queue.armed_so_far(),
             vec![ArmedRetry {
@@ -1066,6 +1073,7 @@ mod arming_by_a_dispatch {
                 attempt: AttemptNumber::try_from(2)
                     .expect("the retry of the first attempt is the second"),
                 at: retry_at,
+                trace: Some(trace),
             }]
         );
     }
@@ -1254,5 +1262,89 @@ mod announced {
             (1, Vec::new()),
             "one timer slept while the node served, and none is announced once it stopped"
         );
+    }
+}
+
+mod the_lines_of_a_timer {
+    use super::*;
+    use crate::test_support::{logging, trace_of_the_sample_call};
+
+    async fn in_its_trace(node: &Node) -> ArmedRetry {
+        ArmedRetry {
+            trace: Some(
+                trace_of_the_sample_call(&node.fixture.backend, node.fixture.call_id).await,
+            ),
+            ..node.armed()
+        }
+    }
+
+    fn assert_in_the_trace_and_span_of_the_call(line: &str, node: &Node, span: &str) {
+        for expected in [
+            format!("trace_id={}", crate::test_support::CALL_TRACE_ID),
+            format!("span_id={span}"),
+            format!("call_id={}", node.fixture.call_id),
+        ] {
+            assert!(line.contains(&expected), "{expected} is not in {line}");
+        }
+    }
+
+    async fn the_span_of_the_call(node: &Node) -> String {
+        node.fixture.record().await.span_id.to_string()
+    }
+
+    #[tokio::test]
+    async fn the_line_of_a_timer_that_fired_is_in_the_trace_and_span_of_its_call() {
+        let (logs, _guard) = logging();
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let retry = in_its_trace(&node).await;
+
+        node.served_at(fires_at(due), retry).await;
+
+        let lines = logs.lines_with("a retry timer fired");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_in_the_trace_and_span_of_the_call(
+            &lines[0],
+            &node,
+            &the_span_of_the_call(&node).await,
+        );
+    }
+
+    #[tokio::test]
+    async fn the_line_of_a_timer_that_could_not_dispatch_is_in_the_trace_and_span_of_its_call() {
+        let (logs, _guard) = logging();
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        node.fixture
+            .backend
+            .script_dispatches([TransitionReply::NotExecuted]);
+        let retry = in_its_trace(&node).await;
+
+        node.served_at(fires_at(due), retry).await;
+
+        let lines = logs.lines_with("a retry timer could not dispatch its retry");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_in_the_trace_and_span_of_the_call(
+            &lines[0],
+            &node,
+            &the_span_of_the_call(&node).await,
+        );
+    }
+
+    #[tokio::test]
+    async fn the_line_of_a_timer_of_a_call_in_no_trace_has_neither_trace_id_nor_span_id() {
+        let (logs, _guard) = logging();
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        node.fixture
+            .backend
+            .script_dispatches([TransitionReply::NotExecuted]);
+
+        node.served_at(fires_at(due), node.armed()).await;
+
+        let lines = logs.lines_with("a retry timer could not dispatch its retry");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(!lines[0].contains("trace_id"), "{}", lines[0]);
+        assert!(!lines[0].contains("span_id"), "{}", lines[0]);
     }
 }

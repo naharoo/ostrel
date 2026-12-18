@@ -1395,3 +1395,52 @@ async fn a_waiter_of_a_call_with_no_trace_writes_its_line_with_neither_trace_id_
     assert!(!lines[0].contains("trace_id"), "{}", lines[0]);
     assert!(!lines[0].contains("span_id"), "{}", lines[0]);
 }
+
+fn the_line_is_in_the_trace_and_span_of_the_call(line: &str, call_id: CallId) {
+    for expected in [
+        format!("trace_id={CALLS_TRACE_ID}"),
+        "span_id=00000000000000a1".to_owned(),
+        format!("call_id={call_id}"),
+    ] {
+        assert!(line.contains(&expected), "{expected} is not in {line}");
+    }
+}
+
+#[tokio::test]
+async fn a_waiter_that_cannot_dispatch_its_call_writes_its_line_in_the_trace_and_span_of_its_call()
+{
+    let (logs, _guard) = logging();
+    let (mut fixture, _) = patient().await;
+    the_call_is_in_a_trace(&mut fixture);
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    fixture.backend.fail_after(FailingMethod::Call, 0, 1);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    let lines = logs.lines_with("a waiter did not dispatch its call");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    the_line_is_in_the_trace_and_span_of_the_call(&lines[0], fixture.admitted.call_id);
+}
+
+#[tokio::test]
+async fn a_waiter_whose_lease_is_not_renewed_writes_its_line_in_the_trace_and_span_of_its_call() {
+    let (logs, _guard) = logging();
+    let (mut fixture, _) = patient().await;
+    the_call_is_in_a_trace(&mut fixture);
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    fixture.backend.script_waits([TransitionReply::NotExecuted]);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    let lines = logs.lines_with("a waiter did not renew its lease");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    the_line_is_in_the_trace_and_span_of_the_call(&lines[0], fixture.admitted.call_id);
+}

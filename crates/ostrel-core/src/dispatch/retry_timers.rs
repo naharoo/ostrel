@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 use super::{DispatchError, Dispatched, Dispatcher};
 use crate::armed_waits::{Instance, RETRY_TIMER_KIND, instance};
+use crate::call_log::LogTrace;
 use crate::node_clock::instant_after;
 
 /// How long after its instant a retry timer wakes: the Backend's own reaper owns the retry until then.
@@ -25,6 +26,9 @@ pub struct ArmedRetry {
     pub branch: Branch,
     pub attempt: AttemptNumber,
     pub at: Ts,
+    /// The trace the call is in, which the lines of the timer carry; none where the call is in no trace a node
+    /// can read.
+    pub trace: Option<LogTrace>,
 }
 
 /// The retry the Backend made of a result's completion, when it made one: the answer is the Backend's own, so
@@ -62,6 +66,7 @@ fn armed_by_move(call_id: CallId, branch: Branch, moved: &Moved) -> Option<Armed
         branch,
         attempt: *attempt,
         at: *at,
+        trace: None,
     })
 }
 
