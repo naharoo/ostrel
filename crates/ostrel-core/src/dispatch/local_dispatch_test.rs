@@ -416,7 +416,10 @@ async fn a_call_claimed_in_the_combined_step_counts_as_a_local_dispatch_only() {
         series(&exposition, "ostrel_dispatch_local_total"),
         Some(1.0)
     );
-    assert_eq!(series(&exposition, "ostrel_dispatch_remote_total"), None);
+    assert_eq!(
+        series(&exposition, "ostrel_dispatch_remote_total"),
+        Some(0.0)
+    );
 }
 
 #[tokio::test]
@@ -458,7 +461,10 @@ async fn a_call_queued_for_a_claim_counts_as_a_remote_dispatch_only_whether_or_n
             series(&exposition, "ostrel_dispatch_remote_total"),
             Some(1.0)
         );
-        assert_eq!(series(&exposition, "ostrel_dispatch_local_total"), None);
+        assert_eq!(
+            series(&exposition, "ostrel_dispatch_local_total"),
+            Some(0.0)
+        );
     }
 }
 
@@ -594,7 +600,10 @@ async fn a_seat_whose_channel_is_full_takes_no_claim_and_the_call_is_queued_for_
         series(&exposition, "ostrel_dispatch_remote_total"),
         Some(1.0)
     );
-    assert_eq!(series(&exposition, "ostrel_dispatch_local_total"), None);
+    assert_eq!(
+        series(&exposition, "ostrel_dispatch_local_total"),
+        Some(0.0)
+    );
     assert_eq!(
         seat.deliveries
             .try_recv()

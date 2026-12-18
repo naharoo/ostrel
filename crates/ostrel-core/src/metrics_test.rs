@@ -684,6 +684,36 @@ fn a_local_and_a_remote_dispatch_are_counted_by_op_apart() {
 }
 
 #[test]
+fn an_op_dispatched_only_one_way_shows_the_other_dispatch_counter_at_zero() {
+    let node = node();
+    let labels = [("op", OP), ("node", &node.to_string())];
+
+    let remote_only = metrics_of(node);
+    remote_only.dispatched_remotely(&op());
+    let read = exposed(&remote_only.render());
+    assert_eq!(
+        read.value("ostrel_dispatch_local_total", &labels),
+        Some(0.0)
+    );
+    assert_eq!(
+        read.value("ostrel_dispatch_remote_total", &labels),
+        Some(1.0)
+    );
+
+    let local_only = metrics_of(node);
+    local_only.dispatched_locally(&op());
+    let read = exposed(&local_only.render());
+    assert_eq!(
+        read.value("ostrel_dispatch_local_total", &labels),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value("ostrel_dispatch_remote_total", &labels),
+        Some(0.0)
+    );
+}
+
+#[test]
 fn the_items_appended_to_a_stream_are_counted_by_op_and_direction() {
     let node = node();
     let metrics = metrics_of(node);

@@ -576,7 +576,7 @@ async fn an_admitted_call_is_dispatched_and_claimed_for_a_seat_of_the_node_that_
     );
     assert_eq!(
         series_of_op(&exposition, "ostrel_dispatch_remote_total", CREATE),
-        None
+        Some(0.0)
     );
 }
 
@@ -605,7 +605,7 @@ async fn an_admitted_call_of_a_pipeline_with_no_seats_is_queued_and_counted_remo
     );
     assert_eq!(
         series_of_op(&exposition, "ostrel_dispatch_local_total", CREATE),
-        None
+        Some(0.0)
     );
 }
 

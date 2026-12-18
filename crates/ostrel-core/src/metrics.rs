@@ -522,18 +522,19 @@ impl Metrics {
             .inc();
     }
 
-    /// A call of `op` was queued and claimed for a registration of this node in one step.
+    /// A call of `op` was queued and claimed for a registration of this node in one step. Both dispatch series of
+    /// `op` show from now on, the one not counted at zero.
     pub fn dispatched_locally(&self, op: &OpId) {
-        self.dispatch_local
-            .get_or_create(&OpLabels { op: op.to_string() })
-            .inc();
+        let labels = OpLabels { op: op.to_string() };
+        let _remote = self.dispatch_remote.get_or_create(&labels);
+        self.dispatch_local.get_or_create(&labels).inc();
     }
 
     /// A call of `op` was queued in a group's queue for a claim.
     pub fn dispatched_remotely(&self, op: &OpId) {
-        self.dispatch_remote
-            .get_or_create(&OpLabels { op: op.to_string() })
-            .inc();
+        let labels = OpLabels { op: op.to_string() };
+        let _local = self.dispatch_local.get_or_create(&labels);
+        self.dispatch_remote.get_or_create(&labels).inc();
     }
 
     /// An item was appended to a channel of a stream of `op`.
