@@ -24,10 +24,6 @@ end
 if call.broadcast then
   return {'invalid', 'call ' .. call_id .. ' is a Broadcast: it takes a Broadcast target or one of its branches'}
 end
-local left = call.state
-if left ~= 'ADMITTED' and left ~= 'WAITING' and not (left == 'BACKOFF' and call.current_attempt == attempt) then
-  return {'dispatched', 'call_not_admitted', 'stale'}
-end
 if retry_pending(call, now) then
   return {'dispatched', 'call_not_admitted', 'stale'}
 end
@@ -48,6 +44,11 @@ if registration[3] then
   if not serves_op then
     return {'invalid', 'registration ' .. reg_id .. ' does not serve op ' .. call.op .. ' of call ' .. call_id}
   end
+end
+
+local left = call.state
+if left ~= 'ADMITTED' and left ~= 'WAITING' and not (left == 'BACKOFF' and call.current_attempt == attempt) then
+  return {'dispatched', 'call_not_admitted', 'stale'}
 end
 
 local function only_dispatched(because)
