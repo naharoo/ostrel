@@ -2270,3 +2270,27 @@ mod sealed_results {
         assert_eq!(findings(Via::Completion, &seen), Vec::<String>::new());
     }
 }
+
+#[tokio::test]
+async fn a_call_ended_for_want_of_a_key_that_the_backend_found_moved_on_is_a_result_not_recorded() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_resolves([crate::test_backend::TransitionReply::Stale]);
+
+    let ended = end_call_without_key(&fixture.backend, &fixture.attempt).await;
+
+    assert!(
+        matches!(ended, Err(ResultRefused::UnknownAttempt)),
+        "the attempt is over, as for any result the Backend says has nowhere to go: {ended:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_call_ended_for_want_of_a_key_is_a_result_recorded_when_the_backend_applied_it() {
+    let fixture = fixture().await;
+
+    let ended = end_call_without_key(&fixture.backend, &fixture.attempt).await;
+
+    assert!(ended.is_ok(), "{ended:?}");
+}
