@@ -188,7 +188,7 @@ fn an_attempt_delivered_locally_spends_a_credit_and_counts_as_in_flight() {
     );
     assert!(held.ended(&running), "the attempt is the Session's to end");
     assert_eq!(
-        held.grant_more(&reg_id, 4),
+        held.grant_more(&reg_id, 2),
         Ok(Granted {
             credits: 4,
             refused: 0

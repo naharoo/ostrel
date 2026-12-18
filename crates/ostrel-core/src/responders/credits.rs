@@ -500,6 +500,22 @@ impl SessionRegistrations {
         Ok(())
     }
 
+    /// Books an invocation the node claimed for the registration in one step with its dispatch, and handed to the
+    /// Session through a seat: it spends a credit and counts as in flight, as the answer of a claim does, but no
+    /// claim of the registration was made, so the claims' numbering and a claim whose answer is unknown are
+    /// left as they are. An attempt for a registration the Session gave up or never held stays with the Session
+    /// as a re-homed one, so that its heartbeat keeps the lease.
+    pub fn delivered_locally(&mut self, reg_id: &RegId, attempt: AttemptRef) {
+        match self.held.get_mut(reg_id) {
+            Some(held) if !held.released => {
+                held.credits = held.credits.saturating_sub(1);
+                held.in_flight.push(attempt);
+                held.publish_credit();
+            }
+            Some(_) | None => self.rebind(&attempt),
+        }
+    }
+
     /// Whether the Session claimed or was re-homed the attempt and has not seen it end.
     pub fn holds_attempt(&self, attempt: &AttemptRef) -> bool {
         self.rebound.contains(attempt)
