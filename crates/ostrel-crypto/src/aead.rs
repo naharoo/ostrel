@@ -1,6 +1,7 @@
 //! AES-256-GCM, the one place the cipher of a key is built and run.
 
-use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce as RingNonce, UnboundKey};
+use aes_gcm::aead::AeadInOut;
+use aes_gcm::{Aes256Gcm, KeyInit};
 
 use crate::DekPlain;
 
@@ -14,14 +15,19 @@ pub(crate) type Nonce = [u8; NONCE_LEN];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Refused;
 
-/// AES-256-GCM under one key.
-pub(crate) struct Cipher(LessSafeKey);
+/// AES-256-GCM under one key. Dropping it clears the round keys expanded from the key and the hash key
+/// derived from it, which `ring` keeps in a schedule of its own that clears nothing.
+pub(crate) struct Cipher(Aes256Gcm);
+
+impl zeroize::ZeroizeOnDrop for Cipher {}
 
 impl Cipher {
+    #[expect(
+        clippy::expect_used,
+        reason = "a DekPlain is always the 32 bytes of an AES-256 key"
+    )]
     pub(crate) fn of(key: &DekPlain) -> Self {
-        Self(LessSafeKey::new(
-            UnboundKey::new(&AES_256_GCM, key.as_bytes()).expect("a 256-bit key"),
-        ))
+        Self(Aes256Gcm::new_from_slice(key.as_bytes()).expect("a 256-bit key"))
     }
 
     /// Seals `buffer` in place and appends the tag.
@@ -32,11 +38,7 @@ impl Cipher {
         buffer: &mut Vec<u8>,
     ) -> Result<(), Refused> {
         self.0
-            .seal_in_place_append_tag(
-                RingNonce::assume_unique_for_key(*nonce),
-                Aad::from(associated_data),
-                buffer,
-            )
+            .encrypt_in_place(&(*nonce).into(), associated_data, buffer)
             .map_err(|_refused| Refused)
     }
 
@@ -47,17 +49,9 @@ impl Cipher {
         associated_data: &[u8],
         buffer: &mut Vec<u8>,
     ) -> Result<(), Refused> {
-        let plaintext_len = self
-            .0
-            .open_in_place(
-                RingNonce::assume_unique_for_key(*nonce),
-                Aad::from(associated_data),
-                buffer,
-            )
-            .map_err(|_refused| Refused)?
-            .len();
-        buffer.truncate(plaintext_len);
-        Ok(())
+        self.0
+            .decrypt_in_place(&(*nonce).into(), associated_data, buffer)
+            .map_err(|_refused| Refused)
     }
 }
 

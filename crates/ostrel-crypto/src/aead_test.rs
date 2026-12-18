@@ -5,7 +5,7 @@ use super::*;
 
 const KEY: [u8; DekPlain::LEN] = [0x42; DekPlain::LEN];
 const NONCE: Nonce = [7; NONCE_LEN];
-const AAD: &[u8] = b"ostrel-v1\0call\0op\0request\00";
+const AAD: &[u8] = b"ostrel-v1\0call\0op\0request\x000";
 
 fn dek() -> DekPlain {
     DekPlain::from_bytes(KEY)
@@ -75,7 +75,7 @@ fn a_payload_that_does_not_authenticate_is_refused_whatever_changed() {
         ("a flipped bit of the tag", flipped_tag, NONCE, AAD),
         ("a flipped bit of the text", flipped_text, NONCE, AAD),
         ("another nonce", sealed.clone(), [8; NONCE_LEN], AAD),
-        ("other associated data", sealed.clone(), NONCE, b"other"),
+        ("other associated data", sealed, NONCE, b"other"),
         ("less than a tag", truncated, NONCE, AAD),
     ];
 
@@ -90,7 +90,8 @@ fn a_payload_that_does_not_authenticate_is_refused_whatever_changed() {
 fn another_key_does_not_open() {
     let mut sealed = sealed_by_ring(b"a payload");
 
-    let opened = Cipher::of(&DekPlain::from_bytes([0x43; DekPlain::LEN])).open(&NONCE, AAD, &mut sealed);
+    let opened =
+        Cipher::of(&DekPlain::from_bytes([0x43; DekPlain::LEN])).open(&NONCE, AAD, &mut sealed);
 
     assert_eq!(opened, Err(Refused));
 }

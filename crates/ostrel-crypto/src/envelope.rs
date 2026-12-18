@@ -1,10 +1,9 @@
-use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom as _, SystemRandom};
 
 use crate::DekPlain;
+use crate::aead::{Cipher, NONCE_LEN, TAG_LEN};
 
 const VERSION: u8 = 1;
-const TAG_LEN: usize = 16;
 const FIXED_HEADER: usize = 3;
 const ASSOCIATED_DATA_TAG: &str = "ostrel-v1";
 
@@ -127,12 +126,6 @@ pub enum EnvelopeError {
     AuthenticationFailed,
 }
 
-fn cipher(key: &DekPlain) -> Result<LessSafeKey, SealError> {
-    UnboundKey::new(&AES_256_GCM, key.as_bytes())
-        .map(LessSafeKey::new)
-        .map_err(|_refused| SealError::Cipher)
-}
-
 /// Seals `plaintext` as `version | provider | dek_id_len | dek_id | nonce | ciphertext || tag`.
 pub fn seal(
     key: &DekPlain,
@@ -155,15 +148,10 @@ pub fn seal(
     out.extend_from_slice(&[VERSION, provider.as_u8(), dek_id_len]);
     out.extend_from_slice(dek_id.as_bytes());
     out.extend_from_slice(&nonce);
-    let body_at = out.len();
-    out.extend_from_slice(plaintext);
-    let mut body = out.split_off(body_at);
-    cipher(key)?
-        .seal_in_place_append_tag(
-            Nonce::assume_unique_for_key(nonce),
-            Aad::from(ctx.associated_data()),
-            &mut body,
-        )
+    let mut body = Vec::with_capacity(plaintext.len() + TAG_LEN);
+    body.extend_from_slice(plaintext);
+    Cipher::of(key)
+        .seal(&nonce, &ctx.associated_data(), &mut body)
         .map_err(|_refused| SealError::Cipher)?;
     out.extend_from_slice(&body);
     Ok(out)
@@ -226,16 +214,9 @@ impl<'a> Envelope<'a> {
         ctx: &EnvelopeContext<'_>,
     ) -> Result<Vec<u8>, EnvelopeError> {
         let mut in_out = self.sealed.to_vec();
-        let plaintext_len = cipher(key)
-            .map_err(|_refused| EnvelopeError::AuthenticationFailed)?
-            .open_in_place(
-                Nonce::assume_unique_for_key(self.nonce),
-                Aad::from(ctx.associated_data()),
-                &mut in_out,
-            )
-            .map_err(|_refused| EnvelopeError::AuthenticationFailed)?
-            .len();
-        in_out.truncate(plaintext_len);
+        Cipher::of(key)
+            .open(&self.nonce, &ctx.associated_data(), &mut in_out)
+            .map_err(|_refused| EnvelopeError::AuthenticationFailed)?;
         Ok(in_out)
     }
 }
