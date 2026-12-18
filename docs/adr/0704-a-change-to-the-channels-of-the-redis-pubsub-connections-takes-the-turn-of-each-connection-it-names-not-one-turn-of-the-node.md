@@ -5,7 +5,7 @@
 
 ## Context
 
-Every party waiting on a call opens a subscription to its call channel. On Redis each subscribe, unsubscribe and reopening of a connection took one `tokio` mutex of the node, so the commands of every subscription queued behind it: about 37 ms each at 64 in flight, and with 8 000 held calls 652 channels, because the other watches hit their open bound and their parties polled ([`benchmarks/m7.md`](../benchmarks/m7.md), the call-watch row of the deferred work). The mutex was there so that the channels Redis delivers always are the channels the open subscriptions hold.
+Every party waiting on a call opens a subscription to its call channel. On Redis each subscribe, unsubscribe and reopening of a connection took one `tokio` mutex of the node, so the commands of every subscription queued behind it, which is the suspected cause of the whole call taking about 38 ms p50 at 64 in flight (measured; no per-`subscribe` time was), and with 8 000 held calls 652 channels, because the other watches hit their open bound and their parties polled ([`benchmarks/m7.md`](../benchmarks/m7.md), the call-watch row of the deferred work). The mutex was there so that the channels Redis delivers always are the channels the open subscriptions hold.
 
 ## Decision
 
