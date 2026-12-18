@@ -218,7 +218,7 @@ impl Dialer {
         })
     }
 
-    /// The same dialer running `hook` after each connection it makes.
+    /// The same dialer running `hook` after each connection it makes, before the channel publishes it.
     #[cfg(any(test, feature = "test-hooks"))]
     #[must_use]
     pub(crate) fn calling_after_dial(&self, hook: AfterDial) -> Self {
@@ -449,6 +449,8 @@ impl Pool {
         }
         match self.dialer.dialed().await {
             Ok(dialed) => {
+                #[cfg(any(test, feature = "test-hooks"))]
+                self.dialer.after_dial(&dialed).await;
                 let generation = Generation(GENERATIONS.fetch_add(1, Ordering::SeqCst));
                 *self.held() = Some((generation, dialed.sender.clone()));
                 {
@@ -456,8 +458,6 @@ impl Pool {
                     dials.ended += 1;
                     dials.failed = None;
                 }
-                #[cfg(any(test, feature = "test-hooks"))]
-                self.dialer.after_dial(&dialed).await;
                 Ok((dialed.sender, generation))
             }
             Err(failure) => {
@@ -521,6 +521,7 @@ impl Probe {
         let probe = Self::current();
         if let Some(probe) = &probe {
             probe.dialing.fetch_add(1, Ordering::SeqCst);
+            probe.changed.notify_waiters();
         }
         Dialing(probe)
     }
