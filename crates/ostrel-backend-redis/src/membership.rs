@@ -185,15 +185,22 @@ pub(crate) fn group_members(reply: Value) -> Result<Vec<GroupInfo>> {
         let group: GroupName = row.parse()?;
         let advertised_credits: u32 = row.number()?;
         let running_attempts: u64 = row.number()?;
+        let is_local: u8 = row.number()?;
         row.finish()?;
         let info = groups.entry(group.clone()).or_insert_with(|| GroupInfo {
             group,
             live_registrations: 0,
             advertised_credits: 0,
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         });
         info.live_registrations += 1;
         info.advertised_credits += u64::from(advertised_credits);
+        if is_local == 1 {
+            info.local_registrations += 1;
+            info.local_credits += u64::from(advertised_credits);
+        }
         info.running_attempts = running_attempts;
     }
     Ok(groups.into_values().collect())

@@ -2347,7 +2347,13 @@ mod test_clock {
         backend.register(registration("blue")).await.unwrap();
         clock.advance(Duration::from_secs(30)).unwrap();
 
-        assert_eq!(backend.members(&create()).await.unwrap(), Vec::new());
+        assert_eq!(
+            backend
+                .members(&create(), &NodeId::generate())
+                .await
+                .unwrap(),
+            Vec::new()
+        );
         assert_eq!(
             scored(&redis, &format!("test:members:{CREATE}")).await,
             Vec::new()
@@ -3556,7 +3562,10 @@ async fn members_counts_the_attempts_of_a_group_by_their_leases_and_reads_no_cal
         let _: () = admin.zadd(GINFLIGHT, member, score).await.unwrap();
     }
 
-    let members = backend.members(&create()).await.unwrap();
+    let members = backend
+        .members(&create(), &NodeId::generate())
+        .await
+        .unwrap();
 
     assert_eq!(
         members

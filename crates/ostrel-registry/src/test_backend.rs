@@ -63,7 +63,7 @@ struct FakeState {
     last_numbers: BTreeMap<ContractPackage, RevisionNumber>,
     /// The sequence of each contract's last change, a write or a deletion.
     changed_at: BTreeMap<ContractPackage, Seq>,
-    members: BTreeMap<OpId, Vec<GroupInfo>>,
+    members: BTreeMap<OpId, Vec<RegistrationInfo>>,
     calls: BTreeMap<OpId, Vec<CallState>>,
     subscribers: Vec<UnboundedSender<Event>>,
     drop_notifications: bool,
@@ -141,11 +141,21 @@ impl FakeBackend {
             .members
             .entry(op.clone())
             .or_default()
-            .push(GroupInfo {
-                group: group.parse::<GroupName>().unwrap(),
-                live_registrations: 1,
+            .push(RegistrationInfo {
+                registration: Registration {
+                    reg_id: RegId::generate(),
+                    client_id: "client".to_owned(),
+                    session_id: SessionId::try_from("session".to_owned()).unwrap(),
+                    node_id: NodeId::generate(),
+                    group: group.parse::<GroupName>().unwrap(),
+                    ops: vec![op.clone()],
+                    capacity: 1,
+                    labels: BTreeMap::new(),
+                    lease_ttl: Duration::from_secs(30),
+                    sdk: None,
+                },
                 advertised_credits: 1,
-                running_attempts: 0,
+                expires_at: Ts::UNIX_EPOCH,
             });
     }
 
@@ -612,19 +622,21 @@ impl Backend for FakeBackend {
         refused("deregister")
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .members
-            .get(op)
-            .cloned()
-            .unwrap_or_default())
+    async fn members(&self, _op: &OpId, _asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        refused("members")
     }
 
-    async fn registrations(&self, _f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
-        refused("registrations")
+    async fn registrations(&self, f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
+        let items = f.op.map_or_else(Vec::new, |op| {
+            self.state
+                .lock()
+                .unwrap()
+                .members
+                .get(&op)
+                .cloned()
+                .unwrap_or_default()
+        });
+        Ok(Paged { items, next: None })
     }
 
     async fn admit(&self, _c: NewCall) -> Result<Admission> {

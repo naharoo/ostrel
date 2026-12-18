@@ -518,16 +518,16 @@ pub use instance_preference::{
     f427_a_reselected_invocation_keeps_the_instance_preference_it_was_dispatched_with_counted_from_the_reselection,
     f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_dispatched_with_so_its_redelivery_is_claimable_at_once,
 };
-pub use local_slice::{
-    f429_members_split_each_groups_registrations_and_credits_into_those_of_the_asking_node_and_the_total,
-    f430_a_node_with_no_registration_of_an_op_has_an_empty_slice_in_every_group,
-    f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_and_the_lease_of_its_registrations,
-};
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
     f207_an_invocation_of_a_call_without_them_carries_none_of_them,
     f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
     f394_an_invocation_says_whether_payload_encryption_applies_to_its_call,
+};
+pub use local_slice::{
+    f429_members_split_each_groups_registrations_and_credits_into_those_of_the_asking_node_and_the_total,
+    f430_a_node_with_no_registration_of_an_op_has_an_empty_slice_in_every_group,
+    f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_and_the_lease_of_its_registrations,
 };
 pub use retrying::{
     f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,

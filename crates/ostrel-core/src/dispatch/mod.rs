@@ -18,7 +18,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{Branch, CallId, GroupName, OpId, OpIdError, Ts};
+use ostrel_proto::identifiers::{Branch, CallId, GroupName, NodeId, OpId, OpIdError, Ts};
 
 pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchable};
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
@@ -80,6 +80,7 @@ pub enum DispatchError {
 pub struct Dispatcher<'a> {
     backend: &'a dyn Backend,
     clock: &'a NodeClock,
+    node: NodeId,
     claim_grace: Duration,
     recheck_interval: Duration,
     draw: GroupDraw<'a>,
@@ -99,12 +100,14 @@ impl<'a> Dispatcher<'a> {
     pub fn new(
         backend: &'a dyn Backend,
         clock: &'a NodeClock,
+        node: NodeId,
         housekeeping: &HousekeepingConfig,
         draw: GroupDraw<'a>,
     ) -> Self {
         Self {
             backend,
             clock,
+            node,
             claim_grace: housekeeping.claim_grace.as_duration(),
             recheck_interval: housekeeping.wait_recheck_interval.as_duration(),
             draw,
@@ -147,7 +150,7 @@ impl<'a> Dispatcher<'a> {
 
     /// What the reapers of this dispatcher's node select a group again with: its group draw and its claim grace.
     pub fn reselection(&self) -> Reselection<'_> {
-        Reselection::new(&self.draw, self.claim_grace)
+        Reselection::new(&self.draw, self.claim_grace, self.node)
     }
 
     /// The draw of the backoff of the retries of this dispatcher's node, which its reapers follow.
@@ -158,7 +161,7 @@ impl<'a> Dispatcher<'a> {
     /// Enqueues the invocation of the call's attempt in the group that was selected, or ends the attempt with
     /// the pre-claim outcome of a membership that cannot take it.
     pub async fn dispatch(&self, call: &DispatchableCall) -> Result<Dispatched, DispatchError> {
-        let members = self.backend.members(call.op()).await?;
+        let members = self.backend.members(call.op(), &self.node).await?;
         let dispatched = self.dispatch_on(call, &members).await?;
         self.recheck_held(call, dispatched).await
     }

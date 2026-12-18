@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ostrel_backend::types::{GroupInfo, Page, Paged, RevisionNumber};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{ContractPackage, OpId};
+use ostrel_proto::identifiers::{ContractPackage, NodeId, OpId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision};
 use ostrel_registry::op_policy::EffectiveOpPolicy;
@@ -44,6 +44,7 @@ fn view(revision: &LoadedRevision, op: &LoadedOp, groups: Vec<GroupInfo>) -> OpV
 pub async fn list_ops(
     latest: &LatestRevisions,
     backend: &dyn Backend,
+    asker: &NodeId,
     page: &Page,
 ) -> Result<Paged<OpView>, BackendError> {
     let ops: Vec<(Arc<LoadedRevision>, LoadedOp)> = latest
@@ -57,7 +58,7 @@ pub async fn list_ops(
     let paged = page_by_key(ops, |(_, op)| op.id().to_string(), page);
     let mut items = Vec::with_capacity(paged.items.len());
     for (revision, op) in &paged.items {
-        let groups = backend.members(op.id()).await?;
+        let groups = backend.members(op.id(), asker).await?;
         items.push(view(revision, op, groups));
     }
     Ok(Paged {
@@ -70,6 +71,7 @@ pub async fn list_ops(
 pub async fn find_op(
     latest: &LatestRevisions,
     backend: &dyn Backend,
+    asker: &NodeId,
     id: &OpId,
 ) -> Result<Option<OpView>, BackendError> {
     let found = latest
@@ -79,7 +81,7 @@ pub async fn find_op(
     let Some((revision, op)) = found else {
         return Ok(None);
     };
-    let groups = backend.members(id).await?;
+    let groups = backend.members(id, asker).await?;
     Ok(Some(view(&revision, &op, groups)))
 }
 

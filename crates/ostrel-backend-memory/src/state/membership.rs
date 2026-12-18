@@ -7,7 +7,7 @@ use ostrel_backend::types::{
     Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
     RegistrationInfo, SessionId,
 };
-use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
+use ostrel_proto::identifiers::{GroupName, NodeId, OpId, RegId, Ts};
 
 use super::sweep::batch_size;
 use super::time::{TtlError, expires_at};
@@ -205,8 +205,15 @@ impl MembershipState {
             .collect()
     }
 
-    /// One entry per group with live registrations serving `op`, by group name.
-    pub(crate) fn members(&self, op: &OpId, now: Ts) -> Vec<GroupInfo> {
+    /// Whether a live registration serves `op`.
+    pub(crate) fn serves(&self, op: &OpId, now: Ts) -> bool {
+        self.registrations
+            .values()
+            .any(|lease| lease.is_live(now) && lease.registration.ops.contains(op))
+    }
+
+    /// One entry per group with live registrations serving `op`, by group name, with the slice of `asker`.
+    pub(crate) fn members(&self, op: &OpId, asker: &NodeId, now: Ts) -> Vec<GroupInfo> {
         let mut groups: BTreeMap<&GroupName, GroupInfo> = BTreeMap::new();
         for lease in self
             .registrations
@@ -219,9 +226,15 @@ impl MembershipState {
                 live_registrations: 0,
                 advertised_credits: 0,
                 running_attempts: 0,
+                local_registrations: 0,
+                local_credits: 0,
             });
             info.live_registrations += 1;
             info.advertised_credits += u64::from(lease.advertised_credits);
+            if lease.registration.node_id == *asker {
+                info.local_registrations += 1;
+                info.local_credits += u64::from(lease.advertised_credits);
+            }
         }
         groups.into_values().collect()
     }

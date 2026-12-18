@@ -28,7 +28,7 @@ use crate::node_clock::NodeClock;
 use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
-    BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
+    BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, asking_node,
     authz_defaults, backend_clock, cel_compiler, client_auth, config, create_order_payload,
     keyed_message, listener, op, orders_revision, synced_revisions, system_time, tenant_expression,
 };
@@ -486,7 +486,13 @@ async fn the_admission_writes_the_call_and_then_dispatches_it() {
     let calls = fixture.backend.take_calls();
     assert_eq!(calls.len(), 3, "{calls:?}");
     assert!(matches!(calls[0], FakeCall::Admit(_)));
-    assert_eq!(calls[1], FakeCall::Members { op: op(CREATE) });
+    assert_eq!(
+        calls[1],
+        FakeCall::Members {
+            op: op(CREATE),
+            asker: fixture.request.node_id
+        }
+    );
     assert!(matches!(calls[2], FakeCall::Dispatch { .. }));
 }
 
@@ -1468,6 +1474,8 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         live_registrations,
         advertised_credits,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -1507,7 +1515,10 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
         calls.get(1..),
         Some(
             &[
-                FakeCall::Members { op: op(CREATE) },
+                FakeCall::Members {
+                    op: op(CREATE),
+                    asker: fixture.request.node_id
+                },
                 FakeCall::Dispatch {
                     call_id: admitted.call_id,
                     spec: DispatchSpec {
@@ -1625,6 +1636,7 @@ async fn a_dispatch_that_fails_after_the_admission_leaves_the_call_to_the_watchd
     let reaper = Dispatcher::new(
         &fixture.backend,
         &fixture.clock,
+        asking_node(),
         &housekeeping(),
         GroupDraw { below: &|_bound| 0 },
     );
@@ -1706,6 +1718,7 @@ async fn a_reaper_that_dispatches_a_call_its_admitting_node_dispatched_starts_no
     let reaper = Dispatcher::new(
         &fixture.backend,
         &fixture.clock,
+        asking_node(),
         &housekeeping(),
         GroupDraw { below: &|_bound| 0 },
     );
@@ -1737,6 +1750,7 @@ async fn the_watchdog_finds_nothing_to_do_for_a_call_its_admitting_node_dispatch
     let reaper = Dispatcher::new(
         &fixture.backend,
         &fixture.clock,
+        asking_node(),
         &housekeeping(),
         GroupDraw { below: &|_bound| 0 },
     );

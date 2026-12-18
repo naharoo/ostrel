@@ -33,8 +33,8 @@ use super::{
 };
 use crate::test_support::reported;
 use crate::test_support::{
-    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, event_now, next_event,
-    orders_revision,
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, asking_node, backend_clock, event_now,
+    next_event, orders_revision,
 };
 
 fn call_id() -> CallId {
@@ -637,6 +637,8 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         live_registrations,
         advertised_credits,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -669,8 +671,14 @@ async fn the_fake_answers_the_membership_a_test_sets() {
     let other: OpId = "acme.orders.v1.Orders/Ship".parse().unwrap();
     backend.set_members(&op, vec![group("eu", 2, 7)]);
 
-    assert_eq!(backend.members(&op).await.unwrap(), vec![group("eu", 2, 7)]);
-    assert_eq!(backend.members(&other).await.unwrap(), Vec::new());
+    assert_eq!(
+        backend.members(&op, &asking_node()).await.unwrap(),
+        vec![group("eu", 2, 7)]
+    );
+    assert_eq!(
+        backend.members(&other, &asking_node()).await.unwrap(),
+        Vec::new()
+    );
 }
 
 #[tokio::test]
@@ -680,9 +688,18 @@ async fn the_fake_answers_the_memberships_a_test_scripts_one_per_read_before_the
     backend.set_members(&op, vec![group("eu", 2, 7)]);
     backend.script_members([vec![group("us", 1, 1)], Vec::new()]);
 
-    assert_eq!(backend.members(&op).await.unwrap(), vec![group("us", 1, 1)]);
-    assert_eq!(backend.members(&op).await.unwrap(), Vec::new());
-    assert_eq!(backend.members(&op).await.unwrap(), vec![group("eu", 2, 7)]);
+    assert_eq!(
+        backend.members(&op, &asking_node()).await.unwrap(),
+        vec![group("us", 1, 1)]
+    );
+    assert_eq!(
+        backend.members(&op, &asking_node()).await.unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        backend.members(&op, &asking_node()).await.unwrap(),
+        vec![group("eu", 2, 7)]
+    );
 }
 
 #[tokio::test]
@@ -692,13 +709,16 @@ async fn the_fake_fails_the_membership_reads_a_test_scripts() {
     backend.set_members(&op, vec![group("eu", 2, 7)]);
     backend.fail(FailingMethod::Members, 1);
 
-    let failed = backend.members(&op).await;
+    let failed = backend.members(&op, &asking_node()).await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),
         "{failed:?}"
     );
-    assert_eq!(backend.members(&op).await.unwrap(), vec![group("eu", 2, 7)]);
+    assert_eq!(
+        backend.members(&op, &asking_node()).await.unwrap(),
+        vec![group("eu", 2, 7)]
+    );
 }
 
 #[tokio::test]
@@ -2191,7 +2211,10 @@ async fn the_fake_makes_an_expired_registration_absent_to_every_read() {
 
     clock.advance(LEASE_TTL).unwrap();
 
-    assert_eq!(backend.members(&create()).await.unwrap(), Vec::new());
+    assert_eq!(
+        backend.members(&create(), &asking_node()).await.unwrap(),
+        Vec::new()
+    );
     assert_eq!(
         backend
             .renew(
@@ -2244,7 +2267,7 @@ async fn the_fake_derives_the_membership_from_its_live_registrations() {
         .unwrap();
 
     assert_eq!(
-        backend.members(&create()).await.unwrap(),
+        backend.members(&create(), &asking_node()).await.unwrap(),
         vec![group("eu", 2, 7), group("us", 1, 1)]
     );
 }
@@ -2262,7 +2285,10 @@ async fn the_fake_forgets_a_deregistered_registration() {
     backend.deregister(&reg_id).await.unwrap();
 
     assert_eq!(backend.registration(&reg_id), None);
-    assert_eq!(backend.members(&create()).await.unwrap(), Vec::new());
+    assert_eq!(
+        backend.members(&create(), &asking_node()).await.unwrap(),
+        Vec::new()
+    );
 }
 
 #[tokio::test]

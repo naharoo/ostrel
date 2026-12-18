@@ -681,3 +681,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0682](0682-a-finished-broadcast-call-offers-no-reveal-of-a-result.md) | A finished Broadcast call offers no reveal of a result | Accepted |
 | [0683](0683-ostrel-dev-has-no-control-bind.md) | ostrel dev has no --control-bind | Accepted |
 | [0700](0700-the-roadmap-gains-m8-same-node-locality-and-the-polyglot-sdks-become-m9.md) | The roadmap gains M8, same-node locality, and the polyglot SDKs become M9 | Accepted |
+| [0701](0701-members-takes-the-asking-node-and-each-group-carries-the-askers-slice-of-it.md) | `members` takes the asking node and each group carries the asker's slice of it | Accepted |

@@ -22,20 +22,35 @@ pub async fn f429_members_split_each_groups_registrations_and_credits_into_those
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let create = op("acme.orders.v1.Orders/Create");
-    let (here, there) = (NodeId::generate(), NodeId::generate());
+    let (first_node, second_node) = (NodeId::generate(), NodeId::generate());
     let (s1, s2, s3) = (session("s1"), session("s2"), session("s3"));
-    let blue_here = registration(&s1, here, &group("blue"), std::slice::from_ref(&create));
-    let blue_there = registration(&s2, there, &group("blue"), std::slice::from_ref(&create));
-    let green_there = registration(&s3, there, &group("green"), std::slice::from_ref(&create));
-    for r in [&blue_here, &blue_there, &green_there] {
+    let blue_on_first = registration(
+        &s1,
+        first_node,
+        &group("blue"),
+        std::slice::from_ref(&create),
+    );
+    let blue_on_second = registration(
+        &s2,
+        second_node,
+        &group("blue"),
+        std::slice::from_ref(&create),
+    );
+    let green_on_second = registration(
+        &s3,
+        second_node,
+        &group("green"),
+        std::slice::from_ref(&create),
+    );
+    for r in [&blue_on_first, &blue_on_second, &green_on_second] {
         backend.register(r.clone()).await?;
     }
-    backend.renew(&s1, &[renewal(&blue_here, 3)]).await?;
-    backend.renew(&s2, &[renewal(&blue_there, 4)]).await?;
-    backend.renew(&s3, &[renewal(&green_there, 5)]).await?;
+    backend.renew(&s1, &[renewal(&blue_on_first, 3)]).await?;
+    backend.renew(&s2, &[renewal(&blue_on_second, 4)]).await?;
+    backend.renew(&s3, &[renewal(&green_on_second, 5)]).await?;
 
     assert_eq!(
-        backend.members(&create, &here).await?,
+        backend.members(&create, &first_node).await?,
         vec![
             GroupInfo {
                 group: group("blue"),
@@ -57,7 +72,7 @@ pub async fn f429_members_split_each_groups_registrations_and_credits_into_those
         "the asking node's slice of a group is its own registrations and their credits, the totals stay whole, and a group the node serves none of is listed with an empty slice"
     );
     assert_eq!(
-        backend.members(&create, &there).await?,
+        backend.members(&create, &second_node).await?,
         vec![
             GroupInfo {
                 group: group("blue"),

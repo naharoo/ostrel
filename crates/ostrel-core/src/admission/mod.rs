@@ -507,6 +507,7 @@ impl<'a> AdmissionPipeline<'a> {
         let dispatcher = Dispatcher::new(
             self.backend,
             self.clock,
+            self.node_id,
             &self.housekeeping,
             GroupDraw::UNIFORM,
         )

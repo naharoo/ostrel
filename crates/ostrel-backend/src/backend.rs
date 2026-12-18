@@ -104,7 +104,9 @@ pub trait Backend: Send + Sync + 'static {
     /// Removes the registration, whether it is live or its lease has ended, and says whether a live one was
     /// removed: a second removal of the same registration, or one of an unknown id, is [`Deregistration::Absent`].
     async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration>;
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;
+    /// The live membership of `op` by group, with the slice of it that belongs to `asker`: its live registrations
+    /// and their advertised credits. A node that holds none, or is unknown, is answered an empty slice.
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>>;
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>>;
 
     /// Atomically: EXACT quotas, dedup claim, call record (`ADMITTED`), `CallDeadline` and `Dispatch` expiry

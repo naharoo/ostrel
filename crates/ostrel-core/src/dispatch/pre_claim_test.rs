@@ -9,6 +9,8 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         live_registrations,
         advertised_credits,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 

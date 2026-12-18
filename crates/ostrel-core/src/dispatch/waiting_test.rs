@@ -17,7 +17,7 @@ use super::super::mod_test::{
 use super::super::{DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome, expire_unclaimed};
 use crate::retry_decision::BackoffDraw;
 use crate::test_backend::FakeCall;
-use crate::test_support::{backend_clock, local_clock};
+use crate::test_support::{asking_node, backend_clock, local_clock};
 
 const PATIENT: &str = "acme.orders.v1.Orders/Patient";
 const PATIENT_DURABLE: &str = "acme.orders.v1.Orders/PatientDurable";
@@ -90,7 +90,8 @@ async fn an_at_most_once_call_with_no_usable_group_waits_until_the_end_of_its_wa
         fixture.backend.take_calls(),
         vec![
             FakeCall::Members {
-                op: fixture.admitted.op.clone()
+                op: fixture.admitted.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Call {
                 call_id: fixture.admitted.call_id
@@ -782,6 +783,7 @@ async fn a_call_that_waits_and_finds_the_groups_without_credits_is_queued_until_
         let dispatched = Dispatcher::new(
             &fixture.backend,
             &fixture.clock,
+            asking_node(),
             &housekeeping_with_grace(grace),
             first(),
         )
@@ -933,7 +935,7 @@ async fn an_at_least_once_wait_that_ends_ends_the_first_attempt_queued_for_any_g
         &crate::test_backend::unclaimed(),
         &attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await

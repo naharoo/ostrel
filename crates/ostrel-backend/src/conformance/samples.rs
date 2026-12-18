@@ -106,6 +106,11 @@ pub(crate) fn node(version: &str) -> NodeInfo {
     }
 }
 
+/// A node that registered nothing: asking `members` as it reads the totals and an empty slice.
+pub(crate) fn nobody() -> NodeId {
+    NodeId::generate()
+}
+
 /// A new registration of `ops` in `group` for a Session on `node_id`.
 pub(crate) fn registration(
     session_id: &SessionId,

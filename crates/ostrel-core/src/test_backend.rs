@@ -109,6 +109,7 @@ pub(crate) enum FakeCall {
     Admit(NewCall),
     Members {
         op: OpId,
+        asker: NodeId,
     },
     Register(Registration),
     Renew {
@@ -1475,7 +1476,7 @@ impl FakeBackend {
 
     /// `members` as the port specifies it: one entry per group with live registrations serving the op, or the
     /// membership a test set for it.
-    fn apply_members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+    fn apply_members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
         let now = self.clock.now();
         let mut state = self.state();
         if failing(&mut state, FailingMethod::Members) {
@@ -1487,7 +1488,7 @@ impl FakeBackend {
         if let Some(groups) = state.members.get(op) {
             return Ok(groups.clone());
         }
-        Ok(derived_members(&state, op, now))
+        Ok(derived_members(&state, op, asker, now))
     }
 
     /// `register` as the port specifies it: idempotent by reg id, and a re-registration re-binds the live
@@ -3633,7 +3634,7 @@ fn failing(state: &mut FakeState, method: FailingMethod) -> bool {
 }
 
 /// One entry per group with live registrations serving `op`, by group name, as `members` returns it.
-fn derived_members(state: &FakeState, op: &OpId, now: Ts) -> Vec<GroupInfo> {
+fn derived_members(state: &FakeState, op: &OpId, asker: &NodeId, now: Ts) -> Vec<GroupInfo> {
     let mut groups: BTreeMap<&GroupName, GroupInfo> = BTreeMap::new();
     for stored in state
         .registrations
@@ -3646,9 +3647,15 @@ fn derived_members(state: &FakeState, op: &OpId, now: Ts) -> Vec<GroupInfo> {
             live_registrations: 0,
             advertised_credits: 0,
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         });
         info.live_registrations += 1;
         info.advertised_credits += u64::from(stored.advertised_credits);
+        if stored.registration.node_id == *asker {
+            info.local_registrations += 1;
+            info.local_credits += u64::from(stored.advertised_credits);
+        }
     }
     groups.into_values().collect()
 }
@@ -4497,9 +4504,12 @@ impl Backend for FakeBackend {
         })
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        self.record(FakeCall::Members { op: op.clone() });
-        self.apply_members(op)
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        self.record(FakeCall::Members {
+            op: op.clone(),
+            asker: *asker,
+        });
+        self.apply_members(op, asker)
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {

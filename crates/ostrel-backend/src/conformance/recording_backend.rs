@@ -203,7 +203,7 @@ impl Backend for RecordingBackend {
         self.refuse("deregister")
     }
 
-    async fn members(&self, _op: &OpId) -> Result<Vec<GroupInfo>> {
+    async fn members(&self, _op: &OpId, _asker: &NodeId) -> Result<Vec<GroupInfo>> {
         self.refuse("members")
     }
 

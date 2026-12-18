@@ -21,9 +21,9 @@ use crate::responders::result::ReportedResult;
 use crate::responders::settings::InstanceLabelsError;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, SteppedClock, access_token, authz_defaults,
-    authz_defaults_serving_every_client, backend_clock, cel_compiler, client_auth, config,
-    local_clock, new_call, op, orders_revision, synced_revisions, system_time,
+    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, SteppedClock, access_token, asking_node,
+    authz_defaults, authz_defaults_serving_every_client, backend_clock, cel_compiler, client_auth,
+    config, local_clock, new_call, op, orders_revision, synced_revisions, system_time,
 };
 
 /// How many times a test lets the other tasks run while it waits for a listing: a bound after which the
@@ -2095,7 +2095,7 @@ async fn the_credits_a_renewal_reports_are_the_ones_the_membership_returns() {
 
     let members = fixture
         .backend
-        .members(&op(CREATE))
+        .members(&op(CREATE), &asking_node())
         .await
         .expect("the fake answers its membership");
 
@@ -2106,6 +2106,8 @@ async fn the_credits_a_renewal_reports_are_the_ones_the_membership_returns() {
             live_registrations: 1,
             advertised_credits: 3,
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         }]
     );
 }

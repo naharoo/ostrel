@@ -165,7 +165,7 @@ impl<'a> Dispatcher<'a> {
         if !matches!(dispatched, Dispatched::Waiting { .. }) || !waiters.holds(&call.call_id()) {
             return Ok(dispatched);
         }
-        let members = match self.backend.members(call.op()).await {
+        let members = match self.backend.members(call.op(), &self.node).await {
             Ok(members) => members,
             Err(error) => {
                 call.log_context().span().in_scope(|| {
@@ -324,7 +324,7 @@ impl<'a> Dispatcher<'a> {
 
     /// The groups of `op` as the Backend has them now, or none, which the next wake or pass makes up for.
     async fn members_of(&self, op: &OpId) -> Option<Vec<GroupInfo>> {
-        match self.backend.members(op).await {
+        match self.backend.members(op, &self.node).await {
             Ok(members) => Some(members),
             Err(error) => {
                 tracing::warn!(%op, %error, "the waiters of an op did not read its membership; the next wake or the reaper does");

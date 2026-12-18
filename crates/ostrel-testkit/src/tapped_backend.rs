@@ -149,8 +149,8 @@ impl Backend for TappedBackend {
         self.inner.deregister(reg_id).await
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        self.inner.members(op).await
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        self.inner.members(op, asker).await
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {

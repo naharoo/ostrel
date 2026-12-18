@@ -83,7 +83,7 @@ async fn call_node_and_membership_methods(backend: &dyn Backend, s: &Samples) ->
         outcome("register", backend.register(s.registration()).await),
         outcome("renew", backend.renew(&s.session_id, &[s.renewal()]).await),
         outcome("deregister", backend.deregister(&s.reg_id).await),
-        outcome("members", backend.members(&s.op).await),
+        outcome("members", backend.members(&s.op, &s.node_id).await),
         outcome(
             "registrations",
             backend

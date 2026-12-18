@@ -1,3 +1,4 @@
+use crate::test_support::asking_node;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{Cursor, GroupInfo, Page};
@@ -32,6 +33,8 @@ fn group(name: &str, live: u32) -> GroupInfo {
         live_registrations: live,
         advertised_credits: 5,
         running_attempts: 2,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -39,7 +42,9 @@ fn group(name: &str, live: u32) -> GroupInfo {
 async fn every_op_of_the_latest_revisions_is_listed_in_id_order_with_its_pattern_and_policy() {
     let (backend, latest) = orders().await;
 
-    let all = list_ops(&latest, &backend, &page(None, 500)).await.unwrap();
+    let all = list_ops(&latest, &backend, &asking_node(), &page(None, 500))
+        .await
+        .unwrap();
 
     let listed = ids(&all);
     let mut sorted = listed.clone();
@@ -74,11 +79,15 @@ async fn every_op_of_the_latest_revisions_is_listed_in_id_order_with_its_pattern
 #[tokio::test]
 async fn a_page_of_ops_asks_the_backend_for_the_members_of_its_own_ops_alone() {
     let (backend, latest) = orders().await;
-    let first = list_ops(&latest, &backend, &page(None, 500)).await.unwrap();
+    let first = list_ops(&latest, &backend, &asking_node(), &page(None, 500))
+        .await
+        .unwrap();
     let wanted = ids(&first);
     backend.take_calls();
 
-    let paged = list_ops(&latest, &backend, &page(None, 2)).await.unwrap();
+    let paged = list_ops(&latest, &backend, &asking_node(), &page(None, 2))
+        .await
+        .unwrap();
 
     assert_eq!(ids(&paged), wanted[..2]);
     assert_eq!(
@@ -89,7 +98,7 @@ async fn a_page_of_ops_asks_the_backend_for_the_members_of_its_own_ops_alone() {
         .take_calls()
         .into_iter()
         .filter_map(|call| {
-            if let FakeCall::Members { op } = call {
+            if let FakeCall::Members { op, .. } = call {
                 Some(op.to_string())
             } else {
                 None
@@ -102,9 +111,13 @@ async fn a_page_of_ops_asks_the_backend_for_the_members_of_its_own_ops_alone() {
 #[tokio::test]
 async fn the_page_after_a_cursor_starts_at_the_next_op_even_if_that_op_is_gone() {
     let (backend, latest) = orders().await;
-    let all = ids(&list_ops(&latest, &backend, &page(None, 500)).await.unwrap());
+    let all = ids(
+        &list_ops(&latest, &backend, &asking_node(), &page(None, 500))
+            .await
+            .unwrap(),
+    );
 
-    let after = list_ops(&latest, &backend, &page(Some(&all[1]), 2))
+    let after = list_ops(&latest, &backend, &asking_node(), &page(Some(&all[1]), 2))
         .await
         .unwrap();
 
@@ -117,7 +130,10 @@ async fn an_op_shows_the_groups_serving_it_now() {
     let create = op("acme.orders.v1.Orders/Create");
     backend.set_members(&create, vec![group("billing", 2)]);
 
-    let view = find_op(&latest, &backend, &create).await.unwrap().unwrap();
+    let view = find_op(&latest, &backend, &asking_node(), &create)
+        .await
+        .unwrap()
+        .unwrap();
 
     assert_eq!(view.groups, vec![group("billing", 2)]);
 }
@@ -126,9 +142,14 @@ async fn an_op_shows_the_groups_serving_it_now() {
 async fn an_op_no_revision_declares_is_not_found() {
     let (backend, latest) = orders().await;
 
-    let found = find_op(&latest, &backend, &op("acme.orders.v1.Orders/Nope"))
-        .await
-        .unwrap();
+    let found = find_op(
+        &latest,
+        &backend,
+        &asking_node(),
+        &op("acme.orders.v1.Orders/Nope"),
+    )
+    .await
+    .unwrap();
 
     assert!(found.is_none());
 }
@@ -138,7 +159,13 @@ async fn a_backend_that_cannot_list_members_fails_the_read() {
     let (backend, latest) = orders().await;
     backend.fail(FailingMethod::Members, 1);
 
-    let found = find_op(&latest, &backend, &op("acme.orders.v1.Orders/Create")).await;
+    let found = find_op(
+        &latest,
+        &backend,
+        &asking_node(),
+        &op("acme.orders.v1.Orders/Create"),
+    )
+    .await;
 
     assert!(matches!(found, Err(BackendError::NotExecuted { .. })));
 }

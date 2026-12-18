@@ -146,9 +146,7 @@ impl Backend for MemoryBackend {
         let deletion = state.contracts.delete(package, expect_seq, || {
             let calls = state.calls.in_flight_by_op(now);
             ops.iter()
-                .filter(|op| {
-                    calls.contains_key(*op) || !state.membership.members(op, now).is_empty()
-                })
+                .filter(|op| calls.contains_key(*op) || state.membership.serves(op, now))
                 .cloned()
                 .collect()
         })?;
@@ -243,9 +241,9 @@ impl Backend for MemoryBackend {
         Ok(answer)
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
         let (state, now) = self.lock_at_now()?;
-        let mut groups = state.membership.members(op, now);
+        let mut groups = state.membership.members(op, asker, now);
         for info in &mut groups {
             info.running_attempts = state.places.running(op, &info.group, |held| {
                 state.calls.holds_group_place(held, now)

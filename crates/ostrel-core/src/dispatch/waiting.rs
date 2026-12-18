@@ -143,7 +143,7 @@ impl Dispatcher<'_> {
             return self.acknowledge_wait(entry, claim_id).await;
         }
         let call = DispatchableCall::of_record(call_id, &record)?;
-        let members = self.backend.members(call.op()).await?;
+        let members = self.backend.members(call.op(), &self.node).await?;
         let until = call.wait_until();
         if self.has_usable_group(&call, &members) {
             let dispatched = self.dispatch_on(&call, &members).await?;

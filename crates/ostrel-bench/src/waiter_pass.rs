@@ -14,7 +14,7 @@ use ostrel_core::dispatch::{
     Waiters,
 };
 use ostrel_core::node_clock::NodeClock;
-use ostrel_proto::identifiers::OpId;
+use ostrel_proto::identifiers::{NodeId, OpId};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
@@ -49,9 +49,14 @@ pub(crate) async fn waiter_passes(url: &str) -> Result<Vec<Row>, BenchError> {
                 housekeeping.clone(),
             );
             making.spawn(async move {
-                let dispatcher =
-                    Dispatcher::new(backend.as_ref(), &clock, &housekeeping, GroupDraw::UNIFORM)
-                        .holding(&waiters);
+                let dispatcher = Dispatcher::new(
+                    backend.as_ref(),
+                    &clock,
+                    NodeId::generate(),
+                    &housekeeping,
+                    GroupDraw::UNIFORM,
+                )
+                .holding(&waiters);
                 make_wait(backend.as_ref(), &dispatcher, &op)
                     .await
                     .map_err(|error| error.to_string())
@@ -63,9 +68,14 @@ pub(crate) async fn waiter_passes(url: &str) -> Result<Vec<Row>, BenchError> {
         while !making.is_empty() {
             finish_one(&mut making).await?;
         }
-        let dispatcher =
-            Dispatcher::new(backend.as_ref(), &clock, &housekeeping, GroupDraw::UNIFORM)
-                .holding(&waiters);
+        let dispatcher = Dispatcher::new(
+            backend.as_ref(),
+            &clock,
+            NodeId::generate(),
+            &housekeeping,
+            GroupDraw::UNIFORM,
+        )
+        .holding(&waiters);
         let mut samples = Vec::new();
         for _ in 0..PASSES {
             let started = Instant::now();

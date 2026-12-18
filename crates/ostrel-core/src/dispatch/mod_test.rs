@@ -21,7 +21,7 @@ use crate::node_clock::NodeClock;
 use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
-    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, asking_node, authz_defaults,
     backend_clock, cel_compiler, client_auth, config, create_order_payload, listener, local_clock,
     orders_revision, synced_revisions, system_time, tenant_expression,
 };
@@ -102,8 +102,14 @@ pub(super) fn housekeeping() -> HousekeepingConfig {
 }
 
 pub(super) fn dispatcher<'a>(fixture: &'a Fixture, draw: GroupDraw<'a>) -> Dispatcher<'a> {
-    Dispatcher::new(&fixture.backend, &fixture.clock, &housekeeping(), draw)
-        .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
+    Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        asking_node(),
+        &housekeeping(),
+        draw,
+    )
+    .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
 }
 
 /// A draw that always answers the first candidate.
@@ -117,6 +123,8 @@ pub(super) fn group(name: &str, live_registrations: u32, advertised_credits: u64
         live_registrations,
         advertised_credits,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -196,7 +204,8 @@ async fn a_dispatched_call_queues_its_invocation_in_the_group_that_was_selected(
         fixture.backend.take_calls(),
         vec![
             FakeCall::Members {
-                op: fixture.admitted.op.clone()
+                op: fixture.admitted.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Dispatch {
                 call_id: fixture.admitted.call_id,
@@ -349,7 +358,8 @@ async fn a_call_without_a_live_registration_ends_its_attempt_no_responders() {
         fixture.backend.take_calls(),
         vec![
             FakeCall::Members {
-                op: fixture.admitted.op.clone()
+                op: fixture.admitted.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Resolve(resolution(
                 fixture.admitted.call_id,
@@ -578,7 +588,8 @@ async fn a_group_advertising_no_credit_ends_the_attempt_overloaded_at_once_when_
             fixture.backend.take_calls(),
             vec![
                 FakeCall::Members {
-                    op: fixture.admitted.op.clone()
+                    op: fixture.admitted.op.clone(),
+                    asker: asking_node()
                 },
                 FakeCall::Resolve(overloaded_at_dispatch(&fixture)),
             ],
@@ -1407,8 +1418,14 @@ mod retries {
 
     impl Node<'_> {
         fn dispatcher(&self) -> Dispatcher<'_> {
-            Dispatcher::new(&self.fixture.backend, &self.clock, &housekeeping(), first())
-                .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
+            Dispatcher::new(
+                &self.fixture.backend,
+                &self.clock,
+                asking_node(),
+                &housekeeping(),
+                first(),
+            )
+            .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
         }
 
         async fn call(&self) -> DispatchableCall {
@@ -1845,7 +1862,7 @@ mod retries {
             &crate::test_backend::unclaimed(),
             &attempt,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &RetryTimers::disconnected(),
         )
         .await
@@ -2003,7 +2020,7 @@ mod retries {
             &crate::test_backend::unclaimed(),
             &attempt,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &RetryTimers::disconnected(),
         )
         .await
@@ -2100,7 +2117,7 @@ mod retries {
             &crate::test_backend::unclaimed(),
             &retry,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &RetryTimers::disconnected(),
         )
         .await
@@ -2164,7 +2181,7 @@ mod retries {
             &crate::test_backend::unclaimed(),
             &retry,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &RetryTimers::disconnected(),
         )
         .await

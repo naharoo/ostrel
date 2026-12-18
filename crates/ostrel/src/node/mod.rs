@@ -475,6 +475,7 @@ async fn starting(
                 listeners: config.listeners.clone().into(),
                 client_auth: client.as_ref().map(|client| Arc::clone(&client.auth)),
                 seal: Arc::clone(&seal),
+                node_id,
             },
         );
         let mcp = mcp_mount::mcp_routes(mcp_mount::Mount {
@@ -564,11 +565,17 @@ async fn starting(
             .holding_waiters(waiters)
             .sealing_by(Arc::clone(&seal)),
         ));
-        let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
-            .backing_off_by(draws.backoff)
-            .drawing_span_ids_by(draws.span_ids)
-            .arming_retries_on(retry_timers.clone())
-            .holding(waiters);
+        let waiting = Dispatcher::new(
+            backend,
+            clock,
+            node_id,
+            &config.housekeeping,
+            GroupDraw::UNIFORM,
+        )
+        .backing_off_by(draws.backoff)
+        .drawing_span_ids_by(draws.span_ids)
+        .arming_retries_on(retry_timers.clone())
+        .holding(waiters);
         let waiters_stop = ports.signal();
         let notified = backend.capabilities().notifications;
         ports.run("the waiters of waiting calls", async move {
@@ -866,53 +873,35 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         draws,
         stops,
     } = loops;
+    let dispatcher = || {
+        Dispatcher::new(
+            backend,
+            clock,
+            node_id,
+            &config.housekeeping,
+            GroupDraw::UNIFORM,
+        )
+        .backing_off_by(draws.backoff)
+        .drawing_span_ids_by(draws.span_ids)
+        .arming_retries_on(retry_timers.clone())
+    };
     let reapers = Arc::new(
         Reapers::new(
             backend,
-            Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
-                .backing_off_by(draws.backoff)
-                .drawing_span_ids_by(draws.span_ids)
-                .arming_retries_on(retry_timers.clone()),
+            dispatcher(),
             &config.housekeeping,
             IntervalJitter::UNIFORM,
         )
         .measured_by(Arc::clone(&metrics)),
     );
-    let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
-        .backing_off_by(draws.backoff)
-        .drawing_span_ids_by(draws.span_ids)
-        .arming_retries_on(retry_timers);
+    let timing_retries = dispatcher();
     let sweepers = Arc::new(Sweepers::new(
         backend,
         clock.local(),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     ));
-    let reaping = Reapers::KINDS.into_iter().map(|expiry| {
-        let reapers = Arc::clone(&reapers);
-        let stop = stop.clone();
-        KindLoop::new(
-            format!("reaper:{}", ostrel_core::metrics::expiry_kind_label(expiry)),
-            move || {
-                let reapers = Arc::clone(&reapers);
-                let stop = stop.clone().signal();
-                async move { reapers.run_until(expiry, stop).await }
-            },
-        )
-    });
-    let sweeping = SWEPT.into_iter().map(|family| {
-        let sweepers = Arc::clone(&sweepers);
-        let stop = stop.clone();
-        KindLoop::new(
-            format!("sweeper:{}", ostrel_core::metrics::sweep_kind_label(family)),
-            move || {
-                let sweepers = Arc::clone(&sweepers);
-                let stop = stop.clone().signal();
-                async move { sweepers.run_kind_until(family, stop).await }
-            },
-        )
-    });
-    let kinds = reaping.chain(sweeping).collect();
+    let kinds = reaper_and_sweeper_loops(&reapers, &sweepers, &stop);
     tokio::join!(
         run_kinds(
             kinds,
@@ -945,6 +934,39 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),
         single_replica_warning(kind, clock.local(), node_id, stop.clone().signal()),
     );
+}
+
+/// The loops of every reaper kind and every sweeper family, each on a task of its own.
+fn reaper_and_sweeper_loops(
+    reapers: &Arc<Reapers<'static>>,
+    sweepers: &Arc<Sweepers<'static>>,
+    stop: &Stopper,
+) -> Vec<KindLoop> {
+    let reaping = Reapers::KINDS.into_iter().map(|expiry| {
+        let reapers = Arc::clone(reapers);
+        let stop = stop.clone();
+        KindLoop::new(
+            format!("reaper:{}", ostrel_core::metrics::expiry_kind_label(expiry)),
+            move || {
+                let reapers = Arc::clone(&reapers);
+                let stop = stop.clone().signal();
+                async move { reapers.run_until(expiry, stop).await }
+            },
+        )
+    });
+    let sweeping = SWEPT.into_iter().map(|family| {
+        let sweepers = Arc::clone(sweepers);
+        let stop = stop.clone();
+        KindLoop::new(
+            format!("sweeper:{}", ostrel_core::metrics::sweep_kind_label(family)),
+            move || {
+                let sweepers = Arc::clone(&sweepers);
+                let stop = stop.clone().signal();
+                async move { sweepers.run_kind_until(family, stop).await }
+            },
+        )
+    });
+    reaping.chain(sweeping).collect()
 }
 
 /// Runs `loop_without_end` until `stop`, for the loops the domain gives no stop of their own.

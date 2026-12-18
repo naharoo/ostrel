@@ -49,6 +49,13 @@ use crate::dispatch::{GroupDraw, Reselection};
 use crate::test_backend::FakeBackend;
 
 /// The local clock of the node under test: 2027-01-15T08:00:00Z.
+/// The node the dispatchers of the core's tests ask the Backend as: one for the whole process, and never a node
+/// a test registers a Responder on.
+pub(crate) fn asking_node() -> NodeId {
+    static NODE: std::sync::LazyLock<NodeId> = std::sync::LazyLock::new(NodeId::generate);
+    *NODE
+}
+
 pub(crate) const LOCAL_START_MICROS: i64 = 1_800_000_000_000_000;
 /// The Backend's clock runs this far ahead of the node's.
 pub(crate) const BACKEND_AHEAD: Duration = Duration::from_secs(5);
@@ -1876,8 +1883,13 @@ pub(crate) fn branch_targets(groups: Vec<GroupName>) -> Vec<BranchTarget> {
 
 /// How a test's node selects a group again for an invocation nobody claimed: the first candidate, a claim grace
 /// of five seconds after the Backend's time.
-pub(crate) const RESELECTING_THE_FIRST: Reselection<'static> =
-    Reselection::new(&GroupDraw { below: &|_bound| 0 }, Duration::from_secs(5));
+pub(crate) fn reselecting_the_first() -> Reselection<'static> {
+    Reselection::new(
+        &GroupDraw { below: &|_bound| 0 },
+        Duration::from_secs(5),
+        asking_node(),
+    )
+}
 
 /// A node whose payloads are not encrypted, for tests of what a stream does besides sealing its items.
 pub(crate) struct PlainSealing {

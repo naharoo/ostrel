@@ -327,9 +327,9 @@ impl Backend for RedisBackend {
         )
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
         group_members(
-            self.run(ScriptName::Members, &ScriptArgs::new().text(op))
+            self.run(ScriptName::Members, &ScriptArgs::new().text(op).text(asker))
                 .await?,
         )
     }

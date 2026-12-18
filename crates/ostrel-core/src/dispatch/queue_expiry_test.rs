@@ -23,9 +23,9 @@ use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
-    LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults, backend_clock, cel_compiler,
-    client_auth, config, create_order_payload, listener, local_clock, orders_revision,
-    synced_revisions, system_time, tenant_expression,
+    LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, asking_node, authz_defaults, backend_clock,
+    cel_compiler, client_auth, config, create_order_payload, listener, local_clock,
+    orders_revision, synced_revisions, system_time, tenant_expression,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -48,6 +48,8 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         live_registrations,
         advertised_credits,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -102,6 +104,7 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
     let dispatched = Dispatcher::new(
         &backend,
         &clock,
+        asking_node(),
         &config().housekeeping,
         GroupDraw { below: &|_bound| 0 },
     )
@@ -194,7 +197,7 @@ async fn expired_when_due(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueEx
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -233,7 +236,8 @@ async fn an_invocation_no_registration_of_its_group_claimed_is_selected_a_group_
                 call_id: fixture.call_id
             },
             FakeCall::Members {
-                op: fixture.op.clone()
+                op: fixture.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Now,
             FakeCall::Resolve(reselection(fixture.call_id, "us", new_expiry)),
@@ -538,7 +542,7 @@ async fn the_draw_of_a_call_that_may_go_to_any_group_names_which_of_the_candidat
     let expired = expired_selecting_with(
         &fixture,
         vec![group("eu", 2, 4), group("us", 3, 9), group("ap", 1, 2)],
-        &Reselection::new(&second, Duration::from_secs(5)),
+        &Reselection::new(&second, Duration::from_secs(5), asking_node()),
     )
     .await;
 
@@ -578,7 +582,8 @@ async fn a_claim_that_won_the_race_leaves_nothing_to_select_again_and_the_entry_
                 call_id: fixture.call_id
             },
             FakeCall::Members {
-                op: fixture.op.clone()
+                op: fixture.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Now,
             FakeCall::Resolve(reselection(
@@ -619,7 +624,7 @@ async fn a_reselection_the_backend_failed_leaves_the_entry_due_and_ends_nothing(
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -643,7 +648,7 @@ async fn an_unclaimed_invocation_ends_its_attempt_overloaded_while_its_op_has_a_
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -657,7 +662,8 @@ async fn an_unclaimed_invocation_ends_its_attempt_overloaded_while_its_op_has_a_
                 call_id: fixture.call_id
             },
             FakeCall::Members {
-                op: fixture.op.clone()
+                op: fixture.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::Overloaded)),
         ]
@@ -690,7 +696,7 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -708,7 +714,8 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
                 call_id: fixture.call_id
             },
             FakeCall::Members {
-                op: fixture.op.clone()
+                op: fixture.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::NoResponders)),
         ]
@@ -723,7 +730,7 @@ async fn expired_with(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueExpiry
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -847,7 +854,7 @@ async fn an_unclaimed_invocation_ends_its_attempt_no_responders_without_a_live_r
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -861,7 +868,8 @@ async fn an_unclaimed_invocation_ends_its_attempt_no_responders_without_a_live_r
                 call_id: fixture.call_id
             },
             FakeCall::Members {
-                op: fixture.op.clone()
+                op: fixture.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::NoResponders)),
         ]
@@ -882,7 +890,7 @@ async fn an_unclaimed_invocation_past_the_deadline_leaves_the_outcome_to_the_dea
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -896,7 +904,8 @@ async fn an_unclaimed_invocation_past_the_deadline_leaves_the_outcome_to_the_dea
                 call_id: fixture.call_id
             },
             FakeCall::Members {
-                op: fixture.op.clone()
+                op: fixture.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::Overloaded)),
             FakeCall::AckExpired {
@@ -928,7 +937,7 @@ async fn the_queue_expiry_of_a_call_that_no_longer_exists_acknowledges_its_entry
         &crate::test_backend::unclaimed(),
         &gone,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -960,7 +969,7 @@ async fn a_queue_expiry_whose_invocation_moved_on_acknowledges_its_entry() {
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -986,7 +995,7 @@ async fn a_membership_the_node_cannot_read_leaves_the_entry_to_the_next_reaper()
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await;
@@ -1029,7 +1038,7 @@ async fn a_queue_expiry_of_a_record_whose_pinned_group_is_not_a_group_name_is_re
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await;
@@ -1069,7 +1078,7 @@ async fn a_queue_expiry_of_a_record_whose_op_is_not_an_op_id_is_refused() {
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await;
@@ -1113,7 +1122,7 @@ async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() 
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -1166,7 +1175,7 @@ async fn an_unclaimed_invocation_is_retried_at_the_time_the_injected_draw_gives(
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &A_QUARTER_SECOND,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -1206,7 +1215,7 @@ async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
         &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -1250,7 +1259,7 @@ mod arming {
             &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &retries,
         )
         .await
@@ -1281,7 +1290,7 @@ mod arming {
             &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &retries,
         )
         .await
@@ -1305,7 +1314,7 @@ mod arming {
             &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &retries,
         )
         .await;

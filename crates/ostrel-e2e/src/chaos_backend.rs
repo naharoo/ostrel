@@ -297,9 +297,9 @@ impl Backend for ChaosBackend {
         self.inner.deregister(reg_id).await
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
         self.gate("members").await?;
-        self.inner.members(op).await
+        self.inner.members(op, asker).await
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {

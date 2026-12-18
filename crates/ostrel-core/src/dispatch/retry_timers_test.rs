@@ -17,7 +17,7 @@ use crate::dispatch::mod_test::{first, group, housekeeping};
 use crate::node_clock::NodeClock;
 use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FakeCall, TransitionReply};
-use crate::test_support::{CallFixture, CallSettings, retrying};
+use crate::test_support::{CallFixture, CallSettings, asking_node, retrying};
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const YIELDS_BEFORE_GIVING_UP: usize = 10_000;
@@ -340,8 +340,14 @@ impl Node {
     }
 
     fn dispatcher(&self) -> Dispatcher<'_> {
-        Dispatcher::new(&self.fixture.backend, &self.clock, &housekeeping(), first())
-            .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
+        Dispatcher::new(
+            &self.fixture.backend,
+            &self.clock,
+            asking_node(),
+            &housekeeping(),
+            first(),
+        )
+        .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
     }
 
     async fn call(&self) -> DispatchableCall {
@@ -1025,11 +1031,17 @@ mod arming_by_a_dispatch {
     ) -> Result<Dispatched, DispatchError> {
         let call = DispatchableCall::of_record(fixture.call_id, &fixture.record().await)
             .expect("the test call is dispatchable");
-        Dispatcher::new(&fixture.backend, clock, &housekeeping(), first())
-            .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
-            .arming_retries_on(retries)
-            .dispatch(&call)
-            .await
+        Dispatcher::new(
+            &fixture.backend,
+            clock,
+            asking_node(),
+            &housekeeping(),
+            first(),
+        )
+        .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
+        .arming_retries_on(retries)
+        .dispatch(&call)
+        .await
     }
 
     #[tokio::test]

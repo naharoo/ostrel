@@ -22,8 +22,8 @@ use crate::node_clock::NodeClock;
 use crate::retry_decision::BackoffDraw;
 use crate::test_backend::{FakeBackend, FakeCall};
 use crate::test_support::{
-    CREATE, CallSettings, ORDERS_CONTRACT, at_least_once, backend_clock, config, local_clock,
-    new_call, op, orders_revision, retrying, synced_revisions,
+    CREATE, CallSettings, ORDERS_CONTRACT, asking_node, at_least_once, backend_clock, config,
+    local_clock, new_call, op, orders_revision, retrying, synced_revisions,
 };
 use ostrel_backend::types::{CallState, ExpiryId};
 
@@ -39,6 +39,8 @@ fn member(group: &str, live_registrations: u32) -> GroupInfo {
         live_registrations,
         advertised_credits: 4,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -97,6 +99,7 @@ impl Fixture {
         Dispatcher::new(
             &self.backend,
             &self.clock,
+            asking_node(),
             &config().housekeeping,
             GroupDraw { below: &|_bound| 0 },
         )
@@ -1210,7 +1213,7 @@ async fn the_queue_expiry_of_a_branch_looks_only_at_the_group_of_that_branch() {
         &crate::test_backend::unclaimed(),
         &queued,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -1667,7 +1670,7 @@ mod arming {
             &crate::test_backend::unclaimed(),
             &queued,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &retries,
         )
         .await

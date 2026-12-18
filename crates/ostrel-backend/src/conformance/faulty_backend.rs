@@ -200,8 +200,8 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.deregister(reg_id)).await
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        self.deliver(|| self.inner.members(op)).await
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        self.deliver(|| self.inner.members(op, asker)).await
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {

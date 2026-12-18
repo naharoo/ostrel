@@ -11,7 +11,9 @@ use ostrel_proto::identifiers::{OpId, RegId, Ts};
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{CREATE, backend_clock, group, local_clock, op, until_waiting_on};
+use crate::test_support::{
+    CREATE, asking_node, backend_clock, group, local_clock, op, until_waiting_on,
+};
 
 /// A node that keeps its lease, with the Backend clock its lease is measured against.
 struct Fixture {
@@ -365,7 +367,7 @@ async fn the_registrations_of_a_lost_node_are_left_to_their_own_leases() {
     assert_eq!(
         fixture
             .backend
-            .members(&op(CREATE))
+            .members(&op(CREATE), &asking_node())
             .await
             .expect("the fake Backend answers the membership"),
         vec![GroupInfo {
@@ -373,6 +375,8 @@ async fn the_registrations_of_a_lost_node_are_left_to_their_own_leases() {
             live_registrations: 1,
             advertised_credits: 1,
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         }]
     );
     assert_eq!(

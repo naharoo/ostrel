@@ -8,7 +8,7 @@ use ostrel_proto::identifiers::{NodeId, OpId, RegId};
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{CREATE, backend_clock};
+use crate::test_support::{CREATE, asking_node, backend_clock};
 
 const SESSION: &str = "session-orders-1";
 
@@ -64,7 +64,10 @@ async fn a_live_registration_is_removed_and_the_removed_registration_is_answered
 
     assert_eq!(removed, Some(held));
     assert_eq!(deregistered(&backend.take_calls()), vec![reg_id]);
-    assert_eq!(backend.members(&op(CREATE)).await.unwrap(), Vec::new());
+    assert_eq!(
+        backend.members(&op(CREATE), &asking_node()).await.unwrap(),
+        Vec::new()
+    );
 }
 
 #[tokio::test]
@@ -171,7 +174,14 @@ async fn a_backend_that_did_not_take_the_removal_fails_it_and_the_registration_s
         matches!(error, BackendError::NotExecuted { .. }),
         "{error:?}"
     );
-    assert_eq!(backend.members(&op(CREATE)).await.unwrap().len(), 1);
+    assert_eq!(
+        backend
+            .members(&op(CREATE), &asking_node())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -190,5 +200,12 @@ async fn a_backend_that_did_not_answer_the_listing_fails_the_removal_and_deregis
         "{error:?}"
     );
     assert_eq!(deregistered(&backend.take_calls()), Vec::new());
-    assert_eq!(backend.members(&op(CREATE)).await.unwrap().len(), 1);
+    assert_eq!(
+        backend
+            .members(&op(CREATE), &asking_node())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }
