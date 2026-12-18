@@ -19,7 +19,7 @@ The third part of the row, tokenless callers behind one proxy sharing the proxy 
 
 ## Consequences
 
-A holder of a user token can no longer take every place of a gRPC listener. A user token's verification runs twice for an `Invoke` or an `Attach` that carries one (once for the cap, once in the admission), 24 to 52 microseconds each with the key set cached ([ADR 0647](0647-an-http-calls-tokens-are-verified-twice-and-stay-so.md)); a call with no user token pays nothing. A user who legitimately needs more than 64 concurrent calls through one user token needs the key that is not yet built.
+A holder of a user token can no longer take every stream slot of a gRPC listener. A user token's verification runs twice for an `Invoke` or an `Attach` that carries one (once for the cap, once in the admission), 24 to 52 microseconds each with the key set cached ([ADR 0647](0647-an-http-calls-tokens-are-verified-twice-and-stay-so.md)); a call with no user token pays nothing. A user who legitimately needs more than 64 concurrent calls through one user token needs the key that is not yet built.
 
 ## Alternatives considered
 
