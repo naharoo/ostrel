@@ -286,6 +286,28 @@ F440 an older invocation the registration may not claim does not hold the step: 
 
 F441 a call the registration is kept from is only dispatched: one the registration's Session avoids for a second, and one that prefers labels the registration lacks for its wait, are answered `KeptFromTheRegistration`; a registration that carries the preferred labels is claimed for.
 
-F442 a step that cannot be meant is `Invalid` and writes nothing: a Broadcast, the unassigned queue, a group that is not the registration's, an op the registration does not serve, a queue expiry beyond Backend time and a lease of no time.
+F442 a step that cannot be meant is `Invalid` and writes nothing: a Broadcast target, a Broadcast call, the unassigned queue, a group that is not the registration's, an op the registration does not serve, a queue expiry beyond Backend time and a lease of no time.
 
 F443 parallel steps for one group hold its limit exactly: of twenty parallel steps under a `group_max_in_flight` of three, exactly three claim and the rest only dispatch, answered `GroupAtLimit`.
+
+F444 an older invocation of any op the registration serves holds the step: a registration of two ops is held by an older invocation of the other op, answered `OlderInvocationWaits`, as the claim path would take it first; a registration that does not serve that op is not.
+
+F445 an older invocation that is held back by preferred labels the registration lacks, by a group without room for its own call, or by its queue expiry having come, does not hold the step.
+
+F446 a call whose queue expiry has come is only dispatched, answered `QueueExpired`, and left queued for its `Queue` reaper, which a claim does not take it from; one microsecond before its expiry it is claimed.
+
+F447 a group or an op the registration does not have is `Invalid` and writes nothing whatever the call or the registration is in: a waiting call, a registration held by another Session, a registration whose lease has ended.
+
+F448 a claim id used by `claim_invocations` is a `Conflict` for `dispatch_and_claim`, and one used by `dispatch_and_claim` is a `Conflict` for `claim_invocations`; neither writes anything.
+
+F449 a step sent again is validated before it is recognised: a queue expiry or preference wait the Backend cannot represent, or a lease of no time, is `Invalid` also as a repeat of a claimed step.
+
+F450 a step sent again after its attempt completed is answered the claim, `Made::Replay`, without the call's outcome.
+
+F451 a step sent again is answered by what it did: a degrade is not remembered, so its repeat is stale and its claim id is free for another call; a claimed step answers `Made::Replay` any number of times and uses one credit, until the replay window ends.
+
+F452 two identical steps at once claim once, one answered as new and the other as found made, and a step executed twice, as after a lost reply, uses one credit and makes one attempt.
+
+F453 where two refusals hold, the earlier in the documented order answers: `CallNotAdmitted`, `RegistrationNotLive`, `NoCredits`, `GroupAtLimit`, `QueueExpired`, `KeptFromTheRegistration`, `OlderInvocationWaits`, each adjacent pair.
+
+F454 a check that reaches the claim's pass bound only dispatches and loses no call: behind exactly the bound of invocations the registration is kept from the step claims, behind one more it is answered `OlderInvocationWaits`, and the claim path with its continuation reaches the call.

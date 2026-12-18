@@ -1,6 +1,6 @@
 # 0702. A call is dispatched and claimed for a local registration in one Backend step that never jumps a queue
 
-- Status: Accepted
+- Status: Accepted. Amended by [0709](0709-the-combined-step-follows-the-claims-rules-for-every-op-every-path-and-every-repeat.md)
 - Date: 2026-12-18
 
 ## Context
