@@ -67,8 +67,8 @@ impl AdmitSpans {
     }
 
     /// Hands the sink the span of a re-attach of `party` to the call of `record`, which started at `start` and
-    /// answered at `finished`. A re-attach sends no trace context, so its span starts a trace of its own,
-    /// sampled at the node's ratio, and links to the call span of the call it joined.
+    /// answered at `finished`. The node does not read the context a re-attach names, so its span starts a trace of
+    /// its own, sampled at the node's ratio, and links to the call span of the call it joined.
     pub(crate) fn reattached(
         &self,
         draw: &SpanIdDraw<'_>,
