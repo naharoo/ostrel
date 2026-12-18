@@ -43,6 +43,9 @@ pub enum NotClaimed {
     NoCredits,
     /// The call's policy leaves the registration's group no room for one more attempt of the op.
     GroupAtLimit,
+    /// The call's queue expiry has come already: a claim does not take such an invocation, it stays queued for
+    /// the `Queue` reaper.
+    QueueExpired,
     /// The invocation is one the registration is kept from for now: its Session is the one the previous attempt
     /// ran on, or it prefers instance labels the registration does not carry.
     KeptFromTheRegistration,

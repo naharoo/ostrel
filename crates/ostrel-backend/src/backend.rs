@@ -132,12 +132,14 @@ pub trait Backend: Send + Sync + 'static {
     ///
     /// It claims only while all hold, decided inside the step on the state it reads: the call is `ADMITTED`, the
     /// registration is live for the Session named, it has a free credit, its group has room under the call's
-    /// limit, the invocation is not one the registration is kept from, and no older invocation the registration
-    /// may claim waits in the group's queue or the unassigned queue, so nothing jumps a queue. Otherwise it
-    /// applies a plain `dispatch` and says why in [`DispatchedClaim::Dispatched`]. A target that is not a
-    /// unicast call's own group, a group that is not the registration's, a queue expiry the Backend cannot
-    /// represent or a lease it cannot represent is `Invalid` and writes nothing; a claim id reused for another
-    /// claim is a `Conflict`.
+    /// limit, the call's queue expiry has not come, the invocation is not one the registration is kept from, and no
+    /// older invocation the registration may claim, of any op it serves, waits in the group's queue or the
+    /// unassigned queue, so nothing jumps a queue. Otherwise it applies a plain `dispatch` and says why in
+    /// [`DispatchedClaim::Dispatched`]. A target that is not a unicast call's own group, a group or an op that
+    /// is not the registration's (whenever the Backend still holds the registration, whatever the call's state),
+    /// a queue expiry the Backend cannot represent or a lease it cannot represent is `Invalid` and writes
+    /// nothing, also as a repeat; a claim id that was used by `claim_invocations`, or for another claim, is a
+    /// `Conflict`. A repeat of a claimed step answers the invocation as found made, whatever became of the call.
     async fn dispatch_and_claim(
         &self,
         call: &CallId,

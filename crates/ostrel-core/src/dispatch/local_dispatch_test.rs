@@ -222,6 +222,7 @@ async fn a_call_is_queued_as_a_plain_dispatch_for_each_reason_the_combined_step_
         NotClaimed::RegistrationNotLive,
         NotClaimed::NoCredits,
         NotClaimed::GroupAtLimit,
+        NotClaimed::QueueExpired,
         NotClaimed::KeptFromTheRegistration,
         NotClaimed::OlderInvocationWaits,
     ] {
