@@ -2,7 +2,7 @@ use ostrel_proto::identifiers::NodeId;
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::samples::new_call;
-use super::samples::{claim_request, group, op, registration, session};
+use super::samples::{claim_request, group, nobody, op, registration, session};
 use super::scenarios::{GROUP, call_outcome, ok_result, queued_call, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::Backend;
@@ -48,7 +48,7 @@ pub async fn f470_an_attempt_in_flight_of_a_registration_that_was_deregistered_s
         "the call ends with the result the attempt gave, not as a lost responder"
     );
     assert_eq!(
-        backend.members(&running.call.op).await?,
+        backend.members(&running.call.op, &nobody()).await?,
         Vec::new(),
         "the removed registration is no member of its op"
     );
