@@ -247,6 +247,32 @@ async fn a_call_of_any_backend_method_the_interference_holds_never_answers() {
     assert_held!("grant", |backend| backend.grant(&stream, 1, 1));
     assert_held!("dispatch", |backend| backend
         .dispatch(&call_id, dispatch_spec()));
+    assert_held!("dispatch_and_claim", |backend| backend.dispatch_and_claim(
+        &call_id,
+        dispatch_spec(),
+        ostrel_backend::types::LocalClaim {
+            claim_id: ClaimId::generate(),
+            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            session_id: ostrel_backend::types::SessionId::try_from("session-1")
+                .expect("a session id"),
+            node_id: NodeId::generate(),
+            lease_ttl: Duration::from_secs(30),
+        }
+    ));
+}
+
+#[tokio::test]
+async fn the_methods_a_scenario_can_hold_are_exactly_the_methods_of_the_backend_port() {
+    let mut of_the_port: Vec<&str> = ostrel_backend::conformance::call_every_method(&memory())
+        .await
+        .iter()
+        .map(|called| called.method)
+        .collect();
+    let mut holdable = crate::interference::HOLDABLE_METHODS.to_vec();
+    of_the_port.sort_unstable();
+    holdable.sort_unstable();
+
+    assert_eq!(holdable, of_the_port);
 }
 
 #[tokio::test]
