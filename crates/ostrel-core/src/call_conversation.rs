@@ -234,13 +234,15 @@ async fn converse<L: PartyLink>(
         given: Given::of(branches),
         feed: Feed::of(progress),
     };
-    let (watch, mut opening) =
+    let (watch, mut opening, first_poll) =
         match open_watch_while_reading(seams, &attachment, &mut sent, link).await {
             Ok(opening) => opening,
             Err(over) => return over,
         };
     let mut watch = marked(seams, attachment.call_id(), watch);
-    let mut poll_due = None;
+    let mut poll_due = opening
+        .is_some()
+        .then(|| poll_wait.sleep(first_poll));
     let initial = stream_poll.forward(link, Cause::Woken);
     if let Open::No = initial.await {
         return Over::PartyLeft;
@@ -329,7 +331,7 @@ async fn answer<L: PartyLink>(
 /// that is already there. It answers when the first read has, with the watch if it opened by then and otherwise
 /// with the opening still to finish, and a call that is not over is not held for it: its poll reads it
 /// meanwhile, and the read the opening makes when it ends closes the window between the first read and the open
-/// watch.
+/// watch. The third part is the wait the first read asked for.
 async fn open_watch_while_reading<L: PartyLink>(
     seams: Seams<'_>,
     attachment: &Attachment,
@@ -339,6 +341,7 @@ async fn open_watch_while_reading<L: PartyLink>(
     (
         CallWatch,
         Option<Pin<Box<dyn Future<Output = CallWatch> + Send>>>,
+        Duration,
     ),
     Over,
 > {
@@ -351,9 +354,13 @@ async fn open_watch_while_reading<L: PartyLink>(
             watch = &mut opening, if opened.is_none() => opened = Some(watch),
             read = &mut reading => return match read {
                 Read::Over(over) => Err(over),
-                Read::Again { .. } => Ok(match opened {
-                    Some(watch) => (watch, None),
-                    None => (CallWatch::unwatched(attachment.call_id()), Some(opening)),
+                Read::Again { after } => Ok(match opened {
+                    Some(watch) => (watch, None, after),
+                    None => (
+                        CallWatch::unwatched(attachment.call_id()),
+                        Some(opening),
+                        after,
+                    ),
                 }),
             },
         }
