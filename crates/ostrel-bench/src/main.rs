@@ -221,7 +221,7 @@ async fn in_process_costs(name: &str) -> Result<Vec<Row>, BenchError> {
             )?;
             waiter_pass::waiter_passes(redis.url()).await
         }
-        _herd => herd::queue_wake_herd(redis.url()).await,
+        _herd => herd::queue_wake_herd(&redis).await,
     }?;
     Ok(rows)
 }

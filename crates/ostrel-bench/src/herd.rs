@@ -19,8 +19,11 @@ use tokio::task::{AbortHandle, JoinHandle};
 use crate::costs::{backend_on, claim_of, parsed, queue_for, registration_of, unassigned_for};
 use crate::rig::BenchError;
 use ostrel_backend_redis::RedisBackend;
+use ostrel_bench::command_stats::CommandStats;
+use ostrel_bench::decomposition::{CpuMicros, parse_redis_cpu, section_of};
 use ostrel_bench::samples::{Row, summarize};
 use ostrel_bench::wake_round::WakeRound;
+use ostrel_e2e::redis::Redis;
 
 pub(crate) const REGISTRATIONS: [usize; 3] = [10, 100, 1_000];
 /// Invocations queued ahead that no registration of the group may take, which every claim passes over, and the
@@ -37,7 +40,7 @@ const QUIET: Duration = Duration::from_millis(500);
 /// With nothing takeable enqueued after the backlog: its sizes (under, over and far over what a claim reads in a
 /// script), the registrations measured behind each, and the intervals each is watched.
 const BACKLOGS_WITHOUT_ENQUEUES: [usize; 3] = [100, 300, 1_000];
-const REGISTRATIONS_WITHOUT_ENQUEUES: [usize; 3] = [1, 10, 100];
+const REGISTRATIONS_WITHOUT_ENQUEUES: [usize; 4] = [1, 2, 10, 100];
 const WATCHED_INTERVALS: usize = 10;
 
 struct LongWatch {
@@ -49,7 +52,7 @@ struct LongWatch {
 /// One watch of ten-second intervals, over two minutes, of the smallest backlog a claim cannot read in a script.
 const LONG_WATCH: LongWatch = LongWatch {
     backlog: 300,
-    registrations: 1,
+    registrations: 10,
     intervals: 12,
 };
 
@@ -297,7 +300,8 @@ async fn settle(reports: &mut mpsc::UnboundedReceiver<Report>) -> Result<Round, 
 /// the one before had gone as far as it goes: the time from the enqueue until some claim took the invocation, the
 /// claim scripts the wake ran for it and the time they took in all. A wake that does not settle within the bound
 /// is said so with what it ran, and its configuration measures no more.
-pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
+pub(crate) async fn queue_wake_herd(redis: &Redis) -> Result<Vec<Row>, BenchError> {
+    let url = redis.url();
     let mut rows = Vec::new();
     let runs = REGISTRATIONS
         .into_iter()
@@ -364,7 +368,7 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
             None,
         )?);
     }
-    queue_wake_without_enqueues(url).await?;
+    queue_wake_without_enqueues(redis).await?;
     Ok(rows)
 }
 
@@ -390,14 +394,15 @@ impl Start {
 /// enqueued: after one start, the claim scripts of each interval are counted, and the chains still running at the
 /// end.
 async fn watched(
-    url: &str,
+    redis: &Redis,
     registrations: usize,
     backlog: usize,
     start: Start,
     intervals: usize,
     interval: Duration,
 ) -> Result<(), BenchError> {
-    let mut herd = Herd::start(url, registrations, backlog).await?;
+    let mut herd = Herd::start(redis.url(), registrations, backlog).await?;
+    let before = scripts_of(redis).await?;
     match start {
         Start::FirstClaim => herd.kick()?,
         Start::EnqueueForAnotherGroup => herd.enqueue_for_another_group().await?,
@@ -416,24 +421,70 @@ async fn watched(
         }
         per_interval.push(round.claims() - before);
     }
+    let ran = scripts_of(redis).await?.since(&before)?;
     herd.stop();
     writeln!(
         std::io::stdout(),
-        "queue wake, nothing takeable enqueued, {backlog} passed-over invocations, {registrations} registrations, started by {}: claim scripts in each {} s {per_interval:?}, {} chains begun, {} running at the end",
+        "queue wake, nothing takeable enqueued, {backlog} passed-over invocations, {registrations} registrations, started by {}: claim scripts in each {} s {per_interval:?}, {} chains begun, {} running at the end; Redis ran {} scripts for {} ms of script time and used {} ms of CPU in {} s",
         start.describe(),
         interval.as_secs(),
         round.chains(),
-        round.open_chains()
+        round.open_chains(),
+        ran.calls,
+        ran.script_micros / 1_000,
+        ran.cpu_micros / 1_000,
+        (interval * u32::try_from(intervals)?).as_secs()
     )?;
     Ok(())
 }
 
-async fn queue_wake_without_enqueues(url: &str) -> Result<(), BenchError> {
+/// What Redis itself counted: the scripts it ran, the microseconds they took, and its CPU.
+struct Scripts {
+    commands: CommandStats,
+    cpu: CpuMicros,
+}
+
+struct ScriptsRan {
+    calls: u64,
+    script_micros: u64,
+    cpu_micros: u64,
+}
+
+impl Scripts {
+    fn since(&self, earlier: &Self) -> Result<ScriptsRan, BenchError> {
+        let ran = self.commands.since(&earlier.commands)?;
+        let (calls, script_micros) = ran
+            .iter()
+            .filter(|(name, _stat)| matches!(*name, "eval" | "evalsha" | "fcall"))
+            .fold((0, 0), |(calls, micros), (_name, stat)| {
+                (calls + stat.calls, micros + stat.usec)
+            });
+        Ok(ScriptsRan {
+            calls,
+            script_micros,
+            cpu_micros: self.cpu.since(earlier.cpu)?.total(),
+        })
+    }
+}
+
+async fn scripts_of(redis: &Redis) -> Result<Scripts, BenchError> {
+    let report = redis.info("everything").await?;
+    let section = |name: &str| {
+        section_of(&report, name)
+            .ok_or_else(|| format!("the INFO report of Redis has no {name} section"))
+    };
+    Ok(Scripts {
+        commands: CommandStats::parse(&section("Commandstats")?)?,
+        cpu: parse_redis_cpu(&section("CPU")?)?,
+    })
+}
+
+async fn queue_wake_without_enqueues(redis: &Redis) -> Result<(), BenchError> {
     for backlog in BACKLOGS_WITHOUT_ENQUEUES {
         for registrations in REGISTRATIONS_WITHOUT_ENQUEUES {
             for start in [Start::FirstClaim, Start::EnqueueForAnotherGroup] {
                 watched(
-                    url,
+                    redis,
                     registrations,
                     backlog,
                     start,
@@ -445,7 +496,7 @@ async fn queue_wake_without_enqueues(url: &str) -> Result<(), BenchError> {
         }
     }
     watched(
-        url,
+        redis,
         LONG_WATCH.registrations,
         LONG_WATCH.backlog,
         Start::FirstClaim,
