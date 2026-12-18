@@ -1170,7 +1170,7 @@ mod reference {
             "call-running",
             &[
                 "[list] The cause of a lost lease in brackets is not shown; the progress bar and the deadline bar are text (\"Deadline in 7 s\") or absent until the Handler reports progress.",
-                "[decided] The attempts are a list with no time axis.",
+                "[NEW] The attempts are drawn on a time axis of SVG shapes from admission to the deadline (to the end of the last attempt on a finished call), without the reference's `#n` text in each bar or its tick labels (admitted, now, deadline); a bar's number and outcome are its title, and the list below says the same.",
                 "[NEW] The status strip does not say \"Attempt 2 of up to 4\" or the group; the Attempts panel says \"1 · 0 retries · 0 redeliveries\".",
                 "[NEW] An attempt shows its client and group where the reference shows the instance and the node by pod name; the instance label appears when the registration has one.",
                 "[NEW] The Payloads panel is \"Reveal\", naming the role it needs; it does not say that an op is not inspectable (the route says so on the reveal, in place).",
@@ -1180,7 +1180,7 @@ mod reference {
             "call-done",
             &[
                 "[list] Reveal request is not offered on a finished call (§27.5), only Reveal result.",
-                "[decided] The attempts are a list with no time axis.",
+                "[NEW] The attempts are drawn on a time axis of SVG shapes from admission to the deadline (to the end of the last attempt on a finished call), without the reference's `#n` text in each bar or its tick labels (admitted, now, deadline); a bar's number and outcome are its title, and the list below says the same.",
                 "[NEW] No \"took 2.7 s\" durations, no \"retry 1 scheduled after 1.84 s backoff\" or \"a different Responder\" lines, no \"Pinned group\" row and no \"look up\" link beside the idempotency key.",
             ],
         ),

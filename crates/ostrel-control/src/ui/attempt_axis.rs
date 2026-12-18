@@ -10,6 +10,7 @@ pub(super) struct AttemptBar {
     pub(super) x: String,
     pub(super) width: String,
     pub(super) y: usize,
+    pub(super) height: usize,
     pub(super) title: String,
 }
 
@@ -63,6 +64,7 @@ impl J {
                     x: percent(left),
                     width: percent(width),
                     y: row * (ROW + GAP),
+                    height: ROW,
                     title: attempt.axis_title(ended - claimed),
                 }
             })
@@ -93,7 +95,7 @@ impl J {
     }
 
     fn axis_title(&self, took: i128) -> String {
-        let took = span_text(i64::try_from(took).unwrap_or(i64::MAX));
+        let took = span_text(i64::try_from(took.max(0)).unwrap_or(i64::MAX));
         let number = self.n("attempt");
         if self.has("outcome") {
             format!(

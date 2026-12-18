@@ -393,6 +393,10 @@ progress::-moz-progress-bar { background: var(--info-solid); border-radius: 99px
 .tl-now { position: absolute; top: 0; bottom: -4px; left: var(--l); border-left: 2px dashed var(--accent); }
 .tl-ticks { position: relative; display: flex; justify-content: space-between; margin-top: 4px; font: 11px/1.4 var(--font-mono); color: var(--text-muted); }
 .tl-tick-now { position: absolute; left: var(--l); transform: translateX(-50%); color: var(--accent); font-weight: 700; }
+.axis { display: block; margin-bottom: var(--sp-3); border-bottom: 1px solid var(--border-strong); }
+.axis-bar { fill: var(--text-muted); }
+.axis-ok { fill: var(--ok-solid); } .axis-bad { fill: var(--bad-solid); } .axis-warn { fill: var(--warn-solid); } .axis-live { fill: var(--info-solid); }
+.axis-now { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
 .timeline { display: grid; gap: var(--sp-3); }
 .att { position: relative; padding: var(--sp-3) var(--sp-4); border: 1px solid var(--border); border-left: 4px solid var(--att-c, var(--border-strong)); border-radius: var(--radius); background: var(--surface); }
 .att-ok { --att-c: var(--ok-solid); } .att-bad { --att-c: var(--bad-solid); } .att-warn { --att-c: var(--warn-solid); } .att-live { --att-c: var(--info-solid); border-left-style: dashed; }

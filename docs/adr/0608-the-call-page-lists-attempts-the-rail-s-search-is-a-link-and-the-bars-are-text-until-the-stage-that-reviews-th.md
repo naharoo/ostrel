@@ -1,6 +1,6 @@
 # 0608. The call page lists attempts, the rail's search is a link, and the bars are text until the stage that reviews the pages against the reference
 
-- Status: Accepted
+- Status: Accepted. Amended by [0747](0747-the-call-page-draws-its-attempts-on-a-time-axis-of-svg-shapes.md)
 - Date: 2026-12-17
 
 ## Context

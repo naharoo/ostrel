@@ -16,7 +16,7 @@ fn call(deadline_seconds: i64) -> J {
     )
 }
 
-fn branch(attempts: Vec<Value>, now_seconds: i64) -> J {
+fn branch(attempts: &[Value], now_seconds: i64) -> J {
     J::new(json!({"attempts": attempts}), at(now_seconds))
 }
 
@@ -44,7 +44,7 @@ fn shape(axis: &AttemptAxis) -> Vec<(String, String, String, usize)> {
 fn the_attempts_of_a_running_call_are_bars_from_admission_to_the_deadline_with_now_marked() {
     let attempts = vec![ended(1, 0, 8, "RESPONDER_LOST"), running(2, 8)];
 
-    let axis = branch(attempts, 16).attempt_axis(&call(30), false);
+    let axis = branch(&attempts, 16).attempt_axis(&call(30), false);
 
     assert_eq!(
         shape(&axis),
@@ -66,7 +66,7 @@ fn the_attempts_of_a_running_call_are_bars_from_admission_to_the_deadline_with_n
 fn a_finished_call_ends_its_axis_at_the_end_of_its_last_attempt_and_marks_no_now() {
     let attempts = vec![ended(1, 0, 5, "RESPONDER_LOST"), ended(2, 5, 20, "OK")];
 
-    let axis = branch(attempts, 3_600).attempt_axis(&call(30), true);
+    let axis = branch(&attempts, 3_600).attempt_axis(&call(30), true);
 
     assert_eq!(
         shape(&axis),
@@ -82,7 +82,7 @@ fn a_finished_call_ends_its_axis_at_the_end_of_its_last_attempt_and_marks_no_now
 fn a_call_past_its_deadline_that_still_runs_extends_the_axis_to_now() {
     let attempts = vec![running(1, 10)];
 
-    let axis = branch(attempts, 60).attempt_axis(&call(30), false);
+    let axis = branch(&attempts, 60).attempt_axis(&call(30), false);
 
     assert_eq!(
         shape(&axis),
@@ -101,7 +101,7 @@ fn every_tone_of_an_outcome_is_the_tone_of_its_badge() {
         ended(5, 4, 5, "NOT_A_CODE"),
     ];
 
-    let axis = branch(attempts, 6).attempt_axis(&call(30), true);
+    let axis = branch(&attempts, 6).attempt_axis(&call(30), true);
 
     assert_eq!(
         axis.bars
@@ -116,7 +116,7 @@ fn every_tone_of_an_outcome_is_the_tone_of_its_badge() {
 fn a_bar_is_never_narrower_than_half_a_percent_and_never_leaves_the_axis() {
     let attempts = vec![ended(1, 0, 0, "OK"), ended(2, 30, 30, "OK")];
 
-    let axis = branch(attempts, 30).attempt_axis(&call(30), false);
+    let axis = branch(&attempts, 30).attempt_axis(&call(30), false);
 
     assert_eq!(
         shape(&axis),
@@ -131,7 +131,7 @@ fn a_bar_is_never_narrower_than_half_a_percent_and_never_leaves_the_axis() {
 fn an_attempt_claimed_before_the_admission_or_ended_after_the_axis_is_cut_to_it() {
     let attempts = vec![ended(1, -5, 4, "OK"), ended(2, 28, 90, "OK")];
 
-    let axis = branch(attempts, 29).attempt_axis(&call(30), false);
+    let axis = branch(&attempts, 29).attempt_axis(&call(30), false);
 
     assert_eq!(
         shape(&axis),
@@ -146,7 +146,7 @@ fn an_attempt_claimed_before_the_admission_or_ended_after_the_axis_is_cut_to_it(
 fn a_call_admitted_at_its_deadline_has_an_axis_of_a_microsecond_and_divides_by_nothing() {
     let attempts = vec![running(1, 0)];
 
-    let axis = branch(attempts, 0).attempt_axis(&call(0), false);
+    let axis = branch(&attempts, 0).attempt_axis(&call(0), false);
 
     assert_eq!(
         shape(&axis),
@@ -156,9 +156,9 @@ fn a_call_admitted_at_its_deadline_has_an_axis_of_a_microsecond_and_divides_by_n
 
 #[test]
 fn a_branch_that_no_responder_claimed_has_no_bar() {
-    let axis = branch(Vec::new(), 5).attempt_axis(&call(30), false);
+    let axis = branch(&[], 5).attempt_axis(&call(30), false);
 
-    assert!(axis.bars.is_empty());
+    assert_eq!(axis.bars, []);
     assert_eq!(axis.height, 0);
 }
 
@@ -166,7 +166,7 @@ fn a_branch_that_no_responder_claimed_has_no_bar() {
 fn each_bar_says_in_its_title_which_attempt_it_is_how_it_ended_and_how_long_it_took() {
     let attempts = vec![ended(1, 0, 8, "RESPONDER_LOST"), running(2, 8)];
 
-    let axis = branch(attempts, 16).attempt_axis(&call(30), false);
+    let axis = branch(&attempts, 16).attempt_axis(&call(30), false);
 
     assert_eq!(
         axis.bars
@@ -184,7 +184,7 @@ fn each_bar_says_in_its_title_which_attempt_it_is_how_it_ended_and_how_long_it_t
 fn an_attempt_a_node_claimed_after_the_instant_the_page_was_read_took_no_time() {
     let attempts = vec![running(1, 20)];
 
-    let axis = branch(attempts, 10).attempt_axis(&call(30), false);
+    let axis = branch(&attempts, 10).attempt_axis(&call(30), false);
 
     assert_eq!(
         axis.bars

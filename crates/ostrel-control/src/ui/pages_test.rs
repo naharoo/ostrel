@@ -366,7 +366,8 @@ async fn a_finished_unary_call_shows_its_outcome_its_attempts_and_facts_and_neve
 }
 
 #[tokio::test]
-async fn a_finished_unary_call_draws_its_attempt_on_a_time_axis_of_shapes_with_no_style_and_keeps_the_list() {
+async fn a_finished_unary_call_draws_its_attempt_on_a_time_axis_of_shapes_with_no_style_and_keeps_the_list()
+ {
     let page = viewer_page(&format!("/ui/calls/{CALL}")).await;
 
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
