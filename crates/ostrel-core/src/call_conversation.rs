@@ -240,9 +240,7 @@ async fn converse<L: PartyLink>(
             Err(over) => return over,
         };
     let mut watch = marked(seams, attachment.call_id(), watch);
-    let mut poll_due = opening
-        .is_some()
-        .then(|| poll_wait.sleep(first_poll));
+    let mut poll_due = opening.is_some().then(|| poll_wait.sleep(first_poll));
     let initial = stream_poll.forward(link, Cause::Woken);
     if let Open::No = initial.await {
         return Over::PartyLeft;

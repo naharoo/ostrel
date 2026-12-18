@@ -301,9 +301,8 @@ const DRAIN_TIMEOUT_NO_WAIT_REACHES: Duration = Duration::from_hours(1);
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_whose_drain_outlasts_its_lease_is_alive_to_the_cluster_after_the_clock_has_passed_the_lease()
 -> Test {
-    let mut options = crate::support::with_tokens_out_of_reach_of_the_clock(
-        crate::support::on_a_manual_clock(2),
-    );
+    let mut options =
+        crate::support::with_tokens_out_of_reach_of_the_clock(crate::support::on_a_manual_clock(2));
     options.timing.drain_timeout = DRAIN_TIMEOUT_NO_WAIT_REACHES;
     let cluster = cluster_with(options).await?;
     let id_of =

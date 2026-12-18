@@ -761,13 +761,12 @@ async fn starting(
             }
         })
         .await;
-    let ended = match ended_before_ready {
-        Some(ended) => ended,
-        None => {
-            start.ready();
-            tracing::info!(%node_id, "this node is ready");
-            housekeeping.alongside(ending).await
-        }
+    let ended = if let Some(ended) = ended_before_ready {
+        ended
+    } else {
+        start.ready();
+        tracing::info!(%node_id, "this node is ready");
+        housekeeping.alongside(ending).await
     };
     warming.stop().await;
     let drain_timeout = config.node.drain_timeout.as_duration();

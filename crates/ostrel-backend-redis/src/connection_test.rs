@@ -92,9 +92,9 @@ mod keepalive {
     /// change of the adapter's constant fails the test that reads the kernel's timer.
     const IDLE: Duration = Duration::from_secs(30);
 
-    /// How much of the idle time a socket may have used by the time its timer is read: the read follows the
-    /// connection by the commands of a test, which take milliseconds.
-    const USED: Duration = Duration::from_secs(5);
+    /// What a socket's timer must still have left a moment after the socket was set: the idle time less the few
+    /// seconds the commands of a test could take, which are milliseconds.
+    const LEFT_AT_LEAST: Duration = Duration::from_secs(25);
 
     /// What the kernel lists of a socket's timer: its kind, and the time left on it (`/proc/net/tcp` writes it in
     /// hundredths of a second).
@@ -107,7 +107,7 @@ mod keepalive {
         /// Whether the timer is the keepalive's, armed for the idle time the adapter asks for: at most the idle
         /// time, never more, and not much less a moment after the socket was set.
         pub(super) fn is_keepalive_armed_for_the_idle_time(&self) -> bool {
-            self.kind == KEEPALIVE_TIMER && self.left <= IDLE && self.left > IDLE - USED
+            self.kind == KEEPALIVE_TIMER && self.left <= IDLE && self.left > LEFT_AT_LEAST
         }
     }
 

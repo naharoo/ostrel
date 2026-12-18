@@ -374,7 +374,9 @@ async fn until_answered_as(
             return Ok(last);
         }
         if Instant::now() >= deadline {
-            return Err(format!("{url} never answered {expected:?}, and last said {last:?}").into());
+            return Err(
+                format!("{url} never answered {expected:?}, and last said {last:?}").into(),
+            );
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

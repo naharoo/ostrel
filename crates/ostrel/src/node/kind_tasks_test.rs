@@ -663,7 +663,10 @@ async fn a_kind_given_up_while_the_node_waits_ends_it_with_that_kind_and_a_stop_
 
 #[test]
 fn an_ending_that_is_a_stop_is_a_node_that_ran_and_a_given_up_kind_is_the_abort_that_names_it() {
-    assert_eq!(Ending::Stopped.result().expect("a stop is a run"), Started::Ran);
+    assert_eq!(
+        Ending::Stopped.result().expect("a stop is a run"),
+        Started::Ran
+    );
     let aborted = Ending::GivenUp {
         kind: "sweeper:audit".to_owned(),
     }

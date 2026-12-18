@@ -200,7 +200,13 @@ mod sampling {
         let mut stacks = Vec::new();
         for (frames, count) in &report.data {
             samples += u64::try_from(*count).unwrap();
-            stacks.push(frames.frames.iter().map(|frame| frame.ip().addr()).collect());
+            stacks.push(
+                frames
+                    .frames
+                    .iter()
+                    .map(|frame| frame.ip().addr())
+                    .collect(),
+            );
         }
         (samples, stacks)
     }
