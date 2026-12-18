@@ -25,7 +25,7 @@ Redis is not deployed by Ostrel.
 | 7700 | default internal gRPC listener (also serves `/oauth2/token`, `/.well-known/*`) | Client auth |
 | 7710 | default public HTTP+SSE listener | per listener config |
 | 7790 | control port: Admin API, UI, MCP | Control auth |
-| 9090 | ops port: `/livez`, `/readyz`, `/metrics` | none (cluster-internal) |
+| 9090 | ops port: `/livez`, `/readyz`, `/metrics`, `/prestop?seconds=N` [SD] (answers 200 after N seconds, 0 to 60, on the node's clock, ready or not: what a pod's `preStop` hook asks, [ADR 0650](../adr/0650-the-ops-port-answers-prestop-after-the-wait-it-is-asked-for-so-a-prestop-hook-waits-on-every-kubernetes-version.md)) | none (cluster-internal) |
 
 Listener ports are fully configurable ([§7.4](07-configuration.md)); these are defaults used by `ostrel dev` and examples.
 
