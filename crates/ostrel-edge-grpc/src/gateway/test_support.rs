@@ -68,7 +68,7 @@ use crate::gateway::session::use_cases::{
     Register as RegisterUseCase, RenewSessionToken, ReopenQueueWatch, ResponderUseCases,
     Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
 };
-use crate::oauth::test_support::{NOW, at, client_auth};
+use ostrel_auth::oauth_fixture::{NOW, at, client_auth};
 use ostrel_core::call_use_cases::{
     AppendEnd, AppendItem, AttachToCall, CallUseCases, CancelUnruled, CountStreamItem,
     EndStreamViolating, GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel,
@@ -240,7 +240,7 @@ pub(crate) const USER: &str = CLIENT;
 fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
     let issuer = ostrel_config::TokenIssuer {
         name: "idp".to_owned(),
-        issuer: crate::oauth::test_support::ISSUER.to_owned(),
+        issuer: ostrel_auth::oauth_fixture::ISSUER.to_owned(),
         jwks_uri: None,
         audiences: vec!["ostrel-prod".to_owned()],
         algorithms: vec![ostrel_config::SigningAlgorithm::Es256],

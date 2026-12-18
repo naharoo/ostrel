@@ -20,11 +20,11 @@ use super::*;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 
 use crate::http_calls_support::Gate;
-use crate::oauth::test_support::{
+use crate::test_support::stalled_after;
+use ostrel_auth::oauth_fixture::{
     NOW, PARTNER, PARTNER_SEED, at, client_auth, client_auth_config, client_auth_replaying,
     expected_jwks, partner_assertion, partner_assertion_for,
 };
-use crate::test_support::stalled_after;
 
 const FORM: &str = "application/x-www-form-urlencoded";
 

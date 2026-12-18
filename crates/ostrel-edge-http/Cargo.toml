@@ -23,6 +23,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+ostrel-auth = { path = "../ostrel-auth", features = ["test-support"] }
 ring = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util"] }
 tower = { workspace = true, features = ["util"] }
