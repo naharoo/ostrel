@@ -1389,3 +1389,142 @@ async fn a_claim_that_passed_over_an_invocation_and_answered_no_wake_wakes_no_on
 
     assert_eq!(node.woken(), vec![]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_unfinished_claim_that_answers_the_wake_of_an_unfinished_claim_wakes_no_one() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::Unfinished);
+    let second = node.woken();
+    node.claim(R2, ClaimOutcome::Unfinished);
+    let third = node.woken();
+
+    assert_eq!((first, second, third), (ids(&[R1]), ids(&[R2]), vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_claims_that_go_on_from_a_wake_of_an_unfinished_claim_wake_no_one_either() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+
+    node.claim(R2, ClaimOutcome::Unfinished);
+    let after_its_first = node.woken();
+    node.claim(R2, ClaimOutcome::Unfinished);
+    let after_its_second = node.woken();
+
+    assert_eq!((after_its_first, after_its_second), (vec![], vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_claims_that_go_on_from_a_plain_wake_keep_waking_the_next_registration() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+
+    node.claim(R1, ClaimOutcome::Unfinished);
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::Unfinished);
+    let second = node.woken();
+
+    assert_eq!((first, second), (ids(&[R2]), ids(&[R3])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_that_took_something_under_the_wake_of_an_unfinished_claim_wakes_the_next_as_for_any_wake()
+ {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+
+    node.claim(R2, ClaimOutcome::Took(vec![op(CREATE)]));
+    let after_it_took = node.woken();
+    node.claim(R3, ClaimOutcome::Unfinished);
+    let after_the_next_stopped_at_the_bound = node.woken();
+
+    assert_eq!(
+        (after_it_took, after_the_next_stopped_at_the_bound),
+        (ids(&[R3]), ids(&[R1])),
+        "what it took is real work, so its wake is a plain one and the claim it feeds may wake the next"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_notification_after_an_unfinished_chain_starts_a_chain_that_wakes_the_next_again() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+    node.claim(R2, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), vec![]);
+
+    node.enqueue(CREATE, queue("eu"));
+    let chosen = node.woken();
+    node.claim(R3, ClaimOutcome::Unfinished);
+    let next = node.woken();
+
+    assert_eq!((chosen, next), (ids(&[R3]), ids(&[R1])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_backlog_no_registration_of_the_group_can_take_is_read_by_a_bounded_number_of_claims() {
+    const REGISTRATIONS: [&str; 4] = [R1, R2, R3, R4];
+    const CLAIMS_OF_A_CHAIN: usize = 4;
+    const CAP: usize = 1_000;
+    let mut node = Node::new();
+    for id in REGISTRATIONS {
+        node.register(id, "eu", &[CREATE], true).await;
+    }
+    node.enqueue(CREATE, queue("eu"));
+
+    let mut claims = 0;
+    'herd: loop {
+        let woken = node.woken();
+        if woken.is_empty() {
+            break;
+        }
+        for id in woken {
+            let text = id.to_string();
+            for turn in 0..CLAIMS_OF_A_CHAIN {
+                if claims == CAP {
+                    break 'herd;
+                }
+                claims += 1;
+                let outcome = if turn + 1 == CLAIMS_OF_A_CHAIN {
+                    ClaimOutcome::TookNothing
+                } else {
+                    ClaimOutcome::Unfinished
+                };
+                node.claim(&text, outcome);
+            }
+        }
+    }
+
+    assert_eq!(
+        (claims, node.woken()),
+        (REGISTRATIONS.len() * CLAIMS_OF_A_CHAIN, vec![]),
+        "the first chain wakes the other registrations once each, and their chains wake no one, so the claims stop"
+    );
+}
