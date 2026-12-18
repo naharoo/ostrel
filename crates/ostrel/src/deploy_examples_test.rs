@@ -374,15 +374,48 @@ fn the_ports_of_the_services_and_the_container_are_the_ports_the_node_listens_on
     );
 }
 
+/// The seconds the `preStop` hook of the node waits: the query of the ops-port route it asks, which answers after
+/// that wait and so works on every Kubernetes version, the native `sleep` action needing 1.30.
+fn pre_stop_seconds() -> u64 {
+    let node = node_container();
+    assert_eq!(
+        node.pointer("/lifecycle/preStop/sleep"),
+        None,
+        "the native sleep action needs Kubernetes 1.30"
+    );
+    assert_eq!(text(&node, "/lifecycle/preStop/httpGet/port"), "ops");
+    let path = text(&node, "/lifecycle/preStop/httpGet/path");
+    let (route, query) = path.split_once('?').expect("the path names its wait");
+    assert_eq!(route, crate::node::ops_port::PRESTOP_PATH);
+    query
+        .strip_prefix("seconds=")
+        .and_then(|seconds| seconds.parse().ok())
+        .expect("the query is seconds=<whole number>")
+}
+
+#[test]
+fn the_pre_stop_hook_asks_the_ops_port_to_wait_and_the_port_it_names_is_the_ops_port() {
+    let ops_port = u64::from(embedded_config().ops.bind.port());
+    let declared = node_container()
+        .pointer("/ports")
+        .and_then(Value::as_array)
+        .and_then(|ports| {
+            ports
+                .iter()
+                .find(|port| port.get("name").and_then(Value::as_str) == Some("ops"))
+        })
+        .map(|port| number(port, "/containerPort"));
+
+    assert_eq!(declared, Some(ops_port));
+    assert_eq!(pre_stop_seconds(), 5);
+}
+
 #[test]
 fn the_grace_period_covers_the_pre_stop_wait_the_drain_and_the_shutdown_grace_of_the_config() {
     let node = embedded_config().node;
     let drain: Duration = node.drain_timeout.into();
     let shutdown: Duration = node.shutdown_grace.into();
-    let pre_stop = Duration::from_secs(number(
-        &node_container(),
-        "/lifecycle/preStop/sleep/seconds",
-    ));
+    let pre_stop = Duration::from_secs(pre_stop_seconds());
     let grace = Duration::from_secs(number(
         &node_pod(),
         "/spec/template/spec/terminationGracePeriodSeconds",
