@@ -967,3 +967,36 @@ async fn until_relaying_does_not_answer_for_a_connection_that_found_no_backend()
 
     assert!(proxy.until_relaying(1).now_or_never().is_none());
 }
+
+#[tokio::test]
+async fn until_relaying_counts_the_connections_that_relay_now_and_not_the_ones_a_cut_closed() {
+    use futures_util::FutureExt as _;
+
+    let proxy = Proxy::start(vec![named_backend("a").await])
+        .await
+        .expect("the proxy starts");
+    let mut cut_one = TcpStream::connect(proxy.address()).await.expect("accepted");
+    bounded("the connection relaying", GRACE, proxy.until_relaying(1))
+        .await
+        .expect("the proxy relays it");
+    proxy.cut_connections();
+    let mut buffer = [0_u8; 8];
+    let read = bounded(
+        "the end of the cut connection",
+        GRACE,
+        cut_one.read(&mut buffer),
+    )
+    .await
+    .expect("the cut closes it")
+    .expect("a closed connection reads to its end");
+    assert_eq!(read, 0);
+
+    assert!(
+        proxy.until_relaying(1).now_or_never().is_none(),
+        "the connection the cut closed relays no more"
+    );
+    let _next = TcpStream::connect(proxy.address()).await.expect("accepted");
+    bounded("the next connection relaying", GRACE, proxy.until_relaying(1))
+        .await
+        .expect("the proxy relays the connection that follows the cut");
+}
