@@ -4,7 +4,7 @@
 # answers the probes, and a SIGTERM drains it to an exit code of zero within the grace period. Every wait is a
 # bounded poll of a condition.
 # Usage: scripts/image-test.sh <image> <expected-version>
-# Environment: PLATFORM runs the image as that platform (an image of the other architecture, under emulation);
+# Environment: IMAGE_PLATFORM runs the image as that platform (an image of the other architecture, under emulation);
 # READY_WITHIN is the seconds the node is given to become ready, 60 by default.
 set -eu
 
@@ -16,7 +16,7 @@ grace=30
 fail() { echo "image-test: $*" >&2; exit 1; }
 
 # `docker run` as the platform the image was built for, when one is named.
-run() { docker run ${PLATFORM:+--platform "$PLATFORM"} "$@"; }
+run() { docker run ${IMAGE_PLATFORM:+--platform "$IMAGE_PLATFORM"} "$@"; }
 
 container=""
 workdir=$(mktemp -d)
