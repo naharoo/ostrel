@@ -159,11 +159,11 @@ pub async fn f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_an
     let (first, second) = (NodeId::generate(), NodeId::generate());
     let s1 = session("s1");
     let kept = registration(&s1, first, &group("blue"), std::slice::from_ref(&create));
-    let lapsing = registration(&s1, first, &group("blue"), std::slice::from_ref(&create));
+    let removed = registration(&s1, first, &group("blue"), std::slice::from_ref(&create));
     backend.register(kept.clone()).await?;
-    backend.register(lapsing.clone()).await?;
+    backend.register(removed.clone()).await?;
     backend
-        .renew(&s1, &[renewal(&kept, 3), renewal(&lapsing, 2)])
+        .renew(&s1, &[renewal(&kept, 3), renewal(&removed, 2)])
         .await?;
     let slice = async |node: &NodeId| -> Result<(u32, u64), ConformanceError> {
         let info = backend.members(&create, node).await?;
@@ -173,10 +173,10 @@ pub async fn f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_an
     };
     assert_eq!(slice(&first).await?, (2, 5), "both registrations count");
 
-    backend.renew(&s1, &[renewal(&kept, 0)]).await?;
+    backend.renew(&s1, &[renewal(&kept, 4)]).await?;
     assert_eq!(
         slice(&first).await?,
-        (2, 2),
+        (2, 6),
         "a renewal replaces the credits the slice sums"
     );
 
@@ -194,15 +194,35 @@ pub async fn f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_an
     );
     assert_eq!(
         slice(&second).await?,
-        (1, 0),
+        (1, 4),
         "and enters the slice of the second, with the credits it had advertised"
     );
 
-    backend.deregister(&lapsing.reg_id).await?;
+    backend.deregister(&removed.reg_id).await?;
     assert_eq!(
         slice(&first).await?,
         (0, 0),
         "a removed registration leaves the slice"
+    );
+
+    let lapsing = registration(&s1, first, &group("blue"), std::slice::from_ref(&create));
+    backend.register(lapsing.clone()).await?;
+    backend.renew(&s1, &[renewal(&lapsing, 2)]).await?;
+    assert_eq!(slice(&first).await?, (1, 2));
+    fixture.clock().advance(Duration::from_secs(20))?;
+    backend
+        .renew(&rebound_session, &[renewal(&kept, 4)])
+        .await?;
+    fixture.clock().advance(Duration::from_secs(11))?;
+    assert_eq!(
+        slice(&first).await?,
+        (0, 0),
+        "a registration whose lease ended leaves the slice of its node"
+    );
+    assert_eq!(
+        slice(&second).await?,
+        (1, 4),
+        "while the renewed registration of its group stays, with its credits"
     );
 
     fixture

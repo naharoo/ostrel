@@ -26,6 +26,7 @@ mod dedup;
 mod deks;
 mod dispatch;
 mod dispatch_and_claim;
+mod dispatch_and_claim_rules;
 mod dispatch_span_ids;
 mod event_stream;
 mod events;
@@ -485,6 +486,19 @@ pub use dispatch_and_claim::{
     f441_a_call_the_registration_is_kept_from_is_only_dispatched,
     f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing,
     f443_parallel_steps_for_one_group_hold_its_limit_exactly,
+};
+pub use dispatch_and_claim_rules::{
+    f444_an_older_invocation_of_any_op_the_registration_serves_holds_the_step,
+    f445_an_older_invocation_that_is_held_back_by_labels_a_full_group_or_its_expiry_does_not_hold_the_step,
+    f446_a_call_whose_queue_expiry_has_come_is_only_dispatched_and_left_to_the_queue_reaper,
+    f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_whatever_the_call_or_the_registration_is_in,
+    f448_a_claim_id_used_by_claim_invocations_or_by_the_step_is_a_conflict_for_the_other,
+    f449_a_step_that_is_sent_again_is_validated_before_it_is_recognised,
+    f450_a_step_sent_again_after_its_attempt_completed_answers_the_claim_without_an_outcome,
+    f451_a_step_sent_again_is_answered_by_what_it_did_and_a_degrade_is_not_remembered,
+    f452_a_step_sent_twice_at_once_claims_once_and_a_lost_reply_is_answered_by_the_repeat,
+    f453_when_two_refusals_hold_the_earlier_one_in_the_documented_order_is_the_answer,
+    f454_a_check_that_reaches_the_pass_bound_only_dispatches_and_loses_no_call,
 };
 pub use dispatch_span_ids::{
     f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_group_queue_and_the_unassigned_queue,
@@ -1098,6 +1112,17 @@ macro_rules! run_conformance {
             f441_a_call_the_registration_is_kept_from_is_only_dispatched,
             f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing,
             f443_parallel_steps_for_one_group_hold_its_limit_exactly,
+            f444_an_older_invocation_of_any_op_the_registration_serves_holds_the_step,
+            f445_an_older_invocation_that_is_held_back_by_labels_a_full_group_or_its_expiry_does_not_hold_the_step,
+            f446_a_call_whose_queue_expiry_has_come_is_only_dispatched_and_left_to_the_queue_reaper,
+            f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_whatever_the_call_or_the_registration_is_in,
+            f448_a_claim_id_used_by_claim_invocations_or_by_the_step_is_a_conflict_for_the_other,
+            f449_a_step_that_is_sent_again_is_validated_before_it_is_recognised,
+            f450_a_step_sent_again_after_its_attempt_completed_answers_the_claim_without_an_outcome,
+            f451_a_step_sent_again_is_answered_by_what_it_did_and_a_degrade_is_not_remembered,
+            f452_a_step_sent_twice_at_once_claims_once_and_a_lost_reply_is_answered_by_the_repeat,
+            f453_when_two_refusals_hold_the_earlier_one_in_the_documented_order_is_the_answer,
+            f454_a_check_that_reaches_the_pass_bound_only_dispatches_and_loses_no_call,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

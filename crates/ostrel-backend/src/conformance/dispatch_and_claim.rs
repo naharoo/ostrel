@@ -25,7 +25,7 @@ use crate::types::{
 use crate::{Backend, BackendError};
 
 /// A registration of `ops` in `group_name` on a node of its own that has advertised exactly `credits`.
-async fn responder<B: Backend>(
+pub(super) async fn responder<B: Backend>(
     backend: &FaultyBackend<B>,
     session_name: &str,
     group_name: &str,
@@ -47,7 +47,7 @@ async fn responder<B: Backend>(
     Ok(r)
 }
 
-async fn admitted<B: Backend>(
+pub(super) async fn admitted<B: Backend>(
     backend: &FaultyBackend<B>,
     op: &OpId,
 ) -> Result<NewCall, ConformanceError> {
@@ -56,7 +56,7 @@ async fn admitted<B: Backend>(
     Ok(call)
 }
 
-async fn combined<B: Backend>(
+pub(super) async fn combined<B: Backend>(
     backend: &FaultyBackend<B>,
     call: &NewCall,
     r: &Registration,
@@ -71,7 +71,7 @@ async fn combined<B: Backend>(
         .await?)
 }
 
-fn claimed(outcome: DispatchedClaim) -> Result<Invocation, ConformanceError> {
+pub(super) fn claimed(outcome: DispatchedClaim) -> Result<Invocation, ConformanceError> {
     match outcome {
         DispatchedClaim::Claimed { invocation, .. } => Ok(invocation),
         DispatchedClaim::Dispatched { .. } => Err(ConformanceError::Setup {
@@ -80,7 +80,9 @@ fn claimed(outcome: DispatchedClaim) -> Result<Invocation, ConformanceError> {
     }
 }
 
-fn only_dispatched(outcome: DispatchedClaim) -> Result<(Transition, NotClaimed), ConformanceError> {
+pub(super) fn only_dispatched(
+    outcome: DispatchedClaim,
+) -> Result<(Transition, NotClaimed), ConformanceError> {
     match outcome {
         DispatchedClaim::Dispatched {
             transition,
@@ -92,7 +94,7 @@ fn only_dispatched(outcome: DispatchedClaim) -> Result<(Transition, NotClaimed),
     }
 }
 
-async fn state_of<B: Backend>(
+pub(super) async fn state_of<B: Backend>(
     backend: &FaultyBackend<B>,
     call_id: &CallId,
 ) -> Result<CallState, ConformanceError> {
@@ -153,6 +155,16 @@ pub async fn f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave<F:
         invocation.lease_expires_at,
         super::samples::later(now, ATTEMPT_LEASE_TTL),
         "the attempt's lease runs from the step"
+    );
+    assert_eq!(
+        backend
+            .cluster_counts()
+            .await?
+            .queue_depth
+            .values()
+            .sum::<u64>(),
+        0,
+        "no queue entry is left behind by the step, nor by the twin that was claimed"
     );
     let record = record_of(backend, &call.call_id).await?;
     let twin_record = record_of(backend, &twin.call_id).await?;
@@ -651,6 +663,12 @@ pub async fn f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing<F: B
         ..dispatch_to(&r.group, call.deadline)
     };
     let to_another_group = dispatch_to(&group("another"), call.deadline);
+    let mut broadcast = new_call(&create, backend.now().await?);
+    if let Some(policy) = broadcast.record.policy.as_mut() {
+        policy.dispatch = ostrel_proto::ostrel::Dispatch::Broadcast.into();
+    }
+    backend.admit(broadcast.clone()).await?;
+    let broadcast_to_a_group = dispatch_to(&r.group, broadcast.deadline);
     let beyond_range = crate::types::DispatchSpec {
         queue_expires_at: Ts::try_from(MAX_BACKEND_TIME_MICROS + 1).map_err(
             |_unrepresentable| ConformanceError::Setup {
@@ -685,6 +703,22 @@ pub async fn f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing<F: B
     assert!(
         matches!(refused, Err(BackendError::Invalid { .. })),
         "a lease of no time is invalid: {refused:?}"
+    );
+    let refused = backend
+        .dispatch_and_claim(
+            &broadcast.call_id,
+            broadcast_to_a_group,
+            local_claim(&r, "claim-4"),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "a call that is a Broadcast is invalid whatever it is dispatched to: {refused:?}"
+    );
+    assert_eq!(
+        state_of(backend, &broadcast.call_id).await?,
+        CallState::Admitted,
+        "and the Broadcast call was not written to"
     );
     assert_eq!(
         state_of(backend, &call.call_id).await?,
