@@ -103,7 +103,6 @@ The rows M2's plan still held when its last work package ended. A row that names
 
 | Item | What is missing, and why it waits |
 |---|---|
-| A drain longer than a node's lease | A streaming call can hold a drain open for up to `node.drain_timeout`, and the node's housekeeping, which renews its lease, runs until the connections are gone, so a long drain keeps its lease; no scenario holds a drain open past a lease (the e2e nodes' lease is a manual-clock quarter hour), so it is argued from the loops, not shown. Owner: the maintainer (M3g did not take it). |
 
 ## Smaller items
 
