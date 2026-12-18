@@ -12,7 +12,7 @@ use super::*;
 use crate::attachments::CallRefused;
 use crate::cancellation::CancelResult;
 use crate::drain::Drain;
-use crate::test_support::calling_client;
+use crate::test_support::{calling_client, unused_calls};
 
 const KEEPALIVE: Duration = Duration::from_secs(10);
 const LONG: Duration = Duration::from_hours(1);
@@ -158,32 +158,6 @@ fn branch(group: &str) -> BranchResult {
 
 fn deadline() -> Ts {
     Ts::try_from(1_800_000_030_000_000).expect("an instant")
-}
-
-/// Every use case answers that it is not used, except the ones a test programs.
-fn unused_calls() -> CallUseCases {
-    CallUseCases {
-        admit: Arc::new(|_| unreachable!("the conversation admits nothing")),
-        attach: Arc::new(|_, _, _, _, _| unreachable!("the conversation attaches nothing")),
-        watch: Arc::new(|call_id| Box::pin(async move { CallWatch::unwatched(call_id) })),
-        poll: Arc::new(|_| unreachable!("the poll is programmed")),
-        poll_branches: Arc::new(|_, _| unreachable!("the poll with branches is programmed")),
-        poll_progress: Arc::new(|_| unreachable!("the poll with progress is programmed")),
-        look_up: Arc::new(|_, _, _| unreachable!("the conversation looks nothing up")),
-        look_up_after_cancel: Arc::new(|_, _, _| unreachable!("no lookup after a cancel")),
-        cancel: Arc::new(|_, _, _, _, _| unreachable!("the cancel is programmed")),
-        cancel_unruled: Arc::new(|_, _, _| unreachable!("the unruled cancel is programmed")),
-        cancel_on: Arc::new(|_, _, _, _| unreachable!("the conversation cancels on no listener")),
-        cancel_by_key: Arc::new(|_, _, _, _, _| unreachable!("the conversation cancels no key")),
-        append_item: Arc::new(|_, _, _| unreachable!("the conversation appends nothing")),
-        append_end: Arc::new(|_, _| unreachable!("the conversation appends nothing")),
-        grant_credits: Arc::new(|_, _, _| unreachable!("the conversation grants nothing")),
-        read_stream: Arc::new(|_| unreachable!("the conversation reads no stream")),
-        tell_credits: Arc::new(|_| unreachable!("the conversation tells no credits")),
-        interrupt_stream: Arc::new(|_, _| unreachable!("the conversation interrupts no stream")),
-        end_stream_violating: Arc::new(|_, _| unreachable!("the conversation ends no stream")),
-        count_stream_item: Arc::new(|_, _| unreachable!("the conversation counts no item")),
-    }
 }
 
 /// A poll that answers each read in turn, and then the last of the answers again.

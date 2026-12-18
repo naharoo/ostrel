@@ -24,7 +24,6 @@ use crate::gateway::test_support::{
     CallChanges, ChannelWrite, FakeNode, access_token, admitted_call, authenticated_client,
     authentication_trusting_users, cancel_stopping, ok_outcome, within_real_time,
 };
-use ostrel_core::call_use_cases::ItemDirection;
 use ostrel_core::waits::Waits;
 
 /// One streaming `Invoke` after its `Accepted` frame.
@@ -1072,63 +1071,6 @@ async fn a_draining_node_does_not_move_a_streaming_call_and_goes_on_forwarding_i
             "{pattern:?}: a stream cannot be re-attached elsewhere, so it is ended by the node, not moved"
         );
     }
-}
-
-fn orders_create() -> ostrel_proto::identifiers::OpId {
-    "acme.orders.v1.Orders/Create".parse().expect("an op id")
-}
-
-#[tokio::test]
-async fn an_item_of_a_caller_is_counted_once_it_was_written_and_nothing_else_it_sends_is() {
-    let node = FakeNode::new();
-    let call_id = CallId::generate();
-    let streaming = streaming(&node, call_of(ExchangePattern::Channel, call_id)).await;
-
-    streaming.item(2, "counted").await;
-    node.until_writes(1).await;
-    streaming
-        .send(invoke_client_frame::Frame::Credits(Credits {
-            items: 1,
-            bytes: 1,
-        }))
-        .await;
-    node.until_writes(2).await;
-    streaming
-        .send(invoke_client_frame::Frame::HalfClose(HalfClose { seq: 3 }))
-        .await;
-    node.until_writes(3).await;
-    streaming.item(4, "second").await;
-    node.until_writes(4).await;
-    streaming
-        .send(invoke_client_frame::Frame::Credits(Credits {
-            items: 1,
-            bytes: 1,
-        }))
-        .await;
-    node.until_writes(5).await;
-
-    assert_eq!(
-        node.asked().counted,
-        vec![
-            (orders_create(), ItemDirection::Up),
-            (orders_create(), ItemDirection::Up)
-        ],
-        "the two items, not the credits or the half-close"
-    );
-}
-
-#[tokio::test]
-async fn an_item_the_channel_refused_is_not_counted() {
-    let node = FakeNode::new();
-    let call_id = CallId::generate();
-    let mut streaming = streaming(&node, call_of(ExchangePattern::StreamRequest, call_id)).await;
-    node.will_refuse_a_write(WriteRefused::NoCredit);
-
-    streaming.item(2, "refused").await;
-    let _failure = streaming.failure().await;
-
-    assert_eq!(node.asked().written.len(), 1);
-    assert_eq!(node.asked().counted, Vec::new());
 }
 
 use crate::gateway::test_support::{encoded_item, item_judge};

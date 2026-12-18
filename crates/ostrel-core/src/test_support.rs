@@ -1971,3 +1971,31 @@ pub(crate) fn plain_place(call_id: CallId) -> crate::stream_seal::ChannelPlace {
         deadline: backend_clock().now(),
     }
 }
+
+/// Every use case answers that it is not used, except the ones a test programs.
+pub(crate) fn unused_calls() -> crate::call_use_cases::CallUseCases {
+    crate::call_use_cases::CallUseCases {
+        admit: Arc::new(|_| unreachable!("the conversation admits nothing")),
+        attach: Arc::new(|_, _, _, _, _| unreachable!("the conversation attaches nothing")),
+        watch: Arc::new(|call_id| {
+            Box::pin(async move { crate::attachments::CallWatch::unwatched(call_id) })
+        }),
+        poll: Arc::new(|_| unreachable!("the poll is programmed")),
+        poll_branches: Arc::new(|_, _| unreachable!("the poll with branches is programmed")),
+        poll_progress: Arc::new(|_| unreachable!("the poll with progress is programmed")),
+        look_up: Arc::new(|_, _, _| unreachable!("the conversation looks nothing up")),
+        look_up_after_cancel: Arc::new(|_, _, _| unreachable!("no lookup after a cancel")),
+        cancel: Arc::new(|_, _, _, _, _| unreachable!("the cancel is programmed")),
+        cancel_unruled: Arc::new(|_, _, _| unreachable!("the unruled cancel is programmed")),
+        cancel_on: Arc::new(|_, _, _, _| unreachable!("the conversation cancels on no listener")),
+        cancel_by_key: Arc::new(|_, _, _, _, _| unreachable!("the conversation cancels no key")),
+        append_item: Arc::new(|_, _, _| unreachable!("the conversation appends nothing")),
+        append_end: Arc::new(|_, _| unreachable!("the conversation appends nothing")),
+        grant_credits: Arc::new(|_, _, _| unreachable!("the conversation grants nothing")),
+        read_stream: Arc::new(|_| unreachable!("the conversation reads no stream")),
+        tell_credits: Arc::new(|_| unreachable!("the conversation tells no credits")),
+        interrupt_stream: Arc::new(|_, _| unreachable!("the conversation interrupts no stream")),
+        end_stream_violating: Arc::new(|_, _| unreachable!("the conversation ends no stream")),
+        count_stream_item: Arc::new(|_, _| unreachable!("the conversation counts no item")),
+    }
+}
