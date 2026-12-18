@@ -1300,9 +1300,19 @@ impl BroadcastFixture {
         settings: CallSettings,
         tweak: impl FnOnce(&mut PolicySnapshot),
     ) -> Self {
+        Self::running_under(ORDERS_CONTRACT, groups, settings, tweak).await
+    }
+
+    /// As [`Self::running_in`], for a call whose op is of `contract`.
+    pub(crate) async fn running_under(
+        contract: &str,
+        groups: &[&str],
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
-        backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+        backend.store_revision(orders_revision(contract, 1));
         let latest = synced_revisions(&backend).await;
         let mut call = new_call(settings, clock.now());
         if let Some(policy) = call.record.policy.as_mut() {
