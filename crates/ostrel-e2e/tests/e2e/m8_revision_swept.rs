@@ -96,12 +96,20 @@ async fn call_resource(
         .await
 }
 
-/// The mutation that fails it: the node tells a call whose revision it cannot read in the latest revision,
-/// which has no `note`, so the resource answers `200` with a result and the `INTERNAL` problem is never told.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_finished_call_whose_revision_a_node_of_smaller_caps_swept_is_kept_and_cannot_be_told_as_json()
--> Test {
-    let mut cluster = cluster_of_forms_on(
+/// A cluster whose one node keeps its finished calls for ten days, and a call that ran under the first revision of
+/// the forms contract and finished.
+struct FinishedInTheFirstRevision {
+    cluster: Cluster,
+    _responder: HoldingResponder,
+    admin: String,
+    token: String,
+    call_id: CallId,
+    finished: HttpAnswer,
+}
+
+async fn finished_in_the_first_revision()
+-> Result<FinishedInTheFirstRevision, Box<dyn std::error::Error>> {
+    let cluster = cluster_of_forms_on(
         &Web::of_clients(),
         ClusterOptions {
             extra: Extra {
@@ -144,6 +152,29 @@ async fn a_finished_call_whose_revision_a_node_of_smaller_caps_swept_is_kept_and
         (at(&read.json().ok()?, "/state") == "COMPLETED").then_some(read)
     })
     .await?;
+    Ok(FinishedInTheFirstRevision {
+        cluster,
+        _responder: responder,
+        admin,
+        token,
+        call_id,
+        finished,
+    })
+}
+
+/// The mutation that fails it: the node tells a call whose revision it cannot read in the latest revision,
+/// which has no `note`, so the resource answers `200` with a result and the `INTERNAL` problem is never told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_call_whose_revision_a_node_of_smaller_caps_swept_is_kept_and_cannot_be_told_as_json()
+-> Test {
+    let FinishedInTheFirstRevision {
+        mut cluster,
+        _responder,
+        admin,
+        token,
+        call_id,
+        finished,
+    } = Box::pin(finished_in_the_first_revision()).await?;
     let pushed = cluster
         .push_everywhere(
             0,

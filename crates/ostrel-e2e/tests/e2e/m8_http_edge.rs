@@ -62,7 +62,7 @@ async fn an_event_stream_past_the_cap_of_the_user_is_told_429_with_a_retry_after
     );
     assert_eq!(held.status, 200, "{held:?}");
     assert_eq!(held.header("content-type"), Some(EVENT_STREAM));
-    let body = String::from_utf8(held.body.clone())?;
+    let body = String::from_utf8(held.body)?;
     let (_, after_the_final) = body
         .split_once("event: final\ndata: ")
         .ok_or_else(|| format!("the held stream never told its final event: {body}"))?;

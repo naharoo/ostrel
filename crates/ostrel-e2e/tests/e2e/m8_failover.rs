@@ -169,11 +169,11 @@ async fn a_call_whose_result_the_replica_never_got_is_the_running_call_it_holds_
         as_the_replica_has_it,
         call_id,
         order,
-    } = failed_over_before_the_result_was_replicated(
+    } = Box::pin(failed_over_before_the_result_was_replicated(
         with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(2)),
         &Behaviour::Gate("held".to_owned()).order_id("replicated-in-part"),
         |order| issue_call(order, LONGEST_CALL),
-    )
+    ))
     .await?;
     let after = Behaviour::Answer.order_id("after-the-partial-failover");
     let next = accepted(&caller, issue_call(&after, LONG_CALL)?).await?;
@@ -229,11 +229,11 @@ async fn a_call_whose_result_the_replica_never_got_is_redelivered_when_its_attem
         order,
         as_the_replica_has_it,
         ..
-    } = failed_over_before_the_result_was_replicated(
+    } = Box::pin(failed_over_before_the_result_was_replicated(
         with_tokens_out_of_reach_of_the_clock(retrying(2, retry)),
         &Behaviour::Gate("held".to_owned()).order_id("replicated-in-part-retried"),
         |order| create_call(order, LONGEST_CALL),
-    )
+    ))
     .await?;
     running_with_no_result(&as_the_replica_has_it);
     let started = format!("started {order}");
