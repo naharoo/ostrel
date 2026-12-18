@@ -246,7 +246,6 @@ impl Rig {
         })
     }
 
-    /// `count` callers of the node, each on a connection of its own.
     /// The base URL of the HTTP Listener and a client token, for a rig on Redis that was started with one.
     pub(crate) async fn http_endpoint_and_token(&self) -> Result<(String, String), BenchError> {
         match &self.node {
@@ -268,6 +267,7 @@ impl Rig {
         Ok(stat.ticks.user + stat.ticks.system)
     }
 
+    /// `count` callers of the node, each on a connection of its own.
     pub(crate) async fn callers(&self, count: usize) -> Result<Vec<Client>, BenchError> {
         let mut callers = Vec::with_capacity(count);
         for _ in 0..count {
