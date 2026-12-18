@@ -247,11 +247,20 @@ async fn a_call_redelivered_after_its_zone_b_responder_died_falls_back_to_zone_a
     Ok(())
 }
 
-/// The mutation that fails it: a retry dispatches without the preference of its op, so the Responder of zone `a`
-/// takes the retry while the Responder of zone `b` has no credit, and the call is never queued.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_retry_of_a_call_that_prefers_zone_b_waits_for_the_credit_of_zone_b_and_is_not_taken_by_zone_a()
--> Test {
+/// A call that prefers zone `b` whose first attempt failed on the only Responder of zone `b`, and whose retry is
+/// queued because that Responder's one credit is taken by another call, with a Responder of zone `a` serving too.
+struct Retried {
+    cluster: Cluster,
+    zone_a: ResponderProcess,
+    zone_b: ResponderProcess,
+    handle: ostrel_sdk::CallHandle,
+    call_id: CallId,
+    occupied: ostrel_sdk::CallHandle,
+    failing: String,
+    ticks: BTreeMap<String, u64>,
+}
+
+async fn retried_while_zone_b_is_busy() -> Result<Retried, Box<dyn Error>> {
     let cluster = cluster_with(preferring_zone_b()).await?;
     let mut zone_b = responder_of(&cluster, "b")?;
     let zone_a = responder_of(&cluster, "a")?;
@@ -261,9 +270,12 @@ async fn a_retry_of_a_call_that_prefers_zone_b_waits_for_the_credit_of_zone_b_an
     let failing = Behaviour::PanicOnFirstAttempt("boom".to_owned()).order_id("retried-in-zone-b");
     let handle = accepted(&caller, create_call(&failing, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
-    let started = format!("started {failing}");
     zone_b
-        .event("the first attempt starting on zone b", &started, GRACE)
+        .event(
+            "the first attempt starting on zone b",
+            &format!("started {failing}"),
+            GRACE,
+        )
         .await?;
     until_backing_off(&cluster, call_id).await?;
     let occupying = Behaviour::Gate("held".to_owned()).order_id("occupying-zone-b");
@@ -282,9 +294,37 @@ async fn a_retry_of_a_call_that_prefers_zone_b_waits_for_the_credit_of_zone_b_an
 
     cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     until_queued(&cluster, call_id).await?;
-    cluster
+    let ticks = cluster
         .until_every_instance_asleep_after(0, SESSION_CLAIM_LABEL, &ticks)
         .await?;
+    Ok(Retried {
+        cluster,
+        zone_a,
+        zone_b,
+        handle,
+        call_id,
+        occupied,
+        failing,
+        ticks,
+    })
+}
+
+/// The mutation that fails it: a retry dispatches without the preference of its op, so the Responder of zone `a`
+/// takes the retry while the Responder of zone `b` has no credit, and the call is never queued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_of_a_call_that_prefers_zone_b_waits_for_the_credit_of_zone_b_and_is_not_taken_by_zone_a()
+-> Test {
+    let Retried {
+        cluster,
+        zone_a,
+        mut zone_b,
+        handle,
+        call_id,
+        occupied,
+        failing,
+        ..
+    } = retried_while_zone_b_is_busy().await?;
+    let started = format!("started {failing}");
     let queued = recorded(&cluster, 0, call_id).await?.state();
     zone_b.release("held").await?;
     let occupied = bounded("the occupying call ending", GRACE, occupied.result()).await?;
@@ -315,5 +355,42 @@ async fn a_retry_of_a_call_that_prefers_zone_b_waits_for_the_credit_of_zone_b_an
         .await?,
         1.0
     );
+    Ok(())
+}
+
+/// The mutation that fails it: the wait is never over for a retry, so the Responder of zone `a` does not take it
+/// while the credit of zone `b` stays taken, and it ends `NO_RESPONDERS`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_of_a_call_that_prefers_zone_b_falls_back_to_zone_a_once_the_wait_has_passed()
+-> Test {
+    let Retried {
+        cluster,
+        zone_a,
+        mut zone_b,
+        handle,
+        call_id,
+        occupied,
+        failing,
+        mut ticks,
+    } = retried_while_zone_b_is_busy().await?;
+    let started = format!("started {failing}");
+    until_just_before_the_wait(&cluster, call_id, &mut ticks).await?;
+
+    cluster.advance_clock(cluster.poll_interval()).await?;
+    zone_a
+        .event("the retried attempt starting on zone a", &started, GRACE)
+        .await?;
+    let completion = bounded("the retried call ending", GRACE, handle.result()).await?;
+    zone_b.release("held").await?;
+    let occupied = bounded("the occupying call ending", GRACE, occupied.result()).await?;
+
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    assert!(matches!(occupied, Completion::Response(_)), "{occupied:?}");
+    ended_ok_with_attempts(&cluster, call_id, 2).await?;
+    zone_b.exactly(&started, 1).await?;
+    zone_a.exactly(&started, 1).await?;
     Ok(())
 }

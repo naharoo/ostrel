@@ -3,11 +3,13 @@
 //! thousand are dispatched by the wake and the last by the `Wait` reaper of a survivor, once the lease the
 //! killed admitting node's waiter kept on the entry has lapsed.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use futures_util::StreamExt as _;
 use ostrel_contract_fixtures::example_contract::Orders;
 use ostrel_core::armed_waits::WAKES_REQUESTED;
 use ostrel_e2e::cluster::Cluster;
-use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 
 use crate::admin_writes::calls_listed_through;
@@ -30,22 +32,33 @@ async fn one_wake_dispatches_a_thousand_waiting_calls_and_leaves_the_thousand_an
 -> Test {
     let mut cluster = cluster_serving_shipping_with(three_relayed_nodes()).await?;
     let caller = cluster.client(0).await?;
+    let admitted = AtomicUsize::new(0);
     let admitting = futures_util::stream::iter(0..WAITING).map(|number| {
-        let caller = &caller;
+        let (caller, admitted) = (&caller, &admitted);
         async move {
             let call = move_call(&Behaviour::Answer, &format!("bound-{number}"), LONGEST_CALL)?;
             // The handle is let go at once: a call a caller lets go of stays where it is, and a connection
             // carries no more live streams than a thousand.
             drop(accepted(caller, call).await?);
+            admitted.fetch_add(1, Ordering::SeqCst);
             Ok::<(), Box<dyn std::error::Error>>(())
         }
     });
-    admitting
-        .buffer_unordered(ADMITTING_AT_ONCE)
-        .collect::<Vec<_>>()
-        .await
-        .into_iter()
-        .collect::<Result<Vec<()>, _>>()?;
+    bounded("the thousand and one admissions", GRACE * 12, async {
+        admitting
+            .buffer_unordered(ADMITTING_AT_ONCE)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<()>, _>>()
+    })
+    .await
+    .map_err(|stalled| {
+        format!(
+            "{stalled}; {} of {WAITING} calls were admitted",
+            admitted.load(Ordering::SeqCst)
+        )
+    })??;
     until("every call waiting", GRACE * 6, || async {
         (listed(&cluster, "WAITING").await.ok()? == WAITING).then_some(())
     })

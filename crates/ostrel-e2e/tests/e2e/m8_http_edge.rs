@@ -62,10 +62,74 @@ async fn an_event_stream_past_the_cap_of_the_user_is_told_429_with_a_retry_after
     );
     assert_eq!(held.status, 200, "{held:?}");
     assert_eq!(held.header("content-type"), Some(EVENT_STREAM));
+    let body = String::from_utf8(held.body.clone())?;
+    let (_, after_the_final) = body
+        .split_once("event: final\ndata: ")
+        .ok_or_else(|| format!("the held stream never told its final event: {body}"))?;
+    let final_event: serde_json::Value = serde_json::from_str(
+        after_the_final
+            .split_once("\n\n")
+            .ok_or_else(|| format!("the final event of the held stream is not ended: {body}"))?
+            .0,
+    )?;
+    assert_eq!(at(&final_event, "/outcome/code"), &json!("OK"), "{body}");
+    assert_eq!(
+        at(&final_event, "/result"),
+        &json!({"bookingId": "held", "note": "done"}),
+        "the stream held, whose slot the refused request never took, tells the result the Responder confirmed"
+    );
     Ok(())
 }
 
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const A_MILLISECOND: Duration = Duration::from_millis(1);
+
+/// A booking request whose body is sent in two parts: the connection holds the head and the first part, and the
+/// rest is what a scenario sends, or never sends.
+struct Trickled {
+    connection: TcpStream,
+    unsent: Vec<u8>,
+}
+
+async fn trickling_a_booking(
+    cluster: &ostrel_e2e::cluster::Cluster,
+    extra_header: &str,
+) -> Result<Trickled, Box<dyn std::error::Error>> {
+    let token = client_token(cluster).await?;
+    let url = web_url(cluster)?;
+    let address = url.trim_start_matches("http://");
+    let body = booking_json("trickled").into_bytes();
+    let (sent, unsent) = body.split_at(body.len() / 2);
+    assert!(!unsent.is_empty(), "the request has a body left to send");
+    let head = format!(
+        "POST /v1/ops/{} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_header}Connection: close\r\n\r\n",
+        Bookings::HOLD,
+        body.len()
+    );
+    let mut connection = TcpStream::connect(address).await?;
+    connection.write_all(head.as_bytes()).await?;
+    connection.write_all(sent).await?;
+    Ok(Trickled {
+        connection,
+        unsent: unsent.to_vec(),
+    })
+}
+
+/// The answer the node gave on `connection` once it ended it, split into its head and its body.
+async fn answered(
+    connection: &mut TcpStream,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let mut answer = Vec::new();
+    bounded("the answer to the trickled body", GRACE, async {
+        connection.read_to_end(&mut answer).await
+    })
+    .await??;
+    let answer = String::from_utf8(answer)?;
+    let (head, body) = answer
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| format!("the answer has no end of its head: {answer:?}"))?;
+    Ok((head.to_owned(), body.trim().to_owned()))
+}
 
 /// The mutation that fails it: the composition root hands the edge its own default of `body_read_timeout` where
 /// the listener sets one, so the node stays asleep at the move that reaches the listener's timeout, and the
@@ -79,43 +143,22 @@ async fn a_body_trickled_past_the_body_read_timeout_is_refused_when_the_clock_of
         with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1)),
     )
     .await?;
-    let token = client_token(&cluster).await?;
-    let url = web_url(&cluster)?;
-    let address = url.trim_start_matches("http://");
-    let body = booking_json("trickled").into_bytes();
-    let (sent, unsent) = body.split_at(body.len() / 2);
-    assert!(!unsent.is_empty(), "the request has a body left to send");
-    let head = format!(
-        "POST /v1/ops/{} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        Bookings::HOLD,
-        body.len()
-    );
-    let mut connection = TcpStream::connect(address).await?;
-    connection.write_all(head.as_bytes()).await?;
-    connection.write_all(sent).await?;
+    let mut trickled = trickling_a_booking(&cluster, "").await?;
 
     let generation = cluster.until_asleep(0, BODY_READ_LABEL).await?;
     cluster
-        .advance_clock(BODY_READ_TIMEOUT.saturating_sub(Duration::from_millis(1)))
+        .advance_clock(BODY_READ_TIMEOUT.saturating_sub(A_MILLISECOND))
         .await?;
     assert_eq!(
         cluster.until_asleep(0, BODY_READ_LABEL).await?,
         generation,
         "a move one millisecond short of the timeout leaves the body read asleep on the same sleep"
     );
-    cluster.advance_clock(Duration::from_millis(1)).await?;
+    cluster.advance_clock(A_MILLISECOND).await?;
 
-    let mut answer = Vec::new();
-    bounded("the refusal of the trickled body", GRACE, async {
-        connection.read_to_end(&mut answer).await
-    })
-    .await??;
-    let answer = String::from_utf8(answer)?;
-    let (head, problem) = answer
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| format!("the answer has no end of its head: {answer:?}"))?;
-    assert!(head.starts_with("HTTP/1.1 400 "), "{answer}");
-    let problem: serde_json::Value = serde_json::from_str(problem.trim())?;
+    let (head, problem) = answered(&mut trickled.connection).await?;
+    assert!(head.starts_with("HTTP/1.1 400 "), "{head}");
+    let problem: serde_json::Value = serde_json::from_str(&problem)?;
     assert_eq!(
         (
             at(&problem, "/status"),
@@ -131,5 +174,29 @@ async fn a_body_trickled_past_the_body_read_timeout_is_refused_when_the_clock_of
         ),
         "{problem}"
     );
+    Ok(())
+}
+
+/// The mutation that fails it: the timeout is read as shorter than the listener sets, so the node refuses the body
+/// at the move that stops one millisecond short of the timeout, before the rest of it arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_completed_one_millisecond_before_the_body_read_timeout_is_admitted() -> Test {
+    let web = Web::of_clients().reading_bodies_for("30s");
+    let cluster = cluster_of_forms_on(
+        &web,
+        with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1)),
+    )
+    .await?;
+    let mut trickled = trickling_a_booking(&cluster, "Prefer: respond-async\r\n").await?;
+
+    cluster.until_asleep(0, BODY_READ_LABEL).await?;
+    cluster
+        .advance_clock(BODY_READ_TIMEOUT.saturating_sub(A_MILLISECOND))
+        .await?;
+    cluster.until_asleep(0, BODY_READ_LABEL).await?;
+    trickled.connection.write_all(&trickled.unsent).await?;
+
+    let (head, accepted) = answered(&mut trickled.connection).await?;
+    assert!(head.starts_with("HTTP/1.1 202 "), "{head}\n{accepted}");
     Ok(())
 }
