@@ -1,4 +1,4 @@
-# 0748. A throttled token request is counted by the limit that refused it and the Client it concerns
+# 0748. The limits of the token endpoint tell an observer of each request they refuse; the metric that counts them is a named remainder
 
 - Status: Accepted
 - Date: 2026-12-18
@@ -9,7 +9,7 @@ A request the token endpoint refuses for its limits is a `temporarily_unavailabl
 
 ## Decision
 
-The limits tell an observer of each request they refuse (`TokenEndpointLimits::observed_by`): a `Throttled::Source` for the limit of an address, and a `Throttled::Client(id)` for the limit of a Client. The one place that refuses is the one that tells, so that both edges and the control port count the same way, and a request that is admitted is told to nobody.
+What is built is the observer; the metric below is the decision it serves and is not yet registered. The limits tell an observer of each request they refuse (`TokenEndpointLimits::observed_by`): a `Throttled::Source` for the limit of an address, and a `Throttled::Client(id)` for the limit of a Client. The one place that refuses is the one that tells, so that both edges count the same way, and a request that is admitted is told to nobody. The control port spends the same limit of a source (`admit_control_source`) for the refusals it limits, but it has no token endpoint to throttle, so what it refuses is limited and never told. The observer runs on the thread of the request: it must be fast and must not panic, and nothing guards against it.
 
 The metric is `ostrel_token_requests_throttled_total` with the labels `limit` (`source` or `client`) and `client`: the Client's id for a Client's limit, empty for an address's. An address is never a label, since a flood from many addresses would make a series each; a Client's id is one of the Clients the node authenticated, which the registry bounds (an auth that admits anyone, which only a dev node has, labels by the id a request claims).
 
