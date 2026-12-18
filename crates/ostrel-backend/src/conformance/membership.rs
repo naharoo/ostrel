@@ -8,7 +8,9 @@ use super::samples::{
     CAPACITY, LEASE_TTL, OWNING_CLIENT, cursor, first_page, group, later, nobody, op, registration,
     session,
 };
-use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
+use super::{
+    BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
+};
 use crate::types::{
     Channel, Deregistration, Event, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal,
     Registration, RegistrationInfo,
@@ -713,58 +715,61 @@ pub async fn f112_registrations_lists_live_registrations_by_filter_in_pages<F: B
         "a cursor the Backend did not hand out is invalid: {rejected:?}"
     );
 
-    let serving: Vec<Registration> = (0..7)
-        .map(|_| {
-            registration(
-                &s1,
-                node_id,
-                &group("pages"),
-                &[create.clone(), cancel.clone()],
-            )
-        })
-        .collect();
-    for r in &serving {
-        backend.register(r.clone()).await?;
+    an_op_listing_pages_through_a_deregistration(backend, &a, &b).await
+}
+
+/// Seven registrations like `both`, which serves two ops, join `only` and `both` in listing the op they share; that
+/// listing is paged two at a time, and the first registration of the third page is deregistered before it is read.
+async fn an_op_listing_pages_through_a_deregistration<B: Backend>(
+    backend: &FaultyBackend<B>,
+    only: &Registration,
+    both: &Registration,
+) -> Result<(), ConformanceError> {
+    let shared = only.ops.first().cloned().ok_or(ConformanceError::Setup {
+        what: "a registration serves an op",
+    })?;
+    let mut serving_create: Vec<RegId> = vec![only.reg_id, both.reg_id];
+    for _ in 0..7 {
+        let another = registration(&both.session_id, both.node_id, &group("pages"), &both.ops);
+        backend.register(another.clone()).await?;
+        serving_create.push(another.reg_id);
     }
-    let mut every_serving_create: Vec<RegId> = [a.reg_id, b.reg_id]
-        .into_iter()
-        .chain(serving.iter().map(|r| r.reg_id))
-        .collect();
-    every_serving_create.sort();
-    let by_op = |after| {
-        backend.registrations(
-            listing(Some(create.clone()), None),
-            Page { after, limit: TWO },
-        )
-    };
-    let page_1 = by_op(None).await?;
-    let page_2 = by_op(page_1.next.clone()).await?;
-    assert_eq!(
-        reg_ids(&page_1),
-        every_serving_create[..2],
-        "the first page of the op's listing holds `limit` registrations, by reg_id"
-    );
-    assert_eq!(
-        reg_ids(&page_2),
-        every_serving_create[2..4],
-        "and the second continues after the cursor"
-    );
-    let leaving = every_serving_create[4];
-    backend.deregister(&leaving).await?;
-    let page_3 = by_op(page_2.next.clone()).await?;
-    assert_eq!(
-        reg_ids(&page_3),
-        every_serving_create[5..7],
-        "a registration deregistered between two pages is not listed on the next, and the page is full"
-    );
-    assert!(page_3.next.is_some(), "one more registration follows");
-    let page_4 = by_op(page_3.next.clone()).await?;
-    assert_eq!(
-        reg_ids(&page_4),
-        every_serving_create[7..],
-        "the last page holds the rest"
-    );
-    assert_eq!(page_4.next, None, "and has no next page");
+    serving_create.sort();
+    let mut remaining = serving_create;
+    let mut after = None;
+    for round in 1..=4 {
+        let page = backend
+            .registrations(
+                RegFilter {
+                    op: Some(shared.clone()),
+                    group: None,
+                    node: None,
+                },
+                Page { after, limit: TWO },
+            )
+            .await?;
+        let wanted: Vec<RegId> = remaining.iter().take(2).copied().collect();
+        let listed: Vec<RegId> = page
+            .items
+            .iter()
+            .map(|info| info.registration.reg_id)
+            .collect();
+        assert_eq!(
+            listed, wanted,
+            "page {round} of the op's listing holds the next `limit` registrations, by reg_id"
+        );
+        remaining.drain(..wanted.len());
+        assert_eq!(
+            page.next.is_some(),
+            !remaining.is_empty(),
+            "a page has a next page exactly when registrations follow it (page {round})"
+        );
+        after = page.next;
+        if round == 2 {
+            let leaving = remaining.remove(0);
+            backend.deregister(&leaving).await?;
+        }
+    }
     Ok(())
 }
 

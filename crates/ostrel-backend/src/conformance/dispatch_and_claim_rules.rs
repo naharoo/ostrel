@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_proto::identifiers::{NodeId, OpId, Ts};
 
 use super::scenarios::CLAIM_TTL;
 
@@ -376,8 +376,23 @@ pub async fn f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_wha
     assert_eq!(state_of(backend, &late.call_id).await?, CallState::Admitted);
     assert_eq!(queued_depth(backend).await?, 0);
 
-    let serving = responder(backend, "s4", GROUP_NAME, std::slice::from_ref(&placing), 9).await?;
-    let running = admitted(backend, &placing).await?;
+    a_call_in_any_state_is_refused_for_a_registration_that_is_not_its_own(
+        backend, &placing, &elsewhere, &narrow,
+    )
+    .await?;
+    a_registration_the_backend_no_longer_holds_cannot_be_checked(backend, &placing).await
+}
+
+/// A queued, a running and a completed call, each misdirected by a registration of another group and by one
+/// that does not serve its op.
+async fn a_call_in_any_state_is_refused_for_a_registration_that_is_not_its_own<B: Backend>(
+    backend: &FaultyBackend<B>,
+    placing: &OpId,
+    elsewhere: &Registration,
+    narrow: &Registration,
+) -> Result<(), ConformanceError> {
+    let serving = responder(backend, "s4", GROUP_NAME, std::slice::from_ref(placing), 9).await?;
+    let running = admitted(backend, placing).await?;
     backend
         .dispatch(
             &running.call_id,
@@ -392,7 +407,7 @@ pub async fn f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_wha
         1,
         "the registration claims the call"
     );
-    let finished = admitted(backend, &placing).await?;
+    let finished = admitted(backend, placing).await?;
     backend
         .dispatch(
             &finished.call_id,
@@ -408,7 +423,7 @@ pub async fn f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_wha
         });
     };
     finish(backend, &attempt.attempt_ref).await?;
-    let queued = admitted(backend, &placing).await?;
+    let queued = admitted(backend, placing).await?;
     backend
         .dispatch(
             &queued.call_id,
@@ -424,7 +439,7 @@ pub async fn f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_wha
             backend,
             call,
             GROUP_NAME,
-            &elsewhere,
+            elsewhere,
             &format!("claim-group-{state:?}"),
             &format!("a {state:?} call for another group's registration"),
         )
@@ -433,7 +448,7 @@ pub async fn f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_wha
             backend,
             call,
             GROUP_NAME,
-            &narrow,
+            narrow,
             &format!("claim-op-{state:?}"),
             &format!("a {state:?} call of an op the registration does not serve"),
         )
@@ -444,10 +459,17 @@ pub async fn f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_wha
             "which left the call as it was"
         );
     }
+    Ok(())
+}
 
-    let leaving = responder(backend, "s5", "leaving", std::slice::from_ref(&placing), 5).await?;
+/// A registration that was deregistered is not the one the step is checked against: the call is dispatched as it is.
+async fn a_registration_the_backend_no_longer_holds_cannot_be_checked<B: Backend>(
+    backend: &FaultyBackend<B>,
+    placing: &OpId,
+) -> Result<(), ConformanceError> {
+    let leaving = responder(backend, "s5", "leaving", std::slice::from_ref(placing), 5).await?;
     backend.deregister(&leaving.reg_id).await?;
-    let after = admitted(backend, &placing).await?;
+    let after = admitted(backend, placing).await?;
     let (transition, because) = only_dispatched(
         backend
             .dispatch_and_claim(
