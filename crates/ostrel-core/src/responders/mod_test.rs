@@ -2967,6 +2967,48 @@ async fn a_result_the_node_records_is_retried_at_the_time_the_draw_of_the_node_g
 }
 
 #[tokio::test]
+async fn a_result_the_node_recorded_wakes_its_own_parties_of_the_call_and_one_it_refused_wakes_none()
+ {
+    use futures_util::FutureExt as _;
+    let mut running = running().await;
+    let wakes = crate::local_call_wakes::LocalCallWakes::new();
+    let watching = wakes.watching(running.attempt.call_id);
+    running
+        .fixture
+        .backend
+        .script_completes(vec![crate::test_backend::CompleteReply::NotExecuted]);
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    let sessions =
+        sessions(&running.fixture, &cel, &defaults).waking_locally(std::sync::Arc::clone(&wakes));
+
+    sessions
+        .complete(
+            &running.fixture.instance,
+            &mut running.held,
+            &running.attempt,
+            ReportedResult::Cancelled,
+        )
+        .await
+        .expect_err("the Backend was never written to");
+    let after_the_refusal = watching.woken().now_or_never().is_some();
+    sessions
+        .complete(
+            &running.fixture.instance,
+            &mut running.held,
+            &running.attempt,
+            ReportedResult::Cancelled,
+        )
+        .await
+        .expect("the result is recorded");
+
+    assert_eq!(
+        (after_the_refusal, watching.woken().now_or_never().is_some()),
+        (false, true)
+    );
+}
+
+#[tokio::test]
 async fn a_result_the_node_could_not_record_keeps_the_capacity_its_attempt_holds() {
     let mut running = running().await;
     running

@@ -3171,3 +3171,27 @@ mod opened_results {
         assert_eq!(finished.outcome, ok(node.call_id()));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_completes_a_call_wakes_its_own_watch_though_the_backend_notifies_nothing() {
+    let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
+    let call_id = node.call_id();
+    let wakes = crate::local_call_wakes::LocalCallWakes::new();
+    let mut watch = node
+        .attachments()
+        .waking_locally(Arc::clone(&wakes))
+        .watch(call_id)
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), watch.changed())
+            .await
+            .is_err(),
+        "nothing completed yet"
+    );
+
+    wakes.completed(call_id);
+
+    tokio::time::timeout(Duration::from_secs(1), watch.changed())
+        .await
+        .expect("the node woke its own watch at once");
+}
