@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Seams for a test that breaks a connection at a moment no network offers on demand. Never on in a release build.
+test-hooks = []
+
 [dependencies]
 base64 = { workspace = true }
 futures-core = { workspace = true }

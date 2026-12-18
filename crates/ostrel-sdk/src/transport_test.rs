@@ -2882,7 +2882,11 @@ async fn a_connection_cut_between_its_dial_and_the_first_write_is_the_one_the_ca
         .rpcs(&Time::runtime());
         let client = client_over(rpcs);
 
-        let completion = crate::test_support::within_real_time("the call", client.call(call)).await;
+        let completion = Box::pin(crate::test_support::within_real_time(
+            "the call",
+            client.call(call),
+        ))
+        .await;
 
         assert_eq!(completion, Completion::Response(b"the response".to_vec()));
         let served = received.lock().expect("the test's own requests").clone();
@@ -2895,7 +2899,11 @@ async fn a_connection_cut_between_its_dial_and_the_first_write_is_the_one_the_ca
             "the node ran the call once"
         );
         assert_eq!(connections.load(Ordering::SeqCst), 2);
-        assert_eq!(dials.load(Ordering::SeqCst), 2, "one hook call for each dial");
+        assert_eq!(
+            dials.load(Ordering::SeqCst),
+            2,
+            "one hook call for each dial"
+        );
         assert_eq!(
             *seen.lock().expect("the test's own record"),
             [0, 0],

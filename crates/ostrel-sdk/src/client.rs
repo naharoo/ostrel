@@ -206,6 +206,34 @@ impl Client {
             crate::channel::Runner::tokio(),
         )
         .await?;
+        Self::over_connection(config, time, connection).await
+    }
+
+    /// [`Client::connect_with_time`] for a test that has to break a connection between its dial and the first
+    /// request written on it: `hook` runs after each connection the client dials and before that request.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub async fn connect_with_hooks(
+        config: &Config,
+        time: Time,
+        hook: crate::test_hooks::AfterDial,
+    ) -> Result<Self, ClientError> {
+        config.bounds.check()?;
+        let connection = Connection::to_within_hooked(
+            &config.endpoint,
+            config.certificate_authority.as_deref(),
+            &config.bounds,
+            crate::channel::Runner::tokio(),
+            hook,
+        )
+        .await?;
+        Self::over_connection(config, time, connection).await
+    }
+
+    async fn over_connection(
+        config: &Config,
+        time: Time,
+        connection: Connection,
+    ) -> Result<Self, ClientError> {
         let credentials = config.credentials.clone();
         let source = crate::transport::token_source_trusting(
             &config.token_endpoint,

@@ -682,3 +682,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0683](0683-ostrel-dev-has-no-control-bind.md) | ostrel dev has no --control-bind | Accepted |
 | [0700](0700-the-roadmap-gains-m8-same-node-locality-and-the-polyglot-sdks-become-m9.md) | The roadmap gains M8, same-node locality, and the polyglot SDKs become M9 | Accepted |
 | [0741](0741-the-addresses-of-a-host-share-the-connect-bound-in-turn.md) | The addresses of a host share the connect bound in turn | Accepted. Amends [0639](0639-the-sdk-owns-the-connection-under-its-generated-client.md) |
+| [0742](0742-a-test-feature-of-the-sdk-runs-a-hook-between-a-dial-and-the-first-write.md) | A test feature of the sdk runs a hook between a dial and the first write | Accepted |

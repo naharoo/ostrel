@@ -20,6 +20,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::config::Endpoint;
+#[cfg(any(test, feature = "test-hooks"))]
+use crate::test_hooks::{AfterDial, DialedConnection};
 
 /// One HTTP/2 connection to a node, as the requests of the stubs are sent on it.
 pub(crate) type Sender = SendRequest<tonic::body::Body>;
@@ -164,6 +166,15 @@ pub(crate) struct Dialer {
     tls: Option<TlsConnector>,
     connect: Duration,
     runner: Runner,
+    #[cfg(any(test, feature = "test-hooks"))]
+    after_dial: Option<AfterDial>,
+}
+
+/// A connection just made, with what tells that it closed.
+struct Dialed {
+    sender: Sender,
+    #[cfg(any(test, feature = "test-hooks"))]
+    closed: tokio::sync::watch::Receiver<bool>,
 }
 
 impl Dialer {
@@ -202,7 +213,19 @@ impl Dialer {
             tls: tls.map(TlsConnector::from),
             connect,
             runner,
+            #[cfg(any(test, feature = "test-hooks"))]
+            after_dial: None,
         })
+    }
+
+    /// The same dialer running `hook` after each connection it makes.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[must_use]
+    pub(crate) fn calling_after_dial(&self, hook: AfterDial) -> Self {
+        Self {
+            after_dial: Some(hook),
+            ..self.clone()
+        }
     }
 
     /// The same dialer verifying a gateway by `tls` from now on.
@@ -234,7 +257,12 @@ impl Dialer {
     }
 
     /// A new connection to the node the endpoint resolves to now, made within the bound of a connection attempt.
+    #[cfg(test)]
     pub(crate) async fn dial(&self) -> Result<Sender, Unwritten> {
+        self.dialed().await.map(|dialed| dialed.sender)
+    }
+
+    async fn dialed(&self) -> Result<Dialed, Unwritten> {
         tokio::time::timeout(self.connect, self.connected())
             .await
             .unwrap_or_else(|_elapsed| {
@@ -244,7 +272,7 @@ impl Dialer {
             })
     }
 
-    async fn connected(&self) -> Result<Sender, Unwritten> {
+    async fn connected(&self) -> Result<Dialed, Unwritten> {
         let addresses: Vec<SocketAddr> =
             tokio::net::lookup_host((self.target.host.as_str(), self.target.port))
                 .await
@@ -267,7 +295,7 @@ impl Dialer {
         self.handshake(secured).await
     }
 
-    async fn handshake<Io>(&self, io: Io) -> Result<Sender, Unwritten>
+    async fn handshake<Io>(&self, io: Io) -> Result<Dialed, Unwritten>
     where
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -275,12 +303,28 @@ impl Dialer {
             .handshake(TokioIo::new(io))
             .await
             .map_err(|error| Unwritten::of("the HTTP/2 handshake failed", error))?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        let (closing, closed) = tokio::sync::watch::channel(false);
         (self.runner.0)(Box::pin(async move {
             if let Err(error) = connection.await {
                 tracing::debug!(%error, "a connection to a node ended");
             }
+            #[cfg(any(test, feature = "test-hooks"))]
+            closing.send_replace(true);
         }));
-        Ok(sender)
+        Ok(Dialed {
+            sender,
+            #[cfg(any(test, feature = "test-hooks"))]
+            closed,
+        })
+    }
+
+    /// Runs the hook of the dialer, if it has one, on the connection just made, and waits for it.
+    #[cfg(any(test, feature = "test-hooks"))]
+    async fn after_dial(&self, dialed: &Dialed) {
+        if let Some(hook) = &self.after_dial {
+            hook(DialedConnection::new(dialed.closed.clone())).await;
+        }
     }
 }
 
@@ -385,14 +429,18 @@ impl Pool {
         if let Some(failure) = self.failure_after(seen) {
             return Err(failure);
         }
-        match self.dialer.dial().await {
-            Ok(sender) => {
+        match self.dialer.dialed().await {
+            Ok(dialed) => {
                 let generation = Generation(GENERATIONS.fetch_add(1, Ordering::SeqCst));
-                *self.held() = Some((generation, sender.clone()));
-                let mut dials = self.dials();
-                dials.ended += 1;
-                dials.failed = None;
-                Ok((sender, generation))
+                *self.held() = Some((generation, dialed.sender.clone()));
+                {
+                    let mut dials = self.dials();
+                    dials.ended += 1;
+                    dials.failed = None;
+                }
+                #[cfg(any(test, feature = "test-hooks"))]
+                self.dialer.after_dial(&dialed).await;
+                Ok((dialed.sender, generation))
             }
             Err(failure) => {
                 let mut dials = self.dials();

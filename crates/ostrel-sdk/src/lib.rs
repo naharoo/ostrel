@@ -57,6 +57,8 @@ mod runtime_range;
 pub mod snapshot;
 mod stream_credit;
 mod streaming;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod test_hooks;
 pub mod time;
 pub mod token;
 mod transport;
