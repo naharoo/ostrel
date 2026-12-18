@@ -27,6 +27,11 @@ impl J {
         }
     }
 
+    /// The instant the answer was read.
+    pub(super) fn now_us(&self) -> i64 {
+        self.now
+    }
+
     fn member(&self, key: &str) -> Option<&Value> {
         self.value.get(key)
     }
@@ -326,7 +331,7 @@ fn short_id_middle(id: &str) -> String {
 }
 
 /// A span of microseconds as `250 ms`, `5 s` or `2 min 5 s`.
-fn span_text(micros: i64) -> String {
+pub(super) fn span_text(micros: i64) -> String {
     let seconds = micros / MICROS;
     if micros < MICROS {
         return format!("{} ms", micros / 1_000);

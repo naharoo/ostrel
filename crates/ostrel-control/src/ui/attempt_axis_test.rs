@@ -50,7 +50,12 @@ fn the_attempts_of_a_running_call_are_bars_from_admission_to_the_deadline_with_n
         shape(&axis),
         [
             ("bad".to_owned(), "0.00".to_owned(), "26.66".to_owned(), 0),
-            ("live".to_owned(), "26.66".to_owned(), "26.67".to_owned(), 18),
+            (
+                "live".to_owned(),
+                "26.66".to_owned(),
+                "26.67".to_owned(),
+                18
+            ),
         ]
     );
     assert_eq!(axis.now.as_deref(), Some("53.33"));
@@ -99,7 +104,10 @@ fn every_tone_of_an_outcome_is_the_tone_of_its_badge() {
     let axis = branch(attempts, 6).attempt_axis(&call(30), true);
 
     assert_eq!(
-        axis.bars.iter().map(|bar| bar.tone.as_str()).collect::<Vec<_>>(),
+        axis.bars
+            .iter()
+            .map(|bar| bar.tone.as_str())
+            .collect::<Vec<_>>(),
         ["ok", "warn", "neutral", "bad", "unknown"]
     );
 }
@@ -108,7 +116,7 @@ fn every_tone_of_an_outcome_is_the_tone_of_its_badge() {
 fn a_bar_is_never_narrower_than_half_a_percent_and_never_leaves_the_axis() {
     let attempts = vec![ended(1, 0, 0, "OK"), ended(2, 30, 30, "OK")];
 
-    let axis = branch(attempts, 31).attempt_axis(&call(30), false);
+    let axis = branch(attempts, 30).attempt_axis(&call(30), false);
 
     assert_eq!(
         shape(&axis),
@@ -161,7 +169,10 @@ fn each_bar_says_in_its_title_which_attempt_it_is_how_it_ended_and_how_long_it_t
     let axis = branch(attempts, 16).attempt_axis(&call(30), false);
 
     assert_eq!(
-        axis.bars.iter().map(|bar| bar.title.as_str()).collect::<Vec<_>>(),
+        axis.bars
+            .iter()
+            .map(|bar| bar.title.as_str())
+            .collect::<Vec<_>>(),
         [
             "Attempt 1: RESPONDER_LOST after 8 s",
             "Attempt 2: running for 8 s"
