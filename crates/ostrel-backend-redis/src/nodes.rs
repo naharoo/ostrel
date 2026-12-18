@@ -85,10 +85,15 @@ fn counts(row: &mut Fields) -> Result<Option<NodeCounts>> {
             .ok()
             .ok_or_else(|| row.unexpected("a count of connections or Sessions", &Value::Nil))
     };
+    let draining = match draining.as_str() {
+        "0" => false,
+        "1" => true,
+        other => return Err(row.unexpected_word("a draining flag of 0 or 1", other)),
+    };
     Ok(Some(NodeCounts {
         connections: read(&connections, row)?,
         sessions: read(&sessions, row)?,
-        draining: read(&draining, row)? == 1,
+        draining,
     }))
 }
 
