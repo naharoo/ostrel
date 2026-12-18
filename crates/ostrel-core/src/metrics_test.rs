@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
+use ostrel_auth::client::Throttled;
 use ostrel_backend::types::{QueueGroup, StreamDirection};
 
 use super::*;
@@ -13,7 +14,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 28] = [
+const TABLE: [(&str, &str, &[&str], bool); 29] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -104,6 +105,12 @@ const TABLE: [(&str, &str, &[&str], bool); 28] = [
         true,
     ),
     (
+        "ostrel_token_requests_throttled_total",
+        "counter",
+        &["limit", "client", "node"],
+        true,
+    ),
+    (
         "ostrel_backend_requests_seconds",
         "histogram",
         &["method", "node"],
@@ -162,7 +169,7 @@ const BUILD_INFO: (&str, &str, &[&str]) = (
 );
 
 /// The labels the metrics spec and the decision on auxiliary labels allow on any metric.
-const ALLOWED_LABELS: [&str; 16] = [
+const ALLOWED_LABELS: [&str; 18] = [
     "op",
     "group",
     "exchange_pattern",
@@ -179,15 +186,16 @@ const ALLOWED_LABELS: [&str; 16] = [
     "operation",
     "version",
     "protocol",
+    "limit",
+    "client",
 ];
 
 /// What identifies one call, one caller or one user, and so never labels a metric.
-const FORBIDDEN_LABELS: [&str; 10] = [
+const FORBIDDEN_LABELS: [&str; 9] = [
     "trace_id",
     "span_id",
     "call_id",
     "client_id",
-    "client",
     "tenant",
     "user",
     "subject",
@@ -340,6 +348,7 @@ fn measured() -> (Metrics, NodeId) {
     metrics.deprecated_call_admitted(&op());
     metrics.dispatched_locally(&op());
     metrics.dispatched_remotely(&op());
+    metrics.token_request_throttled(Throttled::Client("orders-app"));
     metrics.stream_item_appended(&op(), StreamDirection::Up);
     metrics.call_finished(&finished(OutcomeCode::Ok));
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
@@ -711,6 +720,93 @@ fn an_op_dispatched_only_one_way_shows_the_other_dispatch_counter_at_zero() {
         read.value("ostrel_dispatch_remote_total", &labels),
         Some(0.0)
     );
+}
+
+#[test]
+fn a_node_that_throttled_no_token_request_exposes_the_counter_with_its_address_series_at_zero() {
+    let node = node();
+    let read = exposed(&metrics_of(node).render());
+
+    assert_eq!(
+        read.types
+            .get("ostrel_token_requests_throttled_total")
+            .map(String::as_str),
+        Some("counter")
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_token_requests_throttled_total",
+            &[
+                ("limit", "source"),
+                ("client", ""),
+                ("node", &node.to_string())
+            ]
+        ),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn a_token_request_over_the_limit_of_an_address_is_counted_with_no_address_on_it() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.token_request_throttled(Throttled::Source);
+    metrics.token_request_throttled(Throttled::Source);
+
+    let read = exposed(&metrics.render());
+
+    let name = "ostrel_token_requests_throttled_total";
+    assert_eq!(
+        read.value(name, &[("limit", "source"), ("client", "")]),
+        Some(2.0)
+    );
+    assert_eq!(
+        read.label_names(name),
+        ["client", "limit", "node"].map(str::to_owned).into()
+    );
+}
+
+#[test]
+fn a_token_request_over_the_limit_of_a_client_is_counted_under_the_client_and_apart_from_the_address_limit()
+ {
+    let metrics = metrics_of(node());
+    for _ in 0..3 {
+        metrics.token_request_throttled(Throttled::Client("orders-app"));
+    }
+    metrics.token_request_throttled(Throttled::Client("billing-app"));
+
+    let read = exposed(&metrics.render());
+
+    let name = "ostrel_token_requests_throttled_total";
+    assert_eq!(
+        read.value(name, &[("limit", "client"), ("client", "orders-app")]),
+        Some(3.0)
+    );
+    assert_eq!(
+        read.value(name, &[("limit", "client"), ("client", "billing-app")]),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value(name, &[("limit", "source"), ("client", "")]),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn the_client_label_is_on_the_throttled_token_requests_and_on_no_other_metric() {
+    let (metrics, _node) = measured();
+
+    let read = exposed(&metrics.render());
+
+    for sample in &read.samples {
+        if sample.name != "ostrel_token_requests_throttled_total" {
+            assert!(
+                !sample.labels.contains_key("client"),
+                "{} carries a client",
+                sample.name
+            );
+        }
+    }
 }
 
 #[test]
