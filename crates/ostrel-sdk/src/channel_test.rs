@@ -5,8 +5,22 @@ use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
 
 use super::*;
+use crate::test_support::within_real_time;
 
 const BOUND: Duration = Duration::from_secs(12);
+
+/// `connect_in_turn` within `BOUND`, which fails the test, saying what it waited for, if it hangs.
+async fn in_turn<T, F, Fut>(addresses: Vec<SocketAddr>, connect: F) -> Result<T, Unwritten>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    within_real_time(
+        "the connection attempts",
+        connect_in_turn(addresses, BOUND, connect),
+    )
+    .await
+}
 
 fn address(last: u8) -> SocketAddr {
     SocketAddr::from(([192, 0, 2, last], 443))
@@ -88,9 +102,8 @@ impl Attempts {
 async fn a_silent_first_address_leaves_the_second_its_share_of_the_bound_and_not_nothing() {
     let attempts = Attempts::start();
 
-    let connected = connect_in_turn(
+    let connected = in_turn(
         vec![address(1), address(2)],
-        BOUND,
         attempts.connector(vec![Reach::Silent, Reach::Answers]),
     )
     .await;
@@ -108,9 +121,8 @@ async fn a_silent_first_address_leaves_the_second_its_share_of_the_bound_and_not
 async fn every_address_of_a_host_that_stays_silent_has_its_share_and_the_whole_is_the_bound() {
     let attempts = Attempts::start();
 
-    let refused = connect_in_turn::<u8, _, _>(
+    let refused = in_turn::<u8, _, _>(
         vec![address(1), address(2), address(3)],
-        BOUND,
         attempts.connector(vec![Reach::Silent, Reach::Silent, Reach::Silent]),
     )
     .await
@@ -135,9 +147,8 @@ async fn every_address_of_a_host_that_stays_silent_has_its_share_and_the_whole_i
 async fn an_address_that_fails_at_once_costs_the_next_none_of_its_share() {
     let attempts = Attempts::start();
 
-    let connected = connect_in_turn(
+    let connected = in_turn(
         vec![address(1), address(2)],
-        BOUND,
         attempts.connector(vec![Reach::FailsAfter(Duration::ZERO), Reach::Answers]),
     )
     .await;
@@ -150,9 +161,8 @@ async fn an_address_that_fails_at_once_costs_the_next_none_of_its_share() {
 async fn the_time_an_address_took_to_fail_is_taken_from_the_shares_of_those_after_it() {
     let attempts = Attempts::start();
 
-    let refused = connect_in_turn::<u8, _, _>(
+    let refused = in_turn::<u8, _, _>(
         vec![address(1), address(2), address(3)],
-        BOUND,
         attempts.connector(vec![
             Reach::FailsAfter(Duration::from_secs(2)),
             Reach::Silent,
@@ -182,9 +192,8 @@ async fn the_time_an_address_took_to_fail_is_taken_from_the_shares_of_those_afte
 async fn the_last_address_that_failed_names_why_the_host_could_not_be_reached() {
     let attempts = Attempts::start();
 
-    let refused = connect_in_turn::<u8, _, _>(
+    let refused = in_turn::<u8, _, _>(
         vec![address(1), address(2)],
-        BOUND,
         attempts.connector(vec![Reach::Silent, Reach::FailsAfter(Duration::ZERO)]),
     )
     .await
@@ -200,9 +209,8 @@ async fn the_last_address_that_failed_names_why_the_host_could_not_be_reached() 
 async fn the_only_address_of_a_host_has_the_whole_bound() {
     let attempts = Attempts::start();
 
-    let refused = connect_in_turn::<u8, _, _>(
+    let refused = in_turn::<u8, _, _>(
         vec![address(1)],
-        BOUND,
         attempts.connector(vec![Reach::Silent]),
     )
     .await
@@ -219,9 +227,8 @@ async fn the_only_address_of_a_host_has_the_whole_bound() {
 async fn an_address_that_answers_ends_the_search_and_the_rest_are_never_asked() {
     let attempts = Attempts::start();
 
-    let connected = connect_in_turn(
+    let connected = in_turn(
         vec![address(1), address(2), address(3)],
-        BOUND,
         attempts.connector(vec![Reach::Answers]),
     )
     .await;
@@ -235,7 +242,7 @@ async fn an_address_that_answers_ends_the_search_and_the_rest_are_never_asked() 
 async fn a_host_that_resolves_to_no_address_is_refused_without_a_wait() {
     let attempts = Attempts::start();
 
-    let refused = connect_in_turn::<u8, _, _>(Vec::new(), BOUND, attempts.connector(Vec::new()))
+    let refused = in_turn::<u8, _, _>(Vec::new(), attempts.connector(Vec::new()))
         .await
         .expect_err("there is nothing to connect to");
 
@@ -244,4 +251,85 @@ async fn a_host_that_resolves_to_no_address_is_refused_without_a_wait() {
         "the request was never written: the endpoint resolves to no address"
     );
     assert_eq!(attempts.elapsed(), Duration::ZERO);
+}
+
+/// `reach` within `BOUND` over a host that resolves to `addresses` after `resolving`, or fails with `failure`.
+async fn reached<T, F, Fut>(
+    resolving: Duration,
+    resolved: io::Result<Vec<SocketAddr>>,
+    connect: F,
+) -> Result<T, Unwritten>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    within_real_time(
+        "the host to be reached",
+        reach(
+            async move {
+                tokio::time::sleep(resolving).await;
+                resolved
+            },
+            BOUND,
+            connect,
+        ),
+    )
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_a_host_took_to_resolve_is_taken_from_the_shares_of_its_addresses() {
+    let attempts = Attempts::start();
+
+    let connected = reached(
+        Duration::from_secs(6),
+        Ok(vec![address(1), address(2)]),
+        attempts.connector(vec![Reach::Silent, Reach::Answers]),
+    )
+    .await;
+
+    assert_eq!(connected.expect("the second address answers"), 7);
+    assert_eq!(
+        attempts.offsets(),
+        [Duration::from_secs(6), Duration::from_secs(9)],
+        "of the six seconds left after the resolution, three for each of the two addresses"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_took_the_whole_bound_to_resolve_leaves_its_address_no_time() {
+    let attempts = Attempts::start();
+
+    let refused = reached::<u8, _, _>(
+        BOUND,
+        Ok(vec![address(1)]),
+        attempts.connector(vec![Reach::Silent]),
+    )
+    .await
+    .expect_err("nothing is left of the bound");
+
+    assert_eq!(attempts.elapsed(), BOUND);
+    assert_eq!(
+        refused.to_string(),
+        "the request was never written: the node did not answer within its share of the bound of a connection attempt"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_cannot_be_resolved_says_so_and_nothing_is_connected_to() {
+    let attempts = Attempts::start();
+
+    let refused = reached::<u8, _, _>(
+        Duration::ZERO,
+        Err(io::Error::other("no such host")),
+        attempts.connector(Vec::new()),
+    )
+    .await
+    .expect_err("the host has no address");
+
+    assert_eq!(
+        refused.to_string(),
+        "the request was never written: the host could not be resolved: no such host"
+    );
+    assert_eq!(attempts.addresses(), []);
 }

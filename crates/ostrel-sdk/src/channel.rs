@@ -273,12 +273,12 @@ impl Dialer {
     }
 
     async fn connected(&self) -> Result<Dialed, Unwritten> {
-        let addresses: Vec<SocketAddr> =
+        let resolved = async {
             tokio::net::lookup_host((self.target.host.as_str(), self.target.port))
                 .await
-                .map_err(|error| Unwritten::of("the host could not be resolved", error))?
-                .collect();
-        let tcp = connect_in_turn(addresses, self.connect, TcpStream::connect).await?;
+                .map(Iterator::collect)
+        };
+        let tcp = reach(resolved, self.connect, TcpStream::connect).await?;
         if let Err(error) = tcp.set_nodelay(true) {
             tracing::debug!(%error, "TCP_NODELAY could not be set");
         }
@@ -326,6 +326,22 @@ impl Dialer {
             hook(DialedConnection::new(dialed.closed.clone())).await;
         }
     }
+}
+
+/// Resolves a host and connects to what it resolved to.
+async fn reach<T, F, Fut>(
+    resolved: impl Future<Output = io::Result<Vec<SocketAddr>>>,
+    bound: Duration,
+    connect: F,
+) -> Result<T, Unwritten>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let addresses = resolved
+        .await
+        .map_err(|error| Unwritten::of("the host could not be resolved", error))?;
+    connect_in_turn(addresses, bound, connect).await
 }
 
 /// Connects to `addresses` in turn, and gives each the share of what is left of `bound` that its position leaves
