@@ -300,7 +300,7 @@ async fn a_key_the_provider_cannot_give_fails_the_read_as_unavailable_and_moves_
 
 mod enumeration {
     use super::*;
-    use crate::protected_fields::{Observed, Via, deferred, findings};
+    use crate::protected_fields::{Observed, Via, findings};
     use crate::test_backend::FakeCall;
 
     /// Every byte an adapter is handed to store the items of both channels of a call whose op encrypts or not.
@@ -354,7 +354,6 @@ mod enumeration {
         }];
 
         assert_eq!(findings(Via::Stream, &seen), Vec::<String>::new());
-        assert_eq!(deferred(), Vec::<(&str, &str)>::new());
     }
 }
 

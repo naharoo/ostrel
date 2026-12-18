@@ -13,25 +13,14 @@ pub(crate) enum Via {
     Stream,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Keeping {
-    /// Sealed by the use case, as a scenario proves.
-    Sealed(Via),
-    /// Still handed to an adapter in the clear; the work that seals it is named here and must remove the row.
-    #[expect(
-        dead_code,
-        reason = "a field a later stage seals starts here, and the enumeration test lists it until it does"
-    )]
-    Deferred { until: &'static str },
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Field {
     pub(crate) name: &'static str,
     /// How the spec's list of stored user data names it; none for a field that list names with another.
     pub(crate) spec_term: Option<&'static str>,
     pub(crate) purposes: &'static [Purpose],
-    pub(crate) keeping: Keeping,
+    /// The use case that seals it, and so the scenario that proves it.
+    pub(crate) via: Via,
 }
 
 pub(crate) const FIELDS: [Field; 10] = [
@@ -39,61 +28,61 @@ pub(crate) const FIELDS: [Field; 10] = [
         name: "request",
         spec_term: Some("Request payloads"),
         purposes: &[Purpose::Request],
-        keeping: Keeping::Sealed(Via::Admission),
+        via: Via::Admission,
     },
     Field {
         name: "result",
         spec_term: Some("results"),
         purposes: &[Purpose::Result],
-        keeping: Keeping::Sealed(Via::Completion),
+        via: Via::Completion,
     },
     Field {
         name: "cached dedup result",
         spec_term: Some("cached dedup results/errors"),
         purposes: &[Purpose::Result],
-        keeping: Keeping::Sealed(Via::Completion),
+        via: Via::Completion,
     },
     Field {
         name: "cached dedup error",
         spec_term: None,
         purposes: &[Purpose::AppError],
-        keeping: Keeping::Sealed(Via::Completion),
+        via: Via::Completion,
     },
     Field {
         name: "stream item",
         spec_term: Some("stream items"),
         purposes: &[Purpose::ItemUp, Purpose::ItemDown],
-        keeping: Keeping::Sealed(Via::Stream),
+        via: Via::Stream,
     },
     Field {
         name: "app error payload",
         spec_term: Some("app error payloads"),
         purposes: &[Purpose::AppError],
-        keeping: Keeping::Sealed(Via::Completion),
+        via: Via::Completion,
     },
     Field {
         name: "custom metadata",
         spec_term: Some("custom metadata"),
         purposes: &[Purpose::Metadata],
-        keeping: Keeping::Sealed(Via::Admission),
+        via: Via::Admission,
     },
     Field {
         name: "forward blob",
         spec_term: Some("forwarded identity blobs"),
         purposes: &[Purpose::Forward],
-        keeping: Keeping::Sealed(Via::Admission),
+        via: Via::Admission,
     },
     Field {
         name: "forwarded token",
         spec_term: Some("forwarded raw tokens"),
         purposes: &[Purpose::Token],
-        keeping: Keeping::Sealed(Via::Admission),
+        via: Via::Admission,
     },
     Field {
         name: "span user attributes",
         spec_term: None,
         purposes: &[Purpose::UserAttributes],
-        keeping: Keeping::Sealed(Via::Admission),
+        via: Via::Admission,
     },
 ];
 
@@ -118,19 +107,8 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 pub(crate) fn sealed_by(via: Via) -> Vec<&'static str> {
     FIELDS
         .iter()
-        .filter(|field| field.keeping == Keeping::Sealed(via))
+        .filter(|field| field.via == via)
         .map(|field| field.name)
-        .collect()
-}
-
-/// The fields still handed to an adapter in the clear, with what removes each row.
-pub(crate) fn deferred() -> Vec<(&'static str, &'static str)> {
-    FIELDS
-        .iter()
-        .filter_map(|field| match field.keeping {
-            Keeping::Deferred { until } => Some((field.name, until)),
-            Keeping::Sealed(_) => None,
-        })
         .collect()
 }
 

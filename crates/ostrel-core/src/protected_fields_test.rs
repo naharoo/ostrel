@@ -53,11 +53,6 @@ fn every_purpose_of_an_envelope_belongs_to_a_field() {
 }
 
 #[test]
-fn no_field_is_left_in_the_clear() {
-    assert_eq!(deferred(), Vec::<(&str, &str)>::new());
-}
-
-#[test]
 fn a_scenario_that_saw_every_field_sealed_has_no_finding() {
     let seen = all_of(Via::Admission, b"marker", b"..marker..", b"..sealed..");
 

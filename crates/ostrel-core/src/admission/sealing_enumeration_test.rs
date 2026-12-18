@@ -3,7 +3,7 @@ use prost::Message as _;
 
 use super::sealing_test::{admitted_under, sampled, with_metadata};
 use crate::admission::mod_test::{sealed_fixture, stamped};
-use crate::protected_fields::{Observed, Via, deferred, findings};
+use crate::protected_fields::{Observed, Via, findings};
 use crate::test_seal::seal_rig;
 
 /// Every byte an adapter is handed to store `call`.
@@ -64,7 +64,4 @@ async fn no_field_an_admission_writes_reaches_an_adapter_in_the_clear_with_encry
         .collect();
 
     assert_eq!(findings(Via::Admission, &seen), Vec::<String>::new());
-    for (field, until) in deferred() {
-        eprintln!("still in the clear until {until}: {field}");
-    }
 }
