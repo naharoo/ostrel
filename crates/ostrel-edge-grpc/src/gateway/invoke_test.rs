@@ -1182,7 +1182,8 @@ async fn user_invoke(node: &FakeNode) -> Invoke {
 fn waiting_node(streams_per_user: usize) -> FakeNode {
     let node = FakeNode::capping_user_streams(streams_per_user);
     node.will_admit_for(user_caller(), Ok(admitted_call(CallId::generate())))
-        .will_admit_for(user_caller(), Ok(admitted_call(CallId::generate())));
+        .will_admit_for(user_caller(), Ok(admitted_call(CallId::generate())))
+        .will_keep_waiting(Duration::from_hours(1), 10);
     node
 }
 
@@ -1225,7 +1226,9 @@ async fn a_user_under_the_cap_is_admitted_and_a_place_ended_is_given_back() {
     let node = waiting_node(1);
     let mut first = user_invoke(&node).await;
     first.next_frame().await;
-    first.send(invoke_client_frame::Frame::Detach(Detach {})).await;
+    first
+        .send(invoke_client_frame::Frame::Detach(Detach {}))
+        .await;
     while !first.ended().await {}
 
     let mut second = user_invoke(&node).await;
@@ -1237,7 +1240,6 @@ async fn a_user_under_the_cap_is_admitted_and_a_place_ended_is_given_back() {
 #[tokio::test(start_paused = true)]
 async fn a_caller_with_no_user_token_is_not_counted_against_a_user_at_the_cap() {
     let node = waiting_node(1);
-    node.will_admit(Ok(admitted_call(CallId::generate())));
     let mut held = user_invoke(&node).await;
     held.next_frame().await;
 

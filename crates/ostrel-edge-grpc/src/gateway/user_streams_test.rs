@@ -54,10 +54,9 @@ fn a_refused_stream_counts_for_nothing_and_a_released_one_gives_its_place_back()
 
     drop(first);
 
-    streams
+    let _again = streams
         .open(&ada)
-        .expect("the released place is free again")
-        .expect("a user holds a slot");
+        .expect("the released place is free again");
     streams
         .open(&ada)
         .expect_err("and only the one place: the refusal counted for nothing");
@@ -95,7 +94,9 @@ fn a_caller_with_no_user_holds_no_stream_and_is_never_refused() {
 fn a_cap_of_nothing_refuses_every_user() {
     let streams = UserStreams::new(0);
 
-    let refused = streams.open(&user("idp", "ada")).expect_err("no place at all");
+    let refused = streams
+        .open(&user("idp", "ada"))
+        .expect_err("no place at all");
 
     assert_eq!(refused, UserStreamsFull { cap: 0 });
     assert_eq!(streams.users_holding_streams(), 0);

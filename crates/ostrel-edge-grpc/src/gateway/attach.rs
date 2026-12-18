@@ -42,9 +42,13 @@ pub(crate) async fn serve(
     let call_id = parse_call_id(&header.call_id).map_err(|not_a_call| not_a_call.status())?;
     let expected_op =
         parse_expected_op(&header.expected_op).map_err(|not_an_op| not_an_op.status())?;
+    let place = service
+        .hold_user_stream(&authenticated, &header.on_behalf_of)
+        .await?;
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
+        let _place = place;
         converse(
             &service,
             &authenticated,

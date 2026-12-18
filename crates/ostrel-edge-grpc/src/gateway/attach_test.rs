@@ -16,7 +16,7 @@ use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{attached, branch_frame, final_outcome};
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, access_token, authentication_trusting_users, authenticated_client,
+    CLIENT, FakeNode, access_token, authenticated_client, authentication_trusting_users,
     cancel_stopping, capturing_logs, conversation_ended, deadline, ok_outcome,
 };
 
@@ -978,7 +978,8 @@ async fn user_attach(node: &FakeNode, call_id: CallId) -> Attach {
 async fn an_attach_of_a_user_at_the_cap_of_streams_is_refused_and_attaches_to_nothing() {
     let call_id = CallId::generate();
     let node = FakeNode::capping_user_streams(1);
-    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))));
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_keep_waiting(Duration::from_hours(1), 10);
     let mut held = user_attach(&node, call_id).await;
     held.next_frame().await;
 
@@ -993,10 +994,12 @@ async fn an_attach_of_a_user_at_the_cap_of_streams_is_refused_and_attaches_to_no
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_attach_whose_user_holds_no_place_is_refused_at_a_cap_of_nothing_and_one_with_no_user_is_not() {
+async fn an_attach_whose_user_holds_no_place_is_refused_at_a_cap_of_nothing_and_one_with_no_user_is_not()
+ {
     let call_id = CallId::generate();
     let node = FakeNode::capping_user_streams(0);
-    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))));
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_keep_waiting(Duration::from_hours(1), 10);
 
     let refused = user_attach(&node, call_id).await.refusal();
     let mut client = attach(&node, header(to_call(call_id))).await;

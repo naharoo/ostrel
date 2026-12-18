@@ -3,10 +3,11 @@
 
 use std::time::SystemTime;
 
+use ostrel_auth::cel::Attributes;
 use ostrel_config::ListenerConfig;
 pub use ostrel_core::admission::authentication::AuthenticatedCaller;
 use ostrel_core::admission::authentication::CallerAuthentication as Identification;
-use ostrel_core::admission::caller::{Caller, CallerAuth};
+use ostrel_core::admission::caller::{Caller, CallerAuth, identify_caller};
 use ostrel_core::admission::rejection::Rejection;
 use tonic::Status;
 use tonic::metadata::MetadataMap;
@@ -21,12 +22,14 @@ const AUTHORIZATION: &str = "authorization";
 #[derive(Clone)]
 pub struct CallerAuthentication {
     identification: Identification,
+    auth: CallerAuth,
 }
 
 impl CallerAuthentication {
     pub fn new(listener: ListenerConfig, auth: CallerAuth, now: WallClock) -> Self {
         Self {
-            identification: Identification::new(listener, auth, now),
+            identification: Identification::new(listener, auth.clone(), now),
+            auth,
         }
     }
 
@@ -35,6 +38,7 @@ impl CallerAuthentication {
     pub fn counting(self, failures: ostrel_core::auth_failures::AuthFailures) -> Self {
         Self {
             identification: self.identification.counting(failures),
+            ..self
         }
     }
 
@@ -80,6 +84,29 @@ impl CallerAuthentication {
                 })
             })
             .transpose()
+    }
+
+    /// The attributes of the user the user token of a request names, verified as the admission verifies them,
+    /// or none where the request names none or the node refuses the token. A refusal is not counted here: the
+    /// admission of the same request refuses it again and counts it once.
+    pub async fn user_of(
+        &self,
+        authenticated: &AuthenticatedCaller,
+        on_behalf_of: &str,
+    ) -> Option<Attributes> {
+        if on_behalf_of.is_empty() {
+            return None;
+        }
+        identify_caller(
+            self.listener(),
+            authenticated.client_token(),
+            Some(on_behalf_of),
+            &self.auth,
+            self.now(),
+        )
+        .await
+        .ok()
+        .map(|caller| caller.user)
     }
 
     /// The party the RPC acts for: the Client it authenticated as, with the user the request names.

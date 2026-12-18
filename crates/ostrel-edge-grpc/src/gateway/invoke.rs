@@ -34,9 +34,13 @@ pub(crate) async fn serve(
     mut frames: ClientFrames<InvokeClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
     let header = first_header(&mut frames).await?;
+    let place = service
+        .hold_user_stream(&authenticated, &header.on_behalf_of)
+        .await?;
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
+        let _place = place;
         converse(
             &service,
             &authenticated,

@@ -7,6 +7,7 @@ pub mod drain;
 pub mod draws;
 pub mod edge_waits;
 pub mod embedding;
+mod grpc_edge;
 pub mod housekeeping;
 #[cfg(test)]
 #[path = "housekeeping_tasks_test.rs"]
@@ -665,6 +666,7 @@ async fn starting(
                     stops: stops.clone(),
                     waits: edge_waits(clock),
                     logged_user_attributes: config.observability.log_user_attributes.clone(),
+                    user_streams: grpc_edge::user_streams(),
                 }),
                 ListenerKind::Http => http_routes(
                     listener,
