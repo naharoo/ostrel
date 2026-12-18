@@ -875,3 +875,11 @@ fn a_listener_is_refused_at_the_floor_its_own_metadata_bounds_set() {
         )
     );
 }
+
+#[test]
+fn a_listener_refused_for_its_message_size_is_told_what_the_least_is_made_of() {
+    assert_eq!(
+        ViolationKind::TooSmallForCaps { least: 7 }.to_string(),
+        "must be at least 7 bytes: the larger of `caps.max_request_bytes` and `caps.max_response_bytes`, the framing of a message, a sealed payload's envelope, the names of an op, the bounded fields of a call, and `metadata.max_total_bytes` with the framing of its `metadata.max_entries` entries"
+    );
+}
