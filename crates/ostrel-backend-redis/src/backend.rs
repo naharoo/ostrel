@@ -29,7 +29,7 @@ use crate::attempt_progress::Renewing;
 use crate::audit::{AuditAppending, AuditListing};
 use crate::call_listing::CallListing;
 use crate::call_record::stored_call;
-use crate::call_status::stored_status;
+use crate::call_status::{StatusRead, stored_status};
 use crate::cancellation::Cancelling;
 use crate::claim::Claiming;
 use crate::completion::Completing;
@@ -416,11 +416,17 @@ impl Backend for RedisBackend {
     }
 
     async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
-        stored_status(
+        let read = stored_status(
             id,
             self.run(ScriptName::CallStatus, &ScriptArgs::new().text(id))
                 .await?,
-        )
+        )?;
+        match read {
+            StatusRead::Status(status) => Ok(status),
+            StatusRead::ReadTheRecord => {
+                Ok(self.call(id).await?.as_ref().map(CallStatus::of_record))
+            }
+        }
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

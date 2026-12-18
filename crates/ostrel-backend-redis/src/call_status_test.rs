@@ -23,6 +23,14 @@ fn internal(error: &BackendError) -> &RedisBackendError {
     source.downcast_ref::<RedisBackendError>().unwrap()
 }
 
+/// The status the reply names, for a reply that names one.
+fn stored(id: &CallId, reply: Value) -> Result<Option<CallStatus>, BackendError> {
+    match stored_status(id, reply)? {
+        StatusRead::Status(status) => Ok(status),
+        StatusRead::ReadTheRecord => panic!("the reply sends the reader to the record"),
+    }
+}
+
 fn status_reply(dispatch: &str, unicast: Value, attempts: i64) -> Value {
     Value::Array(vec![
         text("status"),
@@ -43,10 +51,33 @@ fn status_reply(dispatch: &str, unicast: Value, attempts: i64) -> Value {
 }
 
 #[test]
+fn a_call_without_the_fields_of_a_status_is_read_as_a_record() {
+    let reply = Value::Array(vec![text("unprojected")]);
+
+    assert_eq!(
+        stored_status(&id(), reply).unwrap(),
+        StatusRead::ReadTheRecord
+    );
+}
+
+#[test]
+fn an_unprojected_reply_that_says_more_is_refused() {
+    let reply = Value::Array(vec![text("unprojected"), Value::Int(1)]);
+
+    assert!(matches!(
+        internal(&stored_status(&id(), reply).unwrap_err()),
+        RedisBackendError::UnexpectedReply {
+            script: "call_status",
+            ..
+        }
+    ));
+}
+
+#[test]
 fn an_absent_call_has_no_status() {
     let reply = Value::Array(vec![text("absent")]);
 
-    assert_eq!(stored_status(&id(), reply).unwrap(), None);
+    assert_eq!(stored(&id(), reply).unwrap(), None);
 }
 
 #[test]
@@ -58,7 +89,7 @@ fn a_unicast_status_is_read_with_its_pending_outcome_row() {
         text(""),
     ])]);
 
-    let status = stored_status(&id(), status_reply("", pending, 1))
+    let status = stored(&id(), status_reply("", pending, 1))
         .unwrap()
         .unwrap();
 
@@ -95,7 +126,7 @@ fn a_unicast_status_is_read_with_its_pending_outcome_row() {
 fn a_unicast_branch_with_nothing_pending_is_not_a_missing_branch() {
     let none_pending = Value::Array(vec![nothing()]);
 
-    let status = stored_status(&id(), status_reply("", none_pending, 0))
+    let status = stored(&id(), status_reply("", none_pending, 0))
         .unwrap()
         .unwrap();
 
@@ -109,7 +140,7 @@ fn a_unicast_branch_with_nothing_pending_is_not_a_missing_branch() {
 
 #[test]
 fn a_broadcast_status_has_no_unicast_branch() {
-    let status = stored_status(&id(), status_reply("BROADCAST", nothing(), 2))
+    let status = stored(&id(), status_reply("BROADCAST", nothing(), 2))
         .unwrap()
         .unwrap();
 
@@ -121,7 +152,7 @@ fn a_broadcast_status_has_no_unicast_branch() {
 
 #[test]
 fn a_dispatch_the_script_does_not_name_is_refused() {
-    let error = stored_status(&id(), status_reply("EVERYWHERE", nothing(), 0)).unwrap_err();
+    let error = stored(&id(), status_reply("EVERYWHERE", nothing(), 0)).unwrap_err();
 
     assert_eq!(
         internal(&error),
@@ -135,7 +166,7 @@ fn a_dispatch_the_script_does_not_name_is_refused() {
 
 #[test]
 fn a_tag_the_script_does_not_send_is_refused() {
-    let error = stored_status(&id(), Value::Array(vec![text("call")])).unwrap_err();
+    let error = stored(&id(), Value::Array(vec![text("call")])).unwrap_err();
 
     assert!(matches!(
         internal(&error),

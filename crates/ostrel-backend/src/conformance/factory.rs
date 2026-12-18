@@ -36,6 +36,8 @@ pub trait BackendFactory: Sync {
         call_id: &CallId,
     ) -> impl Future<Output = Result<(), BoxError>> + Send {
         let _ = (backend, call_id);
-        std::future::ready(Err("this factory cannot forget the facts of a status".into()))
+        std::future::ready(Err(
+            "this factory cannot forget the facts of a status".into()
+        ))
     }
 }

@@ -9,17 +9,29 @@ use crate::outcomes::call_outcome;
 use crate::reply::Fields;
 use crate::scripts::ScriptName;
 
-/// Reads the `call_status` script's reply: `absent`, or `status, op, tenant, timeout_ms, encrypt, dispatch, state,
+/// What the `call_status` script answered: the status, or that the call lacks the fields the status is read from and
+/// is to be read as a record.
+#[derive(Debug, PartialEq)]
+pub(crate) enum StatusRead {
+    Status(Option<CallStatus>),
+    ReadTheRecord,
+}
+
+/// Reads the `call_status` script's reply: `absent`, `unprojected`, or `status, op, tenant, timeout_ms, encrypt, dispatch, state,
 /// deadline, cancel, [progress], [outcome], [[pending outcome]], attempts, [decided]`, where an empty array is an
 /// absent value and a call with no unicast branch has no pending outcome row at all.
-pub(crate) fn stored_status(id: &CallId, reply: Value) -> Result<Option<CallStatus>, BackendError> {
+pub(crate) fn stored_status(id: &CallId, reply: Value) -> Result<StatusRead, BackendError> {
     let call_id = id.to_string();
     let mut reply = Fields::new(ScriptName::CallStatus, reply)?;
     let tag = reply.text()?;
     match tag.as_str() {
         "absent" => {
             reply.finish()?;
-            Ok(None)
+            Ok(StatusRead::Status(None))
+        }
+        "unprojected" => {
+            reply.finish()?;
+            Ok(StatusRead::ReadTheRecord)
         }
         "status" => {
             let op_id = reply.text()?;
@@ -47,7 +59,7 @@ pub(crate) fn stored_status(id: &CallId, reply: Value) -> Result<Option<CallStat
             let attempts = reply.number()?;
             let decided_outcome = decided_outcome(reply.nested()?, &call_id)?;
             reply.finish()?;
-            Ok(Some(CallStatus {
+            Ok(StatusRead::Status(Some(CallStatus {
                 op_id,
                 tenant,
                 policy: Some(StatusPolicy {
@@ -63,7 +75,7 @@ pub(crate) fn stored_status(id: &CallId, reply: Value) -> Result<Option<CallStat
                 unicast,
                 decided_outcome,
                 attempts,
-            }))
+            })))
         }
         _ => Err(reply.unknown_tag(&tag)),
     }

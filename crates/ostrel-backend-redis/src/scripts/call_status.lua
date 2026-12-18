@@ -4,6 +4,10 @@ local stored = redis.call('HMGET', call, 'op', 'tenant', 'timeout_ms', 'encrypt'
 if not stored[1] or has_expired(stored[14], backend_now()) then
   return {'absent'}
 end
+-- A call admitted before the admission stored these two fields has them in its record only.
+if not stored[3] or not stored[4] then
+  return {'unprojected'}
+end
 
 -- Nothing for no value, else the value's fields.
 local function optional(value, fields)
