@@ -12,7 +12,8 @@ use ostrel_sdk::Call;
 use ostrel_sdk::test_hooks::AfterDial;
 
 use crate::dedup::{create_call_within, order_of};
-use crate::support::{LONG_CALL, Test, cluster_serving_contracts, invoice_of, issue_call, written};
+use crate::quotas::written_with_every_call_counted;
+use crate::support::{LONG_CALL, Test, cluster_serving_contracts, invoice_of, issue_call};
 
 /// A hook that cuts the first connection the client dials after the proxy has it relayed, and lets the client see
 /// it closed before it writes; every later connection passes.
@@ -56,7 +57,7 @@ async fn a_call_whose_first_connection_is_cut_before_its_first_write_runs_once(
     );
     assert_eq!(proxy.accepted(), 2);
     responder.exactly(&format!("started {order}"), 1).await?;
-    let admitted = written(&cluster).await?;
+    let admitted = written_with_every_call_counted(&cluster).await?;
     assert_eq!((admitted.admitted, admitted.ended), (1.0, 1.0));
     Ok(())
 }
