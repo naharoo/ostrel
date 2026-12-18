@@ -552,8 +552,8 @@ async fn send_progress<L: PartyLink>(
     }
 }
 
-/// Sends the branches in the order given, each marked as given once it was sent. Whether the party can still be
-/// reached.
+/// Sends the branches in the order given, each marked as given once it was sent, and says whether the party can
+/// still be reached.
 pub async fn send_branches<S: BranchSink>(
     given: &mut Given,
     branches: Vec<BranchResult>,
@@ -573,8 +573,8 @@ pub async fn send_branches<S: BranchSink>(
 
 /// Cancels the streaming call whose caller left, unless the departure is the drain's: a drain of the node cuts the
 /// connections of every listener it serves once its grace is over, so a caller found gone while the node drains may
-/// be one the node cut. The node does it, so the
-/// cancel rule of the op, which an anonymous or scope-less caller no rule names, does not stand in its way.
+/// be one the node cut. The node does it, so the cancel rule of the op, which an anonymous or scope-less caller
+/// no rule names, does not stand in its way.
 pub async fn cancel_departed_caller(seams: Seams<'_>, party: &Caller, call_id: CallId) {
     if seams.departure_is_a_drain() {
         return;

@@ -780,8 +780,9 @@ async fn an_embedded_start_reads_user_claims_unverified_like_a_dev_start() {
     );
 }
 
-/// Thirty-two draws below 2^40 of the node's backoff jitter and of its span ids. Chance gives the same number
-/// thirty-two times with a probability of 2^-1240, which no run meets.
+/// Thirty-two draws below 2^40 of the node's backoff jitter and of its span ids. A fixed draw gives one number
+/// thirty-two times and chance gives that with a probability of 2^-1240, which no run meets; a generator with a
+/// fixed seed varies too, and is not told apart from chance.
 fn draws_of(draws: Draws) -> (Vec<u64>, Vec<u64>) {
     let bound = std::num::NonZeroU64::new(1 << 40).expect("a bound");
     (
@@ -795,7 +796,7 @@ fn varies(drawn: &[u64]) -> bool {
 }
 
 #[test]
-fn a_node_that_serves_and_a_dev_node_draw_by_chance() {
+fn a_node_that_serves_and_a_dev_node_draw_values_that_vary() {
     let cli = serve_cli("/etc/ostrel/ostrel.yaml");
     let settings = DevSettings::built_in();
     let mut banner = Vec::new();
@@ -821,7 +822,7 @@ fn a_node_that_serves_and_a_dev_node_draw_by_chance() {
 }
 
 #[test]
-fn an_embedding_that_fixes_the_draws_is_told_apart_from_chance() {
+fn an_embedding_that_fixes_the_draws_is_told_apart_from_draws_that_vary() {
     let fixed = Draws {
         backoff: BackoffDraw { below: &|_| 7 },
         span_ids: SpanIdDraw { below: &|_| 7 },

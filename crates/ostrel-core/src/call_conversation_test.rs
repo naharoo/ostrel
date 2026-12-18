@@ -538,8 +538,8 @@ async fn a_streaming_caller_that_leaves_has_its_call_cancelled_as_detached() {
     );
 }
 
-/// A streaming caller that leaves, whose conversation takes a departure as `departure` says, and the cancels asked
-/// of the node meanwhile.
+/// A streaming caller that leaves while the node drains or does not, as `draining` says, and the cancels asked of
+/// the node meanwhile.
 async fn streaming_caller_leaves(draining: bool) -> (CallId, Vec<(CallId, String, String)>) {
     let call_id = CallId::generate();
     let cancelled = Arc::new(Mutex::new(Vec::new()));
