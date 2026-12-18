@@ -5,6 +5,7 @@ mod calls;
 mod capabilities;
 mod contracts;
 mod dedup;
+mod dispatch_claim;
 mod expiry;
 mod forwarded_token;
 mod group_limits;
@@ -42,6 +43,7 @@ pub use contracts::{
     RevisionNumber, RevisionNumberError, RevisionWrite, Seq, SeqError,
 };
 pub use dedup::{DedupTerms, RecordEffect, dedup_hash};
+pub use dispatch_claim::{DispatchedClaim, LocalClaim, NotClaimed};
 pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubjectKind, SweepKind};
 pub use forwarded_token::ForwardedToken;
 pub use group_limits::{GroupLimits, GroupLimitsError};

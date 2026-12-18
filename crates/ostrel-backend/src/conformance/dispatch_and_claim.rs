@@ -18,9 +18,9 @@ use super::scenarios::GROUP as GROUP_NAME;
 use super::scenarios::record_of;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::types::{
-    CallState, Channel, DispatchedClaim, Event, InstancePreference, Invocation,
-    MAX_BACKEND_TIME_MICROS, Made, NewCall, NotClaimed, QueueGroup, RegRenewal, Registration,
-    Target, Transition,
+    CallState, Channel, ClaimId, DispatchedClaim, Event, ExpiryKind, ExpirySubject,
+    InstancePreference, Invocation, MAX_BACKEND_TIME_MICROS, Made, NewCall, NotClaimed, QueueGroup,
+    RegRenewal, Registration, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -106,21 +106,12 @@ pub async fn f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave<F:
     let backend = fixture.backend();
     let create = place();
     let r = responder(backend, "s1", GROUP_NAME, std::slice::from_ref(&create), 3).await?;
-    let twin_responder =
-        responder(backend, "s2", GROUP_NAME, std::slice::from_ref(&create), 3).await?;
     let twin = admitted(backend, &create).await?;
     backend
-        .dispatch(
-            &twin.call_id,
-            dispatch_to(&twin_responder.group, twin.deadline),
-        )
+        .dispatch(&twin.call_id, dispatch_to(&r.group, twin.deadline))
         .await?;
     backend
-        .claim_invocations(super::samples::claim_request(
-            &twin_responder,
-            "twin-claim",
-            1,
-        ))
+        .claim_invocations(super::samples::claim_request(&r, "twin-claim", 1))
         .await?;
     let entered_at = backend.now().await?;
     let call = admitted(backend, &create).await?;
@@ -170,22 +161,42 @@ pub async fn f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave<F:
         record.branches, twin_record.branches,
         "the attempt, its lease and the dispatch record are those of a dispatch followed by a claim"
     );
-    let due = super::scenarios::entries_due_for(
-        &fixture,
-        call.call_id,
-        super::samples::later(now, ATTEMPT_LEASE_TTL * 2),
-    )
-    .await?;
-    let twin_due = super::scenarios::entries_due_for(
-        &fixture,
-        twin.call_id,
-        super::samples::later(now, ATTEMPT_LEASE_TTL * 2),
-    )
-    .await?;
+    fixture
+        .clock()
+        .set(super::samples::later(now, ATTEMPT_LEASE_TTL * 2))?;
+    let mut due: Vec<(ExpiryKind, ExpirySubject)> = Vec::new();
+    for kind in ExpiryKind::ALL {
+        for expired in backend
+            .claim_expired(ClaimId::generate(), kind, 100, super::scenarios::CLAIM_TTL)
+            .await?
+        {
+            due.push((expired.kind(), expired.subject().clone()));
+        }
+    }
+    let kinds_of = |call_id: CallId| {
+        let mut kinds: Vec<ExpiryKind> = due
+            .iter()
+            .filter(|(_, subject)| match subject {
+                ExpirySubject::Call(id) | ExpirySubject::Branch { call_id: id, .. } => {
+                    *id == call_id
+                }
+                ExpirySubject::Attempt(attempt) => attempt.call_id == call_id,
+                ExpirySubject::Node(_) => false,
+            })
+            .map(|(kind, _)| *kind)
+            .collect();
+        kinds.sort_by_key(|kind| format!("{kind:?}"));
+        kinds
+    };
     assert_eq!(
-        due.len(),
-        twin_due.len(),
-        "the same expiry entries are scheduled: an attempt lease, its timers, and no Dispatch or Queue entry"
+        kinds_of(call.call_id),
+        kinds_of(twin.call_id),
+        "the same expiry entries are scheduled: an attempt lease and its timers, and no Dispatch or Queue entry"
+    );
+    assert_ne!(
+        kinds_of(call.call_id),
+        Vec::<ExpiryKind>::new(),
+        "and there are some"
     );
     Ok(())
 }
@@ -396,7 +407,7 @@ pub async fn f437_a_registration_without_a_free_credit_is_not_claimed_for<F: Bac
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let create = place();
-    let none = responder(backend, "s1", GROUP_NAME, std::slice::from_ref(&create), 0).await?;
+    let none = responder(backend, "s1", "empty", std::slice::from_ref(&create), 0).await?;
     let one = responder(backend, "s2", GROUP_NAME, std::slice::from_ref(&create), 1).await?;
     let first = admitted(backend, &create).await?;
     let (_, because) = only_dispatched(combined(backend, &first, &none, "claim-0").await?)?;

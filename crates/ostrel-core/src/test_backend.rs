@@ -37,12 +37,12 @@ use ostrel_backend::types::{
     Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts, CollectRule,
     Completion, ContractChange, ContractChanges, ContractDeletion, Cursor, DecidedOutcome,
     DedupRecord, DedupRecordState, DedupTerms, Deregistration, DispatchSpec, DispatchedAttempt,
-    Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation,
-    LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo, ReportId, Resolve,
-    ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    SamplerLease, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef,
-    StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
+    DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo,
+    Invocation, LeaseState, LedTo, LocalClaim, Made, Moved, NewCall, Next, NodeInfo, NotClaimed,
+    Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    ReportId, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -133,6 +133,11 @@ pub(crate) enum FakeCall {
     Dispatch {
         call_id: CallId,
         spec: DispatchSpec,
+    },
+    DispatchAndClaim {
+        call_id: CallId,
+        spec: DispatchSpec,
+        claim: LocalClaim,
     },
     ClaimInvocations(ClaimRequest),
     Complete {
@@ -4634,6 +4639,23 @@ impl Backend for FakeBackend {
             spec: d.clone(),
         });
         self.apply_dispatch(*call, &d)
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        self.record(FakeCall::DispatchAndClaim {
+            call_id: *call,
+            spec: d.clone(),
+            claim,
+        });
+        Ok(DispatchedClaim::Dispatched {
+            transition: self.apply_dispatch(*call, &d)?,
+            because: NotClaimed::RegistrationNotLive,
+        })
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {

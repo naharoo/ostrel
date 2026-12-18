@@ -8,11 +8,12 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, ReportId, Resolve, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
-    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next,
+    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    ReportId, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq,
+    SessionId, SpanId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target,
+    Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -175,6 +176,21 @@ impl Backend for TappedBackend {
         recorded(&self.tap.dispatches_made).push(target);
         self.tap.changed.notify_waiters();
         Ok(transition)
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let target = d.target.clone();
+        recorded(&self.tap.dispatched).push(target.clone());
+        self.tap.changed.notify_waiters();
+        let outcome = self.inner.dispatch_and_claim(call, d, claim).await?;
+        recorded(&self.tap.dispatches_made).push(target);
+        self.tap.changed.notify_waiters();
+        Ok(outcome)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {

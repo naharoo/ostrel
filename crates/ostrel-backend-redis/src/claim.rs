@@ -156,7 +156,11 @@ fn check_continuation(continuation: &ClaimContinuation, reg_id: &RegId) -> Resul
 
 /// Reads `call_id, branch, attempt, deadline, record`. The record was checked when the call was admitted, so a
 /// record that does not describe a deliverable call means the stored state is not what the adapter wrote.
-fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Result<Invocation> {
+pub(crate) fn invocation(
+    mut row: Fields,
+    lease_expires_at: Ts,
+    lease_ttl: Duration,
+) -> Result<Invocation> {
     let attempt_ref = AttemptRef {
         call_id: row.parse()?,
         branch: row.parse()?,

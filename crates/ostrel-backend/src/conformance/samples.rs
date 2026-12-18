@@ -16,8 +16,8 @@ use sha2::{Digest as _, Sha256};
 use super::conformance_start;
 use crate::types::{
     BranchTarget, ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject,
-    NewCall, Next, NodeInfo, Page, Registration, ReportId, ReportedProgress, RevisionNumber,
-    RevisionWrite, Seq, SessionId, SpanId, Target,
+    LocalClaim, NewCall, Next, NodeInfo, Page, Registration, ReportId, ReportedProgress,
+    RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, Target,
 };
 
 /// The lease every sample registration asks for.

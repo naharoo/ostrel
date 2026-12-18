@@ -682,3 +682,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0683](0683-ostrel-dev-has-no-control-bind.md) | ostrel dev has no --control-bind | Accepted |
 | [0700](0700-the-roadmap-gains-m8-same-node-locality-and-the-polyglot-sdks-become-m9.md) | The roadmap gains M8, same-node locality, and the polyglot SDKs become M9 | Accepted |
 | [0701](0701-members-takes-the-asking-node-and-each-group-carries-the-askers-slice-of-it.md) | `members` takes the asking node and each group carries the asker's slice of it | Accepted |
+| [0702](0702-a-call-is-dispatched-and-claimed-for-a-local-registration-in-one-backend-step-that-never-jumps-a-queue.md) | A call is dispatched and claimed for a local registration in one Backend step that never jumps a queue | Accepted |

@@ -378,6 +378,7 @@ async fn no_method_fails_as_not_implemented() {
         "admit",
         "wait",
         "dispatch",
+        "dispatch_and_claim",
         "claim_invocations",
         "complete",
         "resolve",

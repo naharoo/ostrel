@@ -545,6 +545,7 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Calls(_)
             | FakeCall::Wait { .. }
             | FakeCall::Dispatch { .. }
+            | FakeCall::DispatchAndClaim { .. }
             | FakeCall::ClaimInvocations(_)
             | FakeCall::Complete { .. }
             | FakeCall::Progress(_)

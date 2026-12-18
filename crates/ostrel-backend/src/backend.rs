@@ -12,11 +12,11 @@ use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next,
+    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
+    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 #[cfg(doc)]
 use crate::types::{Made, Moved};
@@ -124,6 +124,26 @@ pub trait Backend: Send + Sync + 'static {
     /// bound, so that more may be claimable. A continuation that is garbled, or was handed out for another
     /// registration, is `Invalid` and nothing is written.
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed>;
+    /// `dispatch` of a unicast call to the group of the registration `claim` names, and the claim of that one
+    /// invocation for the registration, in one atomic step, for a registration on the asking node. It leaves
+    /// what a `dispatch` followed by a `claim_invocations` leaves (the attempt, its lease and timers, the
+    /// credit used, `group_max_in_flight` held) and publishes no queue notification. Idempotent by
+    /// `claim.claim_id` as `claim_invocations` is.
+    ///
+    /// It claims only while all hold, decided inside the step on the state it reads: the call is `ADMITTED`, the
+    /// registration is live for the Session named, it has a free credit, its group has room under the call's
+    /// limit, the invocation is not one the registration is kept from, and no older invocation the registration
+    /// may claim waits in the group's queue or the unassigned queue, so nothing jumps a queue. Otherwise it
+    /// applies a plain `dispatch` and says why in [`DispatchedClaim::Dispatched`]. A target that is not a
+    /// unicast call's own group, a group that is not the registration's, a queue expiry the Backend cannot
+    /// represent or a lease it cannot represent is `Invalid` and writes nothing; a claim id reused for another
+    /// claim is a `Conflict`.
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim>;
     /// Records a responder's result under the first-wins and attempt-currency rules; `next` applies when the
     /// result is a non-final outcome of the current attempt. An exact replay returns the original completion.
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;

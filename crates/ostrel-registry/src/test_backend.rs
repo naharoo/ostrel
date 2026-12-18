@@ -17,11 +17,11 @@ use ostrel_backend::types::{
     CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChange, ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec,
-    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
-    StateFilter, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
+    LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StateFilter, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -654,6 +654,15 @@ impl Backend for FakeBackend {
 
     async fn dispatch(&self, _call: &CallId, _d: DispatchSpec) -> Result<Transition> {
         refused("dispatch")
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        _call: &CallId,
+        _d: DispatchSpec,
+        _claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        refused("dispatch_and_claim")
     }
 
     async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Claimed> {

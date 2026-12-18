@@ -65,6 +65,7 @@ fn every_script_has_a_distinct_name() {
             "registrations",
             "admit",
             "dispatch",
+            "dispatch_and_claim",
             "claim",
             "call",
             "complete",

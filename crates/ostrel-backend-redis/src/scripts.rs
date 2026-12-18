@@ -32,6 +32,7 @@ pub(crate) enum ScriptName {
     Registrations,
     Admit,
     Dispatch,
+    DispatchAndClaim,
     Claim,
     Call,
     Complete,
@@ -67,7 +68,7 @@ pub(crate) enum ScriptName {
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 51] = [
+    pub(crate) const ALL: [Self; 52] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -88,6 +89,7 @@ impl ScriptName {
         Self::Registrations,
         Self::Admit,
         Self::Dispatch,
+        Self::DispatchAndClaim,
         Self::Claim,
         Self::Call,
         Self::Complete,
@@ -143,6 +145,7 @@ impl ScriptName {
             Self::Registrations => "registrations",
             Self::Admit => "admit",
             Self::Dispatch => "dispatch",
+            Self::DispatchAndClaim => "dispatch_and_claim",
             Self::Claim => "claim",
             Self::Call => "call",
             Self::Complete => "complete",
@@ -199,7 +202,20 @@ impl ScriptName {
             Self::Registrations => include_str!("scripts/registrations.lua"),
             Self::Admit => include_str!("scripts/admit.lua"),
             Self::Dispatch => include_str!("scripts/dispatch.lua"),
-            Self::Claim => include_str!("scripts/claim.lua"),
+            Self::DispatchAndClaim => concat!(
+                include_str!("scripts/dispatch_and_claim_head.lua"),
+                "\n",
+                include_str!("scripts/claim_machinery.lua"),
+                "\n",
+                include_str!("scripts/dispatch_and_claim.lua"),
+            ),
+            Self::Claim => concat!(
+                include_str!("scripts/claim_head.lua"),
+                "\n",
+                include_str!("scripts/claim_machinery.lua"),
+                "\n",
+                include_str!("scripts/claim.lua"),
+            ),
             Self::Call => include_str!("scripts/call.lua"),
             Self::Complete => include_str!("scripts/complete.lua"),
             Self::Resolve => include_str!("scripts/resolve.lua"),

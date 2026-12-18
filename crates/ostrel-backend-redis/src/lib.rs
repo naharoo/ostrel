@@ -20,6 +20,7 @@ mod counts;
 mod dedup;
 mod deks;
 mod dispatch;
+mod dispatch_claim;
 mod error;
 mod eviction;
 mod expiry;

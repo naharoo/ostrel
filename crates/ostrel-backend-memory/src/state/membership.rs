@@ -239,6 +239,13 @@ impl MembershipState {
         groups.into_values().collect()
     }
 
+    /// Whether the registration has advertised a credit that its claims since have not used.
+    pub(crate) fn has_free_credit(&self, reg_id: &RegId) -> bool {
+        self.registrations
+            .get(reg_id)
+            .is_some_and(|lease| lease.advertised_credits > lease.claimed_since_advertised)
+    }
+
     /// Counts `invocations` claimed for the registration against the credits it advertised.
     pub(crate) fn use_credits(&mut self, reg_id: &RegId, invocations: usize) {
         if let Some(lease) = self.registrations.get_mut(reg_id) {

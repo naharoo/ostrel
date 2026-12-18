@@ -9,11 +9,11 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Retention, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next,
+    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq,
+    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -40,6 +40,7 @@ use crate::counts::cluster_counts;
 use crate::dedup::DedupLookup;
 use crate::deks::{DekPut, dek_args, stored_dek};
 use crate::dispatch::Dispatching;
+use crate::dispatch_claim::DispatchClaiming;
 use crate::error::{ConnectError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
 use crate::expiry::{ExpiryAck, ExpiryClaim, ExpiryRelease, acknowledged, released};
@@ -352,6 +353,16 @@ impl Backend for RedisBackend {
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
         let dispatching = Dispatching::new(*call, &d)?;
         dispatching.transition(self.run(ScriptName::Dispatch, &dispatching.args()).await?)
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let step = DispatchClaiming::new(*call, &d, &claim)?;
+        step.outcome(self.run(ScriptName::DispatchAndClaim, &step.args()).await?)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
