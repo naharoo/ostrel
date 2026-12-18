@@ -417,7 +417,7 @@ fn unknown_key_cases_from_crypto_on() -> Vec<(String, &'static str)> {
         ),
         (
             format!("{MINIMAL_CONFIG}housekeeping:\n  bogus: 1\n"),
-            "unknown field `bogus`, expected one of reaper_interval, reaper_batch, sweep_interval, sweep_batch, poll_interval, contracts_poll_interval, dispatch_grace, wait_recheck_interval, stop_grace, claim_grace, invoke_keepalive_interval",
+            "unknown field `bogus`, expected one of reaper_interval, reaper_batch, sweep_interval, sweep_batch, poll_interval, contracts_poll_interval, dispatch_grace, wait_recheck_interval, stop_grace, claim_grace, invoke_keepalive_interval, local_group_weight",
         ),
         (
             format!("{MINIMAL_CONFIG}sdk:\n  bogus: 1\n"),
