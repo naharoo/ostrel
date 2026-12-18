@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
@@ -938,4 +939,61 @@ async fn rate_limited_assertions_fill_no_slot_of_the_replay_cache() {
     }
     let verifier = auth.private_key_jwt.as_ref().unwrap();
     assert_eq!(verifier.jtis.live(at(NOW)), 1);
+}
+
+// ---- the throttles a whole token request is told to an observer as
+
+fn observed_one_per_second() -> (TokenEndpointLimits, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&seen);
+    let limits = one_per_second().observed_by(Arc::new(move |throttled| {
+        told.lock().unwrap().push(format!("{throttled:?}"));
+    }));
+    (limits, seen)
+}
+
+#[tokio::test]
+async fn a_registered_client_over_its_limit_is_told_once_for_each_refused_request_and_a_bad_secret_is_told_never()
+ {
+    let auth = client_auth_with(clients());
+    let (limits, seen) = observed_one_per_second();
+    auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
+        .await
+        .unwrap();
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "an admitted request is no throttle"
+    );
+
+    for _ in 0..2 {
+        assert_eq!(
+            auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
+                .await
+                .unwrap_err(),
+            TokenEndpointError::RateLimited(ONE_SECOND)
+        );
+    }
+    auth.issue_token(&secret_request("other-batch", "wrong"), &limits, at(NOW))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [r#"Client("legacy-batch")"#, r#"Client("legacy-batch")"#]
+    );
+}
+
+#[tokio::test]
+async fn an_open_auth_that_limits_a_client_id_tells_the_observer_once_for_the_refused_request() {
+    let auth = open_auth();
+    let (limits, seen) = observed_one_per_second();
+    auth.issue_token(&id_only_request(Some("busy")), &limits, at(NOW))
+        .await
+        .unwrap();
+
+    auth.issue_token(&id_only_request(Some("busy")), &limits, at(NOW))
+        .await
+        .unwrap_err();
+
+    assert_eq!(*seen.lock().unwrap(), [r#"Client("busy")"#]);
 }

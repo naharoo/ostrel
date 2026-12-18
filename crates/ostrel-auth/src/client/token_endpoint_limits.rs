@@ -69,6 +69,11 @@ impl TokenEndpointLimits {
             .inspect_err(|_limited| self.told(Throttled::Source))
     }
 
+    /// Admits a refusal sent from `source` to the control port, which shares the limit of the token endpoint.
+    pub fn admit_control_source(&self, source: IpAddr, now: SystemTime) -> Result<(), RateLimited> {
+        self.admit_source(source, now)
+    }
+
     pub(crate) fn admit_client(&self, client_id: &str, now: SystemTime) -> Result<(), RateLimited> {
         self.per_client
             .admit(client_id, now)

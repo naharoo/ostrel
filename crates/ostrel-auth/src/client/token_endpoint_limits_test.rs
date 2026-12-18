@@ -293,3 +293,34 @@ fn limits_with_no_observer_throttle_as_they_did() {
 
     assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(FIFTY_MILLIS));
 }
+
+#[test]
+fn a_source_charged_by_the_control_port_is_limited_and_never_told_to_the_observer() {
+    let (limits, seen) = observed();
+    for _ in 0..40 {
+        assert_eq!(limits.admit_control_source(SOURCE, at(NOW)), Ok(()));
+    }
+
+    assert_eq!(
+        limits.admit_control_source(SOURCE, at(NOW)),
+        Err(FIFTY_MILLIS)
+    );
+
+    assert_eq!(
+        told(&seen),
+        Vec::<String>::new(),
+        "the control port has no token endpoint to throttle"
+    );
+}
+
+#[test]
+fn the_bucket_a_control_port_spent_is_the_one_the_token_endpoint_finds_spent_and_it_is_told_then() {
+    let (limits, seen) = observed();
+    for _ in 0..40 {
+        assert_eq!(limits.admit_control_source(SOURCE, at(NOW)), Ok(()));
+    }
+
+    assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(FIFTY_MILLIS));
+
+    assert_eq!(told(&seen), ["source"]);
+}
