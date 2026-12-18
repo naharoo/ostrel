@@ -479,6 +479,52 @@ fn a_node_holds_the_delivery_of_notifications_only_once_the_scenario_armed_it_an
 }
 
 #[test]
+fn a_node_holds_the_delivery_of_calls_only_once_the_scenario_armed_it_and_says_so() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    assert!(!node.holds_delivery_of_calls());
+
+    scenario
+        .hold_delivery_of_calls(LAUNCH)
+        .expect("the directive is armed");
+    node.held_delivery_of_calls();
+
+    assert!(node.holds_delivery_of_calls());
+    assert!(!node.holds_delivery());
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        vec!["held call-notifications".to_owned()]
+    );
+}
+
+#[test]
+fn holding_the_delivery_of_node_channels_holds_no_delivery_of_calls() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+
+    scenario
+        .hold_delivery(LAUNCH)
+        .expect("the directive is armed");
+
+    assert!(!node.holds_delivery_of_calls());
+}
+
+#[test]
+fn holding_the_delivery_of_calls_of_one_node_holds_no_other_nodes() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let other = FileInterference::of_launch(dir.0.clone(), OTHER_LAUNCH);
+
+    scenario
+        .hold_delivery_of_calls(LAUNCH)
+        .expect("the directive is armed");
+
+    assert!(!other.holds_delivery_of_calls());
+}
+
+#[test]
 fn holding_the_delivery_of_one_node_holds_no_other_nodes() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
