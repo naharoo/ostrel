@@ -8,10 +8,11 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 
 use super::LOCAL_DELIVERIES_PARKED;
-use crate::gateway::session::frames::wire_attempt;
+use crate::gateway::session::frames::{drained, go_away, wire_attempt};
 use crate::gateway::test_support::{
-    FakeNode, ResponderSession, attempt_of, hello, hello_resuming, invocation as claimed,
-    open_session, reg_id, register, registered as registration, responder_instance, session_frame,
+    FakeNode, ResponderSession, attempt_of, hello, hello_listing, hello_resuming,
+    invocation as claimed, open_session, reg_id, register, registered as registration,
+    responder_instance, session_frame, spent_token,
 };
 
 const ORDERS_OP: &str = "acme.orders.v1.Orders/Create";
@@ -418,4 +419,133 @@ async fn a_slot_reserved_before_the_registration_was_given_up_still_delivers_its
 
     let delivered = invocation_of(session.next_frame().await);
     assert_eq!(delivered.r#ref, Some(wire_attempt(&attempt)));
+}
+
+/// Lets the Session read everything sent so far and wait again.
+async fn until_the_session_waits() {
+    tokio::time::sleep(std::time::Duration::from_nanos(1)).await;
+}
+
+async fn acknowledging_session(node: &FakeNode) -> ResponderSession {
+    node.will_register(Ok(registration()));
+    let mut session = open_session(node, hello_listing(&["drain_ack", "resume"]), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    session
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slot_reserved_before_the_responder_drained_delivers_its_invocation_before_drained() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    let mut session = acknowledging_session(&node).await;
+    let seat = reserve_orders(&node).expect("the registration took a seat");
+    session
+        .send(session_frame(Client::Drain(wire::Drain {})))
+        .await;
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "nothing is drained while a claim is on its way to the Session"
+    );
+
+    seat.deliver(claimed(attempt.clone()))
+        .expect("the Session still reads its deliveries");
+
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt))
+    );
+    assert_eq!(session.next_frame().await, drained());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slot_reserved_before_the_responder_stopped_sending_delivers_its_invocation() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    let mut session = registered_session(&node).await;
+    let seat = reserve_orders(&node).expect("the registration took a seat");
+    session.hang_up();
+    until_the_session_waits().await;
+
+    seat.deliver(claimed(attempt.clone()))
+        .expect("the Session still reads its deliveries");
+
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt)),
+        "a claim the node made for the Session is handed over, not left to its lease"
+    );
+    assert!(session.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slot_reserved_before_the_node_drained_delivers_its_invocation_before_go_away() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    let mut session = registered_session(&node).await;
+    let seat = reserve_orders(&node).expect("the registration took a seat");
+    node.drain();
+    until_the_session_waits().await;
+
+    seat.deliver(claimed(attempt.clone()))
+        .expect("the Session still reads its deliveries");
+
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt))
+    );
+    assert_eq!(session.next_frame().await, go_away());
+    assert!(session.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_token_ran_out_gives_up_its_seats_while_it_waits_for_a_slot_it_reserved() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_renew_token(Ok(spent_token()));
+    let mut session = registered_session(&node).await;
+    let seat = reserve_orders(&node).expect("the registration took a seat");
+    session
+        .send(session_frame(Client::Reauth(wire::ReAuth {
+            access_token: "a-token-that-is-spent".to_owned(),
+        })))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::ReauthOk(_))
+    ));
+    until_the_session_waits().await;
+
+    assert!(
+        reserve_orders(&node).is_none(),
+        "no further call is claimed for a Session that is closing"
+    );
+    seat.deliver(claimed(attempt.clone()))
+        .expect("the Session still reads its deliveries");
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt))
+    );
+    let closed = session.closed().await;
+    assert_eq!(
+        (closed.code(), closed.message()),
+        (
+            tonic::Code::Unauthenticated,
+            "the session is no longer authenticated"
+        )
+    );
 }
