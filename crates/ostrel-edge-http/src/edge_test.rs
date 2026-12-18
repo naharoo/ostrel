@@ -795,7 +795,7 @@ async fn a_call_throttled_by_a_rate_quota_carries_its_policy_and_what_is_left_of
     );
     assert_eq!(
         header(&response, "ratelimit").as_deref(),
-        Some("\"per-sku\";r=0;t=2")
+        Some("\"per-sku\";a=0;w=2")
     );
 }
 
@@ -828,7 +828,7 @@ async fn a_call_throttled_by_a_concurrency_quota_carries_its_limit_and_no_window
     );
     assert_eq!(
         header(&response, "ratelimit").as_deref(),
-        Some("\"per-sku\";r=0;t=2")
+        Some("\"per-sku\";a=0;w=2")
     );
 }
 

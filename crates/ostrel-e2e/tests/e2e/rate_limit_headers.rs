@@ -45,7 +45,7 @@ async fn a_call_refused_by_a_rate_quota_over_http_carries_the_policy_and_the_res
     let retry_after = answer.header("retry-after").ok_or("no Retry-After")?;
     assert_eq!(
         answer.header("ratelimit"),
-        Some(format!("\"per-client\";r=0;t={retry_after}").as_str())
+        Some(format!("\"per-client\";a=0;w={retry_after}").as_str())
     );
     Ok(())
 }
