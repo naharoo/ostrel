@@ -26,6 +26,10 @@ by the other nodes only. In a one-node cluster nothing did them.
   replaces it. The node records the first kind given up, flips its own shutdown, drains as for a stop signal, and
   ends with `StartupAbort::HousekeepingGivenUp`, which the command reports on the error stream and leaves as
   exit code 1. Readiness is withdrawn first, as before, and stays withdrawn through the drain.
+- **Only the give-up that ends the serving ends the node with the abort.** A kind given up while the node drains
+  for a stop signal (through the ready grace, or while connections are awaited) is counted and logged, and the
+  node exits as a stop does, with code 0: the drain was not caused by it. A node asked to stop that already has
+  a kind given up when it is told reports the give-up, as the abort that names the first kind given up.
 - `/livez` is not changed: a node that is draining and about to exit is live, and what it answers in the
   meantime matters less than that it ends.
 

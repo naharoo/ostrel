@@ -752,27 +752,23 @@ async fn starting(
     taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
     let mut shutdown = checkpoints.into_shutdown();
-    let mut ending = std::pin::pin!(async {
-        tokio::select! {
-            () = shutdown.as_mut() => {}
-            kind = kinds_report.first_given_up() => {
-                tracing::error!(kind, "this node drains and ends: a housekeeping loop was given up");
-            }
-        }
-    });
-    let stopped_before_ready = housekeeping
+    let mut ending = std::pin::pin!(kinds_report.until_ending(shutdown.as_mut()));
+    let ended_before_ready = housekeeping
         .alongside(async {
             tokio::select! {
-                () = readiness.until_satisfied(ReadinessCheck::ContractsLoaded) => false,
-                () = ending.as_mut() => true,
+                () = readiness.until_satisfied(ReadinessCheck::ContractsLoaded) => None,
+                ended = ending.as_mut() => Some(ended),
             }
         })
         .await;
-    if !stopped_before_ready {
-        start.ready();
-        tracing::info!(%node_id, "this node is ready");
-        housekeeping.alongside(ending).await;
-    }
+    let ended = match ended_before_ready {
+        Some(ended) => ended,
+        None => {
+            start.ready();
+            tracing::info!(%node_id, "this node is ready");
+            housekeeping.alongside(ending).await
+        }
+    };
     warming.stop().await;
     let drain_timeout = config.node.drain_timeout.as_duration();
     let shutdown_grace = config.node.shutdown_grace.as_duration();
@@ -802,10 +798,7 @@ async fn starting(
     ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
         .await;
     writes_end::finish_audit(&audit, ends_by).await;
-    match kinds_report.first_given_up_now() {
-        Some(kind) => Err(StartupAbort::HousekeepingGivenUp { kind }),
-        None => Ok(Started::Ran),
-    }
+    ended.result()
 }
 
 /// The parts of a node its loops read.

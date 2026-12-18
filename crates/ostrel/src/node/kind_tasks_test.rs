@@ -597,3 +597,75 @@ async fn a_kind_that_never_failed_has_both_of_its_series_at_zero_from_the_start(
         assert!(line.ends_with(" 0"), "{line}");
     }
 }
+
+#[tokio::test]
+async fn a_node_asked_to_stop_with_no_kind_given_up_ends_stopped() {
+    let report = a_report();
+
+    let ending = report.until_ending(std::future::ready(())).await;
+
+    assert_eq!(ending, Ending::Stopped);
+}
+
+#[tokio::test]
+async fn a_node_whose_kind_was_given_up_before_it_was_asked_to_stop_ends_with_that_kind() {
+    let report = a_report();
+    report.gave_up("sweeper:audit");
+
+    let ending = report.until_ending(std::future::pending()).await;
+
+    assert_eq!(
+        ending,
+        Ending::GivenUp {
+            kind: "sweeper:audit".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_node_asked_to_stop_after_a_kind_was_given_up_ends_with_the_kind_and_the_first_one() {
+    let report = a_report();
+    report.gave_up("reaper:queue");
+    report.gave_up("sweeper:audit");
+
+    let ending = report.until_ending(std::future::ready(())).await;
+
+    assert_eq!(
+        ending,
+        Ending::GivenUp {
+            kind: "reaper:queue".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_kind_given_up_while_the_node_waits_ends_it_with_that_kind_and_a_stop_does_not() {
+    let report = Arc::new(a_report());
+    let waiting = {
+        let report = Arc::clone(&report);
+        tokio::spawn(async move { report.until_ending(std::future::pending()).await })
+    };
+
+    report.gave_up("sweeper:nodes");
+
+    assert_eq!(
+        waiting.await.expect("the wait ended"),
+        Ending::GivenUp {
+            kind: "sweeper:nodes".to_owned()
+        }
+    );
+}
+
+#[test]
+fn an_ending_that_is_a_stop_is_a_node_that_ran_and_a_given_up_kind_is_the_abort_that_names_it() {
+    assert_eq!(Ending::Stopped.result().expect("a stop is a run"), Started::Ran);
+    let aborted = Ending::GivenUp {
+        kind: "sweeper:audit".to_owned(),
+    }
+    .result()
+    .expect_err("a given up kind aborts");
+    assert!(
+        matches!(&aborted, StartupAbort::HousekeepingGivenUp { kind } if kind == "sweeper:audit"),
+        "{aborted:?}"
+    );
+}

@@ -11,8 +11,10 @@ use ostrel_core::metrics::Metrics;
 use tokio::sync::Notify;
 use tokio::task::{Id, JoinSet};
 
+use super::StartupAbort;
 use super::drain::Stopper;
 use super::readiness::{Readiness, ReadinessCheck};
+use super::startup::Started;
 
 /// How many times one kind may be started again inside [`RESTART_WINDOW`]. A kind that panicked once is a call
 /// that never times out or a record family nothing sweeps until it runs again, so it is started again; a kind
@@ -69,6 +71,19 @@ impl KindsReport {
             .clone()
     }
 
+    /// Waits until the node is asked to stop or a kind was given up, and says which came first. A kind given up
+    /// by the time both are there is what ends the node: the stop was asked of a node that cannot repair itself.
+    pub(super) async fn until_ending(&self, shutdown: impl Future<Output = ()>) -> Ending {
+        tokio::select! {
+            biased;
+            kind = self.first_given_up() => {
+                tracing::error!(kind, "this node drains and ends: a housekeeping loop was given up");
+                Ending::GivenUp { kind }
+            }
+            () = shutdown => Ending::Stopped,
+        }
+    }
+
     /// Waits until a kind was given up, and names the first that was.
     pub(super) async fn first_given_up(&self) -> String {
         loop {
@@ -82,12 +97,32 @@ impl KindsReport {
     }
 }
 
-type Started = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// What ended the serving of a node.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Ending {
+    /// The node was asked to stop.
+    Stopped,
+    /// A housekeeping kind was given up, which no restart repairs.
+    GivenUp { kind: String },
+}
+
+impl Ending {
+    /// How the node ends once it has drained: a kind given up while it drained for a stop does not turn that stop
+    /// into an abort.
+    pub(super) fn result(self) -> Result<Started, StartupAbort> {
+        match self {
+            Self::Stopped => Ok(Started::Ran),
+            Self::GivenUp { kind } => Err(StartupAbort::HousekeepingGivenUp { kind }),
+        }
+    }
+}
+
+type Starting = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// One kind's loop, which can be started again after it panics.
 pub(super) struct KindLoop {
     name: String,
-    start: Box<dyn Fn() -> Started + Send + Sync>,
+    start: Box<dyn Fn() -> Starting + Send + Sync>,
 }
 
 impl KindLoop {
