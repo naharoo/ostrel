@@ -35,17 +35,29 @@ fn percent(hundredths: i128) -> String {
 
 impl J {
     /// The attempts of this branch on an axis from the admission of `call` to its deadline, or, where the call
-    /// is `terminal`, to the end of its last attempt; a call still running past its deadline is drawn to now.
+    /// is `terminal`, to the end of its last attempt; a call still running past its deadline is drawn to now. On a
+    /// terminal call an attempt that has no end is drawn to the end of the last one that has, never to now.
     pub(super) fn attempt_axis(&self, call: &Self, terminal: bool) -> AttemptAxis {
         let attempts = self.list("attempts");
         let now = self.now_us();
         let start = i128::from(call.n("admittedAtUnixUs"));
+        let latest_end = attempts
+            .iter()
+            .filter(|attempt| attempt.has("endedAtUnixUs"))
+            .map(|attempt| i128::from(attempt.n("endedAtUnixUs")))
+            .max();
+        let ends_at = |attempt: &Self| -> i128 {
+            let claimed = i128::from(attempt.n("claimedAtUnixUs"));
+            if attempt.has("endedAtUnixUs") {
+                i128::from(attempt.n("endedAtUnixUs"))
+            } else if terminal {
+                latest_end.unwrap_or(claimed).max(claimed)
+            } else {
+                i128::from(now)
+            }
+        };
         let end = if terminal {
-            attempts
-                .iter()
-                .map(|attempt| i128::from(attempt.ended_or(now)))
-                .max()
-                .unwrap_or(start)
+            attempts.iter().map(ends_at).max().unwrap_or(start)
         } else {
             i128::from(call.n("deadlineUnixUs")).max(i128::from(now))
         };
@@ -55,7 +67,7 @@ impl J {
             .iter()
             .enumerate()
             .map(|(row, attempt)| {
-                let ended = i128::from(attempt.ended_or(now));
+                let ended = ends_at(attempt);
                 let claimed = i128::from(attempt.n("claimedAtUnixUs"));
                 let left = at(claimed).min(FULL - NARROWEST);
                 let width = (at(ended) - left).max(NARROWEST);
@@ -73,15 +85,6 @@ impl J {
             height: bars.len() * (ROW + GAP),
             now: (!terminal).then(|| percent(at(i128::from(now)))),
             bars,
-        }
-    }
-
-    /// When the attempt ended, or `now` where it still runs.
-    fn ended_or(&self, now: i64) -> i64 {
-        if self.has("endedAtUnixUs") {
-            self.n("endedAtUnixUs")
-        } else {
-            now
         }
     }
 

@@ -395,7 +395,7 @@ progress::-moz-progress-bar { background: var(--info-solid); border-radius: 99px
 .tl-tick-now { position: absolute; left: var(--l); transform: translateX(-50%); color: var(--accent); font-weight: 700; }
 .axis { display: block; margin-bottom: var(--sp-3); border-bottom: 1px solid var(--border-strong); }
 .axis-bar { fill: var(--text-muted); }
-.axis-ok { fill: var(--ok-solid); } .axis-bad { fill: var(--bad-solid); } .axis-warn { fill: var(--warn-solid); } .axis-live { fill: var(--info-solid); }
+.axis-ok { fill: var(--ok-solid); } .axis-bad { fill: var(--bad-solid); } .axis-warn { fill: var(--warn-solid); } .axis-live { fill: var(--info-solid); } .axis-neutral { fill: var(--text-muted); } .axis-unknown { fill: var(--text-muted); }
 .axis-now { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
 .timeline { display: grid; gap: var(--sp-3); }
 .att { position: relative; padding: var(--sp-3) var(--sp-4); border: 1px solid var(--border); border-left: 4px solid var(--att-c, var(--border-strong)); border-radius: var(--radius); background: var(--surface); }
