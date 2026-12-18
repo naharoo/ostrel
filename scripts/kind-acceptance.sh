@@ -265,8 +265,8 @@ if [ "${CAPTURE:-}" = 1 ]; then
 fi
 k -n ostrel rollout restart deployment/ostrel >/dev/null
 wait_rollout ostrel
-failed_prestops=$(k -n ostrel get events --field-selector reason=FailedPreStopHook --no-headers 2>&1) \
-    || fail "the events of the preStop hooks could not be read: $failed_prestops"
+failed_prestops=$(k -n ostrel get events --field-selector reason=FailedPreStopHook --no-headers 2>"$workdir/prestop-events.err") \
+    || fail "the events of the preStop hooks could not be read: $(cat "$workdir/prestop-events.err")"
 [ -z "$failed_prestops" ] || fail "the kubelet could not run the preStop hook of a node:
 $failed_prestops"
 caller_alive
