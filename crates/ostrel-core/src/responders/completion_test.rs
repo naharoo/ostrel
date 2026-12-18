@@ -781,6 +781,13 @@ async fn a_backend_failure_no_repetition_fixes_does_not_ask_for_a_retry() {
 /// retries the outcomes of `retry_on`.
 fn retrying_call(max_attempts: u32, delivery: Delivery, retry_on: &[RetryOn]) -> NewCall {
     let mut call = new_call(max_attempts, 1024);
+    call.record.trace = Some(ostrel_proto::ostrel::gateway::v1::TraceContext {
+        traceparent: format!(
+            "00-{}-00f067aa0ba902b7-01",
+            crate::test_support::CALL_TRACE_ID
+        ),
+        ..ostrel_proto::ostrel::gateway::v1::TraceContext::default()
+    });
     let policy = call
         .record
         .policy

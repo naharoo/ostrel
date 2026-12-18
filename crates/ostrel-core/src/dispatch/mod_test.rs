@@ -70,7 +70,13 @@ pub(super) async fn fixture_with_clocks(
         metadata: BTreeMap::new(),
         options: CallOptions::default(),
         node_id: NodeId::generate(),
-        trace: TraceContext::default(),
+        trace: TraceContext {
+            traceparent: format!(
+                "00-{}-00f067aa0ba902b7-01",
+                crate::test_support::CALL_TRACE_ID
+            ),
+            ..TraceContext::default()
+        },
         streams: StreamsCapability::NotListed,
     };
     let node_id = request.node_id;

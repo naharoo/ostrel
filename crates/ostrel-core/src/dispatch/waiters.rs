@@ -14,6 +14,7 @@ use ostrel_backend::types::{Channel, Event, EventStream, GroupInfo, Transition};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 
 use super::{Dispatched, Dispatcher};
+use crate::call_log::CallLogContext;
 use crate::node_clock::instant_after;
 
 /// How many waiters one node holds before a call that starts waiting is left to the `Wait` reaper alone.
@@ -32,6 +33,8 @@ pub(super) struct Held {
     /// Whether the node renews the `Wait` entry as a liveness lease. A call whose wait is backend-driven keeps
     /// the entry the reaper reschedules, and its waiter only dispatches early.
     pub(super) leased: bool,
+    /// What the lines about the call carry, taken from the call when the waiter took its place.
+    pub(super) log_context: CallLogContext,
 }
 
 /// The places of a node: the waiters it holds and the places promised to a call that is still being made to wait.
@@ -64,6 +67,7 @@ impl Reservation<'_> {
                 op: call.op().clone(),
                 until,
                 leased,
+                log_context: call.log_context(),
             },
         );
         if self.counted {
@@ -198,10 +202,10 @@ impl<'a> Dispatcher<'a> {
             return;
         };
         stream::iter(held)
-            .for_each_concurrent(SERVING_CONCURRENCY, |(call_id, _)| {
+            .for_each_concurrent(SERVING_CONCURRENCY, |(call_id, held)| {
                 let members = &members;
                 async move {
-                    self.serve_waiter(waiters, call_id, members).await;
+                    self.serve_waiter(waiters, call_id, &held, members).await;
                 }
             })
             .await;
@@ -249,11 +253,11 @@ impl<'a> Dispatcher<'a> {
                 let members = memberships.get(&held.op).and_then(Option::as_deref);
                 async move {
                     let waits = match members {
-                        Some(members) => self.serve_waiter(waiters, call_id, members).await,
+                        Some(members) => self.serve_waiter(waiters, call_id, &held, members).await,
                         None => true,
                     };
                     if waits && held.leased {
-                        self.renew_lease(waiters, call_id, held.until, now).await;
+                        self.renew_lease(waiters, call_id, &held, now).await;
                     }
                 }
             })
@@ -338,6 +342,7 @@ impl<'a> Dispatcher<'a> {
         &self,
         waiters: &Waiters,
         call_id: CallId,
+        held: &Held,
         members: &[GroupInfo],
     ) -> bool {
         match self.wake_on(call_id, members).await {
@@ -347,20 +352,25 @@ impl<'a> Dispatcher<'a> {
                 false
             }
             Err(error) => {
-                tracing::warn!(%call_id, %error, "a waiter did not dispatch its call; the next wake or the reaper does");
+                held.log_context.span().in_scope(|| {
+                    tracing::warn!(%error, "a waiter did not dispatch its call; the next wake or the reaper does");
+                });
                 true
             }
         }
     }
 
-    async fn renew_lease(&self, waiters: &Waiters, call_id: CallId, until: Ts, now: Ts) {
+    async fn renew_lease(&self, waiters: &Waiters, call_id: CallId, held: &Held, now: Ts) {
+        let until = held.until;
         let lease = instant_after(now, self.recheck_interval.saturating_mul(2))
             .map_or(until, |at| at.min(until));
         match self.backend.wait(&call_id, until, Some(lease)).await {
             Ok(Transition::Applied(_)) => {}
             Ok(Transition::Stale) => waiters.release(&call_id),
             Err(error) => {
-                tracing::warn!(%call_id, %error, "a waiter did not renew its lease; the next pass does");
+                held.log_context.span().in_scope(|| {
+                    tracing::warn!(%error, "a waiter did not renew its lease; the next pass does");
+                });
             }
         }
     }

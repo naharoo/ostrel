@@ -276,6 +276,11 @@ impl DispatchableCall {
         self.call_id
     }
 
+    /// The trace the call is in, where it is in one.
+    pub(crate) fn log_trace(&self) -> Option<LogTrace> {
+        self.log_trace
+    }
+
     /// The context the lines about this call carry.
     pub(crate) fn log_context(&self) -> CallLogContext {
         let context = CallLogContext::of(self.call_id).op(&self.op);

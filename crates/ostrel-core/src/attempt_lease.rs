@@ -1,7 +1,8 @@
 //! The end of an attempt whose responder stopped renewing its lease.
 
 use ostrel_backend::types::{
-    ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    CallRecord, ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget,
+    Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::AttemptRef;
@@ -9,6 +10,7 @@ use ostrel_proto::ostrel::Delivery;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use crate::attempt_end::{allows_retries, next_after};
+use crate::call_log::LogTrace;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
@@ -56,7 +58,7 @@ pub async fn lease_lost(
     span_ids: &SpanIdDraw<'_>,
     retries: &RetryTimers,
 ) -> Result<AttemptLeaseEnded, BackendError> {
-    let next = continuation(backend, attempt, draw, span_ids).await?;
+    let Continuation { next, trace } = continuation(backend, attempt, draw, span_ids).await?;
     let ended = match next {
         Next::Redeliver { .. } => AttemptLeaseEnded::Redelivered,
         Next::RetryAt(_) => AttemptLeaseEnded::Retried,
@@ -68,7 +70,7 @@ pub async fn lease_lost(
         next,
     };
     let transition = backend.resolve(lost.clone()).await?;
-    retries.after_resolve(&lost, &transition);
+    retries.after_resolve(&lost, &transition, trace);
     if matches!(transition, Transition::Applied(_)) {
         return Ok(ended);
     }
@@ -85,6 +87,12 @@ pub async fn lease_lost(
     Ok(AttemptLeaseEnded::Gone)
 }
 
+/// What follows a lost attempt, and the trace of its call where the record that decided it had one.
+struct Continuation {
+    next: Next,
+    trace: Option<LogTrace>,
+}
+
 /// What follows a lost attempt: a redelivery that waits in the group for as long as the deadline allows, or
 /// the end of the attempt.
 async fn continuation(
@@ -92,10 +100,27 @@ async fn continuation(
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
     span_ids: &SpanIdDraw<'_>,
-) -> Result<Next, BackendError> {
+) -> Result<Continuation, BackendError> {
     let Some(record) = backend.call(&attempt.call_id).await? else {
-        return Ok(Next::Final);
+        return Ok(Continuation {
+            next: Next::Final,
+            trace: None,
+        });
     };
+    let next = next_of_lost(backend, attempt, draw, span_ids, &record).await?;
+    Ok(Continuation {
+        next,
+        trace: LogTrace::of_record(&record),
+    })
+}
+
+async fn next_of_lost(
+    backend: &dyn Backend,
+    attempt: &AttemptRef,
+    draw: &BackoffDraw<'_>,
+    span_ids: &SpanIdDraw<'_>,
+    record: &CallRecord,
+) -> Result<Next, BackendError> {
     let Some(snapshot) = &record.init.policy else {
         return Ok(Next::Final);
     };
@@ -116,7 +141,7 @@ async fn continuation(
             span_id: span_ids.draw(),
         });
     }
-    if !allows_retries(&record) {
+    if !allows_retries(record) {
         return Ok(Next::Final);
     }
     let now = backend.now().await?;
@@ -125,7 +150,7 @@ async fn continuation(
         ..Outcome::default()
     };
     Ok(next_after(
-        &record,
+        record,
         &attempt.branch,
         attempt.attempt,
         &lost,

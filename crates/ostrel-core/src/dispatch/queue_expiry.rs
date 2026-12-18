@@ -16,6 +16,7 @@ use super::op_of;
 use super::pre_claim::PreClaimOutcome;
 use super::retry_timers::RetryTimers;
 use crate::attempt_end::{allows_retries, next_after};
+use crate::call_log::LogTrace;
 use crate::node_clock::instant_after;
 use crate::retry_decision::BackoffDraw;
 
@@ -165,7 +166,7 @@ pub async fn expire_unclaimed(
         next,
     };
     let transition = backend.resolve(expired.clone()).await?;
-    timers.after_resolve(&expired, &transition);
+    timers.after_resolve(&expired, &transition, LogTrace::of_record(&record));
     match transition {
         Transition::Applied(_) if retried => Ok(QueueExpiry::Retried(outcome)),
         Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),

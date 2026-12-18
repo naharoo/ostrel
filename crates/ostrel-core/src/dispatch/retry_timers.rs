@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 use super::{DispatchError, Dispatched, Dispatcher};
 use crate::armed_waits::{Instance, RETRY_TIMER_KIND, instance};
-use crate::call_log::LogTrace;
+use crate::call_log::{CallLogContext, LogTrace};
 use crate::node_clock::instant_after;
 
 /// How long after its instant a retry timer wakes: the Backend's own reaper owns the retry until then.
@@ -68,6 +68,17 @@ fn armed_by_move(call_id: CallId, branch: Branch, moved: &Moved) -> Option<Armed
         at: *at,
         trace: None,
     })
+}
+
+impl ArmedRetry {
+    /// What the lines of the retry's timer carry: the call, and the trace it is in where it is in one.
+    fn log_context(&self) -> CallLogContext {
+        let context = CallLogContext::of(self.call_id);
+        match &self.trace {
+            Some(trace) => context.in_call_trace(trace),
+            None => context,
+        }
+    }
 }
 
 /// The name of the instance a retry's timer announces, made only where instances are announced.
@@ -125,16 +136,26 @@ impl RetryTimers {
     }
 
     /// Starts the timer of the retry a completion scheduled, if it did.
-    pub fn after_completion(&self, attempt: &AttemptRef, completion: &Completion) {
+    pub fn after_completion(
+        &self,
+        attempt: &AttemptRef,
+        completion: &Completion,
+        trace: Option<LogTrace>,
+    ) {
         if let Some(retry) = armed_by_completion(attempt, completion) {
-            self.arm(retry);
+            self.arm(ArmedRetry { trace, ..retry });
         }
     }
 
     /// Starts the timer of the retry a resolution scheduled, if it did.
-    pub fn after_resolve(&self, resolve: &Resolve, transition: &Transition) {
+    pub fn after_resolve(
+        &self,
+        resolve: &Resolve,
+        transition: &Transition,
+        trace: Option<LogTrace>,
+    ) {
         if let Some(retry) = armed_by_resolve(resolve, transition) {
-            self.arm(retry);
+            self.arm(ArmedRetry { trace, ..retry });
         }
     }
 }
@@ -205,15 +226,15 @@ impl Dispatcher<'_> {
         if !self.sleep_until_backend_time(wakes_at, &announcing).await {
             return;
         }
+        let line = retry.log_context().span();
         match self.retry_timer_due(&retry).await {
-            Ok(dispatched) => {
-                tracing::debug!(?dispatched, call_id = %retry.call_id, "a retry timer fired");
-            }
-            Err(error) => tracing::warn!(
-                %error,
-                call_id = %retry.call_id,
-                "a retry timer could not dispatch its retry; the reaper does"
-            ),
+            Ok(dispatched) => line.in_scope(|| tracing::debug!(?dispatched, "a retry timer fired")),
+            Err(error) => line.in_scope(|| {
+                tracing::warn!(
+                    %error,
+                    "a retry timer could not dispatch its retry; the reaper does"
+                );
+            }),
         }
     }
 

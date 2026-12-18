@@ -15,6 +15,7 @@ use super::{
     DispatchError, DispatchPlan, DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome,
 };
 use crate::attempt_end::next_after;
+use crate::call_log::LogTrace;
 use crate::node_clock::instant_after;
 
 /// How many waiting calls of one op a registration reads at a time.
@@ -233,7 +234,8 @@ impl Dispatcher<'_> {
             next,
         };
         let transition = self.backend.resolve(ended.clone()).await?;
-        self.retries.after_resolve(&ended, &transition);
+        self.retries
+            .after_resolve(&ended, &transition, LogTrace::of_record(record));
         match transition {
             Transition::Applied(_) if retried => Ok(Dispatched::Retried(outcome)),
             Transition::Applied(_) => Ok(Dispatched::Failed(outcome)),

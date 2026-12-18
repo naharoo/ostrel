@@ -403,7 +403,8 @@ impl<'a> Dispatcher<'a> {
             next,
         };
         let transition = self.backend.resolve(failed.clone()).await?;
-        self.retries.after_resolve(&failed, &transition);
+        self.retries
+            .after_resolve(&failed, &transition, call.log_trace());
         match transition {
             Transition::Applied(_) if retried => Ok(Dispatched::Retried(outcome)),
             Transition::Applied(_) => Ok(Dispatched::Failed(outcome)),
