@@ -594,6 +594,59 @@ fn a_reported_change_of_the_contracts_names_its_sequence_when_a_subscriber_is_gi
     );
 }
 
+#[test]
+fn a_reported_enqueue_is_said_once_for_each_notification_of_a_queue_a_subscriber_is_given() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    let enqueued = || Event::Enqueued {
+        op: "shop.v1.Orders/Create".parse::<OpId>().expect("an op"),
+        group: QueueGroup::Unassigned,
+    };
+
+    node.reached(&enqueued());
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        Vec::<String>::new(),
+        "nothing is said before the directive is armed"
+    );
+    scenario.report_enqueued(LAUNCH).expect("armed");
+    node.reached(&enqueued());
+    node.reached(&call_changed());
+    node.reached(&enqueued());
+
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        vec!["reached Enqueued".to_owned(); 2]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scenario_waits_for_a_line_to_be_said_as_many_times_as_it_asks_and_no_fewer() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario
+        .drop_notifications(LAUNCH, "CallChanged")
+        .expect("armed");
+    assert!(!node.delivers(&call_changed()));
+
+    let stalled = scenario
+        .until_acknowledged_times(LAUNCH, "dropped CallChanged", 2)
+        .await
+        .expect_err("the node said it once");
+    assert!(
+        stalled.to_string().contains("dropped CallChanged"),
+        "{stalled}"
+    );
+    assert!(!node.delivers(&call_changed()));
+
+    scenario
+        .until_acknowledged_times(LAUNCH, "dropped CallChanged", 2)
+        .await
+        .expect("the node said it twice");
+}
+
 /// Records each `write` call it gets, as a file does, so that a test sees how a line reaches it.
 #[derive(Default)]
 struct Calls(Vec<Vec<u8>>);
