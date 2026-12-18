@@ -276,6 +276,10 @@ async fn converse<L: PartyLink>(
                 opening = None;
                 watch = marked(seams, attachment.call_id(), opened);
                 poll_due = None;
+                let woken = stream_poll.forward(link, Cause::Woken);
+                if let Open::No = woken.await {
+                    return Over::PartyLeft;
+                }
             }
             woken = watch.woken() => match woken {
                 Woken::Call => poll_due = None,

@@ -17,7 +17,11 @@ did was told after it. On Redis at 64 calls in flight the subscription takes 37 
   first (the select is biased towards the opening), so a watch that opens immediately behaves as before. A watch
   still opening is polled by the loop itself, and when it ends the party reads the call again, which is the read
   that closes the window between the first read and the open watch.
-- Until the watch is open the party is read at its poll, as a party whose watch never opened is.
+- Until the watch is open the party is read at the poll its first read asked for, as a party whose watch never
+  opened is, and the first read is not repeated before the watch is open: the read that follows the opening is
+  the one that closes the window.
+- When the watch opens, the party's call stream is forwarded as well as the call read: an item the Responder wrote
+  before the subscription was open woke nobody, and on a clock nobody moves its poll never comes.
 - The mark the node keeps for a party with a live subscription is taken when the watch opens, as before.
 
 ## Consequences
