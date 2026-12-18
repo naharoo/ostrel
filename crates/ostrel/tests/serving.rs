@@ -730,9 +730,9 @@ async fn two_nodes_whose_client_files_differ_record_two_config_hashes_and_equal_
     let registry = config_file("hash-clients", "")?;
     let held =
         |clients: &'static str| config_hash_of_a_node_whose_client_file_holds(&registry, clients);
-    let one = held("- id: worker\n").await?;
-    let same = held("- id: worker\n").await?;
-    let other = held("- id: worker\n  enabled: false\n").await?;
+    let one = held("- id: billing-app\n").await?;
+    let same = held("- id: billing-app\n").await?;
+    let other = held("- id: billing-app\n  enabled: false\n").await?;
 
     assert_eq!(one, same);
     assert_ne!(one, other);
