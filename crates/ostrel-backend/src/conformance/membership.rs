@@ -647,7 +647,10 @@ pub async fn f112_registrations_lists_live_registrations_by_filter_in_pages<F: B
         .registrations(listing(None, Some(group("blue"))), first_page(TEN))
         .await?;
     let by_both = backend
-        .registrations(listing(Some(cancel), Some(group("blue"))), first_page(TEN))
+        .registrations(
+            listing(Some(cancel.clone()), Some(group("blue"))),
+            first_page(TEN),
+        )
         .await?;
 
     assert_eq!(
@@ -709,6 +712,59 @@ pub async fn f112_registrations_lists_live_registrations_by_filter_in_pages<F: B
         matches!(rejected, Err(BackendError::Invalid { .. })),
         "a cursor the Backend did not hand out is invalid: {rejected:?}"
     );
+
+    let serving: Vec<Registration> = (0..7)
+        .map(|_| {
+            registration(
+                &s1,
+                node_id,
+                &group("pages"),
+                &[create.clone(), cancel.clone()],
+            )
+        })
+        .collect();
+    for r in &serving {
+        backend.register(r.clone()).await?;
+    }
+    let mut every_serving_create: Vec<RegId> = [a.reg_id, b.reg_id]
+        .into_iter()
+        .chain(serving.iter().map(|r| r.reg_id))
+        .collect();
+    every_serving_create.sort();
+    let by_op = |after| {
+        backend.registrations(
+            listing(Some(create.clone()), None),
+            Page { after, limit: TWO },
+        )
+    };
+    let page_1 = by_op(None).await?;
+    let page_2 = by_op(page_1.next.clone()).await?;
+    assert_eq!(
+        reg_ids(&page_1),
+        every_serving_create[..2],
+        "the first page of the op's listing holds `limit` registrations, by reg_id"
+    );
+    assert_eq!(
+        reg_ids(&page_2),
+        every_serving_create[2..4],
+        "and the second continues after the cursor"
+    );
+    let leaving = every_serving_create[4];
+    backend.deregister(&leaving).await?;
+    let page_3 = by_op(page_2.next.clone()).await?;
+    assert_eq!(
+        reg_ids(&page_3),
+        every_serving_create[5..7],
+        "a registration deregistered between two pages is not listed on the next, and the page is full"
+    );
+    assert!(page_3.next.is_some(), "one more registration follows");
+    let page_4 = by_op(page_3.next.clone()).await?;
+    assert_eq!(
+        reg_ids(&page_4),
+        every_serving_create[7..],
+        "the last page holds the rest"
+    );
+    assert_eq!(page_4.next, None, "and has no next page");
     Ok(())
 }
 
