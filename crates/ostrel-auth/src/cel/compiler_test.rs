@@ -1256,6 +1256,31 @@ fn another_text_or_another_environment_is_compiled_again() {
 }
 
 #[test]
+fn a_text_kept_for_its_result_type_is_refused_for_another_and_stays_kept() {
+    let compiler = compiler();
+    compiler
+        .compile_contract_expression::<String>(CelEnvironment::Scope, "client.id")
+        .unwrap();
+
+    let refused = compiler
+        .compile_contract_expression::<AttributeValue>(CelEnvironment::Scope, "client.id")
+        .err();
+    let compilations_after_the_refusal = compiler.compilations();
+    compiler
+        .compile_contract_expression::<String>(CelEnvironment::Scope, "client.id")
+        .unwrap();
+
+    assert_eq!(
+        refused,
+        Some(CompileError::EnvironmentResultType {
+            environment: ResultType::String,
+            requested: ResultType::Attribute,
+        })
+    );
+    assert_eq!(compiler.compilations(), compilations_after_the_refusal);
+}
+
+#[test]
 fn an_expression_that_does_not_compile_is_refused_each_time_and_never_remembered() {
     let compiler = compiler();
 
