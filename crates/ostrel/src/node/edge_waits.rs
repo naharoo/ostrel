@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use ostrel_backend::{Clock, instant_after};
 use ostrel_core::armed_waits::{
-    ANNOUNCES_INSTANCES, ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, HTTP_HOLD_LABEL,
+    ANNOUNCES_INSTANCES, ATTACHMENT_POLL_LABEL, BODY_READ_LABEL, CALL_WATCH_LABEL, HTTP_HOLD_LABEL,
     HTTP_KEEPALIVE_LABEL, HTTP_POLL_LABEL, Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL,
-    SESSION_HEARTBEAT_DEADLINE_LABEL, STREAM_POLL_LABEL, instance, instance_label,
+    SESSION_HEARTBEAT_DEADLINE_LABEL, STREAM_POLL_LABEL, announced, instance, instance_label,
 };
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::waits::{Wait, Waits};
@@ -26,10 +26,16 @@ pub fn http_waits(clock: &'static NodeClock) -> HttpWaits {
     http_waits_on(clock, ANNOUNCES_INSTANCES)
 }
 
-/// What a request body waits for its time on: the node's clock, one wait for every request, because no scenario
-/// has to tell the bodies apart.
+/// What a request body waits for its time on: the node's clock, one wait for every request, announced as the one
+/// loop `BODY_READ_LABEL` because no scenario has to tell the bodies apart.
 pub(super) fn body_read_wait(clock: &'static NodeClock) -> Wait {
-    on_the_clock(clock, None)
+    Wait::new(move |after| {
+        let until = instant_after(clock.local().now(), after);
+        Box::pin(announced(
+            &BODY_READ_LABEL,
+            sleep_until(clock.local(), until),
+        ))
+    })
 }
 
 /// The waits of `http_waits`, whose instances are named only where `announcing`.
