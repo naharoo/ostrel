@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use ostrel_auth::client::{
     AccessTokenSettings, AccessTokenSettingsError, AccessTokens, ClientAuth, KeygenError,
-    SigningKeySet, SigningKeyStatus, SigningKeysError, TokenEndpointLimits, TokenSigningAlgorithm,
-    generate_signing_key,
+    SigningKeySet, SigningKeyStatus, SigningKeysError, ThrottleObserver, TokenEndpointLimits,
+    TokenSigningAlgorithm, generate_signing_key,
 };
 use ostrel_auth::control::ControlAuth;
 use ostrel_auth::token_issuers::TokenIssuers;
@@ -31,6 +31,7 @@ pub enum DevAuthUnavailable {
 pub fn client_auth(
     config: &ClientAuthConfig,
     cluster_name: &str,
+    throttled: ThrottleObserver,
 ) -> Result<ClientAuthentication, DevAuthUnavailable> {
     let settings = AccessTokenSettings::from_config(config, cluster_name)?;
     let key = generate_signing_key(TokenSigningAlgorithm::EdDsa, SigningKeyStatus::Active)?;
@@ -39,7 +40,7 @@ pub fn client_auth(
         auth: Arc::new(ClientAuth::open_to_anyone(AccessTokens::new(
             settings, keys,
         ))),
-        limits: Arc::new(TokenEndpointLimits::default()),
+        limits: Arc::new(TokenEndpointLimits::default().observed_by(throttled)),
     })
 }
 

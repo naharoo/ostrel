@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use ostrel_auth::client::Federation;
+use ostrel_auth::client::{Federation, ThrottleObserver};
 use ostrel_auth::control::ControlAuth;
 use ostrel_auth::token_issuers::TokenIssuers;
 use ostrel_auth::user_auth::UserAuth;
@@ -65,12 +65,14 @@ impl Start<'_> {
         config: &ClusterConfig,
         secrets: &SecretSource<'_>,
         federation: Federation,
+        throttled: ThrottleObserver,
     ) -> Result<Option<ClientAuthentication>, StartupAbort> {
         Ok(match self {
-            Self::Serve { .. } => client_auth(config, secrets, federation)?,
+            Self::Serve { .. } => client_auth(config, secrets, federation, throttled)?,
             Self::Dev { .. } | Self::Embedded { .. } => Some(dev::auth::client_auth(
                 &dev::settings::client_auth_config(),
                 &config.cluster.name,
+                throttled,
             )?),
         })
     }

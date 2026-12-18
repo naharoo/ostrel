@@ -7,7 +7,7 @@ use ostrel_auth::client::{
     AccessTokenSettings, AccessTokenSettingsError, AccessTokens, ClientAuth, ClientRegistry,
     ClientRegistryError, FetchKeySet, HttpJwksFetcher, JwksCache, JwksFetcherBuildError,
     JwksRefreshPolicyError, JwksSource, PrivateKeyJwt, SigningKeySet, SigningKeysError,
-    TokenLimitsRefused, expand_clients_files, read_clients_file,
+    ThrottleObserver, TokenLimitsRefused, expand_clients_files, read_clients_file,
 };
 use ostrel_auth::client::{Federation, TokenEndpointLimits};
 use ostrel_config::{ClusterConfig, JwksConfig, SecretResolutionError, SecretSource};
@@ -50,16 +50,18 @@ impl ClientAuthentication {
 }
 
 /// Reads the signing keys and the client registry, which is what makes a node able to issue and validate
-/// access tokens. A cluster that configured no client auth gets none, and its Listeners accept no Client.
+/// access tokens. A cluster that configured no client auth gets none, and its Listeners accept no Client. Its
+/// token limits tell `throttled` of each request they refuse.
 pub fn client_auth(
     config: &ClusterConfig,
     secrets: &SecretSource<'_>,
     federation: Federation,
+    throttled: ThrottleObserver,
 ) -> Result<Option<ClientAuthentication>, ClientAuthUnavailable> {
     let Some(client) = &config.auth.client else {
         return Ok(None);
     };
-    let limits = TokenEndpointLimits::from_config(client)?;
+    let limits = TokenEndpointLimits::from_config(client)?.observed_by(throttled);
     let keys = client
         .signing_keys
         .resolve(secrets)

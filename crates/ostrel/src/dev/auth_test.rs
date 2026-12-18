@@ -117,7 +117,7 @@ fn the_dev_client_auth_admits_a_caller_with_no_token_as_the_client_dev() {
 async fn the_dev_client_auth_issues_tokens_for_the_lifetime_the_config_sets() {
     let mut config = client_config();
     config.token_ttl = ConfigDuration::from_mins(5);
-    let dev = client_auth(&config, "dev").expect("the dev client auth builds");
+    let dev = client_auth(&config, "dev", Arc::new(|_throttled| {})).expect("the dev client auth builds");
 
     let issued = dev
         .auth
@@ -162,7 +162,7 @@ fn a_token_lifetime_the_token_settings_refuse_makes_the_dev_client_auth_unavaila
     let mut config = client_config();
     config.token_ttl = ConfigDuration::from_millis(0);
 
-    let unavailable = client_auth(&config, "dev").err();
+    let unavailable = client_auth(&config, "dev", Arc::new(|_throttled| {})).err();
 
     assert_eq!(
         unavailable,

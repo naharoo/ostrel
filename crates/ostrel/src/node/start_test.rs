@@ -92,7 +92,12 @@ fn a_serve_start_configures_no_client_auth_the_config_has_not_got() {
     let start = Start::Serve { cli: &cli };
     let checked = start.config(&nothing()).expect("the config holds");
 
-    let client = start.client_auth(&checked.config, &nothing(), checked.federation);
+    let client = start.client_auth(
+        &checked.config,
+        &nothing(),
+        checked.federation,
+        Arc::new(|_throttled| {}),
+    );
 
     assert_eq!(client.map(|client| client.is_some()).ok(), Some(false));
 }
@@ -118,7 +123,12 @@ fn a_serve_start_whose_token_limits_break_the_rules_aborts_before_it_reads_a_sec
     let cli = serve_cli("/nonexistent/ostrel.yaml");
 
     let aborted = Start::Serve { cli: &cli }
-        .client_auth(&checked.config, &nothing(), checked.federation)
+        .client_auth(
+            &checked.config,
+            &nothing(),
+            checked.federation,
+            Arc::new(|_throttled| {}),
+        )
         .err();
 
     assert_eq!(
@@ -171,7 +181,12 @@ fn a_dev_start_gives_its_listeners_an_open_client_auth() {
     let checked = start.config(&nothing()).expect("the settings hold");
 
     let client = start
-        .client_auth(&checked.config, &nothing(), checked.federation)
+        .client_auth(
+            &checked.config,
+            &nothing(),
+            checked.federation,
+            Arc::new(|_throttled| {}),
+        )
         .expect("the dev client auth builds")
         .expect("a dev node authenticates its clients");
 
@@ -437,7 +452,12 @@ fn an_embedded_start_gives_its_listeners_the_dev_client_auth_and_the_control_por
     let checked = start.config(&nothing()).expect("the settings hold");
 
     let client = start
-        .client_auth(&checked.config, &nothing(), checked.federation)
+        .client_auth(
+            &checked.config,
+            &nothing(),
+            checked.federation,
+            Arc::new(|_throttled| {}),
+        )
         .expect("the dev client auth builds")
         .expect("a dev node authenticates its clients");
 

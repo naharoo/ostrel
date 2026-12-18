@@ -40,7 +40,8 @@ use kind_tasks::{KindLoop, KindsReport, run_kinds};
 use ostrel_auth::authz::{CallRuleCache, GroupTargetCache};
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{
-    AuthorizationServerMetadata, JwksWarmup, TrustedProxies, token_endpoint_url_of_listener,
+    AuthorizationServerMetadata, JwksWarmup, ThrottleObserver, TrustedProxies,
+    token_endpoint_url_of_listener,
 };
 use ostrel_backend::types::{NodeCounts, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
@@ -255,7 +256,23 @@ async fn starting(
     let tls_acceptors = tls::acceptors(&served_listeners)?;
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
-    let client = start.client_auth(&config, secrets, checked.federation)?;
+    let node_id = NodeId::generate();
+    let metrics = Arc::new(
+        Metrics::new(
+            node_id,
+            config.observability.metrics.group_label,
+            &BuildInfo {
+                version: version::BINARY_VERSION,
+                protocol: version::gateway_protocol(),
+            },
+        )
+        .with_exemplars(config.observability.metrics.exemplars),
+    );
+    let throttled: ThrottleObserver = {
+        let metrics = Arc::clone(&metrics);
+        Arc::new(move |throttled| metrics.token_request_throttled(throttled))
+    };
+    let client = start.client_auth(&config, secrets, checked.federation, throttled)?;
     warmed.extend(client.iter().flat_map(ClientAuthentication::warmup_targets));
     let loaded_clients = client
         .as_ref()
@@ -277,19 +294,7 @@ async fn starting(
     let readiness = Arc::new(Readiness::starting(clock.local_shared()));
     readiness.satisfy(ReadinessCheck::ConfigValid);
     readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
-    let node_id = NodeId::generate();
     telemetry::announce_node(node_id, &config.observability.logs);
-    let metrics = Arc::new(
-        Metrics::new(
-            node_id,
-            config.observability.metrics.group_label,
-            &BuildInfo {
-                version: version::BINARY_VERSION,
-                protocol: version::gateway_protocol(),
-            },
-        )
-        .with_exemplars(config.observability.metrics.exemplars),
-    );
     let draws = start.draws();
     let (timers, retry_queue) = retry_timers();
     let retry_timers = timers.clone();

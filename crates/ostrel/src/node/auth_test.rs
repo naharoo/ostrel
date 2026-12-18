@@ -111,7 +111,7 @@ fn authentication_observed_by(observer: ThrottleObserver) -> ClientAuthenticatio
         env_var: &|name| (name == "OSTREL_SIGNING_KEYS").then(|| keys.clone().into()),
         read_file: &|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
     };
-    let text = config_with("{ jwks: { keys: [] } }").replace(
+    let text = config_with(&inline_keys()).replace(
         "    issuer: https://ostrel.test\n",
         "    issuer: https://ostrel.test\n    token_rate_per_second: 1\n    token_burst: 2\n",
     );

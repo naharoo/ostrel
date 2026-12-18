@@ -1,6 +1,6 @@
 use super::*;
 
-fn listener(max_streams_per_user: u32) -> ostrel_config::ListenerConfig {
+fn listener(max_streams_per_user: u32) -> ListenerConfig {
     serde_json::from_value(serde_json::json!({
         "name": "internal", "kind": "grpc", "bind": "0.0.0.0:7700",
         "max_streams_per_user": max_streams_per_user,
@@ -10,7 +10,7 @@ fn listener(max_streams_per_user: u32) -> ostrel_config::ListenerConfig {
 
 #[test]
 fn a_grpc_listener_lets_a_user_hold_sixty_four_long_streams_unless_it_says_otherwise() {
-    let default: ostrel_config::ListenerConfig = serde_json::from_value(serde_json::json!({
+    let default: ListenerConfig = serde_json::from_value(serde_json::json!({
         "name": "internal", "kind": "grpc", "bind": "0.0.0.0:7700"
     }))
     .unwrap();
