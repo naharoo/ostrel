@@ -1142,6 +1142,17 @@ fn the_file_that_sets_the_options_of_redis_connections_may_name_socket2_and_noth
         vec!["ostrel-backend-redis/src/other.rs: binds a socket by `socket2`".to_owned()]
     );
 
+    let socket2_bind = [file(
+        SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS,
+        "use redis::io::tcp::socket2::TcpKeepalive; redis::io::tcp::socket2::Socket::bind(&socket, &address)",
+    )];
+    assert_eq!(
+        unlogged_binds_of(&socket2_bind),
+        vec![format!(
+            "{SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS}: binds a socket by `socket2`"
+        )]
+    );
+
     let binding = [file(
         SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS,
         "use socket2::Socket; TcpSocket::new_v4()",
