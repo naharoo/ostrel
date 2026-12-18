@@ -36,9 +36,9 @@ const WAIT: Duration = Duration::from_mins(10);
 /// The recheck interval of the nodes, and the poll interval of what waits on a call: the passes that read them
 /// run on real time, so they are ten times the longest failure bound of this module away: the drain scenario's
 /// `drain_timeout` of 8 s and `GRACE` of 10 s are 18 s, and ten times that is 180 s.
-const RECHECK: Duration = Duration::from_mins(3);
+pub(crate) const RECHECK: Duration = Duration::from_mins(3);
 
-fn three_relayed_nodes() -> ClusterOptions {
+pub(crate) fn three_relayed_nodes() -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -120,7 +120,7 @@ async fn the_waiter_of_the_admitting_node_alone_serves_an_at_most_once_call_when
 /// moves, so each pass needs a move, and a move reaches the reaper only while it sleeps: the first is made once
 /// it sleeps, the second, by the longest wait of the reaper, once it sleeps again after the first pass. No node
 /// reads either move, since one of them is held.
-async fn moving_until_the_wait_reaper_passed_twice(
+pub(crate) async fn moving_until_the_wait_reaper_passed_twice(
     cluster: &Cluster,
     node: usize,
     by: Duration,

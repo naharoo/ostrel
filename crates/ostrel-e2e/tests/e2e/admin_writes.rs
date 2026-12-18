@@ -126,13 +126,25 @@ async fn admin_post(
         .await?)
 }
 
-/// How many calls the listing of `query` holds, read page by page.
-async fn calls_listed(cluster: &Cluster, query: &str) -> Result<usize, Box<dyn std::error::Error>> {
+/// How many calls the listing of `query` holds, read page by page through node 0.
+pub(crate) async fn calls_listed(
+    cluster: &Cluster,
+    query: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    calls_listed_through(cluster, 0, query).await
+}
+
+/// How many calls the listing of `query` holds, read page by page through `node`.
+pub(crate) async fn calls_listed_through(
+    cluster: &Cluster,
+    node: usize,
+    query: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
     let mut count = 0;
     let mut cursor = String::new();
     loop {
         let page = cluster
-            .admin_get(0, &format!("/calls?{query}&limit=100{cursor}"))
+            .admin_get(node, &format!("/calls?{query}&limit=100{cursor}"))
             .await?;
         assert_eq!(page.status, 200, "{:?}", page.body);
         count += items(&page.body).len();

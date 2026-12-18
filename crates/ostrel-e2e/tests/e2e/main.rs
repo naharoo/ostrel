@@ -75,6 +75,7 @@ mod m7_mcp;
 mod m7_roles;
 mod m7_ui;
 mod m8_connection_break;
+mod m8_waiter_bound;
 mod mcp_client;
 mod observability;
 mod op_quotas;
