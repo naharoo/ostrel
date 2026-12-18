@@ -166,9 +166,9 @@ async fn an_invocation_the_node_claimed_for_a_seat_is_sent_to_the_responder_with
     seat.deliver(claimed(attempt.clone()))
         .expect("the Session reads its deliveries");
 
-    let sent = invocation_of(session.next_frame().await);
-    assert_eq!(sent.r#ref, Some(wire_attempt(&attempt)));
-    assert_eq!(sent.reg_id, reg_id().to_string());
+    let delivered = invocation_of(session.next_frame().await);
+    assert_eq!(delivered.r#ref, Some(wire_attempt(&attempt)));
+    assert_eq!(delivered.reg_id, reg_id().to_string());
     assert_eq!(
         node.asked().opened,
         vec![attempt.call_id],
@@ -256,8 +256,8 @@ async fn each_registration_of_a_session_has_its_own_seat() {
     seat.deliver(billing_invocation(attempt))
         .expect("the Session reads its deliveries");
 
-    let sent = invocation_of(session.next_frame().await);
-    assert_eq!(sent.reg_id, billing_reg_id().to_string());
+    let delivered = invocation_of(session.next_frame().await);
+    assert_eq!(delivered.reg_id, billing_reg_id().to_string());
     assert!(reserve_orders(&node).is_some());
 }
 
@@ -416,6 +416,6 @@ async fn a_slot_reserved_before_the_registration_was_given_up_still_delivers_its
     seat.deliver(claimed(attempt.clone()))
         .expect("the Session still reads its deliveries");
 
-    let sent = invocation_of(session.next_frame().await);
-    assert_eq!(sent.r#ref, Some(wire_attempt(&attempt)));
+    let delivered = invocation_of(session.next_frame().await);
+    assert_eq!(delivered.r#ref, Some(wire_attempt(&attempt)));
 }
