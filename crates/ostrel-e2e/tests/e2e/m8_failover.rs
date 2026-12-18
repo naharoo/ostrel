@@ -7,19 +7,22 @@
 //! node sends on that slot, and what answers it is the repeat.
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_core::armed_waits::{BACKEND_PROBE_LABEL, NODE_LEASE_HEARTBEAT_LABEL, reaper_label};
 use ostrel_e2e::cluster::Cluster;
-use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
+use ostrel_proto::ostrel::gateway::v1::{
+    CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
+};
 
 use crate::m6_acceptance::{
-    Probe, cluster_with_a_replica, fail_over_to, probed, read_call,
+    Probe, cluster_with_a_replica_on_a_manual_clock, fail_over_to, probed, read_call,
     until_every_node_reads_the_replica,
 };
 use crate::support::{
-    LONG_CALL, Test, accepted, invoice_of, issue_call, on_a_manual_clock, with_contracts,
-    with_tokens_out_of_reach_of_the_clock,
+    LONG_CALL, LONGEST_CALL, Test, accepted, invoice_of, issue_call, on_a_manual_clock, outcome_of,
+    triple, with_contracts, with_tokens_out_of_reach_of_the_clock,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -57,17 +60,22 @@ async fn a_read_of_a_call_on_a_pool_of_one_slot_the_failover_replaced_is_answere
     Ok(())
 }
 
+/// The call the promoted replica holds is the call as it was when its link was cut, and the lease of its attempt
+/// ends it: the caller was told the result, the Backend ends the attempt the replica still holds as lost, and the
+/// handler is not started again.
+///
 /// The control that fails it: the replica's link is left up, so the result reaches the replica before the primary
-/// is lost, and the call the promoted replica holds is completed.
+/// is lost, and the call the promoted replica holds is completed. The lease of the attempt is the manual clock's
+/// to end; a node that never claims the lapsed attempt leaves the call running past the bound of the wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_result_the_replica_never_got_is_the_running_call_it_holds_and_not_the_result_the_caller_was_told()
 -> Test {
-    let (cluster, replica) = cluster_with_a_replica().await?;
+    let (mut cluster, replica) = cluster_with_a_replica_on_a_manual_clock().await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("replicated-in-part");
-    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
@@ -108,7 +116,41 @@ async fn a_call_whose_result_the_replica_never_got_is_the_running_call_it_holds_
             "the replica holds the call as it was when the link was cut: running, with no result"
         );
     }
-    responder.exactly(&format!("started {order}"), 1).await?;
     assert_eq!(invoice_of(next)?, invoice_number(&after));
+
+    cluster.redis = replica;
+    until(
+        "the responder registered on the promoted replica",
+        GRACE * 3,
+        || async {
+            let sessions = cluster
+                .redis
+                .registered_sessions(Invoices::ISSUE)
+                .await
+                .ok()?;
+            (!sessions.is_empty()).then_some(())
+        },
+    )
+    .await?;
+    cluster
+        .advance_clock_past_the_lease(Invoices::ISSUE, 1, &[])
+        .await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::AttemptLease)
+        .await?;
+    for node in 0..cluster.nodes.len() {
+        let ended = read_call(&cluster, node, call_id)
+            .await?
+            .map_err(|status| format!("the call was not read after its lease ended: {status:?}"))?;
+        assert_eq!(ended.state(), WireState::Completed, "node {node}");
+        let outcome = outcome_of(&ended)?;
+        assert_eq!(
+            triple(outcome),
+            (WireCode::ResponderLost, WireExecuted::Unknown, ""),
+            "node {node}: the attempt the replica held ends as lost when its lease runs out"
+        );
+        assert_eq!(outcome.attempts, 1, "node {node}");
+    }
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
