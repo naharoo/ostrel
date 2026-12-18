@@ -763,8 +763,12 @@ async fn until_the_timer_dispatches(
 }
 
 /// The op policy of a node whose attempts end with their responder and are retried, on a clock whose one move
-/// reaches every reaper and no lease is renewed by a heartbeat.
+/// reaches every reaper and no lease is renewed by a heartbeat: the responder beats on real time, so its
+/// interval is set out of reach of the failure bound of the steps around the kill, and the lease outlives it
+/// and ends within the move.
 fn retrying_a_lost_attempt(settings: &mut DevSettings) -> TestResult {
+    settings.config.responders.heartbeat_interval = "15m".parse()?;
+    settings.config.responders.lease_ttl = "1h".parse()?;
     let policy = &mut settings.config.defaults.op_policy;
     policy.timeout = Some("3h".parse()?);
     policy.idempotency.window = Some("4h".parse()?);
