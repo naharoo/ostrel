@@ -1,6 +1,6 @@
 # 0652. A group whose registrations cannot take a backlog claims it again without end
 
-- Status: Accepted
+- Status: Accepted. Amended by [0703](0703-an-unfinished-claim-that-goes-on-from-the-wake-of-an-unfinished-claim-wakes-no-one.md)
 - Date: 2026-12-18
 
 ## Context
