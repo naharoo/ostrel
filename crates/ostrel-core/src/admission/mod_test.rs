@@ -976,7 +976,7 @@ async fn the_now_of_a_call_rule_is_the_wall_time_of_the_clock() {
 async fn a_call_rule_of_a_revision_is_compiled_once_by_a_pipeline_that_caches_its_programs() {
     let mut fixture = fixture().await;
     fixture.request.op = "acme.orders.v1.Orders/Bulk".to_owned();
-    let cache = Arc::new(ostrel_auth::authz::CallRuleCache::default());
+    let cache = Arc::new(CallRuleCache::default());
     let caching = pipeline(&fixture).caching_programs_in(Arc::clone(&cache));
 
     caching.admit(fixture.request.clone()).await.unwrap();
@@ -995,8 +995,7 @@ async fn a_call_rule_of_a_revision_is_compiled_once_by_a_pipeline_that_caches_it
 async fn a_group_target_of_a_revision_is_compiled_once_by_a_pipeline_that_caches_its_targets() {
     let mut fixture = fixture().await;
     fixture.request.op = "acme.orders.v1.Orders/Pinned".to_owned();
-    let caching = pipeline(&fixture)
-        .caching_targets_in(Arc::new(ostrel_auth::authz::GroupTargetCache::default()));
+    let caching = pipeline(&fixture).caching_targets_in(Arc::new(GroupTargetCache::default()));
     let plain = pipeline(&fixture);
 
     caching.admit(fixture.request.clone()).await.unwrap();

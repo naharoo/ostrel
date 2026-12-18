@@ -622,13 +622,7 @@ impl<'a> AdmissionPipeline<'a> {
             request: &payload,
             now,
         };
-        authorize_call(
-            &op.policy,
-            &context,
-            self.cel,
-            self.auth.authz_defaults(),
-            &self.call_rules,
-        )?;
+        self.authorize(&op.policy, &context)?;
         let tightened = tighten_caller_options(&op.policy, &request.options)?;
         let key = call_key(&op, &payload, &tightened)?;
         let policy = tightened_policy(&op.policy, &tightened);
@@ -841,6 +835,21 @@ impl<'a> AdmissionPipeline<'a> {
             Ok(None) => AdmissionError::BackendContradicted { call_id: original },
             Err(_unreadable) => AdmissionError::BackendAmbiguous { call_id: original },
         }
+    }
+
+    /// Whether the op's call rule allows the call, compiled once per revision and request type where a cache is given.
+    fn authorize(
+        &self,
+        policy: &EffectiveOpPolicy,
+        context: &CallContext<'_>,
+    ) -> Result<(), Rejection> {
+        authorize_call(
+            policy,
+            context,
+            self.cel,
+            self.auth.authz_defaults(),
+            &self.call_rules,
+        )
     }
 
     /// How the group of the call is chosen, with the group a TARGETED op pins it to resolved once, here.
