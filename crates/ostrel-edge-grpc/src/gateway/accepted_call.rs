@@ -4,8 +4,7 @@ use ostrel_config::ListenerKind;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::call_conversation::{
-    Answered, Asked, BranchSink, Cause, Drained, Over, PartyLink, Seams,
-    converse_until_settled,
+    Answered, Asked, BranchSink, Cause, Drained, Over, PartyLink, Seams, converse_until_settled,
 };
 pub(crate) use ostrel_core::call_conversation::{BranchFrames, Given, Open, ProgressFrames};
 use ostrel_core::caller_stream::{CallerStream, StreamFrame, Takes};

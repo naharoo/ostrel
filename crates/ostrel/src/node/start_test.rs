@@ -812,7 +812,10 @@ fn a_node_that_serves_and_a_dev_node_draw_by_chance() {
     ] {
         let (backoff, span_ids) = draws_of(start.draws());
 
-        assert!(varies(&backoff), "{name}: the backoff jitter is a fixed draw");
+        assert!(
+            varies(&backoff),
+            "{name}: the backoff jitter is a fixed draw"
+        );
         assert!(varies(&span_ids), "{name}: the span ids are a fixed draw");
     }
 }

@@ -100,10 +100,15 @@ async fn a_draining_node_is_listed_as_draining_by_the_nodes_route_and_the_other_
 /// The seconds the hook of the example asks for, asked of a real node on its real clock: the answer comes after
 /// them, a 200 whole, though the node holds the ops connection that long.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_ops_port_answers_a_prestop_request_after_the_seconds_it_asked_for_and_not_before() -> Test {
+async fn the_ops_port_answers_a_prestop_request_after_the_seconds_it_asked_for_and_not_before()
+-> Test {
     const ASKED: Duration = Duration::from_secs(2);
     let cluster = cluster_with(crate::support::options(1)).await?;
-    let url = format!("{}/prestop?seconds={}", cluster.node(0).ops_url(), ASKED.as_secs());
+    let url = format!(
+        "{}/prestop?seconds={}",
+        cluster.node(0).ops_url(),
+        ASKED.as_secs()
+    );
     let asked_at = std::time::Instant::now();
 
     let answered = bounded(
@@ -113,15 +118,21 @@ async fn the_ops_port_answers_a_prestop_request_after_the_seconds_it_asked_for_a
     )
     .await??;
 
-    assert_eq!((answered.status, answered.body.as_slice()), (200, b"ok".as_slice()));
+    assert_eq!(
+        (answered.status, answered.body.as_slice()),
+        (200, b"ok".as_slice())
+    );
     assert!(
         asked_at.elapsed() >= ASKED,
         "answered after {:?}, before the {ASKED:?} it was asked to wait",
         asked_at.elapsed()
     );
-    let refused = crate::http_support::Request::get(&format!("{}/prestop?seconds=61", cluster.node(0).ops_url()))
-        .send()
-        .await?;
+    let refused = crate::http_support::Request::get(&format!(
+        "{}/prestop?seconds=61",
+        cluster.node(0).ops_url()
+    ))
+    .send()
+    .await?;
     assert_eq!(refused.status, 400);
     Ok(())
 }
