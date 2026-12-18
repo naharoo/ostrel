@@ -313,10 +313,12 @@ impl Backend for MemoryBackend {
         Ok(state.calls.record(id, now))
     }
 
-    async fn call_status(&self, _id: &CallId) -> Result<Option<CallStatus>> {
-        Err(BackendError::Invalid {
-            detail: "call_status is not built".to_owned(),
-        })
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state
+            .calls
+            .record(id, now)
+            .map(|record| CallStatus::of_record(&record)))
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
