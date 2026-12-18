@@ -1,7 +1,9 @@
 //! The parties waiting on a running call, the caller that made it and a duplicate attached through its
 //! idempotency key, are answered by a notification of the call and by their poll, and each mechanism alone is
 //! enough: the cancel of the call answers both before any move of the clock where the poll is out of reach, and
-//! answers both by the poll alone where the notification of the call is dropped.
+//! answers both by the poll alone where the notification of the call is dropped. A responder of the party's own
+//! node that records the result answers its caller by the node's own wake, with the notification dropped and the
+//! poll out of reach.
 
 use std::time::Duration;
 
@@ -169,5 +171,55 @@ async fn a_cancel_answers_the_caller_and_an_attached_duplicate_by_their_poll_whe
         );
     }
     responder.release("held").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_recorded_by_a_responder_of_the_callers_own_node_answers_the_caller_with_the_notification_dropped_and_the_poll_out_of_reach()
+-> Test {
+    let cluster = cluster_with(options(POLL_OUT_OF_REACH)).await?;
+    let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+    let mut responder = cluster.responder(PARTY_NODE, "warehouse", 2)?;
+    responder.until_ready(GRACE).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("woken-locally");
+    let raw = cluster.raw_client(PARTY_NODE).await?;
+    let mut caller = raw.invoke();
+    caller.send(create_header_frame(&order)).await?;
+    let accepted = accepted_frame(&mut caller).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    cluster
+        .until_exactly_instances_live(
+            PARTY_NODE,
+            &instance_label(CALL_WATCH_LABEL, &accepted.call_id),
+            1,
+        )
+        .await?;
+    cluster
+        .until_exactly_instances_asleep(
+            PARTY_NODE,
+            &instance_label(ATTACHMENT_POLL_LABEL, &accepted.call_id),
+            1,
+        )
+        .await?;
+    let launch = cluster
+        .nodes
+        .get(PARTY_NODE)
+        .ok_or("the party node is no node")?
+        .launch_token()
+        .to_owned();
+    interventions.drop_notifications(&launch, "CallChanged")?;
+
+    responder.release("held").await?;
+    interventions
+        .until_acknowledged(&launch, "dropped CallChanged")
+        .await?;
+    let done = final_of(&mut caller).await?;
+
+    assert_eq!(
+        triple(done.outcome.as_ref().ok_or("the final frame has no outcome")?).0,
+        WireCode::Ok
+    );
     Ok(())
 }
