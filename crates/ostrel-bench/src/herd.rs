@@ -328,7 +328,11 @@ pub(crate) async fn queue_wake_herd(redis: &Redis) -> Result<Vec<Row>, BenchErro
             herd.enqueue_takeable().await?;
             let Round { round, settled } = settle(&mut herd.reports).await?;
             if !settled {
-                unsettled = Some((enqueue, round.claims(), round.open_chains()));
+                let taken = round.first_taken().map_or_else(
+                    || "not taken".to_owned(),
+                    |at| format!("taken after {} ms", (at - enqueued).as_millis()),
+                );
+                unsettled = Some((enqueue, round.claims(), round.open_chains(), taken));
                 break;
             }
             if round.taken() != 1 {
@@ -343,10 +347,10 @@ pub(crate) async fn queue_wake_herd(redis: &Redis) -> Result<Vec<Row>, BenchErro
             chains.push(round.chains());
         }
         herd.stop();
-        if let Some((enqueue, claim_scripts, open)) = unsettled {
+        if let Some((enqueue, claim_scripts, open, taken)) = unsettled {
             writeln!(
                 std::io::stdout(),
-                "queue wake, {registrations} registrations{behind}: enqueue {enqueue} did not settle within {} s: {claim_scripts} claim scripts, {open} chains still running; earlier enqueues: claim scripts {claims:?}",
+                "queue wake, {registrations} registrations{behind}: enqueue {enqueue} did not settle within {} s: the invocation was {taken}, {claim_scripts} claim scripts, {open} chains still running; earlier enqueues: claim scripts {claims:?}",
                 BOUND.as_secs()
             )?;
             continue;
