@@ -190,7 +190,7 @@ async fn held_on_the_callers_own_node(
     cluster: &ostrel_e2e::cluster::Cluster,
     name: &str,
 ) -> Result<HeldOnTheCallersOwnNode, Box<dyn std::error::Error>> {
-    let mut responder = cluster.responder(PARTY_NODE, "warehouse", 2)?;
+    let responder = cluster.responder(PARTY_NODE, "warehouse", 2)?;
     responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id(name);
     let mut caller = cluster.raw_client(PARTY_NODE).await?.invoke();
