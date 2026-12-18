@@ -94,12 +94,21 @@ struct Slot {
     /// Whether the wake of `Phase::Woken` was already passed on by the hold: the registration claims anyway when
     /// it gets to it, and has nothing more to pass on.
     released: bool,
-    /// Whether the claims the registration makes now go on from a wake that a claim that stopped at the bound
-    /// made: they wake no one when they stop at the bound themselves.
-    unfinished_chain: bool,
-    /// Whether the claim that ended last stopped at the bound, so that a claim begun with no wake goes on from it.
-    continuing: bool,
+    /// The chain of claims the registration is in, which decides whom a claim that stops at the bound wakes.
+    chain: Chain,
     waker: Option<Waker>,
+}
+
+/// The run of claims a registration makes, each stopped at the bound and gone on from by the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chain {
+    /// No chain goes on: the last claim did not stop at the bound, so a claim with no wake begins a plain one.
+    Over,
+    /// A chain a plain wake began: a claim of it that stops at the bound wakes the next registration.
+    Plain,
+    /// A chain a wake that a claim stopping at the bound made began: its claims that stop at the bound wake no
+    /// one.
+    Unfinished,
 }
 
 /// Whether a registration reads a feed: a registration that does not cannot be woken promptly.
@@ -192,8 +201,7 @@ impl QueueWakes {
                 unread: false,
                 held_until: None,
                 released: false,
-                unfinished_chain: false,
-                continuing: false,
+                chain: Chain::Over,
                 waker: None,
             },
         );
@@ -823,7 +831,6 @@ impl State {
         slot.held_until = None;
         let released = std::mem::take(&mut slot.released);
         let group = slot.group.clone();
-        let continuing = std::mem::take(&mut slot.continuing);
         let wake = match std::mem::replace(&mut slot.phase, Phase::Idle) {
             Phase::Woken(wake) => Some(wake),
             Phase::Idle => None,
@@ -832,9 +839,10 @@ impl State {
                 return;
             }
         };
-        slot.unfinished_chain = match &wake {
-            Some(wake) => wake.fed_by_unfinished,
-            None => continuing && slot.unfinished_chain,
+        slot.chain = match (&wake, slot.chain) {
+            (Some(wake), _) if wake.fed_by_unfinished => Chain::Unfinished,
+            (Some(_), _) | (None, Chain::Over) => Chain::Plain,
+            (None, chain @ (Chain::Plain | Chain::Unfinished)) => chain,
         };
         let owed = if repeating || released {
             None
@@ -864,8 +872,10 @@ impl State {
         };
         let group = slot.group.clone();
         let ops = slot.ops.clone();
-        let unfinished_chain = slot.unfinished_chain;
-        slot.continuing = outcome == ClaimOutcome::Unfinished;
+        let unfinished_chain = slot.chain == Chain::Unfinished;
+        if outcome != ClaimOutcome::Unfinished {
+            slot.chain = Chain::Over;
+        }
         if let Some(again) = again {
             slot.phase = Phase::Woken(again);
             slot.hold(instant_after(self.clock.now(), QueueWakes::WAKE_HOLD));
