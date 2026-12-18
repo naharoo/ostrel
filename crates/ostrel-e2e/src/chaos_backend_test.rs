@@ -6,7 +6,7 @@ use ostrel_backend::types::{
 };
 use std::time::Duration;
 
-use ostrel_backend::types::{ClaimId, ExpiryKind, NodeInfo, Seq};
+use ostrel_backend::types::{ClaimContinuation, ClaimId, ExpiryKind, NodeInfo, Seq};
 use ostrel_backend::{Backend, BackendError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, Ts};
@@ -918,7 +918,13 @@ async fn a_claim_whose_answer_is_paused_asks_after_the_backend_answered_and_answ
         Arc::clone(&interference) as Arc<dyn Interference>,
     );
 
-    let mut claiming = Box::pin(backend.claim_invocations(claim_of_a_registration()));
+    let request = ClaimRequest {
+        continuation: Some(
+            ClaimContinuation::try_from("left-here").expect("the continuation is not empty"),
+        ),
+        ..claim_of_a_registration()
+    };
+    let mut claiming = Box::pin(backend.claim_invocations(request.clone()));
     assert!(
         claiming.as_mut().now_or_never().is_none(),
         "the answer of the claim is paused"
@@ -937,10 +943,17 @@ async fn a_claim_whose_answer_is_paused_asks_after_the_backend_answered_and_answ
         .await
         .expect("the claim answered once its pause ended");
 
-    let direct = memory().claim_invocations(claim_of_a_registration()).await;
+    let direct = memory().claim_invocations(request.clone()).await;
+    let refusal = format!(
+        "\"left-here\" is not a continuation handed out by a claim of registration {}",
+        request.reg_id
+    );
     assert_eq!(
-        answered.is_ok(),
-        direct.is_ok(),
-        "the answer is the Backend's own"
+        (format!("{answered:?}"), format!("{direct:?}")),
+        (
+            format!("Err(Invalid {{ detail: {refusal:?} }})"),
+            format!("Err(Invalid {{ detail: {refusal:?} }})")
+        ),
+        "the answer is the refusal the Backend gave the claim, whole"
     );
 }
