@@ -996,7 +996,11 @@ async fn until_relaying_counts_the_connections_that_relay_now_and_not_the_ones_a
         "the connection the cut closed relays no more"
     );
     let _next = TcpStream::connect(proxy.address()).await.expect("accepted");
-    bounded("the next connection relaying", GRACE, proxy.until_relaying(1))
-        .await
-        .expect("the proxy relays the connection that follows the cut");
+    bounded(
+        "the next connection relaying",
+        GRACE,
+        proxy.until_relaying(1),
+    )
+    .await
+    .expect("the proxy relays the connection that follows the cut");
 }

@@ -72,7 +72,12 @@ async fn spent_patience_returns_the_last_refusal_not_the_first() {
     let patience = Attempts::allowing(3);
     let made = Cell::new(0);
 
-    let answer = until_answered(&patience, |_refusal| true, refused_then_answering(100, &made)).await;
+    let answer = until_answered(
+        &patience,
+        |_refusal| true,
+        refused_then_answering(100, &made),
+    )
+    .await;
 
     assert_eq!(answer, Err("refused 3".to_owned()));
     assert_eq!((made.get(), patience.paused.get()), (3, 2));

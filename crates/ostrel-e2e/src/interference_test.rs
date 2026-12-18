@@ -924,7 +924,8 @@ fn a_pause_on_a_node_without_a_probe_is_refused_because_nothing_could_release_it
 }
 
 #[test]
-fn releasing_a_pause_the_arm_file_holds_on_a_node_without_a_probe_fails_instead_of_reporting_a_release() {
+fn releasing_a_pause_the_arm_file_holds_on_a_node_without_a_probe_fails_instead_of_reporting_a_release()
+ {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     std::fs::write(arm_file(&dir.0, LAUNCH), "pause-next wait 1\n").expect("armed by hand");
