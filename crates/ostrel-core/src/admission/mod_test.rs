@@ -973,6 +973,38 @@ async fn the_now_of_a_call_rule_is_the_wall_time_of_the_clock() {
 }
 
 #[tokio::test]
+async fn a_call_rule_of_a_revision_is_compiled_once_by_a_pipeline_that_caches_its_programs() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Bulk".to_owned();
+    let cache = Arc::new(ostrel_auth::authz::CallRuleCache::default());
+    let caching = pipeline(&fixture).caching_programs_in(Arc::clone(&cache));
+
+    caching.admit(fixture.request.clone()).await.unwrap();
+    let after_the_first = fixture.cel.compilations();
+    caching.admit(fixture.request.clone()).await.unwrap();
+    caching.admit(fixture.request.clone()).await.unwrap();
+
+    assert_eq!(
+        fixture.cel.compilations(),
+        after_the_first,
+        "the second and third call of the revision compile nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_pipeline_that_does_not_cache_compiles_the_call_rule_of_every_call() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Bulk".to_owned();
+    let plain = pipeline(&fixture);
+
+    plain.admit(fixture.request.clone()).await.unwrap();
+    let after_the_first = fixture.cel.compilations();
+    plain.admit(fixture.request.clone()).await.unwrap();
+
+    assert_eq!(fixture.cel.compilations(), after_the_first + 1);
+}
+
+#[tokio::test]
 async fn a_targeted_op_pins_the_call_to_the_group_it_computes() {
     let mut fixture = fixture().await;
     fixture.request.op = "acme.orders.v1.Orders/Pinned".to_owned();

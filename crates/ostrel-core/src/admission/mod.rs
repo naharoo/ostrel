@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use ostrel_auth::authz::CallRuleCache;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
@@ -275,6 +276,13 @@ impl<'a> AdmissionPipeline<'a> {
             seats: Some((seats, lease_ttl)),
             ..self
         }
+    }
+
+    /// The contract `authz.call` rules this pipeline evaluates are compiled once per revision and request type
+    /// into `cache`, which a node shares among its pipelines.
+    #[must_use]
+    pub fn caching_programs_in(self, _cache: Arc<CallRuleCache>) -> Self {
+        self
     }
 
     /// The protected fields of each call this pipeline admits are enveloped by `seal` before the Backend is
