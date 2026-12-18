@@ -95,6 +95,7 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         node_id,
         trace: TraceContext::default(),
         streams: StreamsCapability::NotListed,
+        identified: None,
     }))
     .await
     .expect("the test call is admitted");

@@ -220,6 +220,7 @@ async fn an_attached_duplicate_has_its_own_admit_span_linked_to_the_span_of_the_
     let first = describing(pipeline(&fixture), &spans, SpanDetail::default())
         .admit(AdmissionRequest {
             trace: traced(),
+            identified: None,
             ..first_request.clone()
         })
         .await
@@ -333,6 +334,7 @@ async fn a_duplicate_logs_under_the_span_of_the_call_it_joined() {
     let first = describing(pipeline(&fixture), &spans, SpanDetail::default())
         .admit(AdmissionRequest {
             trace: traced(),
+            identified: None,
             ..first_request.clone()
         })
         .await

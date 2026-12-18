@@ -919,7 +919,7 @@ async fn the_request_handed_to_the_admission_carries_the_caller_the_edge_identif
         .identified
         .as_ref()
         .expect("the edge identified the caller before it read the body");
-    assert_eq!(identified.client.id, "orders-app");
+    assert_eq!(identified.client.id, crate::test_support::CLIENT);
 }
 
 #[tokio::test]

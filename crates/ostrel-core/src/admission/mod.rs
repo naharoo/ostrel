@@ -136,6 +136,9 @@ pub struct AdmissionRequest {
     pub trace: TraceContext,
     /// Whether the caller lists the `streams` capability.
     pub streams: StreamsCapability,
+    /// The caller the edge identified from the tokens above before it read the request, which the admission takes
+    /// as it is instead of verifying them again. None for a request whose tokens the admission is to read.
+    pub identified: Option<Caller>,
 }
 
 /// What the admission of one request learned that its span, its metrics and the opening of its streams need
@@ -561,7 +564,10 @@ impl<'a> AdmissionPipeline<'a> {
             .backend_now()
             .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
         let now = system_time(self.clock.local_wall_now());
-        let caller = self.identify(request, now).await?;
+        let caller = match &request.identified {
+            Some(identified) => identified.clone(),
+            None => self.identify(request, now).await?,
+        };
         trail.caller = Some(caller.clone());
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
         trail.resolved = Some(OpLabels::of(&op));

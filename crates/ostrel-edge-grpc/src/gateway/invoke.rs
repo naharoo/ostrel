@@ -186,6 +186,7 @@ fn admission(
         node_id: service.node_id,
         trace: header.trace.unwrap_or_default(),
         streams,
+        identified: None,
     }
 }
 

@@ -319,6 +319,7 @@ impl HttpEdge {
             node_id: self.settings.node_id,
             trace: call_headers.trace,
             streams: StreamsCapability::listed_if(response_form == ResponseForm::EventStream),
+            identified: Some(identity.caller.clone()),
         };
         match (self.admit)(request).await {
             Err(refused) => told(&refused),

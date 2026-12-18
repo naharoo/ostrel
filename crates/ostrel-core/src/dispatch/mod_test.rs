@@ -72,6 +72,7 @@ pub(super) async fn fixture_with_clocks(
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
         streams: StreamsCapability::NotListed,
+        identified: None,
     };
     let node_id = request.node_id;
     let admitted = AdmissionPipeline::new(

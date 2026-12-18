@@ -79,6 +79,7 @@ pub(super) async fn fixture() -> Fixture {
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
         streams: StreamsCapability::NotListed,
+        identified: None,
     };
     Fixture {
         backend,
@@ -1001,6 +1002,7 @@ async fn a_backend_time_beyond_the_largest_time_is_rejected() {
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
         streams: StreamsCapability::NotListed,
+        identified: None,
     };
     let cel = cel_compiler();
     let pipeline = AdmissionPipeline::new(
@@ -1061,6 +1063,7 @@ async fn a_deadline_beyond_the_largest_time_is_rejected() {
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
         streams: StreamsCapability::NotListed,
+        identified: None,
     };
     let cel = cel_compiler();
     let pipeline = AdmissionPipeline::new(
@@ -1818,6 +1821,7 @@ async fn keyed_fixture_under(
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
         streams: StreamsCapability::NotListed,
+        identified: None,
     };
     Fixture {
         backend,
@@ -2799,6 +2803,7 @@ pub(super) async fn shared_request(client_id: &str) -> (Fixture, AdmissionReques
     header_key(&mut fixture, "stamp-1");
     let request = AdmissionRequest {
         client_token: Some(access_token(client_id, system_time(start()))),
+        identified: None,
         ..fixture.request.clone()
     };
     (fixture, request)
@@ -2809,6 +2814,7 @@ async fn two_clients_of_one_scope_claim_the_same_key_and_the_second_attaches_to_
     let (fixture, first_request) = shared_request("orders-app").await;
     let second_request = AdmissionRequest {
         client_token: Some(access_token("billing-app", system_time(start()))),
+        identified: None,
         ..first_request.clone()
     };
     let first = pipeline(&fixture).admit(first_request).await.unwrap();
@@ -2881,6 +2887,7 @@ async fn a_second_client_of_the_scope_with_another_request_conflicts_and_is_told
     let second_request = AdmissionRequest {
         client_token: Some(access_token("billing-app", system_time(start()))),
         payload: Some(prost::Message::encode_to_vec(&other)),
+        identified: None,
         ..first_request
     };
     script_admission(
@@ -2912,6 +2919,7 @@ async fn finished_call(fixture: &Fixture, first: CallId, outcome: Outcome) {
     let stored = pipeline(fixture)
         .admit(AdmissionRequest {
             options: CallOptions::default(),
+            identified: None,
             ..fixture.request.clone()
         })
         .await
@@ -3031,6 +3039,7 @@ async fn a_result_that_was_not_cached_of_a_call_that_has_no_outcome_is_a_backend
     let stored = pipeline(&fixture)
         .admit(AdmissionRequest {
             options: CallOptions::default(),
+            identified: None,
             ..fixture.request.clone()
         })
         .await
@@ -3590,6 +3599,7 @@ async fn a_call_refused_before_its_quotas_are_checked_takes_no_local_rate_and_se
     let without_payload = AdmissionRequest {
         payload: None,
         payload_form: PayloadForm::Protobuf,
+        identified: None,
         ..valid.clone()
     };
     fixture.backend.take_calls();
@@ -4136,6 +4146,7 @@ async fn a_duplicate_whose_kept_result_is_gone_and_whose_call_has_no_outcome_is_
     let stored = pipeline(&fixture)
         .admit(AdmissionRequest {
             options: CallOptions::default(),
+            identified: None,
             ..fixture.request.clone()
         })
         .await
