@@ -19,7 +19,12 @@ use tower::ServiceExt;
 use super::*;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 
-use crate::oauth::test_support::{NOW, at, client_auth, client_auth_config, expected_jwks};
+use crate::http_calls_support::Gate;
+use crate::oauth::test_support::{
+    NOW, PARTNER, PARTNER_SEED, at, client_auth, client_auth_config, client_auth_replaying,
+    expected_jwks, partner_assertion, partner_assertion_for,
+};
+use crate::test_support::stalled_after;
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
@@ -50,7 +55,24 @@ impl Node {
         trusted_proxies: TrustedProxies,
         limit: impl FnOnce(OAuthRoutes) -> OAuthRoutes,
     ) -> Self {
-        let client_auth = Arc::new(client_auth());
+        Self::over(client_auth(), trusted_proxies, limit)
+    }
+
+    /// A node that remembers `capacity` live assertions of its `private_key_jwt` Clients and no more.
+    fn replaying(capacity: usize) -> Self {
+        Self::over(
+            client_auth_replaying(capacity),
+            TrustedProxies::default(),
+            |routes| routes,
+        )
+    }
+
+    fn over(
+        client_auth: ClientAuth,
+        trusted_proxies: TrustedProxies,
+        limit: impl FnOnce(OAuthRoutes) -> OAuthRoutes,
+    ) -> Self {
+        let client_auth = Arc::new(client_auth);
         let clock = Arc::new(Mutex::new(at(NOW)));
         let reading = Arc::clone(&clock);
         let failures = AuthFailures::default();
@@ -213,6 +235,92 @@ async fn an_assertion_from_an_untrusted_issuer_is_an_invalid_client() {
     assert_eq!(answer.body, json!({"error": "invalid_client"}));
 }
 
+fn assertion_form(assertion: &str) -> String {
+    format!(
+        "{CLIENT_CREDENTIALS}\
+         &client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer\
+         &client_assertion={assertion}"
+    )
+}
+
+#[tokio::test]
+async fn a_private_key_jwt_assertion_buys_an_access_token_of_its_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion("jti-1", PARTNER_SEED));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["token_type"], "Bearer");
+    let client = node
+        .client_auth
+        .validate_access_token(answer.body["access_token"].as_str().unwrap(), at(NOW))
+        .unwrap();
+    assert_eq!(client.identity.id, PARTNER);
+}
+
+const SERVED_AT: &str = "https://ostrel.acme.com:8443/oauth2/token";
+
+#[tokio::test]
+async fn an_assertion_addressed_to_the_url_the_listener_serves_the_endpoint_at_is_served() {
+    let node = Node::limited_by(TrustedProxies::default(), |routes| {
+        routes.arriving_at(SERVED_AT)
+    });
+    let form = assertion_form(&partner_assertion_for(SERVED_AT, "jti-1", PARTNER_SEED));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_assertion_addressed_to_a_url_a_listener_never_told_of_is_an_invalid_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion_for(SERVED_AT, "jti-1", PARTNER_SEED));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.body, json!({"error": "invalid_client"}));
+}
+
+#[tokio::test]
+async fn a_replayed_private_key_jwt_assertion_is_an_undescribed_invalid_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion("jti-1", PARTNER_SEED));
+    assert_eq!(
+        node.post_form(&form, source(1)).await.status,
+        StatusCode::OK
+    );
+    let answer = node.post_form(&form, source(2)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.body, json!({"error": "invalid_client"}));
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 1);
+}
+
+#[tokio::test]
+async fn an_assertion_refused_for_a_full_cache_is_counted_once_under_its_own_reason() {
+    let node = Node::replaying(2);
+    for (jti, from) in [("jti-1", 1), ("jti-2", 2)] {
+        let form = assertion_form(&partner_assertion(jti, PARTNER_SEED));
+        let answer = node.post_form(&form, source(from)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{jti}");
+    }
+    assert_eq!(node.refused(AuthFailureReason::AssertionCacheFull), 0);
+
+    let form = assertion_form(&partner_assertion("jti-3", PARTNER_SEED));
+    let answer = node.post_form(&form, source(3)).await;
+
+    assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(answer.body, json!({"error": "temporarily_unavailable"}));
+    assert_eq!(node.refused(AuthFailureReason::AssertionCacheFull), 1);
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 0);
+}
+
+#[tokio::test]
+async fn a_private_key_jwt_assertion_signed_by_another_key_is_an_invalid_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion("jti-1", PARTNER_SEED + 1));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.body, json!({"error": "invalid_client"}));
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 1);
+}
+
 #[tokio::test]
 async fn another_grant_type_is_unsupported() {
     let answer = Node::new()
@@ -345,6 +453,65 @@ async fn a_body_over_the_limit_is_an_invalid_request() {
     );
 }
 
+const BODY_BOUND: Duration = Duration::from_secs(7);
+
+fn reading_bodies_on(gate: &Gate) -> Node {
+    let wait = gate.wait();
+    Node::limited_by(TrustedProxies::default(), move |routes| {
+        routes.reading_bodies_within(BODY_BOUND, wait)
+    })
+}
+
+#[tokio::test]
+async fn a_token_request_body_that_stalls_is_cut_as_an_invalid_request_and_frees_its_place() {
+    let gate = Gate::default();
+    let node = Arc::new(reading_bodies_on(&gate));
+    let request = stalled_after(
+        "/oauth2/token",
+        &[("content-type", FORM)],
+        vec![b"grant_type=client_cred"],
+    );
+    let sent = {
+        let node = Arc::clone(&node);
+        tokio::spawn(async move { node.send(request, source(1)).await })
+    };
+
+    gate.asked(1).await;
+    assert_eq!(gate.durations(), vec![BODY_BOUND]);
+    gate.end(0);
+    let answer = tokio::time::timeout(Duration::from_secs(30), sent)
+        .await
+        .expect("the stalled request is answered once its time ran out")
+        .unwrap();
+
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer.body,
+        json!({
+            "error": "invalid_request",
+            "error_description": "the request body did not arrive within the body read timeout of the listener",
+        })
+    );
+    let served = node
+        .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(1))
+        .await;
+    assert_eq!(served.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_token_request_body_that_arrives_whole_is_read_under_a_bound_that_is_not_spent() {
+    let gate = Gate::default();
+    let node = reading_bodies_on(&gate);
+
+    let answer = node
+        .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(1))
+        .await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(gate.durations(), vec![BODY_BOUND]);
+    gate.dropped(1).await;
+}
+
 #[tokio::test]
 async fn a_body_at_the_limit_is_read() {
     let prefix = "grant_type=password&pad=";
@@ -463,13 +630,13 @@ async fn other_sources_are_not_limited_by_a_busy_one() {
 }
 
 #[tokio::test]
-async fn a_client_over_its_limit_is_refused_from_any_source() {
+async fn a_client_that_authenticated_over_its_limit_is_refused_from_any_source() {
     let node = Node::new();
     for last in 1..=40 {
         let answer = node
-            .post_basic("legacy-batch:guess", CLIENT_CREDENTIALS, source(last))
+            .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(last))
             .await;
-        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "source {last}");
+        assert_eq!(answer.status, StatusCode::OK, "source {last}");
     }
     let refused = node
         .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(41))

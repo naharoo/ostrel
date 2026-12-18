@@ -180,6 +180,18 @@ fn value_of(policy: &EffectiveOpPolicy, field: PolicyField) -> Value {
                 json!(target.as_str())
             })
         }
+        PolicyField::GroupSelectionPreferInstanceLabels => Value::Object(
+            policy
+                .group_selection
+                .prefer_instance_labels
+                .value
+                .iter()
+                .map(|(name, value)| (name.clone(), json!(value)))
+                .collect(),
+        ),
+        PolicyField::GroupSelectionPreferInstanceWait => {
+            duration(&policy.group_selection.prefer_instance_wait.value)
+        }
         PolicyField::CollectPolicy => json!(policy.collect.policy.value.as_str_name()),
         PolicyField::CollectQuorum => json!(policy.collect.quorum.value),
         PolicyField::StreamWindowItems => json!(policy.stream.window_items.value),

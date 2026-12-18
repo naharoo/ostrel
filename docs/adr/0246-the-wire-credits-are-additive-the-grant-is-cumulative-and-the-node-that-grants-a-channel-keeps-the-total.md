@@ -1,6 +1,6 @@
 # 0246. The wire's credits are additive, the grant is cumulative, and the node that grants a channel keeps the total
 
-- Status: Accepted; decision 4 (an entry the Backend failed ends the stream `UNAVAILABLE`) holds for a caller's own RPC and no longer for a Session, where [0251](0251-a-stream-that-ends-is-ended-by-the-backend-and-both-sides-are-told-by-the-paths-a-stop-already-takes.md) decision 8 interrupts the stream alone, as does decision 5 (a failed append ends a Session's stream `UNAVAILABLE`); decision 4's citation of [0236](0236-the-sdk-numbers-a-half-close-and-the-writer-node-appends-the-seq-it-was-given.md) is the refusal built, not 0236's `SEQ_GAP`
+- Status: Accepted; decision 4 (an entry the Backend failed ends the stream `UNAVAILABLE`) holds for a caller's own RPC and no longer for a Session, where [0251](0251-a-stream-that-ends-is-ended-by-the-backend-and-both-sides-are-told-by-the-paths-a-stop-already-takes.md) decision 8 interrupts the stream alone, as does decision 5 (a failed append ends a Session's stream `UNAVAILABLE`); decision 4's citation of [0236](0236-the-sdk-numbers-a-half-close-and-the-writer-node-appends-the-seq-it-was-given.md) is the refusal built, not 0236's `SEQ_GAP`. Amended by [0632](0632-a-grant-the-backend-did-not-take-is-granted-again-at-the-next-poll.md)
 - Date: 2026-12-12
 
 ## Context

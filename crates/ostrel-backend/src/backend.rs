@@ -12,11 +12,11 @@ use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
-    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
+    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 #[cfg(doc)]
 use crate::types::{Made, Moved};
@@ -55,11 +55,18 @@ pub trait Backend: Send + Sync + 'static {
     async fn migrate(&self, to: u32) -> Result<()>;
 
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision>;
+    /// Deletes every revision of `package` at the change sequence the caller expected, once none of `ops` is in
+    /// use, in one step: an op is in use while a registration with a live lease serves it or a call of it is not
+    /// terminal, and a registration or a call admitted while the deletion runs is either seen by the check or
+    /// comes after the deletion. `ops` is every op of every revision the caller read, so a sequence that moved
+    /// since it read them is a mismatch, which is answered before use is looked at, as is a contract that was
+    /// deleted already ([`PutRevision::Unchanged`]) whatever its ops' use. An unknown package is `Invalid`.
     async fn delete_contract(
         &self,
         package: &ContractPackage,
         expect_seq: Seq,
-    ) -> Result<PutRevision>;
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion>;
     /// The latest state of every contract changed after `since`.
     async fn contracts(&self, since: Seq) -> Result<ContractChanges>;
     async fn revision(
@@ -94,7 +101,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn register(&self, r: Registration) -> Result<RegId>;
     /// One lease state per renewal, in order.
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
-    async fn deregister(&self, reg_id: &RegId) -> Result<()>;
+    /// Removes the registration, whether it is live or its lease has ended, and says whether a live one was
+    /// removed: a second removal of the same registration, or one of an unknown id, is [`Deregistration::Absent`].
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration>;
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>>;
 
@@ -191,7 +200,10 @@ pub trait Backend: Send + Sync + 'static {
         claim_id: &ClaimId,
         ids: &[ExpiryId],
     ) -> Result<()>;
-    /// Deletes up to `batch` expired records of `kind`; returns how many.
+    /// Deletes up to `batch` expired records of `kind`; returns how many, never more than `batch`. For `Dedup` that
+    /// includes an `IN_FLIGHT` record whose call record is gone, as after a failover that lost it: the expired
+    /// records count first and the sweep looks at no more `IN_FLIGHT` records than the batch they left, so a record
+    /// of a call that lives is never deleted and a gone one may need a later sweep to be reached, and a record whose key a later call claimed holds that call and is kept.
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream>;

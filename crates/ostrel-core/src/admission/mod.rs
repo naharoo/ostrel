@@ -13,10 +13,11 @@ pub mod op_resolution;
 pub mod rejection;
 pub mod request_hash;
 pub mod request_payload;
+mod sealing;
 pub mod stream_opening;
 mod user_identity;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,8 +26,8 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{
-    Admission, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber, SpanId,
-    StreamDirection,
+    Admission, DedupRecordState, DedupSpec, ForwardedToken, InstancePreference, NewCall,
+    RevisionNumber, SpanId, StreamDirection,
 };
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
@@ -41,7 +42,8 @@ use prost::Message as _;
 use prost_reflect::DynamicMessage;
 
 use crate::admission::admit_retry::{
-    ADMIT_TRIES, AdmissionRetry, AdmitAnswer, AdmitFailure, AdmitRetryBudget, admit_through,
+    ADMIT_TRIES, ADMIT_TRY_FLOOR, AdmissionRetry, AdmitAnswer, AdmitFailure, AdmitRetryBudget,
+    BACKOFF_FLOOR, admit_through,
 };
 use crate::admission::caller::{Caller, CallerAuth, identify_caller};
 use crate::admission::caller_options::{
@@ -66,15 +68,17 @@ use crate::auth_failures::AuthSurface;
 use crate::call_log::{CallLogContext, LogTrace};
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
+use crate::dispatch::dispatchable_call::preference_for;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
 use crate::json_transcoding::json_to_protobuf;
 use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{BackendTimeOutOfRange, NodeClock, instant_after, system_time};
 use crate::payload_log::{PayloadLine, log_payload, shown};
+use crate::payload_seal::PayloadSeal;
 use crate::policy_snapshot::policy_snapshot;
 use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
-use crate::quotas::definition::applicable_quotas;
+use crate::quotas::definition::{QuotaTerms, applicable_quotas};
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
@@ -82,7 +86,7 @@ use crate::spans::admit::call_link_of;
 use crate::spans::admit::{self, AdmitEnd, AdmitTrace};
 use crate::spans::{AdmitSpans, SpanLink};
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
-use crate::supported_semantics::check_supported_semantics;
+use crate::stream_seal::{ChannelPlace, StreamSealer};
 use crate::trace_context::TraceId;
 
 /// The user token of a call whose effective Op Policy forwards it: the one the caller presented, none for a call
@@ -165,6 +169,8 @@ pub struct AdmittedCall {
     pub deprecated: bool,
     /// How the group of the call is chosen, with the group a TARGETED op pinned it to.
     pub selection: GroupSelection,
+    /// The instance labels the call prefers its claimer to carry, none for a call that names none.
+    pub prefer: Option<InstancePreference>,
     /// How many attempts of the op each group may run at once, which group selection weighs.
     pub group_limits: GroupLimits,
     /// Whether the call this admission created is unicast or a Broadcast with its collect rule. A caller that
@@ -181,6 +187,23 @@ pub struct AdmittedCall {
     /// The trace of the call as its record stores it, and the call's own span in it, which every line of the
     /// call carries. None where the call has no usable trace context.
     pub log_trace: Option<LogTrace>,
+    /// The tenant of the caller, which the items of the call's channels are bound to.
+    pub tenant: String,
+    /// Whether the op encrypts its payloads, which the items of the call's channels follow.
+    pub encrypt_payloads: bool,
+}
+
+impl AdmittedCall {
+    /// What the items of the call's channels are sealed and opened under.
+    pub fn stream_place(&self) -> ChannelPlace {
+        ChannelPlace {
+            call_id: self.call_id,
+            op: self.op.clone(),
+            tenant: self.tenant.clone(),
+            encrypt_payloads: self.encrypt_payloads,
+            deadline: self.deadline,
+        }
+    }
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -201,6 +224,7 @@ pub struct AdmissionPipeline<'a> {
     span_ids: SpanIdDraw<'a>,
     retries: RetryTimers,
     spans: Option<AdmitSpans>,
+    seal: Arc<PayloadSeal>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -236,7 +260,16 @@ impl<'a> AdmissionPipeline<'a> {
             span_ids: SpanIdDraw::RANDOM,
             retries: RetryTimers::disconnected(),
             spans: None,
+            seal: Arc::new(PayloadSeal::disabled()),
         }
+    }
+
+    /// The protected fields of each call this pipeline admits are enveloped by `seal` before the Backend is
+    /// written.
+    #[must_use]
+    pub fn sealing_by(mut self, seal: Arc<PayloadSeal>) -> Self {
+        self.seal = seal;
+        self
     }
 
     /// The pipeline records what it admits in `metrics`: how long each admission took, and which calls
@@ -535,7 +568,6 @@ impl<'a> AdmissionPipeline<'a> {
         check_listener_support(&op, &request.listener)?;
         require_streams(request.streams, Party::Caller, op.exchange_pattern)
             .map_err(Rejection::from)?;
-        check_supported_semantics(&op.policy).map_err(Rejection::from)?;
         let transcoded = transcoded_request(&op, request)?;
         let request = transcoded.as_ref().unwrap_or(request);
         let payload = checked_payload(&op, request, self.cel)?;
@@ -575,22 +607,13 @@ impl<'a> AdmissionPipeline<'a> {
             deadline,
             &selection,
             claim.as_ref(),
-        )?;
+        );
+        self.seal_new_call(&mut new_call, &op, trail.opening.as_mut(), deadline)
+            .await?;
         new_call.quotas = exact_checks(&quotas);
-        let budget =
-            AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
-        let answer = match admit_through(
-            |call| self.admission_try(&op.id, &quotas, call),
-            self.clock.local(),
-            &new_call,
-            budget,
-            self.time_left_until(deadline)?,
-        )
-        .await
-        {
-            Ok(answer) => answer,
-            Err(failure) => return Err(refused_admission(failure, call_id)),
-        };
+        let answer = self
+            .admit_with_retries(&op, &quotas, &new_call, &snapshot, deadline)
+            .await?;
         self.dedup_observed(&op.id, answer, claim.is_some());
         let waits_on = self.joined(answer, call_id, &op).await?;
         if snapshot.log_payloads && !matches!(waits_on, WaitsOn::Joined(_)) {
@@ -608,13 +631,23 @@ impl<'a> AdmissionPipeline<'a> {
             effective_attempt_timeout: snapshot.attempt_timeout_ms.map(Duration::from_millis),
             attached: matches!(waits_on, WaitsOn::Joined(_)),
             deprecated: op.deprecated,
+            prefer: preference_for(&plan, &snapshot),
             selection,
             group_limits,
             plan,
             exchange_pattern: op.exchange_pattern,
             up_window: trail.opening.as_ref().and_then(StreamOpening::up_window),
-            up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
+            up_judge: up_judge_of(
+                &op,
+                request,
+                matches!(waits_on, WaitsOn::Joined(_)),
+                snapshot
+                    .log_payloads
+                    .then(|| call_log_context(&op, &caller, request, call_id, new_call.span_id)),
+            ),
             log_trace: log_trace_of(&request.trace, new_call.span_id),
+            tenant: caller.tenant.clone(),
+            encrypt_payloads: snapshot.encrypt_payloads,
         };
         let admitted = self
             .told_of_the_joined_call(admitted, waits_on, &op, &mut trail.link)
@@ -788,6 +821,93 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
+    /// Envelopes the protected fields of `call`, or refuses the call where the key to do it with cannot be had.
+    ///
+    /// A key the provider could not give, as against refused to give, is asked for again after the backoff
+    /// floor while the wait leaves the admission try floor of the call's time.
+    async fn seal_call(
+        &self,
+        call: &mut NewCall,
+        exchange_pattern: ExchangePattern,
+        deadline: Ts,
+    ) -> Result<(), AdmissionError> {
+        loop {
+            let failure = match sealing::seal_call(&self.seal, call, exchange_pattern).await {
+                Ok(()) => return Ok(()),
+                Err(failure) => failure,
+            };
+            let left = self.time_left_until(deadline)?;
+            let retry =
+                failure.is_transient() && left.saturating_sub(BACKOFF_FLOOR) >= ADMIT_TRY_FLOOR;
+            if !retry {
+                tracing::warn!(%failure, call_id = %call.call_id, "a call is refused: its payloads cannot be sealed");
+                return Err(AdmissionError::KeyUnavailable);
+            }
+            let local = self.clock.local();
+            if let Some(wake_at) = instant_after(local.now(), BACKOFF_FLOOR) {
+                local.sleep_until(wake_at).await;
+            }
+        }
+    }
+
+    /// Asks the Backend to admit `new_call`, again where the policy allows, within the time the call has left.
+    async fn admit_with_retries(
+        &self,
+        op: &ResolvedOp,
+        quotas: &[AppliedQuota],
+        new_call: &NewCall,
+        snapshot: &PolicySnapshot,
+        deadline: Ts,
+    ) -> Result<AdmitAnswer, AdmissionError> {
+        let budget =
+            AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(snapshot));
+        match admit_through(
+            |call| self.admission_try(&op.id, quotas, call),
+            self.clock.local(),
+            new_call,
+            budget,
+            self.time_left_until(deadline)?,
+        )
+        .await
+        {
+            Ok(answer) => Ok(answer),
+            Err(failure) => Err(refused_admission(failure, new_call.call_id, quotas)),
+        }
+    }
+
+    /// Envelopes the protected fields of `call` and the first item its header carries, which the opening appends
+    /// once the call is admitted: a key that cannot be had refuses the call before it exists.
+    async fn seal_new_call(
+        &self,
+        call: &mut NewCall,
+        op: &ResolvedOp,
+        opening: Option<&mut StreamOpening>,
+        deadline: Ts,
+    ) -> Result<(), AdmissionError> {
+        self.seal_call(call, op.exchange_pattern, deadline).await?;
+        let Some(opening) = opening else {
+            return Ok(());
+        };
+        let place = ChannelPlace {
+            call_id: call.call_id,
+            op: op.id.clone(),
+            tenant: call.record.tenant.clone(),
+            encrypt_payloads: call
+                .record
+                .policy
+                .as_ref()
+                .is_some_and(|policy| policy.encrypt_payloads),
+            deadline,
+        };
+        opening
+            .seal_first_item(&StreamSealer::new(&self.seal, self.clock), &place)
+            .await
+            .map_err(|failure| {
+                tracing::warn!(%failure, call_id = %call.call_id, "a call is refused: its first item cannot be sealed");
+                AdmissionError::KeyUnavailable
+            })
+    }
+
     /// The call the Backend stores.
     #[expect(
         clippy::too_many_arguments,
@@ -805,11 +925,11 @@ impl<'a> AdmissionPipeline<'a> {
         deadline: Ts,
         selection: &GroupSelection,
         claim: Option<&Claim>,
-    ) -> Result<NewCall, Rejection> {
+    ) -> NewCall {
         let forward = ForwardBlob {
             client: Some(Identity {
                 id: caller.client.id.clone(),
-                attributes: None,
+                attributes: HashMap::new(),
                 labels: caller
                     .client
                     .labels
@@ -817,7 +937,7 @@ impl<'a> AdmissionPipeline<'a> {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
             }),
-            user: user_identity(&caller.user)?,
+            user: user_identity(&caller.user),
         };
         let user = UserKey::of(&caller.user);
         let record = CallRecordInit {
@@ -852,8 +972,9 @@ impl<'a> AdmissionPipeline<'a> {
                 .as_ref()
                 .filter(|_| ostrel_backend::types::is_sampled(Some(&request.trace)))
                 .and_then(|spans| spans.stored_user_attributes(&caller.user)),
+            sealed_trace_user_attributes: Vec::new(),
         };
-        Ok(NewCall {
+        NewCall {
             call_id,
             op: op.id.clone(),
             record,
@@ -863,7 +984,7 @@ impl<'a> AdmissionPipeline<'a> {
             dedup: claim.map(|claim| claim.dedup),
             quotas: Vec::new(),
             span_id: self.span_ids.draw(),
-        })
+        }
     }
 }
 
@@ -976,8 +1097,14 @@ fn checked_payload(
 }
 
 /// The judge of the items a caller sends after admission: none for a call that joined another or has no `up`
-/// channel; the first item the header carried is counted already.
-fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> Option<ItemJudge> {
+/// channel; the first item the header carried is counted already. An op that logs payloads has the judge write
+/// the first item it takes, in `log_context`: a header that carried item 1 had it written at admission.
+fn up_judge_of(
+    op: &ResolvedOp,
+    request: &AdmissionRequest,
+    attached: bool,
+    log_context: Option<CallLogContext>,
+) -> Option<ItemJudge> {
     if attached
         || !matches!(
             op.exchange_pattern,
@@ -987,7 +1114,7 @@ fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> O
         return None;
     }
     let stream = &op.policy.stream;
-    Some(ItemJudge::new(
+    let judge = ItemJudge::new(
         ItemRules {
             max_item_bytes: stream.max_item_bytes.value.bytes(),
             max_items: stream.max_items.value.filter(|limit| *limit > 0),
@@ -996,7 +1123,11 @@ fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> O
         },
         Sender::Caller,
         u64::from(carries_first_item(op.exchange_pattern, request)),
-    ))
+    );
+    Some(match log_context {
+        Some(context) => judge.logging_its_first_item(context),
+        None => judge,
+    })
 }
 
 /// The limits of how many attempts each group may run at once, from the policy snapshot.
@@ -1031,11 +1162,10 @@ fn item_checks(stream: &EffectiveStream) -> ItemChecks {
 /// The request a call's record keeps: the payload of the header where it is the request, and nothing where it
 /// is item 1 of a channel, which the call keeps there.
 fn carried_request(exchange_pattern: ExchangePattern, request: &AdmissionRequest) -> Vec<u8> {
-    match exchange_pattern {
-        ExchangePattern::StreamRequest | ExchangePattern::Channel => Vec::new(),
-        ExchangePattern::Unspecified
-        | ExchangePattern::RequestResponse
-        | ExchangePattern::RequestStream => request.payload.clone().unwrap_or_default(),
+    if crate::payload_seal::carries_request(exchange_pattern) {
+        request.payload.clone().unwrap_or_default()
+    } else {
+        Vec::new()
     }
 }
 
@@ -1076,11 +1206,20 @@ fn dedup_result(answer: AdmitAnswer, claims_key: bool) -> Option<DedupResult> {
 
 /// How a call whose admission did not succeed ends: the outcome its caller gets. `Ambiguous` and `Contradicted`
 /// leave `call_id` in the error, as the call may exist and the caller attaches to it with that id.
-fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
+fn refused_admission(
+    failure: AdmitFailure,
+    call_id: CallId,
+    quotas: &[AppliedQuota],
+) -> AdmissionError {
     match failure {
         AdmitFailure::Unavailable => AdmissionError::Unavailable,
         AdmitFailure::Throttled { quota, retry_after } => {
-            AdmissionError::Throttled { quota, retry_after }
+            let terms = terms_of(quotas, &quota);
+            AdmissionError::Throttled {
+                quota,
+                retry_after,
+                terms,
+            }
         }
         AdmitFailure::ShareUnenforceable { detail } => Rejection::AdmissionInvalid(detail).into(),
         AdmitFailure::Invalid { detail } => {
@@ -1090,6 +1229,14 @@ fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
         AdmitFailure::Ambiguous => AdmissionError::BackendAmbiguous { call_id },
         AdmitFailure::Contradicted(_) => AdmissionError::BackendContradicted { call_id },
     }
+}
+
+/// The terms of the quota named `name` among the ones the call was admitted under.
+fn terms_of(quotas: &[AppliedQuota], name: &str) -> Option<QuotaTerms> {
+    quotas
+        .iter()
+        .find(|quota| quota.name == name)
+        .map(|quota| quota.terms)
 }
 
 /// What the call opens its streams with, from the header's payload as the first item where the pattern has one.
@@ -1107,7 +1254,7 @@ fn opening_of(
 }
 
 /// The request of a call this admission created, as an op that logs payloads has it written. The payload of
-/// a call whose request is a stream is its first item, and the items of a stream are never written.
+/// a call whose request is a stream is its first item, which has a line of its own.
 fn log_request_payload(
     op: &ResolvedOp,
     caller: &Caller,
@@ -1116,23 +1263,35 @@ fn log_request_payload(
     call_id: CallId,
     call_span: SpanId,
 ) {
-    if matches!(
+    let line = if matches!(
         op.exchange_pattern,
         ExchangePattern::StreamRequest | ExchangePattern::Channel
     ) {
-        return;
-    }
+        PayloadLine::FirstRequestItem
+    } else {
+        PayloadLine::Request
+    };
     let Some(bytes) = &request.payload else {
         return;
     };
+    let context = call_log_context(op, caller, request, call_id, call_span);
+    log_payload(&context, line, bytes.len(), || shown(decoded, bytes.len()));
+}
+
+/// Where the lines about the payloads of a call this admission created are written: its call, op, caller and the
+/// call's trace.
+fn call_log_context(
+    op: &ResolvedOp,
+    caller: &Caller,
+    request: &AdmissionRequest,
+    call_id: CallId,
+    call_span: SpanId,
+) -> CallLogContext {
     let context = CallLogContext::of(call_id).op(&op.id).caller(caller);
-    let context = match log_trace_of(&request.trace, call_span) {
+    match log_trace_of(&request.trace, call_span) {
         Some(trace) => context.in_call_trace(&trace),
         None => context,
-    };
-    log_payload(&context, PayloadLine::Request, bytes.len(), || {
-        shown(decoded, bytes.len())
-    });
+    }
 }
 
 /// The trace a call is stored in and the call's own span: none where the context the call is stored with is

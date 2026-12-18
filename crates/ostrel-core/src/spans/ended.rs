@@ -8,6 +8,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
+use ostrel_crypto::Purpose;
+use ostrel_proto::ostrel::internal::v1::TraceUserAttributes;
+use prost::Message as _;
+
 use ostrel_backend::types::{
     AttemptMove, CallRecord, DispatchedAttempt, Made, Moved, UnclaimedEnd,
 };
@@ -21,6 +26,7 @@ use super::{
 };
 use crate::call_log::cut_text;
 use crate::node_clock::BackendTimeOutOfRange;
+use crate::payload_seal::{LateSeal, Place};
 use crate::trace_context::TraceParent;
 
 /// The spans of the ends a node made: for a transition that ended something it reserves room, and once the
@@ -30,6 +36,7 @@ pub struct EndedSpans {
     sink: Arc<dyn SpanSink>,
     detail: SpanDetail,
     pending: PendingEnds,
+    seal: LateSeal,
 }
 
 impl EndedSpans {
@@ -38,7 +45,50 @@ impl EndedSpans {
             sink,
             detail,
             pending,
+            seal: LateSeal::default(),
         }
+    }
+
+    /// The user attributes a record keeps sealed are opened by `seal` for the spans that show them.
+    #[must_use]
+    pub fn opening_by(self, seal: LateSeal) -> Self {
+        Self { seal, ..self }
+    }
+
+    /// `record` with the user attributes it keeps sealed opened, where this node has the key. Attributes that
+    /// cannot be opened are left out of the spans, which a span never fails for.
+    pub async fn opened(&self, mut record: CallRecord) -> CallRecord {
+        if record.init.sealed_trace_user_attributes.is_empty() {
+            return record;
+        }
+        let sealed = std::mem::take(&mut record.init.sealed_trace_user_attributes);
+        let Some(seal) = self.seal.get() else {
+            return record;
+        };
+        let encrypt = record
+            .init
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.encrypt_payloads);
+        let place = Place {
+            call_id: &record.init.call_id,
+            op_id: &record.init.op_id,
+            tenant: &record.init.tenant,
+            purpose: Purpose::UserAttributes,
+            seq: 0,
+        };
+        match seal.open(encrypt, &place, Bytes::from(sealed)).await {
+            Ok(plain) => match TraceUserAttributes::decode(plain) {
+                Ok(attributes) => record.init.trace_user_attributes = Some(attributes),
+                Err(error) => {
+                    tracing::warn!(%error, call_id = %record.init.call_id, "the user attributes of a call are not decodable; its spans show none");
+                }
+            },
+            Err(failure) => {
+                tracing::warn!(%failure, call_id = %record.init.call_id, "the user attributes of a call cannot be opened; its spans show none");
+            }
+        }
+        record
     }
 
     /// Room to describe the end `moved` made, which there is none of for a replay, for a move that ended no

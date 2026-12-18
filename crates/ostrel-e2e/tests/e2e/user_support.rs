@@ -149,6 +149,14 @@ pub(crate) fn passports_registration(reg_ref: &str, group: &str, capacity: u32) 
     }
 }
 
+/// The response a Responder of the Passports contract gives a visit.
+pub(crate) fn pass(visit_id: &str) -> Vec<u8> {
+    pb::Pass {
+        visit_id: visit_id.to_owned(),
+    }
+    .encode_to_vec()
+}
+
 /// The result of an attempt that answers with `visit_id`.
 pub(crate) fn pass_result(
     attempt: &ostrel_proto::ostrel::gateway::v1::AttemptRef,
@@ -158,12 +166,7 @@ pub(crate) fn pass_result(
     crate::session::frame(
         ostrel_proto::ostrel::gateway::v1::session_client_frame::Frame::Result(WireResult {
             r#ref: Some(attempt.clone()),
-            result: Some(wire_result::Result::Payload(
-                pb::Pass {
-                    visit_id: visit_id.to_owned(),
-                }
-                .encode_to_vec(),
-            )),
+            result: Some(wire_result::Result::Payload(pass(visit_id))),
         }),
     )
 }

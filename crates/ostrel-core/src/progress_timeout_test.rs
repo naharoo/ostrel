@@ -13,6 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 
 use super::*;
+use crate::payload_seal::PayloadSeal;
 use crate::responders::completion::complete_attempt;
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
@@ -617,6 +618,7 @@ async fn a_stopping_attempt_that_answers_ok_after_its_silence_wins_the_call() {
         ReportedResult::Response(Vec::new()),
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await
     .expect("a stopping attempt may still answer");
@@ -660,6 +662,7 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
         ReportedResult::Response(Vec::new()),
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await
     .expect("a stopping attempt may still answer");

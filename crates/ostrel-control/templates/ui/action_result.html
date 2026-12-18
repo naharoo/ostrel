@@ -1,0 +1,8 @@
+<div class="callout callout-{{ tone }}" role="{% if tone == "bad" %}alert{% else %}status{% endif %}"><svg class="ico" aria-hidden="true"><use href="#{% if tone == "ok" %}i-check{% else %}i-alert{% endif %}"/></svg><div class="callout-text"><p class="callout-title">{{ title }}</p><p>{{ text }}</p>
+{% if let Some(role) = needs %}<p>This action needs the <strong>{{ role }}</strong> role.</p>{% endif %}
+{% if !facts.is_empty() %}<dl class="kv kv-compact">{% for fact in facts %}<div class="kv-row"><dt>{{ fact.0 }}</dt><dd><span class="mono">{{ fact.1 }}</span></dd></div>{% endfor %}</dl>{% endif %}
+{% if !list.is_empty() %}<ul class="plain">{% for item in list %}<li><code class="mono">{{ item }}</code></li>{% endfor %}</ul>{% endif %}
+{% if let Some(payload) = payload %}<pre class="code code-json reveal-out" tabindex="0">{{ payload }}</pre>{% endif %}
+{% if let Some(link) = link %}<p><a class="callout-link" href="{{ link.1 }}">{{ link.0 }}</a></p>{% endif %}
+{% if let Some(repeat) = repeat %}<form class="form-stack" hx-post="{{ repeat.action }}" hx-target="closest .callout" hx-swap="outerHTML">{% for field in repeat.fields %}<input type="hidden" name="{{ field.0 }}" value="{{ field.1 }}">{% endfor %}<label class="field"><span class="field-label">Reason</span><input name="reason" value="{{ repeat.reason }}" required></label><button type="submit" class="btn btn-danger-ghost">Repeat</button></form>{% endif %}
+</div></div>

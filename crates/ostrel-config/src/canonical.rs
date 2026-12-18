@@ -4,6 +4,7 @@
 //! tokens, so it is the same on every node of one config whatever the build, the order the file wrote its keys in
 //! or whether it spelled a default out. A secret appears as the reference that names it, never as its value.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde_json::Value;
@@ -24,7 +25,25 @@ pub struct CanonicalConfig {
 
 impl CanonicalConfig {
     pub fn of(config: &ClusterConfig) -> Result<Self, CanonicalConfigError> {
-        let document = serde_json::to_value(config)?;
+        Self::of_with_clients(config, &BTreeMap::new())
+    }
+
+    /// The rendering of `config` and of the clients the node loaded, by id with the digest of each: the file
+    /// patterns of `auth.client.clients_files` are in the config, the clients they name are not, so two nodes
+    /// whose client files differ would otherwise report one hash. None loaded adds nothing.
+    pub fn of_with_clients(
+        config: &ClusterConfig,
+        loaded_clients: &BTreeMap<String, String>,
+    ) -> Result<Self, CanonicalConfigError> {
+        let mut document = serde_json::to_value(config)?;
+        if !loaded_clients.is_empty()
+            && let Value::Object(members) = &mut document
+        {
+            members.insert(
+                "loaded_clients".to_owned(),
+                serde_json::to_value(loaded_clients)?,
+            );
+        }
         let mut bytes = Vec::new();
         write_sorted(&Node::from(document), &mut bytes)?;
         Ok(Self { bytes })
@@ -37,13 +56,25 @@ impl CanonicalConfig {
 
     /// `sha256:` and the lowercase hex of the SHA-256 of [`CanonicalConfig::bytes`].
     pub fn hash(&self) -> String {
-        let mut hash = String::from("sha256:");
-        for byte in Sha256::digest(&self.bytes) {
-            // Writing to a String cannot fail.
-            let _infallible = write!(hash, "{byte:02x}");
-        }
-        hash
+        hex_digest(&self.bytes)
     }
+}
+
+/// `sha256:` and the hex of the SHA-256 of the canonical rendering of `value`, which identifies what a record
+/// holds without holding it.
+pub fn digest_of<T: serde::Serialize>(value: &T) -> Result<String, CanonicalConfigError> {
+    let mut bytes = Vec::new();
+    write_sorted(&Node::from(serde_json::to_value(value)?), &mut bytes)?;
+    Ok(hex_digest(&bytes))
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    let mut hash = String::from("sha256:");
+    for byte in Sha256::digest(bytes) {
+        // Writing to a String cannot fail.
+        let _infallible = write!(hash, "{byte:02x}");
+    }
+    hash
 }
 
 /// A document with its object members in the order the serializer gave them, which depends on how `serde_json`

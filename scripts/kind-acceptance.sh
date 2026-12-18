@@ -8,9 +8,13 @@
 # `just kind-helpers`. Every wait is a bounded poll of a condition. The cluster, the containers and the temporary
 # directory are removed on every way out, and so is the tag the script gave the local image; nothing else on the
 # machine is touched, and the current kube context is neither read nor changed: the kubeconfig is a file of this
-# run. A `kubectl` within one minor version of the node image is the supported client.
+# run. The client secret of the two example clients is made fresh for each run and only its hash is applied, in a
+# copy of the examples; the published hash of the examples is never the one a node under test checks. `kubectl` must
+# be within one minor version of the node image, the skew Kubernetes supports, which the script checks. The restart
+# of the nodes also fails the run when the kubelet reports a failed preStop hook.
 # Environment: EXAMPLES_DIR names a copy of deploy/examples/ to apply instead; KIND_NODE_IMAGE the node image;
-# ROLLOUT_FLOOR the calls that must be answered while the nodes restart.
+# ROLLOUT_FLOOR the calls that must be answered while the nodes restart; CAPTURE=1 records the packets and the
+# connection tracking of the kind node while the nodes restart, into capture/ of the working directory.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -31,9 +35,11 @@ data_port=30700
 control_port=30790
 client_id=example-app
 admin_id=example-admin
-secret=example-secret
+secret=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 responder="$cluster-responder"
 caller="$cluster-caller"
+capturer="$cluster-capture"
+netshoot=nicolaka/netshoot:v0.17@sha256:7c6d613e96cbd29bc74f2d1d35035eeb2ec5e7b1cfbbc3277bd697bc3db7b40a
 
 fail() { echo "kind-acceptance: $*" >&2; exit 1; }
 say() { echo "kind-acceptance: $*"; }
@@ -41,14 +47,20 @@ say() { echo "kind-acceptance: $*"; }
 for tool in docker kind kubectl; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed"
 done
+node_minor=$(echo "$node_image" | sed -n 's/^kindest\/node:v[0-9]*\.\([0-9]*\)\..*/\1/p')
+client_minor=$(kubectl version --client 2>/dev/null | sed -n 's/^Client Version: v[0-9]*\.\([0-9]*\)\..*/\1/p')
+[ -n "$node_minor" ] || fail "the node image $node_image names no Kubernetes version"
+[ -n "$client_minor" ] || fail "the version of kubectl could not be read"
+skew=$((node_minor - client_minor))
+[ "${skew#-}" -le 1 ] || fail "kubectl is of minor version 1.$client_minor and the node image of 1.$node_minor: use a kubectl within one minor version of the node image"
 [ -n "$release_image" ] || fail "$examples/40-node.yaml names no ghcr.io image"
 docker image inspect "$local_image" >/dev/null 2>&1 || fail "the image $local_image does not exist: run just image first"
 for helper in ostrel-e2e-kind-caller ostrel-e2e-responder; do
     [ -x "$helpers/$helper" ] || fail "$helpers/$helper does not exist: run just kind-helpers first"
 done
 
-workdir=$(mktemp -d)
-kubeconfig=$workdir/kubeconfig
+workdir=""
+kubeconfig=""
 created=""
 tagged=""
 
@@ -73,15 +85,26 @@ cleanup() {
     status=$?
     trap '' EXIT INT TERM HUP
     [ "$status" -eq 0 ] || diagnose
-    docker rm -f "$responder" "$caller" >/dev/null 2>&1 || true
+    docker rm -f "$responder" "$caller" "$capturer" >/dev/null 2>&1 || true
     [ -z "$created" ] || kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig" >/dev/null 2>&1 || true
     [ -z "$tagged" ] || docker rmi "$release_image" >/dev/null 2>&1 || true
-    rm -rf "$workdir"
+    [ -z "$workdir" ] || rm -rf "$workdir"
     exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+
+workdir=$(mktemp -d)
+kubeconfig=$workdir/kubeconfig
+# The examples as applied: a copy whose two clients have the secret of this run.
+applied=$workdir/examples
+cp -R "$examples" "$applied"
+secret_hash=$(printf '%s\n' "$secret" | docker run --rm -i "$local_image" secret hash) || fail "the secret could not be hashed"
+[ "$(grep -c 'hash: "[$]argon2id' "$applied/20-configmap.yaml")" = 2 ] || fail "$examples/20-configmap.yaml does not hold the two client secret hashes this script replaces"
+sed "s|hash: \"\$argon2id[^\"]*\"|hash: \"$secret_hash\"|" "$applied/20-configmap.yaml" > "$applied/20-configmap.yaml.new"
+mv "$applied/20-configmap.yaml.new" "$applied/20-configmap.yaml"
+[ "$(grep -cF "$secret_hash" "$applied/20-configmap.yaml")" = 2 ] || fail "the hash of this run is not in the config map"
 
 # A helper runs as a container of the release image on the network the cluster's node is on, with the helper
 # binary mounted as the entry point, so that it reaches the NodePorts by the name of the node.
@@ -132,16 +155,19 @@ wait_rollout() {
     fi
 }
 
-for manifest in "$examples"/*.yaml; do
+for manifest in "$applied"/*.yaml; do
     name=$(basename "$manifest")
     say "applying $name"
     k apply -f "$manifest" >/dev/null
     case "$name" in
         00-*)
             keys=$(docker run --rm "$local_image" keygen --kind signing --alg ES256)
+            cookie_key=$(head -c 48 /dev/urandom | base64)
             k -n ostrel create secret generic ostrel-secrets \
                 --from-literal=OSTREL_SIGNING_KEYS="$keys" \
-                --from-literal=OSTREL_REDIS_URL=redis://ostrel-redis.ostrel.svc:6379 >/dev/null
+                --from-literal=OSTREL_REDIS_URL=redis://ostrel-redis.ostrel.svc:6379 \
+                --from-literal=OSTREL_COOKIE_KEY="$cookie_key" \
+                --from-literal=OSTREL_UI_CLIENT_SECRET=kind-acceptance-has-no-ui-login >/dev/null
             ;;
         10-*) wait_rollout ostrel-redis ;;
         30-*)
@@ -227,8 +253,22 @@ latest_progress() { docker logs "$caller" 2>&1 | sed -n 's/^answered \([0-9]*\)$
 poll 60 caller_says streaming || fail "the call stream did not start within 60s"
 before=$(latest_progress)
 
+if [ "${CAPTURE:-}" = 1 ]; then
+    # In the network namespace of the kind node, where the NodePort's rules and the connection tracking are: the
+    # packets of the two ports and every event of the tracking of the data port's connections.
+    mkdir -p capture
+    docker run -d --name "$capturer" --network "container:$control_plane" --cap-add NET_ADMIN --cap-add NET_RAW \
+        -v "$PWD/capture:/capture" "$netshoot" sh -c \
+        'tcpdump -U -i any -nn -w /capture/nodeport.pcap "tcp port 30700 or tcp port 7700" & conntrack -E -p tcp > /capture/conntrack.log 2>&1; wait' >/dev/null \
+        || fail "the capture could not be started"
+    say "capturing into capture/"
+fi
 k -n ostrel rollout restart deployment/ostrel >/dev/null
 wait_rollout ostrel
+failed_prestops=$(k -n ostrel get events --field-selector reason=FailedPreStopHook --no-headers 2>"$workdir/prestop-events.err") \
+    || fail "the events of the preStop hooks could not be read: $(cat "$workdir/prestop-events.err")"
+[ -z "$failed_prestops" ] || fail "the kubelet could not run the preStop hook of a node:
+$failed_prestops"
 caller_alive
 k -n ostrel get pdb ostrel --no-headers 2>/dev/null | sed 's/^/kind-acceptance: pdb /'
 

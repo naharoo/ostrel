@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -6,7 +8,7 @@ use serde_json::json;
 
 use ostrel_core::stream_reader::Credits;
 
-use super::{Sent, SseEvent, sse_channel};
+use super::{Sent, SseEvent, sse_channel, sse_channel_holding};
 
 const FAILURE_BOUND: Duration = Duration::from_secs(30);
 
@@ -198,4 +200,55 @@ async fn the_credits_of_a_body_that_was_dropped_end_with_none() {
     drop(body);
 
     assert_eq!(writer.taken().await, None);
+}
+
+/// Says it was dropped.
+struct Held(Arc<AtomicBool>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+fn held() -> (Held, Arc<AtomicBool>) {
+    let dropped = Arc::new(AtomicBool::new(false));
+    (Held(Arc::clone(&dropped)), dropped)
+}
+
+#[tokio::test]
+async fn what_a_body_holds_is_held_while_the_body_is_open_and_written_to() {
+    let (holding, dropped) = held();
+    let (writer, body) = sse_channel_holding(holding);
+    let mut chunks = stream_of(body);
+
+    assert_eq!(writer.keepalive().await, Sent::Delivered);
+    assert_eq!(next_chunk(&mut chunks).await, ": ka\n\n");
+
+    assert!(!dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn what_a_body_holds_is_dropped_with_the_body_that_the_client_left() {
+    let (holding, dropped) = held();
+    let (_writer, body) = sse_channel_holding(holding);
+
+    drop(body);
+
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn what_a_body_holds_is_dropped_before_the_end_of_the_body_is_read() {
+    let (holding, dropped) = held();
+    let (writer, body) = sse_channel_holding(holding);
+    let mut chunks = stream_of(body);
+    drop(writer);
+
+    let end = tokio::time::timeout(FAILURE_BOUND, chunks.next())
+        .await
+        .expect("the body ends");
+
+    assert!(end.is_none());
+    assert!(dropped.load(Ordering::SeqCst));
 }

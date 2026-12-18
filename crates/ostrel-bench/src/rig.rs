@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_bench::command_stats::CommandStats;
+use ostrel_bench::decomposition::ThreadStat;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::dev_node::DevNode;
@@ -29,6 +30,9 @@ pub(crate) const REDIS_LIMITS: Limits = Limits {
     cpus: 2,
     memory_bytes: 3 * 1024 * 1024 * 1024,
 };
+
+/// The HTTP Listener of the `http` benchmark.
+const HTTP_LISTENER: &str = "  - name: bench-web\n    kind: http\n    bind: 127.0.0.1:0\n    require_client_auth: true\n    http:\n      max_sync_wait: 30s";
 
 const BILLING_PACKAGE: &str = "acme.billing.v1";
 
@@ -62,6 +66,8 @@ pub(crate) struct Settings {
     pub(crate) op_timeout: Option<std::time::Duration>,
     /// The file the node writes its profile to when it ends, for a node built to profile.
     pub(crate) profile: Option<PathBuf>,
+    /// A second Listener of the node, over HTTP, which takes client tokens. Only a node on Redis has one.
+    pub(crate) http: bool,
 }
 
 /// How long a node is given to drain and write its profile.
@@ -161,6 +167,11 @@ impl Rig {
                         ..ConfigOptions::default()
                     },
                     profile_output: settings.profile.clone(),
+                    more_listeners: if settings.http {
+                        vec![HTTP_LISTENER.to_owned()]
+                    } else {
+                        Vec::new()
+                    },
                     ..Extra::default()
                 };
                 let cluster = Cluster::start_limited(cluster_options, Some(REDIS_LIMITS)).await?;
@@ -233,6 +244,27 @@ impl Rig {
                     .to_owned(),
             ),
         })
+    }
+
+    /// The base URL of the HTTP Listener and a client token, for a rig on Redis that was started with one.
+    pub(crate) async fn http_endpoint_and_token(&self) -> Result<(String, String), BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok((
+                cluster
+                    .node(0)
+                    .listener_endpoint("bench-web", "http")
+                    .ok_or("the node took no port for the HTTP Listener")?,
+                cluster.raw_client(0).await?.token().to_owned(),
+            )),
+            Node::Dev(_) => Err("a node on the memory Backend has no HTTP Listener".into()),
+        }
+    }
+
+    /// The CPU ticks, user and system together, the node's process has used.
+    pub(crate) fn node_cpu_ticks(&self) -> Result<u64, BenchError> {
+        let pid = self.node_pid()?;
+        let stat = ThreadStat::parse(&std::fs::read_to_string(format!("/proc/{pid}/stat"))?)?;
+        Ok(stat.ticks.user + stat.ticks.system)
     }
 
     /// `count` callers of the node, each on a connection of its own.
@@ -312,6 +344,7 @@ impl Rig {
             Node::Dev(dev) => ResponderProcess::start(
                 &self.responder_binary,
                 &ResponderArgs {
+                    instance_label: None,
                     endpoint: dev.data_endpoint(),
                     client_id: "bench".to_owned(),
                     secret: "bench-secret".to_owned(),

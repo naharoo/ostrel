@@ -30,6 +30,8 @@ struct NodeBody {
     connections: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sessions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draining: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -62,6 +64,7 @@ impl NodeBody {
             lease_ends_at_unix_us: lease_ends_at.map(Ts::unix_micros),
             connections: counts.map(|counts| counts.connections),
             sessions: counts.map(|counts| counts.sessions),
+            draining: counts.map(|counts| counts.draining),
         }
     }
 }

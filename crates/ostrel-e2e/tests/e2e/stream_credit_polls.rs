@@ -1,7 +1,7 @@
 //! What a node does for a client that waits for credit when the notification of the grant is lost. A node reads the
-//! grant of the channel a client writes at each poll only while the client has used all the items or all the bytes
-//! it was told: a client that has credit left in items and too few bytes for the item it wants to send is not
-//! polled for, so the credit it waits for reaches it with the next notification and no earlier.
+//! grant of the channel a client writes at each poll while the client has used all the items or all the bytes it
+//! was told, and while the bytes it has left are fewer than the largest item of the op: the node cannot know the
+//! size of the item such a client waits to send.
 
 use ostrel_core::armed_waits::{STREAM_POLL_LABEL, instance_label};
 use ostrel_e2e::cluster::Cluster;
@@ -108,7 +108,7 @@ async fn upload_whose_caller_sent(
     })
 }
 
-fn lose_stream_activity(cluster: &Cluster) -> Result<(), Box<dyn std::error::Error>> {
+fn lose_stream_activity(cluster: &Cluster) -> Result<String, Box<dyn std::error::Error>> {
     let launch = cluster
         .nodes
         .first()
@@ -117,7 +117,7 @@ fn lose_stream_activity(cluster: &Cluster) -> Result<(), Box<dyn std::error::Err
         .to_owned();
     Interventions::in_dir(cluster.dir().to_path_buf())
         .drop_notifications(&launch, "StreamActivity")?;
-    Ok(())
+    Ok(launch)
 }
 
 impl Upload {
@@ -128,7 +128,7 @@ impl Upload {
     /// Has the first node lose every notification of stream activity from now on, and the Responder grant its
     /// caller more credit: the grant is in the Backend, and its notification is lost.
     async fn grants_with_the_notification_lost(&self) -> Test {
-        lose_stream_activity(&self.cluster)?;
+        let launch = lose_stream_activity(&self.cluster)?;
         self.session
             .send(crate::session::frame(
                 session_client_frame::Frame::StreamCredits(SessionCredits {
@@ -149,6 +149,9 @@ impl Upload {
             },
         )
         .await?;
+        Interventions::in_dir(self.cluster.dir().to_path_buf())
+            .until_acknowledged(&launch, "dropped StreamActivity")
+            .await?;
         Ok(())
     }
 }
@@ -191,24 +194,116 @@ async fn a_caller_that_has_used_all_its_items_is_polled_for_credit_and_served_wh
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_caller_that_has_credit_left_in_items_and_too_few_bytes_for_its_next_item_is_not_polled_for_credit()
+async fn a_caller_that_has_credit_left_in_items_and_fewer_bytes_than_its_largest_item_is_polled_for_credit_and_served_when_the_notification_is_lost()
 -> Test {
-    let upload = upload_whose_caller_sent(&["one", "two", "six"], true).await?;
-    let label = upload.poll_label();
+    let mut upload = upload_whose_caller_sent(&["one", "two", "six"], false).await?;
     upload
         .cluster
-        .until_exactly_instances_live(0, &label, 1)
+        .until_exactly_instances_asleep(0, &upload.poll_label(), 1)
         .await?;
-    let before_the_grant = upload.cluster.instances_sleeping(0, &label).await?;
 
     upload.grants_with_the_notification_lost().await?;
     upload.cluster.advance_clock(STREAM_POLL).await?;
-    let after_the_move = upload.cluster.instances_sleeping(0, &label).await?;
+    let told = loop {
+        match upload
+            .call
+            .next(ostrel_e2e::wait::GRACE)
+            .await?
+            .and_then(|frame| frame.frame)
+        {
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => break other,
+        }
+    };
 
     assert_eq!(
-        (before_the_grant, after_the_move),
-        (vec![false], vec![false]),
-        "the node arms no poll for a caller that has an item left and five bytes of twenty, so the grant waits for a notification"
+        told,
+        Some(invoke_server_frame::Frame::Credits(Credits {
+            items: GRANT_ITEMS,
+            bytes: GRANT_BYTES
+        })),
+        "an item left and five bytes of twenty, under the op's largest item of ten: the poll read the grant"
+    );
+    Ok(())
+}
+
+/// A grant the Backend refused is granted again at the next poll of the Responder's node: the caller that waits for
+/// it is told it then, where it would have waited for the idle timeout of the stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_the_backend_refused_a_responder_is_granted_again_at_the_next_poll_and_the_caller_that_waited_is_served()
+-> Test {
+    let mut upload = upload_whose_caller_sent(&["one", "two", "six", "ten"], false).await?;
+    let interventions = Interventions::in_dir(upload.cluster.dir().to_path_buf());
+    let launch = upload
+        .cluster
+        .nodes
+        .get(1)
+        .ok_or("the node of the Responder is no node")?
+        .launch_token()
+        .to_owned();
+    upload
+        .cluster
+        .until_exactly_instances_asleep(
+            1,
+            &instance_label(STREAM_POLL_LABEL, &format!("{}/responder", upload.call_id)),
+            1,
+        )
+        .await?;
+    let failed = interventions.fail_next(&launch, "grant")?;
+    let id = upload.call_id.to_string();
+
+    upload
+        .session
+        .send(crate::session::frame(
+            session_client_frame::Frame::StreamCredits(SessionCredits {
+                r#ref: upload.invocation.r#ref.clone(),
+                items: GRANT_ITEMS,
+                bytes: GRANT_BYTES,
+            }),
+        ))
+        .await?;
+    interventions.until_acknowledged(&launch, &failed).await?;
+    assert_eq!(
+        upload.cluster.redis.call_field(&id, "s:up:gseq").await?,
+        "4",
+        "the Backend refused the grant and holds none of it"
+    );
+
+    upload.cluster.advance_clock(STREAM_POLL).await?;
+
+    ostrel_e2e::wait::until(
+        "the grant in the Backend",
+        ostrel_e2e::wait::GRACE,
+        || async {
+            (upload
+                .cluster
+                .redis
+                .call_field(&id, "s:up:gseq")
+                .await
+                .ok()?
+                == (4 + GRANT_ITEMS).to_string())
+            .then_some(())
+        },
+    )
+    .await?;
+    let told = loop {
+        match upload
+            .call
+            .next(ostrel_e2e::wait::GRACE)
+            .await?
+            .and_then(|frame| frame.frame)
+        {
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => break other,
+        }
+    };
+    assert_eq!(
+        told,
+        Some(invoke_server_frame::Frame::Credits(Credits {
+            items: GRANT_ITEMS,
+            bytes: GRANT_BYTES
+        })),
+        "the caller that waited for the grant was told it once it was granted again"
     );
     Ok(())
 }

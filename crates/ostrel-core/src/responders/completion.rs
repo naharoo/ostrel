@@ -1,23 +1,26 @@
 //! What a node does with the result a responder reports: check it, record it, and answer the responder.
 
 use ostrel_backend::types::{
-    AttemptRecord, AttemptResult, BranchRecord, CallRecord, Completion, Made, Next, RevisionNumber,
-    SessionId,
+    AttemptRecord, AttemptResult, BranchRecord, CallRecord, Completion, Made, Next, Resolve,
+    ResolveReason, ResolveTarget, RevisionNumber, SessionId,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
 use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, OpIdError};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_registry::latest_revisions::{LatestRevisions, OpValidity};
 use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;
 
 use crate::attempt_end::{allows_retries, next_after};
-use crate::call_log::{CallLogContext, LogTrace};
+use crate::call_log::CallLogContext;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::payload_log::{PayloadLine, log_payload, rendered};
+use crate::payload_seal::{PayloadSeal, SealFailure};
 use crate::retry_decision::BackoffDraw;
+use crate::sealed_result::{ResultHome, seal_result};
 
+use super::Undeliverable;
 use super::result::{
     CheckableResult, PayloadResult, ReportedResult, ResultSchema, unchecked_result,
     validated_result,
@@ -58,6 +61,12 @@ pub enum ResultRefused {
     AlreadyCompleted,
     #[error("the backend could not record the result: {0}")]
     Backend(BackendError),
+    /// The key provider could not be reached for the key that seals the result, which it may be later.
+    #[error("the key that seals the result of call {call_id} cannot be had yet: {failure}")]
+    KeyUnavailable {
+        call_id: CallId,
+        failure: SealFailure,
+    },
     /// The node holds no revision that says what a valid result of this call looks like.
     #[error("this node cannot check a result of call {call_id} against its contract")]
     SchemaUnavailable { call_id: CallId },
@@ -86,7 +95,9 @@ impl ResultRefused {
     pub fn ack(&self) -> ResultAck {
         match self {
             Self::Backend(error) if error.is_retryable() => ResultAck::DELIVER_AGAIN,
-            Self::SchemaUnavailable { .. } => ResultAck::DELIVER_AGAIN,
+            Self::SchemaUnavailable { .. } | Self::KeyUnavailable { .. } => {
+                ResultAck::DELIVER_AGAIN
+            }
             Self::UnknownAttempt
             | Self::AlreadyCompleted
             | Self::Backend(_)
@@ -107,6 +118,16 @@ impl PartialEq for ResultRefused {
                 Self::SchemaUnavailable { call_id: theirs },
             ) => ours == theirs,
             (Self::Unreadable(ours), Self::Unreadable(theirs)) => ours == theirs,
+            (
+                Self::KeyUnavailable {
+                    call_id: ours,
+                    failure: our_failure,
+                },
+                Self::KeyUnavailable {
+                    call_id: theirs,
+                    failure: their_failure,
+                },
+            ) => ours == theirs && our_failure == their_failure,
             _ => false,
         }
     }
@@ -115,6 +136,10 @@ impl PartialEq for ResultRefused {
 /// Records the result `session` reported for its attempt: the attempt must be one this Session claimed and
 /// still holds, and the result must be one the call's contract admits. A result the contract refuses is still
 /// recorded — as the failure it makes of the attempt.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a result is recorded against the Backend, the revisions, the Session and attempt, the report, and the draws, timers and seal of the node"
+)]
 pub async fn complete_attempt(
     backend: &dyn Backend,
     latest: &LatestRevisions,
@@ -123,6 +148,7 @@ pub async fn complete_attempt(
     reported: ReportedResult,
     draw: &BackoffDraw<'_>,
     retries: &RetryTimers,
+    seal: &PayloadSeal,
 ) -> Result<(), ResultRefused> {
     let call_id = attempt.call_id;
     let record = backend
@@ -159,6 +185,23 @@ pub async fn complete_attempt(
             result
         }
     };
+    let result = match seal_result(
+        seal,
+        &ResultHome::of_record(&record),
+        &call_id.to_string(),
+        result,
+    )
+    .await
+    {
+        Ok(sealed) => sealed,
+        Err(failure) if failure.is_transient() => {
+            return Err(ResultRefused::KeyUnavailable { call_id, failure });
+        }
+        Err(failure) => {
+            tracing::warn!(%failure, %call_id, "the result of a call cannot be sealed: the call ends");
+            return end_call_without_key(backend, attempt).await;
+        }
+    };
     let next = match retryable_outcome(&result).filter(|_| allows_retries(&record)) {
         Some(outcome) => next_after(
             &record,
@@ -177,6 +220,34 @@ pub async fn complete_attempt(
     Ok(())
 }
 
+/// Ends the reporting attempt, and with it its call, for a result that cannot be sealed for a key the provider
+/// refuses: it is not recorded in the clear, and a Responder that delivered it again would be refused again.
+/// The call is ended through its attempt: a resolve of the call would wait for the lease of an attempt that is
+/// live. The handler ran, so the outcome says so.
+async fn end_call_without_key(
+    backend: &dyn Backend,
+    attempt: &AttemptRef,
+) -> Result<(), ResultRefused> {
+    let ended = Resolve {
+        reason: ResolveReason::Fail {
+            outcome: Outcome {
+                code: OutcomeCode::Internal.into(),
+                detail: Undeliverable::KeyUnavailable.to_string(),
+                detail_code: Undeliverable::KeyUnavailable.detail_code().to_owned(),
+                executed: Executed::Yes.into(),
+                ..Outcome::default()
+            },
+        },
+        target: ResolveTarget::Attempt(attempt.clone()),
+        next: Next::Final,
+    };
+    backend
+        .resolve(ended)
+        .await
+        .map_err(ResultRefused::Backend)?;
+    Ok(())
+}
+
 /// The payload a responder reported, written for an op that logs payloads, in the context of its attempt.
 fn log_result_payload(
     record: &CallRecord,
@@ -184,23 +255,7 @@ fn log_result_payload(
     reported: &PayloadResult,
     contract: &CallContract,
 ) {
-    let mut context = CallLogContext::of(attempt.call_id)
-        .attempt(attempt.attempt)
-        .client(&record.init.client_id, &record.init.tenant);
-    if let Ok(op) = record.init.op_id.parse::<OpId>() {
-        context = context.op(&op);
-    }
-    if let Some(trace) = LogTrace::of_record(record) {
-        context = context.in_call_trace(&trace);
-        if let Some(span) = record
-            .branches
-            .iter()
-            .find(|branch| branch.branch == attempt.branch)
-            .and_then(|branch| branch.span_id_of(attempt.attempt))
-        {
-            context = context.attempt_span(span);
-        }
-    }
+    let context = CallLogContext::of_attempt(record, attempt);
     match reported {
         PayloadResult::Response(payload) => {
             log_payload(&context, PayloadLine::Response, payload.len(), || {

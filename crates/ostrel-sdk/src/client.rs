@@ -13,7 +13,9 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 
 use crate::backoff::ReconnectBackoff;
+use crate::bounds::BoundsError;
 use crate::call::{Call, CallTimeout, CancelReason};
+use crate::channel::Generation;
 use crate::config::{Config, ConfigError};
 use crate::conversation::{AcceptedCall, Conversation, Ended, ProgressReport, Read, StreamRead};
 use crate::gateway::{Following, Gateway, RpcFailed};
@@ -70,6 +72,8 @@ pub enum ClientError {
     Connect(#[from] ConnectError),
     #[error(transparent)]
     Token(#[from] TokenError),
+    #[error(transparent)]
+    Bounds(#[from] BoundsError),
 }
 
 /// What a caller that joined a call holds: the handle it waits on, or how the call had already ended.
@@ -96,6 +100,16 @@ enum Joined {
         received: Vec<BranchFrame>,
         listed: Vec<BranchFrame>,
     },
+}
+
+impl Attachment {
+    /// The same attachment whose handle, if it runs, re-attaches with the context `trace` names.
+    fn tracing(self, trace: Option<ostrel_proto::ostrel::gateway::v1::TraceContext>) -> Self {
+        match self {
+            Self::Running(handle) => Self::Running(handle.tracing(trace)),
+            ended @ Self::Ended(_) => ended,
+        }
+    }
 }
 
 impl Joined {
@@ -143,6 +157,8 @@ pub(crate) struct Opened {
     pub(crate) call: AcceptedCall,
     /// The length of the first item the header carried, if it carried one.
     pub(crate) first_item: Option<u64>,
+    /// The span of the call, which lasts as long as its stream.
+    pub(crate) span: Option<CallSpan>,
 }
 
 impl Opened {
@@ -182,21 +198,31 @@ impl Client {
     /// made from it, the renewal of its tokens and the deadlines it measures read `time` instead of the
     /// runtime's clock.
     pub async fn connect_with_time(config: &Config, time: Time) -> Result<Self, ClientError> {
-        let connection =
-            Connection::to(&config.endpoint, config.certificate_authority.as_deref()).await?;
+        config.bounds.check()?;
+        let connection = Connection::to_within(
+            &config.endpoint,
+            config.certificate_authority.as_deref(),
+            &config.bounds,
+            crate::channel::Runner::tokio(),
+        )
+        .await?;
         let credentials = config.credentials.clone();
         let source = crate::transport::token_source_trusting(
             &config.token_endpoint,
             config.certificate_authority.as_deref(),
             time.clone(),
         );
-        let tokens = ClientTokens::new(credentials, source, &time);
-        let client = Self::over(Arc::new(Gateway::new(
-            connection.rpcs(&time),
-            tokens,
-            ReconnectBackoff::uniform(),
-            time,
-        )));
+        let tokens = ClientTokens::new(credentials, source, &time)
+            .with_token_endpoint(config.token_endpoint.clone());
+        let client = Self::over(Arc::new(
+            Gateway::new(
+                connection.rpcs(&time),
+                tokens,
+                ReconnectBackoff::uniform(),
+                time,
+            )
+            .with_bounds(config.bounds),
+        ));
         client.gateway.authenticate().await?;
         Ok(client)
     }
@@ -218,13 +244,15 @@ impl Client {
     /// submission to the call it may have admitted: at most `SUBMISSIONS` submissions in all, and only while
     /// the caller's timeout leaves room. Any other call is **never submitted again** (a request proved never
     /// written, below, is not a submission): a second submission could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
-    /// caller decides. A request proved never written (the connection could not be made, or the node reset its
-    /// stream `REFUSED_STREAM`) is sent once more on a connection of its own whatever the call is, and that sending
+    /// caller decides. A request proved never written (the connection could not be made or handed the request back
+    /// unwritten, or the node reset its stream `REFUSED_STREAM`) is sent once more on a connection of its own whatever the call is, and that sending
     /// counts toward none of the `SUBMISSIONS`, and a token the gateway refused is renewed once in a submission: a submission is sent at most three times, a keyed call at most three times `SUBMISSIONS`.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         let span = CallSpan::begin(call.op());
-        let started =
-            Box::pin(self.start_following(call.traced(span.trace()), Following::Result)).await;
+        let trace = span.trace();
+        let started = Box::pin(self.start_following(call.traced(trace.clone()), Following::Result))
+            .await
+            .map(|attachment| attachment.tracing(trace));
         span.started(&started);
         started
     }
@@ -267,7 +295,7 @@ impl Client {
         call: Call,
         following: Following,
         window: Option<Duration>,
-    ) -> Option<Result<Attachment, Failure>> {
+    ) -> Option<(Result<Attachment, Failure>, Option<Generation>)> {
         let opened = match window {
             None => self.open(call, following).await,
             Some(window) => self
@@ -282,11 +310,15 @@ impl Client {
                 .ok()?,
         };
         Some(match opened {
-            Ok(stream) => self
-                .joined(stream, None, following)
-                .await
-                .map(Joined::into_attachment),
-            Err(failure) => Err(failure),
+            Ok(stream) => {
+                let connection = stream.connection();
+                let joined = self
+                    .joined(stream, None, following)
+                    .await
+                    .map(Joined::into_attachment);
+                (joined, connection)
+            }
+            Err(failure) => (Err(failure), None),
         })
     }
 
@@ -330,7 +362,7 @@ impl Client {
                     .await
                     .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
             };
-            let Some(answered) = submitted else {
+            let Some((answered, connection)) = submitted else {
                 return Err(last_break
                     .take()
                     .unwrap_or_else(|| Failure::interrupted(Interruption::DeadlinePassed)));
@@ -338,6 +370,9 @@ impl Client {
             failures = failures.saturating_add(1);
             match answered {
                 Err(failure) if failures < SUBMISSIONS && broke_before_acceptance(&failure) => {
+                    if !is_no_answer(&failure) {
+                        self.gateway.abandon_connection(connection);
+                    }
                     let wait = NonZeroU32::new(failures).map_or(Duration::ZERO, |failures| {
                         self.gateway.backoff().after(failures)
                     });
@@ -381,9 +416,11 @@ impl Client {
         observe: impl FnMut(ProgressReport),
     ) -> Completion {
         let span = CallSpan::begin(call.op());
+        let trace = span.trace();
         let started = self
-            .start_following(call.traced(span.trace()), Following::Result)
-            .await;
+            .start_following(call.traced(trace.clone()), Following::Result)
+            .await
+            .map(|attachment| attachment.tracing(trace));
         span.started(&started);
         let completion = match started {
             Ok(Attachment::Running(handle)) => handle.result_reporting(observe).await,
@@ -399,9 +436,11 @@ impl Client {
     /// fails with the outcome it ended with.
     pub async fn start_broadcast(&self, call: Call) -> Result<BroadcastHandle, Failure> {
         let span = CallSpan::begin(call.op());
+        let trace = span.trace();
         let started = self
-            .start_following(call.traced(span.trace()), Following::Branches)
-            .await;
+            .start_following(call.traced(trace.clone()), Following::Branches)
+            .await
+            .map(|attachment| attachment.tracing(trace));
         span.started(&started);
         Self::broadcast_of(started?)
     }
@@ -436,7 +475,10 @@ impl Client {
         let header = call.traced(span.trace()).header();
         let opened = self.open_streaming_with(header).await;
         span.opened(|opened| opened.call.call_id(), &opened);
-        opened
+        opened.map(|opened| Opened {
+            span: Some(span),
+            ..opened
+        })
     }
 
     async fn open_streaming_with(
@@ -460,6 +502,7 @@ impl Client {
                 up: link.up,
                 call,
                 first_item,
+                span: None,
             }),
             Ok(StreamRead::Final(Completion::Failed(failure))) => Err(failure),
             Ok(StreamRead::Final(_ended)) => Err(Failure::interrupted(Interruption::Protocol(
@@ -523,7 +566,7 @@ impl Client {
                 AttachHeader {
                     call_id: call_id.to_string(),
                     timeout: timeout.map(CallTimeout::into_wire),
-                    trace: None,
+                    trace: crate::propagation::current_trace(),
                     on_behalf_of: String::new(),
                     expected_op: expected_op.map_or_default(ToString::to_string),
                 },
@@ -717,7 +760,9 @@ fn never_written(failure: &Failure) -> bool {
 fn broke_before_acceptance(failure: &Failure) -> bool {
     match failure.interruption() {
         Some(Interruption::BeforeAccepted { cause }) => match cause {
-            StreamBroken::Closed | StreamBroken::Moved { .. } => true,
+            StreamBroken::Closed | StreamBroken::Moved { .. } | StreamBroken::NoNodeAnswered => {
+                true
+            }
             // The silence that ends a stream outlasts the window of resubmission, so a resubmission would
             // always be written past it.
             StreamBroken::Silent { .. } => false,
@@ -725,6 +770,16 @@ fn broke_before_acceptance(failure: &Failure) -> bool {
         },
         _other => false,
     }
+}
+
+/// Whether the failure is that no node answered within the attempt bound, which gave its connection up already.
+fn is_no_answer(failure: &Failure) -> bool {
+    matches!(
+        failure.interruption(),
+        Some(Interruption::BeforeAccepted {
+            cause: StreamBroken::NoNodeAnswered
+        })
+    )
 }
 
 impl fmt::Debug for Client {

@@ -80,6 +80,7 @@ impl Dispatcher<'_> {
             },
         };
         let spec = DispatchSpec {
+            prefer: call.prefer().cloned(),
             target,
             attempt: call.attempt(),
             queue_expires_at,

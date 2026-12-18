@@ -1,0 +1,13 @@
+{% extends "ui/shell.html" %}
+{% import "ui/macros.html" as m %}
+{% block title %}Ops{% endblock %}
+{% block content %}
+<header class="page-head"><div class="page-head-row"><div class="page-titles"><h1>Ops</h1><p class="page-sub">{{ total }} ops in {{ contracts }} contracts</p></div></div></header>
+{% if truncated %}<p class="callout callout-warn" role="status">Only the first {{ total }} ops are shown: the cluster has more, and the counts, the search and the INVALID filter cover these alone.</p>{% endif %}
+<form class="filters" method="get" action="/ui/ops"><div class="field"><label for="f-q">Find</label><input id="f-q" name="q" type="search" value="{{ q }}" placeholder="op or contract"></div><div class="field field-check"><input id="f-invalid" name="invalid" type="checkbox" value="1"{% if invalid_only %} checked{% endif %}><label for="f-invalid">INVALID only</label></div><button type="submit" class="btn btn-primary"><svg class="ico" aria-hidden="true"><use href="#i-filter"/></svg><span>Apply</span></button></form>
+{% if data.list("items").is_empty() %}<div class="empty"><svg class="ico" aria-hidden="true"><use href="#i-ops"/></svg><h2>{% if total == 0 %}No op yet{% else %}No op matches{% endif %}</h2><p>{% if total == 0 %}No contract has been pushed to this cluster.{% else %}Nothing among the {{ total }} ops matches the filter.{% endif %}</p></div>{% else %}
+<div class="tbl-wrap" role="group" aria-labelledby="t-ops" tabindex="0"><table class="tbl tbl-ops"><caption id="t-ops" class="visually-hidden">Ops</caption><thead><tr><th scope="col">Op</th><th scope="col">Validity</th><th scope="col">Pattern</th><th scope="col">Dispatch</th><th scope="col">Delivery</th><th scope="col">Expose</th><th scope="col">Groups</th><th scope="col">Registrations</th></tr></thead><tbody>
+{% for op in data.list("items") %}<tr><th scope="row">{{ m::op(op.op_pkg("op"), op.op_svc("op"), op.link("/ui/ops/", "op")) }}{% if op.b("deprecated") %} <span class="tag tag-warn">deprecated</span>{% endif %}</th><td data-label="Validity">{% if op.b("valid") %}<span class="badge oc oc-ok">valid</span>{% else %}<span class="badge oc oc-bad">INVALID</span>{% endif %}</td><td data-label="Pattern"><span class="mono">{{ op.s("pattern") }}</span></td><td data-label="Dispatch">{{ op.s("dispatch") }}</td><td data-label="Delivery">{{ op.s("delivery") }}</td><td data-label="Expose">{% for label in op.strings("expose") %}<span class="tag">{{ label }}</span> {% endfor %}</td><td data-label="Groups" class="num">{{ op.n("liveGroups") }}</td><td data-label="Registrations" class="num">{{ op.n("liveRegistrations") }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% endblock %}

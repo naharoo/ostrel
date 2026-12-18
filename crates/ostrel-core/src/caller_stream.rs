@@ -79,6 +79,8 @@ pub struct CallerStream {
     /// the Responder may sit at zero credit with nothing in flight to bring another. The poll that reads the
     /// channels while the Responder may still send makes it again.
     grant_failed: bool,
+    /// The call was ended `STREAM_INTERRUPTED` for a gap in a channel, which is asked once.
+    gap_ended: bool,
     forward: Option<StreamForward>,
 }
 
@@ -96,18 +98,25 @@ impl CallerStream {
             judge: admitted.up_judge.clone(),
             ended: false,
             takes,
-            items: ChannelWriter::up(admitted.call_id),
+            items: ChannelWriter::up(admitted.stream_place()),
             credits: ChannelGrants::down(admitted.call_id),
             grant_failed: false,
+            gap_ended: false,
             forward: Some(StreamForward::new(
                 takes
                     .credits()
-                    .then(|| ChannelReader::down(admitted.call_id)),
+                    .then(|| ChannelReader::down(admitted.stream_place())),
                 admitted
                     .up_window
                     .filter(|_window| takes.items())
                     .map(|window| {
                         CreditForwarder::up(admitted.call_id, window.items, window.bytes)
+                            .with_item_bound(
+                                admitted
+                                    .up_judge
+                                    .as_ref()
+                                    .map_or(0, ItemJudge::max_item_bytes),
+                            )
                     }),
             )),
         })
@@ -150,8 +159,18 @@ impl CallerStream {
             )
             .await;
         self.forward = Some(forward);
+        if passed.gap && !self.gap_ended {
+            self.gap_ended = true;
+            if let Err(failed) =
+                (calls.interrupt_stream)(self.call_id, Some(ostrel_proto::detail_code::SEQ_GAP))
+                    .await
+            {
+                self.gap_ended = false;
+                tracing::warn!(reason = %failed, call_id = %self.call_id, "the call whose stream holds a gap could not be ended; the next pass asks again");
+            }
+        }
         for entry in passed.entries {
-            if let StreamItem::Item { seq, payload } = entry
+            if let StreamItem::Item { seq, payload, .. } = entry
                 && let Open::No = sink.item(seq, &payload).await
             {
                 return (Open::No, passed.incomplete);
@@ -214,7 +233,7 @@ impl CallerStream {
     /// Ends the call `STREAM_INTERRUPTED`: the node failed to send its caller what the Responder wrote, which the
     /// caller did not cause. Whether the Backend took it.
     pub async fn end_interrupted(&self, calls: &CallUseCases) -> bool {
-        match (calls.interrupt_stream)(self.call_id).await {
+        match (calls.interrupt_stream)(self.call_id, None).await {
             Ok(()) => true,
             Err(failed) => {
                 tracing::warn!(reason = %failed, call_id = %self.call_id, "the call whose stream the node could not tell could not be ended");

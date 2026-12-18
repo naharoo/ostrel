@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ostrel_bench::command_stats::CommandStats;
+use ostrel_bench::decomposition::ticks_per_second;
 use ostrel_e2e::config_options::RetrySpec;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
@@ -97,6 +98,65 @@ pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchErro
 pub(crate) async fn storm(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
     warm_up(&rig.client).await?;
     Ok(vec![calls_in_flight(rig, calls).await?])
+}
+
+/// The calls of `storm` over an HTTP Listener, with the CPU the node spent for each of them.
+pub(crate) async fn http(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+    let (url, token) = rig.http_endpoint_and_token().await?;
+    let http = reqwest::Client::new();
+    let call = |order: String| {
+        let http = http.clone();
+        let (url, token) = (url.clone(), token.clone());
+        async move {
+            let began = Instant::now();
+            let answered = http
+                .post(format!("{url}/v1/ops/{}", Invoices::ISSUE))
+                .bearer_auth(token)
+                .json(&serde_json::json!({ "orderId": order }))
+                .send()
+                .await?;
+            let status = answered.status();
+            let _body = answered.bytes().await?;
+            if status != reqwest::StatusCode::OK {
+                return Err(BenchError::from(format!("a call was answered {status}")));
+            }
+            Ok(began.elapsed())
+        }
+    };
+    for warm in 0..WARM_UP_CALLS {
+        call(Behaviour::Answer.order_id(&format!("http-warm-{warm}"))).await?;
+    }
+    let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
+    let mut tasks = JoinSet::new();
+    let cpu_before = rig.node_cpu_ticks()?;
+    let began = Instant::now();
+    for number in 0..calls {
+        let permit = Arc::clone(&in_flight).acquire_owned().await?;
+        let issuing = call(Behaviour::Answer.order_id(&format!("http-{number}")));
+        tasks.spawn(async move {
+            let _permit = permit;
+            issuing.await
+        });
+    }
+    let mut durations = Vec::with_capacity(calls);
+    while let Some(done) = tasks.join_next().await {
+        durations.push(done??);
+    }
+    let took = began.elapsed();
+    let cpu_ticks = rig.node_cpu_ticks()?.saturating_sub(cpu_before);
+    let per_second = u128::from(ticks_per_second()?);
+    let tenths = u128::from(cpu_ticks) * 10_000_000 / (per_second * u128::try_from(calls)?);
+    writeln!(
+        std::io::stdout(),
+        "node CPU per call over HTTP: {}.{} us ({cpu_ticks} ticks of {per_second} a second over {calls} calls)",
+        tenths / 10,
+        tenths % 10
+    )?;
+    Ok(vec![summarize(
+        &format!("http call, {CALLS_IN_FLIGHT} in flight"),
+        &durations,
+        Some(took),
+    )?])
 }
 
 async fn warm_up(client: &Client) -> Result<(), BenchError> {

@@ -1,6 +1,6 @@
 # 0475. A payload is logged once, where it is known, only for an op that opts in and only at DEBUG
 
-- Status: Accepted. Amended by [0484](0484-the-first-item-of-a-stream-is-no-request-payload-and-admission-writes-no-line-for-it.md), [0485](0485-a-payload-above-64-kib-on-the-wire-is-not-decoded-for-a-line-and-rendering-stops-at-the-cut.md), [0486](0486-the-result-payload-line-is-written-once-after-the-result-is-recorded-and-the-json-field-name-is-reserved-to-the-payload-log.md)
+- Status: Accepted. Amended by [0484](0484-the-first-item-of-a-stream-is-no-request-payload-and-admission-writes-no-line-for-it.md), [0485](0485-a-payload-above-64-kib-on-the-wire-is-not-decoded-for-a-line-and-rendering-stops-at-the-cut.md), [0486](0486-the-result-payload-line-is-written-once-after-the-result-is-recorded-and-the-json-field-name-is-reserved-to-the-payload-log.md), [0574](0574-the-first-item-of-each-direction-of-a-stream-is-logged-from-its-plaintext-where-the-node-judges-it.md)
 - Date: 2026-12-15
 
 ## Context

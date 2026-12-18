@@ -1,6 +1,7 @@
 //! The Admin API of the control port: the contract check and push endpoints and the reads.
 
 mod audit;
+pub(crate) use self::audit::Trace;
 mod audit_events;
 mod bulk_cancel;
 mod call_cancel;
@@ -8,17 +9,20 @@ mod call_detail;
 mod calls;
 mod clients;
 mod command_body;
-mod config;
+pub(crate) mod config;
 mod contract_deletion;
 mod contracts;
+mod counts;
 mod dedup;
 mod diff;
 mod identity;
 mod listeners;
 mod login;
+mod mcp_gate;
 mod nodes;
 mod ops;
 mod path;
+mod payload;
 mod query;
 mod reads;
 mod registration_removal;
@@ -29,21 +33,21 @@ mod revisions;
 mod writes;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 use std::future::Future;
-use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{ConnectInfo, Request, State};
-use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::extract::{Request, State};
+use axum::http::header::{AUTHORIZATION, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post};
+use ostrel_auth::client::RateLimited;
 use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::audit::AuditLog;
@@ -52,8 +56,12 @@ use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport
 
 use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
+use crate::{ClientSource, Source};
 
 pub use self::login::{LoginDiscovery, login_route};
+pub(crate) use self::mcp_gate::{
+    Authenticated, MCP_SURFACE, ToolCall, ToolOutcome, authenticate_request, record_tool_call,
+};
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
 pub use self::writes::{
     AdminWrites, BulkCancelled, BulkProgress, CancelAnswer, ContractDeletion, RemovedRegistration,
@@ -67,7 +75,9 @@ const AUDIT_PATH: &str = "/api/v1/audit";
 const CALLS_PATH: &str = "/api/v1/calls";
 const CALLS_CANCEL_PATH: &str = "/api/v1/calls:cancel";
 const CALL_PATH: &str = "/api/v1/calls/{id}";
+const CALL_PAYLOAD_PATH: &str = "/api/v1/calls/{id}/payload";
 const CONFIG_PATH: &str = "/api/v1/config";
+const COUNTS_PATH: &str = "/api/v1/counts";
 const NODES_PATH: &str = "/api/v1/nodes";
 const LISTENERS_PATH: &str = "/api/v1/listeners";
 const CLIENTS_PATH: &str = "/api/v1/clients";
@@ -161,6 +171,8 @@ pub struct AdminApiState {
     pub writes: AdminWrites,
     /// Counts the tokens the port refuses.
     pub failures: AuthFailures,
+    /// Where requests come from, and how many refused credentials a source may send.
+    pub source: ClientSource,
 }
 
 /// The method a route answers.
@@ -182,9 +194,14 @@ where
         let method = request.method().clone();
         let path = request.uri().path().to_owned();
         let token = bearer_token(&request);
-        let ip = peer_address(&request);
+        let in_process = request.extensions().get::<InProcess>().cloned();
+        let arrival = Arrival {
+            source: state.source.locate(&request),
+            trace: Trace::of(request.headers()),
+            surface: audit::SURFACE,
+        };
         async move {
-            match authorize(&state, token, ip, required, &method, &path).await {
+            match authorize(&state, token, in_process, arrival, required, &method, &path).await {
                 Ok(caller) => handler(state, caller, request).await,
                 Err(refusal) => refusal,
             }
@@ -235,6 +252,16 @@ pub fn router(state: AdminApiState) -> Router {
             ),
         )
         .route(
+            CALL_PAYLOAD_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, caller, request| async move {
+                    payload::payload(&state, &caller, request).await
+                },
+            ),
+        )
+        .route(
             OPS_PATH,
             gated(
                 Verb::Get,
@@ -248,6 +275,14 @@ pub fn router(state: AdminApiState) -> Router {
                 Verb::Get,
                 ControlRole::Viewer,
                 |state, _caller, request| async move { ops::op_detail(&state, request).await },
+            ),
+        )
+        .route(
+            COUNTS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { counts::counts(&state, request.uri()).await },
             ),
         )
         .route(
@@ -487,16 +522,46 @@ struct Caller {
     actor: Actor,
 }
 
+/// A person the UI has signed in, whose request the UI asks of the routes in process. Only code of this process
+/// can put it on a request, so a request that came over the wire never carries it.
+#[derive(Clone)]
+pub(crate) struct InProcess {
+    pub principal: ControlPrincipal,
+    pub source: Source,
+    /// The surface the person came through, which the records of what they ask name: `ui` or `mcp`.
+    pub surface: &'static str,
+}
+
+/// Where a request came from, which trace it belongs to and the surface its records name.
+struct Arrival {
+    source: Source,
+    trace: Trace,
+    surface: &'static str,
+}
+
 /// The caller of a request whose principal holds `required`, or the refusal to answer with.
 async fn authorize(
     state: &AdminApiState,
     token: Result<BearerToken, Unreadable>,
-    ip: Option<String>,
+    in_process: Option<InProcess>,
+    arrival: Arrival,
     required: ControlRole,
     method: &Method,
     path: &str,
 ) -> Result<Caller, Response> {
-    let caller = authenticate(state, token, ip).await?;
+    let caller = match in_process {
+        Some(in_process) => Caller {
+            actor: Actor {
+                subject: in_process.principal.subject.clone(),
+                ip: in_process.source.text(),
+                verified: true,
+                trace: arrival.trace,
+                surface: in_process.surface,
+            },
+            principal: in_process.principal,
+        },
+        None => authenticate(&state.gate(), token, arrival).await?,
+    };
     let held = caller.principal.role;
     if held.holds(required) {
         return Ok(caller);
@@ -509,28 +574,45 @@ async fn authorize(
 }
 
 async fn authenticate(
-    state: &AdminApiState,
+    gate: &Gate<'_>,
     token: Result<BearerToken, Unreadable>,
-    ip: Option<String>,
+    arrival: Arrival,
 ) -> Result<Caller, Response> {
+    let Arrival {
+        source,
+        trace,
+        surface,
+    } = arrival;
+    let ip = source.text();
     let token = match token {
         Ok(token) => token,
-        Err(_unread) if state.auth.asks_no_token() => BearerToken::new(String::new()),
+        Err(_unread) if gate.auth.asks_no_token() => BearerToken::new(String::new()),
         Err(unreadable) => {
-            state
-                .failures
+            gate.failures
                 .refused(AuthSurface::Control, unreadable.kind.reason());
-            let actor = Actor::unauthenticated(ip);
-            audit::record_control_denied(&state.audit, &actor, unreadable.detail);
-            return Err(unauthorized(unreadable.detail.to_owned()));
+            let actor = Actor::unauthenticated(ip, trace, surface);
+            audit::record_control_denied(gate.audit, &actor, unreadable.detail);
+            let charged = match unreadable.kind {
+                UnreadableBearer::Absent => Ok(()),
+                UnreadableBearer::NotText
+                | UnreadableBearer::NoToken
+                | UnreadableBearer::NotBearer
+                | UnreadableBearer::EmptyToken => gate.source.charge(source),
+            };
+            return Err(match charged {
+                Ok(()) => unauthorized(unreadable.detail.to_owned()),
+                Err(limited) => limited_response(gate.audit, &actor, limited),
+            });
         }
     };
-    match state.auth.authenticate(&token, (state.now)()).await {
+    match gate.auth.authenticate(&token, (gate.now)()).await {
         Ok(principal) => Ok(Caller {
             actor: Actor {
                 subject: principal.subject.clone(),
                 ip,
                 verified: true,
+                trace,
+                surface,
             },
             principal,
         }),
@@ -540,19 +622,45 @@ async fn authenticate(
                     subject,
                     ip,
                     verified: true,
+                    trace,
+                    surface,
                 };
-                audit::record_control_denied(&state.audit, &actor, NO_ROLE_DETAIL);
+                audit::record_control_denied(gate.audit, &actor, NO_ROLE_DETAIL);
                 forbidden(NO_ROLE_DETAIL.to_owned())
             }
             ControlAuthError::Token(_) | ControlAuthError::MissingSubject => {
                 if let Some(reason) = AuthFailureReason::of_control(&error) {
-                    state.failures.refused(AuthSurface::Control, reason);
+                    gate.failures.refused(AuthSurface::Control, reason);
                 }
-                let actor = Actor::unauthenticated(ip);
-                audit::record_control_denied(&state.audit, &actor, &error.to_string());
-                unauthorized(INVALID_TOKEN_DETAIL.to_owned())
+                let actor = Actor::unauthenticated(ip, trace, surface);
+                audit::record_control_denied(gate.audit, &actor, &error.to_string());
+                match gate.source.charge(source) {
+                    Ok(()) => unauthorized(INVALID_TOKEN_DETAIL.to_owned()),
+                    Err(limited) => limited_response(gate.audit, &actor, limited),
+                }
             }
         }),
+    }
+}
+
+/// What it takes to say who a request is: the pieces of a control port that verify a bearer token.
+pub struct Gate<'a> {
+    pub auth: &'a ControlAuth,
+    pub now: &'a WallClock,
+    pub audit: &'a AuditLog,
+    pub failures: &'a AuthFailures,
+    pub source: &'a ClientSource,
+}
+
+impl AdminApiState {
+    fn gate(&self) -> Gate<'_> {
+        Gate {
+            auth: &self.auth,
+            now: &self.now,
+            audit: &self.audit,
+            failures: &self.failures,
+            source: &self.source,
+        }
     }
 }
 
@@ -605,11 +713,25 @@ fn bearer_token(request: &Request) -> Result<BearerToken, Unreadable> {
     Ok(BearerToken::new(token.to_owned()))
 }
 
-fn peer_address(request: &Request) -> Option<String> {
-    request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(peer)| peer.ip().to_string())
+/// The answer to a source that has sent more refused credentials than it may: audited, and told when to come
+/// back.
+fn limited_response(log: &AuditLog, actor: &Actor, limited: RateLimited) -> Response {
+    let seconds = limited.retry_after.as_secs() + u64::from(limited.retry_after.subsec_nanos() > 0);
+    let seconds = seconds.max(1);
+    let detail =
+        format!("too many refused credentials came from this source; retry after {seconds} s");
+    audit::record_control_denied(log, actor, &detail);
+    let mut response = ProblemResponse::new(
+        response::RATE_LIMITED,
+        "Too many requests",
+        StatusCode::TOO_MANY_REQUESTS,
+        detail,
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from(seconds));
+    response
 }
 
 fn failure(state: &AdminApiState, error: &PipelineError, actor: &Actor, package: &str) -> Response {
@@ -674,47 +796,47 @@ mod reads_test;
 
 #[cfg(test)]
 #[path = "calls_test.rs"]
-mod calls_test;
+pub(crate) mod calls_test;
 
 #[cfg(test)]
 #[path = "call_detail_test.rs"]
-mod call_detail_test;
+pub(crate) mod call_detail_test;
 
 #[cfg(test)]
 #[path = "ops_test.rs"]
-mod ops_test;
+pub(crate) mod ops_test;
 
 #[cfg(test)]
 #[path = "dedup_test.rs"]
-mod dedup_test;
+pub(crate) mod dedup_test;
 
 #[cfg(test)]
 #[path = "clients_test.rs"]
-mod clients_test;
+pub(crate) mod clients_test;
 
 #[cfg(test)]
 #[path = "listeners_test.rs"]
-mod listeners_test;
+pub(crate) mod listeners_test;
 
 #[cfg(test)]
 #[path = "nodes_test.rs"]
-mod nodes_test;
+pub(crate) mod nodes_test;
 
 #[cfg(test)]
 #[path = "registrations_test.rs"]
-mod registrations_test;
+pub(crate) mod registrations_test;
 
 #[cfg(test)]
 #[path = "contracts_test.rs"]
-mod contracts_test;
+pub(crate) mod contracts_test;
 
 #[cfg(test)]
 #[path = "revisions_test.rs"]
-mod revisions_test;
+pub(crate) mod revisions_test;
 
 #[cfg(test)]
 #[path = "diff_test.rs"]
-mod diff_test;
+pub(crate) mod diff_test;
 
 #[cfg(test)]
 #[path = "call_cancel_test.rs"]
@@ -733,11 +855,34 @@ mod bulk_cancel_test;
 #[path = "no_effect_test.rs"]
 mod no_effect_test;
 #[cfg(test)]
+#[path = "payload_test.rs"]
+pub(crate) mod payload_test;
+#[cfg(test)]
 #[path = "refusal_records_test.rs"]
 mod refusal_records_test;
 #[cfg(test)]
 #[path = "unconfirmed_write_test.rs"]
 mod unconfirmed_write_test;
+
+#[cfg(test)]
+#[path = "counts_test.rs"]
+mod counts_test;
+
+#[cfg(test)]
+#[path = "call_stream_test.rs"]
+mod call_stream_test;
+
+#[cfg(test)]
+#[path = "in_process_test.rs"]
+mod in_process_test;
+
+#[cfg(test)]
+#[path = "proxies_test.rs"]
+mod proxies_test;
+
+#[cfg(test)]
+#[path = "audit_trace_test.rs"]
+mod audit_trace_test;
 
 #[cfg(test)]
 #[path = "registration_removal_test.rs"]

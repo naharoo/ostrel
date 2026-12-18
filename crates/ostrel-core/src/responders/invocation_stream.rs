@@ -9,7 +9,10 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::Stream as StreamPolicy;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, OpValidity};
 
+use super::attempt_live::attempt_is_live;
+use crate::call_log::CallLogContext;
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
+use crate::stream_seal::{ChannelPlace, StreamSealer};
 
 /// The streaming part of an invocation, as the Backend holds it at the claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +45,15 @@ pub enum StreamUnreadable {
         "the header of the streaming call {call_id} carried a first item that its channel does not hold"
     )]
     FirstItemMissing { call_id: CallId },
+    #[error("the first item of the streaming call {call_id} cannot be opened: {failure}")]
+    FirstItemUnopenable {
+        call_id: CallId,
+        failure: crate::payload_seal::SealFailure,
+    },
+    #[error(
+        "the attempt of the streaming call {call_id} is no longer live: the Backend may have given the call to another"
+    )]
+    AttemptGone { call_id: CallId },
     #[error("the {direction:?} channel of the streaming call {call_id} was never granted")]
     ChannelNotOpen {
         call_id: CallId,
@@ -61,6 +73,7 @@ pub enum StreamUnreadable {
 pub async fn invocation_stream(
     backend: &dyn Backend,
     latest: &LatestRevisions,
+    sealer: &StreamSealer<'_>,
     claimed: &Invocation,
 ) -> Result<Option<InvocationStream>, StreamUnreadable> {
     let (reads_up, writes_down) = match claimed.exchange_pattern {
@@ -70,10 +83,16 @@ pub async fn invocation_stream(
         ExchangePattern::Unspecified | ExchangePattern::RequestResponse => return Ok(None),
     };
     let call_id = claimed.attempt_ref.call_id;
+    let place = place_of(claimed);
     let record = backend
         .call(&call_id)
         .await?
         .ok_or(StreamUnreadable::CallMissing { call_id })?;
+    let logs_payloads = record
+        .init
+        .policy
+        .as_ref()
+        .is_some_and(|policy| policy.log_payloads);
     let policy = record
         .init
         .policy
@@ -93,11 +112,13 @@ pub async fn invocation_stream(
         (0, 0)
     };
     let first_item = if record.init.first_item_carried {
-        Some(
-            first_item_of_up(backend, call_id)
-                .await?
-                .ok_or(StreamUnreadable::FirstItemMissing { call_id })?,
-        )
+        let item = first_item_of_up(backend, sealer, &place)
+            .await?
+            .ok_or(StreamUnreadable::FirstItemMissing { call_id })?;
+        if claimed.encrypt_payloads && !attempt_is_live(backend, &claimed.attempt_ref).await {
+            return Err(StreamUnreadable::AttemptGone { call_id });
+        }
+        Some(item)
     } else {
         None
     };
@@ -109,8 +130,30 @@ pub async fn invocation_stream(
         initial_credits,
         initial_credit_bytes,
         first_item,
-        down_judge: down_judge_of(backend, latest, claimed, &policy, writes_down).await?,
+        down_judge: down_judge_of(backend, latest, claimed, &policy, writes_down)
+            .await?
+            .map(|judge| {
+                if logs_payloads {
+                    judge.logging_its_first_item(CallLogContext::of_attempt(
+                        &record,
+                        &claimed.attempt_ref,
+                    ))
+                } else {
+                    judge
+                }
+            }),
     }))
+}
+
+/// What the items of the channels of the call `claimed` belongs to are bound to.
+pub fn place_of(claimed: &Invocation) -> ChannelPlace {
+    ChannelPlace {
+        call_id: claimed.attempt_ref.call_id,
+        op: claimed.op.clone(),
+        tenant: claimed.tenant.clone(),
+        encrypt_payloads: claimed.encrypt_payloads,
+        deadline: claimed.deadline,
+    }
 }
 
 /// The judge of the Responder's items, which the stream's policy and the op's response type set up. Where the
@@ -168,17 +211,29 @@ async fn open_grant(
 /// Item 1 of `up`, which nothing has read or trimmed before the Responder is told of the call.
 async fn first_item_of_up(
     backend: &dyn Backend,
-    call_id: CallId,
+    sealer: &StreamSealer<'_>,
+    place: &ChannelPlace,
 ) -> Result<Option<Bytes>, StreamUnreadable> {
+    let call_id = place.call_id;
     let stream = StreamRef {
         call_id,
         direction: StreamDirection::Up,
     };
     let entries = backend.read(&stream, 1, 1).await?;
-    Ok(entries.into_iter().find_map(|entry| match entry {
-        StreamItem::Item { seq: 1, payload } => Some(payload),
+    let stored = entries.into_iter().find_map(|entry| match entry {
+        StreamItem::Item {
+            seq: 1, payload, ..
+        } => Some(payload),
         StreamItem::Item { .. } | StreamItem::End { .. } => None,
-    }))
+    });
+    match stored {
+        Some(stored) => sealer
+            .open_item(place, StreamDirection::Up, 1, stored)
+            .await
+            .map(Some)
+            .map_err(|failure| StreamUnreadable::FirstItemUnopenable { call_id, failure }),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]

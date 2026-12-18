@@ -1,6 +1,7 @@
 //! The routes of an `http` Listener: the call API of the HTTP edge, built from the parts of the node.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use ostrel_backend::Backend;
@@ -18,7 +19,7 @@ use ostrel_edge_http::http_calls::{HttpCalls, HttpCallsSettings, ReadTelling, Te
 use ostrel_proto::identifiers::NodeId;
 use ostrel_registry::latest_revisions::LatestRevisions;
 
-use super::edge_waits::http_waits;
+use super::edge_waits::{body_read_wait, http_waits};
 use super::wall_clock::wall_clock;
 
 /// What an `http` Listener is built from.
@@ -53,6 +54,9 @@ pub(super) fn http_routes(listener: &ListenerConfig, parts: HttpParts<'_>) -> Ro
     let settings = EdgeSettings {
         node_id,
         max_body_bytes: body_limit(&http, config),
+        max_event_streams_per_user: event_streams_per_user(&http),
+        body_read_timeout: body_read_timeout(&http),
+        body_read: body_read_wait(clock),
         cors: http
             .cors
             .as_ref()
@@ -89,6 +93,20 @@ fn calls_settings(http: &HttpListenerConfig, config: &ClusterConfig) -> HttpCall
 fn body_limit(http: &HttpListenerConfig, config: &ClusterConfig) -> usize {
     let bytes = http.max_body_bytes(config.caps.max_request_bytes).bytes();
     usize::try_from(bytes).unwrap_or(usize::MAX)
+}
+
+fn event_streams_per_user(http: &HttpListenerConfig) -> usize {
+    usize::try_from(http.max_event_streams_per_user).unwrap_or(usize::MAX)
+}
+
+fn body_read_timeout(http: &HttpListenerConfig) -> Duration {
+    http.body_read_timeout.as_duration()
+}
+
+/// The time a token request body has on a port: the `http.body_read_timeout` of a listener that sets it, the
+/// default for a listener that sets no `http` and for the control port, which has none.
+pub(super) fn token_body_read_timeout(http: Option<&HttpListenerConfig>) -> Duration {
+    body_read_timeout(&http.cloned().unwrap_or_default())
 }
 
 /// Reads the revision a call ran under, from the Backend and the registry: never the latest in its place.

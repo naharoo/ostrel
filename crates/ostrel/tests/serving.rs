@@ -11,7 +11,8 @@ use clap::Parser as _;
 use ostrel::cli::Cli;
 use ostrel::node::{DecorateBackend, StartupAbort, serve, serve_decorated};
 use ostrel_backend::Backend as _;
-use ostrel_backend::conformance::{FaultyBackend, Hold};
+use ostrel_backend::conformance::{FaultyBackend, Hold, PassOf};
+use ostrel_backend::types::SweepKind;
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::SecretSource;
 
@@ -86,6 +87,8 @@ listeners:
     bind: 127.0.0.1:0
 control:
   bind: 127.0.0.1:0
+  ui:
+    enabled: false
 ops:
   bind: 127.0.0.1:0
 auth:
@@ -359,6 +362,26 @@ async fn a_node_started_on_a_backend_with_no_contract_warns_of_no_op_forwarding_
     Ok(())
 }
 
+/// Reads `url` until it answers `expected`; fails at `FAILURE_BOUND` saying what it last saw.
+async fn until_answered_as(
+    url: &str,
+    expected: (u16, String),
+) -> Result<(u16, String), Box<dyn Error>> {
+    let deadline = Instant::now() + FAILURE_BOUND;
+    loop {
+        let last = answered(url).await?;
+        if last == expected {
+            return Ok(last);
+        }
+        if Instant::now() >= deadline {
+            return Err(
+                format!("{url} never answered {expected:?}, and last said {last:?}").into(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Reads `/readyz` until the only condition it names as failing is `contracts_loaded`, which is every other
 /// startup step done; fails at `FAILURE_BOUND` saying what it last saw, and at once on a node that is ready.
 async fn until_only_contracts_are_missing(url: &str) -> Result<(), Box<dyn Error>> {
@@ -536,6 +559,185 @@ async fn a_node_whose_decorator_returns_a_backend_that_cannot_answer_aborts_its_
         matches!(served, Err(StartupAbort::BackendUnreadable(_))),
         "{served:?}"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_gave_a_housekeeping_kind_up_drains_and_exits_with_the_abort_that_names_it()
+-> Ok {
+    let yaml = format!("{}housekeeping:\n  sweep_interval: 100ms\n", config());
+    let path = config_file("serving-given-up-kind", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let logs = Captured::default();
+
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let faulty = FaultyBackend::new(memory);
+    faulty
+        .faults()
+        .panic_pass_of(PassOf::Sweeper(SweepKind::Audit), 1_000);
+
+    let serving = serve_decorated(
+        &cli,
+        &secrets,
+        Box::new(move |_opened| Box::new(faulty)),
+        std::future::pending::<()>(),
+    )
+    .with_subscriber(logger_of(&logs));
+    let served = tokio::time::timeout(FAILURE_BOUND, Box::pin(serving))
+        .await
+        .map_err(|_elapsed| "the node kept serving after it gave a kind up")?;
+
+    let Err(StartupAbort::HousekeepingGivenUp { kind }) = &served else {
+        return Err(format!("expected the abort of a given up kind, got {served:?}").into());
+    };
+    assert_eq!(kind, "sweeper:audit");
+    assert_eq!(
+        served.unwrap_err().to_string(),
+        "the node drained and ends: its housekeeping loop sweeper:audit was given up, and nothing else repairs it"
+    );
+    assert!(
+        logs.lines()
+            .iter()
+            .any(|line| says(line, "this node drained")),
+        "the node ended without draining"
+    );
+    Ok(())
+}
+
+/// The mutations that fail it: a node that gave a kind up answers `/livez` with anything but 200, or `/readyz` with
+/// 200. The drain is held open by a pass of another kind that is in flight and never finishes until the test
+/// releases it, so the ports are read while the node is draining with the kind given up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_gave_a_kind_up_is_live_and_not_ready_while_it_drains() -> Ok {
+    let yaml = format!(
+        "{}housekeeping:\n  sweep_interval: 100ms\n  reaper_interval: 100ms\nnode:\n  drain_timeout: 1h\n",
+        config()
+    );
+    let path = config_file("serving-given-up-kind-probes", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let logs = Captured::default();
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let faulty = FaultyBackend::new(memory);
+    let in_flight = faulty
+        .faults()
+        .hold_pass_of(PassOf::Reaper(ostrel_backend::types::ExpiryKind::Queue));
+    faulty
+        .faults()
+        .panic_pass_of(PassOf::Sweeper(SweepKind::Audit), 1_000);
+
+    let serving = tokio::time::timeout(
+        FAILURE_BOUND,
+        Box::pin(
+            serve_decorated(
+                &cli,
+                &secrets,
+                Box::new(move |_opened| Box::new(faulty)),
+                std::future::pending::<()>(),
+            )
+            .with_subscriber(logger_of(&logs)),
+        ),
+    );
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        tokio::time::timeout(FAILURE_BOUND, in_flight.until_calls(1))
+            .await
+            .map_err(|_elapsed| "no pass of the reaper was in flight")?;
+        logs.until_logged("this node drains and ends: a housekeeping loop was given up")
+            .await?;
+        let ops = format!("http://127.0.0.1:{}", ports.ops);
+        let readiness = until_answered_as(
+            &format!("{ops}/readyz"),
+            (
+                503,
+                r#"{"failing":["not_draining","tasks_running"]}"#.to_owned(),
+            ),
+        )
+        .await?;
+        let alive = answered(&format!("{ops}/livez")).await?;
+        in_flight.release();
+        Ok::<_, Box<dyn Error>>((alive, readiness))
+    };
+    let (served, probed) = tokio::join!(serving, probing);
+
+    let (alive, readiness) = probed?;
+    assert_eq!(alive, (200, "ok".to_owned()));
+    assert_eq!(
+        readiness,
+        (
+            503,
+            r#"{"failing":["not_draining","tasks_running"]}"#.to_owned()
+        )
+    );
+    let served = served.map_err(|_elapsed| "the node did not end")?;
+    assert!(
+        matches!(&served, Err(StartupAbort::HousekeepingGivenUp { kind }) if kind == "sweeper:audit"),
+        "{served:?}"
+    );
+    Ok(())
+}
+
+/// The config hash a node recorded in its `node.started` audit line, for a node whose client registry file
+/// holds `clients`.
+async fn config_hash_of_a_node_whose_client_file_holds(
+    registry: &Path,
+    clients: &str,
+) -> Result<String, Box<dyn Error>> {
+    std::fs::write(registry, clients)?;
+    let yaml = config().replace(
+        "    signing_keys_env:",
+        &format!(
+            "    clients_files: ['{}']\n    signing_keys_env:",
+            registry.display()
+        ),
+    );
+    let path = config_file("hash-node", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+    probed?;
+    served?;
+    let recorded: Vec<String> = logs
+        .lines()
+        .iter()
+        .map(ToString::to_string)
+        .filter(|line| line.contains("config_hash"))
+        .collect();
+    let [line] = recorded.as_slice() else {
+        return Err(format!("expected one node.started line, got {recorded:?}").into());
+    };
+    let start = line.find("sha256:").ok_or("the line names no hash")?;
+    line.get(start..start + "sha256:".len() + 64)
+        .map(str::to_owned)
+        .ok_or_else(|| "the hash is cut short".into())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_nodes_whose_client_files_differ_record_two_config_hashes_and_equal_files_one() -> Ok {
+    let registry = config_file("hash-clients", "")?;
+    let held =
+        |clients: &'static str| config_hash_of_a_node_whose_client_file_holds(&registry, clients);
+    let one = held("- id: billing-app\n").await?;
+    let same = held("- id: billing-app\n").await?;
+    let other = held("- id: billing-app\n  enabled: false\n").await?;
+
+    assert_eq!(one, same);
+    assert_ne!(one, other);
     Ok(())
 }
 

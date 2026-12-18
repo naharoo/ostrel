@@ -16,7 +16,10 @@ pub async fn f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the
     factory: &F,
 ) -> Result<(), ConformanceError> {
     for (how, reason) in [
-        ("an interrupted stream", ResolveReason::StreamInterrupted),
+        (
+            "an interrupted stream",
+            ResolveReason::StreamInterrupted { detail_code: None },
+        ),
         ("an idle stream", ResolveReason::StreamIdle),
         (
             "a stream that broke its policy",

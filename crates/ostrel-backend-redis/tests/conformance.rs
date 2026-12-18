@@ -7,6 +7,7 @@ use std::sync::Arc;
 use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION};
 use ostrel_backend::{BoxError, ManualClock};
 use ostrel_backend_redis::RedisBackend;
+use ostrel_proto::identifiers::CallId;
 use support::{Pki, RunningServer, Server, certificate_for};
 use tokio::sync::Mutex;
 
@@ -24,7 +25,26 @@ struct RedisFactory {
 enum Transport {
     Plaintext,
     Tls,
+    /// A server whose node user holds exactly the rule the operations guide gives, and no other.
+    GuidesAcl,
 }
+
+/// The rule of the operations guide, for the key prefix of every conformance Backend (`conformance-`).
+const GUIDES_ACL_RULE: [&str; 11] = [
+    "~conformance-*",
+    "&conformance-*",
+    "+@read",
+    "+@write",
+    "+@scripting",
+    "+@pubsub",
+    "+@connection",
+    "-@dangerous",
+    "+info",
+    "+time",
+    "+config|get",
+];
+const GUIDES_ACL_USER: &str = "ostrel";
+const GUIDES_ACL_PASSWORD: &str = "guide-password";
 
 impl RedisFactory {
     fn new(server: Server) -> Self {
@@ -33,6 +53,10 @@ impl RedisFactory {
 
     fn with_tls(server: Server) -> Self {
         Self::over(server, Transport::Tls)
+    }
+
+    fn under_the_guides_acl(server: Server) -> Self {
+        Self::over(server, Transport::GuidesAcl)
     }
 
     fn over(server: Server, transport: Transport) -> Self {
@@ -51,6 +75,26 @@ impl RedisFactory {
                 self.server
                     .start_tls(&pki, |names| pki.issue(&certificate_for(names)?), None)
                     .await
+            }
+            Transport::GuidesAcl => {
+                let mut running = self.server.start().await?;
+                let mut command = redis::cmd("ACL");
+                command
+                    .arg("SETUSER")
+                    .arg(GUIDES_ACL_USER)
+                    .arg("on")
+                    .arg(format!(">{GUIDES_ACL_PASSWORD}"))
+                    .arg(&GUIDES_ACL_RULE[..]);
+                let mut admin = redis::Client::open(running.url.as_str())?
+                    .get_multiplexed_async_connection()
+                    .await?;
+                command.query_async::<()>(&mut admin).await?;
+                running.url = running.url.replacen(
+                    "redis://",
+                    &format!("redis://{GUIDES_ACL_USER}:{GUIDES_ACL_PASSWORD}@"),
+                    1,
+                );
+                Ok(running)
             }
         }
     }
@@ -75,6 +119,10 @@ impl BackendFactory for RedisFactory {
         .await?;
         Ok(backend)
     }
+
+    async fn lose_call(&self, backend: &RedisBackend, call_id: &CallId) -> Result<(), BoxError> {
+        Ok(backend.lose_call(call_id).await?)
+    }
 }
 
 mod on_redis {
@@ -87,4 +135,12 @@ mod on_valkey {
 
 mod on_redis_over_tls {
     ostrel_backend::run_conformance!(super::RedisFactory::with_tls(super::Server::Redis));
+}
+
+/// The rule the guide recommends, which no other suite here runs: the whole suite as a user that may do nothing
+/// else.
+mod on_redis_under_the_guides_acl {
+    ostrel_backend::run_conformance!(super::RedisFactory::under_the_guides_acl(
+        super::Server::Redis
+    ));
 }

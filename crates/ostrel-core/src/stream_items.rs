@@ -5,6 +5,9 @@ use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
 use ostrel_registry::schema_validation::{PayloadError, PayloadSchema};
 use prost_reflect::DynamicMessage;
 
+use crate::call_log::CallLogContext;
+use crate::payload_log::{PayloadLine, log_payload, shown};
+
 /// What the policy of a stream says of one direction's items, and the schema they are of.
 #[derive(Debug, Clone)]
 pub struct ItemRules {
@@ -14,6 +17,13 @@ pub struct ItemRules {
     /// Whether the message's rules are checked beyond decoding it.
     pub validate: bool,
     pub schema: PayloadSchema,
+}
+
+impl ItemJudge {
+    /// The largest item the judged sender may send.
+    pub fn max_item_bytes(&self) -> u64 {
+        self.rules.max_item_bytes
+    }
 }
 
 impl PartialEq for ItemRules {
@@ -49,7 +59,21 @@ pub struct ItemJudge {
     rules: ItemRules,
     sender: Sender,
     taken: u64,
+    first_item_log: Option<FirstItemLog>,
 }
+
+/// Where the first item a judge takes is written to the log, for an op that logs payloads.
+#[derive(Debug, Clone)]
+struct FirstItemLog(CallLogContext);
+
+impl PartialEq for FirstItemLog {
+    /// A context is only the place a line is written in, so judges are told apart by their rules and counts.
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for FirstItemLog {}
 
 impl ItemJudge {
     /// A judge of the items `sender` sends, `taken` of which were counted already (the first item of a call is
@@ -59,7 +83,15 @@ impl ItemJudge {
             rules,
             sender,
             taken,
+            first_item_log: None,
         }
+    }
+
+    /// The judge, writing the first item it takes to the log in `context` as its plaintext shows it.
+    #[must_use]
+    pub fn logging_its_first_item(mut self, context: CallLogContext) -> Self {
+        self.first_item_log = Some(FirstItemLog(context));
+        self
     }
 
     /// Judges the next item: its size first, then its count, then its message, the cheapest check first. A
@@ -88,6 +120,17 @@ impl ItemJudge {
                 .map_err(|error| Violation::Invalid {
                     detail: error.to_string(),
                 })?;
+        }
+        if self.taken == 0
+            && let Some(FirstItemLog(context)) = &self.first_item_log
+        {
+            let line = match self.sender {
+                Sender::Caller => PayloadLine::FirstRequestItem,
+                Sender::Responder => PayloadLine::FirstResponseItem,
+            };
+            log_payload(context, line, payload.len(), || {
+                shown(&message, payload.len())
+            });
         }
         self.taken += 1;
         Ok(())

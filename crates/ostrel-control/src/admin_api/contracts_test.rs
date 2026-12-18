@@ -16,7 +16,7 @@ const PACKAGE: &str = "acme.orders.v1";
 const PATH: &str = "/api/v1/contracts";
 const DETAIL_PATH: &str = "/api/v1/contracts/acme.orders.v1";
 
-fn view() -> ContractView {
+pub(crate) fn view() -> ContractView {
     ContractView {
         package: PACKAGE.parse().unwrap(),
         revision: RevisionNumber::try_from(3).unwrap(),
@@ -24,6 +24,7 @@ fn view() -> ContractView {
         pushed_by: "orders-team".to_owned(),
         pushed_at: Ts::try_from(1_800_000_000_000_000).unwrap(),
         forced: true,
+        proto: None,
         ops: vec![
             ContractOp {
                 id: "acme.orders.v1.Orders/Create".parse().unwrap(),
@@ -247,4 +248,48 @@ async fn a_read_that_failed_answers_by_what_failed() {
         assert_eq!(answered, status);
         assert_eq!(body["detail"], detail_text);
     }
+}
+
+#[tokio::test]
+async fn the_detail_of_a_contract_carries_the_source_of_its_revision_when_it_has_one() {
+    let (app, _queries) = detail(|| {
+        Ok(Some(ContractView {
+            proto: Some("syntax = \"proto3\";\n\npackage acme.orders.v1;\n".to_owned()),
+            ..view()
+        }))
+    });
+
+    let (status, body) = get_json(app, DETAIL_PATH, &viewer_token()).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["proto"],
+        "syntax = \"proto3\";\n\npackage acme.orders.v1;\n"
+    );
+}
+
+#[tokio::test]
+async fn the_detail_of_a_contract_whose_source_is_not_rendered_has_no_proto_member() {
+    let (app, _queries) = detail(|| Ok(Some(view())));
+
+    let (_status, body) = get_json(app, DETAIL_PATH, &viewer_token()).await;
+
+    assert!(body.get("proto").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn the_list_of_contracts_never_carries_the_source() {
+    let (app, _queries) = listing(|| {
+        Ok(Paged {
+            items: vec![ContractView {
+                proto: Some("syntax = \"proto3\";\n".to_owned()),
+                ..view()
+            }],
+            next: None,
+        })
+    });
+
+    let (_status, body) = get_json(app, PATH, &viewer_token()).await;
+
+    assert!(body["items"][0].get("proto").is_none(), "{body}");
 }

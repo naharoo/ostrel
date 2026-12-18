@@ -7,20 +7,26 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 futures-core = { workspace = true }
 h2 = { workspace = true }
 http = { workspace = true }
+hyper = { workspace = true, features = ["client", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 opentelemetry = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
 prost-types = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
-rustls = { workspace = true }
+ring = { workspace = true }
+rustls = { workspace = true, features = ["ring"] }
+rustls-native-certs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
-tonic = { workspace = true, features = ["channel", "codegen", "tls-native-roots", "tls-ring"] }
+tokio = { workspace = true, features = ["fs", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { workspace = true }
+tonic = { workspace = true, features = ["codegen"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
@@ -32,8 +38,6 @@ prost = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "test-util", "time"] }
 ostrel-testkit = { path = "../ostrel-testkit", features = ["node"] }
 rcgen = { workspace = true }
-rustls = { workspace = true, features = ["ring"] }
-tokio-rustls = { workspace = true }
 tonic = { workspace = true, features = ["router", "server"] }
 tracing-subscriber = { workspace = true }
 

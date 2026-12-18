@@ -73,3 +73,23 @@ fn the_endpoint_paths_are_the_specified_ones() {
     );
     assert_eq!(JWKS_PATH, "/.well-known/jwks.json");
 }
+
+#[test]
+fn a_listener_serves_the_token_endpoint_at_its_scheme_and_bind_address() {
+    assert_eq!(
+        token_endpoint_url_of_listener(true, "10.0.0.5", 8443),
+        "https://10.0.0.5:8443/oauth2/token"
+    );
+    assert_eq!(
+        token_endpoint_url_of_listener(false, "localhost", 7777),
+        "http://localhost:7777/oauth2/token"
+    );
+}
+
+#[test]
+fn an_ipv6_bind_address_is_bracketed() {
+    assert_eq!(
+        token_endpoint_url_of_listener(true, "::1", 8443),
+        "https://[::1]:8443/oauth2/token"
+    );
+}

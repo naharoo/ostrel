@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
 use ostrel_config::ListenerKind;
@@ -162,18 +163,6 @@ pub trait PartyLink: BranchSink {
     fn drain_stream(&mut self) -> impl Future<Output = Drained> + Send;
 }
 
-/// What the departure of the caller of a streaming call is taken for. A drain of the node cuts the connections of
-/// every listener it serves once its grace is over, so a caller found gone while the node drains may be one the
-/// node cut, and every listener says so.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Departure {
-    /// The caller left whenever it did: the call is cancelled.
-    Cancels,
-    /// The caller left only if the node was not draining when it was found gone: the call is cancelled then, and
-    /// is the drain's to end otherwise.
-    CancelsUnlessDraining,
-}
-
 /// What the conversation of an accepted call reads and waits on, which the node owns.
 #[derive(Clone, Copy)]
 pub struct Seams<'a> {
@@ -181,7 +170,6 @@ pub struct Seams<'a> {
     pub waits: &'a Waits,
     pub drain: &'a DrainSignal,
     pub keepalive_interval: Duration,
-    pub departure: Departure,
     /// The kind of listener the party is connected through, which its cancels are audited under.
     pub surface: ListenerKind,
 }
@@ -207,7 +195,7 @@ pub async fn converse_until_settled<L: PartyLink>(
 
 impl Seams<'_> {
     fn departure_is_a_drain(&self) -> bool {
-        self.departure == Departure::CancelsUnlessDraining && self.drain.is_draining()
+        self.drain.is_draining()
     }
 }
 
@@ -246,17 +234,13 @@ async fn converse<L: PartyLink>(
         given: Given::of(branches),
         feed: Feed::of(progress),
     };
-    let watch = match open_watch_while_reading(seams, &attachment, &mut sent, link).await {
-        Ok(watch) => watch,
-        Err(over) => return over,
-    };
-    let mut watch = match &seams.waits.call_watch {
-        Some(call_watch) => {
-            watch.marked_while_subscribed(|| call_watch.for_instance(attachment.call_id()))
-        }
-        None => watch,
-    };
-    let mut poll_due = None;
+    let (watch, mut opening, first_poll) =
+        match open_watch_while_reading(seams, &attachment, &mut sent, link).await {
+            Ok(opening) => opening,
+            Err(over) => return over,
+        };
+    let mut watch = marked(seams, attachment.call_id(), watch);
+    let mut poll_due = opening.is_some().then(|| poll_wait.sleep(first_poll));
     let initial = stream_poll.forward(link, Cause::Woken);
     if let Open::No = initial.await {
         return Over::PartyLeft;
@@ -278,6 +262,20 @@ async fn converse<L: PartyLink>(
             () = stream_poll.due() => {
                 let due = stream_poll.forward(link, Cause::Due);
                 if let Open::No = due.await {
+                    return Over::PartyLeft;
+                }
+            }
+            opened = async {
+                match opening.as_mut() {
+                    Some(opening) => opening.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                opening = None;
+                watch = marked(seams, attachment.call_id(), opened);
+                poll_due = None;
+                let woken = stream_poll.forward(link, Cause::Woken);
+                if let Open::No = woken.await {
                     return Over::PartyLeft;
                 }
             }
@@ -332,28 +330,51 @@ async fn answer<L: PartyLink>(
 }
 
 /// Opens the watch of the call and reads it meanwhile, so the bound on opening a watch never delays an answer
-/// that is already there. How the conversation ended where the read ended it. The loop that follows reads once more, which
-/// closes the window between the first read and the open watch.
+/// that is already there. It answers when the first read has, with the watch if it opened by then and otherwise
+/// with the opening still to finish, and a call that is not over is not held for it: its poll reads it
+/// meanwhile, and the read the opening makes when it ends closes the window between the first read and the open
+/// watch. The third part is the wait the first read asked for.
 async fn open_watch_while_reading<L: PartyLink>(
     seams: Seams<'_>,
     attachment: &Attachment,
     sent: &mut Sent,
     link: &mut L,
-) -> Result<CallWatch, Over> {
-    let mut opening = std::pin::pin!((seams.calls.watch)(attachment.call_id()));
-    let mut reading = std::pin::pin!(read(seams, attachment, sent, link));
+) -> Result<
+    (
+        CallWatch,
+        Option<Pin<Box<dyn Future<Output = CallWatch> + Send>>>,
+        Duration,
+    ),
+    Over,
+> {
+    let mut opening = (seams.calls.watch)(attachment.call_id());
     let mut opened = None;
-    let mut first_read_done = false;
-    while opened.is_none() || !first_read_done {
+    let mut reading = std::pin::pin!(read(seams, attachment, sent, link));
+    loop {
         tokio::select! {
+            biased;
             watch = &mut opening, if opened.is_none() => opened = Some(watch),
-            read = &mut reading, if !first_read_done => match read {
-                Read::Over(over) => return Err(over),
-                Read::Again { .. } => first_read_done = true,
+            read = &mut reading => return match read {
+                Read::Over(over) => Err(over),
+                Read::Again { after } => Ok(match opened {
+                    Some(watch) => (watch, None, after),
+                    None => (
+                        CallWatch::unwatched(attachment.call_id()),
+                        Some(opening),
+                        after,
+                    ),
+                }),
             },
         }
     }
-    opened.ok_or(Over::Settled)
+}
+
+/// The watch with the mark the node counts open watches by, which only a watch that holds a subscription takes.
+fn marked(seams: Seams<'_>, call_id: CallId, watch: CallWatch) -> CallWatch {
+    match &seams.waits.call_watch {
+        Some(call_watch) => watch.marked_while_subscribed(|| call_watch.for_instance(call_id)),
+        None => watch,
+    }
 }
 
 /// What one read of the attachment's call left to do.
@@ -531,8 +552,8 @@ async fn send_progress<L: PartyLink>(
     }
 }
 
-/// Sends the branches in the order given, each marked as given once it was sent. Whether the party can still be
-/// reached.
+/// Sends the branches in the order given, each marked as given once it was sent, and says whether the party can
+/// still be reached.
 pub async fn send_branches<S: BranchSink>(
     given: &mut Given,
     branches: Vec<BranchResult>,
@@ -550,8 +571,10 @@ pub async fn send_branches<S: BranchSink>(
     Open::Yes
 }
 
-/// Cancels the streaming call whose caller left, unless the departure is the drain's. The node does it, so the
-/// cancel rule of the op, which an anonymous or scope-less caller no rule names, does not stand in its way.
+/// Cancels the streaming call whose caller left, unless the departure is the drain's: a drain of the node cuts the
+/// connections of every listener it serves once its grace is over, so a caller found gone while the node drains may
+/// be one the node cut. The node does it, so the cancel rule of the op, which an anonymous or scope-less caller
+/// no rule names, does not stand in its way.
 pub async fn cancel_departed_caller(seams: Seams<'_>, party: &Caller, call_id: CallId) {
     if seams.departure_is_a_drain() {
         return;

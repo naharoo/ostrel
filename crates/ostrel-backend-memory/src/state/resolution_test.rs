@@ -256,7 +256,10 @@ fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
 fn a_stream_end_resolution_of_an_unknown_call_is_stale() {
     let mut state = State::default();
 
-    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+    for reason in [
+        ResolveReason::StreamInterrupted { detail_code: None },
+        ResolveReason::StreamIdle,
+    ] {
         assert_eq!(
             state.resolve(&of_call(reason, CallId::generate(), Next::Final), ts(0)),
             Ok(Transition::Stale)
@@ -270,7 +273,10 @@ fn a_stream_end_resolution_takes_a_call_and_no_continuation_but_final() {
     let call_id = CallId::generate();
 
     for (reason, name) in [
-        (ResolveReason::StreamInterrupted, "StreamInterrupted"),
+        (
+            ResolveReason::StreamInterrupted { detail_code: None },
+            "StreamInterrupted",
+        ),
         (ResolveReason::StreamIdle, "StreamIdle"),
     ] {
         assert_eq!(
@@ -910,4 +916,41 @@ fn a_wait_expiry_takes_a_call_and_next_final() {
         })
     );
     assert_eq!(state_of(&state, &call.call_id), Some(CallState::Waiting));
+}
+
+#[test]
+fn a_stream_interruption_with_an_empty_detail_code_is_refused_before_its_call_is_looked_up() {
+    let mut state = State::default();
+
+    assert_eq!(
+        state.resolve(
+            &of_call(
+                ResolveReason::StreamInterrupted {
+                    detail_code: Some(String::new())
+                },
+                CallId::generate(),
+                Next::Final
+            ),
+            ts(0)
+        ),
+        Err(ResolveError::EmptyDetailCode)
+    );
+}
+
+#[test]
+fn a_stream_interruption_names_its_detail_code_in_the_outcome_it_decides() {
+    assert_eq!(
+        StreamEnd::Interrupted {
+            detail_code: Some("SEQ_GAP".to_owned())
+        }
+        .outcome()
+        .detail_code,
+        "SEQ_GAP"
+    );
+    assert_eq!(
+        StreamEnd::Interrupted { detail_code: None }
+            .outcome()
+            .detail_code,
+        ""
+    );
 }

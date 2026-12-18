@@ -53,6 +53,10 @@ pub(crate) struct StreamStart {
     /// The grant of `down` in items and in bytes.
     pub(crate) credits: u32,
     pub(crate) credit_bytes: u64,
+    /// The largest item the handler may send; the op's `max_item_bytes`.
+    pub(crate) max_item_bytes: u64,
+    /// How many items the handler may send in all, none for no limit.
+    pub(crate) max_items: Option<u64>,
 }
 
 /// Why the caller's items cannot be read on.
@@ -75,6 +79,13 @@ pub enum IncomingError {
 pub enum SendError {
     #[error(transparent)]
     Stopped(Cancelled),
+    /// The item is over the op's `max_item_bytes`: the node would end the call `RESPONDER_FAILED` for it, so it
+    /// is refused before it waits for credit or is written, and the handler may send a smaller one.
+    #[error("an item of {size} bytes is over the {limit} the op allows")]
+    ItemTooLarge { size: u64, limit: u64 },
+    /// The handler already sent the op's `max_items`.
+    #[error("the op allows {limit} items and all were sent")]
+    TooManyItems { limit: u64 },
 }
 
 /// A frame the Session owes the node for a streaming attempt.
@@ -94,6 +105,8 @@ struct State {
     half_closed: Option<u64>,
     violation: Option<IncomingError>,
     finished: bool,
+    max_item_bytes: u64,
+    max_items: Option<u64>,
 }
 
 /// What the handler of a streaming attempt and the Session share: the items each side owes the other and the
@@ -132,6 +145,8 @@ impl Port {
                 half_closed: None,
                 violation: None,
                 finished: false,
+                max_item_bytes: start.max_item_bytes,
+                max_items: start.max_items,
             }),
             changed: Notify::new(),
             wake,
@@ -258,6 +273,17 @@ impl Port {
             .until(|state, stop| {
                 if let Some(why) = stop {
                     return Some(Err(SendError::Stopped(why)));
+                }
+                if length > state.max_item_bytes {
+                    return Some(Err(SendError::ItemTooLarge {
+                        size: length,
+                        limit: state.max_item_bytes,
+                    }));
+                }
+                if let Some(limit) = state.max_items
+                    && state.next_seq > limit
+                {
+                    return Some(Err(SendError::TooManyItems { limit }));
                 }
                 if !state.credit.try_take(length) {
                     return None;

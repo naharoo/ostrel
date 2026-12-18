@@ -1,7 +1,7 @@
 //! The node, the frames and the clients the tests of the responder runtime are written with, so each test
 //! says only what it is about.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -115,7 +115,7 @@ pub(crate) fn billing_handlers(handlers: Vec<Handler>) -> Handlers {
 }
 
 pub(crate) fn identity(id: &str) -> Identity {
-    Identity::new(id.to_owned(), BTreeMap::new(), None)
+    Identity::new(id.to_owned(), BTreeMap::new(), HashMap::new())
 }
 
 /// What a handler of the call `CALL` is told about it.
@@ -125,6 +125,8 @@ pub(crate) fn details() -> CallDetails {
         deadline: at(DEADLINE),
         attempt_deadline: None,
         declared_errors: Vec::new(),
+        request_type: String::new(),
+        response_type: String::new(),
         idempotency_key: None,
         metadata: BTreeMap::new(),
         client: identity("billing-worker"),
@@ -461,7 +463,7 @@ impl FakeNode {
         let node = Arc::clone(self);
         let abandoned = Arc::clone(self);
         GatewayRpcs {
-            abandon: Arc::new(move || {
+            abandon: Arc::new(move |_failed| {
                 abandoned.abandons.fetch_add(1, Ordering::SeqCst);
             }),
             session: Arc::new(move |hello, token| {
@@ -598,6 +600,23 @@ pub(crate) fn client_of(node: &Arc<FakeNode>, tokens: TokenSource) -> Client {
         ReconnectBackoff::drawn_by(Arc::new(|window| window)),
         Time::runtime().with_wall(|| at(NOW)),
     )))
+}
+
+/// [`client_of`] waiting as `bounds` say.
+pub(crate) fn client_bounded(node: &Arc<FakeNode>, bounds: crate::bounds::Bounds) -> Client {
+    let credentials = Credentials::ClientSecret {
+        client_id: "billing-worker".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    };
+    Client::over(Arc::new(
+        Gateway::new(
+            node.rpcs(),
+            ClientTokens::new(credentials, issuing_tokens(), &Time::runtime()),
+            ReconnectBackoff::drawn_by(Arc::new(|window| window)),
+            Time::runtime().with_wall(|| at(NOW)),
+        )
+        .with_bounds(bounds),
+    ))
 }
 
 /// [`client_of`] whose timers read `time`, the renewal of its tokens among them.
@@ -959,6 +978,8 @@ pub(crate) fn stream_invoked(
             first_item_carried: kind != StreamKind::RequestStream && payload.is_some(),
             credits,
             credit_bytes,
+            max_item_bytes: u64::MAX,
+            max_items: None,
         }),
         ..invoked(call, number)
     }

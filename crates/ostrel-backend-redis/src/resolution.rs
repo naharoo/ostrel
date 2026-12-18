@@ -42,6 +42,8 @@ pub(crate) enum ResolveError {
     ReselectionTime(#[from] ostrel_backend::types::BeyondTimeRange),
     #[error("a violated stream ends REJECTED or RESPONDER_FAILED, not {code}")]
     NotAViolationOutcome { code: &'static str },
+    #[error("a stream interrupted with a detail code names it, and an empty one names nothing")]
+    EmptyDetailCode,
     #[error("a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not {code}")]
     NotAQueueExpiryOutcome { code: &'static str },
     #[error(transparent)]
@@ -58,6 +60,7 @@ impl From<ResolveError> for BackendError {
             | ResolveError::WrongContinuation { .. }
             | ResolveError::NotAQueueExpiryOutcome { .. }
             | ResolveError::NotAViolationOutcome { .. }
+            | ResolveError::EmptyDetailCode
             | ResolveError::ReselectedBranch { .. }
             | ResolveError::ReselectionTime(_)
             | ResolveError::Outcome(_)
@@ -393,10 +396,18 @@ impl Reason {
             } => Ok(Self::QueueReselected(group.clone(), *queue_expires_at)),
             ResolveReason::WaitExpired => Ok(Self::WaitExpired),
             ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
-            ResolveReason::StreamInterrupted => Ok(Self::StreamEnded(
-                StreamEnd::Interrupted,
-                StreamEnd::Interrupted.outcome(),
-            )),
+            ResolveReason::StreamInterrupted { detail_code } => {
+                if detail_code.as_deref() == Some("") {
+                    return Err(ResolveError::EmptyDetailCode);
+                }
+                Ok(Self::StreamEnded(
+                    StreamEnd::Interrupted,
+                    Outcome {
+                        detail_code: detail_code.clone().unwrap_or_default(),
+                        ..StreamEnd::Interrupted.outcome()
+                    },
+                ))
+            }
             ResolveReason::StreamIdle => Ok(Self::StreamEnded(
                 StreamEnd::Idle,
                 StreamEnd::Idle.outcome(),

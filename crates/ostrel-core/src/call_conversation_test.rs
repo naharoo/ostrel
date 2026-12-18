@@ -180,7 +180,7 @@ fn unused_calls() -> CallUseCases {
         grant_credits: Arc::new(|_, _, _| unreachable!("the conversation grants nothing")),
         read_stream: Arc::new(|_| unreachable!("the conversation reads no stream")),
         tell_credits: Arc::new(|_| unreachable!("the conversation tells no credits")),
-        interrupt_stream: Arc::new(|_| unreachable!("the conversation interrupts no stream")),
+        interrupt_stream: Arc::new(|_, _| unreachable!("the conversation interrupts no stream")),
         end_stream_violating: Arc::new(|_, _| unreachable!("the conversation ends no stream")),
         count_stream_item: Arc::new(|_, _| unreachable!("the conversation counts no item")),
     }
@@ -231,7 +231,6 @@ async fn converse_every(
             waits: &waits,
             drain: &drain.signal(),
             keepalive_interval,
-            departure: Departure::Cancels,
             surface: ListenerKind::Http,
         },
         &calling_client(),
@@ -539,12 +538,9 @@ async fn a_streaming_caller_that_leaves_has_its_call_cancelled_as_detached() {
     );
 }
 
-/// A streaming caller that leaves, whose conversation takes a departure as `departure` says, and the cancels asked
-/// of the node meanwhile.
-async fn streaming_caller_leaves(
-    departure: Departure,
-    draining: bool,
-) -> (CallId, Vec<(CallId, String, String)>) {
+/// A streaming caller that leaves while the node drains or does not, as `draining` says, and the cancels asked of
+/// the node meanwhile.
+async fn streaming_caller_leaves(draining: bool) -> (CallId, Vec<(CallId, String, String)>) {
     let call_id = CallId::generate();
     let cancelled = Arc::new(Mutex::new(Vec::new()));
     let mut calls = unused_calls();
@@ -570,7 +566,6 @@ async fn streaming_caller_leaves(
             waits: &waits,
             drain: &drain.signal(),
             keepalive_interval: KEEPALIVE,
-            departure,
             surface: ListenerKind::Grpc,
         },
         &calling_client(),
@@ -585,34 +580,15 @@ async fn streaming_caller_leaves(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_streaming_caller_that_leaves_a_draining_node_that_does_not_take_it_for_a_departure_leaves_its_call_running()
- {
-    let (_call_id, cancelled) =
-        streaming_caller_leaves(Departure::CancelsUnlessDraining, true).await;
+async fn a_streaming_caller_that_leaves_a_draining_node_leaves_its_call_running() {
+    let (_call_id, cancelled) = streaming_caller_leaves(true).await;
 
     assert_eq!(cancelled, Vec::new());
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_streaming_caller_that_leaves_a_node_that_is_not_draining_has_its_call_cancelled_whatever_the_departure_rule()
- {
-    let (call_id, cancelled) =
-        streaming_caller_leaves(Departure::CancelsUnlessDraining, false).await;
-
-    assert_eq!(
-        cancelled,
-        vec![(
-            call_id,
-            calling_client().client.id,
-            "CALLER_DETACHED".to_owned()
-        )]
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_streaming_caller_that_leaves_a_draining_node_whose_departure_always_cancels_has_its_call_cancelled()
- {
-    let (call_id, cancelled) = streaming_caller_leaves(Departure::Cancels, true).await;
+async fn a_streaming_caller_that_leaves_a_node_that_is_not_draining_has_its_call_cancelled() {
+    let (call_id, cancelled) = streaming_caller_leaves(false).await;
 
     assert_eq!(
         cancelled,
@@ -1070,7 +1046,7 @@ async fn a_streaming_caller_found_gone_after_the_node_ended_its_call_has_nothing
     .await;
 }
 
-async fn departed_caller_cancelled(departure: Departure, draining: bool) -> Vec<String> {
+async fn departed_caller_cancelled(draining: bool) -> Vec<String> {
     let call_id = CallId::generate();
     let cancelled = Arc::new(Mutex::new(Vec::new()));
     let mut calls = unused_calls();
@@ -1092,7 +1068,6 @@ async fn departed_caller_cancelled(departure: Departure, draining: bool) -> Vec<
             waits: &waits,
             drain: &drain.signal(),
             keepalive_interval: KEEPALIVE,
-            departure,
             surface: ListenerKind::Grpc,
         },
         &calling_client(),
@@ -1103,23 +1078,132 @@ async fn departed_caller_cancelled(departure: Departure, draining: bool) -> Vec<
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_departed_caller_found_while_the_node_drains_has_nothing_cancelled_unless_the_rule_always_cancels()
- {
-    assert_eq!(
-        departed_caller_cancelled(Departure::CancelsUnlessDraining, true).await,
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        departed_caller_cancelled(Departure::Cancels, true).await,
-        vec!["CALLER_DETACHED".to_owned()]
-    );
+async fn a_departed_caller_found_while_the_node_drains_has_nothing_cancelled() {
+    assert_eq!(departed_caller_cancelled(true).await, Vec::<String>::new());
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_departed_caller_found_while_the_node_does_not_drain_has_its_call_cancelled_as_detached()
 {
     assert_eq!(
-        departed_caller_cancelled(Departure::CancelsUnlessDraining, false).await,
+        departed_caller_cancelled(false).await,
         vec!["CALLER_DETACHED".to_owned()]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_ends_by_its_poll_is_answered_while_its_watch_is_still_opening() {
+    let call_id = CallId::generate();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll = polling_at(
+        vec![
+            Waiting::Poll {
+                after: Duration::from_secs(5),
+            },
+            Waiting::Answered(finished(Vec::new())),
+        ],
+        &reads,
+    );
+    calls.watch = Arc::new(|_| Box::pin(std::future::pending()));
+    let (mut link, events) = Link::new();
+    let started = tokio::time::Instant::now();
+
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        converse_every(
+            LONG * 2,
+            &calls,
+            &Drain::new(),
+            &mut link,
+            call_id,
+            (BranchFrames::Declined, ProgressFrames::Declined),
+        ),
+    )
+    .await
+    .expect("a call that is not over waits for its watch to open no longer than its poll");
+
+    assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_opens_late_reads_the_call_again_the_moment_it_opens() {
+    let call_id = CallId::generate();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll = polling_at(
+        vec![
+            Waiting::Poll { after: LONG },
+            Waiting::Answered(finished(Vec::new())),
+        ],
+        &reads,
+    );
+    calls.watch = Arc::new(|call_id| {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            CallWatch::unwatched(call_id)
+        })
+    });
+    let (mut link, events) = Link::new();
+    let started = tokio::time::Instant::now();
+
+    converse_every(
+        LONG * 2,
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
+    assert_eq!(reads.lock().unwrap().len(), 2);
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(2),
+        "the change between the first read and the open watch is read when the watch opens"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_opens_late_forwards_the_stream_of_the_call_the_moment_it_opens() {
+    let call_id = CallId::generate();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll = polling_at(
+        vec![
+            Waiting::Poll { after: LONG },
+            Waiting::Answered(finished(Vec::new())),
+        ],
+        &reads,
+    );
+    calls.watch = Arc::new(|call_id| {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            CallWatch::unwatched(call_id)
+        })
+    });
+    let (mut link, events) = Link::new();
+    link.streaming = true;
+    let started = tokio::time::Instant::now();
+
+    converse_every(
+        LONG * 2,
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
+    assert_eq!(
+        link.forwarded,
+        vec![Cause::Woken, Cause::Woken],
+        "an item written before the subscription was open is forwarded when it opens, as no wake will tell of it"
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
 }

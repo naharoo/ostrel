@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use bytes::Bytes;
@@ -15,6 +15,7 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use redis::AsyncCommands;
 
 use super::*;
+use crate::error::RedisBackendError;
 use crate::scripts::ScriptName;
 use crate::test_support::{CapturedLog, TestRedis, sample_call as sample_call_of_a_past_deadline};
 
@@ -351,7 +352,7 @@ async fn backends_with_different_prefixes_do_not_share_state() {
 }
 
 #[tokio::test]
-async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it() {
+async fn no_method_fails_as_not_implemented() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
     let implemented = [
@@ -399,25 +400,31 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "subscribe",
         "unsubscribe",
         "notify",
+        "put_dek",
+        "dek",
         "append_audit",
         "audit",
     ];
 
     let called = call_every_method(&backend).await;
 
-    for call in called
+    let not_implemented: Vec<&str> = called
         .iter()
-        .filter(|call| !implemented.contains(&call.method))
-    {
-        let error = call.result.as_ref().unwrap_err();
-        assert_eq!(
-            internal_source(error),
-            &RedisBackendError::NotImplemented {
-                method: call.method
-            }
-        );
-    }
-    assert_eq!(called.len() - implemented.len(), 2);
+        .filter_map(|call| {
+            let BackendError::Internal { source } = call.result.as_ref().err()? else {
+                return None;
+            };
+            let Some(RedisBackendError::NotImplemented { method }) =
+                source.downcast_ref::<RedisBackendError>()
+            else {
+                return None;
+            };
+            Some(*method)
+        })
+        .collect();
+
+    assert_eq!(not_implemented, Vec::<&str>::new());
+    assert_eq!(called.len(), implemented.len());
 }
 
 const ORDERS: &str = "acme.orders.v1";
@@ -562,7 +569,7 @@ async fn delete_contract_removes_every_revision_and_descriptor_set_but_keeps_the
         .unwrap();
 
     backend
-        .delete_contract(&orders(), Seq::from(1))
+        .delete_contract(&orders(), Seq::from(1), &BTreeSet::new())
         .await
         .unwrap();
 
@@ -910,7 +917,7 @@ async fn argument_errors_are_detailed() {
         .unwrap_err();
     let no_channels = backend.subscribe(&[]).await.err().unwrap();
     let unknown_contract = backend
-        .delete_contract(&orders(), Seq::ZERO)
+        .delete_contract(&orders(), Seq::ZERO, &BTreeSet::new())
         .await
         .unwrap_err();
 
@@ -959,6 +966,7 @@ async fn a_subscription_receives_what_the_scripts_publish() {
 
 fn to_default(queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
+        prefer: None,
         target: ostrel_backend::types::Target::Group {
             span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: ostrel_proto::identifiers::Branch::Unicast,
@@ -3813,6 +3821,7 @@ fn item(seq: u64, text: &'static str) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: Bytes::from_static(text.as_bytes()),
+        charged: u64::try_from(text.len()).expect("a test payload fits"),
     }
 }
 
@@ -3843,8 +3852,20 @@ async fn an_item_is_stored_under_the_id_0_and_its_seq_and_the_grant_and_counts_i
     assert_eq!(
         entries,
         vec![
-            ("0-1".to_owned(), vec![("p".to_owned(), b"one".to_vec())]),
-            ("0-2".to_owned(), vec![("p".to_owned(), b"two".to_vec())]),
+            (
+                "0-1".to_owned(),
+                vec![
+                    ("p".to_owned(), b"one".to_vec()),
+                    ("c".to_owned(), b"3".to_vec())
+                ]
+            ),
+            (
+                "0-2".to_owned(),
+                vec![
+                    ("p".to_owned(), b"two".to_vec()),
+                    ("c".to_owned(), b"3".to_vec())
+                ]
+            ),
             ("0-3".to_owned(), vec![("e".to_owned(), b"1".to_vec())]),
         ]
     );
@@ -3862,6 +3883,33 @@ async fn an_item_is_stored_under_the_id_0_and_its_seq_and_the_grant_and_counts_i
     assert_eq!(
         fields,
         ["3", "100", "3", "6", "1", "30000000"].map(|field| Some(field.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn an_entry_written_before_items_were_charged_is_read_as_charged_its_payload_length() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend.grant(&up(&call), 2, 100).await.unwrap();
+    let mut admin = redis.admin().await;
+    let stream = format!("{PREFIX}call:{}:s:up", call.call_id);
+    for (id, payload) in [("0-1", "one"), ("0-2", "three")] {
+        let added: String = redis::cmd("XADD")
+            .arg(&stream)
+            .arg(id)
+            .arg("p")
+            .arg(payload)
+            .query_async(&mut admin)
+            .await
+            .unwrap();
+        assert_eq!(added, id);
+    }
+
+    assert_eq!(
+        backend.read(&up(&call), 1, 10).await.unwrap(),
+        vec![item(1, "one"), item(2, "three")]
     );
 }
 

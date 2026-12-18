@@ -41,6 +41,7 @@ impl Dispatcher<'_> {
         )?;
         let queue_expires_at = call.wait_until().max(claimable_until);
         let spec = DispatchSpec {
+            prefer: None,
             target: Target::Broadcast {
                 branches: groups
                     .iter()

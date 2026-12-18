@@ -14,6 +14,7 @@ use ostrel_core::call_listing::{
     AttemptRecord, BranchRecord, CallRecord, CancelMark, CollectRule, DecidedOutcome,
     DispatchedAttempt, StoppingMark,
 };
+use ostrel_core::stream_view::{ChannelView, StreamView};
 use ostrel_proto::identifiers::{Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, Progress, TraceContext};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
@@ -23,6 +24,15 @@ use super::AdminApiState;
 use super::calls::{OutcomeBody, enum_name, state_name};
 use super::path;
 use super::response;
+
+fn is_stream(pattern: ExchangePattern) -> bool {
+    match pattern {
+        ExchangePattern::RequestStream
+        | ExchangePattern::StreamRequest
+        | ExchangePattern::Channel => true,
+        ExchangePattern::Unspecified | ExchangePattern::RequestResponse => false,
+    }
+}
 
 const NO_SUCH_CALL: &str = "no call has this id";
 
@@ -49,6 +59,9 @@ struct CallDetailBody {
     traceparent: String,
     caller_node: String,
     stop_grace_us: u64,
+    /// How long a streaming call may be idle before it ends; none for any other call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idle_timeout_us: Option<u64>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pinned_group: String,
     admitted_at_unix_us: i64,
@@ -69,6 +82,56 @@ struct CallDetailBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<OutcomeBody>,
     branches: Vec<BranchBody>,
+    /// Where a streaming call's channels stand; never an item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<StreamBody>,
+}
+
+#[derive(Serialize)]
+struct StreamBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    up: Option<ChannelBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    down: Option<ChannelBody>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChannelBody {
+    last_seq: u64,
+    bytes_sent: u64,
+    granted_seq: u64,
+    granted_bytes: u64,
+    half_closed: bool,
+}
+
+impl From<ChannelView> for ChannelBody {
+    fn from(view: ChannelView) -> Self {
+        let ChannelView {
+            last_seq,
+            bytes_sent,
+            granted_seq,
+            granted_bytes,
+            half_closed,
+        } = view;
+        Self {
+            last_seq,
+            bytes_sent,
+            granted_seq,
+            granted_bytes,
+            half_closed,
+        }
+    }
+}
+
+impl From<StreamView> for StreamBody {
+    fn from(view: StreamView) -> Self {
+        let StreamView { up, down } = view;
+        Self {
+            up: up.map(Into::into),
+            down: down.map(Into::into),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -357,7 +420,7 @@ impl From<CallRecord> for CallDetailBody {
             revision,
             content_hash,
             exchange_pattern,
-            policy: _,
+            policy,
             tenant,
             scope,
             client_id,
@@ -373,6 +436,7 @@ impl From<CallRecord> for CallDetailBody {
             pinned_group,
             first_item_carried: _,
             trace_user_attributes: _,
+            sealed_trace_user_attributes: _,
         } = init;
         let traceparent = trace.map_or_else(String::new, |trace| {
             let TraceContext {
@@ -402,6 +466,11 @@ impl From<CallRecord> for CallDetailBody {
             traceparent,
             caller_node,
             stop_grace_us: stop_grace_ms.saturating_mul(1000),
+            idle_timeout_us: policy
+                .and_then(|policy| policy.stream)
+                .map(|stream| stream.idle_timeout_ms)
+                .filter(|idle_timeout_ms| *idle_timeout_ms > 0)
+                .map(|idle_timeout_ms| idle_timeout_ms.saturating_mul(1000)),
             pinned_group,
             admitted_at_unix_us: admitted_at.unix_micros(),
             deadline_unix_us: deadline.unix_micros(),
@@ -414,6 +483,7 @@ impl From<CallRecord> for CallDetailBody {
             decided: decided_outcome.map(Into::into),
             outcome: outcome.map(Into::into),
             branches: branches.into_iter().map(Into::into).collect(),
+            stream: None,
         }
     }
 }
@@ -426,7 +496,18 @@ pub(super) async fn call_detail(state: &AdminApiState, request: Request) -> Resp
         return response::missing(NO_SUCH_CALL).into_response();
     };
     match state.reads.call.read(id).await {
-        Ok(Some(record)) => Json(CallDetailBody::from(record)).into_response(),
+        Ok(Some(record)) => {
+            let pattern = ExchangePattern::try_from(record.init.exchange_pattern)
+                .unwrap_or(ExchangePattern::Unspecified);
+            let mut body = CallDetailBody::from(record);
+            if is_stream(pattern) {
+                match state.reads.streams.read((id, pattern)).await {
+                    Ok(view) => body.stream = view.map(Into::into),
+                    Err(error) => return response::read_problem(&error).into_response(),
+                }
+            }
+            Json(body).into_response()
+        }
         Ok(None) => response::missing(NO_SUCH_CALL).into_response(),
         Err(error) => response::read_problem(&error).into_response(),
     }

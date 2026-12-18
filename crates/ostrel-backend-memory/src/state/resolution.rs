@@ -42,6 +42,8 @@ pub(crate) enum ResolveError {
     ReselectionTime(#[from] ostrel_backend::types::BeyondTimeRange),
     #[error("a violated stream ends REJECTED or RESPONDER_FAILED, not {code}")]
     NotAViolationOutcome { code: &'static str },
+    #[error("a stream interrupted with a detail code names it, and an empty one names nothing")]
+    EmptyDetailCode,
     #[error("a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not {code}")]
     NotAQueueExpiryOutcome { code: &'static str },
     #[error(transparent)]
@@ -59,6 +61,7 @@ impl From<ResolveError> for BackendError {
             | ResolveError::WrongContinuation { .. }
             | ResolveError::NotAQueueExpiryOutcome { .. }
             | ResolveError::NotAViolationOutcome { .. }
+            | ResolveError::EmptyDetailCode
             | ResolveError::ReselectedBranch { .. }
             | ResolveError::Reselection(_)
             | ResolveError::ReselectionTime(_)
@@ -90,7 +93,7 @@ pub(crate) enum StreamEnd {
     /// No item for the idle timeout of the call's policy.
     Idle,
     /// A node under either side died or drained, or the Session carrying the stream dropped.
-    Interrupted,
+    Interrupted { detail_code: Option<String> },
     /// An item broke the stream's policy, which the core ended with this outcome.
     Violated(Outcome),
 }
@@ -103,8 +106,9 @@ impl StreamEnd {
                 detail_code: IDLE_TIMEOUT.to_owned(),
                 ..Outcome::default()
             },
-            Self::Interrupted => Outcome {
+            Self::Interrupted { detail_code } => Outcome {
                 code: OutcomeCode::StreamInterrupted.into(),
+                detail_code: detail_code.clone().unwrap_or_default(),
                 ..Outcome::default()
             },
             Self::Violated(outcome) => outcome.clone(),
@@ -114,7 +118,7 @@ impl StreamEnd {
     fn stop_reason(&self) -> &'static str {
         match self {
             Self::Idle => IDLE_TIMEOUT,
-            Self::Interrupted => OutcomeCode::StreamInterrupted.as_str_name(),
+            Self::Interrupted { .. } => OutcomeCode::StreamInterrupted.as_str_name(),
             Self::Violated(outcome) => outcome.code().as_str_name(),
         }
     }
@@ -195,7 +199,7 @@ impl State {
     ) -> Result<Transition, ResolveError> {
         let reason = match end {
             StreamEnd::Idle => "StreamIdle",
-            StreamEnd::Interrupted => "StreamInterrupted",
+            StreamEnd::Interrupted { .. } => "StreamInterrupted",
             StreamEnd::Violated(_) => "StreamViolated",
         };
         let entry = call_entry(ExpiryKind::StreamIdle, call_id);
@@ -282,7 +286,14 @@ fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
         } => Ok(Reason::QueueReselected(group.clone(), *queue_expires_at)),
         ResolveReason::WaitExpired => Ok(Reason::WaitExpired),
         ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
-        ResolveReason::StreamInterrupted => Ok(Reason::StreamEnded(StreamEnd::Interrupted)),
+        ResolveReason::StreamInterrupted { detail_code } => {
+            if detail_code.as_deref() == Some("") {
+                return Err(ResolveError::EmptyDetailCode);
+            }
+            Ok(Reason::StreamEnded(StreamEnd::Interrupted {
+                detail_code: detail_code.clone(),
+            }))
+        }
         ResolveReason::StreamIdle => Ok(Reason::StreamEnded(StreamEnd::Idle)),
         ResolveReason::StreamViolated { outcome } => {
             let code = decided(outcome)?.code();
@@ -309,7 +320,7 @@ impl Reason {
             Self::QueueReselected(..) => "QueueReselected",
             Self::WaitExpired => "WaitExpired",
             Self::StreamEnded(StreamEnd::Idle) => "StreamIdle",
-            Self::StreamEnded(StreamEnd::Interrupted) => "StreamInterrupted",
+            Self::StreamEnded(StreamEnd::Interrupted { .. }) => "StreamInterrupted",
             Self::StreamEnded(StreamEnd::Violated(_)) => "StreamViolated",
         }
     }

@@ -4,13 +4,16 @@ use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::auth_failures::AuthFailureReason;
 use ostrel_core::capabilities::{Party, StreamsCapability, StreamsNotListed};
+use ostrel_core::quotas::definition::QuotaTerms;
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use serde_json::json;
 
+use crate::http_calls_support::{Gate, answer_of};
 use crate::negotiation::ResponseForm;
 use crate::route::Route;
 use crate::test_support::{
-    MAX_BODY, Node, SITE, access_token, header, json_of, request, send, streamed,
+    BODY_READ_TIMEOUT, MAX_BODY, Node, SITE, access_token, header, json_of, request, send,
+    stalled_after, streamed,
 };
 
 const CREATE: &str = "/v1/ops/acme.orders.v1.Orders/Create";
@@ -661,6 +664,75 @@ async fn a_body_that_outgrows_the_limit_as_it_arrives_is_413_on_every_route_that
 }
 
 #[tokio::test]
+async fn a_body_that_stalls_is_400_saying_it_did_not_arrive_in_time_on_every_route_that_reads_one()
+{
+    let gate = Gate::default();
+    let node = Node::default().with_body_read_on(gate.wait());
+    let token = bearer().await;
+    let router = node.router(true, false);
+    for (asked, path) in [CREATE, "/v1/calls/c_1:cancel"].into_iter().enumerate() {
+        let request = stalled_after(path, &[("authorization", &token)], vec![b"{\"sku\":"]);
+        let router = router.clone();
+        let sent = tokio::spawn(async move { send(&router, request).await });
+
+        gate.asked(asked + 1).await;
+        assert_eq!(gate.durations(), vec![BODY_READ_TIMEOUT; asked + 1]);
+        gate.end(asked);
+        let response = answer_of(sent).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let document = json_of(response).await;
+        assert_eq!(
+            document["detail"],
+            json!("the request body did not arrive within the body read timeout of the listener"),
+            "{path}"
+        );
+        assert_eq!(
+            document["outcome"]["rejectReason"],
+            json!("INVALID_ARGUMENT")
+        );
+    }
+
+    let asked = node.asked();
+    assert_eq!(asked.admitted.len(), 0);
+    assert_eq!(asked.resources.len(), 0);
+}
+
+#[tokio::test]
+async fn a_body_that_arrives_whole_is_read_under_one_body_read_timeout_which_is_not_spent() {
+    let gate = Gate::default();
+    let node = Node::default().with_body_read_on(gate.wait());
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(gate.durations(), vec![BODY_READ_TIMEOUT]);
+    gate.dropped(1).await;
+    assert_eq!(node.asked().admitted.len(), 1);
+}
+
+#[tokio::test]
+async fn a_request_refused_before_its_body_is_read_waits_for_no_body() {
+    let gate = Gate::default();
+    let node = Node::default().with_body_read_on(gate.wait());
+
+    let unknown = send(
+        &node.router(true, false),
+        request(Method::POST, "/v1/nothing", &[], b"{}"),
+    )
+    .await;
+    let unauthenticated = send(
+        &node.router(true, false),
+        request(Method::POST, CREATE, &[], b"{}"),
+    )
+    .await;
+
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(gate.durations(), Vec::<std::time::Duration>::new());
+}
+
+#[tokio::test]
 async fn a_refusal_of_the_admission_is_told_by_the_one_status_table() {
     let cases = [
         (
@@ -673,6 +745,7 @@ async fn a_refusal_of_the_admission_is_told_by_the_one_status_table() {
             AdmissionError::Throttled {
                 quota: "per-sku".to_owned(),
                 retry_after: std::time::Duration::from_millis(1_500),
+                terms: None,
             },
             429,
             "THROTTLED",
@@ -689,16 +762,86 @@ async fn a_refusal_of_the_admission_is_told_by_the_one_status_table() {
     }
 }
 
-#[tokio::test]
-async fn a_throttled_call_says_when_to_retry() {
-    let node = Node::default().programmed(Err(AdmissionError::Throttled {
+fn throttled_by(terms: Option<QuotaTerms>) -> AdmissionError {
+    AdmissionError::Throttled {
         quota: "per-sku".to_owned(),
         retry_after: std::time::Duration::from_millis(1_500),
-    }));
+        terms,
+    }
+}
+
+#[tokio::test]
+async fn a_throttled_call_says_when_to_retry() {
+    let node = Node::default().programmed(Err(throttled_by(None)));
 
     let response = call(&node, &[], b"{}").await;
 
     assert_eq!(header(&response, "retry-after").as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn a_call_throttled_by_a_rate_quota_carries_its_policy_and_what_is_left_of_it() {
+    let node = Node::default().programmed(Err(throttled_by(Some(QuotaTerms::Rate {
+        rate_per_second: 2.0,
+        burst: 10,
+    }))));
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(response.status().as_u16(), 429);
+    assert_eq!(
+        header(&response, "ratelimit-policy").as_deref(),
+        Some("\"per-sku\";q=10;w=5")
+    );
+    assert_eq!(
+        header(&response, "ratelimit").as_deref(),
+        Some("\"per-sku\";a=0;w=2")
+    );
+}
+
+#[tokio::test]
+async fn a_window_under_a_second_is_told_as_one_second() {
+    let node = Node::default().programmed(Err(throttled_by(Some(QuotaTerms::Rate {
+        rate_per_second: 10.0,
+        burst: 1,
+    }))));
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(
+        header(&response, "ratelimit-policy").as_deref(),
+        Some("\"per-sku\";q=1;w=1")
+    );
+}
+
+#[tokio::test]
+async fn a_call_throttled_by_a_concurrency_quota_carries_its_limit_and_no_window() {
+    let node = Node::default().programmed(Err(throttled_by(Some(QuotaTerms::Concurrency {
+        max_in_flight: 4,
+    }))));
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(
+        header(&response, "ratelimit-policy").as_deref(),
+        Some("\"per-sku\";q=4")
+    );
+    assert_eq!(
+        header(&response, "ratelimit").as_deref(),
+        Some("\"per-sku\";a=0;w=2")
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_names_no_quota_carries_no_ratelimit_header() {
+    for refused in [throttled_by(None), AdmissionError::Unavailable] {
+        let node = Node::default().programmed(Err(refused));
+
+        let response = call(&node, &[], b"{}").await;
+
+        assert_eq!(header(&response, "ratelimit-policy"), None);
+        assert_eq!(header(&response, "ratelimit"), None);
+    }
 }
 
 #[tokio::test]

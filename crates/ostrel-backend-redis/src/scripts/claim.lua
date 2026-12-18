@@ -82,6 +82,26 @@ local registration = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_a
 local claimer_group = registration[3]
 local running = {}
 
+-- Whether the invocation prefers labels the claimer's registration does not carry and is younger than the wait it
+-- keeps such a claimer from it.
+local claimer_labels
+local function is_deferred(invocation)
+  local wanted = invocation[8]
+  if not wanted or wanted == '' then
+    return false
+  end
+  if claimer_labels == nil then
+    claimer_labels = cjson.decode(registration[5])
+  end
+  local list = cjson.decode(wanted)
+  for i = 1, #list, 2 do
+    if claimer_labels[list[i]] ~= list[i + 1] then
+      return now < tonumber(invocation[6]) + tonumber(invocation[9])
+    end
+  end
+  return false
+end
+
 -- The attempts of `op` that run in the claimer's group.
 local function running_of(op)
   if running[op] == nil then
@@ -226,7 +246,7 @@ local function claimable_head(op, queue_group)
       return nil
     end
     local invocation = redis.call('HMGET', keys.inv(entry[1]), 'call_id', 'branch', 'attempt', 'expires_at', 'avoid_session',
-      'enqueued_at', 'allowed_groups')
+      'enqueued_at', 'allowed_groups', 'prefer_labels', 'prefer_wait')
     if is_stale(invocation) then
       if not pass(scan, entry) then
         return nil
@@ -234,13 +254,14 @@ local function claimable_head(op, queue_group)
       drop(queue, entry[1], invocation)
       scan.pos = scan.pos - 1
     elseif tonumber(invocation[4]) > now and not is_avoided(invocation) and is_allowed(invocation[7])
-      and has_room(op, invocation[1]) then
+      and not is_deferred(invocation) and has_room(op, invocation[1]) then
       head = {queue = queue, inv_id = entry[1], score = entry[2], enqueued_at = tonumber(entry[2]),
         call_id = invocation[1], branch = invocation[2], attempt = tonumber(invocation[3]), op = op}
       scan.head = head
       return head
     else
-      if tonumber(invocation[4]) > now and is_avoided(invocation) and is_allowed(invocation[7]) then
+      if tonumber(invocation[4]) > now and is_allowed(invocation[7])
+        and (is_avoided(invocation) or is_deferred(invocation)) then
         kept_from_the_session = true
       end
       if not pass(scan, entry) then

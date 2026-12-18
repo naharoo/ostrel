@@ -108,6 +108,7 @@ impl State {
             ops: &registration.ops,
             group,
             session: &claimer.request.session_id,
+            labels: &registration.labels,
             now,
         };
         let mut sweep = Sweep::begin(start);

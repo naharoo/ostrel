@@ -95,6 +95,8 @@ message GroupSelection {
   Mode mode = 1;
   repeated string preferred = 2;
   optional string target = 3;
+  map<string, string> prefer_instance_labels = 4;
+  optional string prefer_instance_wait = 5;
 }
 
 message Collect {

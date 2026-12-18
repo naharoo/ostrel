@@ -9,7 +9,7 @@ use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished};
 use ostrel_core::call_conversation::{
-    BranchFrames, Departure, Given, Open, PartyLink, ProgressFrames, Seams, cancel_departed_caller,
+    BranchFrames, Given, Open, PartyLink, ProgressFrames, Seams, cancel_departed_caller,
     converse_until_settled, send_branches,
 };
 use ostrel_core::call_log::CallLogContext;
@@ -26,11 +26,11 @@ use tracing::{Instrument as _, Span};
 
 use crate::call_document::instant;
 use crate::call_resource::unknown_call;
-use crate::edge::refusal;
+use crate::edge::{EventStreamSlot, refusal};
 use crate::event_link::EventLink;
 use crate::http_calls::{HttpCalls, TellingOf};
 use crate::negotiation::accepts_event_stream;
-use crate::sse::{SseEvent, sse_channel};
+use crate::sse::{SseEvent, sse_channel_holding};
 use crate::status::{DEPRECATION, ProblemExtras, problem, set_call_id_header};
 
 /// What a followed call starts from.
@@ -41,6 +41,14 @@ enum Start {
     Expired(Outcome),
     /// The call goes on: it is followed until it ends.
     Going { attachment: Attachment },
+}
+
+/// What the response of a followed call holds for as long as it is open.
+struct Holds {
+    /// The stream of items a request-stream caller sends, which the followed call reads.
+    stream: Option<CallerStream>,
+    /// The event stream the party of the request holds open.
+    slot: Option<EventStreamSlot>,
 }
 
 /// The role a followed call's party converses in. Nothing a party sends over an event stream asks the node to
@@ -56,6 +64,7 @@ impl HttpCalls {
         caller: Caller,
         call_id: &str,
         headers: &HeaderMap,
+        slot: Option<EventStreamSlot>,
     ) -> Response {
         if !accepts_event_stream(headers) {
             return refusal(
@@ -89,7 +98,14 @@ impl HttpCalls {
             None => context,
         }
         .span();
-        self.follow(caller, call_id, telling, start, None, span)
+        self.follow(
+            caller,
+            call_id,
+            telling,
+            start,
+            Holds { stream: None, slot },
+            span,
+        )
     }
 
     /// An invoke that asked for an event stream, whose call was admitted: its `accepted` event, then what
@@ -99,6 +115,7 @@ impl HttpCalls {
         caller: Caller,
         admitted: &AdmittedCall,
         span: Span,
+        slot: Option<EventStreamSlot>,
     ) -> Response {
         let telling = self
             .read_telling(TellingOf::Op {
@@ -114,7 +131,10 @@ impl HttpCalls {
             Start::Going {
                 attachment: Attachment::of_caller(admitted),
             },
-            CallerStream::of(admitted),
+            Holds {
+                stream: CallerStream::of(admitted),
+                slot,
+            },
             span,
         )
     }
@@ -127,10 +147,11 @@ impl HttpCalls {
         call_id: CallId,
         telling: Option<CallTelling>,
         start: Start,
-        stream: Option<CallerStream>,
+        holds: Holds,
         span: Span,
     ) -> Response {
-        let (writer, body) = sse_channel();
+        let Holds { stream, slot } = holds;
+        let (writer, body) = sse_channel_holding(slot);
         let mut response = Response::new(body);
         let headers = response.headers_mut();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
@@ -171,7 +192,6 @@ impl HttpCalls {
                     waits: &waits,
                     drain: &self.drain,
                     keepalive_interval: self.settings.sse_keepalive_interval,
-                    departure: Departure::CancelsUnlessDraining,
                     surface: ListenerKind::Http,
                 };
                 let accepted = json!({

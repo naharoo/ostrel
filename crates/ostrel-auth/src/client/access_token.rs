@@ -243,6 +243,7 @@ impl AccessTokens {
             issuer: &self.settings.issuer,
             audience: &self.settings.audience,
             clock_skew: ACCESS_TOKEN_CLOCK_SKEW,
+            issued_at_leeway: Duration::ZERO,
         }
         .check(&verified.claims, now)?;
         let client_id =

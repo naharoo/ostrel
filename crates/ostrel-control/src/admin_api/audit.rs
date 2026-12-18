@@ -1,5 +1,6 @@
 //! The audit records of the control port's contract endpoints, written through the node's audit log.
 
+use axum::http::HeaderMap;
 use ostrel_config::OPERATOR_BY_PREFIX;
 use ostrel_core::audit::{
     AuditAction, AuditActor, AuditEntry, AuditLog, AuditOutcome, AuditStorage,
@@ -7,7 +8,7 @@ use ostrel_core::audit::{
 
 use super::WriteError;
 
-const SURFACE: &str = "admin_api";
+pub(super) const SURFACE: &str = "admin_api";
 
 /// What a record of a write that names no single thing names as its target.
 const BULK_TARGET: &str = "calls";
@@ -19,6 +20,56 @@ pub(super) struct Actor {
     pub ip: Option<String>,
     /// Whether a token named the subject; a request nobody verified has its record stored once per peer.
     pub verified: bool,
+    /// The trace the request belongs to, which its records take unless they are about a call that has its own.
+    pub trace: Trace,
+    /// The surface the request came through: `admin_api` over the wire, `ui` asked in process by the UI.
+    pub surface: &'static str,
+}
+
+/// The trace and span a request's `traceparent` names, or empty ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Trace {
+    pub trace_id: String,
+    pub span_id: String,
+}
+
+impl Trace {
+    /// Reads W3C Trace Context's `traceparent`: `version-trace_id-parent_id-flags` in lower-case hex, the ids
+    /// not all zero, version `ff` never, and version `00` with no field after the four. A header that is not
+    /// one, or that is sent more than once, names no trace.
+    pub(crate) fn of(headers: &HeaderMap) -> Self {
+        let mut values = headers.get_all("traceparent").iter();
+        let (Some(value), None) = (values.next(), values.next()) else {
+            return Self::default();
+        };
+        let Ok(text) = value.to_str() else {
+            return Self::default();
+        };
+        let fields: Vec<&str> = text.split('-').collect();
+        let well_formed = |field: &str, length: usize| {
+            field.len() == length
+                && field
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        };
+        let [version, trace_id, span_id, flags, rest @ ..] = fields.as_slice() else {
+            return Self::default();
+        };
+        let version_ok =
+            well_formed(version, 2) && *version != "ff" && (*version != "00" || rest.is_empty());
+        let ids_ok = well_formed(trace_id, 32)
+            && well_formed(span_id, 16)
+            && trace_id.bytes().any(|byte| byte != b'0')
+            && span_id.bytes().any(|byte| byte != b'0');
+        if version_ok && ids_ok && well_formed(flags, 2) {
+            Self {
+                trace_id: (*trace_id).to_owned(),
+                span_id: (*span_id).to_owned(),
+            }
+        } else {
+            Self::default()
+        }
+    }
 }
 
 impl Actor {
@@ -30,11 +81,13 @@ impl Actor {
 
     /// The actor of a request refused before its token named a subject. No subject is known, so the peer's
     /// address alone identifies it and the audit record carries an empty subject.
-    pub(super) fn unauthenticated(ip: Option<String>) -> Self {
+    pub(super) fn unauthenticated(ip: Option<String>, trace: Trace, surface: &'static str) -> Self {
         Self {
             subject: String::new(),
             ip,
             verified: false,
+            trace,
+            surface,
         }
     }
 }
@@ -188,6 +241,41 @@ pub(super) fn record_bulk_cancel_refused(log: &AuditLog, actor: &Actor, details:
     );
 }
 
+/// Records a payload an admin was shown. The record names the part and never the payload.
+pub(super) fn record_payload_viewed(log: &AuditLog, actor: &Actor, target: &str, part: &str) {
+    record_named(
+        log,
+        AuditAction::PayloadViewed,
+        AuditOutcome::Accepted,
+        actor,
+        target,
+        vec![("part", part.to_owned())],
+    );
+}
+
+/// Records a view of a payload that was refused or could not be made, with the part when the request named one.
+pub(super) fn record_payload_view_refused(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    part: Option<&str>,
+    detail: &str,
+) {
+    let mut details = Vec::new();
+    if let Some(part) = part {
+        details.push(("part", part.to_owned()));
+    }
+    details.push(("detail", detail.to_owned()));
+    record_named(
+        log,
+        AuditAction::PayloadViewed,
+        AuditOutcome::Denied,
+        actor,
+        target,
+        details,
+    );
+}
+
 /// Records a registration an operator removed.
 pub(super) fn record_registration_removed(
     log: &AuditLog,
@@ -298,6 +386,18 @@ fn record(
     );
 }
 
+/// Records an action with named details, for the callers outside this module.
+pub(super) fn record_named_public(
+    log: &AuditLog,
+    action: AuditAction,
+    outcome: AuditOutcome,
+    actor: &Actor,
+    target: &str,
+    details: Vec<(&'static str, String)>,
+) {
+    record_named(log, action, outcome, actor, target, details);
+}
+
 fn record_named(
     log: &AuditLog,
     action: AuditAction,
@@ -321,7 +421,7 @@ fn record_in_trace(
     log.record(AuditEntry {
         action,
         actor: AuditActor {
-            surface: SURFACE.to_owned(),
+            surface: actor.surface.to_owned(),
             subject: actor.subject.clone(),
             client_id: String::new(),
             ip: actor.ip.clone().unwrap_or_default(),
@@ -329,8 +429,16 @@ fn record_in_trace(
         target: target.to_owned(),
         details,
         outcome,
-        trace_id: trace_id.to_owned(),
-        span_id: span_id.to_owned(),
+        trace_id: if trace_id.is_empty() {
+            actor.trace.trace_id.clone()
+        } else {
+            trace_id.to_owned()
+        },
+        span_id: if trace_id.is_empty() {
+            actor.trace.span_id.clone()
+        } else {
+            span_id.to_owned()
+        },
         storage: if actor.verified {
             AuditStorage::Always
         } else {

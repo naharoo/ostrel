@@ -14,14 +14,17 @@ mod housekeeping_tasks_test;
 mod http_edge;
 mod key_sets;
 mod kind_tasks;
+mod mcp_mount;
 pub mod metered_backend;
 mod node_started;
 pub mod ops_port;
+mod payload_seal;
 pub mod readiness;
 pub mod serving;
 mod start;
 mod startup;
 pub mod tls;
+mod ui_mount;
 pub mod use_cases;
 mod wall_clock;
 mod writes_end;
@@ -29,17 +32,21 @@ mod writes_end;
 use std::future::Future;
 use std::io::Write;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
-use kind_tasks::{KindLoop, run_kinds};
+use kind_tasks::{KindLoop, KindsReport, run_kinds};
 use ostrel_auth::cel::CelCompiler;
-use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
+use ostrel_auth::client::{
+    AuthorizationServerMetadata, JwksWarmup, TrustedProxies, token_endpoint_url_of_listener,
+};
 use ostrel_backend::types::{NodeCounts, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{
     BackendKind, CanonicalConfig, CanonicalConfigError, Cidr, ClientAuthConfig, ClusterConfig,
     ListenerConfig, ListenerKind, SecretSource,
 };
+use ostrel_control::ClientSource;
 use ostrel_control::admin_api::{WriteTasks, login_route};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
@@ -54,6 +61,7 @@ use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::drain::Drain;
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::metrics::{BuildInfo, Metrics};
+use ostrel_core::payload_seal::LateSeal;
 
 /// The `listener` label of the connections of the control port, which is no data Listener and has no name.
 const CONTROL_LISTENER: &str = "control";
@@ -76,11 +84,12 @@ use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Housekeeping, Stopper, StreamsEnd, Switch, drain};
 use self::draws::Draws;
-use self::edge_waits::edge_waits;
+use self::edge_waits::{body_read_wait, edge_waits};
 use self::embedding::Port;
-use self::http_edge::{HttpParts, http_routes};
+use self::http_edge::{HttpParts, http_routes, token_body_read_timeout};
 use self::key_sets::warmed_key_sets;
 use self::metered_backend::MeteredBackend;
+use self::payload_seal::{PayloadSealUnavailable, payload_seal};
 use self::readiness::{Readiness, ReadinessCheck};
 use self::serving::{
     BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, Transport, serve_port,
@@ -114,12 +123,20 @@ pub enum StartupAbort {
     Layout(#[from] LayoutCheckError),
     #[error("the backend cannot be read: {0}")]
     BackendUnreadable(#[from] BackendError),
+    #[error(
+        "the node drained and ends: its housekeeping loop {kind} was given up, and nothing else repairs it"
+    )]
+    HousekeepingGivenUp { kind: String },
     #[error("registry.ownership: {0}")]
     Ownership(#[from] OwnershipRuleError),
+    #[error("{0}")]
+    PayloadSeal(#[from] PayloadSealUnavailable),
     #[error("{0}")]
     Bind(#[from] BindFailed),
     #[error("{0}")]
     Listen(#[from] ListenFailed),
+    #[error("{0}")]
+    Ui(#[from] ui_mount::UiMountError),
     #[error("{0}")]
     Dev(#[from] DevRefused),
     #[error("{0}")]
@@ -227,18 +244,19 @@ async fn starting(
 
     let checked = start.config(secrets)?;
     let users = Arc::new(start.user_auth(checked.user_tokens, start.local_clock()));
-    let warmup = JwksWarmup::new(warmed_key_sets(
-        &checked.federation,
-        checked.control.as_ref(),
-        &users,
-    ));
+    let mut warmed = warmed_key_sets(&checked.federation, checked.control.as_ref(), &users);
     let config = checked.config;
-    let canonical_config = Arc::new(CanonicalConfig::of(&config)?);
     let served_listeners: Vec<ListenerConfig> = config.listeners.clone();
     let tls_acceptors = tls::acceptors(&served_listeners)?;
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
+    warmed.extend(client.iter().flat_map(ClientAuthentication::warmup_targets));
+    let loaded_clients = client
+        .as_ref()
+        .map_or_else(Default::default, ClientAuthentication::client_digests);
+    let canonical_config = Arc::new(CanonicalConfig::of_with_clients(&config, &loaded_clients)?);
+    let warmup = JwksWarmup::new(warmed);
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start
@@ -282,16 +300,34 @@ async fn starting(
     );
     let sampling = spans.sampling();
     let measured = MeteredBackend::new(unmeasured, clock, Arc::clone(&metrics));
-    let measured = measured.describing_ends_of(&spans, span_detail.clone());
+    let late_seal = LateSeal::default();
+    let measured = match spans.ended(span_detail.clone()) {
+        Some(ended) => measured.describing_ends_by(ended.opening_by(late_seal.clone())),
+        None => measured,
+    };
     let backend: &'static dyn Backend = Box::leak(Box::new(measured));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));
+    let seal = Arc::new(
+        payload_seal(
+            &config,
+            secrets,
+            backend,
+            clock,
+            Arc::clone(&audit),
+            &metrics,
+        )
+        .await?,
+    );
+    late_seal.set(Arc::clone(&seal));
     let write_tasks = WriteTasks::default();
     let published: &'static (dyn Fn() -> NodeCounts + Send + Sync) = Box::leak(Box::new({
         let metrics = Arc::clone(&metrics);
+        let readiness = Arc::clone(&readiness);
         move || NodeCounts {
             connections: metrics.open_connections(),
             sessions: u64::try_from(metrics.sessions().current()).unwrap_or_default(),
+            draining: readiness.is_draining(),
         }
     }));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(
@@ -354,9 +390,12 @@ async fn starting(
 
     let warming = warmup.start(warmup_clock(clock));
 
+    let streams = Drain::new();
     let switch = Switch::new();
     let stops = StopNotices::new();
+    let kinds_report = Arc::new(KindsReport::new(Arc::clone(&metrics)));
     let loops = housekeeping_loops(Loops {
+        kinds_report: Arc::clone(&kinds_report),
         backend,
         clock,
         latest,
@@ -376,7 +415,6 @@ async fn starting(
     tokio::pin!(loops);
     let mut housekeeping = Housekeeping::new(switch, loops);
 
-    let streams = Drain::new();
     readiness.satisfy(ReadinessCheck::TasksRunning);
     let mut ports = Switch::watched_by(Arc::clone(&readiness));
     let mut ops = Switch::new();
@@ -402,7 +440,7 @@ async fn starting(
         CONTROL_AND_OPS_STREAM_LIMIT,
     );
 
-    let control_port = if let (Some(_client), Some(control_auth)) =
+    let control_port = if let (Some(authenticated), Some(control_auth)) =
         (client.as_ref(), start.control(checked.control))
     {
         let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
@@ -412,33 +450,84 @@ async fn starting(
         )?));
         unless_asked_to_stop!(checkpoints, StartStep::Control);
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
+        let source = ClientSource::new(
+            TrustedProxies::new(config.control.trusted_proxies.clone()),
+            Arc::clone(&authenticated.limits),
+            steady_clock(clock),
+        );
+        let control_auth = Arc::new(control_auth);
         let admin_api = control_port::admin_api(
             control_port::ContractParts {
                 pipeline,
                 backend,
                 latest,
             },
-            Arc::new(control_auth),
+            Arc::clone(&control_auth),
             wall_clock(clock),
             control_port::Recording {
                 audit: Arc::clone(&audit),
                 tasks: write_tasks.clone(),
                 failures: metrics.auth_failures(),
+                source: source.clone(),
             },
-            Arc::clone(&canonical_config),
-            config.listeners.clone().into(),
-            client.as_ref().map(|client| Arc::clone(&client.auth)),
+            control_port::Shown {
+                canonical_config: Arc::clone(&canonical_config),
+                listeners: config.listeners.clone().into(),
+                client_auth: client.as_ref().map(|client| Arc::clone(&client.auth)),
+                seal: Arc::clone(&seal),
+            },
         );
+        let mcp = mcp_mount::mcp_routes(mcp_mount::Mount {
+            config: &config,
+            control_auth: Arc::clone(&control_auth),
+            admin: admin_api.clone(),
+            bound: control_listener.local_addr(),
+            now: wall_clock(clock),
+            audit: Arc::clone(&audit),
+            failures: metrics.auth_failures(),
+            source: source.clone(),
+            signs_in: start.signs_in_people(),
+        });
+        let ui = ui_mount::ui_routes(ui_mount::Mount {
+            config: &config,
+            secrets,
+            control_auth,
+            admin: admin_api.clone(),
+            bound: control_listener.local_addr(),
+            now: wall_clock(clock),
+            audit: Arc::clone(&audit),
+            source,
+            signs_in: start.signs_in_people(),
+        })?;
+        let admin_api = match ui {
+            Some(ui) => admin_api.merge(ui),
+            None => admin_api,
+        };
+        let serving_mcp = mcp.is_some();
+        let admin_api = match mcp {
+            Some(mcp) => admin_api.merge(mcp),
+            None => admin_api,
+        };
         let admin_api = admin_api.merge(login_route(control_port::login_discovery(&config.auth)));
         let admin_api = match (&client, config.auth.client.as_ref()) {
             (Some(client), Some(client_config)) => admin_api.merge(oauth_routes(
                 client,
                 clock,
                 client_config,
-                Vec::new(),
+                config.control.trusted_proxies.clone(),
+                &token_endpoint_url_of_listener(
+                    false,
+                    config.control.bind.host(),
+                    config.control.bind.port(),
+                ),
+                token_body_read_timeout(None),
                 metrics.auth_failures(),
             )),
             _ => admin_api,
+        };
+        let admin_api = match mcp_mount::resource_base(&config).filter(|_named| serving_mcp) {
+            Some(base) => ostrel_control::mcp::challenging_with_resource_metadata(admin_api, &base),
+            None => admin_api,
         };
         Some((control_listener, admin_api))
     } else {
@@ -472,7 +561,8 @@ async fn starting(
             .backing_off_by(draws.backoff)
             .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())
-            .holding_waiters(waiters),
+            .holding_waiters(waiters)
+            .sealing_by(Arc::clone(&seal)),
         ));
         let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
             .backing_off_by(draws.backoff)
@@ -497,7 +587,8 @@ async fn starting(
             .describing_attaches_by(
                 AdmitSpans::new(Arc::clone(&span_sink), span_detail.clone(), sampling),
                 draws.span_ids,
-            ),
+            )
+            .opening_by(Arc::clone(&seal)),
         ));
         let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
             Cancellations::new(
@@ -523,6 +614,7 @@ async fn starting(
             .backing_off_by(draws.backoff)
             .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())
+            .sealing_by(Arc::clone(&seal))
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();
@@ -539,6 +631,8 @@ async fn starting(
             cancellations,
             backend,
             metrics: Arc::clone(&metrics),
+            seal: Arc::clone(&seal),
+            clock,
         });
         let responders = use_cases::responder_use_cases(
             sessions,
@@ -598,6 +692,12 @@ async fn starting(
                     clock,
                     client_config,
                     listener.trusted_proxies.clone(),
+                    &token_endpoint_url_of_listener(
+                        listener.tls.is_some(),
+                        listener.bind.host(),
+                        listener.bind.port(),
+                    ),
+                    token_body_read_timeout(listener.http.as_ref()),
                     metrics.auth_failures(),
                 )),
                 None => routes,
@@ -652,23 +752,27 @@ async fn starting(
     taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
     let mut shutdown = checkpoints.into_shutdown();
-    let stopped_before_ready = housekeeping
+    let mut ending = std::pin::pin!(kinds_report.until_ending(shutdown.as_mut()));
+    let ended_before_ready = housekeeping
         .alongside(async {
             tokio::select! {
-                () = readiness.until_satisfied(ReadinessCheck::ContractsLoaded) => false,
-                () = shutdown.as_mut() => true,
+                () = readiness.until_satisfied(ReadinessCheck::ContractsLoaded) => None,
+                ended = ending.as_mut() => Some(ended),
             }
         })
         .await;
-    if !stopped_before_ready {
+    let ended = if let Some(ended) = ended_before_ready {
+        ended
+    } else {
         start.ready();
         tracing::info!(%node_id, "this node is ready");
-        housekeeping.alongside(shutdown).await;
-    }
+        housekeeping.alongside(ending).await
+    };
     warming.stop().await;
     let drain_timeout = config.node.drain_timeout.as_duration();
     let shutdown_grace = config.node.shutdown_grace.as_duration();
-    let ends_by = tokio::time::Instant::now() + drain_timeout + shutdown_grace;
+    let ready_grace = config.node.ready_grace.as_duration();
+    let ends_by = tokio::time::Instant::now() + ready_grace + drain_timeout + shutdown_grace;
     let taken_steps = drain(DrainOf {
         readiness: &readiness,
         streams: &streams,
@@ -684,6 +788,7 @@ async fn starting(
         },
         spans: &spans,
         writes_idle: write_tasks.idle(),
+        ready_grace,
         timeout: drain_timeout,
         ends_by,
     })
@@ -692,11 +797,12 @@ async fn starting(
     ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
         .await;
     writes_end::finish_audit(&audit, ends_by).await;
-    Ok(Started::Ran)
+    ended.result()
 }
 
 /// The parts of a node its loops read.
 struct Loops<'a> {
+    kinds_report: Arc<KindsReport>,
     backend: &'static dyn Backend,
     clock: &'static NodeClock,
     latest: &'static LatestRevisions,
@@ -743,6 +849,7 @@ async fn follow_stop_notices(
 /// aborts them.
 async fn housekeeping_loops(loops: Loops<'_>) {
     let Loops {
+        kinds_report,
         backend,
         clock,
         latest,
@@ -807,7 +914,13 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     });
     let kinds = reaping.chain(sweeping).collect();
     tokio::join!(
-        run_kinds(kinds, stop.clone(), Arc::clone(&readiness), clock.local()),
+        run_kinds(
+            kinds,
+            stop.clone(),
+            Arc::clone(&readiness),
+            clock.local(),
+            &kinds_report
+        ),
         cluster_sampler.run_until(stop.clone().signal()),
         lease.hold(stop.clone().signal()),
         stopped(
@@ -866,12 +979,16 @@ fn grpc_routes(service: GatewayService) -> Router {
 /// The OAuth routes of a port, on the token endpoint limits every port of the node shares: a second set per
 /// port would double what one source may spend against the token endpoint. Token time and the time the
 /// limits are decided at both come from the node's clock. `trusted_proxies` are the proxies whose
-/// `X-Forwarded-For` names the client; the control port trusts none.
+/// `X-Forwarded-For` names the client: a listener's `trusted_proxies`, the control port's `control.trusted_proxies`. `token_endpoint_url` is where the port
+/// serves the token endpoint, which an assertion may name as its audience; a token request body has
+/// `body_read_timeout` to arrive, the one of the port's `http.body_read_timeout`.
 fn oauth_routes(
     client: &ClientAuthentication,
     clock: &'static NodeClock,
     client_config: &ClientAuthConfig,
     trusted_proxies: Vec<Cidr>,
+    token_endpoint_url: &str,
+    body_read_timeout: Duration,
     failures: AuthFailures,
 ) -> Router {
     OAuthRoutes::new(
@@ -882,6 +999,8 @@ fn oauth_routes(
         wall_clock(clock),
     )
     .limited_at(steady_clock(clock))
+    .arriving_at(token_endpoint_url)
+    .reading_bodies_within(body_read_timeout, body_read_wait(clock))
     .counting(failures)
     .into_router()
 }

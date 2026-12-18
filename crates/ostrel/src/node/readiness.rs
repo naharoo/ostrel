@@ -1,6 +1,7 @@
 //! What a node must be able to say about itself before it is ready to be sent calls.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -54,6 +55,7 @@ pub struct Readiness {
     satisfied: Mutex<BTreeSet<ReadinessCheck>>,
     backend_answered_at: Mutex<Option<Duration>>,
     changed: Notify,
+    draining: AtomicBool,
 }
 
 impl Readiness {
@@ -64,6 +66,7 @@ impl Readiness {
             satisfied: Mutex::default(),
             backend_answered_at: Mutex::default(),
             changed: Notify::default(),
+            draining: AtomicBool::new(false),
         }
     }
 
@@ -94,6 +97,14 @@ impl Readiness {
     /// Records that the condition no longer holds, which is what a drain does to `NotDraining`.
     pub fn withdraw(&self, check: ReadinessCheck) {
         self.locked().remove(&check);
+        if check == ReadinessCheck::NotDraining {
+            self.draining.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether the node began its drain, which withdrawing `NotDraining` does and no other check does.
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
     }
 
     /// Records that the Backend answered now, which keeps its condition met for the freshness window.

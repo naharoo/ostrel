@@ -181,17 +181,6 @@ impl TokenRequest {
     }
 }
 
-impl<'a> ClientAuthentication<'a> {
-    /// The `client_id` the request names before any credential is checked: the Basic or posted one, or the
-    /// `client_id` parameter sent with an assertion.
-    pub fn claimed_client_id(&self) -> Option<&'a str> {
-        match self {
-            Self::ClientSecret { client_id, .. } => Some(client_id),
-            Self::Assertion { client_id, .. } => *client_id,
-        }
-    }
-}
-
 impl TokenRequestError {
     pub fn oauth_error(&self) -> OAuthError {
         match self {

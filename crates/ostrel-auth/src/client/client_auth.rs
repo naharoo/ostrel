@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
@@ -6,6 +7,8 @@ use super::access_token::{
     AccessTokenError, AccessTokens, AuthenticatedClient, IssueError, IssuedAccessToken,
 };
 use super::federation::{Federation, FederationError};
+use super::jwks_cache::JwksCache;
+use super::private_key_jwt::{PrivateKeyJwt, PrivateKeyJwtError, VerifiedAssertion};
 use super::rate_limit::RateLimited;
 use super::registry::{ClientLookupError, ClientRegistry, ClientSummary, RegisteredClient};
 use super::token_endpoint_limits::TokenEndpointLimits;
@@ -23,6 +26,7 @@ const TOKENLESS_LIFETIME: Duration = Duration::from_hours(100 * 365 * 24);
 pub struct ClientAuth {
     clients: Clients,
     tokens: AccessTokens,
+    private_key_jwt: Option<PrivateKeyJwt>,
 }
 
 /// Who may obtain and present a token.
@@ -36,6 +40,25 @@ enum Clients {
     Anyone,
 }
 
+/// A Client a credential authenticated.
+enum Authenticated<'r, 's> {
+    Settled(&'r RegisteredClient),
+    /// A verified assertion whose `jti` is not used up yet.
+    AwaitingReplayCheck {
+        verifier: &'s PrivateKeyJwt,
+        verified: VerifiedAssertion<'r>,
+    },
+}
+
+impl<'r> Authenticated<'r, '_> {
+    fn client(&self) -> &'r RegisteredClient {
+        match self {
+            Self::Settled(client) => client,
+            Self::AwaitingReplayCheck { verified, .. } => verified.client(),
+        }
+    }
+}
+
 /// Why the token endpoint refuses a request.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TokenEndpointError {
@@ -45,6 +68,8 @@ pub enum TokenEndpointError {
     Client(#[from] ClientLookupError),
     #[error(transparent)]
     Federation(#[from] FederationError),
+    #[error(transparent)]
+    PrivateKeyJwt(#[from] PrivateKeyJwtError),
     #[error(transparent)]
     Issue(#[from] IssueError),
     #[error(transparent)]
@@ -59,7 +84,26 @@ impl ClientAuth {
                 federation,
             },
             tokens,
+            private_key_jwt: None,
         }
+    }
+
+    /// Lets Clients that registered public keys authenticate with an assertion they sign: without it, an assertion
+    /// is only ever a federated one.
+    #[must_use]
+    pub fn with_private_key_jwt(self, private_key_jwt: PrivateKeyJwt) -> Self {
+        Self {
+            private_key_jwt: Some(private_key_jwt),
+            ..self
+        }
+    }
+
+    /// The key-set caches of the Clients with a `jwks_uri`, named by the Client, for a warm-up; none where the
+    /// method is not turned on.
+    pub fn private_key_jwt_warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
+        self.private_key_jwt
+            .as_ref()
+            .map_or_else(Vec::new, PrivateKeyJwt::warmup_targets)
     }
 
     /// The summary of every registered Client; an auth that admits anyone registers none.
@@ -67,6 +111,14 @@ impl ClientAuth {
         match &self.clients {
             Clients::Registered { registry, .. } => registry.summaries(),
             Clients::Anyone => Vec::new(),
+        }
+    }
+
+    /// The digest of every registered Client's entry, by id, which the config hash covers.
+    pub fn client_digests(&self) -> std::collections::BTreeMap<String, String> {
+        match &self.clients {
+            Clients::Registered { registry, .. } => registry.digests(),
+            Clients::Anyone => std::collections::BTreeMap::new(),
         }
     }
 
@@ -78,30 +130,34 @@ impl ClientAuth {
         Self {
             clients: Clients::Anyone,
             tokens,
+            private_key_jwt: None,
         }
     }
 
     /// Answers a client credentials request: authenticates the Client by its secret or a federated assertion and
-    /// issues an access token. The `client_id` the request claims is rate limited before any credential is
-    /// checked; an assertion that claims none is limited by the Client it maps to, once authenticated.
+    /// issues an access token. The Client the credential authenticates is rate limited
+    /// once it is: a refused credential spends no Client's bucket, whatever `client_id` it claims. Only a request
+    /// that presents no credential, of an auth that admits anyone, is limited by the `client_id` it claims.
     pub async fn issue_token(
         &self,
         request: &TokenRequest,
         limits: &TokenEndpointLimits,
         now: SystemTime,
     ) -> Result<IssuedAccessToken, TokenEndpointError> {
-        self.issue_token_on(request, limits, now, now).await
+        self.issue_token_on(request, limits, now, now, None).await
     }
 
     /// As [`Self::issue_token`], with the limits decided at `limited_at` instead of `now`: a reading of a clock that
     /// never steps back, where `now` is the wall time the token's lifetime is made of. A host's wall clock that
     /// steps back would otherwise hold a spent bucket from refilling for as long as the step was long.
+    /// `arrived_at` is the URL of the token endpoint as the listener that took the request serves it, if it knows.
     pub async fn issue_token_on(
         &self,
         request: &TokenRequest,
         limits: &TokenEndpointLimits,
         now: SystemTime,
         limited_at: SystemTime,
+        arrived_at: Option<&str>,
     ) -> Result<IssuedAccessToken, TokenEndpointError> {
         let (registry, federation) = match &self.clients {
             Clients::Registered {
@@ -117,35 +173,51 @@ impl ClientAuth {
             }
         };
         let authentication = request.client_authentication()?;
-        let claimed = authentication.claimed_client_id();
-        if let Some(client_id) = claimed {
-            limits.admit_client(client_id, limited_at)?;
-        }
-        let client = Self::authenticate(registry, federation, authentication, now).await?;
-        if claimed.is_none() {
-            limits.admit_client(client.id(), limited_at)?;
-        }
+        let authenticated = self
+            .authenticate(registry, federation, authentication, arrived_at, now)
+            .await?;
+        limits.admit_client(authenticated.client().id(), limited_at)?;
+        let client = match authenticated {
+            Authenticated::Settled(client) => client,
+            Authenticated::AwaitingReplayCheck { verifier, verified } => {
+                verifier.admit(&verified, now)?
+            }
+        };
         Ok(self.tokens.issue(client, now)?)
     }
 
-    async fn authenticate<'r>(
+    /// Authenticates the credential. A `private_key_jwt` assertion is not yet used up: that is done after the
+    /// Client's bucket is spent, so an assertion refused for a limit may be sent again.
+    async fn authenticate<'r, 's>(
+        &'s self,
         registry: &'r ClientRegistry,
         federation: &Federation,
         authentication: ClientAuthentication<'_>,
+        arrived_at: Option<&str>,
         now: SystemTime,
-    ) -> Result<&'r RegisteredClient, TokenEndpointError> {
+    ) -> Result<Authenticated<'r, 's>, TokenEndpointError> {
         Ok(match authentication {
             ClientAuthentication::ClientSecret { client_id, secret } => {
-                registry.authenticate_with_secret(client_id, secret)?
+                Authenticated::Settled(registry.authenticate_with_secret(client_id, secret)?)
             }
             ClientAuthentication::Assertion {
                 assertion,
                 client_id,
-            } => {
-                federation
-                    .authenticate(assertion, client_id, registry, now)
-                    .await?
-            }
+            } => match &self.private_key_jwt {
+                Some(verifier) if !federation.trusts_issuer_of(assertion) => {
+                    Authenticated::AwaitingReplayCheck {
+                        verified: verifier
+                            .verify(assertion, client_id, registry, arrived_at, now)
+                            .await?,
+                        verifier,
+                    }
+                }
+                Some(_) | None => Authenticated::Settled(
+                    federation
+                        .authenticate(assertion, client_id, registry, now)
+                        .await?,
+                ),
+            },
         })
     }
 
@@ -181,8 +253,10 @@ impl TokenEndpointError {
     pub fn oauth_error(&self) -> OAuthError {
         match self {
             Self::Request(error) => error.oauth_error(),
+            Self::PrivateKeyJwt(error) if error.is_overload() => OAuthError::TemporarilyUnavailable,
             Self::Client(_)
             | Self::Federation(_)
+            | Self::PrivateKeyJwt(_)
             | Self::Issue(IssueError::ClientDisabled { .. }) => OAuthError::InvalidClient,
             Self::Issue(
                 IssueError::ClockBeforeEpoch | IssueError::ExpiryOutOfRange | IssueError::Signing,
@@ -195,7 +269,11 @@ impl TokenEndpointError {
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::RateLimited(limited) => Some(limited.retry_after),
-            Self::Request(_) | Self::Client(_) | Self::Federation(_) | Self::Issue(_) => None,
+            Self::Request(_)
+            | Self::Client(_)
+            | Self::Federation(_)
+            | Self::PrivateKeyJwt(_)
+            | Self::Issue(_) => None,
         }
     }
 }

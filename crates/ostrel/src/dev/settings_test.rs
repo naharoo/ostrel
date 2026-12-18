@@ -6,6 +6,7 @@ use ostrel_config::{AuthzDefaults, BackendConfig, BackendKind, ConfigDuration, S
 use super::*;
 use crate::cli::DEFAULT_CONFIG_PATH;
 use crate::config_check::{self, CheckedConfig, Secrets};
+use ostrel_config::UserTokens;
 
 const PRODUCTION: &str = "\
 cluster:
@@ -136,7 +137,12 @@ fn the_built_in_settings_name_the_in_memory_backend_and_the_dev_cluster() {
 
 #[test]
 fn the_built_in_settings_pass_every_check_a_node_makes() {
-    let checked = CheckedConfig::of(DevSettings::built_in().config, Secrets::Skip, &nothing());
+    let checked = CheckedConfig::of_reading(
+        DevSettings::built_in().config,
+        UserTokens::ReadUnverified,
+        Secrets::Skip,
+        &nothing(),
+    );
 
     assert_eq!(checked.err().map(|problems| problems.to_string()), None);
 }
@@ -304,8 +310,9 @@ fn the_settings_of_a_production_config_pass_every_check_a_node_makes_without_rea
         },
     };
 
-    let checked = CheckedConfig::of(
+    let checked = CheckedConfig::of_reading(
         settings_of("production-checked", PRODUCTION).config,
+        UserTokens::ReadUnverified,
         Secrets::Skip,
         &secrets,
     );

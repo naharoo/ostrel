@@ -58,7 +58,7 @@ fn dequeuing_deletes_the_invocation_and_its_queue_entry() {
     let mut state = State::default();
     state
         .queues
-        .enqueue(queued.clone(), ts(500), None, None, ts(0));
+        .enqueue(queued.clone(), ts(500), None, None, None, ts(0));
     state.expiry.schedule(
         attempt_entry(ExpiryKind::Queue, &queued.attempt_ref),
         ts(100),

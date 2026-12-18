@@ -1,4 +1,4 @@
-use ostrel_config::CelExpression;
+use ostrel_config::{CelExpression, ConfigDuration};
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::{Dispatch, group_selection};
 
@@ -123,4 +123,108 @@ fn every_group_selection_rule_is_reported_together() {
             SemanticRule::TargetOnlyTargeted,
         ]
     );
+}
+
+fn preferring(labels: &[(&str, &str)]) -> crate::op_policy::EffectiveOpPolicy {
+    let mut policy = builtin_policy();
+    policy.group_selection.prefer_instance_labels = from_op(
+        labels
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+    );
+    policy
+}
+
+#[test]
+fn an_instance_preference_on_a_unicast_op_passes_whatever_the_group_selection_mode() {
+    for mode in [
+        group_selection::Mode::Any,
+        group_selection::Mode::Preferred,
+        group_selection::Mode::Targeted,
+    ] {
+        let mut policy = preferring(&[("zone", "b")]);
+        policy.group_selection.mode = from_op(mode);
+        policy.group_selection.preferred = from_op(vec![group("eu")]);
+
+        assert_eq!(create_violations(&policy), [], "{mode:?}");
+    }
+}
+
+#[test]
+fn an_instance_preference_on_a_broadcast_op_breaks_instance_preference_unicast_only() {
+    let mut policy = preferring(&[("zone", "b")]);
+    policy.dispatch = Sourced::new(Dispatch::Broadcast, SourceLayer::Service);
+
+    assert_eq!(
+        described(&create_violations(&policy)),
+        [(
+            SemanticRule::InstancePreferenceUnicastOnly,
+            "acme.orders.v1.Orders/Create#ostrel.op.group_selection.prefer_instance_labels",
+            "an instance preference the op sets requires `UNICAST` dispatch, not `BROADCAST`"
+        )]
+    );
+}
+
+#[test]
+fn an_instance_preference_a_broadcast_op_inherits_is_ignored_and_breaks_nothing_whatever_its_wait()
+{
+    for source in [SourceLayer::Service, SourceLayer::Cluster] {
+        let mut policy = preferring(&[("zone", "b")]);
+        policy.dispatch = from_op(Dispatch::Broadcast);
+        policy.group_selection.prefer_instance_labels.source = source;
+        policy.group_selection.prefer_instance_wait = Sourced::new(ConfigDuration::ZERO, source);
+
+        assert_eq!(create_violations(&policy), [], "{source:?}");
+    }
+}
+
+#[test]
+fn a_wait_set_without_labels_is_no_preference_and_breaks_nothing_even_on_a_broadcast_op() {
+    let mut policy = builtin_policy();
+    policy.dispatch = from_op(Dispatch::Broadcast);
+    policy.group_selection.prefer_instance_wait = from_op(ConfigDuration::ZERO);
+
+    assert_eq!(create_violations(&policy), []);
+}
+
+#[test]
+fn a_wait_set_without_labels_breaks_nothing_on_a_unicast_op_whatever_it_is() {
+    let mut policy = builtin_policy();
+    for wait in [ConfigDuration::ZERO, ConfigDuration::from_mins(5)] {
+        policy.group_selection.prefer_instance_wait = from_op(wait);
+
+        assert_eq!(create_violations(&policy), [], "{wait:?}");
+    }
+}
+
+#[test]
+fn a_wait_of_zero_or_above_a_minute_breaks_instance_preference_wait_and_the_bounds_pass() {
+    let mut policy = preferring(&[("zone", "b")]);
+    for (wait, message) in [
+        (ConfigDuration::ZERO, "0s"),
+        (ConfigDuration::from_secs(61), "1m1s"),
+    ] {
+        policy.group_selection.prefer_instance_wait = Sourced::new(wait, SourceLayer::Service);
+
+        assert_eq!(
+            described(&create_violations(&policy)),
+            [(
+                SemanticRule::InstancePreferenceWait,
+                "acme.orders.v1.Orders#ostrel.service_defaults.group_selection.prefer_instance_wait",
+                format!(
+                    "the wait of an instance preference must be above zero and at most 1m, not {message}"
+                )
+                .as_str()
+            )],
+            "{message}"
+        );
+    }
+    for wait in [
+        ConfigDuration::from_millis(1),
+        ConfigDuration::from_secs(60),
+    ] {
+        policy.group_selection.prefer_instance_wait = from_op(wait);
+        assert_eq!(create_violations(&policy), [], "{wait:?}");
+    }
 }

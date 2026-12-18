@@ -16,6 +16,8 @@ fn every_rule_has_its_immutable_code_in_table_order() {
             "GROUP_SELECTION_UNICAST_ONLY",
             "PREFERRED_NEEDS_GROUPS",
             "TARGET_ONLY_TARGETED",
+            "INSTANCE_PREFERENCE_UNICAST_ONLY",
+            "INSTANCE_PREFERENCE_WAIT",
             "COLLECT_BROADCAST_ONLY",
             "QUORUM_VALUE",
             "RETRY_SAFETY",
@@ -28,6 +30,7 @@ fn every_rule_has_its_immutable_code_in_table_order() {
             "STREAM_OPTIONS_STREAMING_ONLY",
             "STREAM_ALO",
             "STREAM_WINDOW_ITEMS",
+            "STREAM_WINDOW_BYTES",
             "ERRORS_RESOLVE",
             "QUOTA_DEFINITION",
             "REDELIVERIES_ALO_ONLY",
@@ -35,6 +38,8 @@ fn every_rule_has_its_immutable_code_in_table_order() {
             "FORWARD_TOKEN_UNENCRYPTED",
             "QUOTA_KEY_ANONYMOUS",
             "QUOTA_NAME_CLUSTER",
+            "ENCRYPTION_WITHOUT_PROVIDER",
+            "OP_NAMES_TOO_LONG",
         ]
     );
 }
@@ -79,6 +84,6 @@ fn every_other_rule_is_an_error() {
             .into_iter()
             .filter(|rule| rule.severity() == Severity::Error)
             .count(),
-        22
+        27
     );
 }

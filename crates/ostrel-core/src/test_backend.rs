@@ -35,14 +35,14 @@ use ostrel_backend::types::{
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts, CollectRule,
-    Completion, ContractChange, ContractChanges, Cursor, DecidedOutcome, DedupRecord,
-    DedupRecordState, DedupTerms, DispatchSpec, DispatchedAttempt, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
-    StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
-    WrappedDek, dedup_hash, expires_at,
+    Completion, ContractChange, ContractChanges, ContractDeletion, Cursor, DecidedOutcome,
+    DedupRecord, DedupRecordState, DedupTerms, Deregistration, DispatchSpec, DispatchedAttempt,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation,
+    LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo, ReportId, Resolve,
+    ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef,
+    StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -230,6 +230,8 @@ pub(crate) enum FailingMethod {
     ProgressAnswerLost,
     Cancel,
     Call,
+    /// The read of the stored result of a finished call fails as never sent.
+    Result,
     Revision,
     Revisions,
     BranchResults,
@@ -354,6 +356,8 @@ struct StoredCall {
     /// The Session the queued invocation avoids, and when it was queued, from which it is kept from that
     /// Session for [`AVOIDING`].
     queue_avoids: Option<(SessionId, Ts)>,
+    /// The instance preference the call was queued with, and when it was queued.
+    queue_prefers: Option<(ostrel_backend::types::InstancePreference, Ts)>,
     /// The groups whose queues held the invocation until its queue expiry and which moved it on.
     passed_over: Vec<GroupName>,
     /// The attempt a responder claimed; a call of the core loop has at most one.
@@ -686,6 +690,8 @@ struct FakeState {
     /// The calls whose record `call` no longer finds, as one a Backend purged after it listed it.
     lost_records: BTreeSet<CallId>,
     registrations: BTreeMap<RegId, StoredRegistration>,
+    /// Registrations another operator removes just before the next `deregister` of each.
+    removed_by_another_operator: BTreeSet<RegId>,
     /// The invocations each claim handed out, so a replay by claim id returns them again.
     claim_replays: BTreeMap<ClaimId, (ClaimRequest, Claimed)>,
     admit_replies: VecDeque<AdmitReply>,
@@ -1010,6 +1016,11 @@ impl FakeBackend {
         self.state().cluster_counts = counts;
     }
 
+    /// Another operator removes `reg_id` just before the next `deregister` of it, as a removal racing this one does.
+    pub(crate) fn remove_before_the_next_deregister(&self, reg_id: RegId) {
+        self.state().removed_by_another_operator.insert(reg_id);
+    }
+
     pub(crate) fn fail(&self, method: FailingMethod, calls: u32) {
         self.state().failures.insert(method, calls);
     }
@@ -1042,6 +1053,18 @@ impl FakeBackend {
     }
 
     /// The groups `members` answers for `op`, instead of the ones its live registrations make.
+    /// The instance preference the call was queued with, none for a call queued without one or not queued.
+    pub(crate) fn queue_preference(
+        &self,
+        call_id: &CallId,
+    ) -> Option<ostrel_backend::types::InstancePreference> {
+        self.state()
+            .admitted
+            .get(call_id)
+            .and_then(|stored| stored.queue_prefers.as_ref())
+            .map(|(prefer, _queued_at)| prefer.clone())
+    }
+
     pub(crate) fn set_members(&self, op: &OpId, groups: Vec<GroupInfo>) {
         self.state().members.insert(op.clone(), groups);
     }
@@ -1263,6 +1286,7 @@ impl FakeBackend {
                 result: None,
                 queued_in: None,
                 queue_avoids: None,
+                queue_prefers: None,
                 passed_over: Vec::new(),
                 attempt: None,
                 redeliveries: 0,
@@ -1813,6 +1837,7 @@ impl FakeBackend {
             .avoid_session
             .clone()
             .map(|session| (session, self.clock.now()));
+        stored.queue_prefers = spec.prefer.clone().map(|prefer| (prefer, self.clock.now()));
         stored.passed_over.clear();
         if let Target::Group { span_id, .. } | Target::Unassigned { span_id, .. } = &spec.target {
             stored.keep_span_id(&Branch::Unicast, spec.attempt, *span_id);
@@ -2091,10 +2116,7 @@ impl FakeBackend {
         if let Some(branch) = branch_ended_unclaimed(&state, resolve) {
             return Ok(resolve_branch(&mut state, &branch, &resolve.next, now));
         }
-        if let (ResolveReason::Fail { outcome }, ResolveTarget::Unclaimed { call_id, attempt }) =
-            (&resolve.reason, &resolve.target)
-            && !unclaimed_attempt_is_failable(&state, call_id, *attempt, outcome, now)
-        {
+        if failure_of_an_attempt_that_cannot_fail(&state, resolve, now) {
             return Ok(Transition::Stale);
         }
         if let (ResolveReason::AttemptLost, ResolveTarget::Attempt(attempt)) =
@@ -2125,8 +2147,14 @@ impl FakeBackend {
             drop(state);
             return self.refused("resolve with a continuation other than Final or RetryAt");
         }
+        if let Some(failed) = resolve_failure_of_a_live_attempt(&mut state, resolve, now) {
+            return Ok(failed);
+        }
         let (outcome, queued_attempt) = match (&resolve.reason, &resolve.target) {
-            (ResolveReason::Fail { outcome }, ResolveTarget::Unclaimed { .. }) => (outcome, None),
+            (
+                ResolveReason::Fail { outcome },
+                ResolveTarget::Unclaimed { .. } | ResolveTarget::Call(_),
+            ) => (outcome, None),
             (ResolveReason::QueueExpired { outcome }, ResolveTarget::Attempt(attempt)) => {
                 (outcome, Some(attempt))
             }
@@ -2143,33 +2171,13 @@ impl FakeBackend {
                 );
             }
         };
-        let call_id = match &resolve.target {
-            ResolveTarget::Attempt(attempt) => attempt.call_id,
-            ResolveTarget::Call(call_id)
-            | ResolveTarget::Branch { call_id, .. }
-            | ResolveTarget::Unclaimed { call_id, .. } => *call_id,
-        };
-        let Some(stored) = state
-            .admitted
-            .get_mut(&call_id)
-            .filter(|stored| !stored.state.is_terminal())
-        else {
-            return Ok(Transition::Stale);
-        };
-        if let Some(attempt) = queued_attempt {
-            let queued = stored.state == CallState::Queued
-                && attempt.attempt == stored.current_attempt
-                && now < stored.call.deadline;
-            if !queued {
-                return Ok(Transition::Stale);
-            }
-        }
-        let attempt = attempt_ref(call_id, stored.current_attempt);
-        let left = stored.state;
-        stored.complete(outcome.clone(), &Bytes::new(), now);
-        let ended = moved(left, CallState::Completed, stored.outcome.clone());
-        forget_completed(&mut state, call_id, attempt);
-        Ok(Transition::Applied(ended))
+        Ok(complete_by_resolve(
+            &mut state,
+            &resolve.target,
+            outcome,
+            queued_attempt,
+            now,
+        ))
     }
 
     /// The call as the port returns it: the record a test set, else the admitted call's, which has exactly one
@@ -2181,7 +2189,11 @@ impl FakeBackend {
         }
         let stored = state.admitted.get(call_id)?;
         Some(CallRecord {
-            forwarded_token: None,
+            forwarded_token: stored
+                .call
+                .forwarded_token
+                .clone()
+                .filter(|_| !stored.state.is_terminal()),
             init: stored.call.record.clone(),
             dedup: None,
             admitted_at: stored.admitted_at,
@@ -2562,6 +2574,7 @@ fn resolve_attempt_lost(
             stored.attempt = None;
             stored.queued_in = Some((group, *queue_expires_at));
             stored.queue_avoids = None;
+            stored.queue_prefers = None;
             stored.passed_over.clear();
             state.expiry.remove(&(
                 ExpiryKind::AttemptLease,
@@ -2914,6 +2927,44 @@ fn stop_branch_attempt(
     }
 }
 
+/// Completes the call `target` names with `outcome`, as a `Final` resolve of an unclaimed call or of a queued
+/// attempt does; a call that ended, or a queued attempt that no longer is the queued one, is stale.
+fn complete_by_resolve(
+    state: &mut FakeState,
+    target: &ResolveTarget,
+    outcome: &Outcome,
+    queued_attempt: Option<&AttemptRef>,
+    now: Ts,
+) -> Transition {
+    let call_id = match target {
+        ResolveTarget::Attempt(attempt) => attempt.call_id,
+        ResolveTarget::Call(call_id)
+        | ResolveTarget::Branch { call_id, .. }
+        | ResolveTarget::Unclaimed { call_id, .. } => *call_id,
+    };
+    let Some(stored) = state
+        .admitted
+        .get_mut(&call_id)
+        .filter(|stored| !stored.state.is_terminal())
+    else {
+        return Transition::Stale;
+    };
+    if let Some(attempt) = queued_attempt {
+        let queued = stored.state == CallState::Queued
+            && attempt.attempt == stored.current_attempt
+            && now < stored.call.deadline;
+        if !queued {
+            return Transition::Stale;
+        }
+    }
+    let attempt = attempt_ref(call_id, stored.current_attempt);
+    let left = stored.state;
+    stored.complete(outcome.clone(), &Bytes::new(), now);
+    let ended = moved(left, CallState::Completed, stored.outcome.clone());
+    forget_completed(state, call_id, attempt);
+    Transition::Applied(ended)
+}
+
 /// Why the fake refuses a resolution it cannot model, if it does.
 fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
     let stops = matches!(resolve.next, Next::Stop { .. } | Next::StopAndRetryAt(_));
@@ -2929,15 +2980,107 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
     {
         return Some("resolve of a stopping timer with a continuation that ends the attempt");
     }
-    if matches!(resolve.reason, ResolveReason::Fail { .. })
-        && !matches!(
-            resolve.target,
-            ResolveTarget::Unclaimed { .. } | ResolveTarget::Branch { .. }
-        )
-    {
-        return Some("a pre-claim failure that names no attempt");
-    }
     None
+}
+
+/// `resolve(Fail)` of an attempt, or of a call whose attempt is live: what the Backend does with a failure that
+/// reaches a running attempt.
+fn resolve_failure_of_a_live_attempt(
+    state: &mut FakeState,
+    resolve: &Resolve,
+    now: Ts,
+) -> Option<Transition> {
+    let ResolveReason::Fail { outcome } = &resolve.reason else {
+        return None;
+    };
+    match &resolve.target {
+        ResolveTarget::Attempt(attempt) => {
+            Some(resolve_failed_attempt(state, attempt, outcome, now))
+        }
+        ResolveTarget::Call(call_id) if has_live_attempt(state, *call_id) => Some(
+            resolve_failed_call_of_a_live_attempt(state, *call_id, outcome, now),
+        ),
+        ResolveTarget::Call(_) | ResolveTarget::Branch { .. } | ResolveTarget::Unclaimed { .. } => {
+            None
+        }
+    }
+}
+
+fn has_live_attempt(state: &mut FakeState, call_id: CallId) -> bool {
+    state
+        .admitted
+        .get_mut(&call_id)
+        .is_some_and(|stored| stored.live_attempt().is_some())
+}
+
+/// `resolve(Fail)` of a call whose attempt is live, as the Backend answers it: the failure becomes the pending
+/// outcome and the live attempt is told to stop; the call completes when that attempt ends, not now.
+fn resolve_failed_call_of_a_live_attempt(
+    state: &mut FakeState,
+    call_id: CallId,
+    outcome: &Outcome,
+    now: Ts,
+) -> Transition {
+    let Some(stored) = state
+        .admitted
+        .get_mut(&call_id)
+        .filter(|stored| !stored.state.is_terminal())
+    else {
+        return Transition::Stale;
+    };
+    if stored.pending_outcome.is_none() {
+        stored.pending_outcome = Some(stored.decided_outcome(outcome));
+    }
+    let left = stored.state;
+    stop_live_attempt(state, call_id, outcome.code().as_str_name(), now);
+    publish_call_changed(state, call_id, left);
+    Transition::Applied(moved(left, left, None))
+}
+
+/// `resolve(Fail)` of one live attempt, which ends with the failure; the call it was the current attempt of
+/// completes with the outcome it had pending, else with this one. Unicast calls only.
+fn resolve_failed_attempt(
+    state: &mut FakeState,
+    attempt: &AttemptRef,
+    outcome: &Outcome,
+    now: Ts,
+) -> Transition {
+    let call_id = attempt.call_id;
+    let Some(stored) = state
+        .admitted
+        .get_mut(&call_id)
+        .filter(|_| attempt.branch == Branch::Unicast)
+    else {
+        return Transition::Stale;
+    };
+    let left = stored.state;
+    let decisive = stored
+        .pending_outcome
+        .clone()
+        .unwrap_or_else(|| stored.decided_outcome(outcome));
+    let of_attempt = as_attempt_outcome(outcome);
+    if stored
+        .live_attempt()
+        .filter(|live| live.record.attempt == attempt.attempt)
+        .map(|live| live.end(of_attempt, now))
+        .is_none()
+    {
+        return Transition::Stale;
+    }
+    stored.complete(decisive, &Bytes::new(), now);
+    let ended = moved(left, CallState::Completed, stored.outcome.clone());
+    forget_completed(state, call_id, attempt.clone());
+    Transition::Applied(ended)
+}
+
+/// Whether `resolve` fails an unclaimed attempt that is no longer one the failure may end.
+fn failure_of_an_attempt_that_cannot_fail(state: &FakeState, resolve: &Resolve, now: Ts) -> bool {
+    let (ResolveReason::Fail { outcome }, ResolveTarget::Unclaimed { call_id, attempt }) =
+        (&resolve.reason, &resolve.target)
+    else {
+        return false;
+    };
+    !unclaimed_attempt_is_failable(state, call_id, *attempt, outcome, now)
 }
 
 /// The answer a test scripted for the next `resolve`, if it scripted one.
@@ -3609,7 +3752,16 @@ fn scan_queue(
                         && ostrel_backend::types::expires_at(*queued_at, AVOIDING)
                             .is_ok_and(|until| now < until)
                 });
-        if avoided {
+        let deferred = expires_at > now
+            && stored
+                .queue_prefers
+                .as_ref()
+                .is_some_and(|(prefer, queued_at)| {
+                    !prefer.prefers(&registration.labels)
+                        && ostrel_backend::types::expires_at(*queued_at, prefer.wait)
+                            .is_ok_and(|until| now < until)
+                });
+        if avoided || deferred {
             scan.passed_over = true;
             passed += 1;
         } else if expires_at > now {
@@ -3685,6 +3837,10 @@ fn start_attempt(
         progress_interval: progress_interval(record),
         attempt_deadline: attempt_timeout.and_then(|timeout| expires_at(claimed_at, timeout).ok()),
         attempt_span_id: span_id,
+        encrypt_payloads: record
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.encrypt_payloads),
     };
     let made = StoredAttempt {
         record: AttemptRecord {
@@ -4170,7 +4326,8 @@ impl Backend for FakeBackend {
         &self,
         _package: &ContractPackage,
         _expect_seq: Seq,
-    ) -> Result<PutRevision> {
+        _ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         self.refused("delete_contract")
     }
 
@@ -4324,14 +4481,20 @@ impl Backend for FakeBackend {
         self.apply_renew(session, regs)
     }
 
-    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         self.record(FakeCall::Deregister { reg_id: *reg_id });
         let mut state = self.state();
         if failing(&mut state, FailingMethod::Deregister) {
             return scripted(|source| BackendError::NotExecuted { source });
         }
-        state.registrations.remove(reg_id);
-        Ok(())
+        if state.removed_by_another_operator.remove(reg_id) {
+            state.registrations.remove(reg_id);
+        }
+        Ok(if state.registrations.remove(reg_id).is_some() {
+            Deregistration::Removed
+        } else {
+            Deregistration::Absent
+        })
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
@@ -4604,6 +4767,9 @@ impl Backend for FakeBackend {
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         self.record(FakeCall::Result { call_id: *id });
+        if failing(&mut self.state(), FailingMethod::Result) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         Ok(self
             .state()
             .admitted

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,6 +7,27 @@ use crate::codes::OutcomeCode;
 use crate::responder::attributes::AttributeValue;
 use crate::responder::test_support::{CALL, DEADLINE, attempt, built, captured, details, identity};
 use crate::test_support::at;
+
+#[test]
+fn a_context_exposes_the_types_of_the_call() {
+    let details = CallDetails {
+        request_type: "acme.orders.v1.CreateOrder".to_owned(),
+        response_type: "acme.orders.v1.Order".to_owned(),
+        ..details()
+    };
+
+    let ctx = built(details).ctx;
+
+    assert_eq!(ctx.request_type(), "acme.orders.v1.CreateOrder");
+    assert_eq!(ctx.response_type(), "acme.orders.v1.Order");
+}
+
+#[test]
+fn a_context_of_a_call_whose_types_the_node_could_not_read_has_empty_type_names() {
+    let ctx = built(details()).ctx;
+
+    assert_eq!((ctx.request_type(), ctx.response_type()), ("", ""));
+}
 
 #[test]
 fn a_context_tells_a_handler_what_the_invocation_told_the_runtime() {
@@ -54,19 +75,21 @@ fn a_context_of_a_call_with_no_key_no_user_and_no_token_says_so() {
 
 #[test]
 fn an_identity_tells_its_id_its_labels_and_its_attributes() {
-    let attributes = prost_types::Struct {
-        fields: BTreeMap::from([(
-            "team".to_owned(),
-            prost_types::Value {
-                kind: Some(prost_types::value::Kind::StringValue("billing".to_owned())),
-            },
-        )]),
-    };
+    let attributes = HashMap::from([(
+        "team".to_owned(),
+        ostrel_proto::ostrel::gateway::v1::AttributeValue {
+            kind: Some(
+                ostrel_proto::ostrel::gateway::v1::attribute_value::Kind::StringValue(
+                    "billing".to_owned(),
+                ),
+            ),
+        },
+    )]);
 
     let identity = Identity::new(
         "billing-worker".to_owned(),
         BTreeMap::from([("env".to_owned(), "prod".to_owned())]),
-        Some(attributes),
+        attributes,
     );
 
     assert_eq!(identity.id(), "billing-worker");
@@ -84,7 +107,7 @@ fn an_identity_tells_its_id_its_labels_and_its_attributes() {
 
 #[test]
 fn an_identity_the_node_sent_no_attributes_for_has_none() {
-    let identity = Identity::new("billing-worker".to_owned(), BTreeMap::new(), None);
+    let identity = Identity::new("billing-worker".to_owned(), BTreeMap::new(), HashMap::new());
 
     assert_eq!(identity.attributes(), None);
 }

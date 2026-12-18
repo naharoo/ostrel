@@ -49,3 +49,45 @@ fn the_waits_of_the_http_calls_are_the_ones_the_listener_and_the_housekeeping_na
     assert_eq!(settings.poll_interval, Duration::from_secs(4));
     assert_eq!(settings.sse_keepalive_interval, Duration::from_secs(9));
 }
+
+#[test]
+fn a_listener_that_sets_neither_takes_the_defaults_of_the_cap_and_of_the_body_read_timeout() {
+    let http = HttpListenerConfig::default();
+
+    assert_eq!(event_streams_per_user(&http), 16);
+    assert_eq!(body_read_timeout(&http), Duration::from_secs(60));
+}
+
+#[test]
+fn a_listener_that_sets_the_cap_and_the_body_read_timeout_is_held_to_them() {
+    let http = HttpListenerConfig {
+        max_event_streams_per_user: 3,
+        body_read_timeout: ConfigDuration::from_secs(20),
+        ..HttpListenerConfig::default()
+    };
+
+    assert_eq!(event_streams_per_user(&http), 3);
+    assert_eq!(body_read_timeout(&http), Duration::from_secs(20));
+}
+
+#[test]
+fn a_token_request_body_has_the_body_read_timeout_of_the_listener_that_sets_it() {
+    let http = HttpListenerConfig {
+        body_read_timeout: ConfigDuration::from_secs(20),
+        ..HttpListenerConfig::default()
+    };
+
+    assert_eq!(
+        token_body_read_timeout(Some(&http)),
+        Duration::from_secs(20)
+    );
+}
+
+#[test]
+fn a_token_request_body_has_the_default_where_no_listener_sets_one() {
+    assert_eq!(token_body_read_timeout(None), Duration::from_secs(60));
+    assert_eq!(
+        token_body_read_timeout(Some(&HttpListenerConfig::default())),
+        Duration::from_secs(60)
+    );
+}

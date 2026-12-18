@@ -2,7 +2,7 @@
 
 use ostrel_auth::cel::{AttributeValue, Attributes};
 use ostrel_backend::types::{CallRecord, SpanId};
-use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId, GroupName, OpId};
 use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
 use tracing::Span;
 use tracing::field::{Empty, display};
@@ -116,6 +116,29 @@ pub struct CallLogContext {
 }
 
 impl CallLogContext {
+    /// The context of attempt `attempt` of the call `record` holds: its client, tenant and op, the trace of the
+    /// call and the span of the attempt where the record has them.
+    pub fn of_attempt(record: &CallRecord, attempt: &AttemptRef) -> Self {
+        let mut context = Self::of(attempt.call_id)
+            .attempt(attempt.attempt)
+            .client(&record.init.client_id, &record.init.tenant);
+        if let Ok(op) = record.init.op_id.parse::<OpId>() {
+            context = context.op(&op);
+        }
+        if let Some(trace) = LogTrace::of_record(record) {
+            context = context.in_call_trace(&trace);
+            if let Some(span) = record
+                .branches
+                .iter()
+                .find(|branch| branch.branch == attempt.branch)
+                .and_then(|branch| branch.span_id_of(attempt.attempt))
+            {
+                context = context.attempt_span(span);
+            }
+        }
+        context
+    }
+
     pub fn of(call_id: CallId) -> Self {
         Self {
             call_id,

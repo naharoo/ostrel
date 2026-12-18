@@ -13,7 +13,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 24] = [
+const TABLE: [(&str, &str, &[&str], bool); 26] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -121,12 +121,24 @@ const TABLE: [(&str, &str, &[&str], bool); 24] = [
         &["kind", "node"],
         true,
     ),
+    (
+        "ostrel_housekeeping_restarts_total",
+        "counter",
+        &["kind", "node"],
+        true,
+    ),
+    (
+        "ostrel_housekeeping_given_up_total",
+        "counter",
+        &["kind", "node"],
+        true,
+    ),
     ("ostrel_registry_invalid_ops", "gauge", &["node"], true),
     (
         "ostrel_kms_requests_total",
         "counter",
         &["operation", "outcome", "node"],
-        false,
+        true,
     ),
 ];
 
@@ -322,6 +334,9 @@ fn measured() -> (Metrics, NodeId) {
     metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
     metrics.reaper_pass_over(ExpiryKind::Dispatch);
     metrics.sweeper_pass_began(SweepKind::Quotas);
+    metrics.housekeeping_restarted("reaper:dispatch");
+    metrics.housekeeping_given_up("reaper:dispatch");
+    metrics.kms_requested("generate_data_key", "ok");
     metrics.backend_request(
         "admit",
         Duration::from_millis(3),
@@ -1114,6 +1129,30 @@ fn a_refused_credential_is_counted_by_surface_and_reason_on_the_node_that_refuse
 }
 
 #[test]
+fn an_assertion_refused_for_a_full_cache_is_exposed_under_its_own_reason() {
+    let node = node();
+    let metrics = metrics_of(node);
+
+    metrics
+        .auth_failures()
+        .refused(AuthSurface::Token, AuthFailureReason::AssertionCacheFull);
+
+    let read = exposed(&metrics.render());
+    let node_label = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_auth_failures_total",
+            &[
+                ("surface", "token"),
+                ("reason", "assertion_cache_full"),
+                ("node", &node_label),
+            ],
+        ),
+        Some(1.0)
+    );
+}
+
+#[test]
 fn a_node_that_refused_no_credential_exposes_no_failure_series() {
     let metrics = metrics_of(node());
 
@@ -1265,4 +1304,63 @@ fn the_connections_of_every_listener_are_counted_in_all_and_a_dropped_one_is_cou
     assert_eq!(metrics.open_connections(), 1);
     drop(second);
     assert_eq!(metrics.open_connections(), 0);
+}
+
+#[test]
+fn every_request_to_kms_is_counted_under_its_operation_and_its_outcome() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.kms_requested("generate_data_key", "ok");
+    metrics.kms_requested("decrypt", "throttled");
+    metrics.kms_requested("decrypt", "throttled");
+    metrics.kms_requested("decrypt", "refused");
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    let count = |operation: &str, outcome: &str| {
+        read.value(
+            "ostrel_kms_requests_total",
+            &[
+                ("operation", operation),
+                ("outcome", outcome),
+                ("node", &node),
+            ],
+        )
+    };
+    assert_eq!(count("generate_data_key", "ok"), Some(1.0));
+    assert_eq!(count("decrypt", "throttled"), Some(2.0));
+    assert_eq!(count("decrypt", "refused"), Some(1.0));
+    assert_eq!(count("decrypt", "ok"), None);
+}
+
+#[test]
+fn a_restart_and_a_give_up_of_a_housekeeping_kind_are_counted_under_its_name() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.housekeeping_restarted("reaper:dispatch");
+    metrics.housekeeping_restarted("reaper:dispatch");
+    metrics.housekeeping_restarted("sweeper:calls");
+    metrics.housekeeping_given_up("sweeper:calls");
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    let value = |name: &str, kind: &str| read.value(name, &[("kind", kind), ("node", &node)]);
+    assert_eq!(
+        value("ostrel_housekeeping_restarts_total", "reaper:dispatch"),
+        Some(2.0)
+    );
+    assert_eq!(
+        value("ostrel_housekeeping_restarts_total", "sweeper:calls"),
+        Some(1.0)
+    );
+    assert_eq!(
+        value("ostrel_housekeeping_given_up_total", "sweeper:calls"),
+        Some(1.0)
+    );
+    assert_eq!(
+        value("ostrel_housekeeping_given_up_total", "reaper:dispatch"),
+        None
+    );
 }

@@ -4,7 +4,7 @@
 mod loaded;
 mod older;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -22,6 +22,16 @@ use older::{CAPACITY, OlderRevisions};
 pub use loaded::{
     InvalidOp, InvalidReason, LoadedOp, LoadedRevision, OpValidity, RevisionLoadError, ValidOp,
 };
+
+/// Why the ops of the revisions of a contract could not be listed.
+#[derive(Debug, thiserror::Error)]
+pub enum RevisionOpsError {
+    /// A revision the Backend lists is gone or does not load, so its ops are not known.
+    #[error("revision {revision} of the contract cannot be read to name its ops")]
+    Unreadable { revision: RevisionNumber },
+    #[error("backend: {0}")]
+    Backend(#[from] BackendError),
+}
 
 /// The latest revisions a node holds, shared by every task of the node.
 pub struct LatestRevisions {
@@ -224,6 +234,27 @@ impl LatestRevisions {
             return Ok(Some(latest));
         }
         self.older_revision(backend, package, number).await
+    }
+
+    /// The ops of every revision the Backend holds of `package`: an op an older revision had and a later one
+    /// dropped is still one a call under that revision may use. `Err` names the revision that cannot be read,
+    /// whose ops therefore cannot be named.
+    pub async fn ops_of_every_revision(
+        &self,
+        backend: &dyn Backend,
+        package: &ContractPackage,
+    ) -> Result<BTreeSet<OpId>, RevisionOpsError> {
+        let mut ops = BTreeSet::new();
+        for meta in backend.revisions(package).await? {
+            let revision = self
+                .admitted_revision(backend, package, meta.revision)
+                .await?
+                .ok_or(RevisionOpsError::Unreadable {
+                    revision: meta.revision,
+                })?;
+            ops.extend(revision.ops().map(|op| op.id().clone()));
+        }
+        Ok(ops)
     }
 
     async fn older_revision(

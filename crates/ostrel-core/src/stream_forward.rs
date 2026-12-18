@@ -16,6 +16,9 @@ pub struct Passed {
     /// Whether the pass could not read to the end of what the channel holds: a read failed, or the channel holds a
     /// gap. Entries after that point were not forwarded.
     pub incomplete: bool,
+    /// Whether the channel was found with a gap on this pass or an earlier one: the stream cannot be told whole,
+    /// and the call ends `STREAM_INTERRUPTED` with the detail code `SEQ_GAP`.
+    pub gap: bool,
 }
 
 /// The reading of the channel a client receives on and the credits of the channel it sends on, kept between
@@ -58,6 +61,7 @@ impl StreamForward {
     ) -> (Self, Passed) {
         let mut passed = Passed::default();
         passed.incomplete = !self.read_entries(&read, &mut passed).await;
+        passed.gap = self.broken;
         self.read_credits(&tell, cause, &mut passed).await;
         (self, passed)
     }

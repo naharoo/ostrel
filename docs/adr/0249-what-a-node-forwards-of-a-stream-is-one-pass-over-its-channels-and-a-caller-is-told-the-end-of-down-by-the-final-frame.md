@@ -1,6 +1,6 @@
 # 0249. What a node forwards of a stream is one pass over its channels, and a caller is told the end of `down` by the `Final` frame
 
-- Status: Accepted; decisions 4 and 7 amended by [0250](0250-a-call-is-never-finished-to-its-caller-after-a-drain-that-did-not-reach-the-end-of-down.md)
+- Status: Accepted; decisions 4 and 7 amended by [0250](0250-a-call-is-never-finished-to-its-caller-after-a-drain-that-did-not-reach-the-end-of-down.md). Amended by [0630](0630-a-gap-in-a-streams-channel-ends-the-call-interrupted-with-seq-gap.md)
 - Date: 2026-12-12
 
 ## Context

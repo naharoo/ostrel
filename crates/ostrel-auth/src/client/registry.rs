@@ -1,21 +1,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientSecretHash as ConfiguredHash, OPERATOR_BY_PREFIX,
-    ParseError, SecretResolutionError, SecretSource, parse_client_registry,
+    ParseError, PrivateKeyJwtMethod, SecretResolutionError, SecretSource, digest_of,
+    parse_client_registry,
 };
 
 use super::registry_files::RegistryFilesError;
 use super::secret::{ClientSecret, ClientSecretHash, ClientSecretHashError};
 use crate::cel::ClientIdentity;
+use crate::jwt::{JwkError, KeySet};
 
 /// The Clients allowed to obtain access tokens, loaded once at startup from `auth.client.clients` and the files of
 /// `auth.client.clients_files`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientRegistry {
     clients: BTreeMap<String, RegisteredClient>,
+    digests: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +29,15 @@ pub struct RegisteredClient {
     labels: BTreeMap<String, String>,
     federation_entries: BTreeSet<String>,
     client_secret: Option<ClientSecretHash>,
+    private_key_jwt: Option<PrivateKeyJwtKeys>,
+}
+
+/// Where the public keys of a `private_key_jwt` Client come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrivateKeyJwtKeys {
+    Inline(Arc<KeySet>),
+    /// An https URL from the registry, fetched through a key-set cache.
+    Uri(String),
 }
 
 /// What a listing shows of a registered Client: who it is and the names of the ways it may authenticate, never
@@ -41,6 +54,7 @@ pub struct ClientSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientAuthMethod {
     ClientSecret,
+    PrivateKeyJwt,
     Federation { entry: String },
 }
 
@@ -49,6 +63,8 @@ pub enum ClientAuthMethod {
 pub enum ClientRegistryError {
     #[error(transparent)]
     Files(#[from] RegistryFilesError),
+    #[error("client `{client_id}` cannot be digested for the config hash: {detail}")]
+    Undigestible { client_id: String, detail: String },
     #[error("cannot read client registry file `{}`: {kind}", path.display())]
     FileUnreadable { path: PathBuf, kind: io::ErrorKind },
     #[error("client registry file `{}` is not a list of clients: {source}", path.display())]
@@ -77,8 +93,12 @@ pub enum ClientRegistryError {
         "client `{client_id}` lists federation entry `{entry}`, which `auth.client.federation` does not define"
     )]
     UnknownFederationEntry { client_id: String, entry: String },
-    #[error("client `{client_id}` uses private_key_jwt, which this version does not support")]
-    PrivateKeyJwtNotSupported { client_id: String },
+    #[error("the jwks_uri `{jwks_uri}` of client `{client_id}` is not an https URL")]
+    JwksUriNotHttps { client_id: String, jwks_uri: String },
+    #[error("the inline jwks of client `{client_id}` is invalid: {source}")]
+    JwksInvalid { client_id: String, source: JwkError },
+    #[error("the inline jwks of client `{client_id}` has no key to verify assertions with")]
+    JwksEmpty { client_id: String },
     #[error("cannot read the client secret hash of client `{client_id}`: {source}")]
     HashUnresolvable {
         client_id: String,
@@ -140,17 +160,28 @@ impl ClientRegistry {
             .map(|entry| entry.name.as_str())
             .collect();
         let mut clients = BTreeMap::new();
+        let mut digests = BTreeMap::new();
         for (file, entry) in entries {
             refuse_operator_prefix(&entry.id, file)?;
+            let digest = digest_of(&entry).map_err(|error| ClientRegistryError::Undigestible {
+                client_id: entry.id.clone(),
+                detail: error.to_string(),
+            })?;
             let client = RegisteredClient::from_entry(entry, &federation_entries, secrets)?;
             if clients.contains_key(&client.id) {
                 return Err(ClientRegistryError::DuplicateClient {
                     client_id: client.id,
                 });
             }
+            digests.insert(client.id.clone(), digest);
             clients.insert(client.id.clone(), client);
         }
-        Ok(Self { clients })
+        Ok(Self { clients, digests })
+    }
+
+    /// The digest of every Client's entry, by id, whichever file or the inline list it came from.
+    pub fn digests(&self) -> BTreeMap<String, String> {
+        self.digests.clone()
     }
 
     /// The summary of every Client, by id.
@@ -159,6 +190,26 @@ impl ClientRegistry {
             .values()
             .map(RegisteredClient::summary)
             .collect()
+    }
+
+    /// The `jwks_uri` of every Client that registered one, in the order of the Client ids, for the composition root
+    /// to build the fetcher of each.
+    pub fn private_key_jwks_uris(&self) -> impl Iterator<Item = &str> {
+        self.private_key_clients()
+            .filter_map(|(_id, keys)| match keys {
+                PrivateKeyJwtKeys::Uri(uri) => Some(uri.as_str()),
+                PrivateKeyJwtKeys::Inline(_) => None,
+            })
+    }
+
+    /// The keys of every Client that may authenticate with `private_key_jwt`, by Client id.
+    pub(crate) fn private_key_clients(&self) -> impl Iterator<Item = (&str, &PrivateKeyJwtKeys)> {
+        self.clients.values().filter_map(|client| {
+            client
+                .private_key_jwt
+                .as_ref()
+                .map(|keys| (client.id.as_str(), keys))
+        })
     }
 
     pub fn get(&self, client_id: &str) -> Option<&RegisteredClient> {
@@ -201,6 +252,22 @@ impl ClientRegistry {
         } else {
             Err(ClientLookupError::SecretMismatch {
                 client_id: client_id.to_owned(),
+            })
+        }
+    }
+
+    /// The enabled Client that may authenticate with `private_key_jwt`.
+    pub fn private_key_client(
+        &self,
+        client_id: &str,
+    ) -> Result<&RegisteredClient, ClientLookupError> {
+        let client = self.enabled_client(client_id)?;
+        if client.private_key_jwt.is_some() {
+            Ok(client)
+        } else {
+            Err(ClientLookupError::MethodNotAllowed {
+                client_id: client_id.to_owned(),
+                method: ClientAuthMethod::PrivateKeyJwt,
             })
         }
     }
@@ -269,11 +336,6 @@ impl RegisteredClient {
         if entry.id.is_empty() {
             return Err(ClientRegistryError::EmptyClientId);
         }
-        if entry.methods.private_key_jwt.is_some() {
-            return Err(ClientRegistryError::PrivateKeyJwtNotSupported {
-                client_id: entry.id,
-            });
-        }
         if let Some(unknown) = entry
             .methods
             .federation
@@ -291,13 +353,25 @@ impl RegisteredClient {
             .as_ref()
             .map(|method| resolve_hash(&entry.id, &method.hash, secrets))
             .transpose()?;
+        let private_key_jwt = entry
+            .methods
+            .private_key_jwt
+            .as_ref()
+            .map(|method| resolve_keys(&entry.id, method))
+            .transpose()?;
         Ok(Self {
             id: entry.id,
             enabled: entry.enabled,
             labels: entry.labels,
             federation_entries: entry.methods.federation.into_iter().collect(),
             client_secret,
+            private_key_jwt,
         })
+    }
+
+    /// The public keys the Client's `private_key_jwt` assertions are verified with, if it may use that method.
+    pub fn private_key_jwt_keys(&self) -> Option<&PrivateKeyJwtKeys> {
+        self.private_key_jwt.as_ref()
     }
 
     /// A Client nobody registered, for the auth that admits any `client_id`: enabled, with no labels and no
@@ -309,6 +383,7 @@ impl RegisteredClient {
             labels: BTreeMap::new(),
             federation_entries: BTreeSet::new(),
             client_secret: None,
+            private_key_jwt: None,
         }
     }
 
@@ -321,10 +396,14 @@ impl RegisteredClient {
             labels,
             federation_entries,
             client_secret,
+            private_key_jwt,
         } = self;
         let secret = client_secret
             .as_ref()
             .map(|_hash| ClientAuthMethod::ClientSecret);
+        let private_key = private_key_jwt
+            .as_ref()
+            .map(|_keys| ClientAuthMethod::PrivateKeyJwt);
         let federated = federation_entries
             .iter()
             .map(|entry| ClientAuthMethod::Federation {
@@ -334,7 +413,11 @@ impl RegisteredClient {
             id: id.clone(),
             enabled: *enabled,
             labels: labels.clone(),
-            methods: secret.into_iter().chain(federated).collect(),
+            methods: secret
+                .into_iter()
+                .chain(private_key)
+                .chain(federated)
+                .collect(),
         }
     }
 
@@ -355,6 +438,41 @@ impl RegisteredClient {
         ClientIdentity {
             id: self.id.clone(),
             labels: self.labels.clone(),
+        }
+    }
+}
+
+fn resolve_keys(
+    client_id: &str,
+    method: &PrivateKeyJwtMethod,
+) -> Result<PrivateKeyJwtKeys, ClientRegistryError> {
+    match method {
+        PrivateKeyJwtMethod::JwksUri(jwks_uri) => {
+            let https = reqwest::Url::parse(jwks_uri)
+                .is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some());
+            if https {
+                Ok(PrivateKeyJwtKeys::Uri(jwks_uri.clone()))
+            } else {
+                Err(ClientRegistryError::JwksUriNotHttps {
+                    client_id: client_id.to_owned(),
+                    jwks_uri: jwks_uri.clone(),
+                })
+            }
+        }
+        PrivateKeyJwtMethod::Jwks(document) => {
+            let keys =
+                KeySet::from_jwks_document(document.to_string().as_bytes()).map_err(|source| {
+                    ClientRegistryError::JwksInvalid {
+                        client_id: client_id.to_owned(),
+                        source,
+                    }
+                })?;
+            if keys.is_empty() {
+                return Err(ClientRegistryError::JwksEmpty {
+                    client_id: client_id.to_owned(),
+                });
+            }
+            Ok(PrivateKeyJwtKeys::Inline(Arc::new(keys)))
         }
     }
 }

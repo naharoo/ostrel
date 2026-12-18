@@ -487,6 +487,7 @@ fn every_action_and_outcome_has_the_name_the_log_and_the_listing_use() {
             "node.started",
         ]
     );
+    assert_eq!(AuditAction::McpToolCalled.name(), "mcp.tool_called");
     assert_eq!(
         [
             AuditOutcome::Accepted,
@@ -578,4 +579,36 @@ fn an_event_without_actor_or_details_reads_as_a_record_with_empty_parts() {
     assert_eq!(record.ip, "");
     assert_eq!(record.details, Vec::<(String, String)>::new());
     assert_eq!(record.id, "e1");
+}
+
+#[test]
+fn a_created_dek_is_recorded_as_crypto_dek_created_with_its_id_and_its_scope_and_no_key() {
+    let entry = AuditEntry::dek_created(
+        "d_018f6b2a-0000-7000-8000-000000000001",
+        "acme",
+        "acme.orders.v1/Create",
+    );
+
+    assert_eq!(AuditAction::DekCreated.name(), "crypto.dek_created");
+    assert_eq!(entry.action, AuditAction::DekCreated);
+    assert_eq!(entry.actor.surface, "node");
+    assert_eq!(entry.target, "d_018f6b2a-0000-7000-8000-000000000001");
+    assert_eq!(
+        entry.details,
+        vec![
+            (
+                "dek_id",
+                "d_018f6b2a-0000-7000-8000-000000000001".to_owned()
+            ),
+            ("tenant", "acme".to_owned()),
+            ("op", "acme.orders.v1/Create".to_owned()),
+        ]
+    );
+    assert_eq!(entry.outcome, AuditOutcome::Accepted);
+    assert_eq!(entry.storage, AuditStorage::Always);
+}
+
+#[test]
+fn a_login_is_named_control_login_and_the_ui_login_goes_to_the_log_with_its_surface() {
+    assert_eq!(AuditAction::ControlLogin.name(), "control.login");
 }

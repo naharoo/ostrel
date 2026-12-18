@@ -1,4 +1,5 @@
 use crate::dispatch::retry_timers::RetryTimers;
+use crate::payload_seal::PayloadSeal;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -116,6 +117,7 @@ async fn fixture_of(call: NewCall) -> Fixture {
         .dispatch(
             &call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Group {
                     span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Unicast,
@@ -175,6 +177,7 @@ async fn complete_in_session(
         reported,
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await
 }
@@ -617,6 +620,7 @@ async fn a_result_for_an_attempt_no_session_ever_claimed_is_unknown() {
         ReportedResult::Cancelled,
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await;
 
@@ -830,6 +834,7 @@ async fn a_reported_retryable_error_is_retried_at_the_time_the_injected_draw_giv
         },
         &A_QUARTER_SECOND,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await;
 
@@ -1084,6 +1089,7 @@ async fn a_contract_the_node_no_longer_holds_asks_the_responder_to_deliver_the_r
         ReportedResult::Response(encoded(ORDER, "id", "o-1")),
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await
     .expect_err("the node holds no revision of the contract");
@@ -1118,6 +1124,7 @@ async fn a_cancel_acknowledgement_needs_no_schema() {
         ReportedResult::Cancelled,
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await;
 
@@ -1174,6 +1181,7 @@ async fn a_result_for_a_branch_a_unicast_call_has_not_is_unknown() {
         ReportedResult::Cancelled,
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await;
 
@@ -1278,6 +1286,7 @@ async fn complete_second(
         reported,
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await
 }
@@ -1537,6 +1546,7 @@ async fn a_failure_reported_for_one_branch_is_retried_for_that_branch_alone() {
         a_failure(),
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await;
 
@@ -1569,6 +1579,7 @@ async fn a_failure_reported_for_one_branch_that_the_policy_does_not_retry_ends_t
         a_failure(),
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await;
 
@@ -1605,6 +1616,7 @@ async fn a_result_reported_by_the_session_of_another_branch_is_refused_and_chang
         a_failure(),
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await;
 
@@ -1634,6 +1646,7 @@ mod arming {
             },
             &BackoffDraw::UNIFORM,
             retries,
+            &PayloadSeal::disabled(),
         )
         .await
     }
@@ -1743,6 +1756,7 @@ mod arming {
             ReportedResult::Response(encoded(ORDER, "id", "o-1")),
             &BackoffDraw::UNIFORM,
             &retries,
+            &PayloadSeal::disabled(),
         )
         .await;
 
@@ -1911,4 +1925,348 @@ async fn a_result_sent_again_after_it_was_recorded_is_written_once() {
 
     assert_eq!(again, Ok(()), "the Backend accepts an exact replay");
     assert_eq!(logs.lines_with(RESPONSE_LINE).len(), 1);
+}
+
+mod sealed_results {
+    use bytes::Bytes;
+    use ostrel_crypto::{ProviderError, Purpose};
+
+    use super::*;
+    use crate::payload_seal::Place;
+    use crate::test_seal::{SealRig, seal_rig};
+
+    const KEY_UNAVAILABLE: &str = "KEY_UNAVAILABLE";
+
+    async fn encrypting_fixture() -> Fixture {
+        let mut call = new_call(1, 1024);
+        call.record
+            .policy
+            .as_mut()
+            .expect("the test call has a policy")
+            .encrypt_payloads = true;
+        fixture_of(call).await
+    }
+
+    async fn complete_sealing(
+        fixture: &Fixture,
+        rig: &SealRig,
+        reported: ReportedResult,
+    ) -> Result<(), ResultRefused> {
+        complete_attempt(
+            &fixture.backend,
+            &fixture.latest,
+            &fixture.session,
+            &fixture.attempt,
+            reported,
+            &BackoffDraw::UNIFORM,
+            &RetryTimers::disconnected(),
+            &rig.seal,
+        )
+        .await
+    }
+
+    async fn opened(
+        rig: &SealRig,
+        fixture: &Fixture,
+        purpose: Purpose,
+        stored: Vec<u8>,
+    ) -> Result<Bytes, SealFailure> {
+        let call_id = fixture.call_id.to_string();
+        let place = Place {
+            call_id: &call_id,
+            op_id: CREATE,
+            tenant: "",
+            purpose,
+            seq: 0,
+        };
+        rig.seal.open(true, &place, Bytes::from(stored)).await
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    #[tokio::test]
+    async fn a_response_of_a_call_that_encrypts_is_recorded_as_an_envelope_of_its_call() {
+        let rig = seal_rig();
+        let fixture = encrypting_fixture().await;
+        let response = encoded(ORDER, "id", "marker-response-o-1");
+
+        let accepted =
+            complete_sealing(&fixture, &rig, ReportedResult::Response(response.clone())).await;
+
+        assert_eq!(accepted, Ok(()));
+        let stored = fixture
+            .backend
+            .result(&fixture.call_id)
+            .await
+            .expect("the Backend answers")
+            .expect("the call kept its result");
+        assert!(!contains(&stored.payload, b"marker-response-o-1"));
+        assert_eq!(
+            opened(&rig, &fixture, Purpose::Result, stored.payload)
+                .await
+                .expect("the stored response is the call's envelope")
+                .to_vec(),
+            response
+        );
+        assert_eq!(rig.provider.asked(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_response_of_a_call_that_does_not_encrypt_is_recorded_as_reported_and_asks_for_no_key()
+     {
+        let rig = seal_rig();
+        let fixture = fixture().await;
+        let response = encoded(ORDER, "id", "o-1");
+
+        complete_sealing(&fixture, &rig, ReportedResult::Response(response.clone()))
+            .await
+            .expect("the result is recorded");
+
+        let stored = fixture
+            .backend
+            .result(&fixture.call_id)
+            .await
+            .expect("the Backend answers")
+            .expect("the call kept its result");
+        assert_eq!(stored.payload, response);
+        assert_eq!(rig.provider.asked(), 0);
+    }
+
+    #[tokio::test]
+    async fn only_the_payload_of_a_declared_error_is_sealed() {
+        let rig = seal_rig();
+        let fixture = encrypting_fixture().await;
+        let payload = encoded(OUT_OF_STOCK, "sku", "marker-sku-A-1");
+
+        complete_sealing(
+            &fixture,
+            &rig,
+            ReportedResult::AppError {
+                r#type: OUT_OF_STOCK.to_owned(),
+                payload: payload.clone(),
+                retryable: false,
+                message: "no stock left".to_owned(),
+            },
+        )
+        .await
+        .expect("the result is recorded");
+
+        let stored = fixture
+            .backend
+            .result(&fixture.call_id)
+            .await
+            .expect("the Backend answers")
+            .expect("the call kept its result");
+        let error = stored
+            .outcome
+            .expect("the result has an outcome")
+            .app_error
+            .expect("the outcome carries the declared error");
+        assert_eq!(error.r#type, OUT_OF_STOCK);
+        assert!(!error.retryable);
+        assert_eq!(error.message, "no stock left");
+        assert!(!contains(&error.payload, b"marker-sku-A-1"));
+        assert_eq!(
+            opened(&rig, &fixture, Purpose::AppError, error.payload)
+                .await
+                .expect("the stored payload is the call's envelope")
+                .to_vec(),
+            payload
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_and_a_cancel_acknowledgement_carry_no_payload_and_ask_for_no_key() {
+        let rig = seal_rig();
+        let fixture = encrypting_fixture().await;
+
+        complete_sealing(
+            &fixture,
+            &rig,
+            ReportedResult::Failure {
+                detail: "the handler threw".to_owned(),
+                detail_code: "HANDLER_THREW".to_owned(),
+            },
+        )
+        .await
+        .expect("the failure is recorded");
+
+        assert_eq!(rig.provider.asked(), 0);
+        assert_eq!(
+            outcome_of(&fixture).map(|outcome| outcome.detail),
+            Some("the handler threw".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_the_provider_refuses_ends_the_reporting_attempt_and_its_call_internal_key_unavailable()
+     {
+        let rig = seal_rig();
+        let fixture = encrypting_fixture().await;
+        rig.provider.fail_next([ProviderError::Refused {
+            reason: "the key is disabled".to_owned(),
+        }]);
+
+        let accepted = complete_sealing(
+            &fixture,
+            &rig,
+            ReportedResult::Response(encoded(ORDER, "id", "marker-response-o-1")),
+        )
+        .await;
+
+        assert_eq!(accepted, Ok(()));
+        let ended: Vec<Resolve> = fixture
+            .backend
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| {
+                let FakeCall::Resolve(resolve) = call else {
+                    return None;
+                };
+                Some(resolve)
+            })
+            .collect();
+        assert_eq!(
+            ended,
+            vec![Resolve {
+                reason: ResolveReason::Fail {
+                    outcome: Outcome {
+                        code: OutcomeCode::Internal.into(),
+                        detail: "the key for the call's payloads is unavailable".to_owned(),
+                        detail_code: KEY_UNAVAILABLE.to_owned(),
+                        executed: Executed::Yes.into(),
+                        ..Outcome::default()
+                    },
+                },
+                target: ResolveTarget::Attempt(fixture.attempt.clone()),
+                next: Next::Final,
+            }]
+        );
+        assert_eq!(rig.provider.asked(), 1, "a refusal is not asked again");
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Completed),
+            "the call ended with its attempt, not at the attempt's lease"
+        );
+        let stored = fixture
+            .backend
+            .result(&fixture.call_id)
+            .await
+            .expect("the Backend answers")
+            .expect("the ended call kept its outcome");
+        assert_eq!(stored.payload, Vec::<u8>::new(), "no response was recorded");
+        assert_eq!(
+            stored.outcome.map(|outcome| outcome.detail_code),
+            Some(KEY_UNAVAILABLE.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_the_provider_cannot_reach_records_nothing_and_asks_the_responder_to_deliver_again()
+     {
+        let rig = seal_rig();
+        let fixture = encrypting_fixture().await;
+        let response = encoded(ORDER, "id", "marker-response-o-1");
+        rig.provider.fail_next([ProviderError::Unavailable {
+            reason: "throttled".to_owned(),
+        }]);
+
+        let refused = complete_sealing(&fixture, &rig, ReportedResult::Response(response.clone()))
+            .await
+            .expect_err("the result cannot be recorded yet");
+
+        assert_eq!(refused.ack(), ResultAck::DELIVER_AGAIN);
+        assert_eq!(outcome_of(&fixture), None, "the attempt is still running");
+
+        complete_sealing(&fixture, &rig, ReportedResult::Response(response.clone()))
+            .await
+            .expect("the result delivered again is recorded");
+        let stored = fixture
+            .backend
+            .result(&fixture.call_id)
+            .await
+            .expect("the Backend answers")
+            .expect("the call kept its result");
+        assert_eq!(
+            opened(&rig, &fixture, Purpose::Result, stored.payload)
+                .await
+                .expect("the stored response is the call's envelope")
+                .to_vec(),
+            response
+        );
+    }
+
+    use crate::protected_fields::{Observed, Via, findings};
+
+    /// Every byte an adapter is handed to keep what `fixture`'s call answered.
+    async fn kept_for(fixture: &Fixture) -> Vec<u8> {
+        let stored = fixture
+            .backend
+            .result(&fixture.call_id)
+            .await
+            .expect("the Backend answers")
+            .expect("the call kept its result");
+        let mut bytes = stored.payload;
+        bytes.extend(stored.outcome.expect("an outcome").encode_to_vec());
+        bytes
+    }
+
+    async fn answered(fixture: &Fixture, rig: &SealRig, reported: ReportedResult) -> Vec<u8> {
+        complete_sealing(fixture, rig, reported)
+            .await
+            .expect("the result is recorded");
+        kept_for(fixture).await
+    }
+
+    #[tokio::test]
+    async fn no_field_a_result_writes_reaches_an_adapter_in_the_clear_with_encryption_on() {
+        let rig = seal_rig();
+        let response = encoded(ORDER, "id", "marker-response-o-1");
+        let payload = encoded(OUT_OF_STOCK, "sku", "marker-sku-A-1");
+        let reported_response = ReportedResult::Response(response.clone());
+        let reported_error = || ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: payload.clone(),
+            retryable: false,
+            message: "no stock left".to_owned(),
+        };
+        let unsealed_response = answered(&fixture().await, &rig, reported_response.clone()).await;
+        let sealed_response = answered(&encrypting_fixture().await, &rig, reported_response).await;
+        let unsealed_error = answered(&fixture().await, &rig, reported_error()).await;
+        let sealed_error = answered(&encrypting_fixture().await, &rig, reported_error()).await;
+
+        let seen = [
+            ("result", &response, &unsealed_response, &sealed_response),
+            (
+                "cached dedup result",
+                &response,
+                &unsealed_response,
+                &sealed_response,
+            ),
+            (
+                "app error payload",
+                &payload,
+                &unsealed_error,
+                &sealed_error,
+            ),
+            (
+                "cached dedup error",
+                &payload,
+                &unsealed_error,
+                &sealed_error,
+            ),
+        ]
+        .map(|(field, plain, unsealed_run, sealed_run)| Observed {
+            field,
+            plain: plain.clone(),
+            unsealed_run: unsealed_run.clone(),
+            sealed_run: sealed_run.clone(),
+        });
+
+        assert_eq!(findings(Via::Completion, &seen), Vec::<String>::new());
+    }
 }

@@ -93,6 +93,10 @@ pub struct EffectiveGroupSelection {
     pub preferred: Sourced<Vec<GroupName>>,
     /// `None`: no target expression.
     pub target: Sourced<Option<CelExpression>>,
+    /// The instance labels a call prefers its claimer to carry, by name; none for no preference.
+    pub prefer_instance_labels: Sourced<Vec<(String, String)>>,
+    /// How long a registration without them is kept from the call.
+    pub prefer_instance_wait: Sourced<ConfigDuration>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,6 +126,19 @@ pub struct GroupLimits {
 }
 
 impl EffectiveOpPolicy {
+    /// The same policy for a streaming op: `retry.max_attempts` that the cluster or the service set is ignored, so
+    /// that a cluster default above 1 does not invalidate every streaming op; only the op's own option may set it.
+    #[must_use]
+    pub fn for_a_stream(mut self) -> Self {
+        if matches!(
+            self.retry.max_attempts.source,
+            SourceLayer::Cluster | SourceLayer::Service
+        ) {
+            self.retry.max_attempts = Sourced::new(1, SourceLayer::Builtin);
+        }
+        self
+    }
+
     /// The layer that supplied each field, in [`PolicyField::ALL`] order. Per-group limits carry their own
     /// sources in [`GroupLimits::per_group`].
     pub fn field_sources(&self) -> Vec<(PolicyField, SourceLayer)> {
@@ -162,6 +179,12 @@ impl EffectiveOpPolicy {
             PolicyField::GroupSelectionMode => self.group_selection.mode.source,
             PolicyField::GroupSelectionPreferred => self.group_selection.preferred.source,
             PolicyField::GroupSelectionTarget => self.group_selection.target.source,
+            PolicyField::GroupSelectionPreferInstanceLabels => {
+                self.group_selection.prefer_instance_labels.source
+            }
+            PolicyField::GroupSelectionPreferInstanceWait => {
+                self.group_selection.prefer_instance_wait.source
+            }
             PolicyField::CollectPolicy => self.collect.policy.source,
             PolicyField::CollectQuorum => self.collect.quorum.source,
             PolicyField::StreamWindowItems => self.stream.window_items.source,
@@ -218,6 +241,8 @@ impl EffectiveOpPolicy {
             group_selection_mode,
             group_selection_preferred,
             group_selection_target,
+            group_selection_prefer_labels,
+            group_selection_prefer_wait,
             collect_policy,
             collect_quorum,
             stream_window_items,
@@ -273,6 +298,14 @@ impl EffectiveOpPolicy {
             group_selection_preferred,
         );
         set.optional(&mut self.group_selection.target, group_selection_target);
+        set.list(
+            &mut self.group_selection.prefer_instance_labels,
+            group_selection_prefer_labels,
+        );
+        set.value(
+            &mut self.group_selection.prefer_instance_wait,
+            group_selection_prefer_wait,
+        );
         set.value(&mut self.collect.policy, collect_policy);
         set.optional(&mut self.collect.quorum, collect_quorum);
         set.value(&mut self.stream.window_items, stream_window_items);

@@ -37,8 +37,8 @@ const LEASE_TTL: Duration = Duration::from_secs(30);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 
 /// A node a responder opened a Session with.
-struct Fixture {
-    backend: FakeBackend,
+pub(super) struct Fixture {
+    pub(super) backend: FakeBackend,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     node_id: NodeId,
@@ -46,7 +46,7 @@ struct Fixture {
     wakes: Arc<QueueWakes>,
 }
 
-async fn fixture() -> Fixture {
+pub(super) async fn fixture() -> Fixture {
     fixture_on(backend_clock()).await
 }
 
@@ -55,7 +55,10 @@ async fn fixture_on(backend_time: Arc<ManualClock>) -> Fixture {
 }
 
 /// A node whose local clock is `local`, which a test moves.
-async fn fixture_reading(backend_time: Arc<ManualClock>, local: Arc<dyn Clock>) -> Fixture {
+pub(super) async fn fixture_reading(
+    backend_time: Arc<ManualClock>,
+    local: Arc<dyn Clock>,
+) -> Fixture {
     let backend = FakeBackend::new(backend_time);
     backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
@@ -108,7 +111,7 @@ fn caps() -> CapsConfig {
     }
 }
 
-fn sessions<'a>(
+pub(super) fn sessions<'a>(
     fixture: &'a Fixture,
     cel: &'a CelCompiler,
     defaults: &'a AuthzDefaultRules,
@@ -127,6 +130,18 @@ fn sessions<'a>(
     )
     .waking_queues_by(Arc::clone(&fixture.wakes))
 }
+
+/// Like `with_sessions!`, for a node that seals the protected fields of its calls by `seal`.
+macro_rules! with_sessions_sealing {
+    ($fixture:expr, $seal:expr, |$sessions:ident| $body:block) => {{
+        let cel = $crate::test_support::cel_compiler();
+        let defaults = $crate::test_support::authz_defaults();
+        let $sessions =
+            $crate::responders::mod_test::sessions($fixture, &cel, &defaults).sealing_by($seal);
+        $body
+    }};
+}
+pub(super) use with_sessions_sealing;
 
 /// Runs `body` with the node's responder use cases, which borrow the compiled rules.
 macro_rules! with_sessions {
@@ -184,6 +199,7 @@ fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
         op: CREATE.parse().expect("the test op id is valid"),
         revision: revision_number(1),
         attempt_span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+        encrypt_payloads: false,
         exchange_pattern: ExchangePattern::RequestResponse,
         deadline,
         idempotency_key: None,
@@ -1286,19 +1302,19 @@ async fn a_resume_refuses_one_registration_without_refusing_the_others() {
 }
 
 /// A node whose responder claimed one attempt, with the call and the attempt's ref.
-struct Running {
-    fixture: Fixture,
+pub(super) struct Running {
+    pub(super) fixture: Fixture,
     held: SessionRegistrations,
     reg_id: RegId,
-    call_id: CallId,
-    attempt: AttemptRef,
+    pub(super) call_id: CallId,
+    pub(super) attempt: AttemptRef,
 }
 
 async fn running() -> Running {
     running_on(fixture().await).await
 }
 
-async fn running_on(fixture: Fixture) -> Running {
+pub(super) async fn running_on(fixture: Fixture) -> Running {
     running_with(fixture, |_policy| {}).await
 }
 
@@ -1306,6 +1322,15 @@ async fn running_on(fixture: Fixture) -> Running {
 async fn running_with(
     fixture: Fixture,
     adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+) -> Running {
+    running_shaped(fixture, adjust, |_record| {}).await
+}
+
+/// Like `running_with`, for a call whose record `shape` changes too.
+pub(super) async fn running_shaped(
+    fixture: Fixture,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+    shape: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::CallRecordInit),
 ) -> Running {
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
@@ -1316,7 +1341,9 @@ async fn running_with(
     });
     held.grant_more(&registered.reg_id, 4)
         .expect("the Session holds it");
-    let call_id = queued_call_with(&fixture, adjust).await;
+    let deadline =
+        Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the test deadline is valid");
+    let call_id = queued_call_shaped(&fixture, adjust, shape, deadline, None).await;
     let invocations = with_sessions!(&fixture, |sessions| {
         sessions
             .claim(&fixture.instance, &mut held, &registered.reg_id)
@@ -1367,6 +1394,24 @@ async fn queued_call_avoiding(
     queue_expires_at: Ts,
     avoid_session: Option<SessionId>,
 ) -> CallId {
+    queued_call_shaped(
+        fixture,
+        adjust,
+        |_record| {},
+        queue_expires_at,
+        avoid_session,
+    )
+    .await
+}
+
+/// Like `queued_call_avoiding`, for a call whose record `shape` changes too.
+async fn queued_call_shaped(
+    fixture: &Fixture,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+    shape: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::CallRecordInit),
+    queue_expires_at: Ts,
+    avoid_session: Option<SessionId>,
+) -> CallId {
     use ostrel_backend::types::{DispatchSpec, NewCall, Target};
     use ostrel_proto::ostrel::Dispatch;
     use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -1381,21 +1426,23 @@ async fn queued_call_avoiding(
         ..PolicySnapshot::default()
     };
     adjust(&mut policy);
+    let mut record = CallRecordInit {
+        call_id: call_id.to_string(),
+        op_id: CREATE.to_owned(),
+        contract: "acme.orders.v1".to_owned(),
+        revision: 1,
+        exchange_pattern: ExchangePattern::RequestResponse.into(),
+        policy: Some(policy),
+        ..CallRecordInit::default()
+    };
+    shape(&mut record);
     fixture
         .backend
         .admit(NewCall {
             forwarded_token: None,
             call_id,
             op: op(CREATE),
-            record: CallRecordInit {
-                call_id: call_id.to_string(),
-                op_id: CREATE.to_owned(),
-                contract: "acme.orders.v1".to_owned(),
-                revision: 1,
-                exchange_pattern: ExchangePattern::RequestResponse.into(),
-                policy: Some(policy),
-                ..CallRecordInit::default()
-            },
+            record,
             deadline,
             dispatch_grace: Duration::from_secs(5),
             dedup: None,
@@ -1409,6 +1456,7 @@ async fn queued_call_avoiding(
         .dispatch(
             &call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Group {
                     span_id: SpanId::from_nonzero(NonZeroU64::MIN),
                     branch: Branch::Unicast,

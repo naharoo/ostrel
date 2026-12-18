@@ -505,6 +505,7 @@ fn the_context_of_an_admitted_call_without_a_trace_has_neither_id() {
 
 fn admitted_call() -> AdmittedCall {
     AdmittedCall {
+        prefer: None,
         plan: crate::dispatch::DispatchPlan::Unicast,
         call_id: call_id(),
         op: op(),
@@ -523,6 +524,8 @@ fn admitted_call() -> AdmittedCall {
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     }
 }
 

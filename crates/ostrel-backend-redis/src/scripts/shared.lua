@@ -27,6 +27,7 @@ local keys = {
     return key('contract:' .. package .. ':blob:' .. digits(revision))
   end,
   audit = function() return key('audit') end,
+  dek = function(dek_id) return key('dek:' .. dek_id) end,
   nodes = function() return key('nodes') end,
   node = function(node_id) return key('node:' .. node_id) end,
   sampler = function() return key('sampler') end,
@@ -62,6 +63,7 @@ local keys = {
   claim = function(claim_id) return key('claim:' .. claim_id) end,
   dedup = function(name) return key('dedup:' .. name) end,
   dedup_expiry = function() return key('dedup:expiry') end,
+  dedup_inflight = function() return key('dedup:inflight') end,
   answer = function(call_id) return key('admit:' .. call_id) end,
   quota_rate = function(name) return key('quota:rate:' .. name) end,
   quota_rate_expiry = function() return key('quota:rate:expiry') end,
@@ -581,6 +583,7 @@ local function settle_dedup(call, outcome, won, now, result_size)
   if owner[1] ~= call.id or owner[2] ~= 'IN_FLIGHT' then
     return nil
   end
+  redis.call('ZREM', keys.dedup_inflight(), call.dedup)
   if not (won and (outcome.code == 'OK' or outcome.code == 'APP_ERROR' or outcome.code == 'INCOMPLETE')) then
     redis.call('DEL', record)
     return nil
@@ -936,8 +939,9 @@ end
 
 -- Queues the invocation of `attempt` in the group's queue until `queue_expires_at`, as the call's current attempt;
 -- the group `*` is the op's unassigned queue, which only the registrations of `allowed_groups` (a JSON list, if
--- any) may claim from. A session to avoid may not claim it for a second.
-local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span)
+-- any) may claim from. A session to avoid may not claim it for a second, and a registration without the labels of
+-- `prefer_labels` (a flat JSON list of names and values) may not claim it for `prefer_wait` microseconds.
+local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span, prefer_labels, prefer_wait)
   redis.call('HSET', call.key, dispatched_field(call.branch, attempt), span, queued_field(call.branch, attempt),
     digits(now))
   redis.call('HDEL', call.key, branch_field(call.branch, 'passed'))
@@ -947,6 +951,9 @@ local function enqueue_invocation(call, group, attempt, queue_expires_at, now, a
     'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid_session', avoid or '')
   if allowed_groups and allowed_groups ~= '' then
     redis.call('HSET', keys.inv(inv_id), 'allowed_groups', allowed_groups)
+  end
+  if prefer_labels and prefer_labels ~= '' then
+    redis.call('HSET', keys.inv(inv_id), 'prefer_labels', prefer_labels, 'prefer_wait', prefer_wait)
   end
   redis.call('ZADD', keys.queue(call.op, group), now, inv_id)
   index_queue(call.op, group)
@@ -966,7 +973,8 @@ local function redeliver(call, group, queue_expires_at, now, span)
   local redeliveries = call.redeliveries + 1
   redis.call('HSET', call.key, branch_field(call.branch, 'redeliveries'), digits(redeliveries))
   call.redeliveries = redeliveries
-  enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now, nil, nil, span)
+  local prefer = redis.call('HMGET', call.key, 'prefer_labels', 'prefer_wait')
+  enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now, nil, nil, span, prefer[1] or '', prefer[2])
 end
 
 -- What follows the end of an attempt, as the adapter sends it: `final`, `retry` at a time, or `redeliver` until a

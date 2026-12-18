@@ -8,7 +8,7 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, BranchTarget, CallFilter, CallRecord, CallState, CallSummary, CollectRule,
     Cursor, DispatchSpec, ForwardedToken, Invocation, Moved, NewCall, Page, Paged, QueueGroup,
-    SpanId, StoredResult, Target, check_time_range,
+    SpanId, StoredResult, Target, TtlError, check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
@@ -87,6 +87,10 @@ pub(crate) enum QueueCallError {
     CollectOnBranch { call_id: CallId },
     #[error("call {call_id} is unicast: it has no Broadcast target")]
     BroadcastTarget { call_id: CallId },
+    #[error(
+        "a Broadcast of call {call_id} dispatches to every group and takes no instance preference"
+    )]
+    PreferenceOnBroadcast { call_id: CallId },
     #[error("call {call_id} is unicast: it has no branch {branch}")]
     BroadcastBranch { call_id: CallId, branch: Branch },
     #[error("call {call_id} is unicast: it takes no Collect Policy")]
@@ -98,6 +102,8 @@ pub(crate) enum QueueCallError {
         call_id: CallId,
         queue_expires_at: Ts,
     },
+    #[error("the instance preference of call {call_id} cannot wait: {source}")]
+    PreferenceWait { call_id: CallId, source: TtlError },
 }
 
 impl From<QueueCallError> for BackendError {
@@ -302,6 +308,11 @@ impl CallsState {
             .filter(|stored| !stored.is_expired(now))
     }
 
+    /// Drops the record of `call_id` without any of what its end does.
+    pub(crate) fn lose(&mut self, call_id: &CallId) {
+        self.calls.remove(call_id);
+    }
+
     /// Removes up to `batch` calls that have expired by `now`; how many it removed.
     pub(crate) fn sweep(&mut self, now: Ts, batch: NonZeroU32) -> u64 {
         let expired: Vec<CallId> = self
@@ -379,6 +390,7 @@ impl CallsState {
         Ok(match (stored, plan) {
             (Stored::Unicast(stored), Plan::One { group, span_id }) => {
                 stored.accepts_dispatch_of(spec.attempt).then(|| {
+                    stored.dispatched_preferring(spec.prefer.clone());
                     vec![stored.queue(spec.attempt, group, spec.queue_expires_at, span_id, now)]
                 })
             }
@@ -617,6 +629,11 @@ fn every_branch(
 }
 
 fn check_expiry(call_id: CallId, spec: &DispatchSpec) -> Result<(), QueueCallError> {
+    if let Some(prefer) = &spec.prefer {
+        prefer
+            .check_wait()
+            .map_err(|source| QueueCallError::PreferenceWait { call_id, source })?;
+    }
     check_time_range(spec.queue_expires_at).map_err(|beyond| {
         QueueCallError::QueueExpiryBeyondRange {
             call_id,
@@ -680,6 +697,10 @@ fn invocation(
             .attempt_timeout
             .and_then(|timeout| due_after(attempt.claimed_at, timeout)),
         attempt_span_id: attempt.span_id,
+        encrypt_payloads: record
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.encrypt_payloads),
     }
 }
 

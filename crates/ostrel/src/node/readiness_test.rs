@@ -285,3 +285,22 @@ fn a_node_that_has_not_started_its_tasks_is_not_ready() {
     assert_eq!(starting.failing(), [ReadinessCheck::TasksRunning]);
     assert_eq!(readiness.failing(), []);
 }
+
+#[test]
+fn a_node_is_draining_once_it_withdrew_not_draining_and_never_before() {
+    let (readiness, _clock) = ready();
+    assert!(!readiness.is_draining());
+
+    readiness.withdraw(ReadinessCheck::TasksRunning);
+    assert!(!readiness.is_draining(), "a task given up is not a drain");
+
+    readiness.withdraw(ReadinessCheck::NotDraining);
+    assert!(readiness.is_draining());
+}
+
+#[test]
+fn a_node_that_has_not_finished_starting_is_not_draining() {
+    let readiness = Readiness::starting(a_clock() as Arc<dyn Clock>);
+
+    assert!(!readiness.is_draining());
+}

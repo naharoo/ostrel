@@ -12,6 +12,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
+use super::admission::{Ttl, TtlError};
 use super::contracts::RevisionNumber;
 use super::forwarded_token::ForwardedToken;
 use super::moved::{Made, Moved};
@@ -160,6 +161,36 @@ pub struct DispatchSpec {
     pub avoid_session: Option<SessionId>,
     /// Stored on the call by a Broadcast's first dispatch.
     pub collect: Option<CollectRule>,
+    /// The instance labels the invocation prefers its claimer to carry, none for no preference. A Broadcast
+    /// dispatches to every group and takes none: a dispatch of one with a preference is Invalid.
+    pub prefer: Option<InstancePreference>,
+}
+
+/// A preference for the registrations that carry certain labels, as plain data the claim matches: a claim by a
+/// registration that lacks any of `labels` (a label it does not have, or has with another value) passes the
+/// invocation over while it is younger than `wait` in Backend time, and takes it afterwards like any other claim.
+/// A registration that carries every label claims the invocation at once. The Backend never interprets how the
+/// labels came to be wanted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstancePreference {
+    pub labels: BTreeMap<String, String>,
+    pub wait: Duration,
+}
+
+impl InstancePreference {
+    /// Whether a registration with `labels` is one this preference prefers: it carries every label with its value.
+    /// A preference of no labels prefers every registration.
+    /// Whether the wait is one the Backend can count: above zero, whole microseconds and within the time range.
+    /// Every adapter refuses a dispatch whose preference is not.
+    pub fn check_wait(&self) -> Result<(), TtlError> {
+        Ttl::within_range(self.wait, MAX_BACKEND_TIME_MICROS.unsigned_abs().into()).map(drop)
+    }
+
+    pub fn prefers(&self, labels: &BTreeMap<String, String>) -> bool {
+        self.labels
+            .iter()
+            .all(|(name, value)| labels.get(name) == Some(value))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +320,10 @@ pub struct Invocation {
     pub attempt_deadline: Option<Ts>,
     /// The id of the attempt's span, the one its dispatch carried.
     pub attempt_span_id: SpanId,
+    /// Whether the call's policy encrypts its payloads: what says that `payload`, `forward` and
+    /// `forwarded_token` are envelopes, which the token is whatever the policy says once a provider is
+    /// configured.
+    pub encrypt_payloads: bool,
 }
 
 /// What a responder reported for an attempt.
@@ -489,8 +524,11 @@ pub enum ResolveReason {
     CollectSatisfied,
     /// Ends the streaming call `STREAM_INTERRUPTED`: a call with no live attempt completes, a running one keeps
     /// the outcome pending while its attempts stop for `STREAM_INTERRUPTED`. Targets a call, takes `Next::Final`,
-    /// and is `Stale` for a call that ended or is ending.
-    StreamInterrupted,
+    /// and is `Stale` for a call that ended or is ending. `detail_code` is the outcome's detail code when the
+    /// core says why the stream was interrupted (`SEQ_GAP`); a code that is empty is `Invalid`.
+    StreamInterrupted {
+        detail_code: Option<String>,
+    },
     /// Ends the streaming call `DEADLINE_EXCEEDED` with detail code `IDLE_TIMEOUT` as `StreamInterrupted` does,
     /// stopping its attempts for `IDLE_TIMEOUT`; `Stale` unless the call's `StreamIdle` entry is due or held by a
     /// claim, so an item that moved it after a reaper claimed it keeps the call going.

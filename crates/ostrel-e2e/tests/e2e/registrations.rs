@@ -33,6 +33,7 @@ const ROUTED_ROUNDS: usize = 6;
 
 fn two_groups(endpoint: &str, token_endpoint: Option<String>, capacity: u32) -> ResponderArgs {
     ResponderArgs {
+        instance_label: None,
         endpoint: endpoint.to_owned(),
         client_id: CLIENT_ID.to_owned(),
         secret: CLIENT_SECRET.to_owned(),

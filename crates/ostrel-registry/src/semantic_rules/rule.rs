@@ -12,6 +12,8 @@ pub enum SemanticRule {
     GroupSelectionUnicastOnly,
     PreferredNeedsGroups,
     TargetOnlyTargeted,
+    InstancePreferenceUnicastOnly,
+    InstancePreferenceWait,
     CollectBroadcastOnly,
     QuorumValue,
     RetrySafety,
@@ -24,6 +26,7 @@ pub enum SemanticRule {
     StreamOptionsStreamingOnly,
     StreamAlo,
     StreamWindowItems,
+    StreamWindowBytes,
     ErrorsResolve,
     QuotaDefinition,
     RedeliveriesAloOnly,
@@ -31,6 +34,8 @@ pub enum SemanticRule {
     ForwardTokenUnencrypted,
     QuotaKeyAnonymous,
     QuotaNameCluster,
+    EncryptionWithoutProvider,
+    OpNamesTooLong,
 }
 
 /// Whether breaking a rule rejects the contract.
@@ -44,7 +49,7 @@ pub enum Severity {
 
 impl SemanticRule {
     /// Every rule, in the order of the rule table.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 33] = [
         Self::AloRequiresUnary,
         Self::AloRequiresIdempotency,
         Self::IdempotencyRequiresUnary,
@@ -54,6 +59,8 @@ impl SemanticRule {
         Self::GroupSelectionUnicastOnly,
         Self::PreferredNeedsGroups,
         Self::TargetOnlyTargeted,
+        Self::InstancePreferenceUnicastOnly,
+        Self::InstancePreferenceWait,
         Self::CollectBroadcastOnly,
         Self::QuorumValue,
         Self::RetrySafety,
@@ -66,6 +73,7 @@ impl SemanticRule {
         Self::StreamOptionsStreamingOnly,
         Self::StreamAlo,
         Self::StreamWindowItems,
+        Self::StreamWindowBytes,
         Self::ErrorsResolve,
         Self::QuotaDefinition,
         Self::RedeliveriesAloOnly,
@@ -73,6 +81,8 @@ impl SemanticRule {
         Self::ForwardTokenUnencrypted,
         Self::QuotaKeyAnonymous,
         Self::QuotaNameCluster,
+        Self::EncryptionWithoutProvider,
+        Self::OpNamesTooLong,
     ];
 
     /// The immutable code reported in error responses: never renamed, renumbered or reused.
@@ -87,6 +97,8 @@ impl SemanticRule {
             Self::GroupSelectionUnicastOnly => "GROUP_SELECTION_UNICAST_ONLY",
             Self::PreferredNeedsGroups => "PREFERRED_NEEDS_GROUPS",
             Self::TargetOnlyTargeted => "TARGET_ONLY_TARGETED",
+            Self::InstancePreferenceUnicastOnly => "INSTANCE_PREFERENCE_UNICAST_ONLY",
+            Self::InstancePreferenceWait => "INSTANCE_PREFERENCE_WAIT",
             Self::CollectBroadcastOnly => "COLLECT_BROADCAST_ONLY",
             Self::QuorumValue => "QUORUM_VALUE",
             Self::RetrySafety => "RETRY_SAFETY",
@@ -99,6 +111,7 @@ impl SemanticRule {
             Self::StreamOptionsStreamingOnly => "STREAM_OPTIONS_STREAMING_ONLY",
             Self::StreamAlo => "STREAM_ALO",
             Self::StreamWindowItems => "STREAM_WINDOW_ITEMS",
+            Self::StreamWindowBytes => "STREAM_WINDOW_BYTES",
             Self::ErrorsResolve => "ERRORS_RESOLVE",
             Self::QuotaDefinition => "QUOTA_DEFINITION",
             Self::RedeliveriesAloOnly => "REDELIVERIES_ALO_ONLY",
@@ -106,6 +119,8 @@ impl SemanticRule {
             Self::ForwardTokenUnencrypted => "FORWARD_TOKEN_UNENCRYPTED",
             Self::QuotaKeyAnonymous => "QUOTA_KEY_ANONYMOUS",
             Self::QuotaNameCluster => "QUOTA_NAME_CLUSTER",
+            Self::EncryptionWithoutProvider => "ENCRYPTION_WITHOUT_PROVIDER",
+            Self::OpNamesTooLong => "OP_NAMES_TOO_LONG",
         }
     }
 
@@ -126,6 +141,8 @@ impl SemanticRule {
             | Self::GroupSelectionUnicastOnly
             | Self::PreferredNeedsGroups
             | Self::TargetOnlyTargeted
+            | Self::InstancePreferenceUnicastOnly
+            | Self::InstancePreferenceWait
             | Self::CollectBroadcastOnly
             | Self::QuorumValue
             | Self::RetrySafety
@@ -137,8 +154,11 @@ impl SemanticRule {
             | Self::ScopeIdentityOnly
             | Self::StreamAlo
             | Self::StreamWindowItems
+            | Self::StreamWindowBytes
             | Self::ErrorsResolve
-            | Self::QuotaDefinition => Severity::Error,
+            | Self::QuotaDefinition
+            | Self::EncryptionWithoutProvider
+            | Self::OpNamesTooLong => Severity::Error,
         }
     }
 }

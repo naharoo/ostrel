@@ -49,6 +49,7 @@ pub struct Timing {
     pub drain_timeout: Duration,
     pub stream_drain_grace: Duration,
     pub shutdown_grace: Duration,
+    pub ready_grace: Duration,
     pub sweep_interval: Duration,
     pub invoke_keepalive_interval: Duration,
     /// Unset leaves the config's own interval.
@@ -70,6 +71,7 @@ impl Default for Timing {
             drain_timeout: Duration::from_secs(8),
             stream_drain_grace: Duration::from_secs(1),
             shutdown_grace: Duration::from_secs(1),
+            ready_grace: Duration::ZERO,
             sweep_interval: Duration::from_secs(1),
             invoke_keepalive_interval: Duration::from_secs(2),
             wait_recheck_interval: None,
@@ -108,6 +110,8 @@ pub struct Extra {
     pub listener_accept_user_auth: Option<bool>,
     /// Whether the node's one data listener requires a client token; unset leaves the listener's default.
     pub listener_require_client_auth: Option<bool>,
+    /// The largest message the node's one data listener sends or takes; unset leaves the listener's default.
+    pub listener_max_message_bytes: Option<u64>,
     /// Further data listeners, each a whole entry of `listeners:` indented as such, which bind port zero; the
     /// node says which ports it took.
     pub more_listeners: Vec<String>,
@@ -126,6 +130,9 @@ pub struct Extra {
     pub interference: bool,
     /// The file the node writes its profile to when it ends, for a node built to profile; unset takes none.
     pub profile_output: Option<std::path::PathBuf>,
+    /// The endpoint of a fake key service the nodes reach through the AWS default chain; each node's credential
+    /// is named by its launch, so the service counts each node as a caller of its own.
+    pub kms_endpoint: Option<String>,
 }
 
 /// `backend.redis.sentinel`: the name Sentinels know the primary by, and where they are, each as `host:port`.
@@ -156,6 +163,7 @@ impl NodeConfig {
             drain_timeout,
             stream_drain_grace,
             shutdown_grace,
+            ready_grace,
             sweep_interval,
             invoke_keepalive_interval,
             wait_recheck_interval,
@@ -170,6 +178,7 @@ node:
   drain_timeout: {drain}
   stream_drain_grace: {stream_drain_grace}
   shutdown_grace: {shutdown_grace}
+  ready_grace: {ready_grace}
 backend:
   kind: redis
   redis:
@@ -180,6 +189,8 @@ backend:
     bind: 127.0.0.1:{data}
 {listener_lines}control:
   bind: 127.0.0.1:{control}
+  ui:
+    enabled: false
 ops:
   bind: 127.0.0.1:{ops}
 responders:
@@ -211,6 +222,7 @@ housekeeping:
             drain = millis(drain_timeout),
             stream_drain_grace = millis(stream_drain_grace),
             shutdown_grace = millis(shutdown_grace),
+            ready_grace = millis(ready_grace),
             lease = millis(lease_ttl),
             heartbeat = millis(heartbeat_interval),
             reaper = millis(reaper_interval),
@@ -286,6 +298,9 @@ fn listener_lines(extra: &Extra) -> String {
     }
     if let Some(require) = extra.listener_require_client_auth {
         lines.extend(["    require_client_auth: ", &require.to_string(), "\n"]);
+    }
+    if let Some(largest) = extra.listener_max_message_bytes {
+        lines.extend(["    max_message_bytes: ", &largest.to_string(), "\n"]);
     }
     for listener in &extra.more_listeners {
         lines.extend([listener.as_str(), "\n"]);

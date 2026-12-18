@@ -4,10 +4,11 @@ use crate::op_policy::{EffectiveStream, PolicyField, SourceLayer};
 /// The `OpOptions` field holding the stream options.
 const STREAM_OPTIONS: &str = "stream";
 
-/// `STREAM_OPTIONS_STREAMING_ONLY` and `STREAM_WINDOW_ITEMS`.
+/// `STREAM_OPTIONS_STREAMING_ONLY`, `STREAM_WINDOW_ITEMS` and `STREAM_WINDOW_BYTES`.
 pub(super) fn violations(op: &ResolvedOp<'_>) -> Vec<SemanticViolation> {
     let mut found = ignored_options(op);
     found.extend(window_items(op));
+    found.extend(window_bytes(op));
     found
 }
 
@@ -51,6 +52,27 @@ fn window_items(op: &ResolvedOp<'_>) -> Option<SemanticViolation> {
             window_items.source,
             format!(
                 "the `{}` exchange pattern needs `stream.window_items` of at least 1, not 0",
+                op.exchange_pattern_name()
+            ),
+        )
+    })
+}
+
+/// `STREAM_WINDOW_BYTES`: a window of bytes below the largest item can never be granted for that item, which no
+/// grant could cover, so a stream that sends it stalls. A window of none sends no item.
+fn window_bytes(op: &ResolvedOp<'_>) -> Option<SemanticViolation> {
+    let stream = &op.policy().stream;
+    let (window, largest) = (
+        stream.window_bytes.value.bytes(),
+        stream.max_item_bytes.value.bytes(),
+    );
+    (op.is_streaming() && (window == 0 || window < largest)).then(|| {
+        op.violation(
+            SemanticRule::StreamWindowBytes,
+            PolicyField::StreamWindowBytes.path(),
+            stream.window_bytes.source,
+            format!(
+                "the `{}` exchange pattern needs `stream.window_bytes` of at least `stream.max_item_bytes`, {largest} bytes, not {window}",
                 op.exchange_pattern_name()
             ),
         )

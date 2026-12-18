@@ -1,6 +1,9 @@
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use cel::{Context, Env, ExecutionError, Program, Value};
@@ -25,7 +28,21 @@ pub struct CelCompiler {
     runtime: Arc<Env>,
     functions: FunctionCatalogue,
     limits: CelLimits,
+    compilations: AtomicU64,
+    memoized: Mutex<HashMap<MemoKey, Box<dyn Any + Send + Sync>>>,
 }
+
+/// Whether an expression was read from the cluster config or from a contract, which the program of a contract
+/// expression is probed for and a config expression's is not.
+#[derive(Clone, Copy)]
+enum ExpressionOrigin {
+    Config = 0,
+    Contract = 1,
+}
+
+/// An expression a compiler keeps once it compiled it: the environment (of those whose variables hold no
+/// request schema), the result type and the text.
+type MemoKey = (u8, TypeId, String);
 
 /// A checked expression, evaluated to a `T`: `bool`, `String` or [`AttributeValue`], as its environment yields.
 pub struct CompiledExpression<T> {
@@ -39,7 +56,7 @@ pub struct CompiledExpression<T> {
 }
 
 /// The Rust type of an environment's [`ResultType`].
-pub trait ExpressionResult: sealed::FromCel {}
+pub trait ExpressionResult: sealed::FromCel + 'static {}
 
 impl ExpressionResult for bool {}
 impl ExpressionResult for String {}
@@ -181,12 +198,43 @@ impl AnonymousCallerKey {
 }
 
 impl CelCompiler {
+    /// How many compiled expressions a compiler keeps. The first this many distinct texts stay for the compiler's
+    /// lifetime, texts that nothing uses any more included: nothing is evicted, so past it an expression not yet
+    /// kept is compiled at each use, as if none were kept.
+    pub const MEMOIZED_EXPRESSIONS: usize = 4096;
+
     pub fn new(limits: CelLimits) -> Self {
         let runtime = Arc::new(dialect_runtime());
         Self {
             functions: FunctionCatalogue::new(Arc::clone(&runtime)),
             runtime,
             limits,
+            compilations: AtomicU64::new(0),
+            memoized: Mutex::default(),
+        }
+    }
+
+    /// How many expressions this compiler compiled, a memoized use not counting.
+    pub fn compilations(&self) -> u64 {
+        self.compilations.load(Ordering::SeqCst)
+    }
+
+    /// The tag of the environments an expression may be kept for: those that read no request schema, so the text
+    /// and the environment alone make the program. Other environments are compiled at each use.
+    const fn memo_tag(environment: &CelEnvironment) -> Option<u8> {
+        match environment {
+            CelEnvironment::Scope => Some(0),
+            CelEnvironment::AuthzServe => Some(1),
+            CelEnvironment::AuthzCancel => Some(2),
+            CelEnvironment::AttributeMapping
+            | CelEnvironment::FederationCondition
+            | CelEnvironment::FederationClientId
+            | CelEnvironment::Tenant
+            | CelEnvironment::AuthzCall(_)
+            | CelEnvironment::GroupTarget(_)
+            | CelEnvironment::QuotaKey(_)
+            | CelEnvironment::ControlRole
+            | CelEnvironment::RegistryOwnership => None,
         }
     }
 
@@ -230,7 +278,12 @@ impl CelCompiler {
         environment: CelEnvironment,
         source: &str,
     ) -> Result<CompiledExpression<T>, CompileError> {
-        self.compile(environment, source)
+        self.memoized(
+            ExpressionOrigin::Config,
+            environment,
+            source,
+            |environment| self.compile(environment, source),
+        )
     }
 
     /// Compiles an expression from a contract's IDL options: checks it like a config expression, then evaluates it
@@ -244,8 +297,46 @@ impl CelCompiler {
         if !environment.is_contract_environment() {
             return Err(CompileError::NotAContractEnvironment { environment });
         }
-        let expression = self.compile(environment, source)?;
-        expression.probe()?;
+        self.memoized(
+            ExpressionOrigin::Contract,
+            environment,
+            source,
+            |environment| {
+                let expression = self.compile(environment, source)?;
+                expression.probe()?;
+                Ok(expression)
+            },
+        )
+    }
+
+    /// `build`'s answer, or the one kept for the same origin, environment, result type and text. A failure is
+    /// never kept, and nothing is kept once the memory is full.
+    fn memoized<T: ExpressionResult>(
+        &self,
+        origin: ExpressionOrigin,
+        environment: CelEnvironment,
+        source: &str,
+        build: impl FnOnce(CelEnvironment) -> Result<CompiledExpression<T>, CompileError>,
+    ) -> Result<CompiledExpression<T>, CompileError> {
+        let key = Self::memo_tag(&environment)
+            .map(|tag| (tag * 2 + origin as u8, TypeId::of::<T>(), source.to_owned()));
+        if let Some(key) = &key
+            && let Some(kept) = self
+                .memoized
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key)
+                .and_then(|kept| kept.downcast_ref::<CompiledExpression<T>>())
+        {
+            return Ok(kept.clone());
+        }
+        let expression = build(environment)?;
+        if let Some(key) = key {
+            let mut memoized = self.memoized.lock().unwrap_or_else(PoisonError::into_inner);
+            if memoized.len() < Self::MEMOIZED_EXPRESSIONS {
+                let _earlier = memoized.insert(key, Box::new(expression.clone()));
+            }
+        }
         Ok(expression)
     }
 
@@ -254,6 +345,7 @@ impl CelCompiler {
         environment: CelEnvironment,
         source: &str,
     ) -> Result<CompiledExpression<T>, CompileError> {
+        let _earlier = self.compilations.fetch_add(1, Ordering::SeqCst);
         let result_type = environment.result_type();
         if T::RESULT_TYPE != result_type {
             return Err(CompileError::EnvironmentResultType {

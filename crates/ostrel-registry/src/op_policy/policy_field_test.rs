@@ -32,6 +32,8 @@ fn every_op_policy_field_has_its_options_path() {
             "group_selection.mode",
             "group_selection.preferred",
             "group_selection.target",
+            "group_selection.prefer_instance_labels",
+            "group_selection.prefer_instance_wait",
             "collect.policy",
             "collect.quorum",
             "stream.window_items",

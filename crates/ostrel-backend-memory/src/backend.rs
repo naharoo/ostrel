@@ -7,11 +7,11 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
-    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Retention, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_proto::identifiers::{
@@ -56,6 +56,18 @@ impl MemoryBackend {
         self
     }
 
+    /// Loses the record of `call_id` and nothing else, as a failover that lost its write would. For tests that
+    /// need a call that is gone where other records still name it.
+    ///
+    /// # Errors
+    ///
+    /// When the state is unusable after a panic.
+    #[doc(hidden)]
+    pub fn lose_call(&self, call_id: &CallId) -> Result<()> {
+        self.lock()?.calls.lose(call_id);
+        Ok(())
+    }
+
     /// A transition that panicked while holding the lock may have left the state half-changed, so the state is
     /// unusable from then on rather than recovered.
     fn lock(&self) -> Result<MutexGuard<'_, State>> {
@@ -97,10 +109,6 @@ fn positive_batch(batch: u32, what: &str) -> Result<NonZeroU32> {
     })
 }
 
-fn not_implemented<T>(method: &'static str) -> Result<T> {
-    Err(MemoryBackendError::NotImplemented { method }.into())
-}
-
 #[async_trait::async_trait]
 impl Backend for MemoryBackend {
     fn capabilities(&self) -> &Capabilities {
@@ -131,11 +139,23 @@ impl Backend for MemoryBackend {
         &self,
         package: &ContractPackage,
         expect_seq: Seq,
-    ) -> Result<PutRevision> {
-        let mut state = self.lock()?;
-        let put = state.contracts.delete(package, expect_seq)?;
-        publish_contract_change(&mut state, put);
-        Ok(put)
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        let (mut state, now) = self.lock_at_now()?;
+        let state = &mut *state;
+        let deletion = state.contracts.delete(package, expect_seq, || {
+            let calls = state.calls.in_flight_by_op(now);
+            ops.iter()
+                .filter(|op| {
+                    calls.contains_key(*op) || !state.membership.members(op, now).is_empty()
+                })
+                .cloned()
+                .collect()
+        })?;
+        if let ContractDeletion::Decided(put) = &deletion {
+            publish_contract_change(state, *put);
+        }
+        Ok(deletion)
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -211,11 +231,16 @@ impl Backend for MemoryBackend {
         Ok(state.membership.renew(session, regs, now)?)
     }
 
-    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         let (mut state, now) = self.lock_at_now()?;
-        let ops = state.membership.deregister(reg_id, now).unwrap_or_default();
-        publish_membership_change(&mut state, ops);
-        Ok(())
+        let removed = state.membership.deregister(reg_id, now);
+        let answer = if removed.is_some() {
+            Deregistration::Removed
+        } else {
+            Deregistration::Absent
+        };
+        publish_membership_change(&mut state, removed.unwrap_or_default());
+        Ok(answer)
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
@@ -300,7 +325,11 @@ impl Backend for MemoryBackend {
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
         let (state, now) = self.lock_at_now()?;
-        Ok(state.dedup.record(&RecordKey::named(op, scope, key), now))
+        Ok(state
+            .dedup
+            .record(&RecordKey::named(op, scope, key), now, |held| {
+                state.calls.live(held, now).is_some()
+            }))
     }
 
     async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {
@@ -380,12 +409,14 @@ impl Backend for MemoryBackend {
         Ok(self.lock()?.notifications.notify(&channel, &event)?)
     }
 
-    async fn put_dek(&self, _dek: WrappedDek) -> Result<()> {
-        not_implemented("put_dek")
+    async fn put_dek(&self, dek: WrappedDek) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.deks.put(dek, now)?)
     }
 
-    async fn dek(&self, _id: &DekId) -> Result<Option<WrappedDek>> {
-        not_implemented("dek")
+    async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.deks.get(id, now))
     }
 
     async fn append_audit(&self, e: AuditEvent) -> Result<()> {

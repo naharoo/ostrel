@@ -93,7 +93,8 @@ fn an_append_sends_an_item_with_its_payload_and_an_end_marker_with_none() {
             &up,
             &StreamItem::Item {
                 seq: 2,
-                payload: Bytes::from_static(b"a\0b")
+                payload: Bytes::from_static(b"a\0b"),
+                charged: 7
             }
         )
         .unwrap(),
@@ -103,6 +104,7 @@ fn an_append_sends_an_item_with_its_payload_and_an_end_marker_with_none() {
             .text("item")
             .text(2)
             .bytes(b"a\0b")
+            .text(7)
     );
     assert_eq!(
         append_args(&up, &StreamItem::End { seq: 5 }).unwrap(),
@@ -112,6 +114,7 @@ fn an_append_sends_an_item_with_its_payload_and_an_end_marker_with_none() {
             .text("end")
             .text(5)
             .bytes(b"")
+            .text(0)
     );
 }
 
@@ -247,15 +250,16 @@ fn a_read_reply_holds_each_entry_as_an_item_with_its_payload_or_an_end_marker() 
             &up,
             reply(vec![
                 text("items"),
-                reply(vec![Value::Int(1), text("item"), text("a")]),
-                reply(vec![Value::Int(2), text("end"), text("")]),
+                reply(vec![Value::Int(1), text("item"), text("a"), Value::Int(1)]),
+                reply(vec![Value::Int(2), text("end"), text(""), Value::Int(0)]),
             ])
         )
         .unwrap(),
         vec![
             StreamItem::Item {
                 seq: 1,
-                payload: Bytes::from_static(b"a")
+                payload: Bytes::from_static(b"a"),
+                charged: 1
             },
             StreamItem::End { seq: 2 }
         ]

@@ -177,6 +177,115 @@ mod sampling {
         std::env::temp_dir().join(format!("ostrel-sampling-{}.folded", uuid::Uuid::now_v7()))
     }
 
+    /// The address range of the vDSO the kernel maps into this process.
+    fn vdso_range() -> std::ops::Range<usize> {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let line = maps
+            .lines()
+            .find(|line| line.ends_with("[vdso]"))
+            .expect("this process has a vDSO");
+        let (start, end) = line
+            .split_whitespace()
+            .next()
+            .and_then(|range| range.split_once('-'))
+            .expect("a range of addresses");
+        usize::from_str_radix(start, 16).unwrap()..usize::from_str_radix(end, 16).unwrap()
+    }
+
+    /// How many samples `guard` holds, and for each distinct stack of them the instruction pointer of every frame,
+    /// which needs no symbol to be read.
+    fn sampled(guard: &pprof::ProfilerGuard<'_>) -> (u64, Vec<Vec<usize>>) {
+        let report = guard.report().build_unresolved().unwrap();
+        let mut samples = 0_u64;
+        let mut stacks = Vec::new();
+        for (frames, count) in &report.data {
+            samples += u64::try_from(*count).unwrap();
+            stacks.push(
+                frames
+                    .frames
+                    .iter()
+                    .map(|frame| frame.ip().addr())
+                    .collect(),
+            );
+        }
+        (samples, stacks)
+    }
+
+    /// The addresses inside `vdso` that a sample was taken at. Every stack of a sample taken from a signal handler
+    /// holds the return address of the handler, which on some architectures is a trampoline in the vDSO and is in
+    /// every stack, so the addresses that every stack holds are the trampoline's and are left out.
+    fn vdso_addresses_sampled(stacks: &[Vec<usize>], vdso: &std::ops::Range<usize>) -> Vec<usize> {
+        let inside = |stack: &Vec<usize>| -> std::collections::BTreeSet<usize> {
+            stack
+                .iter()
+                .copied()
+                .filter(|address| vdso.contains(address))
+                .collect()
+        };
+        let in_every_stack = stacks
+            .iter()
+            .map(inside)
+            .reduce(|common, next| common.intersection(&next).copied().collect())
+            .unwrap_or_default();
+        stacks
+            .iter()
+            .flat_map(inside)
+            .filter(|address| !in_every_stack.contains(address))
+            .collect()
+    }
+
+    /// Reads the clock in a loop, which spends most of its time inside the vDSO, until `done` says the samples
+    /// taken so far are enough; fails after two minutes of CPU, saying what it last saw.
+    fn read_the_clock_until(
+        guard: &pprof::ProfilerGuard<'_>,
+        what: &str,
+        done: impl Fn(u64, &[Vec<usize>]) -> bool,
+    ) {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let (samples, stacks) = sampled(guard);
+            if done(samples, &stacks) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < give_up,
+                "{what}: {samples} samples in two minutes of CPU"
+            );
+            for _ in 0..1_000_000 {
+                let _now = std::hint::black_box(std::time::Instant::now());
+            }
+        }
+    }
+
+    #[test]
+    fn a_started_profiler_takes_no_sample_inside_the_vdso_where_one_that_blocks_nothing_does() {
+        let vdso = vdso_range();
+        let unblocked = pprof::ProfilerGuardBuilder::default()
+            .frequency(SAMPLES_PER_SECOND)
+            .build()
+            .unwrap();
+        read_the_clock_until(
+            &unblocked,
+            "a profiler that blocks nothing took no sample inside the vDSO",
+            |_samples, stacks| !vdso_addresses_sampled(stacks, &vdso).is_empty(),
+        );
+        drop(unblocked);
+
+        let profiler = Profiler::start(unique_path()).unwrap();
+        read_the_clock_until(
+            &profiler.guard,
+            "the profiler took too few samples",
+            |samples, _stacks| samples >= 1_000,
+        );
+
+        let (_samples, stacks) = sampled(&profiler.guard);
+        assert_eq!(
+            vdso_addresses_sampled(&stacks, &vdso),
+            Vec::<usize>::new(),
+            "samples taken inside the vDSO at {vdso:x?}"
+        );
+    }
+
     #[test]
     fn a_started_profiler_is_given_exactly_the_blocked_libraries() {
         let profiler = Profiler::start(unique_path()).unwrap();

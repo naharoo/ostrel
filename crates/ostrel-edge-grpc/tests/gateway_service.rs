@@ -378,7 +378,7 @@ impl Node {
                 grant_credits,
                 read_stream,
                 tell_credits,
-                interrupt_stream: Arc::new(|_call_id| Box::pin(async { Ok(()) })),
+                interrupt_stream: Arc::new(|_call_id, _detail| Box::pin(async { Ok(()) })),
                 end_stream_violating: Arc::new(|_call_id, _outcome| Box::pin(async { Ok(()) })),
                 count_stream_item: Arc::new(|_op, _direction| {}),
             },
@@ -480,6 +480,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         ask_claim: Arc::new(|begun| Box::pin(async move { (begun, Ok(Claimed::default())) })),
         finish_claim: Arc::new(|_session, _begun, _answered| Ok(Vec::new())),
         types: Arc::new(|_op, _revision| Box::pin(async { InvocationTypes::default() })),
+        open: Arc::new(|claimed| Box::pin(async move { Ok(claimed) })),
         streams: Arc::new(|_claimed| Box::pin(async { Ok(None) })),
         time_left: Arc::new(|_invocation| None),
         record_result: Arc::new(|_session_id, _attempt, _reported| Box::pin(async { Ok(()) })),
@@ -503,6 +504,7 @@ fn the_caller() -> Caller {
 
 fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
     Ok(AdmittedCall {
+        prefer: None,
         plan: DispatchPlan::Unicast,
         call_id,
         op: OP.parse()?,
@@ -521,6 +523,8 @@ fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     })
 }
 

@@ -47,6 +47,7 @@ message CallRecordInit {
   string pinned_group = 20;                           // the group a TARGETED call is pinned to; empty = none
   bool first_item_carried = 21;                       // a stream-request or channel whose CallHeader carried item 1 of `up`
   TraceUserAttributes trace_user_attributes = 22;     // user data: the attributes of the call's user that the spans show, cut; absent when none
+  bytes sealed_trace_user_attributes = 23;            // user data: the envelope of an encoded TraceUserAttributes, kept in place of field 22 when payload encryption applies to the call
 }
 
 // The attributes of a call's user that `observability.trace_user_attributes` names, as the spans of the call show them.
@@ -105,6 +106,8 @@ message PolicySnapshot {
     ostrel.GroupSelection.Mode mode = 1;
     repeated string preferred = 2;
     optional string target = 3;                       // absent = no target expression
+    map<string, string> prefer_instance_labels = 4;   // empty = no preference
+    uint64 prefer_instance_wait_ms = 5;               // 0 unless labels are set
   }
   message Collect {
     ostrel.Collect.Policy policy = 1;

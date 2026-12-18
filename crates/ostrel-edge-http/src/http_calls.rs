@@ -128,7 +128,7 @@ pub(crate) struct Unread;
 
 /// What waiting for a call came to.
 enum Awaited {
-    Finished(Finished),
+    Finished(Box<Finished>),
     Refused(CallRefused),
     /// The call was still going on when the request stopped waiting.
     Pending,
@@ -141,6 +141,7 @@ impl HttpCalls {
             admitted,
             response_form,
             headers,
+            event_stream,
         } = call;
         let context = CallLogContext::of_admitted(&admitted)
             .caller(&caller)
@@ -148,7 +149,7 @@ impl HttpCalls {
         let mut response = async {
             match (response_form, Prefer::of(&headers).respond_async) {
                 (ResponseForm::EventStream, _) => {
-                    self.follow_accepted(caller, &admitted, context.span())
+                    self.follow_accepted(caller, &admitted, context.span(), event_stream)
                         .await
                 }
                 (form @ (ResponseForm::Json | ResponseForm::Protobuf), true) => accepted(
@@ -160,7 +161,7 @@ impl HttpCalls {
                 (form @ (ResponseForm::Json | ResponseForm::Protobuf), false) => {
                     match self.await_call(&admitted).await {
                         Awaited::Finished(finished) => {
-                            self.finished_response(&admitted, form, finished).await
+                            self.finished_response(&admitted, form, *finished).await
                         }
                         Awaited::Refused(refused) => refused_response(&refused),
                         Awaited::Pending => accepted(admitted.call_id, form, None, None),
@@ -200,7 +201,7 @@ impl HttpCalls {
     /// Reads the call once, for a wait that ends before the call does.
     async fn read_once(&self, attachment: Attachment) -> Awaited {
         match (self.calls.poll)(attachment).await {
-            Ok(Waiting::Answered(finished)) => Awaited::Finished(finished),
+            Ok(Waiting::Answered(finished)) => Awaited::Finished(Box::new(finished)),
             Err(refused) => Awaited::Refused(refused),
             Ok(Waiting::Poll { .. }) => Awaited::Pending,
         }
@@ -212,7 +213,7 @@ impl HttpCalls {
         let poll = self.waits.poll.for_instance(call_id);
         loop {
             match (self.calls.poll)(attachment.clone()).await {
-                Ok(Waiting::Answered(finished)) => return Awaited::Finished(finished),
+                Ok(Waiting::Answered(finished)) => return Awaited::Finished(Box::new(finished)),
                 Err(refused) => return Awaited::Refused(refused),
                 Ok(Waiting::Poll { after }) => {
                     tokio::select! {

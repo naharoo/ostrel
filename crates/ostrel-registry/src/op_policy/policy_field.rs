@@ -29,6 +29,8 @@ pub enum PolicyField {
     GroupSelectionMode,
     GroupSelectionPreferred,
     GroupSelectionTarget,
+    GroupSelectionPreferInstanceLabels,
+    GroupSelectionPreferInstanceWait,
     CollectPolicy,
     CollectQuorum,
     StreamWindowItems,
@@ -52,7 +54,7 @@ pub enum PolicyField {
 
 impl PolicyField {
     /// Every field, in `OpOptions` order.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 46] = [
         Self::Dispatch,
         Self::Delivery,
         Self::Timeout,
@@ -78,6 +80,8 @@ impl PolicyField {
         Self::GroupSelectionMode,
         Self::GroupSelectionPreferred,
         Self::GroupSelectionTarget,
+        Self::GroupSelectionPreferInstanceLabels,
+        Self::GroupSelectionPreferInstanceWait,
         Self::CollectPolicy,
         Self::CollectQuorum,
         Self::StreamWindowItems,
@@ -126,6 +130,8 @@ impl PolicyField {
             Self::GroupSelectionMode => "group_selection.mode",
             Self::GroupSelectionPreferred => "group_selection.preferred",
             Self::GroupSelectionTarget => "group_selection.target",
+            Self::GroupSelectionPreferInstanceLabels => "group_selection.prefer_instance_labels",
+            Self::GroupSelectionPreferInstanceWait => "group_selection.prefer_instance_wait",
             Self::CollectPolicy => "collect.policy",
             Self::CollectQuorum => "collect.quorum",
             Self::StreamWindowItems => "stream.window_items",

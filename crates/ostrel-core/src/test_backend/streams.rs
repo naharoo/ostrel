@@ -146,8 +146,8 @@ pub(super) fn append(
     if channel.last_seq.checked_add(1) != Some(seq_of(&item)) {
         return Ok(AppendResult::SeqConflict);
     }
-    if let StreamItem::Item { seq, payload } = &item {
-        let bytes = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+    if let StreamItem::Item { seq, charged, .. } = &item {
+        let bytes = *charged;
         let covered = *seq <= channel.granted_seq
             && channel
                 .cum_bytes
@@ -298,7 +298,7 @@ pub(super) fn resolve_end_of(
 ) -> Option<Result<Transition>> {
     let end = if matches!(resolve.reason, ResolveReason::StreamIdle) {
         End::Idle
-    } else if matches!(resolve.reason, ResolveReason::StreamInterrupted) {
+    } else if matches!(resolve.reason, ResolveReason::StreamInterrupted { .. }) {
         End::Interrupted
     } else if matches!(resolve.reason, ResolveReason::StreamViolated { .. }) {
         End::Violated

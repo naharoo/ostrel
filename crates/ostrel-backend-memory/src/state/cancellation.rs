@@ -38,7 +38,9 @@ impl State {
             CallSelector::CallId(call_id) => Some(*call_id),
             CallSelector::IdempotencyKey { op, scope, key } => self
                 .dedup
-                .record(&RecordKey::named(op, scope, key), now)
+                .record(&RecordKey::named(op, scope, key), now, |held| {
+                    self.calls.live(held, now).is_some()
+                })
                 .map(|record| record.call_id),
         }
     }

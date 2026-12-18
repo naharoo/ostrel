@@ -393,6 +393,8 @@ pub enum Interruption {
 pub enum StreamBroken {
     #[error("the gateway ended the call's stream {code:?}: {message}")]
     Rpc { code: RpcCode, message: String },
+    #[error("no node answered within the time an attempt is given")]
+    NoNodeAnswered,
     #[error("the gateway closed the call's stream without a final frame")]
     Closed,
     #[error(

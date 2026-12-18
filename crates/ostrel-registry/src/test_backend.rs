@@ -16,11 +16,12 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
-    ContractChange, ContractChanges, DedupRecord, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    ContractChange, ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next,
+    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
+    StateFilter, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
+    WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -348,6 +349,32 @@ impl FakeState {
         PutRevision::Written { seq, revision }
     }
 
+    /// The ops of `ops` that are in use, when a deletion of `package` at `expect_seq` would be written: a contract
+    /// that is gone or a sequence that moved is decided first, as the Backend does.
+    fn ops_in_use(
+        &self,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> BTreeSet<OpId> {
+        if expect_seq != self.seq || !self.revisions.contains_key(package) {
+            return BTreeSet::new();
+        }
+        ops.iter()
+            .filter(|op| {
+                self.members
+                    .get(*op)
+                    .is_some_and(|groups| !groups.is_empty())
+                    || self.calls.get(*op).is_some_and(|calls| {
+                        calls
+                            .iter()
+                            .any(|state| StateFilter::NonTerminal.matches(*state))
+                    })
+            })
+            .cloned()
+            .collect()
+    }
+
     fn delete(&mut self, package: &ContractPackage, expect_seq: Seq) -> PutRevision {
         let Some(revisions) = self.revisions.remove(package) else {
             let revision = *self
@@ -475,7 +502,8 @@ impl Backend for FakeBackend {
         &self,
         package: &ContractPackage,
         expect_seq: Seq,
-    ) -> Result<PutRevision> {
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         let mut state = self.state.lock().unwrap();
         if std::mem::take(&mut state.refuse_next_delete) {
             return Err(BackendError::NotExecuted {
@@ -492,12 +520,16 @@ impl Backend for FakeBackend {
             let current = state.seq;
             state.delete(package, current);
         }
+        let in_use = state.ops_in_use(package, expect_seq, ops);
+        if !in_use.is_empty() {
+            return Ok(ContractDeletion::InUse { ops: in_use });
+        }
         let deleted = state.delete(package, expect_seq);
         if matches!(deleted, PutRevision::Written { .. }) {
             state.unavailable_contracts_reads = state.unavailable_reads_after_a_write;
             state.unavailable_reads_after_a_write = 0;
         }
-        Ok(deleted)
+        Ok(ContractDeletion::Decided(deleted))
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -576,7 +608,7 @@ impl Backend for FakeBackend {
         refused("renew")
     }
 
-    async fn deregister(&self, _reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, _reg_id: &RegId) -> Result<Deregistration> {
         refused("deregister")
     }
 

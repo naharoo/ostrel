@@ -8,9 +8,10 @@ use ostrel_config::{
 use super::*;
 use crate::cel::ClientIdentity;
 use crate::client::{ClientSecret, ClientSecretHashError, RegistryFilesError};
+use crate::jwt::JwkError;
 use crate::test_support::{
-    FakeRegistryFiles, FakeSecrets, cheap_hash, client, client_auth_config, federated_client,
-    secret_client,
+    FakeRegistryFiles, FakeSecrets, TestKey, cheap_hash, client, client_auth_config,
+    federated_client, private_key_client, private_key_uri_client, secret_client,
 };
 
 fn load(clients: Vec<ClientEntry>) -> Result<ClientRegistry, ClientRegistryError> {
@@ -285,17 +286,142 @@ fn load_rejects_a_file_client_naming_an_unknown_federation_entry() {
 }
 
 #[test]
-fn load_rejects_private_key_jwt_which_is_not_supported_yet() {
-    let mut partner = client("partner-gateway");
-    partner.methods.private_key_jwt = Some(PrivateKeyJwtMethod {
-        jwks_uri: "https://partner.example.com/jwks.json".to_owned(),
-    });
+fn load_accepts_a_private_key_jwt_client_with_an_inline_jwks() {
+    let registry = load(vec![private_key_client(
+        "partner-gateway",
+        &TestKey::es256(),
+    )])
+    .unwrap();
+    let partner = registry.enabled_client("partner-gateway").unwrap();
+    assert_eq!(partner.id(), "partner-gateway");
+    assert_eq!(
+        registry.private_key_client("partner-gateway").unwrap().id(),
+        "partner-gateway"
+    );
+}
+
+#[test]
+fn load_accepts_a_private_key_jwt_client_with_an_https_jwks_uri() {
+    let partner =
+        private_key_uri_client("partner-gateway", "https://partner.example.com/jwks.json");
+    let registry = load(vec![partner]).unwrap();
+    assert_eq!(
+        registry.private_key_client("partner-gateway").unwrap().id(),
+        "partner-gateway"
+    );
+}
+
+#[test]
+fn the_jwks_uris_are_those_of_the_private_key_jwt_clients_that_registered_one() {
+    let registry = load(vec![
+        private_key_uri_client("beta", "https://beta.example.com/jwks.json"),
+        private_key_client("inline", &TestKey::ed25519(1)),
+        secret_client("legacy", "s3cr3t"),
+        private_key_uri_client("alpha", "https://alpha.example.com/jwks.json"),
+    ])
+    .unwrap();
+
+    assert_eq!(
+        registry.private_key_jwks_uris().collect::<Vec<_>>(),
+        [
+            "https://alpha.example.com/jwks.json",
+            "https://beta.example.com/jwks.json"
+        ]
+    );
+}
+
+#[test]
+fn load_rejects_a_jwks_uri_that_is_not_https() {
+    let partner = private_key_uri_client("partner-gateway", "http://partner.example.com/jwks.json");
     assert_eq!(
         load(vec![partner]).unwrap_err(),
-        ClientRegistryError::PrivateKeyJwtNotSupported {
-            client_id: "partner-gateway".to_owned()
+        ClientRegistryError::JwksUriNotHttps {
+            client_id: "partner-gateway".to_owned(),
+            jwks_uri: "http://partner.example.com/jwks.json".to_owned(),
         }
     );
+}
+
+#[test]
+fn load_rejects_a_jwks_uri_that_is_not_a_url() {
+    let partner = private_key_uri_client("partner-gateway", "partner.example.com/jwks.json");
+    assert_eq!(
+        load(vec![partner]).unwrap_err(),
+        ClientRegistryError::JwksUriNotHttps {
+            client_id: "partner-gateway".to_owned(),
+            jwks_uri: "partner.example.com/jwks.json".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn load_rejects_an_inline_jwks_that_is_not_a_key_set() {
+    let mut partner = client("partner-gateway");
+    partner.methods.private_key_jwt = Some(PrivateKeyJwtMethod::Jwks(serde_json::json!({"k": 1})));
+    assert_eq!(
+        load(vec![partner]).unwrap_err(),
+        ClientRegistryError::JwksInvalid {
+            client_id: "partner-gateway".to_owned(),
+            source: JwkError::NotAJwksDocument,
+        }
+    );
+}
+
+#[test]
+fn load_rejects_an_inline_jwks_with_no_key_to_verify_with() {
+    let mut partner = client("partner-gateway");
+    partner.methods.private_key_jwt =
+        Some(PrivateKeyJwtMethod::Jwks(serde_json::json!({"keys": []})));
+    assert_eq!(
+        load(vec![partner]).unwrap_err(),
+        ClientRegistryError::JwksEmpty {
+            client_id: "partner-gateway".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn private_key_client_refuses_a_client_that_has_only_a_secret() {
+    let registry = load(vec![secret_client("legacy-batch", "s3cr3t")]).unwrap();
+    assert_eq!(
+        registry.private_key_client("legacy-batch").unwrap_err(),
+        ClientLookupError::MethodNotAllowed {
+            client_id: "legacy-batch".to_owned(),
+            method: ClientAuthMethod::PrivateKeyJwt,
+        }
+    );
+}
+
+#[test]
+fn private_key_client_refuses_an_unknown_and_a_disabled_client() {
+    let mut retired = private_key_client("retired", &TestKey::es256());
+    retired.enabled = false;
+    let registry = load(vec![retired]).unwrap();
+    assert_eq!(
+        registry.private_key_client("nobody").unwrap_err(),
+        ClientLookupError::UnknownClient {
+            client_id: "nobody".to_owned()
+        }
+    );
+    assert_eq!(
+        registry.private_key_client("retired").unwrap_err(),
+        ClientLookupError::ClientDisabled {
+            client_id: "retired".to_owned()
+        }
+    );
+}
+
+#[test]
+fn a_private_key_jwt_client_is_summarised_by_the_method_name_alone() {
+    let registry = load(vec![private_key_client(
+        "partner-gateway",
+        &TestKey::es256(),
+    )])
+    .unwrap();
+    let summaries = registry.summaries();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].methods, vec![ClientAuthMethod::PrivateKeyJwt]);
+    assert!(!format!("{summaries:?}").contains("pk-1"));
 }
 
 fn referenced_hash_client(reference: SecretRef) -> ClientEntry {
@@ -595,4 +721,50 @@ fn a_summary_holds_neither_the_secret_hash_nor_the_secret() {
     assert!(!shown.contains(&hash), "{shown}");
     assert!(!shown.contains("planted-secret-7d41"), "{shown}");
     assert!(!shown.contains("argon2"), "{shown}");
+}
+
+fn digests_of_a_file_holding(text: &str) -> BTreeMap<String, String> {
+    let files = with_files(
+        &[("/etc/clients/*.yaml", &["/etc/clients/a.yaml"])],
+        &[("/etc/clients/a.yaml", text)],
+    );
+    load_with_files(vec![client("inline")], &["/etc/clients/*.yaml"], &files)
+        .unwrap()
+        .digests()
+}
+
+#[test]
+fn every_loaded_client_has_a_digest_by_its_id_inline_or_from_a_file() {
+    let digests = digests_of_a_file_holding("- id: from-a\n");
+
+    assert_eq!(
+        digests.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["from-a", "inline"]
+    );
+    assert!(
+        digests.values().all(|digest| digest.starts_with("sha256:")),
+        "{digests:?}"
+    );
+}
+
+#[test]
+fn a_change_of_one_client_of_a_file_changes_its_digest_and_no_other() {
+    let before = digests_of_a_file_holding("- id: from-a\n");
+    let after = digests_of_a_file_holding("- id: from-a\n  enabled: false\n");
+
+    assert_ne!(before.get("from-a"), after.get("from-a"));
+    assert_eq!(before.get("inline"), after.get("inline"));
+}
+
+#[test]
+fn the_same_client_gives_the_same_digest_whichever_file_holds_it() {
+    let digest_in = |path: &str| {
+        let pattern = format!("{path}*");
+        let files = with_files(&[(&pattern, &[path])], &[(path, "- id: shared\n")]);
+        load_with_files(Vec::new(), &[&pattern], &files)
+            .unwrap()
+            .digests()
+    };
+
+    assert_eq!(digest_in("/etc/one/a.yaml"), digest_in("/srv/two/b.yaml"));
 }

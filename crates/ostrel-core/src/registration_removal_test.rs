@@ -82,6 +82,29 @@ async fn a_registration_nobody_holds_is_not_found_and_nothing_is_deregistered() 
 }
 
 #[tokio::test]
+async fn a_registration_another_operator_removed_between_the_listing_and_the_removal_is_not_found()
+{
+    let backend = FakeBackend::new(backend_clock());
+    let (reg_id, _held) = registered(&backend).await;
+    backend.remove_before_the_next_deregister(reg_id);
+
+    let removed = RegistrationRemovals::new(&backend)
+        .remove(reg_id)
+        .await
+        .expect("a removal that found nothing to remove is an answer, not a failure");
+
+    assert_eq!(
+        removed, None,
+        "the removal that removed nothing says so, as one of an id nobody holds does"
+    );
+    assert_eq!(
+        deregistered(&backend.take_calls()),
+        vec![reg_id],
+        "the Backend was asked, and answered that it removed nothing"
+    );
+}
+
+#[tokio::test]
 async fn a_registration_whose_lease_ran_out_is_not_found() {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));

@@ -29,7 +29,7 @@ mod validation;
 mod yaml;
 
 pub use byte_size::{ByteSize, ByteSizeError};
-pub use canonical::{CanonicalConfig, CanonicalConfigError};
+pub use canonical::{CanonicalConfig, CanonicalConfigError, digest_of};
 pub use cel_expression::CelExpression;
 pub use cidr::{Cidr, CidrError};
 pub use duration::{ConfigDuration, DurationError, format_duration, parse_duration};
@@ -45,7 +45,7 @@ pub use secret::{
 };
 pub use validation::{
     Condition, ConfigViolations, MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS,
-    MAX_TOKEN_RATE_PER_SECOND, OPERATOR_BY_PREFIX, UserTokens, Violation, ViolationKind,
-    token_limit_violations,
+    MAX_TOKEN_RATE_PER_SECOND, OPERATOR_BY_PREFIX, SEALED_PAYLOAD_OVERHEAD_BYTES, UserTokens,
+    Violation, ViolationKind, redirect_path_is_servable, token_limit_violations,
 };
 pub use yaml::{Location, ParseError};

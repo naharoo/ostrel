@@ -41,7 +41,9 @@ e2e *args:
 
 # The demos (need Docker): a caller, three nodes on Redis and a Responder; then a call that survives a killed
 # Responder, and a throttle with its retry_after; then a stream held to its window by credits, and a stream whose
-# Responder's node is killed; then a public listener over TLS serving a caller that holds a user token alone
+# Responder's node is killed; then a public listener over TLS serving a caller that holds a user token alone; then a
+# cluster that encrypts payloads, whose Redis holds none of one, an admin's reveal read back from the audit log, an
+# MCP list of calls, a private_key_jwt client and the login page of the UI
 demo:
     cargo build --package ostrel-e2e --bins --locked
     cargo run --package ostrel-e2e --example m1_demo --locked
@@ -50,6 +52,7 @@ demo:
     cargo run --package ostrel-e2e --example m4_demo --locked
     cargo run --package ostrel-e2e --example m5_demo --locked
     cargo run --package ostrel-e2e --example m6_demo --locked
+    cargo run --package ostrel-e2e --example m7_demo --locked
 
 # API docs, rustdoc warnings denied
 doc:
@@ -96,7 +99,7 @@ dist:
     rm -rf dist
     mkdir dist
     for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-        cargo zigbuild --release --locked --package ostrel --target "$target"
+        cargo zigbuild --release --locked --package ostrel --features aws-kms --target "$target"
         cp "${CARGO_TARGET_DIR:-target}/$target/release/ostrel" "dist/ostrel-$target"
     done
     scripts/assert-allocator.sh dist/ostrel-*
@@ -132,7 +135,7 @@ kind-helpers:
     mkdir -p dist/kind
     cp "${CARGO_TARGET_DIR:-target}/$target/release/ostrel-e2e-kind-caller" "${CARGO_TARGET_DIR:-target}/$target/release/ostrel-e2e-responder" dist/kind/
 
-# Clause 6 of M6: the example manifests on a `kind` cluster with the release image (run `just image` and
+# The kind acceptance: the example manifests on a `kind` cluster with the release image (run `just image` and
 # `just kind-helpers` first). Needs docker, kind and kubectl; runs where Docker is.
 kind-acceptance:
     scripts/kind-acceptance.sh

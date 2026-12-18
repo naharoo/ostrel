@@ -38,7 +38,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 | Where | What |
 |---|---|
 | `Dockerfile`, `.dockerignore`, `scripts/` | The release image (distroless static, user 65532) built from the two static musl binaries of `just dist`, the checks on it (`image-test.sh`, `assert-allocator.sh`, `require-free-image-tag.sh`) and the script of `just kind-acceptance`. |
-| `.github/workflows/release.yml` | Publishes the image and the binaries when the maintainer pushes a tag `v<version>`; `ci.yml` builds the same without publishing (`release-build`) and runs the examples on `kind` (`kind-acceptance`). |
+| `.github/workflows/release.yml` | Publishes the image and the binaries when the maintainer pushes a tag `v<version>`; a pull request runs the same up to publishing, with the image of each architecture started (the other one under emulation); `ci.yml` runs the examples on `kind` (`kind-acceptance`) on a node image below Kubernetes 1.30 and on the current one. |
 | `deploy/examples/` | One manifest file for each kind of Kubernetes object a cluster of nodes needs, run by `kind-acceptance` and checked by the `ostrel` crate's `deploy_examples_test`. |
 | `examples/` | One demo for each milestone, run by `just demo`. |
 
@@ -52,7 +52,7 @@ The sampler lease is the one cluster-wide singleton a node takes: the `Backend` 
 | `Clock` | `ostrel-backend` | `SystemClock`; `ManualClock`, compiled into every build and constructed only by tests and the conformance suite |
 | `KeyProvider` | `ostrel-crypto` | `static`, `aws-kms` (cargo feature) |
 
-These three ports are the only abstraction seams. A crate the dependency rules keep from `ostrel-backend`, where `Clock` is defined, takes time as a narrow injected seam that the composition root fills from the `Clock` port: `WarmupClock` in `ostrel-auth` and `Wait`/`Waits` and `WallClock` in `ostrel-core`, which both listeners take. Such a seam carries only the readings and waits its crate needs and is never a second source of time. A test that must replace I/O passes plain functions or values instead of a new trait. One-implementation interfaces, "manager" layers and pass-through wrappers are not added.
+These three ports are the only abstraction seams. `DekStore` in `ostrel-crypto` is not a fourth: it is the `Backend` narrowed to the two methods the DEK lifecycle uses (`put_dek` and `dek`), so that the lifecycle is tested against a map, and the node fills it from the `Backend` it opened (`BackendDeks`), the only implementation outside tests. A crate the dependency rules keep from `ostrel-backend`, where `Clock` is defined, takes time as a narrow injected seam that the composition root fills from the `Clock` port: `WarmupClock` in `ostrel-auth` and `Wait`/`Waits` and `WallClock` in `ostrel-core`, which both listeners take. Such a seam carries only the readings and waits its crate needs and is never a second source of time. A test that must replace I/O passes plain functions or values instead of a new trait. One-implementation interfaces, "manager" layers and pass-through wrappers are not added.
 
 ## Where each part of the spec lives
 

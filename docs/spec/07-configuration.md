@@ -27,7 +27,7 @@ built-in defaults
 Merge rules (`⊕`):
 - Scalar fields: the higher layer wins if the field is **present** (proto3 `optional` presence or non-`UNSPECIFIED` enum).
 - Message fields: merged field-by-field recursively.
-- Repeated fields (e.g. `retry.retry_on`, `expose`, `errors`, `group_selection.preferred`): the higher layer **replaces** the whole list if non-empty.
+- Repeated fields (e.g. `retry.retry_on`, `expose`, `errors`, `group_selection.preferred`): the higher layer **replaces** the whole list if non-empty; [SD] the same holds for the map `group_selection.prefer_instance_labels`, whose wait `prefer_instance_wait` is a field of its own.
 - Every resolved field records its **source layer** (`builtin`, `cluster`, `service`, `op`, `group_override`, `caller`) for display in the UI and Admin API ([§29](29-control-plane.md)).
 
 ## 7.3 Caps
@@ -40,9 +40,9 @@ Caps also bound values that are unset or unlimited ([ADR 0057](../adr/0057-clust
 
 ## 7.4 Config file reference
 
-The effective config (every default applied) has one canonical rendering: JSON with the key names of this reference, object keys sorted and no whitespace, a duration or size in the one spelling the file reads, and each secret as the `foo_env` or `foo_file` key that references it, never its value. The config hash is `sha256:` and the SHA-256 of that rendering in hex; `node.started` records it and `GET /config` serves both [SD] ([ADR 0380](../adr/0380-the-config-hash-is-the-sha-256-of-the-canonical-rendering-of-the-effective-config.md), [ADR 0381](../adr/0381-the-config-tree-serialises-with-the-key-names-it-is-read-with-and-a-secret-as-its-reference.md)).
+The effective config (every default applied) has one canonical rendering: JSON with the key names of this reference, object keys sorted and no whitespace, a duration or size in the one spelling the file reads, and each secret as the `foo_env` or `foo_file` key that references it, never its value. The config hash is `sha256:` and the SHA-256 of that rendering in hex. The rendering and the hash also cover the clients the node loaded, as a `loaded_clients` member that maps each client id to the digest of its entry (the entries of `auth.client.clients` and of every file `auth.client.clients_files` names), so two nodes whose client files differ report two hashes [SD] ([ADR 0645](../adr/0645-the-config-hash-covers-the-loaded-clients-as-digests-and-means-the-same-config-at-the-same-version.md)); and because every default is applied, a version that adds a key with a default changes the hash of an unchanged file, so across a rolling upgrade the hash tells the same config *at the same version* and no more [SD]. `node.started` records it and `GET /config` serves both [SD] ([ADR 0380](../adr/0380-the-config-hash-is-the-sha-256-of-the-canonical-rendering-of-the-effective-config.md), [ADR 0381](../adr/0381-the-config-tree-serialises-with-the-key-names-it-is-read-with-and-a-secret-as-its-reference.md)).
 
-All durations are strings of one or more `<digits><unit>` components with nothing between them, units `d`, `h`, `m`, `s` or `ms` from largest to smallest and each at most once (`"30s"`, `"15m"`, `"4h"`, `"1h30m"`, `"250ms"`); signs, fractions, spaces and a number without a unit are rejected ([ADR 0049](../adr/0049-ostrel-duration-grammar.md)). Contract option durations and duration headers use the same grammar. All sizes are strings with IEC units (`"1MiB"`) or integers (bytes). Unknown keys are an error. The full annotated example is [Appendix B](b-example-config.md); the schema:
+All durations are strings of one or more `<digits><unit>` components with nothing between them, units `d`, `h`, `m`, `s` or `ms` from largest to smallest and each at most once (`"30s"`, `"15m"`, `"4h"`, `"1h30m"`, `"250ms"`); signs, fractions, spaces and a number without a unit are rejected ([ADR 0049](../adr/0049-ostrel-duration-grammar.md)). Contract option durations and duration headers use the same grammar. All sizes are strings with IEC units (`"1MiB"`) or integers (bytes). Unknown keys are an error. A section the schema accepts and no code of the node reads yet is reported by `config check` as a warning with the rule code `SECTION_INERT` ("this release accepts the section and does nothing with it") and at the node's start as a warning that names the section, when the file sets it to anything but what a file without it gets [SD]; a section leaves the list in the change that builds its reader, and this release has none on it. The full annotated example is [Appendix B](b-example-config.md); the schema:
 
 ```yaml
 cluster:
@@ -52,6 +52,7 @@ node:
   drain_timeout: duration            # [SD] 30s
   stream_drain_grace: duration       # [SD] 5s ; must be less than drain_timeout
   shutdown_grace: duration           # [SD] 5s ; after drain_timeout, how long the cut connections, the housekeeping's stop and the giving up of the node's lease are waited for; > 0
+  ready_grace: duration              # [SD] 0s ; after the node marks itself not ready, how long it goes on accepting connections before it stops accepting (§6.5)
 
 backend:
   kind: memory | redis               # REQUIRED
@@ -76,13 +77,15 @@ listeners:                           # REQUIRED, ≥1 data listener
     serve_oauth: bool                # serve /oauth2/token + /.well-known/* on this port; [SD] true for grpc kind
     max_connections: int             # [SD] 10000; a connection past it is closed as it is accepted, before a byte of it is read, and the open ones are untouched [SD] (ADR 0283); a connection holds its place only until its first request arrives, 30 s after its TLS handshake or its accept [SD] (ADR 0287)
     max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc); streams one connection may have open, a stream past it is refused (§23.3)
-    keepalive: { interval: duration, timeout: duration }   # [SD] the HTTP/2 PING of the listener's connections, and the longest an HTTP/1.1 connection waits for its next request, `interval` + `timeout`, on the node's Clock (ADR 0284, ADR 0320)
+    keepalive: { interval: duration, timeout: duration }   # [SD] the HTTP/2 PING of the listener's connections, and the longest an HTTP/1.1 connection waits for its next request, `interval` + `timeout`, on the node's Clock (ADR 0284, ADR 0320). The same timer, which is hyper's header read timeout on the node's Clock and so the one timer of both, also ends a request whose headers have not arrived within `interval` + `timeout` of the previous response, on an HTTP/1.1 connection, so a client that sends its headers slowly is cut at the bound as an idle one is, and there is no second key for it [SD] (ADR 0320); the first request of a connection has the longer of that bound and 30 s, the same 30 s as `max_connections` gives it, because the timer starts at the connection's first read [SD] (ADR 0589)
     max_message_bytes: size          # [SD] 32MiB; the largest gRPC message of a grpc listener (ignored on http), at least the larger of caps.max_request_bytes and caps.max_response_bytes plus the framing of a message (ADR 0321, ADR 0326)
     trusted_proxies: [cidr]          # proxies whose X-Forwarded-For names the client: audit/logs, token endpoint per-IP limit (§25.2.1)
     http:                            # kind: http only
       sse_keepalive_interval: duration           # [SD] 15s
       max_sync_wait: duration        # [SD] 60s; longer sync requests are auto-converted to async (§24.3)
       max_body_bytes: size           # [SD] = caps.max_request_bytes
+      max_event_streams_per_user: int  # [SD] 16; the event streams one user (else one client, else one connection address) may hold open on this listener of one node, the next is 429 `THROTTLED` (ADR 0590)
+      body_read_timeout: duration    # [SD] 1m; the longest a request body may take to arrive, whole, past which the request is 400 (ADR 0590)
       cors:                          # [SD] optional; absent = CORS disabled (§24.9)
         allowed_origins: [string]
         max_age: duration
@@ -90,9 +93,10 @@ listeners:                           # REQUIRED, ≥1 data listener
 control:
   bind: "host:port"                  # [SD] 0.0.0.0:7790
   public_url: url                    # REQUIRED if ui.enabled (OIDC redirect base)
-  ui: { enabled: bool }              # [SD] false until a release serves a UI
+  ui: { enabled: bool }              # [SD] true; a node that asks a token of its control port and serves the UI REQUIRES public_url, session.cookie_key_* and auth.control.ui (config check)
   mcp: { enabled: bool, allow_writes: bool }   # [SD] true, false
   session: { cookie_key_env|cookie_key_file, ttl: duration }   # [SD] ttl 8h
+  trusted_proxies: [cidr]            # [SD] proxies whose X-Forwarded-For names the client of a control port request; none by default (§25.2.1)
 
 ops:
   bind: "host:port"                  # [SD] 0.0.0.0:9090

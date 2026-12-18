@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
+
+use crate::node_clock::NodeClock;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -108,6 +110,7 @@ service Orders {
   rpc Lookup(CreateOrder) returns (Order) { option (ostrel.op) = { expose: ["public"] }; }
   rpc Shared(CreateOrder) returns (Order) { option (ostrel.op) = { expose: ["internal", "public"] }; }
   rpc Legacy(CreateOrder) returns (Order) { option deprecated = true; }
+  rpc Encrypted(CreateOrder) returns (Order) { option (ostrel.op) = { encrypt_payloads: true }; }
   rpc Slow(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m" }; }
   rpc SlowPublic(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m", expose: ["public"] }; }
   rpc Garbled(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "soon" }; }
@@ -257,6 +260,10 @@ service Keyed {
   rpc Fixed(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "fixed" } }; }
   rpc Plain(Stamped) returns (Order);
   rpc Forwarding(Stamped) returns (Order) { option (ostrel.op) = { forward_token: true }; }
+  rpc Sealed(Stamped) returns (Order) { option (ostrel.op) = { encrypt_payloads: true }; }
+  rpc SealedForwarding(Stamped) returns (Order) {
+    option (ostrel.op) = { encrypt_payloads: true, forward_token: true };
+  }
   rpc Announce(Stamped) returns (Order) {
     option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_header: true } };
   }
@@ -340,6 +347,20 @@ pub(crate) fn rules() -> Arc<ContractRules> {
         config.listeners,
         config.quotas,
     ))
+}
+
+/// The rules of a cluster that has a payload encryption provider.
+pub(crate) fn rules_with_provider() -> Arc<ContractRules> {
+    let config = config();
+    Arc::new(
+        ContractRules::new(
+            ClusterPolicy::from_config(&config).expect("test cluster policy is valid"),
+            cel_compiler(),
+            config.listeners,
+            config.quotas,
+        )
+        .with_payload_encryption(true),
+    )
 }
 
 pub(crate) fn op(text: &str) -> OpId {
@@ -442,7 +463,15 @@ pub(crate) fn create_order_payload(quantity: u32) -> Vec<u8> {
 
 /// The node's latest revisions after it synced from `backend`.
 pub(crate) async fn synced_revisions(backend: &FakeBackend) -> Arc<LatestRevisions> {
-    let latest = LatestRevisions::new(rules());
+    synced_revisions_under(backend, rules()).await
+}
+
+/// The node's latest revisions after it synced from `backend`, under `rules`.
+pub(crate) async fn synced_revisions_under(
+    backend: &FakeBackend,
+    rules: Arc<ContractRules>,
+) -> Arc<LatestRevisions> {
+    let latest = LatestRevisions::new(rules);
     let synced = latest
         .sync(backend)
         .await
@@ -876,6 +905,23 @@ impl CallFixture {
         fixture
     }
 
+    /// A call of a channel op whose attempt a responder claimed and still holds, whose policy snapshot `tweak`
+    /// changed after it made the op stream.
+    pub(crate) async fn running_stream_with(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let fixture = Self::built(settings, ExchangePattern::Channel, |policy| {
+            streaming_policy(policy);
+            tweak(policy);
+        })
+        .await;
+        fixture.enqueue().await;
+        fixture.claim("claim-1").await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
     /// A call whose attempt a responder claimed and still holds.
     pub(crate) async fn running(settings: CallSettings) -> Self {
         Self::running_with(settings, |_policy| {}).await
@@ -913,6 +959,7 @@ impl CallFixture {
             .dispatch(
                 &call_id,
                 DispatchSpec {
+                    prefer: None,
                     target: Target::Group {
                         span_id: ostrel_backend::types::SpanId::from_nonzero(
                             std::num::NonZeroU64::MIN,
@@ -980,6 +1027,7 @@ impl CallFixture {
             .dispatch(
                 &call_id,
                 DispatchSpec {
+                    prefer: None,
                     target: Target::Group {
                         span_id: ostrel_backend::types::SpanId::from_nonzero(
                             std::num::NonZeroU64::MIN,
@@ -1099,11 +1147,40 @@ impl CallFixture {
         Self::built_under(ORDERS_CONTRACT, settings, pattern, tweak).await
     }
 
+    /// A call whose attempt a responder claimed and still holds, as `change` made it before the Backend admitted
+    /// it.
+    pub(crate) async fn running_admitting(
+        contract: &str,
+        settings: CallSettings,
+        pattern: ExchangePattern,
+        change: impl FnOnce(&mut NewCall),
+    ) -> Self {
+        let fixture = Self::built_admitting(contract, settings, pattern, change).await;
+        fixture.enqueue().await;
+        fixture.claim("claim-1").await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
     async fn built_under(
         contract: &str,
         settings: CallSettings,
         pattern: ExchangePattern,
         tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        Self::built_admitting(contract, settings, pattern, |call| {
+            if let Some(policy) = call.record.policy.as_mut() {
+                tweak(policy);
+            }
+        })
+        .await
+    }
+
+    async fn built_admitting(
+        contract: &str,
+        settings: CallSettings,
+        pattern: ExchangePattern,
+        change: impl FnOnce(&mut NewCall),
     ) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
@@ -1129,9 +1206,7 @@ impl CallFixture {
             .expect("the test registration is accepted");
         let mut call = new_call(settings, clock.now());
         call.record.exchange_pattern = pattern.into();
-        if let Some(policy) = call.record.policy.as_mut() {
-            tweak(policy);
-        }
+        change(&mut call);
         let call_id = call.call_id;
         let deadline = call.deadline;
         backend
@@ -1160,6 +1235,7 @@ impl CallFixture {
             .dispatch(
                 &self.call_id,
                 DispatchSpec {
+                    prefer: None,
                     target: Target::Group {
                         span_id: ostrel_backend::types::SpanId::from_nonzero(
                             std::num::NonZeroU64::MIN,
@@ -1221,6 +1297,7 @@ impl BroadcastFixture {
             .dispatch(
                 &call_id,
                 DispatchSpec {
+                    prefer: None,
                     target: Target::Broadcast {
                         branches: branch_targets(
                             groups.iter().map(|name| group_named(name)).collect(),
@@ -1432,6 +1509,8 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
                 timeout_ms: milliseconds(settings.timeout),
                 result_retention_ms: milliseconds(settings.result_retention),
                 group_selection: Some(policy_snapshot::GroupSelection {
+                    prefer_instance_labels: std::collections::HashMap::new(),
+                    prefer_instance_wait_ms: 0,
                     mode: group_selection::Mode::Any.into(),
                     preferred: Vec::new(),
                     target: None,
@@ -1799,3 +1878,39 @@ pub(crate) fn branch_targets(groups: Vec<GroupName>) -> Vec<BranchTarget> {
 /// of five seconds after the Backend's time.
 pub(crate) const RESELECTING_THE_FIRST: Reselection<'static> =
     Reselection::new(&GroupDraw { below: &|_bound| 0 }, Duration::from_secs(5));
+
+/// A node whose payloads are not encrypted, for tests of what a stream does besides sealing its items.
+pub(crate) struct PlainSealing {
+    seal: Arc<crate::payload_seal::PayloadSeal>,
+    clock: NodeClock,
+}
+
+impl PlainSealing {
+    pub(crate) async fn new() -> Self {
+        Self::sealing_by(Arc::new(crate::payload_seal::PayloadSeal::disabled())).await
+    }
+
+    /// A node that seals by `seal`, for the items of an op that encrypts its payloads.
+    pub(crate) async fn sealing_by(seal: Arc<crate::payload_seal::PayloadSeal>) -> Self {
+        let backend = FakeBackend::new(backend_clock());
+        let clock = NodeClock::sync(auto_local_clock() as Arc<dyn Clock>, &backend)
+            .await
+            .expect("the fake Backend answers its time");
+        Self { seal, clock }
+    }
+
+    pub(crate) fn sealer(&self) -> crate::stream_seal::StreamSealer<'_> {
+        crate::stream_seal::StreamSealer::new(&self.seal, &self.clock)
+    }
+}
+
+/// The place of the items of a call whose op does not encrypt its payloads.
+pub(crate) fn plain_place(call_id: CallId) -> crate::stream_seal::ChannelPlace {
+    crate::stream_seal::ChannelPlace {
+        call_id,
+        op: op("acme.feed.v1.Feed/Chat"),
+        tenant: "acme".to_owned(),
+        encrypt_payloads: false,
+        deadline: backend_clock().now(),
+    }
+}

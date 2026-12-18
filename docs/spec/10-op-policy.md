@@ -24,6 +24,7 @@
 | `authz.call` / `serve` / `cancel` | `auth.authz.default_*` | via `auth.authz` | yes | no | — |
 | `expose` | `["internal"]` | yes | yes | no | servability |
 | `group_selection` | `ANY` | yes | yes | target group (TARGETED) | — |
+| `group_selection.prefer_instance_labels`, `.prefer_instance_wait` | none, 2 s [SD] | yes | yes | no | — ([§11.4](11-call-lifecycle.md)) |
 | `collect` | `ALL` | yes | yes | no | — |
 | `stream.window_items` | 64 | yes | yes | no | `max_stream_window_items` |
 | `stream.window_bytes` | 1MiB [SD] | yes | yes | no | `max_stream_window_bytes` |
@@ -43,7 +44,7 @@
 | `json_unknown_fields` | `REJECT` | yes | yes | no | — |
 | `forward_token` | false | yes | yes | no | — |
 
-A layer sets or overrides a field; it never unsets one. Once the cluster defaults or `(ostrel.service_defaults)` set a field, every op below inherits it and cannot clear it, and an empty list in a lower layer means "not set here", not "empty". A setting that does not suit every op of a layer belongs on the rpcs that need it: idempotency in `(ostrel.service_defaults)` makes every streaming rpc of the service break `IDEMPOTENCY_REQUIRES_UNARY`, and a cluster default `group_selection.target` makes every op not in `TARGETED` mode break `TARGET_ONLY_TARGETED`.
+A layer sets or overrides a field; it never unsets one. Once the cluster defaults or `(ostrel.service_defaults)` set a field, every op below inherits it and cannot clear it, and an empty list in a lower layer means "not set here", not "empty". [SD] Two things an op inherits are ignored where they do not apply and never refused: a streaming op ignores a `retry.max_attempts` that its cluster or service set, which stays 1 ([ADR 0634](../adr/0634-a-streaming-op-ignores-the-retry-attempts-its-cluster-or-service-set.md)), and a Broadcast op ignores a `group_selection` instance preference that its cluster or service set ([§11.4](11-call-lifecycle.md)); only a value the op sets itself is refused (`RETRY_STREAMS`, `INSTANCE_PREFERENCE_UNICAST_ONLY`, [§9.6](09-registry.md)). A setting that does not suit every op of a layer belongs on the rpcs that need it: idempotency in `(ostrel.service_defaults)` makes every streaming rpc of the service break `IDEMPOTENCY_REQUIRES_UNARY`, and a cluster default `group_selection.target` makes every op not in `TARGETED` mode break `TARGET_ONLY_TARGETED`.
 
 ## 10.2 Policy snapshot
 

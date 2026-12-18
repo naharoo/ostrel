@@ -4,11 +4,13 @@
 mod access_token;
 mod client_auth;
 mod federation;
+mod jti_cache;
 mod jwks_cache;
 mod jwks_fetcher;
 mod jwks_warmup;
 mod keygen;
 mod metadata;
+mod private_key_jwt;
 pub(crate) mod random;
 mod rate_limit;
 mod registry;
@@ -25,6 +27,7 @@ pub use access_token::{
 };
 pub use client_auth::{ClientAuth, TokenEndpointError};
 pub use federation::{ClientAssertion, Federation, FederationError, FederationSetupError};
+pub use jti_cache::{JTI_CACHE_CAPACITY, JtiCache, JtiRefusal};
 pub use jwks_cache::{
     BackgroundRefresh, FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy,
     JwksRefreshPolicyError, KeySetFetch,
@@ -36,12 +39,13 @@ pub use jwks_warmup::{
 pub use keygen::{GeneratedSigningKey, KeygenError, generate_signing_key};
 pub use metadata::{
     AUTHORIZATION_SERVER_METADATA_PATH, AuthorizationServerMetadata, JWKS_PATH,
-    OPENID_CONFIGURATION_PATH, TOKEN_ENDPOINT_PATH,
+    OPENID_CONFIGURATION_PATH, TOKEN_ENDPOINT_PATH, token_endpoint_url_of_listener,
 };
+pub use private_key_jwt::{PrivateKeyJwt, PrivateKeyJwtError, VerifiedAssertion};
 pub use rate_limit::{RateLimit, RateLimited, TokenLimitsRefused};
 pub use registry::{
     ClientAuthMethod, ClientLookupError, ClientRegistry, ClientRegistryError, ClientSummary,
-    RegisteredClient,
+    PrivateKeyJwtKeys, RegisteredClient,
 };
 pub use registry_files::{RegistryFilesError, expand_clients_files, read_clients_file};
 pub use secret::{ClientSecret, ClientSecretHash, ClientSecretHashError, hash_client_secret};

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use ostrel_backend::CLAIM_PASS_BOUND;
-use ostrel_backend::types::{QueueGroup, Registration, SessionId};
+use ostrel_backend::types::{InstancePreference, QueueGroup, Registration, SessionId};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
 
 use super::time::due_after;
@@ -55,11 +55,24 @@ struct Queued {
     /// Enqueue order across all queues, so heads of different queues compare by age.
     order: u64,
     expires_at: Ts,
+    /// The labels a claimer should carry, and how long a claimer without them is kept from the invocation.
+    prefer: Option<InstancePreference>,
 }
 
 impl Queued {
-    fn is_claimable_by(&self, session: &SessionId, group: &GroupName, now: Ts) -> bool {
-        self.expires_at > now && !self.is_avoided_by(session, now) && self.allows(group)
+    fn is_claimable_by(&self, taker: &Taker<'_>) -> bool {
+        self.expires_at > taker.now
+            && !self.is_avoided_by(taker.session, taker.now)
+            && self.allows(taker.group)
+            && !self.is_deferred_from(taker)
+    }
+
+    /// Whether the invocation prefers registrations the claimer is not one of, and is younger than its wait.
+    fn is_deferred_from(&self, taker: &Taker<'_>) -> bool {
+        self.prefer.as_ref().is_some_and(|prefer| {
+            !prefer.prefers(taker.labels)
+                && due_after(self.enqueued_at, prefer.wait).is_some_and(|until| taker.now < until)
+        })
     }
 
     fn allows(&self, group: &GroupName) -> bool {
@@ -69,8 +82,10 @@ impl Queued {
     }
 
     /// Whether the invocation is kept from `session` alone: another registration of `group` may take it now.
-    fn is_kept_from(&self, session: &SessionId, group: &GroupName, now: Ts) -> bool {
-        self.expires_at > now && self.allows(group) && self.is_avoided_by(session, now)
+    fn is_kept_from(&self, taker: &Taker<'_>) -> bool {
+        self.expires_at > taker.now
+            && self.allows(taker.group)
+            && (self.is_avoided_by(taker.session, taker.now) || self.is_deferred_from(taker))
     }
 
     fn is_avoided_by(&self, session: &SessionId, now: Ts) -> bool {
@@ -86,6 +101,7 @@ impl QueuesState {
         expires_at: Ts,
         avoid: Option<SessionId>,
         allowed_groups: Option<Vec<GroupName>>,
+        prefer: Option<InstancePreference>,
         enqueued_at: Ts,
     ) {
         self.enqueued += 1;
@@ -99,6 +115,7 @@ impl QueuesState {
                 enqueued_at,
                 order: self.enqueued,
                 expires_at,
+                prefer,
             });
     }
 
@@ -206,9 +223,7 @@ impl QueuesState {
                 scan.reading = Reading::Ended;
                 return None;
             };
-            if queued.is_claimable_by(taker.session, taker.group, taker.now)
-                && admits(&key.0, &queued.attempt_ref)
-            {
+            if queued.is_claimable_by(taker) && admits(&key.0, &queued.attempt_ref) {
                 let head = Head {
                     op: key.0.clone(),
                     place: key.1.clone(),
@@ -218,7 +233,7 @@ impl QueuesState {
                 scan.head = Some(head.clone());
                 return Some(head);
             }
-            if queued.is_kept_from(taker.session, taker.group, taker.now) {
+            if queued.is_kept_from(taker) {
                 scan.kept_from_the_session = true;
             }
             scan.pass(queued.order)?;
@@ -404,6 +419,7 @@ pub(crate) struct Taker<'a> {
     pub(crate) ops: &'a [OpId],
     pub(crate) group: &'a GroupName,
     pub(crate) session: &'a SessionId,
+    pub(crate) labels: &'a BTreeMap<String, String>,
     pub(crate) now: Ts,
 }
 

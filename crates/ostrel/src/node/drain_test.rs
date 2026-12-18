@@ -1,3 +1,4 @@
+use ostrel_config::UserTokens;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -79,6 +80,7 @@ struct Node {
     listeners: Switch,
     connections: Connections,
     housekeeping: Switch,
+    ready_grace: Duration,
     lease: &'static NodeLease<'static>,
     synced: &'static NodeClock,
     latest: &'static LatestRevisions,
@@ -114,8 +116,13 @@ impl Node {
             },
         )));
         lease.renew().await.expect("the lease is taken");
-        let checked = CheckedConfig::of(DevSettings::built_in().config, Secrets::Skip, &nothing())
-            .expect("the dev config holds");
+        let checked = CheckedConfig::of_reading(
+            DevSettings::built_in().config,
+            UserTokens::ReadUnverified,
+            Secrets::Skip,
+            &nothing(),
+        )
+        .expect("the dev config holds");
         let rules = Arc::new(ContractRules::new(
             checked.policy,
             checked.cel,
@@ -138,6 +145,7 @@ impl Node {
             listeners: Switch::new(),
             connections: Connections::new(),
             housekeeping: Switch::new(),
+            ready_grace: Duration::ZERO,
             lease,
             synced: node_clock,
             latest,
@@ -150,6 +158,12 @@ impl Node {
     /// A node that runs `check` after its drain has answered, with its housekeeping loops not yet dropped.
     fn checked_after_the_drain(mut self, check: impl Future<Output = ()> + 'static) -> Self {
         self.after_the_drain = Some(Box::pin(check));
+        self
+    }
+
+    /// A node whose `node.ready_grace` is `grace`.
+    fn accepting_for(mut self, grace: Duration) -> Self {
+        self.ready_grace = grace;
         self
     }
 
@@ -202,6 +216,9 @@ impl Node {
             &metrics,
         );
         let loops = housekeeping_loops(Loops {
+            kinds_report: Arc::new(crate::node::kind_tasks::KindsReport::new(Arc::clone(
+                &metrics,
+            ))),
             backend: self.backend,
             clock: self.synced,
             latest: self.latest,
@@ -224,6 +241,11 @@ impl Node {
         let backend = self.backend;
         let node_id = self.id;
         let started = Instant::now();
+        let accepting = self.listeners.stopper();
+        let stopped_accepting = tokio::spawn(async move {
+            accepting.signal().await;
+            started.elapsed()
+        });
         let mut absent_at = Vec::new();
         let watching = async {
             loop {
@@ -246,6 +268,7 @@ impl Node {
                 streams_end: streams_end(self.backend, self.synced, self.id),
                 spans: &self.spans,
                 writes_idle: self.writes_idle,
+                ready_grace: self.ready_grace,
                 timeout,
                 ends_by: ends_after(timeout),
             }) => steps,
@@ -255,6 +278,7 @@ impl Node {
             check.await;
         }
         Drained {
+            stopped_accepting_after: stopped_accepting.await.expect("the observer ran"),
             steps,
             absent_at,
             took: started.elapsed(),
@@ -265,6 +289,8 @@ impl Node {
 }
 
 struct Drained {
+    /// How long after the drain began its Listeners were told to stop accepting.
+    stopped_accepting_after: Duration,
     steps: Vec<DrainStep>,
     absent_at: Vec<Duration>,
     took: Duration,
@@ -364,6 +390,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         streams_end: streams_end(node.backend, node.synced, node.id),
         spans: &node.spans,
         writes_idle: std::future::ready(()),
+        ready_grace: Duration::ZERO,
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -411,6 +438,7 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         streams_end: streams_end(node.backend, node.synced, node.id),
         spans: &node.spans,
         writes_idle: std::future::ready(()),
+        ready_grace: Duration::ZERO,
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -649,6 +677,7 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         streams_end: streams_end(node.backend, node.synced, node.id),
         spans: &node.spans,
         writes_idle: std::future::ready(()),
+        ready_grace: Duration::ZERO,
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -931,6 +960,7 @@ async fn drained_with<L: Future<Output = ()>>(
             streams_end: streams_end(node.backend, node.synced, node.id),
             spans: &node.spans,
             writes_idle: std::future::ready(()),
+            ready_grace: Duration::ZERO,
             timeout: Duration::from_secs(30),
             ends_by: ends_after(Duration::from_secs(30)),
         }),
@@ -1447,4 +1477,57 @@ async fn a_reaper_pass_that_outlasts_the_drain_timeout_makes_no_backend_call_onc
         0,
         "the abandoned pass went on to call the Backend after the drain had given the node's lease up"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_with_a_ready_grace_marks_itself_not_ready_at_once_and_stops_accepting_only_when_the_grace_has_passed()
+ {
+    let grace = Duration::from_secs(2);
+
+    let drained = Node::new()
+        .await
+        .accepting_for(grace)
+        .drained(Duration::from_secs(30))
+        .await;
+
+    assert_eq!(drained.stopped_accepting_after, grace);
+    assert_eq!(
+        drained.steps,
+        vec![
+            DrainStep::MarkedNotReady,
+            DrainStep::AcceptedForReadyGrace,
+            DrainStep::StoppedAcceptingConnections,
+            DrainStep::MovedCallStreams,
+            DrainStep::WaitedForConnections { timed_out: false },
+            DrainStep::StoppedHousekeeping,
+            DrainStep::FlushedSpans { timed_out: false },
+            DrainStep::LeftTheCluster { given_up: true },
+        ]
+    );
+    assert_eq!(
+        drained.readiness.failing(),
+        vec![ReadinessCheck::NotDraining]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_without_a_ready_grace_stops_accepting_at_once_and_has_no_step_for_it() {
+    let drained = Node::new().await.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(drained.stopped_accepting_after, Duration::ZERO);
+    assert!(!drained.steps.contains(&DrainStep::AcceptedForReadyGrace));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lease_of_a_node_is_kept_through_a_ready_grace_longer_than_the_lease() {
+    let grace = LEASE_TTL * 3;
+
+    let drained = Node::new()
+        .await
+        .accepting_for(grace)
+        .drained(Duration::from_secs(30))
+        .await;
+
+    assert_eq!(drained.absent_at, Vec::<Duration>::new());
+    assert_eq!(drained.stopped_accepting_after, grace);
 }

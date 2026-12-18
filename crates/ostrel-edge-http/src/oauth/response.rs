@@ -29,6 +29,7 @@ impl From<&TokenEndpointError> for OAuthErrorResponse {
             TokenEndpointError::Request(malformed) => Some(malformed.to_string()),
             TokenEndpointError::Client(_)
             | TokenEndpointError::Federation(_)
+            | TokenEndpointError::PrivateKeyJwt(_)
             | TokenEndpointError::Issue(_)
             | TokenEndpointError::RateLimited(_) => None,
         };

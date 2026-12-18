@@ -101,6 +101,8 @@ async fn make_wait(
         .as_mut()
         .ok_or("a benchmark call has a policy")?;
     snapshot.group_selection = Some(policy_snapshot::GroupSelection {
+        prefer_instance_labels: std::collections::HashMap::new(),
+        prefer_instance_wait_ms: 0,
         mode: Mode::Any.into(),
         preferred: Vec::new(),
         target: None,
@@ -109,6 +111,7 @@ async fn make_wait(
     let admitted_at = backend.now().await?;
     backend.admit(new.clone()).await?;
     let admitted = AdmittedCall {
+        prefer: None,
         call_id: new.call_id,
         op: op.clone(),
         revision: 1,
@@ -127,6 +130,8 @@ async fn make_wait(
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     };
     match dispatcher
         .dispatch(&DispatchableCall::admitted(&admitted)?)

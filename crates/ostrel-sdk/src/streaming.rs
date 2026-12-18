@@ -22,6 +22,7 @@ use crate::outcome::{
     Completion, DeclaredError, Failure, Interruption, ProtocolViolation, ServerFrameKind,
     StreamBroken,
 };
+use crate::propagation::CallSpan;
 use crate::snapshot::CallSnapshot;
 use crate::stream_credit::Credit;
 
@@ -362,6 +363,7 @@ async fn pump(
     pattern: Pattern,
     up: Arc<Up>,
     mut delivery: Delivery,
+    span: Option<CallSpan>,
 ) {
     let ended = loop {
         let read = tokio::select! {
@@ -393,6 +395,9 @@ async fn pump(
     up.ended.store(true, Ordering::Release);
     up.changed.notify_waiters();
     if let Some(completion) = ended {
+        if let Some(span) = span {
+            span.completed(&completion);
+        }
         delivery.end(completion);
     }
 }
@@ -408,6 +413,7 @@ fn start(
         up,
         call,
         first_item,
+        span,
     } = opened;
     let mut credit = Credit::new(call.up_credits(), call.up_credit_bytes());
     if let Some(length) = first_item {
@@ -420,7 +426,7 @@ fn start(
         ended: AtomicBool::new(false),
         window_bytes: call.up_credit_bytes(),
     });
-    tokio::spawn(pump(conversation, pattern, Arc::clone(&up), delivery));
+    tokio::spawn(pump(conversation, pattern, Arc::clone(&up), delivery, span));
     (up, Arc::new(Control { gateway, call }))
 }
 

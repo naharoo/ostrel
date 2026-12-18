@@ -7,6 +7,7 @@ use ostrel_backend::types::Retention;
 use ostrel_config::{
     HostPort, RedisConfig, RedisMode, SecretResolutionError, SecretSource, SentinelConfig,
 };
+use redis::io::tcp::{TcpSettings, socket2::TcpKeepalive};
 use redis::sentinel::{SentinelClient, SentinelClientBuilder, SentinelServerType};
 use redis::{
     ConnectionAddr, ConnectionInfo, IntoConnectionInfo, ProtocolVersion, RedisConnectionInfo,
@@ -249,6 +250,27 @@ fn tls_for<'tls>(
     }
 }
 
+/// A peer that vanished without closing its connection (a lost host, a dropped route) is found by the kernel
+/// within `KEEPALIVE_IDLE + KEEPALIVE_INTERVAL * KEEPALIVE_PROBES`, and by `TCP_USER_TIMEOUT` where the platform
+/// has it, not after the retransmission limit of about fifteen minutes.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+const KEEPALIVE_PROBES: u32 = 3;
+#[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+const USER_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn tcp_settings() -> TcpSettings {
+    let settings = TcpSettings::default().set_keepalive(
+        TcpKeepalive::new()
+            .with_time(KEEPALIVE_IDLE)
+            .with_interval(KEEPALIVE_INTERVAL)
+            .with_retries(KEEPALIVE_PROBES),
+    );
+    #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+    let settings = settings.set_user_timeout(USER_TIMEOUT);
+    settings
+}
+
 fn sentinel_client(
     master_name: &str,
     sentinels: &[HostPort],
@@ -271,7 +293,9 @@ fn sentinel_client(
     let mut builder =
         SentinelClientBuilder::new(sentinels, master_name, SentinelServerType::Master)?
             .set_client_to_redis_db(primary.db())
-            .set_client_to_redis_protocol(primary.protocol());
+            .set_client_to_redis_protocol(primary.protocol())
+            .set_client_to_redis_tcp_settings(tcp_settings())
+            .set_client_to_sentinel_tcp_settings(tcp_settings());
     if let Some(tls) = tls {
         builder = builder
             .set_client_to_sentinel_tls_mode(tls.mode())
@@ -320,7 +344,8 @@ fn parse_url(url: &str) -> Result<ConnectionInfo, SettingsError> {
     }
     let info = url
         .into_connection_info()
-        .map_err(|source| SettingsError::InvalidUrl { source })?;
+        .map_err(|source| SettingsError::InvalidUrl { source })?
+        .set_tcp_settings(tcp_settings());
     let redis_settings = info
         .redis_settings()
         .clone()

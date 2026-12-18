@@ -141,6 +141,14 @@ impl Federation {
             .collect()
     }
 
+    /// Whether an entry trusts the issuer the assertion names, so the assertion is a federated one.
+    pub fn trusts_issuer_of(&self, assertion: &ClientAssertion) -> bool {
+        UnverifiedJws::parse(assertion.expose())
+            .ok()
+            .and_then(|jws| jws.issuer().map(str::to_owned))
+            .is_some_and(|issuer| self.entries.iter().any(|entry| entry.issuer == issuer))
+    }
+
     /// Verifies the assertion against the entry trusting its issuer, maps it to a client id and returns that Client
     /// if it is registered, enabled, lists the entry and equals the requested `client_id` when one was sent.
     pub async fn authenticate<'r>(
@@ -170,6 +178,7 @@ impl Federation {
             issuer: &entry.issuer,
             audience: &entry.audience,
             clock_skew: entry.clock_skew,
+            issued_at_leeway: Duration::ZERO,
         }
         .check(&verified.claims, now)
         .map_err(FederationError::Claims)?;

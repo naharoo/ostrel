@@ -1,6 +1,6 @@
 //! A call of an op that streams is attached to by no one: `Attach` over gRPC, the status and the events of the call
 //! over HTTP and `GetCall` each refuse it as an unsupported exchange pattern, and the call goes on running
-//! untouched. A cancel of such a call that finished answers the outcome it ended with.
+//! untouched. Once it finished, its status is read over both and a cancel of it answers the outcome it ended with.
 
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
@@ -144,7 +144,56 @@ async fn a_call_of_the_op_is_refused_everywhere_and_ends_as_it_was_served(
         (WireCode::Ok, WireExecuted::Yes, ""),
         "{op}: the call ran to its end"
     );
+    a_status_read_of_a_call_that_finished_answers_its_end(op, raw, url, token, call_id).await?;
     a_cancel_of_a_call_that_finished_answers_its_end(op, raw, call_id).await
+}
+
+/// The status of a call that streamed and finished is its outcome and no item, over gRPC and over HTTP, where the
+/// same read of the call while it ran was refused.
+async fn a_status_read_of_a_call_that_finished_answers_its_end(
+    op: &str,
+    raw: &RawClient,
+    url: &str,
+    token: &str,
+    call_id: impl std::fmt::Display,
+) -> Test {
+    let read = raw
+        .get_call(GetCallRequest {
+            call_id: call_id.to_string(),
+            include_result: true,
+            on_behalf_of: String::new(),
+        })
+        .await?;
+    let ended = read
+        .outcome
+        .as_ref()
+        .ok_or("the status of a finished call has no outcome")?;
+    assert_eq!(
+        (read.state(), triple(ended), read.payload.is_empty()),
+        (
+            CallState::Completed,
+            (WireCode::Ok, WireExecuted::Yes, ""),
+            true
+        ),
+        "{op}: GetCall of a call that finished answers its outcome and no item"
+    );
+    let over_http = Request::get(&format!("{url}/v1/calls/{call_id}"))
+        .bearer(token)
+        .send()
+        .await?;
+    assert_eq!(over_http.status, 200, "{op}: {over_http:?}");
+    let body = over_http.json()?;
+    assert_eq!(
+        (
+            body.get("state").and_then(serde_json::Value::as_str),
+            body.get("outcome")
+                .and_then(|outcome| outcome.get("code"))
+                .and_then(serde_json::Value::as_str)
+        ),
+        (Some("COMPLETED"), Some("OK")),
+        "{op}: the status of a call that finished over HTTP: {body}"
+    );
+    Ok(())
 }
 
 /// A cancel of the call after it ended asks the call no more than a cancel of any finished call does.

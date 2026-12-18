@@ -8,6 +8,14 @@ ostrel/
 ├── Cargo.lock
 ├── justfile                    # the single entry point for build, test and gate commands
 ├── rust-toolchain.toml         # pinned toolchain
+├── clippy.toml, rustfmt.toml, deny.toml   # [SD] lint thresholds, formatting, and the dependency policy (§4.2)
+├── README.md, LICENSE
+├── AGENTS.md, CLAUDE.md        # [SD] the rules every agent and every contributor follows
+├── .agents/hooks/              # [SD] the check the agent tools run after an edit and when they finish
+├── .opencode/, .claude/, opencode.jsonc   # [SD] the agent tools' own configuration, plugin and skills
+├── .rust-agent.env             # [SD] the settings of those hooks
+├── .cargo/config.toml          # [SD] cargo's settings for the workspace
+├── .dockerignore               # [SD] what the image build leaves out of its context
 ├── crates/
 │   ├── ostrel/                 # the binary: clap subcommands; the composition root (only place wiring concrete adapters)
 │   ├── ostrel-proto/           # ostrel/options.proto, ostrel/gateway/v1/*.proto, internal protos, generated Rust;
@@ -28,8 +36,14 @@ ostrel/
 │   ├── ostrel-codegen/         # protoc plugin implementation + per-language templates
 │   ├── ostrel-sdk/             # Rust SDK runtime
 │   ├── ostrel-testkit/         # [SD] shared test utilities, chaos helpers, in-process node
+│   ├── ostrel-bench/           # [SD] `just bench`: real nodes over the SDK, tables of latencies and costs (not published)
 │   └── ostrel-e2e/             # end-to-end, multi-node, chaos and milestone acceptance tests (not published)
 ├── xtask/                      # repository tooling (`cargo xtask arch`: crate dependency rule check)
+├── scripts/                    # [SD] release, image and `kind` acceptance scripts the justfile and the workflows call
+├── .github/workflows/          # [SD] `ci.yml` (the gate, the end-to-end shards, `kind`) and `release.yml` (binaries and image)
+├── .config/nextest.toml        # [SD] test groups and the CI profile
+├── .openidea/                  # [SD] a `.gitignore` for the per-user state of an IDE
+├── Dockerfile                  # [SD] the release image on the prebuilt binary (§4.3)
 ├── sdks/                       # created when M9 starts
 │   ├── java/                   # Gradle project: ostrel-sdk (runtime), ostrel-testkit
 │   ├── ts/                     # npm workspace: @ostrel/sdk, @ostrel/testkit
@@ -42,7 +56,7 @@ ostrel/
 
 Unit tests live next to the code they test, integration tests in each crate's `tests/`, cross-crate tests in `ostrel-e2e` ([`docs/TESTING.md`](../TESTING.md)).
 
-`ostrel-crypto` and `ostrel-testkit` are [SD] additions to the accepted crate list (L126); `ostrel-config`, `ostrel-e2e` and `xtask` are added by [ADR 0023](../adr/0023-clean-architecture-crate-dependency-rule.md), which also fixes the allowed dependencies between crates. Layer roles and the dependency rule are described in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); the machine-checked rules are in [`docs/architecture/dependency-rules.toml`](../architecture/dependency-rules.toml).
+`ostrel-crypto`, `ostrel-testkit` and `ostrel-bench` are [SD] additions to the accepted crate list (L126); `ostrel-config`, `ostrel-e2e` and `xtask` are added by [ADR 0023](../adr/0023-clean-architecture-crate-dependency-rule.md), which also fixes the allowed dependencies between crates. Layer roles and the dependency rule are described in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); the machine-checked rules are in [`docs/architecture/dependency-rules.toml`](../architecture/dependency-rules.toml).
 
 ## 4.2 Toolchain and dependencies [SD]
 

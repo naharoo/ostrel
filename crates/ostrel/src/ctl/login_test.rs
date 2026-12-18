@@ -58,7 +58,24 @@ fn environment(
     }
 }
 
+/// The browser of a test whose login has no use for one.
+struct Unreached;
+
+impl Browser for Unreached {
+    fn open(&self, url: &str) {
+        panic!("no browser is expected to open {url}");
+    }
+}
+
 async fn ctl(arguments: &[&str], env: &dyn Fn(&str) -> Option<OsString>) -> Ran {
+    ctl_with(arguments, env, &Unreached).await
+}
+
+async fn ctl_with(
+    arguments: &[&str],
+    env: &dyn Fn(&str) -> Option<OsString>,
+    browser: &dyn Browser,
+) -> Ran {
     let cli = Cli::try_parse_from(std::iter::once("ostrel").chain(arguments.iter().copied()))
         .expect("the arguments parse");
     let Command::Ctl(args) = &cli.command else {
@@ -77,7 +94,7 @@ async fn ctl(arguments: &[&str], env: &dyn Fn(&str) -> Option<OsString>) -> Ran 
     let sleeper = Recording(Mutex::new(Vec::new()));
     let exit = tokio::time::timeout(
         BOUND,
-        crate::ctl::run::run_with(&cli, args, &mut io, &clock(), &sleeper),
+        crate::ctl::run::run_with(&cli, args, &mut io, &clock(), &sleeper, browser),
     )
     .await
     .expect("the command ends within the bound");
@@ -466,7 +483,7 @@ async fn an_issuer_without_the_device_grant_says_to_use_the_environment_token() 
     assert_eq!(
         ran.err,
         format!(
-            "the issuer `{}` offers no device authorization grant: use `OSTREL_TOKEN` (a login through a browser on this machine is not supported)\n",
+            "the issuer `{}` offers neither a device authorization grant nor an authorization endpoint: use `OSTREL_TOKEN`\n",
             issuer.url
         )
     );
@@ -2068,3 +2085,8 @@ mod grant_answers {
         }
     }
 }
+
+#[path = "login_pkce_test.rs"]
+mod pkce;
+#[path = "login_revoke_test.rs"]
+mod revoke;

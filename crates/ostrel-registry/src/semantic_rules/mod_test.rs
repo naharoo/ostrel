@@ -311,6 +311,34 @@ fn rule_cases() -> Vec<RuleCase> {
             )],
         ),
         error_case(
+            R::InstancePreferenceUnicastOnly,
+            unary(
+                "dispatch: UNICAST group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } }",
+            ),
+            unary(
+                "dispatch: BROADCAST group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } }",
+            ),
+            vec![at_create(
+                R::InstancePreferenceUnicastOnly,
+                "group_selection.prefer_instance_labels",
+                "an instance preference the op sets requires `UNICAST` dispatch, not `BROADCAST`",
+            )],
+        ),
+        error_case(
+            R::InstancePreferenceWait,
+            unary(
+                "group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } prefer_instance_wait: \"5s\" }",
+            ),
+            unary(
+                "group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } prefer_instance_wait: \"0s\" }",
+            ),
+            vec![at_create(
+                R::InstancePreferenceWait,
+                "group_selection.prefer_instance_wait",
+                "the wait of an instance preference must be above zero and at most 1m, not 0s",
+            )],
+        ),
+        error_case(
             R::CollectBroadcastOnly,
             unary("dispatch: BROADCAST collect: { policy: FIRST_OK }"),
             unary("collect: { policy: FIRST_OK }"),
@@ -435,6 +463,16 @@ fn rule_cases() -> Vec<RuleCase> {
             )],
         ),
         error_case(
+            R::StreamWindowBytes,
+            streaming("stream: { window_bytes: 1024 max_item_bytes: 1024 }"),
+            streaming("stream: { window_bytes: 1023 max_item_bytes: 1024 }"),
+            vec![at_watch(
+                R::StreamWindowBytes,
+                "stream.window_bytes",
+                "the `REQUEST_STREAM` exchange pattern needs `stream.window_bytes` of at least `stream.max_item_bytes`, 1024 bytes, not 1023",
+            )],
+        ),
+        error_case(
             R::ErrorsResolve,
             unary("errors: [\"Failure\"]"),
             unary("errors: [\"Missing\"]"),
@@ -515,6 +553,32 @@ fn rule_cases() -> Vec<RuleCase> {
                 "quotas",
                 "quota `clash` has the name of cluster quota `clash`, whose op glob `acme.*` covers this op, so every call to the op ends `REJECTED/POLICY_INVALID`",
             ),
+        ),
+        RuleCase {
+            without_provider: true,
+            ..error_case(
+                R::EncryptionWithoutProvider,
+                unary("encrypt_payloads: false"),
+                unary("encrypt_payloads: true"),
+                vec![at_create(
+                    R::EncryptionWithoutProvider,
+                    "encrypt_payloads",
+                    "`encrypt_payloads` asks for the payloads of each call to be encrypted, but the cluster has no `crypto.payload_encryption` provider, so the op is invalid and every call to it ends `REJECTED/POLICY_INVALID`",
+                )],
+            )
+        },
+        error_case(
+            R::OpNamesTooLong,
+            unary(""),
+            contract(&format!(
+                "rpc Create{0}(Req) returns (Res);",
+                "x".repeat(2048)
+            )),
+            vec![violation(
+                R::OpNamesTooLong,
+                &format!("acme.orders.v1.Orders/Create{}", "x".repeat(2048)),
+                "the names of the op, its request, its response and its declared errors total 2112 bytes, over the 2048 a frame may carry beside a payload",
+            )],
         ),
     ]
 }

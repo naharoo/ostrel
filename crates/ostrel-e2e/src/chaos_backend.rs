@@ -14,11 +14,11 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
-    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
+    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::identifiers::{
@@ -227,9 +227,10 @@ impl Backend for ChaosBackend {
         &self,
         package: &ContractPackage,
         expect_seq: Seq,
-    ) -> Result<PutRevision> {
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         self.gate("delete_contract").await?;
-        self.inner.delete_contract(package, expect_seq).await
+        self.inner.delete_contract(package, expect_seq, ops).await
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -291,7 +292,7 @@ impl Backend for ChaosBackend {
         self.inner.renew(session, regs).await
     }
 
-    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         self.gate("deregister").await?;
         self.inner.deregister(reg_id).await
     }

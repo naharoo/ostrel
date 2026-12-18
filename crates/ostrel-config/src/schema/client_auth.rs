@@ -209,10 +209,46 @@ impl TryFrom<ClientSecretKeys> for ClientSecretMethod {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+/// The public keys a Client's assertions are verified with: an inline JWKS document, or the URL one is fetched
+/// from. Public keys are not secrets, so the document may be inline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrivateKeyJwtMethod {
+    Jwks(serde_json::Value),
+    JwksUri(String),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PrivateKeyJwtMethod {
-    pub jwks_uri: String,
+struct PrivateKeyJwtKeys {
+    #[serde(default)]
+    jwks: Option<serde_json::Value>,
+    #[serde(default)]
+    jwks_uri: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for PrivateKeyJwtMethod {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let keys = PrivateKeyJwtKeys::deserialize(deserializer)?;
+        match (keys.jwks, keys.jwks_uri) {
+            (Some(jwks), None) => Ok(Self::Jwks(jwks)),
+            (None, Some(jwks_uri)) => Ok(Self::JwksUri(jwks_uri)),
+            (Some(_), Some(_)) | (None, None) => Err(serde::de::Error::invalid_value(
+                serde::de::Unexpected::Map,
+                &"exactly one of `jwks` or `jwks_uri`",
+            )),
+        }
+    }
+}
+
+impl Serialize for PrivateKeyJwtMethod {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        match self {
+            Self::Jwks(jwks) => map.serialize_entry("jwks", jwks)?,
+            Self::JwksUri(jwks_uri) => map.serialize_entry("jwks_uri", jwks_uri)?,
+        }
+        map.end()
+    }
 }
 
 /// Parses one extra client registry file (a YAML list of clients, see `auth.client.clients_files`).

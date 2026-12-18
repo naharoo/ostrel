@@ -460,3 +460,42 @@ fn a_fault_that_comes_back_after_another_is_said_again_though_its_material_was_s
         logs.text()
     );
 }
+
+#[test]
+fn a_look_that_is_going_on_is_not_begun_again_from_within_it() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, _tls) = loaded_from(dir.path(), "a.test");
+
+    let outer = reloadable.unless_going_on(|| {
+        assert_eq!(reloadable.reload_unless_going_on(), None);
+        assert_eq!(reloadable.looks(), 0, "the refused look is not counted");
+        Reload::Unchanged
+    });
+
+    assert_eq!(outer, Some(Reload::Unchanged));
+    assert_eq!(reloadable.looks(), 1);
+    assert_eq!(
+        reloadable.reload_unless_going_on(),
+        Some(Reload::Unchanged),
+        "the next look is begun once the one going on has ended"
+    );
+    assert_eq!(reloadable.looks(), 2);
+}
+
+#[test]
+fn a_look_that_panics_does_not_keep_the_next_from_being_begun() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, _tls) = loaded_from(dir.path(), "a.test");
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        reloadable.unless_going_on(|| panic!("the read of the files blew up"))
+    }));
+
+    assert!(panicked.is_err());
+    assert_eq!(
+        reloadable.looks(),
+        0,
+        "a look that did not end is not counted"
+    );
+    assert_eq!(reloadable.reload_unless_going_on(), Some(Reload::Unchanged));
+}

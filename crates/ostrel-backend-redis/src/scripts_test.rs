@@ -94,6 +94,8 @@ fn every_script_has_a_distinct_name() {
             "audit",
             "sweep_audit",
             "sweep_revisions",
+            "put_dek",
+            "dek",
         ]
     );
 }

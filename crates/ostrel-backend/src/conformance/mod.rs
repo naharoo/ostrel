@@ -23,6 +23,7 @@ mod continuations;
 mod contracts;
 mod deadline_pending;
 mod dedup;
+mod deks;
 mod dispatch;
 mod dispatch_span_ids;
 mod event_stream;
@@ -37,6 +38,8 @@ mod faulty_backend;
 mod fixture;
 mod forwarded_token;
 mod group_concurrency;
+mod inflight_sweep;
+mod instance_preference;
 mod invocation_fields;
 mod membership;
 mod meta;
@@ -210,6 +213,12 @@ pub use contracts::{
     f106_deleting_a_deleted_contract_is_unchanged_and_an_unknown_one_is_invalid,
     f107_a_contract_pushed_after_its_deletion_continues_its_revision_numbers,
     f111_contract_changes_are_published_on_the_contracts_channel,
+    f412_a_contract_whose_op_has_a_live_registration_is_not_deleted_and_the_ops_in_use_are_named,
+    f413_a_contract_whose_op_has_a_call_that_is_not_terminal_is_not_deleted_until_the_call_ends,
+    f414_a_registration_that_was_deregistered_or_whose_lease_ended_is_no_use_and_the_use_is_read_at_the_deletion,
+    f415_a_stale_sequence_a_deleted_contract_or_an_unknown_one_is_answered_before_use_is_looked_at,
+    f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_consistent_outcomes,
+    f425_a_deletion_removes_the_index_entries_of_calls_that_are_gone_as_it_reads_them,
 };
 pub use dedup::{
     f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
@@ -225,6 +234,13 @@ pub use dedup::{
     f144_a_lost_answer_and_a_duplicated_admit_make_one_call,
     f145_a_completed_record_attaches_with_its_cached_flag_by_the_size_of_the_result,
     f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing,
+};
+pub use deks::{
+    f69_a_dek_is_kept_until_its_expiry_on_backend_time_and_gone_from_it,
+    f69_a_dek_without_an_id_or_with_an_expiry_not_after_backend_time_is_refused_and_nothing_is_kept,
+    f69_a_second_put_of_a_dek_id_is_accepted_and_keeps_the_first,
+    f69_a_stored_dek_is_returned_with_every_field_and_another_id_is_not,
+    f69_two_puts_of_one_dek_id_at_once_keep_exactly_one_of_them,
 };
 pub use dispatch::{
     f25_dispatch_queues_the_call_and_publishes_enqueued,
@@ -276,6 +292,13 @@ pub use group_concurrency::{
     f171_the_next_attempt_ending_without_winning_while_an_older_one_stops_keeps_every_place_truthful,
     f201_members_reports_how_many_attempts_of_the_op_run_in_each_group,
 };
+pub use inflight_sweep::{
+    f408_a_sweep_deletes_the_in_flight_records_of_calls_that_are_gone_up_to_its_batch,
+    f409_a_sweep_keeps_the_in_flight_record_of_a_call_that_lives_however_many_come_before_a_gone_one,
+    f410_a_sweep_keeps_the_in_flight_record_that_a_later_call_claimed_after_its_call_was_lost,
+    f424_a_sweep_deletes_no_more_than_its_batch_of_expired_and_in_flight_records_together,
+    f426_a_record_a_sweep_looked_at_while_its_call_lived_is_deleted_by_a_later_sweep_once_the_call_is_lost,
+};
 pub use membership::{
     f10_register_is_idempotent_by_reg_id,
     f11_registering_again_rebinds_the_registration_to_its_new_session_and_node,
@@ -290,6 +313,7 @@ pub use membership::{
     f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
     f372_a_registrations_listing_filtered_by_node_lists_that_nodes_registrations_only,
     f373_a_registration_keeps_the_sdk_its_session_declared,
+    f411_a_deregistration_says_whether_it_removed_a_live_registration,
 };
 pub use meta::{
     f1_now_is_monotonic_non_decreasing, f114_migrate_sets_the_layout_version_idempotently,
@@ -483,10 +507,21 @@ pub use forwarded_token::{
     f355_a_claim_sent_again_hands_out_the_token_while_its_call_runs_and_none_once_the_call_ended,
     f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicted_with_it_stores_no_call_and_is_answered_the_same_when_sent_again,
 };
+pub use instance_preference::{
+    f417_a_registration_without_the_preferred_labels_passes_an_invocation_over_for_the_wait_and_takes_it_after,
+    f418_a_registration_carrying_every_preferred_label_takes_the_invocation_at_once_and_one_missing_any_does_not,
+    f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_and_a_claim_takes_what_it_may_while_passing_over_the_rest,
+    f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_invalid_and_writes_nothing,
+    f422_an_invocation_the_backend_queues_again_for_a_redelivery_keeps_the_instance_preference_it_was_dispatched_with,
+    f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_is_beyond_the_time_range_is_invalid_and_writes_nothing,
+    f427_a_reselected_invocation_keeps_the_instance_preference_it_was_dispatched_with_counted_from_the_reselection,
+    f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_dispatched_with_so_its_redelivery_is_claimable_at_once,
+};
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
     f207_an_invocation_of_a_call_without_them_carries_none_of_them,
     f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
+    f394_an_invocation_says_whether_payload_encryption_applies_to_its_call,
 };
 pub use retrying::{
     f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,
@@ -538,6 +573,8 @@ pub use streams::{
     f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim,
     f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
     f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the_call,
+    f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_holds,
+    f416_a_stream_interrupted_resolve_with_a_detail_code_ends_the_call_with_it_and_an_empty_one_is_invalid,
 };
 pub use superseding::{
     f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
@@ -741,6 +778,11 @@ macro_rules! run_conformance {
             f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded,
             f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed,
             f387_the_record_keeps_the_user_attributes_the_spans_show_as_they_were_admitted,
+            f69_a_stored_dek_is_returned_with_every_field_and_another_id_is_not,
+            f69_a_second_put_of_a_dek_id_is_accepted_and_keeps_the_first,
+            f69_two_puts_of_one_dek_id_at_once_keep_exactly_one_of_them,
+            f69_a_dek_is_kept_until_its_expiry_on_backend_time_and_gone_from_it,
+            f69_a_dek_without_an_id_or_with_an_expiry_not_after_backend_time_is_refused_and_nothing_is_kept,
             f388_the_sampler_lease_is_granted_when_free_and_never_taken_from_a_live_holder,
             f389_a_holder_that_acquires_again_renews_its_lease_from_now_for_the_ttl_it_names,
             f390_a_sampler_lease_passes_on_exactly_when_its_ttl_has_passed,
@@ -880,6 +922,7 @@ macro_rules! run_conformance {
             f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
             f207_an_invocation_of_a_call_without_them_carries_none_of_them,
             f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
+            f394_an_invocation_says_whether_payload_encryption_applies_to_its_call,
             f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim,
             f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
             f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,
@@ -997,6 +1040,28 @@ macro_rules! run_conformance {
             f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an_outcome_and_a_call_it_does_not_end,
             f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim,
             f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
+            f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_holds,
+            f408_a_sweep_deletes_the_in_flight_records_of_calls_that_are_gone_up_to_its_batch,
+            f409_a_sweep_keeps_the_in_flight_record_of_a_call_that_lives_however_many_come_before_a_gone_one,
+            f410_a_sweep_keeps_the_in_flight_record_that_a_later_call_claimed_after_its_call_was_lost,
+            f424_a_sweep_deletes_no_more_than_its_batch_of_expired_and_in_flight_records_together,
+            f426_a_record_a_sweep_looked_at_while_its_call_lived_is_deleted_by_a_later_sweep_once_the_call_is_lost,
+            f425_a_deletion_removes_the_index_entries_of_calls_that_are_gone_as_it_reads_them,
+            f412_a_contract_whose_op_has_a_live_registration_is_not_deleted_and_the_ops_in_use_are_named,
+            f413_a_contract_whose_op_has_a_call_that_is_not_terminal_is_not_deleted_until_the_call_ends,
+            f414_a_registration_that_was_deregistered_or_whose_lease_ended_is_no_use_and_the_use_is_read_at_the_deletion,
+            f415_a_stale_sequence_a_deleted_contract_or_an_unknown_one_is_answered_before_use_is_looked_at,
+            f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_consistent_outcomes,
+            f411_a_deregistration_says_whether_it_removed_a_live_registration,
+            f416_a_stream_interrupted_resolve_with_a_detail_code_ends_the_call_with_it_and_an_empty_one_is_invalid,
+            f417_a_registration_without_the_preferred_labels_passes_an_invocation_over_for_the_wait_and_takes_it_after,
+            f418_a_registration_carrying_every_preferred_label_takes_the_invocation_at_once_and_one_missing_any_does_not,
+            f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_and_a_claim_takes_what_it_may_while_passing_over_the_rest,
+            f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_invalid_and_writes_nothing,
+            f422_an_invocation_the_backend_queues_again_for_a_redelivery_keeps_the_instance_preference_it_was_dispatched_with,
+            f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_is_beyond_the_time_range_is_invalid_and_writes_nothing,
+            f427_a_reselected_invocation_keeps_the_instance_preference_it_was_dispatched_with_counted_from_the_reselection,
+            f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_dispatched_with_so_its_redelivery_is_claimable_at_once,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,
@@ -1033,3 +1098,7 @@ macro_rules! run_conformance {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "catalogue_test.rs"]
+mod conformance_catalogue;

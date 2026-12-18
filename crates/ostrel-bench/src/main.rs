@@ -74,10 +74,11 @@ fn cpu_header(plan: &cpu_plan::CpuPlan) -> Result<String, BenchError> {
 fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
     match (backend, name) {
         (Backend::Memory, "retry") => Some("a memory node takes no retry policy"),
-        (Backend::Memory, "claim" | "branches" | "waiters" | "herd") => {
+        (Backend::Memory, "claim" | "revision-sweep" | "branches" | "waiters" | "herd") => {
             Some("it is measured on Redis, where a claim and a read cost round trips")
         }
         (Backend::Memory, "decomposition") => Some("it counts what Redis ran and used"),
+        (Backend::Memory, "http") => Some("a dev node has no HTTP Listener to add"),
         _else => None,
     }
 }
@@ -201,6 +202,30 @@ async fn run() -> Result<(), BenchError> {
     Ok(())
 }
 
+/// The benchmarks that call the Backend port in process against a Redis of their own, and no node.
+async fn in_process_costs(name: &str) -> Result<Vec<Row>, BenchError> {
+    let redis = ostrel_e2e::redis::Redis::start_limited(
+        ostrel_e2e::redis::Server::Redis,
+        Some(rig::REDIS_LIMITS),
+    )
+    .await?;
+    let rows = match name {
+        "claim" => costs::claim_under_a_queue(redis.url()).await,
+        "revision-sweep" => costs::revision_sweeps(redis.url()).await,
+        "branches" => costs::branch_reads(redis.url()).await,
+        "waiters" => {
+            writeln!(
+                std::io::stdout(),
+                "lease a waiter pass renews: {:?}",
+                waiter_pass::lease()
+            )?;
+            waiter_pass::waiter_passes(redis.url()).await
+        }
+        _herd => herd::queue_wake_herd(&redis).await,
+    }?;
+    Ok(rows)
+}
+
 async fn measure(
     backend: Backend,
     name: &str,
@@ -209,26 +234,11 @@ async fn measure(
     run: usize,
 ) -> Result<Measured, BenchError> {
     let first_run = run == 1;
-    if matches!(name, "claim" | "branches" | "waiters" | "herd") {
-        let redis = ostrel_e2e::redis::Redis::start_limited(
-            ostrel_e2e::redis::Server::Redis,
-            Some(rig::REDIS_LIMITS),
-        )
-        .await?;
-        let rows = match name {
-            "claim" => costs::claim_under_a_queue(redis.url()).await,
-            "branches" => costs::branch_reads(redis.url()).await,
-            "waiters" => {
-                writeln!(
-                    std::io::stdout(),
-                    "lease a waiter pass renews: {:?}",
-                    waiter_pass::lease()
-                )?;
-                waiter_pass::waiter_passes(redis.url()).await
-            }
-            _herd => herd::queue_wake_herd(redis.url()).await,
-        }?;
-        return Ok(Measured::Rows(rows));
+    if matches!(
+        name,
+        "claim" | "revision-sweep" | "branches" | "waiters" | "herd"
+    ) {
+        return Ok(Measured::Rows(in_process_costs(name).await?));
     }
     if name == "decomposition" {
         return Ok(Measured::Told(
@@ -238,6 +248,7 @@ async fn measure(
     let settings = Settings {
         retry: (name == "retry").then(benches::retry_policy),
         op_timeout: (name == "connections").then_some(HELD_CALL_TIMEOUT),
+        http: name == "http",
         profile: options
             .profile
             .as_deref()
@@ -266,6 +277,7 @@ async fn measure(
     let measured = match name {
         "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
         "storm" => Measured::Rows(benches::storm(&rig, options.calls).await?),
+        "http" => Measured::Rows(benches::http(&rig, options.calls).await?),
         "streams" => Measured::Rows(stream_benches::streams(&rig).await?),
         "stream-window" => Measured::Told(vec![
             stream_benches::slow_consumer(&rig, backend.name()).await?,

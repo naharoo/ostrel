@@ -1,6 +1,6 @@
 # 0412. The node runs the Revisions sweep beside the others, and a call whose revision is gone is not validated by the latest
 
-- Status: Accepted. Amends [0361](0361-the-node-runs-the-audit-and-streams-sweeps-and-leaves-the-revisions-sweep-to-its-own-stage.md)
+- Status: Accepted. Amends [0361](0361-the-node-runs-the-audit-and-streams-sweeps-and-leaves-the-revisions-sweep-to-its-own-stage.md). Amended by [0622](0622-a-result-is-never-told-by-a-revision-it-was-not-produced-under-and-an-op-that-became-invalid-is-told-by-its-method.md)
 - Date: 2026-12-15
 
 ## Context

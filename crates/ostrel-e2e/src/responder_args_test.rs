@@ -2,6 +2,7 @@ use super::*;
 
 fn args() -> ResponderArgs {
     ResponderArgs {
+        instance_label: None,
         endpoint: "http://127.0.0.1:7700".to_owned(),
         client_id: "e2e-client".to_owned(),
         secret: "e2e-secret".to_owned(),
@@ -346,6 +347,36 @@ fn a_feed_flag_that_is_neither_true_nor_false_is_refused() {
         Err(ArgsError::NotABoolean {
             flag: "--feed",
             value: "maybe".to_owned()
+        })
+    );
+}
+
+#[test]
+fn an_instance_label_reads_back_from_the_command_line_and_is_absent_without_one() {
+    let labelled = ResponderArgs {
+        instance_label: Some(("zone".to_owned(), "b".to_owned())),
+        ..args()
+    };
+
+    assert!(
+        labelled
+            .to_args()
+            .windows(2)
+            .any(|pair| pair == ["--instance-label", "zone=b"])
+    );
+    assert_eq!(ResponderArgs::parse(labelled.to_args()), Ok(labelled));
+    assert!(!args().to_args().contains(&"--instance-label".to_owned()));
+}
+
+#[test]
+fn an_instance_label_without_a_value_is_refused() {
+    let mut line = args().to_args();
+    line.extend(["--instance-label".to_owned(), "zone".to_owned()]);
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::NotALabel {
+            value: "zone".to_owned()
         })
     );
 }

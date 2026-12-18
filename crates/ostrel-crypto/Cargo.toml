@@ -6,5 +6,26 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+aws-kms = ["dep:aws-config", "dep:aws-sdk-kms"]
+
+[dependencies]
+async-trait = { workspace = true }
+aws-config = { workspace = true, optional = true }
+aws-sdk-kms = { workspace = true, optional = true }
+base64 = { workspace = true }
+ostrel-backend = { path = "../ostrel-backend" }
+ostrel-config = { path = "../ostrel-config" }
+ring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "sync"] }
+
 [lints]
 workspace = true

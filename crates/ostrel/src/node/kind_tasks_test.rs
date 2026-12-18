@@ -3,8 +3,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
-use ostrel_proto::identifiers::Ts;
+use ostrel_proto::identifiers::{NodeId, Ts};
 use tokio::sync::Notify;
+
+use ostrel_core::metrics::{BuildInfo, Metrics};
 
 use super::*;
 use crate::node::drain::Switch;
@@ -20,6 +22,37 @@ fn a_ready_node() -> Arc<Readiness> {
     }
     readiness.backend_answered();
     readiness
+}
+
+/// What a node reports of its kinds: its metrics and the record of a kind given up.
+fn a_report() -> KindsReport {
+    KindsReport::new(Arc::new(Metrics::new(
+        NodeId::generate(),
+        false,
+        &BuildInfo {
+            version: "test",
+            protocol: "ostrel.gateway.v1",
+        },
+    )))
+}
+
+/// What the exposition says the series of `name` for `kind` add up to; zero where there is none.
+fn counted_of(report: &KindsReport, name: &str, kind: &str) -> f64 {
+    report
+        .metrics()
+        .render()
+        .lines()
+        .filter(|line| {
+            line.starts_with(&format!("{name}{{")) && line.contains(&format!("kind=\"{kind}\""))
+        })
+        .map(|line| {
+            line.rsplit_once(' ')
+                .expect("a series ends in its value")
+                .1
+                .parse::<f64>()
+                .expect("a number")
+        })
+        .sum()
 }
 
 /// The node's clock, which stands still unless a test moves it.
@@ -61,7 +94,7 @@ async fn ended(running: impl Future<Output = ()>) {
 #[tokio::test(start_paused = true)]
 async fn every_kind_runs_on_a_task_of_its_own() {
     let switch = Switch::new();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let kinds: Vec<KindLoop> = ["a", "b", "c"]
         .into_iter()
         .map(|name| {
@@ -77,7 +110,8 @@ async fn every_kind_runs_on_a_task_of_its_own() {
             })
         })
         .collect();
-    let running = run_kinds(kinds, switch.stopper(), a_ready_node(), a_clock());
+    let report = a_report();
+    let running = run_kinds(kinds, switch.stopper(), a_ready_node(), a_clock(), &report);
     let mut running = std::pin::pin!(running);
 
     tokio::select! {
@@ -111,11 +145,13 @@ async fn a_kind_that_panics_is_started_again_and_no_other_kind_is_touched() {
             }
         })
     };
+    let report = a_report();
     let running = run_kinds(
         vec![flaky, counted("steady", &steady, &switch.stopper())],
         switch.stopper(),
         Arc::clone(&readiness),
         a_clock(),
+        &report,
     );
     let mut running = std::pin::pin!(running);
 
@@ -156,6 +192,7 @@ async fn a_kind_that_keeps_panicking_is_given_up_and_the_node_is_not_ready_while
     let readiness = a_ready_node();
     let doomed = Arc::new(AtomicUsize::new(0));
     let steady = Arc::new(AtomicUsize::new(0));
+    let report = a_report();
     let running = run_kinds(
         vec![
             always_panicking(&doomed),
@@ -164,6 +201,7 @@ async fn a_kind_that_keeps_panicking_is_given_up_and_the_node_is_not_ready_while
         switch.stopper(),
         Arc::clone(&readiness),
         a_clock(),
+        &report,
     );
     let mut running = std::pin::pin!(running);
 
@@ -185,6 +223,24 @@ async fn a_kind_that_keeps_panicking_is_given_up_and_the_node_is_not_ready_while
     );
     assert_eq!(readiness.failing(), vec![ReadinessCheck::TasksRunning]);
     assert_eq!(steady.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        counted_of(&report, "ostrel_housekeeping_restarts_total", "doomed"),
+        5.0
+    );
+    assert_eq!(
+        counted_of(&report, "ostrel_housekeeping_given_up_total", "doomed"),
+        1.0
+    );
+    assert_eq!(
+        counted_of(&report, "ostrel_housekeeping_given_up_total", "steady"),
+        0.0
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), report.first_given_up())
+            .await
+            .expect("the give-up was recorded"),
+        "doomed"
+    );
 }
 
 /// A kind whose start number `n` moves the node's `clock` by `pauses[n - 1]` (none past the list) and then
@@ -242,11 +298,14 @@ async fn a_sixth_panic_within_a_minute_of_the_nodes_clock_gives_the_kind_up() {
         &switch.stopper(),
     );
 
+    let report = a_report();
+
     let running = run_kinds(
         vec![moving],
         switch.stopper(),
         Arc::clone(&readiness),
         clock,
+        &report,
     );
     tokio::time::timeout(Duration::from_secs(10), running)
         .await
@@ -269,11 +328,13 @@ async fn restarts_older_than_a_minute_of_the_nodes_clock_do_not_count_against_a_
         &starts,
         &switch.stopper(),
     );
+    let report = a_report();
     let running = run_kinds(
         vec![moving],
         switch.stopper(),
         Arc::clone(&readiness),
         clock,
+        &report,
     );
     let mut running = std::pin::pin!(running);
 
@@ -311,11 +372,14 @@ async fn a_minute_the_nodes_clock_did_not_see_does_not_clear_the_restarts_of_a_k
         })
     };
 
+    let report = a_report();
+
     let running = run_kinds(
         vec![slow],
         switch.stopper(),
         Arc::clone(&readiness),
         a_clock(),
+        &report,
     );
     tokio::time::timeout(Duration::from_secs(600), running)
         .await
@@ -343,11 +407,13 @@ async fn a_kind_that_panics_once_the_node_is_stopping_is_not_started_again() {
         })
     };
     let readiness = a_ready_node();
+    let report = a_report();
     let running = run_kinds(
         vec![finishing],
         switch.stopper(),
         Arc::clone(&readiness),
         a_clock(),
+        &report,
     );
     let mut running = std::pin::pin!(running);
     tokio::select! {
@@ -380,11 +446,14 @@ async fn a_kind_that_ends_while_the_node_serves_is_not_started_again_and_the_nod
         })
     };
 
+    let report = a_report();
+
     run_kinds(
         vec![ending],
         switch.stopper(),
         Arc::clone(&readiness),
         a_clock(),
+        &report,
     )
     .await;
 
@@ -399,11 +468,13 @@ async fn dropping_the_kinds_drops_their_tasks() {
     let alive = tokio::runtime::Handle::current()
         .metrics()
         .num_alive_tasks();
+    let report = a_report();
     let running = run_kinds(
         vec![counted("held", &starts, &switch.stopper())],
         switch.stopper(),
         a_ready_node(),
         a_clock(),
+        &report,
     );
     let mut running = Box::pin(running);
     tokio::select! {
@@ -420,4 +491,189 @@ async fn dropping_the_kinds_drops_their_tasks() {
             == alive
     })
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kind_that_ends_while_the_node_serves_is_counted_as_given_up_and_never_as_restarted() {
+    let switch = Switch::new();
+    let report = a_report();
+    let running = run_kinds(
+        vec![KindLoop::new("ended", || async {})],
+        switch.stopper(),
+        a_ready_node(),
+        a_clock(),
+        &report,
+    );
+
+    ended(running).await;
+
+    assert_eq!(
+        counted_of(&report, "ostrel_housekeeping_given_up_total", "ended"),
+        1.0
+    );
+    assert_eq!(
+        counted_of(&report, "ostrel_housekeeping_restarts_total", "ended"),
+        0.0
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), report.first_given_up())
+            .await
+            .expect("the give-up was recorded"),
+        "ended"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_is_counted_and_a_kind_that_never_failed_counts_nothing() {
+    let switch = Switch::new();
+    let report = a_report();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let panicked_once = {
+        let starts = Arc::clone(&starts);
+        let stop = switch.stopper();
+        KindLoop::new("flaky", move || {
+            let first = starts.fetch_add(1, Ordering::SeqCst) == 0;
+            let stop = stop.clone();
+            async move {
+                assert!(!first, "the first start fails");
+                stop.signal().await;
+            }
+        })
+    };
+    let steady = Arc::new(AtomicUsize::new(0));
+    let running = run_kinds(
+        vec![panicked_once, counted("steady", &steady, &switch.stopper())],
+        switch.stopper(),
+        a_ready_node(),
+        a_clock(),
+        &report,
+    );
+    let mut running = std::pin::pin!(running);
+
+    tokio::select! {
+        () = &mut running => panic!("the kinds ended before they were stopped"),
+        () = until(|| starts.load(Ordering::SeqCst) == 2) => {}
+    }
+    switch.flip();
+    ended(running).await;
+
+    assert_eq!(
+        counted_of(&report, "ostrel_housekeeping_restarts_total", "flaky"),
+        1.0
+    );
+    assert_eq!(
+        counted_of(&report, "ostrel_housekeeping_restarts_total", "steady"),
+        0.0
+    );
+    assert_eq!(
+        counted_of(&report, "ostrel_housekeeping_given_up_total", "flaky"),
+        0.0
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kind_that_never_failed_has_both_of_its_series_at_zero_from_the_start() {
+    let switch = Switch::new();
+    let report = a_report();
+    let steady = Arc::new(AtomicUsize::new(0));
+    let running = run_kinds(
+        vec![counted("steady", &steady, &switch.stopper())],
+        switch.stopper(),
+        a_ready_node(),
+        a_clock(),
+        &report,
+    );
+    let mut running = std::pin::pin!(running);
+
+    tokio::select! {
+        () = &mut running => panic!("the kinds ended before they were stopped"),
+        () = until(|| steady.load(Ordering::SeqCst) == 1) => {}
+    }
+    let exposition = report.metrics().render();
+    switch.flip();
+    ended(running).await;
+
+    for family in ["restarts", "given_up"] {
+        let series = format!("ostrel_housekeeping_{family}_total{{");
+        let line = exposition
+            .lines()
+            .find(|line| line.starts_with(&series) && line.contains("kind=\"steady\""))
+            .unwrap_or_else(|| panic!("no series {series} of steady in {exposition}"));
+        assert!(line.ends_with(" 0"), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_node_asked_to_stop_with_no_kind_given_up_ends_stopped() {
+    let report = a_report();
+
+    let ending = report.until_ending(std::future::ready(())).await;
+
+    assert_eq!(ending, Ending::Stopped);
+}
+
+#[tokio::test]
+async fn a_node_whose_kind_was_given_up_before_it_was_asked_to_stop_ends_with_that_kind() {
+    let report = a_report();
+    report.gave_up("sweeper:audit");
+
+    let ending = report.until_ending(std::future::pending()).await;
+
+    assert_eq!(
+        ending,
+        Ending::GivenUp {
+            kind: "sweeper:audit".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_node_asked_to_stop_after_a_kind_was_given_up_ends_with_the_kind_and_the_first_one() {
+    let report = a_report();
+    report.gave_up("reaper:queue");
+    report.gave_up("sweeper:audit");
+
+    let ending = report.until_ending(std::future::ready(())).await;
+
+    assert_eq!(
+        ending,
+        Ending::GivenUp {
+            kind: "reaper:queue".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_kind_given_up_while_the_node_waits_ends_it_with_that_kind_and_a_stop_does_not() {
+    let report = Arc::new(a_report());
+    let waiting = {
+        let report = Arc::clone(&report);
+        tokio::spawn(async move { report.until_ending(std::future::pending()).await })
+    };
+
+    report.gave_up("sweeper:nodes");
+
+    assert_eq!(
+        waiting.await.expect("the wait ended"),
+        Ending::GivenUp {
+            kind: "sweeper:nodes".to_owned()
+        }
+    );
+}
+
+#[test]
+fn an_ending_that_is_a_stop_is_a_node_that_ran_and_a_given_up_kind_is_the_abort_that_names_it() {
+    assert_eq!(
+        Ending::Stopped.result().expect("a stop is a run"),
+        Started::Ran
+    );
+    let aborted = Ending::GivenUp {
+        kind: "sweeper:audit".to_owned(),
+    }
+    .result()
+    .expect_err("a given up kind aborts");
+    assert!(
+        matches!(&aborted, StartupAbort::HousekeepingGivenUp { kind } if kind == "sweeper:audit"),
+        "{aborted:?}"
+    );
 }

@@ -48,6 +48,27 @@ pub(crate) fn profile_output_of(launch: &Launch) -> Option<&Path> {
     launch.extra.profile_output.as_deref()
 }
 
+/// The region a node of a scenario with a fake key service is configured for.
+pub const KMS_REGION: &str = "eu-west-1";
+
+/// The environment that points a node at the fake key service of the launch and gives it a credential named by
+/// its launch token, which is empty where the launch names no key service.
+pub(crate) fn kms_environment_of(launch: &Launch, launch_token: &str) -> Vec<(String, String)> {
+    let Some(endpoint) = &launch.extra.kms_endpoint else {
+        return Vec::new();
+    };
+    [
+        ("AWS_ENDPOINT_URL_KMS", endpoint.as_str()),
+        ("AWS_ACCESS_KEY_ID", launch_token),
+        ("AWS_SECRET_ACCESS_KEY", "test-secret"),
+        ("AWS_REGION", KMS_REGION),
+        ("AWS_EC2_METADATA_DISABLED", "true"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect()
+}
+
 /// Why a node did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -253,6 +274,7 @@ impl Node {
                 .env(CHAOS_DIR_VAR, dir)
                 .env(LAUNCH_TOKEN_VAR, &launch_token);
         }
+        command.envs(kms_environment_of(launch, &launch_token));
         if let Some(path) = profile_output_of(launch) {
             command.env(ostrel::profiling::OUTPUT_VAR, path);
         }

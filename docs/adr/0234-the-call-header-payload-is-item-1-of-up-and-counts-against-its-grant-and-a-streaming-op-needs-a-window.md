@@ -1,6 +1,6 @@
 # 0234. The CallHeader payload is item 1 of `up` and counts against its grant, and a streaming op needs a window
 
-- Status: Accepted
+- Status: Accepted. Amended by [0635](0635-a-streaming-op-whose-window-of-bytes-is-below-its-largest-item-is-refused.md)
 - Date: 2026-12-12
 
 ## Context

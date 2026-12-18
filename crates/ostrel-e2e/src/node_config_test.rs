@@ -225,6 +225,7 @@ node:
   drain_timeout: 8000ms
   stream_drain_grace: 1000ms
   shutdown_grace: 1000ms
+  ready_grace: 0ms
 backend:
   kind: redis
   redis:
@@ -236,6 +237,8 @@ listeners:
     bind: 127.0.0.1:17001
 control:
   bind: 127.0.0.1:17002
+  ui:
+    enabled: false
 ops:
   bind: 127.0.0.1:17003
 responders:

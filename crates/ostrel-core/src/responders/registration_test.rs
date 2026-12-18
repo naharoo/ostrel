@@ -11,7 +11,6 @@ use super::*;
 use crate::capabilities::StreamsCapability;
 use crate::responders::serve_rule::ServeDenied;
 use crate::responders::settings::{Capacity, CapacityError};
-use crate::supported_semantics::UnsupportedFeature;
 use crate::test_backend::FakeBackend;
 use crate::test_support::{
     SERVED_CONTRACT, backend_clock, cel_compiler, config, op, orders_revision, synced_revisions,
@@ -462,7 +461,8 @@ async fn an_invalid_op_is_refused_as_policy_invalid() {
 }
 
 #[tokio::test]
-async fn an_op_that_encrypts_its_payloads_is_refused_by_name_as_not_supported_yet() {
+async fn an_op_that_encrypts_its_payloads_on_a_cluster_with_no_provider_is_refused_as_policy_invalid()
+ {
     let fixture = fixture().await;
     let held = SessionRegistrations::default();
 
@@ -472,16 +472,10 @@ async fn an_op_that_encrypts_its_payloads_is_refused_by_name_as_not_supported_ye
         &responder("orders-app"),
         &held,
     )
-    .expect_err("payload encryption is not served yet");
+    .expect_err("the op is invalid without a key provider");
 
-    assert_eq!(
-        refused,
-        RegisterRefused::NotYetSupported {
-            op: op(ENCRYPTED),
-            feature: UnsupportedFeature::PayloadEncryption,
-        }
-    );
-    assert_eq!(refused.reason(), RejectReason::Unsupported);
+    assert_eq!(refused, RegisterRefused::OpInvalid { op: op(ENCRYPTED) });
+    assert_eq!(refused.reason(), RejectReason::PolicyInvalid);
 }
 
 #[tokio::test]
@@ -828,10 +822,6 @@ async fn every_refusal_tells_the_responder_what_it_broke() {
         },
         RegisterRefused::OpNotInLatest { op: op(CREATE) },
         RegisterRefused::OpInvalid { op: op(SLOW) },
-        RegisterRefused::NotYetSupported {
-            op: op(WATCH),
-            feature: UnsupportedFeature::PayloadEncryption,
-        },
         RegisterRefused::ServeDenied {
             op: op(GUARDED),
             denial: Box::new(ServeDenied::Denied(Denial::RuleNotSatisfied)),
@@ -856,7 +846,6 @@ async fn every_refusal_tells_the_responder_what_it_broke() {
             "this node serves no revision of acme.billing.v1".to_owned(),
             format!("{CREATE} is not in the latest revision"),
             format!("{SLOW} is invalid under the current configuration"),
-            format!("{WATCH}: payload encryption is not supported yet"),
             format!("{GUARDED}: permission denied"),
         ]
     );

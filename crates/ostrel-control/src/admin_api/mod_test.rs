@@ -52,6 +52,7 @@ fn app(check: ContractCheck, push: ContractPush) -> Router {
 
 fn app_counting(check: ContractCheck, push: ContractPush, failures: &AuthFailures) -> Router {
     router(AdminApiState {
+        source: test_support::source(1_000, &[]),
         failures: failures.clone(),
         auth: Arc::new(control_auth()),
         check,

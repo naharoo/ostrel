@@ -26,6 +26,12 @@ pub fn http_waits(clock: &'static NodeClock) -> HttpWaits {
     http_waits_on(clock, ANNOUNCES_INSTANCES)
 }
 
+/// What a request body waits for its time on: the node's clock, one wait for every request, because no scenario
+/// has to tell the bodies apart.
+pub(super) fn body_read_wait(clock: &'static NodeClock) -> Wait {
+    on_the_clock(clock, None)
+}
+
 /// The waits of `http_waits`, whose instances are named only where `announcing`.
 pub(super) fn http_waits_on(clock: &'static NodeClock, announcing: bool) -> HttpWaits {
     let of = |kind: &'static str| {

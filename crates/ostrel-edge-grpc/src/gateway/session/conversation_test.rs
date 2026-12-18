@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_core::responders::{
-    AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation, Invocation,
-    InvocationStream, LeaseState, ProgressReport, RegisterError, RegisterRefused,
-    RegistrationError, ReportId, ReportedResult, ResultRefused, RevisionNumber, Unauthenticated,
-    UnknownRegistration,
+    AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation,
+    ForwardedToken, Invocation, InvocationStream, LeaseState, NotDelivered, ProgressReport,
+    RegisterError, RegisterRefused, RegistrationError, ReportId, ReportedResult, ResultRefused,
+    RevisionNumber, Unauthenticated, Undeliverable, UnknownRegistration, place_of,
 };
 use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
@@ -809,13 +809,14 @@ async fn a_session_whose_responder_stopped_reading_is_over() {
     session.stop_reading();
 
     session.send(grant(1)).await;
-    session.send(grant(1)).await;
+    node.until_claims(1).await;
+    until_the_session_waits().await;
     tokio::time::sleep(FOUR_CLAIM_INTERVALS).await;
 
     assert_eq!(
         node.asked().claimed,
         vec![reg_id()],
-        "a session whose responder stopped reading reads no further frame of it"
+        "once the invocation the claim took could not be written the session is over: no claim tick claims again"
     );
 }
 
@@ -4066,6 +4067,341 @@ async fn an_invocation_of_a_unary_call_is_sent_with_no_stream() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_invocation_is_sent_as_the_node_opened_it() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let sealed = Invocation {
+        payload: b"the sealed request".to_vec().into(),
+        ..claimed(attempt_of(call_id))
+    };
+    let opened = Invocation {
+        payload: b"the opened request".to_vec().into(),
+        forwarded_token: Some(ForwardedToken::new(b"the opened token".to_vec().into())),
+        ..sealed.clone()
+    };
+    node.will_claim(Ok(vec![sealed]));
+    node.will_open(call_id, Ok(opened));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(
+        (invocation.payload, invocation.forwarded_token),
+        (
+            Some(b"the opened request".to_vec()),
+            "the opened token".to_owned()
+        )
+    );
+    assert_eq!(node.asked().opened, vec![call_id]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_the_node_cannot_open_is_not_sent_and_the_next_invocation_is() {
+    let node = FakeNode::new();
+    let unopenable = CallId::generate();
+    let openable = CallId::generate();
+    node.will_claim(Ok(vec![
+        claimed(attempt_of(unopenable)),
+        claimed(attempt_of(openable)),
+    ]));
+    node.will_open(
+        unopenable,
+        Err(NotDelivered::Ended(Undeliverable::KeyUnavailable)),
+    );
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(2)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(
+        invocation.r#ref,
+        Some(wire_attempt(&attempt_of(openable))),
+        "the invocation whose payloads cannot be opened is skipped, the next one is sent"
+    );
+    assert_eq!(node.asked().opened, vec![unopenable, openable]);
+    assert_eq!(
+        node.asked().streamed,
+        vec![openable],
+        "nothing else is read of a call that is not delivered"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn delivery_continues_while_another_invocations_opening_waits_for_a_key() {
+    let node = FakeNode::new();
+    let waiting = CallId::generate();
+    let ready = CallId::generate();
+    node.will_claim(Ok(vec![
+        claimed(attempt_of(waiting)),
+        claimed(attempt_of(ready)),
+    ]));
+    let key = node.will_hold_the_opening_of(waiting);
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(2)).await;
+
+    let delivered = next_invocation(&mut session).await;
+    assert_eq!(
+        delivered.r#ref,
+        Some(wire_attempt(&attempt_of(ready))),
+        "the invocation behind the one whose key is awaited is delivered"
+    );
+    assert_eq!(
+        node.asked().opened,
+        vec![waiting, ready],
+        "the opening that waits was asked first and has not ended"
+    );
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "the Session reads frames and heartbeats while the opening waits"
+    );
+
+    key.open();
+
+    let late = next_invocation(&mut session).await;
+    assert_eq!(
+        late.r#ref,
+        Some(wire_attempt(&attempt_of(waiting))),
+        "the invocation whose key came is delivered once it did"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_is_given_up_only_after_the_invocation_whose_opening_waits_is_written() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let attempt = attempt_of(call_id);
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let key = node.will_hold_the_opening_of(call_id);
+    let mut session = session_listing(&node, &["resume"]).await;
+    session.send(grant(1)).await;
+    node.until_openings(1).await;
+
+    session
+        .send(session_frame(Client::Deregister(Deregister {
+            reg_id: reg_id().to_string(),
+        })))
+        .await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().deregistered,
+        Vec::<RegId>::new(),
+        "the registration is not given up while an invocation it took waits to be written"
+    );
+    key.open();
+    let delivered = next_invocation(&mut session).await;
+    assert_eq!(delivered.r#ref, Some(wire_attempt(&attempt)));
+    session.hang_up();
+    assert!(session.ended().await);
+    assert_eq!(
+        node.asked().deregistered,
+        vec![reg_id()],
+        "and it is given up once the invocation is written"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_invocation_opened_while_the_node_drains_is_given_the_drain_grace_and_not_interrupted()
+ {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let attempt = attempt_of(call_id);
+    node.will_declare_stream(call_id, read_stream(None));
+    node.will_claim(Ok(vec![streaming_claim(call_id, ExchangePattern::Channel)]));
+    let key = node.will_hold_the_opening_of(call_id);
+    let mut session = session_listing(&node, &["streams", "resume"]).await;
+    session.send(grant(1)).await;
+    node.until_openings(1).await;
+
+    node.drain();
+    until_the_session_waits().await;
+    key.open();
+
+    let delivered = next_invocation(&mut session).await;
+    assert_eq!(delivered.r#ref, Some(wire_attempt(&attempt)));
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().interrupted,
+        Vec::<CallId>::new(),
+        "the stream the Session was opening when the node began to drain is given the drain grace, not ended"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_claims_and_delivers_again_while_an_opening_waits_for_a_key() {
+    let node = FakeNode::new();
+    let waiting = CallId::generate();
+    let later = CallId::generate();
+    node.will_claim(Ok(vec![claimed(attempt_of(waiting))]))
+        .will_claim(Ok(vec![claimed(attempt_of(later))]));
+    let key = node.will_hold_the_opening_of(waiting);
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+    session.send(grant(1)).await;
+
+    let delivered = next_invocation(&mut session).await;
+    assert_eq!(
+        delivered.r#ref,
+        Some(wire_attempt(&attempt_of(later))),
+        "a claim made while an opening waits is delivered"
+    );
+    assert_eq!(node.asked().claimed.len(), 2);
+    key.open();
+    next_invocation(&mut session).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_arrives_while_the_invocations_opening_waits_is_told_after_the_invocation_and_not_before()
+ {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let attempt = attempt_of(call_id);
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    node.will_stop(Ok(Some((
+        attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: "CANCEL".to_owned(),
+        },
+    ))));
+    let key = node.will_hold_the_opening_of(call_id);
+    let mut session = session_listing(&node, &["resume"]).await;
+    session.send(grant(1)).await;
+    node.until_openings(1).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().stopped,
+        Vec::<AttemptRef>::new(),
+        "the Responder holds no attempt yet, so the stop is kept and not asked of the Session"
+    );
+    key.open();
+    let delivered = next_invocation(&mut session).await;
+    assert_eq!(delivered.r#ref, Some(wire_attempt(&attempt)));
+    let Some(Server::Cancel(cancel)) = session.next_frame().await.frame else {
+        panic!("a CancelInvocation after the invocation");
+    };
+    assert_eq!(
+        cancel,
+        wire::CancelInvocation {
+            r#ref: Some(wire_attempt(&attempt)),
+            reason: "CANCEL".to_owned(),
+        }
+    );
+    assert_eq!(
+        node.asked().stopped,
+        vec![attempt],
+        "asked once, after the invocation was written"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_kept_for_an_opening_that_ends_undelivered_is_dropped() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let attempt = attempt_of(call_id);
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    node.will_open(
+        call_id,
+        Err(NotDelivered::Ended(Undeliverable::KeyUnavailable)),
+    );
+    let key = node.will_hold_the_opening_of(call_id);
+    let mut session = session_listing(&node, &["resume"]).await;
+    session.send(grant(1)).await;
+    node.until_openings(1).await;
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+    until_the_session_waits().await;
+
+    key.open();
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().stopped,
+        Vec::<AttemptRef>::new(),
+        "an invocation never sent has no cancel to follow it"
+    );
+    session.hang_up();
+}
+
+#[tokio::test(start_paused = true)]
+async fn more_openings_that_wait_than_a_session_has_steps_do_not_stop_it_reading_frames() {
+    let node = FakeNode::new();
+    node.will_register(Ok(registered_with_room_for(
+        u32::try_from(STEPS_IN_FLIGHT + 2).expect("a few"),
+    )));
+    let mut session = open_session(&node, hello_listing(&["resume"]), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    session.next_frame().await;
+    let mut keys = Vec::new();
+    for held in 1..=STEPS_IN_FLIGHT + 1 {
+        let call_id = CallId::generate();
+        node.will_claim(Ok(vec![claimed(attempt_of(call_id))]));
+        keys.push(node.will_hold_the_opening_of(call_id));
+        session.send(grant(1)).await;
+        node.until_openings(held).await;
+    }
+
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "{} openings wait and the Session reads and answers a heartbeat",
+        keys.len()
+    );
+    for key in &keys {
+        key.open();
+    }
+    for _ in &keys {
+        next_invocation(&mut session).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn drained_is_sent_only_after_the_invocation_whose_opening_waited_was_written() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_claim(Ok(vec![claimed(attempt_of(call_id))]));
+    let key = node.will_hold_the_opening_of(call_id);
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_openings(1).await;
+
+    session.send(drain()).await;
+    until_the_session_waits().await;
+    key.open();
+
+    next_invocation(&mut session).await;
+    assert_eq!(
+        session.next_frame().await,
+        drained(),
+        "Drained promises every claimed invocation was sent, and follows the one that waited for its key"
+    );
+}
+
 /// A Session that holds one registration with room for eight invocations and was sent one invocation for each
 /// of the calls, streaming as the pattern says.
 async fn streaming_session(
@@ -4137,7 +4473,10 @@ type FrameOf = fn(CallId) -> wire::SessionClientFrame;
 
 fn down_item(call_id: CallId, seq: u64, payload: &str) -> ChannelWrite {
     ChannelWrite::Item {
-        channel: ChannelWriter::down(call_id),
+        channel: ChannelWriter::down(place_of(&streaming_claim(
+            call_id,
+            ExchangePattern::Channel,
+        ))),
         seq,
         payload: payload.as_bytes().to_vec(),
     }
@@ -4162,13 +4501,62 @@ async fn the_items_and_the_half_close_of_a_responder_are_written_to_the_down_cha
                 down_item(call_id, 1, "first"),
                 down_item(call_id, 2, "second"),
                 ChannelWrite::End {
-                    channel: ChannelWriter::down(call_id),
+                    channel: ChannelWriter::down(place_of(&streaming_claim(
+                        call_id,
+                        ExchangePattern::Channel
+                    ))),
                     seq: 3
                 }
             ],
             "{pattern:?}"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_items_of_one_attempt_are_written_through_one_writer_so_a_resend_finds_what_was_sealed()
+{
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let other = CallId::generate();
+    let session = streaming_session(
+        &node,
+        &[
+            (call_id, ExchangePattern::Channel),
+            (other, ExchangePattern::Channel),
+        ],
+    )
+    .await;
+
+    session.send(stream_item(call_id, 1, "first")).await;
+    session.send(stream_item(call_id, 1, "first")).await;
+    session.send(stream_item(other, 1, "elsewhere")).await;
+    node.until_writes(3).await;
+
+    let written = node.asked().written.clone();
+    let channels_of = |wanted: &str| -> Vec<ChannelWriter> {
+        written
+            .iter()
+            .filter_map(|write| match write {
+                ChannelWrite::Item {
+                    channel, payload, ..
+                } if payload == wanted.as_bytes() => Some(channel.clone()),
+                ChannelWrite::Item { .. }
+                | ChannelWrite::End { .. }
+                | ChannelWrite::Grant { .. } => None,
+            })
+            .collect()
+    };
+    let (of_the_attempt, of_the_other) = (channels_of("first"), channels_of("elsewhere"));
+    assert_eq!((of_the_attempt.len(), of_the_other.len()), (2, 1));
+    assert!(
+        of_the_attempt[0].shares_item_memory(&of_the_attempt[1]),
+        "the two writes of one attempt go through one writer"
+    );
+    assert!(
+        !of_the_attempt[0].shares_item_memory(&of_the_other[0]),
+        "another attempt has a writer of its own"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -4191,6 +4579,39 @@ async fn the_credits_of_a_responder_are_granted_on_the_up_channel() {
             "{pattern:?}"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_grant_the_backend_refused_is_granted_again_at_the_next_poll_of_the_stream_and_no_more_than_once()
+ {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_refuse_a_write(WriteRefused::Backend(BackendError::NotExecuted {
+        source: "the Backend is unavailable".into(),
+    }));
+    let session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+
+    session.send(stream_credits(call_id, 2, 20)).await;
+    node.until_writes(1).await;
+    node.until_writes(2).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    assert_eq!(
+        node.asked().written,
+        [
+            ChannelWrite::Grant {
+                grants: ChannelGrants::up(call_id),
+                items: 2,
+                bytes: 20
+            },
+            ChannelWrite::Grant {
+                grants: ChannelGrants::up(call_id),
+                items: 0,
+                bytes: 0
+            }
+        ],
+        "the credits the Responder is waiting on are granted again, of nothing, once the Backend took them"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -4327,7 +4748,10 @@ async fn the_frames_of_one_stream_are_written_one_at_a_time_in_the_order_sent() 
             down_item(call_id, 1, "first"),
             down_item(call_id, 2, "second"),
             ChannelWrite::End {
-                channel: ChannelWriter::down(call_id),
+                channel: ChannelWriter::down(place_of(&streaming_claim(
+                    call_id,
+                    ExchangePattern::Channel
+                ))),
                 seq: 3
             }
         ]
@@ -4488,6 +4912,7 @@ fn entry(seq: u64, payload: &'static str) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: payload.into(),
+        charged: u64::try_from(payload.len()).expect("a test payload fits"),
     }
 }
 
@@ -4587,7 +5012,10 @@ async fn the_reader_of_up_starts_where_the_invocation_left_item_one() {
 
         assert_eq!(
             call.node.asked().read[0],
-            ChannelReader::up(call.call_id, from_seq),
+            ChannelReader::up(
+                place_of(&streaming_claim(call.call_id, ExchangePattern::Channel)),
+                from_seq
+            ),
             "{first_item:?}"
         );
     }
@@ -4614,6 +5042,72 @@ async fn an_item_the_caller_wrote_is_sent_to_the_responder_when_the_stream_is_wo
             "{pattern:?}"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_found_with_a_gap_ends_the_call_interrupted_with_seq_gap_after_the_entries_before_it()
+ {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    call.node.will_read(Batch {
+        entries: vec![entry(1, "a")],
+        more: false,
+        gap: true,
+    });
+
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(call.item_frame(1, "a")),
+        "what was read before the gap is forwarded"
+    );
+    call.node.until_interrupts(1).await;
+    assert_eq!(call.node.asked().interrupted, vec![call.call_id]);
+    assert_eq!(call.node.asked().interrupt_details, vec![Some("SEQ_GAP")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interruption_for_a_gap_the_node_failed_to_take_is_asked_again_at_the_next_claim_tick_until_it_is_taken()
+ {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    call.node.will_fail_interrupts(2);
+    call.node.will_read(Batch {
+        entries: vec![entry(1, "a")],
+        more: false,
+        gap: true,
+    });
+
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(call.item_frame(1, "a"))
+    );
+    call.node.until_interrupts(1).await;
+    for asked in 2..=3 {
+        tokio::time::advance(
+            ostrel_config::HousekeepingConfig::default()
+                .poll_interval
+                .as_duration(),
+        )
+        .await;
+        call.node.until_interrupts(asked).await;
+    }
+    tokio::time::advance(
+        ostrel_config::HousekeepingConfig::default()
+            .poll_interval
+            .as_duration()
+            * 3,
+    )
+    .await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        call.node.asked().interrupt_details,
+        vec![Some("SEQ_GAP"); 3],
+        "the interruption is asked again while the node fails it, with its detail code, and no more once it took it"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -4685,8 +5179,8 @@ async fn the_credits_the_caller_granted_are_told_to_the_responder() {
         );
         assert_eq!(
             call.node.asked().told[0],
-            CreditForwarder::down(call.call_id, 2, 30),
-            "{pattern:?}: the Responder was told the grant of down that its invocation carried"
+            CreditForwarder::down(call.call_id, 2, 30).with_item_bound(20),
+            "{pattern:?}: the Responder was told the grant of down that its invocation carried, and its largest item is the op's"
         );
     }
 }

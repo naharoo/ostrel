@@ -19,11 +19,11 @@ use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject,
-    GroupInfo, Invocation, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, NewCall, Next,
+    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
+    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Clock, ManualClock, Result};
 
@@ -93,6 +93,7 @@ impl RecordingBackend {
             progress_interval: None,
             attempt_deadline: None,
             attempt_span_id: crate::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+            encrypt_payloads: false,
         }
     }
 
@@ -145,7 +146,8 @@ impl Backend for RecordingBackend {
         &self,
         _package: &ContractPackage,
         _expect_seq: Seq,
-    ) -> Result<PutRevision> {
+        _ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         self.refuse("delete_contract")
     }
 
@@ -197,7 +199,7 @@ impl Backend for RecordingBackend {
         self.refuse("renew")
     }
 
-    async fn deregister(&self, _reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, _reg_id: &RegId) -> Result<Deregistration> {
         self.refuse("deregister")
     }
 

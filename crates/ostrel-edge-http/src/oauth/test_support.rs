@@ -4,15 +4,18 @@ use std::collections::BTreeMap;
 use std::io;
 use std::time::{Duration, SystemTime};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostrel_auth::cel::{CelCompiler, CelLimits};
 use ostrel_auth::client::{
-    AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, Federation, JwksRefreshPolicy,
-    SigningKeySet,
+    AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, Federation, JTI_CACHE_CAPACITY,
+    JwksRefreshPolicy, PrivateKeyJwt, SigningKeySet,
 };
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
-    ConfigDuration, SecretRef, SecretSource,
+    ConfigDuration, PrivateKeyJwtMethod, SecretRef, SecretSource,
 };
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
 
 pub(crate) const ISSUER: &str = "https://ostrel.internal.acme.com";
@@ -46,7 +49,48 @@ fn secret_client(id: &str, enabled: bool) -> ClientEntry {
     }
 }
 
-/// `legacy-batch` and the disabled `retired-batch`, both with the secret `s3cr3t`.
+/// The client that authenticates with `private_key_jwt`, and the seed of its key `pk-1`.
+pub(crate) const PARTNER: &str = "partner-gateway";
+pub(crate) const PARTNER_SEED: u8 = 1;
+pub(crate) const TOKEN_ENDPOINT: &str = "https://ostrel.internal.acme.com/oauth2/token";
+
+fn partner_key(seed: u8) -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
+}
+
+fn partner_client() -> ClientEntry {
+    let x = URL_SAFE_NO_PAD.encode(partner_key(PARTNER_SEED).public_key().as_ref());
+    ClientEntry {
+        id: PARTNER.to_owned(),
+        enabled: true,
+        labels: BTreeMap::new(),
+        methods: ClientMethods {
+            private_key_jwt: Some(PrivateKeyJwtMethod::Jwks(
+                json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "x": x, "kid": "pk-1"}]}),
+            )),
+            ..ClientMethods::default()
+        },
+    }
+}
+
+/// An assertion of `PARTNER` for the token endpoint, signed with the key of `seed`, valid for a minute at `NOW`.
+pub(crate) fn partner_assertion(jti: &str, seed: u8) -> String {
+    partner_assertion_for(TOKEN_ENDPOINT, jti, seed)
+}
+
+/// As [`partner_assertion`], addressed to `audience`.
+pub(crate) fn partner_assertion_for(audience: &str, jti: &str, seed: u8) -> String {
+    let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    let input = format!(
+        "{}.{}",
+        part(json!({"alg": "EdDSA", "kid": "pk-1"})),
+        part(json!({"iss": PARTNER, "sub": PARTNER, "aud": audience, "exp": NOW + 60, "jti": jti})),
+    );
+    let signature = partner_key(seed).sign(input.as_bytes());
+    format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()))
+}
+
+/// `legacy-batch` and the disabled `retired-batch`, both with the secret `s3cr3t`, and `PARTNER`.
 pub(crate) fn client_auth_config() -> ClientAuthConfig {
     ClientAuthConfig {
         issuer: ISSUER.to_owned(),
@@ -60,6 +104,7 @@ pub(crate) fn client_auth_config() -> ClientAuthConfig {
         clients: vec![
             secret_client("legacy-batch", true),
             secret_client("retired-batch", false),
+            partner_client(),
         ],
         clients_files: Vec::new(),
     }
@@ -74,6 +119,10 @@ pub(crate) fn expected_jwks() -> Value {
 }
 
 pub(crate) fn client_auth() -> ClientAuth {
+    client_auth_replaying(JTI_CACHE_CAPACITY)
+}
+
+pub(crate) fn client_auth_replaying(replay_capacity: usize) -> ClientAuth {
     let config = client_auth_config();
     let no_secrets = SecretSource {
         env_var: &|_| None,
@@ -106,5 +155,14 @@ pub(crate) fn client_auth() -> ClientAuth {
         JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
     )
     .unwrap();
+    let partners = PrivateKeyJwt::new(
+        config.token_endpoint(),
+        config.issuer,
+        &registry,
+        |uri| panic!("no jwks_uri client expected, asked for {uri}"),
+        JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
+    )
+    .unwrap();
     ClientAuth::new(registry, AccessTokens::new(settings, keys), federation)
+        .with_private_key_jwt(partners.with_replay_capacity(replay_capacity))
 }

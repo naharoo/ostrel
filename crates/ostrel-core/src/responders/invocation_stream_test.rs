@@ -7,7 +7,8 @@ use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CallSettings, ORDERS_CONTRACT, backend_clock, new_call, op, orders_revision, synced_revisions,
+    CallSettings, ORDERS_CONTRACT, PlainSealing, backend_clock, new_call, op, orders_revision,
+    synced_revisions,
 };
 
 fn stream_policy() -> policy_snapshot::Stream {
@@ -65,6 +66,7 @@ fn invocation_of(call_id: CallId, pattern: ExchangePattern) -> Invocation {
         op: op("acme.orders.v1.Orders/Create"),
         revision: ostrel_backend::types::RevisionNumber::try_from(1).expect("a revision number"),
         attempt_span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        encrypt_payloads: false,
         exchange_pattern: pattern,
         deadline: now,
         idempotency_key: None,
@@ -114,7 +116,8 @@ async fn read_of(
 ) -> Result<Option<InvocationStream>, StreamUnreadable> {
     let latest = synced_revisions(backend).await;
     backend.take_calls();
-    invocation_stream(backend, &latest, claimed).await
+    let plain = PlainSealing::new().await;
+    invocation_stream(backend, &latest, &plain.sealer(), claimed).await
 }
 
 /// The judge of the Responder's items of the orders contract: its `Order` message, the limits of `stream_policy`.
@@ -214,6 +217,7 @@ async fn a_stream_request_carries_no_grant_and_the_first_item_of_up() {
         StreamItem::Item {
             seq: 1,
             payload: Bytes::from_static(b"abc"),
+            charged: 3,
         },
     )
     .await;
@@ -255,6 +259,7 @@ async fn a_channel_carries_the_grant_of_down_and_the_first_item_of_up() {
         StreamItem::Item {
             seq: 1,
             payload: Bytes::new(),
+            charged: 0,
         },
     )
     .await;
@@ -466,6 +471,7 @@ async fn a_header_without_item_one_is_told_no_first_item_whatever_up_holds_by_th
             StreamItem::Item {
                 seq: 1,
                 payload: Bytes::from_static(b"sent after admission"),
+                charged: 20,
             },
         )
         .await;
@@ -492,6 +498,7 @@ async fn a_header_that_carried_an_empty_item_one_is_told_an_empty_first_item() {
         StreamItem::Item {
             seq: 1,
             payload: Bytes::new(),
+            charged: 0,
         },
     )
     .await;
@@ -564,4 +571,336 @@ async fn a_call_whose_response_type_the_node_cannot_read_is_not_delivered() {
         matches!(read, Err(StreamUnreadable::SchemaMissing { call_id: named }) if named == call_id),
         "{read:?}"
     );
+}
+
+mod first_item_log {
+    use super::*;
+    use crate::test_support::logging;
+
+    const LINE: &str = "the first item of the response stream of a call";
+
+    /// An encoded `Order` whose id is `id`.
+    fn order(id: &str) -> Vec<u8> {
+        let mut encoded = vec![0x0a, u8::try_from(id.len()).expect("a short id")];
+        encoded.extend_from_slice(id.as_bytes());
+        encoded
+    }
+
+    async fn judge_of_call_logging(log_payloads: bool) -> (Invocation, ItemJudge) {
+        let backend = FakeBackend::new(backend_clock());
+        backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+        let mut call = new_call(CallSettings::default(), backend_clock().now());
+        call.record.exchange_pattern = ExchangePattern::RequestStream.into();
+        let policy = call.record.policy.as_mut().expect("the call has a policy");
+        policy.stream = Some(stream_policy());
+        policy.log_payloads = log_payloads;
+        let call_id = call.call_id;
+        backend
+            .admit(call)
+            .await
+            .expect("the test call is admitted");
+        let claimed = invocation_of(call_id, ExchangePattern::RequestStream);
+        grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
+        let judge = read_of(&backend, &claimed)
+            .await
+            .expect("the stream is read")
+            .and_then(|stream| stream.down_judge)
+            .expect("a request stream has a judge of its responses");
+        (claimed, judge)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_first_item_a_responder_sends_is_logged_from_its_plaintext_and_the_later_ones_are_not()
+     {
+        let (logs, _guard) = logging();
+        let (claimed, mut judge) = judge_of_call_logging(true).await;
+
+        judge.judge(&order("o-1")).expect("the first item passes");
+        judge.judge(&order("o-2")).expect("the second item passes");
+
+        let lines = logs.lines_with(LINE);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for expected in [
+            "DEBUG".to_owned(),
+            format!("call_id={}", claimed.attempt_ref.call_id),
+            r#"json={"id":"o-1"}"#.to_owned(),
+            "bytes=5".to_owned(),
+        ] {
+            assert!(
+                lines[0].contains(&expected),
+                "{expected} is not in {}",
+                lines[0]
+            );
+        }
+        assert_eq!(logs.lines_with("o-2"), Vec::<String>::new());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_op_that_does_not_log_payloads_writes_no_line_for_its_first_item() {
+        let (logs, _guard) = logging();
+        let (_claimed, mut judge) = judge_of_call_logging(false).await;
+
+        judge.judge(&order("o-1")).expect("the first item passes");
+
+        assert_eq!(logs.lines_with(LINE), Vec::<String>::new());
+        assert_eq!(logs.lines_with("o-1"), Vec::<String>::new());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_item_the_judge_refuses_is_not_logged() {
+        let (logs, _guard) = logging();
+        let (_claimed, mut judge) = judge_of_call_logging(true).await;
+
+        let refused = judge.judge(&[0xff, 0xff]);
+
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(logs.lines_with(LINE), Vec::<String>::new());
+    }
+}
+
+mod sealed_first_item {
+    use ostrel_backend::ManualClock;
+    use ostrel_backend::types::{
+        CallState, Next, Resolve, ResolveReason, ResolveTarget, StreamItem,
+    };
+    use ostrel_crypto::{ProviderError, Purpose};
+    use ostrel_proto::identifiers::{AttemptRef, Ts};
+    use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::payload_seal::Place;
+    use crate::responders::mod_test::{
+        Running, fixture_reading, running_shaped, with_sessions_sealing,
+    };
+    use crate::test_seal::{SealRig, reading_rig, seal_rig};
+    use crate::test_support::{auto_local_clock, backend_clock};
+
+    const ITEM: &[u8] = b"the first item marker";
+    const OP: &str = "acme.orders.v1.Orders/Create";
+
+    fn unavailable() -> ProviderError {
+        ProviderError::Unavailable {
+            reason: "no route".to_owned(),
+        }
+    }
+
+    /// A node whose responder claimed the attempt of a streaming call whose header carried item 1, which the
+    /// Backend holds enveloped by `sealing`, and the invocation of that attempt.
+    async fn live_streaming_claim(sealing: &SealRig) -> (Running, Arc<ManualClock>, Invocation) {
+        let backend_time = backend_clock();
+        let fixture =
+            fixture_reading(Arc::clone(&backend_time), auto_local_clock() as Arc<_>).await;
+        let running = running_shaped(
+            fixture,
+            |policy| policy.stream = Some(stream_policy()),
+            |record| {
+                record.exchange_pattern = ExchangePattern::StreamRequest.into();
+                record.first_item_carried = true;
+            },
+        )
+        .await;
+        let mut claimed = invocation_of(running.call_id, ExchangePattern::StreamRequest);
+        claimed.attempt_ref = running.attempt.clone();
+        claimed.op = op(OP);
+        claimed.encrypt_payloads = true;
+        claimed.deadline =
+            Ts::try_from(backend_time.now().unix_micros() + 3_600_000_000).expect("a deadline");
+        let call_id = running.call_id.to_string();
+        let envelope = sealing
+            .seal
+            .seal(
+                true,
+                &Place {
+                    call_id: &call_id,
+                    op_id: OP,
+                    tenant: "",
+                    purpose: Purpose::ItemUp,
+                    seq: 1,
+                },
+                Bytes::from_static(ITEM),
+            )
+            .await
+            .expect("the item seals");
+        grant(
+            &running.fixture.backend,
+            &claimed,
+            StreamDirection::Up,
+            (4, 1000),
+        )
+        .await;
+        append(
+            &running.fixture.backend,
+            &claimed,
+            StreamItem::Item {
+                seq: 1,
+                charged: ITEM.len() as u64,
+                payload: envelope,
+            },
+        )
+        .await;
+        running.fixture.backend.take_calls();
+        (running, backend_time, claimed)
+    }
+
+    fn resolved(running: &Running) -> Vec<Resolve> {
+        running
+            .fixture
+            .backend
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| {
+                let FakeCall::Resolve(resolve) = call else {
+                    return None;
+                };
+                Some(resolve)
+            })
+            .collect()
+    }
+
+    fn lease_lost(attempt: AttemptRef) -> Resolve {
+        Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::Final,
+        }
+    }
+
+    fn lease_of(running: &Running) -> Ts {
+        running
+            .fixture
+            .backend
+            .attempt_of(&running.call_id)
+            .expect("the attempt is claimed")
+            .lease_expires_at
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_item_whose_key_is_asked_for_again_is_told_to_the_responder() {
+        let sealing = seal_rig();
+        let reading = reading_rig(&sealing);
+        reading.provider.fail_next_unwraps([unavailable()]);
+        let (running, _backend_time, claimed) = live_streaming_claim(&sealing).await;
+
+        let told =
+            with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+                sessions.invocation_stream(&claimed).await
+            })
+            .expect("the stream is read")
+            .expect("the call streams");
+
+        assert_eq!(told.first_item.as_deref(), Some(ITEM));
+        assert_eq!(reading.provider.unwrapped(), 2);
+        assert_eq!(resolved(&running), Vec::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_the_backend_gave_up_while_the_key_of_its_first_item_was_awaited_is_not_delivered_and_ends_nothing()
+     {
+        let sealing = seal_rig();
+        let reading = reading_rig(&sealing);
+        reading.provider.fail_next_unwraps([unavailable()]);
+        let hold = reading.provider.hold_next_unwrap();
+        let (running, backend_time, claimed) = live_streaming_claim(&sealing).await;
+        let attempt = running.attempt.clone();
+        let lease = lease_of(&running);
+
+        let refused =
+            with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+                let reading = sessions.invocation_stream(&claimed);
+                let meanwhile = async {
+                    hold.reached
+                        .await
+                        .expect("the provider is asked a second time");
+                    backend_time.set(lease).expect("the clock moves forward");
+                    running
+                        .fixture
+                        .backend
+                        .resolve(lease_lost(attempt.clone()))
+                        .await
+                        .expect("the Backend gives the attempt up");
+                    hold.release.send(()).expect("the opening still waits");
+                };
+                tokio::join!(reading, meanwhile).0
+            })
+            .expect_err("the attempt is gone");
+
+        assert!(
+            matches!(&refused, StreamUnreadable::AttemptGone { call_id } if *call_id == running.call_id),
+            "{refused:?}"
+        );
+        assert_eq!(resolved(&running), [lease_lost(attempt)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_whose_lease_ran_out_while_the_key_of_its_first_item_was_awaited_is_not_delivered()
+     {
+        let sealing = seal_rig();
+        let reading = reading_rig(&sealing);
+        reading.provider.fail_next_unwraps([unavailable()]);
+        let hold = reading.provider.hold_next_unwrap();
+        let (running, backend_time, claimed) = live_streaming_claim(&sealing).await;
+        let lease = lease_of(&running);
+
+        let refused =
+            with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+                let reading = sessions.invocation_stream(&claimed);
+                let meanwhile = async {
+                    hold.reached
+                        .await
+                        .expect("the provider is asked a second time");
+                    backend_time.set(lease).expect("the clock moves forward");
+                    hold.release.send(()).expect("the opening still waits");
+                };
+                tokio::join!(reading, meanwhile).0
+            })
+            .expect_err("the lease ran out");
+
+        assert!(
+            matches!(&refused, StreamUnreadable::AttemptGone { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(resolved(&running), Vec::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_item_whose_key_the_provider_refuses_ends_the_claimed_attempt_and_its_call() {
+        let sealing = seal_rig();
+        let reading = reading_rig(&sealing);
+        reading.provider.fail_next_unwraps([ProviderError::Refused {
+            reason: "the key is disabled".to_owned(),
+        }]);
+        let (running, _backend_time, claimed) = live_streaming_claim(&sealing).await;
+
+        let refused =
+            with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+                sessions.invocation_stream(&claimed).await
+            })
+            .expect_err("the first item cannot be opened");
+
+        assert!(
+            matches!(&refused, StreamUnreadable::FirstItemUnopenable { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(
+            resolved(&running),
+            [Resolve {
+                reason: ResolveReason::Fail {
+                    outcome: Outcome {
+                        code: OutcomeCode::Internal.into(),
+                        detail: "the key for the call's payloads is unavailable".to_owned(),
+                        detail_code: "KEY_UNAVAILABLE".to_owned(),
+                        ..Outcome::default()
+                    },
+                },
+                target: ResolveTarget::Attempt(running.attempt.clone()),
+                next: Next::Final,
+            }]
+        );
+        assert_eq!(
+            running.fixture.backend.state_of(&running.call_id),
+            Some(CallState::Completed),
+            "the call ended with its attempt, not at the attempt's lease"
+        );
+    }
 }

@@ -454,6 +454,7 @@ impl Responder {
         resuming: bool,
     ) -> Result<Infallible, Ended> {
         let interval = live.welcomed.heartbeat_interval();
+        self.attempts.resend_within(interval);
         let time = self.gateway.time().clone();
         let mut beat = time.interval_at(waits::SESSION_HEARTBEAT, time.now() + interval, interval);
         // The node publishes a stop only to the Sessions it has open, so what stopped while this responder had
@@ -476,6 +477,7 @@ impl Responder {
                     drained: false,
                 });
             }
+            self.attempts.retry_due(time.now());
             self.flush(live)?;
             if first_beat_owed && self.registrations.all_confirmed() {
                 first_beat_owed = false;
@@ -490,6 +492,7 @@ impl Responder {
             } else {
                 None
             };
+            let retry_due = self.attempts.next_retry_due();
             let drain_due = live.draining.as_ref().and_then(Draining::next_due);
             let more_room = live.link.more_room();
             let stream_backlog =
@@ -510,6 +513,7 @@ impl Responder {
                 }
                 token = fetched(&mut renewal) => Self::reauthenticate(token, live, &mut authenticated_with)?,
                 () = time.sleep_until(waits::SESSION_PROGRESS, progress_due.unwrap_or(Moment::START)), if progress_due.is_some() => {}
+                () = time.sleep_until(waits::SESSION_RESULT_RETRY, retry_due.unwrap_or(Moment::START)), if retry_due.is_some() => {}
                 () = wake.notified() => {}
                 () = more_room, if stream_backlog => {}
                 () = shutdown.requested(), if live.draining.is_none() => {}
@@ -599,7 +603,6 @@ impl Responder {
                 without_a_frame: silent,
             }));
         }
-        self.attempts.retry_due();
         live.link
             .send(frames::heartbeat(&self.attempts.in_flight()))
     }

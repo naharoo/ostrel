@@ -208,6 +208,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
             .map(Duration::from_millis),
         attempt_deadline,
         attempt_span_id,
+        encrypt_payloads: policy.is_some_and(|policy| policy.encrypt_payloads),
     })
 }
 

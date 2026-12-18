@@ -1,6 +1,6 @@
 # 0539. Every channel has a connect timeout and one attempt to re-attach or to open a session has a bound of its own
 
-- Status: Accepted. Amended by [0548](0548-a-responders-attempt-to-open-a-session-is-given-up-after-two-seconds-then-four-eight-and-ten-because-a-connection-nobody-answers-never-recovers-by-waiting.md)
+- Status: Accepted. Amended by [0548](0548-a-responders-attempt-to-open-a-session-is-given-up-after-two-seconds-then-four-eight-and-ten-because-a-connection-nobody-answers-never-recovers-by-waiting.md); [0627](0627-the-bounds-of-a-client-are-settings-and-a-first-rpc-a-node-does-not-answer-is-bounded.md); [0639](0639-the-sdk-owns-the-connection-under-its-generated-client.md)
 - Date: 2026-12-15
 
 ## Context

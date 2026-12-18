@@ -4,8 +4,13 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+
+use crate::bounds::{Bounds, BoundsError};
+
+pub use crate::assertion::{PrivateKey, PrivateKeyError};
 
 /// Names the gateway a caller reaches, such as `http://ostrel.ostrel.svc:7700`.
 pub const ENDPOINT: &str = "OSTREL_ENDPOINT";
@@ -20,6 +25,12 @@ pub const CLIENT_ASSERTION_FILE: &str = "OSTREL_CLIENT_ASSERTION_FILE";
 pub const CLIENT_ID: &str = "OSTREL_CLIENT_ID";
 /// Holds the secret of a client that authenticates with one.
 pub const CLIENT_SECRET: &str = "OSTREL_CLIENT_SECRET";
+/// Holds the private JWK of a client that authenticates with `private_key_jwt`.
+pub const PRIVATE_KEY: &str = "OSTREL_PRIVATE_KEY";
+/// Names the file holding the private JWK of a client that authenticates with `private_key_jwt`.
+pub const PRIVATE_KEY_FILE: &str = "OSTREL_PRIVATE_KEY_FILE";
+/// Names the key in the assertions of a `private_key_jwt` client, instead of the `kid` of its JWK.
+pub const KEY_ID: &str = "OSTREL_KEY_ID";
 /// Names the file holding the certificate authority that signed the gateway's certificate.
 pub const TLS_CA_FILE: &str = "OSTREL_TLS_CA_FILE";
 
@@ -42,6 +53,8 @@ pub struct Config {
     /// cannot be used then leaves the authority in use. A file that holds no PEM certificate is refused when
     /// the client starts.
     pub certificate_authority: Option<PathBuf>,
+    /// How long the client waits for a node and the largest message it takes from one.
+    pub bounds: Bounds,
 }
 
 impl Config {
@@ -53,7 +66,13 @@ impl Config {
             endpoint,
             credentials,
             certificate_authority: None,
+            bounds: Bounds::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_bounds(self, bounds: Bounds) -> Self {
+        Self { bounds, ..self }
     }
 
     #[must_use]
@@ -88,7 +107,11 @@ pub struct Settings {
     pub client_assertion_file: Option<PathBuf>,
     pub client_id: Option<ClientId>,
     pub client_secret: Option<ClientSecret>,
+    pub private_key: Option<PrivateKey>,
+    pub private_key_file: Option<PathBuf>,
+    pub key_id: Option<String>,
     pub certificate_authority: Option<PathBuf>,
+    pub bounds: Option<Bounds>,
 }
 
 /// Where the settings that were not given in code are read from; the process's own environment in
@@ -96,12 +119,14 @@ pub struct Settings {
 pub struct Environment<'a> {
     pub var: &'a dyn Fn(&str) -> Option<OsString>,
     pub file_exists: &'a dyn Fn(&Path) -> bool,
+    pub read_file: &'a dyn Fn(&Path) -> io::Result<String>,
 }
 
 impl Environment<'static> {
     pub const PROCESS: Self = Self {
         var: &process_var,
         file_exists: &process_file_exists,
+        read_file: &process_read_file,
     };
 }
 
@@ -111,6 +136,10 @@ fn process_var(key: &str) -> Option<OsString> {
 
 fn process_file_exists(path: &Path) -> bool {
     path.exists()
+}
+
+fn process_read_file(path: &Path) -> io::Result<String> {
+    std::fs::read_to_string(path)
 }
 
 impl Environment<'_> {
@@ -172,6 +201,8 @@ pub enum ConfigError {
         key: &'static str,
         error: ClientIdError,
     },
+    #[error(transparent)]
+    Bounds(#[from] BoundsError),
     #[error("`{AUTH}` {0}")]
     UnknownAuthMethod(#[from] UnknownAuthMethod),
     #[error(
@@ -180,9 +211,18 @@ pub enum ConfigError {
     )]
     NoAuthMethod { assertion_file: PathBuf },
     #[error(
-        "`{AUTH}` is `private_key_jwt`, which this release of the sdk cannot authenticate with"
+        "`private_key_jwt` needs the client's private JWK, in `{PRIVATE_KEY}` or `{PRIVATE_KEY_FILE}`"
     )]
-    PrivateKeyJwtUnsupported,
+    PrivateKeyMissing,
+    #[error("`{PRIVATE_KEY}` and `{PRIVATE_KEY_FILE}` are both set; set one of them")]
+    PrivateKeyTwice,
+    #[error("cannot read the private key from `{}`: {}", path.display(), io::Error::from(*kind))]
+    PrivateKeyFileUnreadable { path: PathBuf, kind: io::ErrorKind },
+    #[error("the private key in {origin} is unusable: {error}")]
+    PrivateKeyMalformed {
+        origin: String,
+        error: PrivateKeyError,
+    },
     #[error("`client_secret` needs the id of the client it belongs to, in `{CLIENT_ID}`")]
     ClientIdMissing,
     #[error("`client_secret` needs the client's secret, in `{CLIENT_SECRET}`")]
@@ -208,11 +248,14 @@ impl Settings {
             Some(path) => Some(path),
             None => environment.setting(TLS_CA_FILE)?.map(PathBuf::from),
         };
+        let bounds = self.bounds.unwrap_or_default();
+        bounds.check()?;
         Ok(Config {
             endpoint,
             token_endpoint,
             credentials: self.credentials(environment)?,
             certificate_authority,
+            bounds,
         })
     }
 
@@ -251,8 +294,56 @@ impl Settings {
                 client_id: client_id.ok_or(ConfigError::ClientIdMissing)?,
                 secret: self.client_secret(environment)?,
             }),
-            AuthMethod::PrivateKeyJwt => Err(ConfigError::PrivateKeyJwtUnsupported),
+            AuthMethod::PrivateKeyJwt => Ok(Credentials::PrivateKeyJwt {
+                client_id: client_id.ok_or(ConfigError::ClientIdMissing)?,
+                key: self.private_key(environment)?,
+            }),
         }
+    }
+
+    /// The key of a `private_key_jwt` client: the one given in code, else the one in the variable or the file the
+    /// environment names, named by `OSTREL_KEY_ID` where that is set.
+    fn private_key(&self, environment: &Environment<'_>) -> Result<PrivateKey, ConfigError> {
+        let key = match (self.private_key.clone(), self.private_key_file.clone()) {
+            (Some(key), _) => key,
+            (None, Some(path)) => Self::key_in_file(environment, &path)?,
+            (None, None) => {
+                let text = environment.setting(PRIVATE_KEY)?;
+                let file = environment.setting(PRIVATE_KEY_FILE)?;
+                match (text, file) {
+                    (Some(_), Some(_)) => return Err(ConfigError::PrivateKeyTwice),
+                    (Some(text), None) => PrivateKey::from_jwk(&text).map_err(|error| {
+                        ConfigError::PrivateKeyMalformed {
+                            origin: format!("`{PRIVATE_KEY}`"),
+                            error,
+                        }
+                    })?,
+                    (None, Some(path)) => Self::key_in_file(environment, Path::new(&path))?,
+                    (None, None) => return Err(ConfigError::PrivateKeyMissing),
+                }
+            }
+        };
+        let key_id = match self.key_id.clone() {
+            Some(key_id) => Some(key_id),
+            None => environment.setting(KEY_ID)?,
+        };
+        Ok(match key_id {
+            Some(key_id) => key.with_key_id(key_id),
+            None => key,
+        })
+    }
+
+    fn key_in_file(environment: &Environment<'_>, path: &Path) -> Result<PrivateKey, ConfigError> {
+        let text = (environment.read_file)(path).map_err(|error| {
+            ConfigError::PrivateKeyFileUnreadable {
+                path: path.to_path_buf(),
+                kind: error.kind(),
+            }
+        })?;
+        PrivateKey::from_jwk(&text).map_err(|error| ConfigError::PrivateKeyMalformed {
+            origin: format!("`{}`", path.display()),
+            error,
+        })
     }
 
     fn client_secret(&self, environment: &Environment<'_>) -> Result<ClientSecret, ConfigError> {
@@ -328,6 +419,11 @@ pub enum Credentials {
     ClientSecret {
         client_id: ClientId,
         secret: ClientSecret,
+    },
+    /// An assertion the client signs with `key` at every token request, naming the token endpoint.
+    PrivateKeyJwt {
+        client_id: ClientId,
+        key: PrivateKey,
     },
 }
 

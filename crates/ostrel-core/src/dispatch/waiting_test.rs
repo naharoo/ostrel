@@ -127,6 +127,7 @@ async fn an_at_least_once_call_with_no_usable_group_is_queued_for_any_group_unti
         Some(&FakeCall::Dispatch {
             call_id: fixture.admitted.call_id,
             spec: DispatchSpec {
+                prefer: None,
                 target: Target::Unassigned {
                     span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     allowed_groups: None
@@ -1211,4 +1212,22 @@ mod arming {
 
         assert_eq!(queue.armed_so_far(), Vec::new());
     }
+}
+
+#[tokio::test]
+async fn a_call_that_prefers_labels_is_queued_for_any_group_with_its_preference() {
+    let (mut fixture, _) = patient(PATIENT_DURABLE).await;
+    let preference = ostrel_backend::types::InstancePreference {
+        labels: std::collections::BTreeMap::from([("zone".to_owned(), "b".to_owned())]),
+        wait: Duration::from_secs(3),
+    };
+    fixture.admitted.prefer = Some(preference.clone());
+
+    let dispatched = waiting(&fixture).await;
+
+    assert!(matches!(dispatched, Dispatched::QueuedUnassigned { .. }));
+    assert_eq!(
+        fixture.backend.queue_preference(&fixture.admitted.call_id),
+        Some(preference)
+    );
 }

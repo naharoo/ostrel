@@ -12,6 +12,10 @@ pub struct NodeConfig {
     /// close, for the housekeeping to stop, for the lease to be given up and for the ops port to stop before its
     /// connections are cut. The whole shutdown ends no later than `drain_timeout` plus this.
     pub shutdown_grace: ConfigDuration,
+    /// How long a draining node goes on accepting connections after it marked itself not ready, so that a
+    /// Service or a load balancer that withdraws it later than the mark does not send connections to a node
+    /// that refuses them. Zero stops accepting at once.
+    pub ready_grace: ConfigDuration,
 }
 
 impl Default for NodeConfig {
@@ -20,6 +24,7 @@ impl Default for NodeConfig {
             drain_timeout: ConfigDuration::from_secs(30),
             stream_drain_grace: ConfigDuration::from_secs(5),
             shutdown_grace: ConfigDuration::from_secs(5),
+            ready_grace: ConfigDuration::from_secs(0),
         }
     }
 }

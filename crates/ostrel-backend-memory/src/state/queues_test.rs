@@ -30,7 +30,7 @@ fn enqueued(queues: &mut QueuesState, of: &[(&OpId, &str)]) -> Vec<QueuedInvocat
     of.iter()
         .map(|(op, group_name)| {
             let added = invocation(op, group_name);
-            queues.enqueue(added.clone(), ts(100), None, None, ts(0));
+            queues.enqueue(added.clone(), ts(100), None, None, None, ts(0));
             added
         })
         .collect()
@@ -50,6 +50,7 @@ fn the_depth_of_a_queue_is_the_invocations_it_holds_and_an_emptied_queue_has_non
             ..invocation(&create, "default")
         },
         ts(100),
+        None,
         None,
         None,
         ts(0),
@@ -204,8 +205,8 @@ fn an_invocation_is_not_taken_once_its_queue_expiry_has_come_and_stays_queued() 
     let create = create();
     let expiring = invocation(&create, "default");
     let lasting = invocation(&create, "default");
-    queues.enqueue(expiring.clone(), ts(10), None, None, ts(0));
-    queues.enqueue(lasting.clone(), ts(20), None, None, ts(0));
+    queues.enqueue(expiring.clone(), ts(10), None, None, None, ts(0));
+    queues.enqueue(lasting.clone(), ts(20), None, None, None, ts(0));
 
     let at_expiry = queues.take(
         std::slice::from_ref(&create),
@@ -262,6 +263,7 @@ fn an_invocation_that_avoids_a_session_is_kept_from_it_for_one_second_and_never_
         ts(5_000_000),
         Some(session()),
         None,
+        None,
         ts(0),
     );
     let ops = [create()];
@@ -282,6 +284,7 @@ fn an_invocation_that_avoids_a_session_is_kept_from_it_for_one_second_and_never_
         avoiding.clone(),
         ts(5_000_000),
         Some(session()),
+        None,
         None,
         ts(0),
     );
@@ -313,6 +316,7 @@ fn round(
         ops,
         group: &group,
         session: &session,
+        labels: &BTreeMap::new(),
         now: ts(0),
     };
     queues.take_round(
@@ -328,7 +332,7 @@ fn an_unassigned_invocation_is_taken_by_whichever_group_asks_first_and_only_once
     let mut queues = QueuesState::default();
     let create = create();
     let waiting = unassigned(&create);
-    queues.enqueue(waiting.clone(), ts(100), None, None, ts(0));
+    queues.enqueue(waiting.clone(), ts(100), None, None, None, ts(0));
 
     let first = round(
         &mut queues,
@@ -355,8 +359,8 @@ fn a_group_queue_and_the_unassigned_queue_are_taken_oldest_first() {
     let create = create();
     let older = unassigned(&create);
     let newer = invocation(&create, "blue");
-    queues.enqueue(older.clone(), ts(100), None, None, ts(0));
-    queues.enqueue(newer.clone(), ts(100), None, None, ts(0));
+    queues.enqueue(older.clone(), ts(100), None, None, None, ts(0));
+    queues.enqueue(newer.clone(), ts(100), None, None, None, ts(0));
 
     let taken = queues.take(
         std::slice::from_ref(&create),
@@ -379,6 +383,7 @@ fn an_unassigned_invocation_with_allowed_groups_is_taken_by_those_groups_only() 
         ts(100),
         None,
         Some(vec![group("blue"), group("green")]),
+        None,
         ts(0),
     );
 
@@ -406,8 +411,8 @@ fn an_invocation_the_gate_refuses_stays_queued_and_the_next_one_it_accepts_is_ta
     let create = create();
     let refused = invocation(&create, "blue");
     let accepted = invocation(&create, "blue");
-    queues.enqueue(refused.clone(), ts(100), None, None, ts(0));
-    queues.enqueue(accepted.clone(), ts(100), None, None, ts(0));
+    queues.enqueue(refused.clone(), ts(100), None, None, None, ts(0));
+    queues.enqueue(accepted.clone(), ts(100), None, None, None, ts(0));
 
     let gated = round(
         &mut queues,
@@ -449,7 +454,7 @@ fn an_unassigned_invocation_that_allows_no_group_is_taken_by_none() {
     let mut queues = QueuesState::default();
     let create = create();
     let nobody = unassigned(&create);
-    queues.enqueue(nobody, ts(100), None, Some(Vec::new()), ts(0));
+    queues.enqueue(nobody, ts(100), None, Some(Vec::new()), None, ts(0));
 
     let taken = round(
         &mut queues,
@@ -481,6 +486,7 @@ fn two_rounds(
         ops,
         group: &default,
         session: &session,
+        labels: &BTreeMap::new(),
         now: ts(0),
     };
     let mut sweep = Sweep::begin(start);

@@ -5,7 +5,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{CallSettings, backend_clock, new_call};
+use crate::test_support::{CallSettings, PlainSealing, backend_clock, new_call, plain_place};
 
 /// A channel call of the Backend with both channels granted `window`.
 async fn channel_call(window: (u64, u64)) -> (FakeBackend, CallId) {
@@ -35,6 +35,7 @@ fn item(seq: u64) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: Bytes::from(format!("item {seq}")),
+        charged: u64::try_from(format!("item {seq}").len()).expect("a test payload fits"),
     }
 }
 
@@ -83,9 +84,12 @@ async fn a_read_returns_the_entries_from_its_position_in_order() {
     let (backend, call_id) = channel_call((8, 1000)).await;
     let up = stream(call_id, StreamDirection::Up);
     append_items(&backend, &up, 1..=3).await;
-    let mut reader = ChannelReader::up(call_id, 1);
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
 
-    let batch = reader.read(&backend).await.expect("the channel is read");
+    let batch = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the channel is read");
 
     assert_eq!(
         batch,
@@ -106,9 +110,12 @@ async fn a_reader_of_up_that_starts_at_two_leaves_item_one_to_the_header() {
     let (backend, call_id) = channel_call((8, 1000)).await;
     let up = stream(call_id, StreamDirection::Up);
     append_items(&backend, &up, 1..=3).await;
-    let mut reader = ChannelReader::up(call_id, 2);
+    let mut reader = ChannelReader::up(plain_place(call_id), 2);
 
-    let batch = reader.read(&backend).await.expect("the channel is read");
+    let batch = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the channel is read");
 
     assert_eq!(batch.entries, vec![item(2), item(3)]);
     assert_eq!(
@@ -121,9 +128,12 @@ async fn a_reader_of_up_that_starts_at_two_leaves_item_one_to_the_header() {
 async fn the_reader_of_down_starts_at_the_first_entry() {
     let (backend, call_id) = channel_call((8, 1000)).await;
     append_items(&backend, &stream(call_id, StreamDirection::Down), 1..=2).await;
-    let mut reader = ChannelReader::down(call_id);
+    let mut reader = ChannelReader::down(plain_place(call_id));
 
-    let batch = reader.read(&backend).await.expect("the channel is read");
+    let batch = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the channel is read");
 
     assert_eq!(batch.entries, vec![item(1), item(2)]);
     assert_eq!(
@@ -137,10 +147,16 @@ async fn a_full_batch_says_there_may_be_more_and_the_next_read_goes_on_from_the_
     let (backend, call_id) = channel_call((40, 100_000)).await;
     let up = stream(call_id, StreamDirection::Up);
     append_items(&backend, &up, 1..=20).await;
-    let mut reader = ChannelReader::up(call_id, 1);
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
 
-    let first = reader.read(&backend).await.expect("the first read");
-    let second = reader.read(&backend).await.expect("the second read");
+    let first = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the first read");
+    let second = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the second read");
 
     assert_eq!(
         first,
@@ -171,9 +187,12 @@ async fn a_full_batch_says_there_may_be_more_and_the_next_read_goes_on_from_the_
 async fn exactly_one_batch_of_entries_says_there_may_be_more() {
     let (backend, call_id) = channel_call((40, 100_000)).await;
     append_items(&backend, &stream(call_id, StreamDirection::Up), 1..=16).await;
-    let mut reader = ChannelReader::up(call_id, 1);
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
 
-    let batch = reader.read(&backend).await.expect("the channel is read");
+    let batch = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the channel is read");
 
     assert_eq!(batch.entries.len(), 16);
     assert!(batch.more);
@@ -184,11 +203,17 @@ async fn an_entry_is_never_forwarded_twice() {
     let (backend, call_id) = channel_call((8, 1000)).await;
     let up = stream(call_id, StreamDirection::Up);
     append_items(&backend, &up, 1..=2).await;
-    let mut reader = ChannelReader::up(call_id, 1);
-    reader.read(&backend).await.expect("the first read");
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
+    reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the first read");
     append_items(&backend, &up, 3..=3).await;
 
-    let batch = reader.read(&backend).await.expect("the second read");
+    let batch = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the second read");
 
     assert_eq!(batch.entries, vec![item(3)]);
 }
@@ -196,11 +221,17 @@ async fn an_entry_is_never_forwarded_twice() {
 #[tokio::test]
 async fn a_channel_with_nothing_new_gives_an_empty_batch_and_keeps_its_position() {
     let (backend, call_id) = channel_call((8, 1000)).await;
-    let mut reader = ChannelReader::up(call_id, 1);
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
 
-    let empty = reader.read(&backend).await.expect("the empty channel");
+    let empty = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the empty channel");
     append_items(&backend, &stream(call_id, StreamDirection::Up), 1..=1).await;
-    let found = reader.read(&backend).await.expect("the channel after");
+    let found = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the channel after");
 
     assert_eq!(
         empty,
@@ -222,9 +253,12 @@ async fn the_end_marker_is_forwarded_last_and_ends_the_reader() {
         .append(&up, StreamItem::End { seq: 3 })
         .await
         .expect("the end marker is appended");
-    let mut reader = ChannelReader::up(call_id, 1);
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
 
-    let batch = reader.read(&backend).await.expect("the channel is read");
+    let batch = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the channel is read");
 
     assert_eq!(
         batch.entries,
@@ -241,11 +275,17 @@ async fn a_reader_that_forwarded_the_end_marker_reads_nothing_more() {
         .append(&up, StreamItem::End { seq: 1 })
         .await
         .expect("the end marker is appended");
-    let mut reader = ChannelReader::up(call_id, 1);
-    reader.read(&backend).await.expect("the first read");
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
+    reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the first read");
     backend.take_calls();
 
-    let batch = reader.read(&backend).await.expect("the read after the end");
+    let batch = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the read after the end");
 
     assert_eq!(
         batch,
@@ -263,13 +303,16 @@ async fn a_reader_that_is_not_at_the_first_entry_the_channel_holds_forwards_noth
     let (backend, call_id) = channel_call((8, 1000)).await;
     let up = stream(call_id, StreamDirection::Up);
     append_items(&backend, &up, 1..=4).await;
-    ChannelReader::up(call_id, 3)
-        .read(&backend)
+    ChannelReader::up(plain_place(call_id), 3)
+        .read(&backend, &PlainSealing::new().await.sealer())
         .await
         .expect("another reader trims the channel");
-    let mut reader = ChannelReader::up(call_id, 1);
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
 
-    let batch = reader.read(&backend).await.expect("the channel is read");
+    let batch = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the channel is read");
 
     assert_eq!(
         batch,
@@ -286,13 +329,16 @@ async fn a_reader_ahead_of_the_trimmed_part_of_the_log_finds_no_gap() {
     let (backend, call_id) = channel_call((8, 1000)).await;
     let up = stream(call_id, StreamDirection::Up);
     append_items(&backend, &up, 1..=5).await;
-    ChannelReader::up(call_id, 4)
-        .read(&backend)
+    ChannelReader::up(plain_place(call_id), 4)
+        .read(&backend, &PlainSealing::new().await.sealer())
         .await
         .expect("another reader trims the channel");
-    let mut reader = ChannelReader::up(call_id, 5);
+    let mut reader = ChannelReader::up(plain_place(call_id), 5);
 
-    let batch = reader.read(&backend).await.expect("the channel is read");
+    let batch = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the channel is read");
 
     assert_eq!(
         batch,
@@ -308,11 +354,16 @@ async fn a_reader_ahead_of_the_trimmed_part_of_the_log_finds_no_gap() {
 async fn a_read_the_backend_failed_leaves_the_position_where_it_was() {
     let (backend, call_id) = channel_call((8, 1000)).await;
     append_items(&backend, &stream(call_id, StreamDirection::Up), 1..=2).await;
-    let mut reader = ChannelReader::up(call_id, 1);
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
     backend.fail(FailingMethod::Read, 1);
 
-    let failed = reader.read(&backend).await;
-    let again = reader.read(&backend).await.expect("the second read");
+    let failed = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await;
+    let again = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await
+        .expect("the second read");
 
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(again.entries, vec![item(1), item(2)]);
@@ -328,9 +379,11 @@ async fn a_channel_the_call_does_not_have_is_an_error() {
         .admit(call)
         .await
         .expect("the test call is admitted");
-    let mut reader = ChannelReader::up(call_id, 1);
+    let mut reader = ChannelReader::up(plain_place(call_id), 1);
 
-    let failed = reader.read(&backend).await;
+    let failed = reader
+        .read(&backend, &PlainSealing::new().await.sealer())
+        .await;
 
     assert!(failed.is_err(), "{failed:?}");
 }
@@ -477,6 +530,7 @@ async fn a_client_that_used_every_byte_it_was_told_is_blocked() {
             StreamItem::Item {
                 seq: 1,
                 payload: Bytes::from_static(b"abcdef"),
+                charged: 6,
             },
         )
         .await
@@ -541,4 +595,68 @@ async fn a_grant_the_backend_failed_to_read_is_read_again_and_told_then() {
 
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(again.credits, Some(credits(2, 0)));
+}
+
+/// A forwarder of a client told (items, bytes) that sent one item of `sent` bytes, as the grant the Backend keeps
+/// says, with `max_item_bytes` the largest item it may send.
+async fn blocked_after_sending(told: (u64, u64), sent: u64, max_item_bytes: u64) -> bool {
+    let (backend, call_id) = channel_call(told).await;
+    backend
+        .append(
+            &stream(call_id, StreamDirection::Up),
+            StreamItem::Item {
+                seq: 1,
+                payload: Bytes::from(vec![0; usize::try_from(sent).expect("a few bytes")]),
+                charged: sent,
+            },
+        )
+        .await
+        .expect("the item is appended");
+    CreditForwarder::up(call_id, told.0, told.1)
+        .with_item_bound(max_item_bytes)
+        .forward(&backend)
+        .await
+        .expect("the grant is read")
+        .blocked
+}
+
+#[tokio::test]
+async fn a_client_with_items_left_and_fewer_bytes_than_its_largest_item_is_blocked() {
+    assert!(blocked_after_sending((9, 25), 10, 20).await);
+}
+
+#[tokio::test]
+async fn a_client_whose_bytes_left_are_exactly_its_largest_item_is_not_blocked_and_one_byte_fewer_is()
+ {
+    assert!(
+        !blocked_after_sending((9, 30), 10, 20).await,
+        "20 left of 20"
+    );
+    assert!(
+        blocked_after_sending((9, 29), 10, 20).await,
+        "19 left of 20"
+    );
+}
+
+#[tokio::test]
+async fn a_forwarder_given_no_item_bound_is_blocked_only_once_every_byte_is_used() {
+    let (backend, call_id) = channel_call((9, 25)).await;
+    backend
+        .append(
+            &stream(call_id, StreamDirection::Up),
+            StreamItem::Item {
+                seq: 1,
+                payload: Bytes::from_static(b"0123456789"),
+                charged: 10,
+            },
+        )
+        .await
+        .expect("the item is appended");
+
+    let grant = CreditForwarder::up(call_id, 9, 25)
+        .forward(&backend)
+        .await
+        .expect("the grant is read");
+
+    assert!(!grant.blocked);
 }

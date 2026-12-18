@@ -16,6 +16,14 @@ impl State {
         spec: &DispatchSpec,
         now: Ts,
     ) -> Result<Transition, QueueCallError> {
+        let to_every_group = match &spec.target {
+            Target::Broadcast { .. } => true,
+            Target::Group { branch, .. } => *branch != Branch::Unicast,
+            Target::Unassigned { .. } => false,
+        };
+        if spec.prefer.is_some() && to_every_group {
+            return Err(QueueCallError::PreferenceOnBroadcast { call_id: *call_id });
+        }
         if self.calls.dispatch_is_untimely(call_id, spec, now) {
             return Ok(Transition::Stale);
         }
@@ -61,6 +69,7 @@ impl State {
                 spec.queue_expires_at,
                 spec.avoid_session.clone(),
                 allowed_groups.clone(),
+                spec.prefer.clone(),
                 now,
             );
         }

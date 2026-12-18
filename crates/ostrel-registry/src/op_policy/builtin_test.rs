@@ -163,3 +163,18 @@ fn builtin_flags_are_off_and_unknown_json_fields_rejected() {
     assert!(!policy.forward_token.value);
     assert_eq!(policy.json_unknown_fields.value, JsonUnknownFields::Reject);
 }
+
+#[test]
+fn builtin_instance_preference_is_none_with_a_wait_of_two_seconds() {
+    let group_selection = builtin_policy().group_selection;
+
+    assert_eq!(group_selection.prefer_instance_labels.value, []);
+    assert_eq!(
+        group_selection.prefer_instance_wait.value,
+        ConfigDuration::from_secs(2)
+    );
+    assert_eq!(
+        group_selection.prefer_instance_wait.source,
+        SourceLayer::Builtin
+    );
+}

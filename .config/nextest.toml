@@ -1,9 +1,21 @@
+# The scenarios that drive a Firefox container run one at a time: each picks free ports in the namespace it shares
+# with the node under test, and a second browser there races for them.
+[test-groups]
+browser = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(ostrel-e2e) & (test(/^m7_ui::/) | test(/^m7_roles::/) | test(/^m7_acceptance::(an_mcp_client|the_ui_reveal)/))'
+test-group = 'browser'
+
 [profile.default]
 retries = 0
 slow-timeout = { period = "60s" }
+failure-output = "immediate-final"
 
 [profile.ci]
 fail-fast = false
+failure-output = "final"
 
 [profile.ci.junit]
 path = "junit.xml"
+store-failure-output = true

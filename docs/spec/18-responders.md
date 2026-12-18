@@ -23,7 +23,7 @@ Results for in-flight unary attempts are sent on the new Session as usual.
 
 ## 18.3 Registrations and leases
 
-- A registration = `(client_id, session_id, group, ops[], capacity, labels)`, where `client_id` is the client that owns it and only that client may re-bind it to a new Session ([ADR 0097](../adr/0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md)); `reg_id` [SD: `r_` + UUIDv7] chosen by the node on first registration and reused on resume.
+- A registration = `(client_id, session_id, group, ops[], capacity, labels)` (the labels a call may prefer, [§11.4](11-call-lifecycle.md)), where `client_id` is the client that owns it and only that client may re-bind it to a new Session ([ADR 0097](../adr/0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md)); `reg_id` [SD: `r_` + UUIDv7] chosen by the node on first registration and reused on resume.
 - Each op must pass `authz.serve` (CEL with `group` and `op` variables). Failure → `RegisterFailed{PERMISSION_DENIED}` for the whole registration [SD].
 - The registration lease (`lease_ttl`) is renewed by heartbeats (`renew`). A dropped connection does **not** remove registrations; they expire after the lease unless resumed. Expired registrations stop being returned by `members()` (lazy) and are swept.
 - A heartbeat step whose Backend answer has not come when the next heartbeat is due is given up, and the reports it carried are sent again with the next one [SD].

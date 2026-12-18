@@ -13,12 +13,16 @@ use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::call_use_cases::{
-    CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
+    AppendItem, CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
+    ReadStream,
 };
 use ostrel_core::cancellation::Cancellations;
+use ostrel_core::node_clock::NodeClock;
 use ostrel_core::open_count::OpenCount;
+use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
+use ostrel_core::stream_seal::StreamSealer;
 use ostrel_core::stream_writer::WriteRefused;
 use ostrel_edge_grpc::gateway::session::use_cases::{
     AskForClaim, AskForProgress, AskToRenew, BeginClaim, BeginHeartbeat, BookResult,
@@ -34,6 +38,8 @@ pub struct CallParts {
     pub cancellations: &'static Cancellations<'static>,
     pub backend: &'static dyn Backend,
     pub metrics: Arc<ostrel_core::metrics::Metrics>,
+    pub seal: Arc<PayloadSeal>,
+    pub clock: &'static NodeClock,
 }
 
 /// The node's count of the items appended to streams.
@@ -62,11 +68,46 @@ fn ending_streams_that_broke_their_policy(backend: &'static dyn Backend) -> EndS
 
 /// Ends a stream `STREAM_INTERRUPTED`, as the node does for a stream whose Session it lost.
 fn interrupting_streams(backend: &'static dyn Backend) -> InterruptStream {
-    Arc::new(move |call_id| {
+    Arc::new(move |call_id, detail_code| {
         Box::pin(async move {
-            ostrel_core::stream_end::interrupt_stream(backend, call_id)
+            ostrel_core::stream_end::interrupt_stream(backend, call_id, detail_code)
                 .await
                 .map(|_ended| ())
+        })
+    })
+}
+
+/// Appends the items of a stream sealed as the op says.
+fn sealing_appended_items(
+    backend: &'static dyn Backend,
+    seal: Arc<PayloadSeal>,
+    clock: &'static NodeClock,
+) -> AppendItem {
+    Arc::new(move |channel, seq, payload| {
+        let seal = Arc::clone(&seal);
+        Box::pin(async move {
+            let sealer = StreamSealer::new(&seal, clock);
+            channel
+                .item(backend, &sealer, seq, Bytes::from(payload))
+                .await
+        })
+    })
+}
+
+/// Reads the items of a stream opened, and ends the call of an item that cannot be opened.
+fn opening_read_items(
+    backend: &'static dyn Backend,
+    seal: Arc<PayloadSeal>,
+    clock: &'static NodeClock,
+) -> ReadStream {
+    Arc::new(move |mut reader| {
+        let seal = Arc::clone(&seal);
+        Box::pin(async move {
+            let sealer = StreamSealer::new(&seal, clock);
+            let read = reader
+                .read_ending_the_call_of_an_unopenable_item(backend, &sealer)
+                .await;
+            (reader, read)
         })
     })
 }
@@ -79,7 +120,11 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         cancellations,
         backend,
         metrics,
+        seal,
+        clock,
     } = parts;
+    let append_seal = Arc::clone(&seal);
+    let read_seal = seal;
     CallUseCases {
         admit: Arc::new(move |request| Box::pin(admission.admit_identified(request))),
         attach: Arc::new(move |party, call_id, timeout, expected_op, listener| {
@@ -133,18 +178,11 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                     .await
             })
         }),
-        append_item: Arc::new(move |channel, seq, payload| {
-            Box::pin(async move { channel.item(backend, seq, Bytes::from(payload)).await })
-        }),
+        append_item: sealing_appended_items(backend, append_seal, clock),
         append_end: Arc::new(move |channel, seq| {
             Box::pin(async move { channel.half_close(backend, seq).await })
         }),
-        read_stream: Arc::new(move |mut reader| {
-            Box::pin(async move {
-                let read = reader.read(backend).await;
-                (reader, read)
-            })
-        }),
+        read_stream: opening_read_items(backend, read_seal, clock),
         count_stream_item: counting_items(metrics),
         end_stream_violating: ending_streams_that_broke_their_policy(backend),
         interrupt_stream: interrupting_streams(backend),
@@ -334,6 +372,9 @@ pub fn responder_use_cases(
         }),
         types: declaring_types(sessions),
         streams: declaring_streams(sessions),
+        open: Arc::new(move |claimed| {
+            Box::pin(async move { sessions.open_claimed(claimed).await })
+        }),
         time_left: Arc::new(move |claimed| sessions.time_left(claimed)),
         reopen: reopening_queue_watches(sessions),
         draw_report_id: Arc::new(move || sessions.draw_report_id()),

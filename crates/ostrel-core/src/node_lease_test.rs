@@ -427,7 +427,7 @@ async fn the_streams_of_a_lost_node_are_interrupted_before_its_lease_is_acknowle
                 node_id: streaming.node_id
             },
             FakeCall::Resolve(Resolve {
-                reason: ResolveReason::StreamInterrupted,
+                reason: ResolveReason::StreamInterrupted { detail_code: None },
                 target: ResolveTarget::Call(streaming.call_id),
                 next: Next::Final,
             }),
@@ -471,12 +471,40 @@ async fn a_lease_whose_streams_could_not_all_be_interrupted_is_not_acknowledged(
 }
 
 #[tokio::test]
+async fn a_renewal_publishes_whether_the_node_drains_at_that_renewal() {
+    let fixture = fixture();
+    let draining = std::sync::atomic::AtomicBool::new(false);
+    let counts = || NodeCounts {
+        connections: 0,
+        sessions: 0,
+        draining: draining.load(std::sync::atomic::Ordering::SeqCst),
+    };
+    let lease = fixture.lease().with_counts(&counts);
+
+    lease.renew().await.expect("the lease is renewed");
+    let before = fixture.live_nodes().await;
+    draining.store(true, std::sync::atomic::Ordering::SeqCst);
+    lease.renew().await.expect("the lease is renewed");
+    let after = fixture.live_nodes().await;
+
+    let flags = |nodes: &[NodeInfo]| {
+        nodes
+            .iter()
+            .map(|node| node.counts.map(|counts| counts.draining))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(flags(&before), vec![Some(false)]);
+    assert_eq!(flags(&after), vec![Some(true)]);
+}
+
+#[tokio::test]
 async fn a_renewal_publishes_the_counts_the_node_has_at_that_renewal() {
     let fixture = fixture();
     let connections = std::sync::atomic::AtomicU64::new(3);
     let counts = || NodeCounts {
         connections: connections.load(std::sync::atomic::Ordering::SeqCst),
         sessions: 0,
+        draining: false,
     };
     let lease = fixture.lease().with_counts(&counts);
 
@@ -490,14 +518,16 @@ async fn a_renewal_publishes_the_counts_the_node_has_at_that_renewal() {
         first.iter().map(|node| node.counts).collect::<Vec<_>>(),
         vec![Some(NodeCounts {
             connections: 3,
-            sessions: 0
+            sessions: 0,
+            draining: false,
         })]
     );
     assert_eq!(
         second.iter().map(|node| node.counts).collect::<Vec<_>>(),
         vec![Some(NodeCounts {
             connections: 9,
-            sessions: 0
+            sessions: 0,
+            draining: false,
         })]
     );
 }

@@ -46,6 +46,7 @@ fn app(reads: AdminReads) -> Router {
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     router(AdminApiState {
+        source: test_support::source(1_000, &[]),
         failures: AuthFailures::default(),
         auth: Arc::new(control_auth()),
         check,
@@ -425,6 +426,7 @@ fn open_app() -> Router {
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     router(AdminApiState {
+        source: test_support::source(1_000, &[]),
         failures: AuthFailures::default(),
         auth: Arc::new(ControlAuth::open_to_anyone()),
         check,

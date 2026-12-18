@@ -336,20 +336,20 @@ fn a_register_failed_tells_the_reason_and_the_violations() {
 
 #[test]
 fn the_attributes_of_an_identity_on_the_wire_reach_the_handler_by_name() {
-    let attributes = prost_types::Struct {
-        fields: [(
-            "team".to_owned(),
-            prost_types::Value {
-                kind: Some(prost_types::value::Kind::StringValue("billing".to_owned())),
-            },
-        )]
-        .into(),
-    };
+    let attributes = [(
+        "team".to_owned(),
+        wire::AttributeValue {
+            kind: Some(wire::attribute_value::Kind::StringValue(
+                "billing".to_owned(),
+            )),
+        },
+    )]
+    .into();
     let invocation = wire::Invocation {
         user: Some(wire::Identity {
             id: "alice".to_owned(),
             labels: std::collections::HashMap::default(),
-            attributes: Some(attributes),
+            attributes,
         }),
         ..invocation_frame(CALL, 2, "acme.orders.v1.Orders/Create", b"the request")
     };
@@ -374,7 +374,7 @@ fn an_invocation_tells_the_handler_everything_the_node_knows_of_the_call() {
         user: Some(wire::Identity {
             id: "alice".to_owned(),
             labels: [("tier".to_owned(), "gold".to_owned())].into(),
-            attributes: None,
+            attributes: std::collections::HashMap::new(),
         }),
         tenant: "acme".to_owned(),
         forwarded_token: "jwt-of-alice".to_owned(),
@@ -945,8 +945,60 @@ fn streaming_invocation(
         payload: payload.map(<[u8]>::to_vec),
         initial_credits: 8,
         initial_credit_bytes: 4096,
+        stream: Some(wire::StreamLimits {
+            window_items: 8,
+            window_bytes: 4096,
+            max_item_bytes: 1024,
+            max_items: 0,
+        }),
         ..invocation_frame(CALL, 1, CREATE, b"")
     }
+}
+
+#[test]
+fn an_invocation_tells_the_types_of_its_call_and_the_limits_of_its_stream() {
+    let frame = wire::Invocation {
+        request_type: "acme.orders.v1.CreateOrder".to_owned(),
+        response_type: "acme.orders.v1.Order".to_owned(),
+        stream: Some(wire::StreamLimits {
+            max_item_bytes: 64,
+            max_items: 7,
+            ..wire::StreamLimits::default()
+        }),
+        ..streaming_invocation(wire::ExchangePattern::Channel, None)
+    };
+
+    let invoked = invoked(frame);
+
+    assert_eq!(
+        (
+            invoked.details.request_type.as_str(),
+            invoked.details.response_type.as_str(),
+            invoked
+                .stream
+                .map(|start| (start.max_item_bytes, start.max_items))
+        ),
+        (
+            "acme.orders.v1.CreateOrder",
+            "acme.orders.v1.Order",
+            Some((64, Some(7)))
+        )
+    );
+}
+
+#[test]
+fn an_invocation_of_a_stream_whose_node_told_no_limits_has_none() {
+    let frame = wire::Invocation {
+        stream: None,
+        ..streaming_invocation(wire::ExchangePattern::Channel, None)
+    };
+
+    assert_eq!(
+        invoked(frame)
+            .stream
+            .map(|start| (start.max_item_bytes, start.max_items)),
+        Some((u64::MAX, None))
+    );
 }
 
 #[test]
@@ -992,7 +1044,9 @@ fn an_invocation_of_each_streaming_pattern_tells_its_kind_its_grant_and_whether_
                 kind,
                 first_item_carried: carried,
                 credits: 8,
-                credit_bytes: 4096
+                credit_bytes: 4096,
+                max_item_bytes: 1024,
+                max_items: None,
             }),
             "{pattern:?} {payload:?}"
         );

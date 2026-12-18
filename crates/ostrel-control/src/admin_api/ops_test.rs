@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ use crate::admin_api::test_support::{
 const OP: &str = "acme.orders.v1.Orders/Create";
 const OTHER_OP: &str = "acme.orders.v1.Orders/Cancel";
 
-fn view(op: &str) -> OpView {
+pub(crate) fn view(op: &str) -> OpView {
     OpView {
         id: op.parse::<OpId>().unwrap(),
         contract: "acme.orders.v1".parse().unwrap(),
@@ -56,6 +57,7 @@ fn app(ops: Read<Page, Paged<OpView>>, op: Read<OpId, Option<OpView>>) -> Router
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     router(AdminApiState {
+        source: test_support::source(1_000, &[]),
         failures: AuthFailures::default(),
         auth: Arc::new(control_auth()),
         check,
@@ -215,6 +217,34 @@ async fn an_op_names_the_layer_that_supplied_every_field_of_its_effective_policy
     assert_eq!(
         body["policy"]["groupMaxInFlight"],
         json!({"billing": {"value": 4, "source": "group_override"}})
+    );
+}
+
+#[tokio::test]
+async fn an_op_shows_the_instance_labels_it_prefers_and_how_long_a_registration_without_them_waits()
+{
+    let mut policy = builtin_policy();
+    policy.group_selection.prefer_instance_labels = Sourced::new(
+        [("zone".to_owned(), "b".to_owned())].into_iter().collect(),
+        SourceLayer::Op,
+    );
+    policy.group_selection.prefer_instance_wait =
+        Sourced::new(ConfigDuration::from_secs(3), SourceLayer::Service);
+    let mut preferring = view(OP);
+    preferring.policy = Some(policy);
+    let (app, _queries) = detail(move || Ok(Some(preferring.clone())));
+
+    let (status, body) = get(app, "/api/v1/ops/acme.orders.v1.Orders%2FCreate").await;
+
+    assert_eq!(status, StatusCode::OK);
+    let fields = &body["policy"]["fields"];
+    assert_eq!(
+        fields[PolicyField::GroupSelectionPreferInstanceLabels.path()],
+        json!({"value": {"zone": "b"}, "source": "op"})
+    );
+    assert_eq!(
+        fields[PolicyField::GroupSelectionPreferInstanceWait.path()],
+        json!({"value": "3s", "source": "service"})
     );
 }
 

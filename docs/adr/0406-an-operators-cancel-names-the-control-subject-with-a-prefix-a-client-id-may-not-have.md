@@ -1,6 +1,6 @@
 # 0406. An operator's cancel names the control subject with a prefix a Client id may not have
 
-- Status: Accepted. Amends [0389](0389-an-operators-cancel-is-a-use-case-of-its-own-that-no-call-rule-judges.md), [0390](0390-a-bulk-cancel-names-what-it-cancels-counts-what-it-cancelled-and-stops-at-the-first-failure.md). Amended by [0422](0422-the-operator-prefix-is-refused-wherever-a-registered-client-is-built.md)
+- Status: Accepted. Amends [0389](0389-an-operators-cancel-is-a-use-case-of-its-own-that-no-call-rule-judges.md), [0390](0390-a-bulk-cancel-names-what-it-cancels-counts-what-it-cancelled-and-stops-at-the-first-failure.md). Amended by [0422](0422-the-operator-prefix-is-refused-wherever-a-registered-client-is-built.md); [0626](0626-a-forced-removal-bars-nothing-and-the-prefix-of-an-operators-cancel-stays.md)
 - Date: 2026-12-15
 
 ## Context

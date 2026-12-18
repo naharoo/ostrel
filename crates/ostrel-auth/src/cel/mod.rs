@@ -1,8 +1,11 @@
 //! CEL expressions: the environment each kind of expression is compiled in, compile-time checking, and bounded
 //! evaluation.
 //!
-//! An expression is compiled once, at config load ([`CelCompiler::compile_config_expression`]) or at contract push
-//! ([`CelCompiler::compile_contract_expression`]), and evaluated many times with the [`Variables`] of its environment.
+//! An expression is compiled at config load ([`CelCompiler::compile_config_expression`]) or at contract push
+//! ([`CelCompiler::compile_contract_expression`]) and evaluated with the [`Variables`] of its environment. A call
+//! compiles the expressions of its op again, except those of the environments that read no request schema (the
+//! scope and the serve and cancel rules), which the compiler keeps by text up to
+//! [`CelCompiler::MEMOIZED_EXPRESSIONS`]; the call rules and the group target expressions are compiled at each call.
 
 mod budget;
 mod checker;

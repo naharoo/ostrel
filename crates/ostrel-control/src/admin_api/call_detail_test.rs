@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -130,7 +131,7 @@ fn unicast_branch() -> BranchRecord {
     }
 }
 
-fn record() -> CallRecord {
+pub(crate) fn record() -> CallRecord {
     CallRecord {
         init: CallRecordInit {
             call_id: CALL.to_owned(),
@@ -209,6 +210,7 @@ fn app(
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     let router = router(AdminApiState {
+        source: test_support::source(1_000, &[]),
         failures: AuthFailures::default(),
         auth: Arc::new(control_auth()),
         check,

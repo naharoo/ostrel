@@ -37,8 +37,11 @@
 //! span's context; **work it spawns on another task does not inherit that context**, so such a task carries it
 //! itself (`FutureExt::with_current_context`).
 
+mod assertion;
 pub mod backoff;
+pub mod bounds;
 pub mod call;
+mod channel;
 pub mod client;
 mod codes;
 pub mod config;
@@ -68,7 +71,7 @@ pub use crate::client::{
 };
 pub use crate::config::{
     AuthMethod, ClientId, ClientIdError, ClientSecret, ClientSecretError, Config, ConfigError,
-    Credentials, Endpoint, EndpointError, Settings, UnknownAuthMethod,
+    Credentials, Endpoint, EndpointError, PrivateKey, PrivateKeyError, Settings, UnknownAuthMethod,
 };
 pub use crate::conversation::{AcceptedCall, ProgressReport};
 pub use crate::gateway::RpcFailed;

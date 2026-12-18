@@ -101,28 +101,37 @@ impl CallSpan {
     /// The context the call's header carries: this span's ids and the baggage of the current context, or none
     /// where the application has neither.
     pub(crate) fn trace(&self) -> Option<TraceContext> {
-        let span = self.context.span();
-        let span_context = span.span_context();
-        let baggage = encode_baggage(&self.context);
-        if !span_context.is_valid() && baggage.is_empty() {
-            return None;
-        }
-        let traceparent = if span_context.is_valid() {
-            format!(
-                "00-{}-{}-{:02x}",
-                span_context.trace_id(),
-                span_context.span_id(),
-                span_context.trace_flags().to_u8()
-            )
-        } else {
-            String::new()
-        };
-        Some(TraceContext {
-            traceparent,
-            tracestate: span_context.trace_state().header(),
-            baggage,
-        })
+        trace_of(&self.context)
     }
+}
+
+/// The context of the current span and baggage, or none where the application has neither.
+pub(crate) fn current_trace() -> Option<TraceContext> {
+    trace_of(&Context::current())
+}
+
+fn trace_of(context: &Context) -> Option<TraceContext> {
+    let span = context.span();
+    let span_context = span.span_context();
+    let baggage = encode_baggage(context);
+    if !span_context.is_valid() && baggage.is_empty() {
+        return None;
+    }
+    let traceparent = if span_context.is_valid() {
+        format!(
+            "00-{}-{}-{:02x}",
+            span_context.trace_id(),
+            span_context.span_id(),
+            span_context.trace_flags().to_u8()
+        )
+    } else {
+        String::new()
+    };
+    Some(TraceContext {
+        traceparent,
+        tracestate: span_context.trace_state().header(),
+        baggage,
+    })
 }
 
 /// The baggage a handler received, kept with the text it came in, so that a call the handler makes without

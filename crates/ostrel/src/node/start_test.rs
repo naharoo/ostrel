@@ -12,6 +12,7 @@ use super::*;
 use crate::config_check::{CheckedConfig, Secrets};
 use crate::dev::banner;
 use crate::dev::settings::{DevRefused, DevSettings};
+use crate::node::draws::{BackoffDraw, SpanIdDraw};
 use crate::node::embedding::{Embedding, Port};
 
 fn nothing() -> SecretSource<'static> {
@@ -777,4 +778,64 @@ async fn an_embedded_start_reads_user_claims_unverified_like_a_dev_start() {
         .into_iter()
         .collect())
     );
+}
+
+/// Thirty-two draws below 2^40 of the node's backoff jitter and of its span ids. A fixed draw gives one number
+/// thirty-two times and chance gives that with a probability of 2^-1240, which no run meets; a generator with a
+/// fixed seed varies too, and is not told apart from chance.
+fn draws_of(draws: Draws) -> (Vec<u64>, Vec<u64>) {
+    let bound = std::num::NonZeroU64::new(1 << 40).expect("a bound");
+    (
+        (0..32).map(|_| (draws.backoff.below)(bound)).collect(),
+        (0..32).map(|_| (draws.span_ids.below)(bound)).collect(),
+    )
+}
+
+fn varies(drawn: &[u64]) -> bool {
+    drawn.iter().any(|number| *number != drawn[0])
+}
+
+#[test]
+fn a_node_that_serves_and_a_dev_node_draw_values_that_vary() {
+    let cli = serve_cli("/etc/ostrel/ostrel.yaml");
+    let settings = DevSettings::built_in();
+    let mut banner = Vec::new();
+
+    for (name, start) in [
+        ("serve", Start::Serve { cli: &cli }),
+        (
+            "dev",
+            Start::Dev {
+                settings: &settings,
+                banner: &mut banner,
+            },
+        ),
+    ] {
+        let (backoff, span_ids) = draws_of(start.draws());
+
+        assert!(
+            varies(&backoff),
+            "{name}: the backoff jitter is a fixed draw"
+        );
+        assert!(varies(&span_ids), "{name}: the span ids are a fixed draw");
+    }
+}
+
+#[test]
+fn an_embedding_that_fixes_the_draws_is_told_apart_from_draws_that_vary() {
+    let fixed = Draws {
+        backoff: BackoffDraw { below: &|_| 7 },
+        span_ids: SpanIdDraw { below: &|_| 7 },
+    };
+    let settings = DevSettings::built_in();
+    let (embedding, _bound) = Embedding::on(Arc::new(SystemClock));
+    let start = Start::Embedded {
+        settings: &settings,
+        embedding: embedding.drawing_by(fixed),
+    };
+
+    let (backoff, span_ids) = draws_of(start.draws());
+
+    assert!(!varies(&backoff) && !varies(&span_ids));
+    assert_eq!((backoff[0], span_ids[0]), (7, 7));
 }

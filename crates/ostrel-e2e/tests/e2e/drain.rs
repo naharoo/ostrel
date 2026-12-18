@@ -21,8 +21,8 @@ use ostrel_testkit::example_contract::pb::CreateOrderResponse;
 use prost::Message as _;
 
 use crate::support::{
-    Test, accepted, accepted_call_id, attach_header_frame, cluster_serving_contracts, create_call,
-    create_header_frame, final_of, invoice_of, issue_call, not_ready,
+    Test, accepted, accepted_call_id, attach_header_frame, cluster_serving_contracts, cluster_with,
+    create_call, create_header_frame, final_of, invoice_of, issue_call, not_ready,
 };
 
 const LONG_CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
@@ -288,6 +288,55 @@ async fn a_request_on_the_ops_port_that_never_ends_does_not_keep_the_node_from_e
         .await?;
 
     assert_eq!(exit.code(), Some(0));
+    drop(stuck);
+    Ok(())
+}
+
+/// A drain timeout that no real wait of the scenario reaches, which runs on real time while the scenario's waits
+/// are bounded by `GRACE` each.
+const DRAIN_TIMEOUT_NO_WAIT_REACHES: Duration = Duration::from_hours(1);
+
+/// The mutation that fails it: the drain stops the lease heartbeat, so the node's lease lapses and is never
+/// renewed again while a connection holds the drain open past it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_drain_outlasts_its_lease_is_alive_to_the_cluster_after_the_clock_has_passed_the_lease()
+-> Test {
+    let mut options =
+        crate::support::with_tokens_out_of_reach_of_the_clock(crate::support::on_a_manual_clock(2));
+    options.timing.drain_timeout = DRAIN_TIMEOUT_NO_WAIT_REACHES;
+    let cluster = cluster_with(options).await?;
+    let id_of =
+        |text: String| ostrel_e2e::node_records::node_id_of(&text).ok_or("a scrape names no node");
+    let draining_id = id_of(cluster.nodes[0].metrics().await?)?;
+    let stuck = h2_client_with_an_unfinished_request(cluster.data_address(0)).await?;
+    cluster.nodes[0].terminate()?;
+    until("the node refusing readiness", GRACE, || async {
+        not_ready(cluster.nodes[0].ready_status().await)
+    })
+    .await?;
+
+    cluster
+        .move_clock(cluster.timing().lease_ttl + Duration::from_secs(1))
+        .await?;
+    let listed = until(
+        "the draining node alive in the list of the other node",
+        GRACE,
+        || async {
+            let nodes = cluster.admin_get(1, "/nodes").await.ok()?;
+            nodes.body["items"]
+                .as_array()?
+                .iter()
+                .find(|node| node["nodeId"] == draining_id.as_str() && node["health"] == "alive")
+                .map(|node| node["draining"].clone())
+        },
+    )
+    .await?;
+
+    assert_eq!(listed, serde_json::Value::Bool(true));
+    assert!(
+        cluster.nodes[0].pid().is_some(),
+        "the drain is still held open by the connection, which is the point of the scenario"
+    );
     drop(stuck);
     Ok(())
 }

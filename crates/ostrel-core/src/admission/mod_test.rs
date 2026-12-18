@@ -6,14 +6,14 @@ use ostrel_auth::cel::{AttributeValue, CelCompiler};
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, AppendResult, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec,
-    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Made, NewCall, RevisionNumber, StreamDirection,
-    StreamItem, StreamRef, Target,
+    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, InstancePreference, Made, NewCall,
+    RevisionNumber, StreamDirection, StreamItem, StreamRef, Target,
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason, TraceContext,
+    ExchangePattern, Executed, Outcome, OutcomeCode, QuotaLimit, RejectReason, TraceContext,
 };
 use ostrel_registry::latest_revisions::LatestRevisions;
 use prost_reflect::{DynamicMessage, Value};
@@ -50,12 +50,12 @@ fn spent_since(fixture: &Fixture, started: Ts) -> Duration {
 
 pub(super) struct Fixture {
     pub(super) backend: FakeBackend,
-    local: Arc<crate::test_support::AutoClock>,
+    pub(super) local: Arc<crate::test_support::AutoClock>,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     cel: CelCompiler,
     pub(super) request: AdmissionRequest,
-    user_auth: Arc<ostrel_auth::user_auth::UserAuth>,
+    pub(super) user_auth: Arc<ostrel_auth::user_auth::UserAuth>,
 }
 
 pub(super) async fn fixture() -> Fixture {
@@ -319,6 +319,18 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             "an op that is invalid under the current configuration",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.op = "acme.orders.v1.Orders/Slow".to_owned();
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::PolicyInvalid,
+                "the op is invalid under the current configuration",
+            ),
+            Vec::new(),
+        ),
+        (
+            "an op that encrypts its payloads on a cluster with no key provider",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Encrypted".to_owned();
             }),
             rejected(
                 OutcomeCode::Rejected,
@@ -1499,6 +1511,7 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
                 FakeCall::Dispatch {
                     call_id: admitted.call_id,
                     spec: DispatchSpec {
+                        prefer: None,
                         target: Target::Group {
                             span_id: SpanId::from_nonzero(std::num::NonZeroU64::new(42).unwrap()),
                             branch: Branch::Unicast,
@@ -1756,14 +1769,38 @@ fn keyed_op(name: &str) -> String {
 }
 
 /// A fixture whose Backend holds the keyed contract, with a request for `name` that carries `payload`.
-async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
+pub(super) async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
     keyed_fixture_of(KEYED_CONTRACT, name, payload).await
 }
 
 pub(super) async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixture {
+    keyed_fixture_under(crate::test_support::rules(), contract, name, payload).await
+}
+
+/// The keyed fixture of a cluster that has a payload encryption provider, a user the node verifies, and the
+/// caller's trace sampled.
+pub(super) async fn sealed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
+    let mut fixture = keyed_fixture_under(
+        crate::test_support::rules_with_provider(),
+        KEYED_CONTRACT,
+        name,
+        payload,
+    )
+    .await;
+    fixture.user_auth = crate::test_support::user_auth();
+    fixture.request.user_token = Some(access_token("orders-app", system_time(start())));
+    fixture
+}
+
+async fn keyed_fixture_under(
+    rules: Arc<ostrel_registry::ContractRules>,
+    contract: &str,
+    name: &str,
+    payload: Vec<u8>,
+) -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(contract, 1));
-    let latest = synced_revisions(&backend).await;
+    let latest = crate::test_support::synced_revisions_under(&backend, rules).await;
     let local = crate::test_support::auto_local_clock();
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
@@ -1804,7 +1841,7 @@ fn reservation(id: &str) -> Vec<u8> {
     prost::Message::encode_to_vec(&reservation_message(id))
 }
 
-fn stamped() -> Vec<u8> {
+pub(super) fn stamped() -> Vec<u8> {
     let mut request = keyed_message("Stamped");
     request.set_field_by_name("sku", Value::String("A-1".to_owned()));
     prost::Message::encode_to_vec(&request)
@@ -3280,6 +3317,14 @@ async fn a_throttled_call_ends_throttled_naming_the_quota_the_backend_named_and_
                 seconds: 1,
                 nanos: 500_000_000
             }),
+            quota_limit: Some(Box::new(QuotaLimit {
+                quota: "per-client".to_owned(),
+                limit: 1,
+                window: Some(prost_types::Duration {
+                    seconds: 0,
+                    nanos: 100_000_000
+                }),
+            })),
             ..Outcome::default()
         }
     );
@@ -3325,6 +3370,14 @@ async fn a_local_quota_is_enforced_by_the_node_before_the_backend_and_is_not_sen
                 seconds: 0,
                 nanos: 100_000_000
             }),
+            quota_limit: Some(Box::new(QuotaLimit {
+                quota: "local-rate".to_owned(),
+                limit: 2,
+                window: Some(prost_types::Duration {
+                    seconds: 0,
+                    nanos: 200_000_000
+                }),
+            })),
             ..Outcome::default()
         }
     );
@@ -4402,6 +4455,7 @@ fn first_item_of(call_id: CallId, payload: Vec<u8>) -> FakeCall {
         stream: stream_of(call_id, StreamDirection::Up),
         item: StreamItem::Item {
             seq: 1,
+            charged: u64::try_from(payload.len()).expect("a test payload fits"),
             payload: payload.into(),
         },
     }
@@ -4679,22 +4733,38 @@ async fn an_op_that_sets_no_window_grants_the_default_window() {
     );
 }
 
+/// `Narrow` has a window of bytes below its largest item, which the contract refuses (`STREAM_WINDOW_BYTES`), so the
+/// op is invalid and a call to it, whatever its first item, is refused before the item is looked at.
 #[tokio::test]
-async fn the_first_item_is_limited_by_the_item_limit_and_by_the_window_of_bytes() {
-    let cases: [(&str, &str, usize, Option<&str>); 6] = [
+async fn a_call_of_an_op_whose_window_of_bytes_is_below_its_largest_item_is_refused_whatever_its_first_item()
+ {
+    for size in [8, 9] {
+        let fixture = limits_fixture("Narrow", Some(item_of(size))).await;
+
+        let answered = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+        assert_eq!(
+            answered.expect_err("the op is invalid").outcome(),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::PolicyInvalid,
+                "the op is invalid under the current configuration"
+            ),
+            "{size} bytes"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "{size} bytes");
+    }
+}
+
+#[tokio::test]
+async fn the_first_item_is_limited_by_the_item_limit() {
+    let cases: [(&str, &str, usize, Option<&str>); 4] = [
         ("Upload", "at the item limit", 20, None),
         (
             "Upload",
             "over the item limit",
             21,
             Some("payload is 21 bytes, over the limit of 20 bytes"),
-        ),
-        ("Narrow", "at the window of bytes", 8, None),
-        (
-            "Narrow",
-            "over the window of bytes",
-            9,
-            Some("payload is 9 bytes, over the limit of 8 bytes"),
         ),
         ("Watch", "a request over the item limit", 21, None),
         ("Chat", "an empty item", 0, None),
@@ -5655,55 +5725,31 @@ fn user_auth_whose_users_have_the_uid(uid: &str) -> Arc<ostrel_auth::user_auth::
 }
 
 #[tokio::test]
-async fn a_user_attribute_a_value_cannot_hold_exactly_rejects_the_call_and_creates_none() {
-    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
-    fixture.user_auth = user_auth_whose_users_have_the_uid("9007199254740993");
-    fixture.backend.take_calls();
+async fn a_user_attribute_above_the_integers_a_double_holds_is_admitted_and_delivered_exactly() {
+    for (uid, expected) in [
+        ("9007199254740992", 9_007_199_254_740_992_i64),
+        ("9007199254740993", 9_007_199_254_740_993),
+        ("9223372036854775807", i64::MAX),
+    ] {
+        let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+        fixture.user_auth = user_auth_whose_users_have_the_uid(uid);
 
-    let outcome = refusal_of(&fixture).await;
+        pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
 
-    assert_eq!(
-        outcome,
-        Outcome {
-            detail_code: "USER_ATTRIBUTE_NOT_REPRESENTABLE".to_owned(),
-            ..rejected(
-                OutcomeCode::Rejected,
-                RejectReason::InvalidArgument,
-                "the user attribute `uid` is an integer that cannot be delivered to a Responder exactly"
-            )
-        }
-    );
-    assert_eq!(
-        fixture.backend.take_calls(),
-        Vec::new(),
-        "nothing is written"
-    );
-    assert_eq!(fixture.backend.admitted(), Vec::new(), "no call exists");
-}
-
-#[tokio::test]
-async fn a_user_attribute_a_value_holds_exactly_is_admitted_and_delivered() {
-    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
-    fixture.user_auth = user_auth_whose_users_have_the_uid("9007199254740992");
-
-    pipeline(&fixture)
-        .admit(fixture.request.clone())
-        .await
-        .expect("the call is admitted");
-
-    let user = forwarded(&stored_call(&fixture))
-        .user
-        .expect("the user reaches the invocation");
-    assert_eq!(
-        user.attributes
-            .expect("attributes")
-            .fields
-            .get("uid")
-            .and_then(|value| value.kind.clone()),
-        Some(prost_types::value::Kind::NumberValue(
-            9_007_199_254_740_992.0
-        ))
-    );
+        let user = forwarded(&stored_call(&fixture))
+            .user
+            .expect("the user reaches the invocation");
+        assert_eq!(
+            user.attributes
+                .get("uid")
+                .and_then(|value| value.kind.clone()),
+            Some(ostrel_proto::ostrel::gateway::v1::attribute_value::Kind::IntValue(expected)),
+            "{uid}"
+        );
+    }
 }
 
 fn json_request(fixture: &mut Fixture, body: &str) {
@@ -5902,4 +5948,31 @@ async fn a_body_that_is_not_the_json_of_the_request_is_refused_before_anything_i
         );
         assert_eq!(fixture.backend.admitted().len(), 0);
     }
+}
+
+#[tokio::test]
+async fn an_admitted_call_carries_the_instance_preference_of_its_op_and_one_of_an_op_without_it_carries_none()
+ {
+    let preferring = orders_contract_with(
+        "rpc Create(CreateOrder) returns (Order);",
+        "rpc Create(CreateOrder) returns (Order) { option (ostrel.op) = { group_selection: { prefer_instance_labels: { key: \"zone\" value: \"b\" } prefer_instance_wait: \"3s\" } }; }",
+    );
+    let mut with = keyed_fixture_of(&preferring, "Create", Vec::new()).await;
+    with.request.op = CREATE.to_owned();
+    let without = fixture().await;
+
+    let preferred = pipeline(&with).admit(with.request.clone()).await.unwrap();
+    let plain = pipeline(&without)
+        .admit(without.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        preferred.prefer,
+        Some(InstancePreference {
+            labels: BTreeMap::from([("zone".to_owned(), "b".to_owned())]),
+            wait: Duration::from_secs(3),
+        })
+    );
+    assert_eq!(plain.prefer, None);
 }

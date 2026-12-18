@@ -445,6 +445,7 @@ async fn refused_for_an_unassigned_invocation_and_announced_to_none<B: Backend>(
         .dispatch(
             &unassigned.call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Unassigned {
                     allowed_groups: None,
                     span_id: attempt_span_id(),
@@ -550,6 +551,7 @@ pub async fn f323_every_group_an_invocation_left_is_kept_in_order_and_a_new_atte
         .dispatch(
             &call.call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Group {
                     branch: Branch::Unicast,
                     group: group("alpha"),

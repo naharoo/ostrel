@@ -44,6 +44,22 @@ impl Node {
             defaults: authz_defaults(),
         }
     }
+
+    /// A node whose clock waits on the runtime's paused time, so that a wait for a key is run through.
+    async fn waiting_on_paused_time(backend: &dyn Backend) -> Self {
+        let clock = NodeClock::sync(
+            crate::test_support::auto_local_clock() as Arc<dyn Clock>,
+            backend,
+        )
+        .await
+        .expect("the fake Backend answers its time");
+        Self {
+            clock,
+            _local: local_clock(),
+            cel: cel_compiler(),
+            defaults: authz_defaults(),
+        }
+    }
 }
 
 fn attachments<'a>(
@@ -507,12 +523,12 @@ async fn a_call_the_backend_no_longer_holds_is_refused_after_the_read_of_its_bra
 }
 
 #[tokio::test]
-async fn a_failed_read_of_the_branches_is_a_refusal_and_the_call_is_not_read() {
+async fn a_read_of_the_branches_that_failed_twice_is_a_refusal_and_the_call_is_not_read() {
     let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
     answer(&fleet, "eu", b"e").await;
     let node = Node::of(&fleet.backend).await;
     let attachment = the_broadcast(&fleet);
-    fleet.backend.fail(FailingMethod::BranchResults, 1);
+    fleet.backend.fail(FailingMethod::BranchResults, 2);
     fleet.backend.take_calls();
 
     let refused = attachments(&node, &fleet.backend, &fleet.latest)
@@ -529,10 +545,14 @@ async fn a_failed_read_of_the_branches_is_a_refusal_and_the_call_is_not_read() {
     );
     assert_eq!(
         the_calls(&fleet),
-        vec![FakeCall::BranchResults {
-            call_id: fleet.call_id,
-            excluded: given(&[]),
-        }]
+        vec![
+            FakeCall::BranchResults {
+                call_id: fleet.call_id,
+                excluded: given(&[]),
+            };
+            2
+        ],
+        "the read of the branches was made twice, and the call was not read"
     );
     assert_eq!(
         attachments(&node, &fleet.backend, &fleet.latest)
@@ -546,11 +566,11 @@ async fn a_failed_read_of_the_branches_is_a_refusal_and_the_call_is_not_read() {
 }
 
 #[tokio::test]
-async fn a_failed_read_of_the_call_is_a_refusal_with_no_branch() {
+async fn a_read_of_the_call_that_failed_twice_is_a_refusal_with_no_branch() {
     let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
     answer(&fleet, "eu", b"e").await;
     let node = Node::of(&fleet.backend).await;
-    fleet.backend.fail(FailingMethod::Call, 1);
+    fleet.backend.fail(FailingMethod::Call, 2);
 
     let refused = attachments(&node, &fleet.backend, &fleet.latest)
         .poll_with_branches(&the_broadcast(&fleet), &given(&[]))
@@ -755,10 +775,10 @@ async fn a_joined_caller_whose_first_read_finds_no_record_is_refused_not_found()
 }
 
 #[tokio::test]
-async fn a_joined_caller_whose_first_read_fails_is_refused_with_the_failure() {
+async fn a_joined_caller_whose_first_read_fails_twice_is_refused_with_the_failure() {
     let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
     let node = Node::of(&fleet.backend).await;
-    fleet.backend.fail(FailingMethod::Call, 1);
+    fleet.backend.fail(FailingMethod::Call, 2);
     fleet.backend.take_calls();
 
     let refused = attachments(&node, &fleet.backend, &fleet.latest)
@@ -774,10 +794,13 @@ async fn a_joined_caller_whose_first_read_fails_is_refused_with_the_failure() {
     );
     assert_eq!(
         the_calls(&fleet),
-        vec![FakeCall::Call {
-            call_id: fleet.call_id
-        }],
-        "a branch is read only once the call is known to be a Broadcast"
+        vec![
+            FakeCall::Call {
+                call_id: fleet.call_id
+            };
+            2
+        ],
+        "the call was read twice and no branch is read until the call is known to be a Broadcast"
     );
 }
 
@@ -1203,7 +1226,7 @@ async fn a_wake_for_progress_of_a_call_the_backend_does_not_hold_or_fails_to_rea
 
     let missing =
         wake_for_progress(&fleet, &Attachment::of_broadcast(unknown, fleet.deadline)).await;
-    fleet.backend.fail(FailingMethod::Call, 1);
+    fleet.backend.fail(FailingMethod::Call, 2);
     let failed = wake_for_progress(&fleet, &the_broadcast(&fleet)).await;
 
     assert_eq!(missing, Err(CallRefused::NotFound { call_id: unknown }));
@@ -1214,4 +1237,157 @@ async fn a_wake_for_progress_of_a_call_the_backend_does_not_hold_or_fails_to_rea
         ),
         "{failed:?}"
     );
+}
+
+mod opened_branches {
+    use ostrel_crypto::Purpose;
+
+    use super::*;
+    use crate::payload_seal::Place;
+    use crate::test_seal::{SealRig, seal_rig};
+
+    const EU: &[u8] = b"the eu response marker";
+    const US: &[u8] = b"the us response marker";
+
+    async fn encrypting_broadcast() -> BroadcastFixture {
+        BroadcastFixture::running(CallSettings::default(), |policy| {
+            policy.encrypt_payloads = true;
+        })
+        .await
+    }
+
+    async fn sealed(rig: &SealRig, call_id: CallId, plain: &[u8]) -> Bytes {
+        let call_id = call_id.to_string();
+        rig.seal
+            .seal(
+                true,
+                &Place {
+                    call_id: &call_id,
+                    op_id: crate::test_support::CREATE,
+                    tenant: "",
+                    purpose: Purpose::Result,
+                    seq: 0,
+                },
+                Bytes::copy_from_slice(plain),
+            )
+            .await
+            .expect("the field seals")
+    }
+
+    async fn branch_answers(fleet: &BroadcastFixture, rig: &SealRig, group: &str, plain: &[u8]) {
+        let result = sealed(rig, fleet.call_id, plain).await;
+        fleet
+            .backend
+            .complete(
+                &fleet.attempt(group, 1),
+                AttemptResult::Ok { result },
+                Next::Final,
+            )
+            .await
+            .expect("the branch accepts its result");
+    }
+
+    async fn woken(fleet: &BroadcastFixture, rig: &SealRig, given: &BTreeSet<String>) -> Polled {
+        let node = Node::of(&fleet.backend).await;
+        fleet.backend.take_calls();
+        attachments(&node, &fleet.backend, &fleet.latest)
+            .opening_by(Arc::clone(&rig.seal))
+            .poll_with_branches(&the_broadcast(fleet), given)
+            .await
+            .expect("the wake is answered")
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_ended_while_the_call_runs_is_sent_opened() {
+        let rig = seal_rig();
+        let fleet = encrypting_broadcast().await;
+        branch_answers(&fleet, &rig, "eu", EU).await;
+
+        let polled = woken(&fleet, &rig, &given(&[])).await;
+
+        assert_eq!(polled.branches, vec![the_branch(&fleet, "eu", EU).await]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_branch_whose_key_comes_late_is_sent_opened() {
+        let sealing = seal_rig();
+        let reading = crate::test_seal::reading_rig(&sealing);
+        reading.provider.fail_next_unwraps([
+            ostrel_crypto::ProviderError::Unavailable {
+                reason: "no route".to_owned(),
+            },
+            ostrel_crypto::ProviderError::Unavailable {
+                reason: "no route".to_owned(),
+            },
+        ]);
+        let fleet = encrypting_broadcast().await;
+        branch_answers(&fleet, &sealing, "eu", EU).await;
+        let node = Node::waiting_on_paused_time(&fleet.backend).await;
+        fleet.backend.take_calls();
+
+        let polled = attachments(&node, &fleet.backend, &fleet.latest)
+            .opening_by(Arc::clone(&reading.seal))
+            .poll_with_branches(&the_broadcast(&fleet), &given(&[]))
+            .await
+            .expect("the wake is answered");
+
+        assert_eq!(polled.branches, vec![the_branch(&fleet, "eu", EU).await]);
+        assert_eq!(reading.provider.unwrapped(), 3);
+    }
+
+    #[tokio::test]
+    async fn the_branches_of_the_answer_are_opened() {
+        let rig = seal_rig();
+        let fleet = encrypting_broadcast().await;
+        branch_answers(&fleet, &rig, "eu", EU).await;
+        branch_answers(&fleet, &rig, "us", US).await;
+        fleet.backend.decide(
+            fleet.call_id,
+            ok_outcome(fleet.call_id),
+            &cancelled(fleet.call_id),
+        );
+
+        let polled = woken(&fleet, &rig, &given(&[])).await;
+
+        let Waiting::Answered(finished) = polled.waiting else {
+            panic!("both branches ended: {:?}", polled.waiting);
+        };
+        assert_eq!(
+            finished.branches,
+            vec![
+                the_branch(&fleet, "eu", EU).await,
+                the_branch(&fleet, "us", US).await
+            ]
+        );
+        assert_eq!(polled.branches, finished.branches);
+    }
+
+    #[tokio::test]
+    async fn a_branch_sealed_for_another_call_is_sent_with_no_payload_and_a_corrupt_outcome() {
+        let rig = seal_rig();
+        let fleet = encrypting_broadcast().await;
+        let result = sealed(&rig, CallId::generate(), EU).await;
+        fleet
+            .backend
+            .complete(
+                &fleet.attempt("eu", 1),
+                AttemptResult::Ok { result },
+                Next::Final,
+            )
+            .await
+            .expect("the branch accepts its result");
+
+        let polled = woken(&fleet, &rig, &given(&[])).await;
+
+        let branch = polled.branches.first().expect("the branch ended");
+        assert_eq!(branch.group, "eu");
+        assert_eq!(branch.payload, Vec::<u8>::new());
+        assert_eq!(
+            branch
+                .outcome
+                .as_ref()
+                .map(|outcome| (outcome.code(), outcome.detail_code.as_str())),
+            Some((OutcomeCode::Internal, "PAYLOAD_CORRUPT"))
+        );
+    }
 }

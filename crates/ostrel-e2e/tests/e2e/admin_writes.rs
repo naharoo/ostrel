@@ -285,6 +285,59 @@ async fn a_bulk_cancel_over_more_than_a_page_of_calls_counts_them_exactly_leaves
     Ok(())
 }
 
+/// More calls than one bulk cancels, which is a thousand.
+const PAST_THE_CAP: usize = 1_005;
+
+/// The mutation that fails it: the bulk has no cap, and the first request cancels all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bulk_cancel_stops_at_its_cap_of_a_thousand_calls_says_more_remain_and_a_rerun_takes_the_rest()
+-> Test {
+    let busy = busy_responder_cluster().await?;
+    for number in 0..PAST_THE_CAP {
+        let order = Behaviour::Answer.order_id(&format!("cap-{number}"));
+        // The handle is let go at once: a thousand live streams are what one connection allows, and a call a
+        // caller lets go of stays queued.
+        drop(accepted(&busy.caller, create_call(&order, LONG_CALL)?).await?);
+    }
+    let queued = || async {
+        calls_listed(
+            &busy.cluster,
+            &format!("state=QUEUED&op={}", Orders::CREATE),
+        )
+        .await
+    };
+    until("every call is queued", GRACE * 4, || async {
+        (queued().await.ok()? == PAST_THE_CAP).then_some(())
+    })
+    .await?;
+    let body = json!({"op": Orders::CREATE, "state": "QUEUED", "reason": "a bulk"});
+
+    let first = admin_post(&busy.cluster, "/calls:cancel", body.clone()).await?;
+    let left_after_the_first = queued().await?;
+    let second = admin_post(&busy.cluster, "/calls:cancel", body).await?;
+    let left_after_the_second = queued().await?;
+
+    assert_eq!(first.status, 200, "{:?}", first.body);
+    assert_eq!(
+        (first.body["cancelled"].clone(), first.body["more"].clone()),
+        (json!(1_000), json!(true)),
+        "{:?}",
+        first.body
+    );
+    assert_eq!(left_after_the_first, PAST_THE_CAP - 1_000);
+    assert_eq!(
+        (
+            second.body["cancelled"].clone(),
+            second.body["more"].clone()
+        ),
+        (json!(PAST_THE_CAP - 1_000), json!(false)),
+        "{:?}",
+        second.body
+    );
+    assert_eq!(left_after_the_second, 0);
+    Ok(())
+}
+
 async fn heartbeat_ack(
     session: &mut crate::session::Session,
     attempts: Vec<ostrel_proto::ostrel::gateway::v1::AttemptRef>,

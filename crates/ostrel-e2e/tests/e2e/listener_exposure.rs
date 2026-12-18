@@ -82,3 +82,73 @@ async fn an_op_not_exposed_on_a_listener_is_not_found_there_and_served_on_anothe
     assert_eq!(done.outcome.ok_or("no outcome")?.code(), WireCode::Ok);
     Ok(())
 }
+
+/// The mutation that fails it: the node serves an op whose only label no listener of it serves.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_op_whose_only_exposure_is_a_label_no_listener_of_a_node_serves_is_not_found_there_and_reachable_where_one_does()
+-> Test {
+    use ostrel_e2e::descriptors::Contract;
+    use ostrel_testkit::example_contract::{self, Orders};
+
+    let mut options = crate::support::on_a_manual_clock(1);
+    options.extra.listener_expose = vec!["internal".to_owned(), "private".to_owned()];
+    let mut cluster = crate::support::cluster_with(
+        crate::support::with_tokens_out_of_reach_of_the_clock(options),
+    )
+    .await?;
+    let revised = Contract::of(example_contract::DESCRIPTOR_SET)?.with_op_options(
+        "Orders",
+        "Create",
+        |options| options.expose = vec!["private".to_owned()],
+    )?;
+    let token = cluster.admin_token()?;
+    let pushed = cluster
+        .push_with(
+            0,
+            Some(&token),
+            example_contract::PACKAGE,
+            &revised.descriptor_set,
+            true,
+        )
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    let hiding = cluster.spawn_node_exposing(&["internal"]).await?;
+    let request = || {
+        call_header(
+            Orders::CREATE,
+            prost::Message::encode_to_vec(&example_contract::pb::CreateOrderRequest {
+                order_id: "exposure-1".to_owned(),
+                sku: "A-1".to_owned(),
+                quantity: 1,
+            }),
+        )
+    };
+
+    let outcome = refused(
+        &cluster,
+        &RawClient::connect(
+            &cluster.node(hiding).data_endpoint(),
+            CLIENT_ID,
+            CLIENT_SECRET,
+        )
+        .await?,
+        request(),
+    )
+    .await?;
+    let mut reachable =
+        RawClient::connect(&cluster.node(0).data_endpoint(), CLIENT_ID, CLIENT_SECRET)
+            .await?
+            .invoke();
+    reachable.send(header_frame(request())).await?;
+    let admitted = accepted_call_id(&mut reachable).await;
+
+    assert_eq!(
+        (outcome.code(), outcome.executed(), outcome.reject_reason()),
+        (WireCode::Rejected, WireExecuted::No, WireReason::NotFound)
+    );
+    assert!(
+        admitted.is_ok(),
+        "the node that serves the label admits the call: {admitted:?}"
+    );
+    Ok(())
+}

@@ -104,14 +104,78 @@ fn a_forced_push_is_sent_as_1() {
     );
 }
 
+fn op_of(text: &str) -> OpId {
+    text.parse().unwrap()
+}
+
 #[test]
-fn delete_contract_sends_the_package_the_expected_seq_and_the_channel() {
+fn delete_contract_sends_the_package_the_expected_seq_the_channel_and_the_ops_in_order() {
     assert_eq!(
-        delete_contract_args(&orders(), Seq::from(3), "ostrel:contracts"),
+        delete_contract_args(
+            &orders(),
+            Seq::from(3),
+            "ostrel:contracts",
+            &BTreeSet::from([
+                op_of("acme.orders.v1.Orders/Ship"),
+                op_of("acme.orders.v1.Orders/Create")
+            ])
+        ),
         ScriptArgs::new()
             .text("acme.orders.v1")
             .text("3")
             .text("ostrel:contracts")
+            .text("acme.orders.v1.Orders/Create")
+            .text("acme.orders.v1.Orders/Ship")
+    );
+}
+
+#[test]
+fn a_deletion_that_is_decided_is_read_as_a_write_is() {
+    assert_eq!(
+        deletion_outcome(
+            &orders(),
+            reply(vec![text("written"), Value::Int(4), Value::Int(2)])
+        )
+        .unwrap(),
+        ContractDeletion::Decided(PutRevision::Written {
+            seq: Seq::from(4),
+            revision: rev(2)
+        })
+    );
+    assert_eq!(
+        deletion_outcome(&orders(), reply(vec![text("unchanged"), Value::Int(2)])).unwrap(),
+        ContractDeletion::Decided(PutRevision::Unchanged { revision: rev(2) })
+    );
+}
+
+#[test]
+fn a_deletion_the_ops_in_use_refuse_names_them() {
+    assert_eq!(
+        deletion_outcome(
+            &orders(),
+            reply(vec![
+                text("in_use"),
+                text("acme.orders.v1.Orders/Create"),
+                text("acme.orders.v1.Orders/Ship")
+            ])
+        )
+        .unwrap(),
+        ContractDeletion::InUse {
+            ops: BTreeSet::from([
+                op_of("acme.orders.v1.Orders/Create"),
+                op_of("acme.orders.v1.Orders/Ship")
+            ])
+        }
+    );
+}
+
+#[test]
+fn a_deletion_reply_with_a_tag_the_script_does_not_have_is_an_error() {
+    let refused = deletion_outcome(&orders(), reply(vec![text("refused")])).unwrap_err();
+
+    assert!(
+        matches!(refused, BackendError::Internal { .. }),
+        "{refused:?}"
     );
 }
 

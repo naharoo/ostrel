@@ -22,6 +22,32 @@ pub enum RedisUnavailable {
     Docker(#[from] testcontainers::TestcontainersError),
     #[error("the server's address does not resolve: {0}")]
     Address(String),
+    #[error("the key {key} is of the type {kind}, which a scan of the keyspace does not read")]
+    UnreadableType { key: String, kind: String },
+}
+
+/// The command that reads a key of a type, in full.
+#[derive(Debug, PartialEq, Eq)]
+enum KeyRead {
+    Command(&'static str, &'static [&'static str]),
+    /// Type `none`: the key expired or was deleted after the listing, and holds nothing to read.
+    Vanished,
+    Unreadable,
+}
+
+impl KeyRead {
+    fn of(kind: &str) -> Self {
+        match kind {
+            "string" => Self::Command("GET", &[]),
+            "hash" => Self::Command("HGETALL", &[]),
+            "list" => Self::Command("LRANGE", &["0", "-1"]),
+            "set" => Self::Command("SMEMBERS", &[]),
+            "zset" => Self::Command("ZRANGE", &["0", "-1", "WITHSCORES"]),
+            "stream" => Self::Command("XRANGE", &["-", "+"]),
+            "none" => Self::Vanished,
+            _ => Self::Unreadable,
+        }
+    }
 }
 
 /// Where a replica that gave up its primary points: nothing listens there.
@@ -580,6 +606,54 @@ impl Redis {
         Ok(self.hget_text(call, field).await?.trim().to_owned())
     }
 
+    /// Every field and value of the hash of the call `call_id` as the Backend holds it now, as bytes: empty
+    /// where the call is absent. A scan for the plaintext of a protected field reads this.
+    pub async fn call_dump(&self, call_id: &str) -> Result<Vec<u8>, RedisUnavailable> {
+        let keys = self.keys(&format!("*call:{call_id}")).await?;
+        let [call] = keys.as_slice() else {
+            return Ok(Vec::new());
+        };
+        let mut read = self
+            .container
+            .exec(ExecCommand::new([self.server.cli(), "HGETALL", call]))
+            .await?;
+        Ok(read.stdout_to_vec().await?)
+    }
+
+    /// Every key of the keyspace with everything it holds, read by its type (the string, the fields and values of a
+    /// hash, the members of a list, set or sorted set, the entries of a stream), as bytes. The plaintext of a
+    /// protected field must be in none of it. A `DUMP` is not read: its payload is RDB-compressed, which can hide
+    /// a marker that a typed read shows.
+    pub async fn keyspace_dump(&self) -> Result<Vec<u8>, RedisUnavailable> {
+        let mut dump = Vec::new();
+        for key in self.keys("*").await? {
+            dump.extend_from_slice(key.as_bytes());
+            let kind = self.cli_output(["TYPE", &key]).await?;
+            let kind = String::from_utf8_lossy(&kind).trim().to_owned();
+            let (command, trailing) = match KeyRead::of(&kind) {
+                KeyRead::Command(command, trailing) => (command, trailing),
+                KeyRead::Vanished => continue,
+                KeyRead::Unreadable => {
+                    return Err(RedisUnavailable::UnreadableType { key, kind });
+                }
+            };
+            let mut full = vec![command, key.as_str()];
+            full.extend_from_slice(trailing);
+            dump.extend(self.cli_output(full).await?);
+        }
+        Ok(dump)
+    }
+
+    async fn cli_output<'a>(
+        &self,
+        arguments: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<u8>, RedisUnavailable> {
+        let mut command = vec![self.server.cli()];
+        command.extend(arguments);
+        let mut read = self.container.exec(ExecCommand::new(command)).await?;
+        Ok(read.stdout_to_vec().await?)
+    }
+
     /// How many entries the channel `direction` (`up` or `down`) of the call `call_id` holds now: zero for a
     /// channel that holds none.
     pub async fn stream_entries(
@@ -597,6 +671,49 @@ impl Redis {
             .await?;
         let stdout = counted.stdout_to_vec().await?;
         Ok(parse_number(&String::from_utf8_lossy(&stdout)).unwrap_or(0))
+    }
+
+    /// Removes the `nth` entry (from 0) of the channel `direction` of the call `call_id` from the Backend, as a
+    /// Backend that lost or trimmed it would, and answers whether there was one.
+    pub async fn drop_stream_entry(
+        &self,
+        call_id: &str,
+        direction: &str,
+        nth: usize,
+    ) -> Result<bool, RedisUnavailable> {
+        let keys = self.keys(&format!("*call:{call_id}:s:{direction}")).await?;
+        let [channel] = keys.as_slice() else {
+            return Ok(false);
+        };
+        let count = (nth + 1).to_string();
+        let mut listed = self
+            .container
+            .exec(ExecCommand::new([
+                self.server.cli(),
+                "XRANGE",
+                channel,
+                "-",
+                "+",
+                "COUNT",
+                &count,
+            ]))
+            .await?;
+        let stdout = listed.stdout_to_vec().await?;
+        let text = String::from_utf8_lossy(&stdout).into_owned();
+        let Some(id) = text
+            .lines()
+            .filter(|line| is_entry_id(line))
+            .nth(nth)
+            .map(str::to_owned)
+        else {
+            return Ok(false);
+        };
+        let mut deleted = self
+            .container
+            .exec(ExecCommand::new([self.server.cli(), "XDEL", channel, &id]))
+            .await?;
+        let stdout = deleted.stdout_to_vec().await?;
+        Ok(parse_number(&String::from_utf8_lossy(&stdout)) == Some(1))
     }
 
     async fn hget_text(&self, key: &str, field: &str) -> Result<String, RedisUnavailable> {
@@ -635,3 +752,18 @@ impl Redis {
             .collect())
     }
 }
+
+/// Whether `line` is the id of a stream entry as `XRANGE` prints it: milliseconds and a sequence, `1700000000000-0`.
+fn is_entry_id(line: &str) -> bool {
+    line.split_once('-')
+        .is_some_and(|(milliseconds, sequence)| {
+            !milliseconds.is_empty()
+                && !sequence.is_empty()
+                && milliseconds.bytes().all(|byte| byte.is_ascii_digit())
+                && sequence.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+#[cfg(test)]
+#[path = "redis_test.rs"]
+mod redis_test;

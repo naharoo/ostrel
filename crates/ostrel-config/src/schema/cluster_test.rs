@@ -122,7 +122,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             format!("{MINIMAL_CONFIG}node:\n  bogus: 1\n"),
-            "unknown field `bogus`, expected one of drain_timeout, stream_drain_grace, shutdown_grace",
+            "unknown field `bogus`, expected one of drain_timeout, stream_drain_grace, shutdown_grace, ready_grace",
         ),
         (
             with_backend("backend:\n  kind: memory\n  bogus: 1\n"),
@@ -158,7 +158,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_listener_lines("    http:\n      bogus: 1\n"),
-            "unknown field `bogus`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, cors",
+            "unknown field `bogus`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, max_event_streams_per_user, body_read_timeout, cors",
         ),
         (
             with_listener_lines(
@@ -168,7 +168,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             format!("{MINIMAL_CONFIG}control:\n  bogus: 1\n"),
-            "unknown field `bogus`, expected one of bind, public_url, ui, mcp, session",
+            "unknown field `bogus`, expected one of bind, public_url, ui, mcp, session, trusted_proxies",
         ),
         (
             format!("{MINIMAL_CONFIG}control:\n  ui:\n    bogus: 1\n"),
@@ -221,7 +221,7 @@ fn unknown_key_cases_from_defaults_to_metadata() -> Vec<(String, &'static str)> 
             format!(
                 "{MINIMAL_CONFIG}defaults:\n  op_policy:\n    group_selection:\n      bogus: 1\n"
             ),
-            "unknown field `bogus`, expected one of mode, preferred, target",
+            "unknown field `bogus`, expected one of mode, preferred, target, prefer_instance_labels, prefer_instance_wait",
         ),
         (
             format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    collect:\n      bogus: 1\n"),
@@ -296,7 +296,7 @@ fn unknown_key_cases_from_auth_to_quotas() -> Vec<(String, &'static str)> {
             format!(
                 "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        methods:\n          private_key_jwt:\n            jwks_uri: https://j\n            bogus: 1\n"
             ),
-            "unknown field `bogus`, expected one of jwks_uri",
+            "unknown field `bogus`, expected one of jwks, jwks_uri",
         ),
         (
             format!("{MINIMAL_CONFIG}auth:\n  user:\n    bogus: 1\n"),
@@ -330,7 +330,7 @@ fn unknown_key_cases_from_auth_to_quotas() -> Vec<(String, &'static str)> {
             format!(
                 "{MINIMAL_CONFIG}auth:\n  control:\n    cli:\n      issuer: corp\n      client_id: cli\n      bogus: 1\n"
             ),
-            "unknown field `bogus`, expected one of issuer, client_id, scopes",
+            "unknown field `bogus`, expected one of issuer, client_id, scopes, audience",
         ),
         (
             format!("{MINIMAL_CONFIG}auth:\n  authz:\n    bogus: 1\n"),

@@ -1,0 +1,10 @@
+{% extends "ui/shell.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<header class="page-head"><div class="page-head-row"><div class="page-titles"><h1>{{ title }}</h1></div></div></header>
+<div class="problem problem-forbidden" role="alert"><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg><div>
+<h2>You do not have access to this page</h2>
+<p>This page needs the <strong>{{ needs }}</strong> role, and you are signed in as <strong>{{ shell.subject }}</strong> with the <strong>{{ shell.role }}</strong> role.</p>
+<p class="problem-actions"><a class="btn btn-primary" href="/ui/"><span>Back to the overview</span></a></p>
+</div></div>
+{% endblock %}

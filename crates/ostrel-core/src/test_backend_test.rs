@@ -94,7 +94,10 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, layout_version());
     refuses!(backend, migrate(1));
     refuses!(backend, put_revision(write, Seq::ZERO));
-    refuses!(backend, delete_contract(&package, Seq::ZERO));
+    refuses!(
+        backend,
+        delete_contract(&package, Seq::ZERO, &BTreeSet::new())
+    );
     refuses!(backend, put_dek(WrappedDek::default()));
     refuses!(backend, dek(&DekId::generate()));
     refuses!(backend, audit(AuditFilter::default(), page()));
@@ -639,6 +642,7 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
 
 fn spec(group: &str, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
+        prefer: None,
         target: Target::Group {
             span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
@@ -973,12 +977,123 @@ async fn the_fake_answers_stale_to_a_failure_of_a_queued_attempt() {
 }
 
 #[tokio::test]
-async fn the_fake_refuses_a_failure_that_names_no_attempt() {
+async fn the_fake_answers_stale_to_a_failure_of_an_attempt_that_is_not_live() {
     let backend = FakeBackend::new(backend_clock());
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
 
-    let refused = backend
+    let answered = backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Attempt(AttemptRef {
+                call_id: call.call_id,
+                ..attempt_ref()
+            }),
+            next: Next::Final,
+        })
+        .await;
+
+    assert_eq!(answered.unwrap(), Transition::Stale);
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+async fn claimed_unicast(backend: &FakeBackend) -> (NewCall, AttemptRef) {
+    let (call, registration) = queued(backend, "eu").await;
+    backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            4,
+        ))
+        .await
+        .unwrap();
+    let attempt = AttemptRef {
+        call_id: call.call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    (call, attempt)
+}
+
+fn failing(outcome: Outcome, target: ResolveTarget) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail { outcome },
+        target,
+        next: Next::Final,
+    }
+}
+
+#[tokio::test]
+async fn the_fake_ends_a_live_attempt_and_its_call_with_a_failure_that_names_the_attempt() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = claimed_unicast(&backend).await;
+
+    let ended = backend
+        .resolve(failing(no_responders(), ResolveTarget::Attempt(attempt)))
+        .await;
+
+    assert!(matches!(ended, Ok(Transition::Applied(_))), "{ended:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
+    assert_eq!(
+        backend
+            .outcome_of(&call.call_id)
+            .map(|outcome| outcome.code()),
+        Some(no_responders().code())
+    );
+    assert_eq!(
+        backend
+            .attempt_of(&call.call_id)
+            .map(|attempt| attempt.ended_at.is_some()),
+        Some(true),
+        "the attempt ended with its call"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_does_not_complete_a_call_with_a_live_attempt_on_a_failure_that_names_the_call() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = claimed_unicast(&backend).await;
+
+    let answered = backend
+        .resolve(failing(no_responders(), ResolveTarget::Call(call.call_id)))
+        .await;
+
+    assert!(
+        matches!(answered, Ok(Transition::Applied(_))),
+        "{answered:?}"
+    );
+    assert_eq!(
+        backend.state_of(&call.call_id),
+        Some(CallState::Running),
+        "the call waits for its attempt, which is live"
+    );
+    assert_eq!(backend.outcome_of(&call.call_id), None);
+    assert_eq!(
+        backend
+            .attempt_of(&call.call_id)
+            .map(|attempt| attempt.stopping.is_some()),
+        Some(true),
+        "the live attempt is told to stop"
+    );
+
+    let ended = backend
+        .resolve(failing(no_responders(), ResolveTarget::Attempt(attempt)))
+        .await;
+
+    assert!(matches!(ended, Ok(Transition::Applied(_))), "{ended:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
+}
+
+#[tokio::test]
+async fn the_fake_ends_a_call_with_a_failure_that_names_the_call() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    let ended = backend
         .resolve(Resolve {
             reason: ResolveReason::Fail {
                 outcome: no_responders(),
@@ -988,11 +1103,9 @@ async fn the_fake_refuses_a_failure_that_names_no_attempt() {
         })
         .await;
 
-    assert!(
-        matches!(refused, Err(BackendError::Internal { .. })),
-        "{refused:?}"
-    );
-    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+    assert!(matches!(ended, Ok(Transition::Applied(_))), "{ended:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
+    assert_eq!(backend.outcome_of(&call.call_id), Some(no_responders()));
 }
 
 fn call_of(client_id: &str, tenant: &str) -> NewCall {
@@ -2192,6 +2305,7 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
             progress_interval: None,
             attempt_deadline: None,
             attempt_span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN,),
+            encrypt_payloads: false,
         }]
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
@@ -7064,6 +7178,7 @@ fn text_item(seq: u64, text: &'static str) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: Bytes::from_static(text.as_bytes()),
+        charged: u64::try_from(text.len()).expect("a test payload fits"),
     }
 }
 
@@ -7425,7 +7540,10 @@ async fn the_fake_interrupts_a_running_stream_by_stopping_its_attempt_with_the_o
 
     assert!(matches!(
         backend
-            .resolve(stream_end_of(ResolveReason::StreamInterrupted, &call))
+            .resolve(stream_end_of(
+                ResolveReason::StreamInterrupted { detail_code: None },
+                &call
+            ))
             .await
             .unwrap(),
         Transition::Applied(_)
@@ -7470,7 +7588,10 @@ async fn the_fake_refuses_to_end_a_call_that_is_not_a_stream() {
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
 
-    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+    for reason in [
+        ResolveReason::StreamInterrupted { detail_code: None },
+        ResolveReason::StreamIdle,
+    ] {
         assert!(
             matches!(
                 backend.resolve(stream_end_of(reason, &call)).await,
@@ -7700,4 +7821,90 @@ async fn the_fake_answers_the_counts_it_was_given_and_fails_each_sampling_method
         Err(BackendError::NotExecuted { .. })
     ));
     assert_eq!(backend.cluster_counts().await.unwrap(), counts);
+}
+
+/// A call queued in `group` that prefers `wanted`, and a registration of the group that carries `own`.
+async fn queued_preferring(
+    backend: &FakeBackend,
+    group: &str,
+    wanted: &[(&str, &str)],
+    own: &[(&str, &str)],
+) -> (NewCall, Registration) {
+    let registration = Registration {
+        labels: own
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        ..registration(RegId::generate(), &session_id(), group, vec![create()], 4)
+    };
+    backend.register(registration.clone()).await.unwrap();
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                prefer: Some(ostrel_backend::types::InstancePreference {
+                    labels: wanted
+                        .iter()
+                        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                        .collect(),
+                    wait: Duration::from_secs(3),
+                }),
+                ..spec(group, call.deadline)
+            },
+        )
+        .await
+        .unwrap();
+    (call, registration)
+}
+
+#[tokio::test]
+async fn the_fake_keeps_a_preferring_invocation_from_a_registration_without_the_labels_for_the_wait_and_says_it_passed_over()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, elsewhere) =
+        queued_preferring(&backend, "eu", &[("zone", "b")], &[("zone", "a")]).await;
+    let claim_of = |id: &str| claim(elsewhere.reg_id, &elsewhere.session_id, id, 4);
+
+    let at_once = backend.claim_invocations(claim_of("c-1")).await.unwrap();
+    clock
+        .advance(Duration::from_secs(3) - Duration::from_micros(1))
+        .unwrap();
+    let just_before = backend.claim_invocations(claim_of("c-2")).await.unwrap();
+    clock.advance(Duration::from_micros(1)).unwrap();
+    let after = backend.claim_invocations(claim_of("c-3")).await.unwrap();
+
+    assert_eq!(
+        (
+            at_once.invocations.len(),
+            at_once.passed_over,
+            just_before.invocations.len(),
+            just_before.passed_over,
+            after.invocations.len(),
+            after.passed_over,
+        ),
+        (0, true, 0, true, 1, false)
+    );
+    assert_eq!(after.invocations[0].attempt_ref.call_id, call.call_id);
+}
+
+#[tokio::test]
+async fn the_fake_gives_a_preferring_invocation_at_once_to_a_registration_with_the_labels() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_call, matching) = queued_preferring(
+        &backend,
+        "eu",
+        &[("zone", "b")],
+        &[("zone", "b"), ("extra", "x")],
+    )
+    .await;
+
+    let claimed = backend
+        .claim_invocations(claim(matching.reg_id, &matching.session_id, "c-1", 4))
+        .await
+        .unwrap();
+
+    assert_eq!((claimed.invocations.len(), claimed.passed_over), (1, false));
 }

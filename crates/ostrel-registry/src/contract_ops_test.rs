@@ -332,3 +332,46 @@ fn options_error_messages_name_where_the_problem_is() {
         "a.v1.S/M#ostrel.op.retry.9: the field is unknown to Ostrel's ostrel/options.proto"
     );
 }
+
+#[test]
+fn a_cluster_default_of_retry_attempts_reaches_a_unary_op_and_never_a_streaming_one() {
+    let pool = orders_pool(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+  rpc Watch(M) returns (stream M);
+  rpc Upload(stream M) returns (M);
+  rpc Chat(stream M) returns (stream M);
+}
+",
+    );
+    let policy = ClusterPolicy::new(
+        &OpPolicyDefaults {
+            retry: ostrel_config::RetryDefaults {
+                max_attempts: Some(3),
+                ..Default::default()
+            },
+            ..OpPolicyDefaults::default()
+        },
+        &AuthzDefaults::default(),
+        &[],
+        &CapsConfig::default(),
+    )
+    .expect("the cluster policy is valid");
+
+    let ops = read_contract_ops(&pool, &package(), &policy);
+
+    assert_eq!(
+        ops.ops
+            .iter()
+            .map(|op| (op.id().to_string(), op.policy().retry.max_attempts.value))
+            .collect::<Vec<_>>(),
+        [
+            ("acme.orders.v1.Orders/Create".to_owned(), 3),
+            ("acme.orders.v1.Orders/Watch".to_owned(), 1),
+            ("acme.orders.v1.Orders/Upload".to_owned(), 1),
+            ("acme.orders.v1.Orders/Chat".to_owned(), 1),
+        ]
+    );
+}

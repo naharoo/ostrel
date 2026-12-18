@@ -312,6 +312,7 @@ async fn running_with_trace(world: &World, traceparent: &str) -> AttemptRef {
         .dispatch(
             &call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Group {
                     span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Unicast,
@@ -952,6 +953,7 @@ async fn a_resolution_is_counted_under_the_pattern_and_the_group_its_move_names(
         .dispatch(
             &call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Group {
                     span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Unicast,
@@ -1026,6 +1028,7 @@ async fn each_branch_of_a_broadcast_is_counted_under_its_own_group() {
         .dispatch(
             &call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Broadcast {
                     branches: [eu.clone(), us.clone()]
                         .into_iter()
@@ -1509,6 +1512,7 @@ async fn dispatched_to(
         .dispatch(
             call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Group {
                     span_id: span_of(span),
                     branch: Branch::Unicast,
@@ -1588,6 +1592,7 @@ async fn a_broadcast_has_an_attempt_span_per_branch_under_the_one_call_span_that
         .dispatch(
             &call_id,
             DispatchSpec {
+                prefer: None,
                 target: Target::Broadcast {
                     branches: [(&eu, 0x21), (&us, 0x22)]
                         .into_iter()

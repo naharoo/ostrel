@@ -25,6 +25,7 @@ fn invocation() -> Invocation {
         progress_interval: None,
         attempt_deadline: None,
         attempt_span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        encrypt_payloads: false,
     }
 }
 
@@ -151,4 +152,51 @@ fn a_claim_sent_again_replays_the_first_invocations() {
         replays.replay(&request, ts(1)),
         Ok(Some(Claimed::complete(invocations)))
     );
+}
+
+#[test]
+fn every_claim_past_the_window_is_forgotten_by_the_next_replay_and_none_inside_it() {
+    let mut replays = ClaimReplaysState::default();
+    for (number, at) in [(1, 0), (2, 10), (3, 20)] {
+        let request = claim_request(
+            &registration("s1", "default", &[create()]),
+            &format!("claim-{number}"),
+            2,
+        );
+        replays.remember(request, Claimed::complete(vec![invocation()]), ts(at));
+    }
+    let other = claim_request(&registration("s1", "default", &[create()]), "other", 2);
+
+    assert_eq!(replays.replay(&other, ts(window_micros() + 9)), Ok(None));
+    assert_eq!(
+        replays.remembered(),
+        2,
+        "the claim made at 0 is forgotten, the ones made at 10 and 20 are not"
+    );
+    assert_eq!(replays.replay(&other, ts(window_micros() + 21)), Ok(None));
+    assert_eq!(replays.remembered(), 0);
+}
+
+#[test]
+fn a_claim_id_remembered_again_later_lives_its_own_window_and_not_the_first() {
+    let mut replays = ClaimReplaysState::default();
+    let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
+    let invocations = vec![invocation()];
+    replays.remember(
+        request.clone(),
+        Claimed::complete(invocations.clone()),
+        ts(0),
+    );
+    replays.remember(
+        request.clone(),
+        Claimed::complete(invocations.clone()),
+        ts(1_000),
+    );
+
+    assert_eq!(
+        replays.replay(&request, ts(window_micros() + 500)),
+        Ok(Some(Claimed::complete(invocations))),
+        "the first remembering is past its window and the second is not"
+    );
+    assert_eq!(replays.remembered(), 1);
 }

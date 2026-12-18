@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 
 use ostrel_proto::identifiers::{ContractPackage, OpId};
 use ostrel_proto::ostrel::OpOptions;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::prost::DecodeError;
 use prost_reflect::{DescriptorPool, MessageDescriptor, MethodDescriptor, ServiceDescriptor};
 
 use crate::contract_descriptor::{
-    ElementPath, read_op_options, read_service_defaults, unknown_op_option_fields,
-    unknown_service_default_fields,
+    ElementPath, exchange_pattern, read_op_options, read_service_defaults,
+    unknown_op_option_fields, unknown_service_default_fields,
 };
 use crate::op_policy::{ClusterPolicy, EffectiveOpPolicy, InvalidOptions, SourceLayer};
 use crate::schema_validation::{PayloadSchema, ValidateRuleError, ValidateRuleErrors};
@@ -184,6 +185,13 @@ impl OpReader<'_> {
             (Some(defaults), Some(options)) => self
                 .policy
                 .resolve(&id, Some(defaults), Some(options))
+                .map(|policy| {
+                    if exchange_pattern(&method) == ExchangePattern::RequestResponse {
+                        policy
+                    } else {
+                        policy.for_a_stream()
+                    }
+                })
                 .inspect_err(|source| {
                     errors.push(OptionsError::Invalid {
                         op: id.clone(),

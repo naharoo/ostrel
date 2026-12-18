@@ -7,7 +7,7 @@ use super::roles::{ControlRoleError, ControlRoleRules};
 use super::{ControlPrincipal, ControlRole};
 use crate::cel::{AttributeValue, Attributes, CelCompiler};
 use crate::client::JwksCache;
-use crate::token_issuers::{BearerToken, IssuedTokenError, TokenIssuers};
+use crate::token_issuers::{BearerToken, IdToken, IssuedTokenError, TokenIssuers};
 
 /// The attribute naming a control principal.
 const SUBJECT_ATTRIBUTE: &str = "subject";
@@ -80,13 +80,56 @@ impl ControlAuth {
         now: SystemTime,
     ) -> Result<ControlPrincipal, ControlAuthError> {
         let Who::Issuers { issuers, roles } = &self.who else {
-            return Ok(ControlPrincipal {
-                subject: OPEN_SUBJECT.to_owned(),
-                control: Attributes::default(),
-                role: ControlRole::Admin,
-            });
+            return Ok(Self::open_principal());
         };
         let control = issuers.verify(token, now).await?;
+        Self::principal(roles, control, now)
+    }
+
+    /// The principal a session of stored `control` attributes is now: the roles are evaluated again, so a change
+    /// of `auth.control.roles` reaches a session that began before it.
+    pub fn principal_of(
+        &self,
+        control: &Attributes,
+        now: SystemTime,
+    ) -> Result<ControlPrincipal, ControlAuthError> {
+        let Who::Issuers { roles, .. } = &self.who else {
+            return Ok(Self::open_principal());
+        };
+        Self::principal(roles, control.clone(), now)
+    }
+
+    /// Verifies the ID token of a UI login, issued by the control issuer named `issuer_name` to `audience`.
+    pub async fn verify_id_token(
+        &self,
+        issuer_name: &str,
+        token: &BearerToken,
+        audience: &str,
+        now: SystemTime,
+    ) -> Result<IdToken, ControlAuthError> {
+        let Who::Issuers { issuers, .. } = &self.who else {
+            return Err(ControlAuthError::Token(IssuedTokenError::UnknownIssuer {
+                issuer: issuer_name.to_owned(),
+            }));
+        };
+        Ok(issuers
+            .verify_id_token(issuer_name, token, audience, now)
+            .await?)
+    }
+
+    fn open_principal() -> ControlPrincipal {
+        ControlPrincipal {
+            subject: OPEN_SUBJECT.to_owned(),
+            control: Attributes::default(),
+            role: ControlRole::Admin,
+        }
+    }
+
+    fn principal(
+        roles: &ControlRoleRules,
+        control: Attributes,
+        now: SystemTime,
+    ) -> Result<ControlPrincipal, ControlAuthError> {
         let Some(AttributeValue::String(subject)) = control.get(SUBJECT_ATTRIBUTE).cloned() else {
             return Err(ControlAuthError::MissingSubject);
         };

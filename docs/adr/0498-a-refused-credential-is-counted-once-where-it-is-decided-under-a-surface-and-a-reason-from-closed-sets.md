@@ -1,6 +1,6 @@
 # 0498. A refused credential is counted once, where it is decided, under a surface and a reason from closed sets
 
-- Status: Accepted. Amended by [0509](0509-a-user-token-the-admission-refuses-is-counted-where-the-admission-decides-it-and-a-request-is-counted-once-because-it-ends-at-its-first-refusal.md), [0510](0510-an-issuer-whose-keys-cannot-be-had-is-the-reason-keys-unavailable-and-the-reasons-of-a-client-assertion-are-matched-exhaustively.md)
+- Status: Accepted. Amended by [0509](0509-a-user-token-the-admission-refuses-is-counted-where-the-admission-decides-it-and-a-request-is-counted-once-because-it-ends-at-its-first-refusal.md), [0510](0510-an-issuer-whose-keys-cannot-be-had-is-the-reason-keys-unavailable-and-the-reasons-of-a-client-assertion-are-matched-exhaustively.md), [0587](0587-an-assertion-refused-for-a-full-replay-cache-is-counted-under-the-reason-assertion-cache-full.md)
 - Date: 2026-12-15
 
 ## Context

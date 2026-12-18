@@ -132,6 +132,7 @@ fn a_client_with_no_way_to_authenticate_is_refused() {
             secret: None,
             secret_hash: None,
             federated: false,
+            public_key: None,
             labels: Vec::new(),
         }],
         ..ConfigOptions::default()
@@ -1189,5 +1190,130 @@ fn a_client_with_labels_carries_them_in_its_registry_entry() {
     assert!(
         yaml.contains("      - id: e2e-labelled\n        labels:\n          tenant: 'acme'\n"),
         "{yaml}"
+    );
+}
+
+#[test]
+fn a_client_with_a_public_key_authenticates_with_private_key_jwt_and_its_entry_carries_the_inline_jwks()
+ {
+    let (private, public) = client_key_pair();
+    let options = ConfigOptions {
+        clients: vec![ClientSpec::with_public_key("e2e-signer", public.clone())],
+        ..ConfigOptions::default()
+    };
+
+    let yaml = options.client_lines("KEYS");
+
+    assert_eq!(options.validate(&Timing::default()), Ok(()));
+    assert!(
+        yaml.contains(&format!(
+            "      - id: e2e-signer\n        methods:\n          private_key_jwt:\n            jwks: {}\n",
+            json!({"keys": [public]})
+        )),
+        "{yaml}"
+    );
+    assert!(!yaml.contains("client_secret"), "{yaml}");
+    assert!(
+        !yaml.contains(&json!(private_member(&private)).to_string()),
+        "the private member of the key is in the config: {yaml}"
+    );
+}
+
+fn private_member(private: &str) -> String {
+    let jwk: Value = serde_json::from_str(private).expect("a JWK");
+    jwk["d"].as_str().expect("a private key has a d").to_owned()
+}
+
+#[test]
+fn the_key_pair_of_a_client_is_one_key_whose_public_half_holds_no_private_member() {
+    let (private, public) = client_key_pair();
+    let private: Value = serde_json::from_str(&private).expect("a JWK");
+
+    assert!(private["d"].is_string());
+    assert!(public["d"].is_null());
+    for member in ["kty", "crv", "x", "y", "kid"] {
+        assert_eq!(private[member], public[member], "{member}");
+    }
+}
+
+#[test]
+fn a_rendered_config_with_a_private_key_jwt_client_loads() {
+    let (_private, public) = client_key_pair();
+    let options = ConfigOptions {
+        clients: vec![ClientSpec::with_public_key("e2e-signer", public)],
+        ..ConfigOptions::default()
+    };
+
+    let loaded = rendered(options, Timing::default());
+
+    let clients = loaded.auth.client.expect("the client section").clients;
+    assert_eq!(clients.len(), 1);
+    assert!(clients[0].methods.private_key_jwt.is_some());
+    assert!(clients[0].methods.client_secret.is_none());
+}
+
+#[test]
+fn the_token_endpoint_a_scenario_names_is_the_one_the_config_names() {
+    let options = ConfigOptions {
+        token_endpoint: Some("http://127.0.0.1:17009/oauth2/token".to_owned()),
+        ..ConfigOptions::default()
+    };
+
+    let yaml = options.client_lines("KEYS");
+
+    assert!(
+        yaml.contains("    token_endpoint: http://127.0.0.1:17009/oauth2/token\n"),
+        "{yaml}"
+    );
+}
+
+#[test]
+fn with_no_token_endpoint_named_the_config_names_none() {
+    assert!(
+        !ConfigOptions::default()
+            .client_lines("KEYS")
+            .contains("token_endpoint")
+    );
+}
+
+#[test]
+fn the_encryption_a_scenario_asks_for_is_the_op_policy_default_of_the_config() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        encrypt_payloads: true,
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.encrypt_payloads, None);
+    assert_eq!(set.encrypt_payloads, Some(true));
+}
+
+#[test]
+fn the_instance_preference_a_scenario_sets_is_the_group_selection_default_of_the_config() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        instance_preference: Some(InstancePreferenceOption {
+            labels: vec![("zone".to_owned(), "b".to_owned())],
+            wait: Duration::from_secs(2),
+        }),
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.group_selection.prefer_instance_labels.len(), 0);
+    assert_eq!(
+        set.group_selection.prefer_instance_labels,
+        std::collections::BTreeMap::from([("zone".to_owned(), "b".to_owned())])
+    );
+    assert_eq!(
+        set.group_selection.prefer_instance_wait,
+        Some(ConfigDuration::from_secs(2))
     );
 }

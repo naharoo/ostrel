@@ -7,6 +7,7 @@ mod call_resource;
 pub mod cors;
 pub mod edge;
 mod event_link;
+mod event_streams;
 pub mod http_calls;
 pub mod negotiation;
 pub mod oauth;

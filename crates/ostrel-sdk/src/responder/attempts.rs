@@ -58,8 +58,9 @@ enum Delivery {
     Due,
     /// Sent, and not acknowledged yet.
     Awaiting,
-    /// The node asked for it again, which the next heartbeat does.
-    Retry,
+    /// The node asked for it again: it is sent again when its backoff ends, which the heartbeat does not
+    /// shorten.
+    Retry { due: Moment },
 }
 
 #[derive(Debug)]
@@ -86,6 +87,8 @@ struct Attempt {
     cancel_asked: bool,
     /// The channels of a streaming attempt.
     port: Option<Arc<Port>>,
+    /// How many times the node asked for the result again since it was first sent, or since the Session began.
+    resends: u32,
 }
 
 pub(crate) struct Attempts {
@@ -94,6 +97,8 @@ pub(crate) struct Attempts {
     by_task: HashMap<Id, AttemptRef>,
     progress_wake: Arc<Notify>,
     time: Time,
+    /// The longest a result the node asked for again waits to be sent.
+    resend_cap: Duration,
 }
 
 fn stop_with(stop: &watch::Sender<Option<Cancelled>>, why: Cancelled) {
@@ -153,6 +158,7 @@ impl Attempts {
             by_task: HashMap::new(),
             progress_wake: Arc::new(Notify::new()),
             time,
+            resend_cap: Duration::from_secs(10),
         }
     }
 
@@ -180,6 +186,7 @@ impl Attempts {
             state,
             cancel_asked: false,
             port: None,
+            resends: 0,
         }
     }
 
@@ -442,13 +449,19 @@ impl Attempts {
     pub(crate) fn acknowledged(&mut self, attempt: &AttemptRef, ack: Ack) -> Acknowledged {
         let Some(Attempt {
             state: State::Reported { delivery, .. },
+            resends,
             ..
         }) = self.running.get_mut(attempt)
         else {
             return Acknowledged::Unknown;
         };
         if !ack.accepted && ack.retry {
-            *delivery = Delivery::Retry;
+            let wait = resend_backoff(*resends, self.resend_cap);
+            let now = self.time.now();
+            *delivery = Delivery::Retry {
+                due: now.checked_add(wait).unwrap_or(now),
+            };
+            *resends = resends.saturating_add(1);
             return Acknowledged::SendAgain;
         }
         self.running.remove(attempt);
@@ -459,11 +472,34 @@ impl Attempts {
         }
     }
 
-    /// Makes due the results the node asked for again.
-    pub(crate) fn retry_due(&mut self) {
+    /// Keeps the backoff of a result the node asks for again within `cap`, which is the interval of the Session's
+    /// heartbeat.
+    pub(crate) fn resend_within(&mut self, cap: Duration) {
+        self.resend_cap = cap;
+    }
+
+    /// When the earliest result the node asked for again is due.
+    pub(crate) fn next_retry_due(&self) -> Option<Moment> {
+        self.running
+            .values()
+            .filter_map(|entry| match &entry.state {
+                State::Reported {
+                    delivery: Delivery::Retry { due },
+                    ..
+                } => Some(*due),
+                State::Running | State::Held | State::Reported { .. } => None,
+            })
+            .min()
+    }
+
+    /// Makes due the results the node asked for again whose backoff has passed at `now`.
+    pub(crate) fn retry_due(&mut self, now: Moment) {
         for entry in self.running.values_mut() {
-            if let State::Reported { delivery, .. } = &mut entry.state
-                && matches!(delivery, Delivery::Retry)
+            if let State::Reported {
+                delivery: delivery @ Delivery::Retry { .. },
+                ..
+            } = &mut entry.state
+                && matches!(delivery, Delivery::Retry { due } if *due <= now)
             {
                 *delivery = Delivery::Due;
             }
@@ -475,6 +511,7 @@ impl Attempts {
         for entry in self.running.values_mut() {
             if let State::Reported { delivery, .. } = &mut entry.state {
                 *delivery = Delivery::Due;
+                entry.resends = 0;
             }
         }
     }
@@ -570,6 +607,17 @@ impl Attempts {
             })
             .min()
     }
+}
+
+/// The shortest a result the node asked for again waits.
+const RESEND_FLOOR: Duration = Duration::from_millis(100);
+
+/// How long a result the node has asked for again `resends` times waits to be sent again: the floor, doubled each
+/// time, never longer than `cap`, the interval of the Session's heartbeat.
+fn resend_backoff(resends: u32, cap: Duration) -> Duration {
+    RESEND_FLOOR
+        .saturating_mul(2_u32.saturating_pow(resends.min(20)))
+        .min(cap)
 }
 
 /// The order attempts are listed in, so a frame never depends on a hash.

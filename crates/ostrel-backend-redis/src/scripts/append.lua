@@ -1,4 +1,5 @@
 local call_id, direction, kind, seq, payload = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4]), ARGV[5]
+local charged = tonumber(ARGV[6])
 local now = backend_now()
 local served, refusal = stream_call(call_id, direction, now)
 if not served then
@@ -30,7 +31,7 @@ if seq ~= last + 1 then
 end
 local size = 0
 if kind == 'item' then
-  size = #payload
+  size = charged
   if seq > granted_seq or bytes + size > granted_bytes then
     return {'no_credit'}
   end
@@ -44,7 +45,7 @@ if served.idle and served.claimed then
 end
 local id = '0-' .. digits(seq)
 if kind == 'item' then
-  redis.call('XADD', keys.stream(call_id, direction), id, 'p', payload)
+  redis.call('XADD', keys.stream(call_id, direction), id, 'p', payload, 'c', digits(charged))
   redis.call('HSET', call, stream_field(direction, 'last'), digits(seq), stream_field(direction, 'tail'), tail,
     stream_field(direction, 'bytes'), digits(bytes + size))
 else

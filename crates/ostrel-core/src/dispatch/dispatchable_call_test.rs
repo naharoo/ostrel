@@ -4,7 +4,8 @@ use std::time::Duration;
 use std::collections::BTreeMap;
 
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CallState, GroupLimits, GroupLimitsError, SessionId,
+    AttemptRecord, BranchRecord, CallState, GroupLimits, GroupLimitsError, InstancePreference,
+    SessionId,
 };
 use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupNameError, NodeId, OpIdError, RegId,
@@ -28,6 +29,7 @@ fn deadline() -> Ts {
 
 fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
     AdmittedCall {
+        prefer: None,
         plan: DispatchPlan::Unicast,
         call_id,
         op: CREATE.parse().expect("the test op id is valid"),
@@ -46,6 +48,8 @@ fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     }
 }
 
@@ -55,6 +59,8 @@ fn snapshot(mode: Mode, wait_for_responder_ms: u64) -> PolicySnapshot {
         timeout_ms: 30_000,
         wait_for_responder_ms,
         group_selection: Some(policy_snapshot::GroupSelection {
+            prefer_instance_labels: std::collections::HashMap::new(),
+            prefer_instance_wait_ms: 0,
             mode: mode.into(),
             preferred: Vec::new(),
             target: None,
@@ -639,4 +645,66 @@ fn a_record_whose_group_limits_cannot_be_enforced_is_refused() {
             error: GroupLimitsError::ZeroDefault,
         })
     );
+}
+
+#[test]
+fn the_record_of_a_unicast_call_that_prefers_labels_dispatches_with_the_preference_and_a_branch_never_does()
+ {
+    let call_id = CallId::generate();
+    let mut preferring = snapshot(Mode::Any, 0);
+    preferring.group_selection = Some(policy_snapshot::GroupSelection {
+        prefer_instance_labels: std::collections::HashMap::from([(
+            "zone".to_owned(),
+            "b".to_owned(),
+        )]),
+        prefer_instance_wait_ms: 3000,
+        ..preferring
+            .group_selection
+            .expect("the snapshot has a selection")
+    });
+    let stored = record(call_id, Some(preferring.clone()));
+    let unmentioned = record(call_id, Some(snapshot(Mode::Any, 0)));
+
+    let call = DispatchableCall::of_record(call_id, &stored).expect("dispatchable");
+    let plain = DispatchableCall::of_record(call_id, &unmentioned).expect("dispatchable");
+
+    assert_eq!(
+        call.prefer(),
+        Some(&InstancePreference {
+            labels: BTreeMap::from([("zone".to_owned(), "b".to_owned())]),
+            wait: Duration::from_secs(3),
+        })
+    );
+    assert_eq!(plain.prefer(), None);
+
+    let mut broadcast = two_branches_of_different_sessions(false);
+    broadcast.init.policy = Some(PolicySnapshot {
+        group_selection: preferring.group_selection,
+        ..broadcast.init.policy.expect("the record has a policy")
+    });
+    let branch = Branch::Group("east".parse().expect("the test group name is valid"));
+    let retried = DispatchableCall::of_branch(CallId::generate(), &broadcast, &branch)
+        .expect("the branch is dispatchable");
+    assert_eq!(
+        retried.prefer(),
+        None,
+        "a branch of a Broadcast takes no preference"
+    );
+}
+
+#[test]
+fn an_admitted_call_dispatches_with_the_preference_it_was_admitted_with() {
+    let call_id = CallId::generate();
+    let preference = InstancePreference {
+        labels: BTreeMap::from([("zone".to_owned(), "b".to_owned())]),
+        wait: Duration::from_secs(3),
+    };
+    let admitted = AdmittedCall {
+        prefer: Some(preference.clone()),
+        ..admitted(call_id, Duration::ZERO)
+    };
+
+    let call = DispatchableCall::admitted(&admitted).expect("dispatchable");
+
+    assert_eq!(call.prefer(), Some(&preference));
 }

@@ -16,11 +16,11 @@ use crate::admin_api::test_support::{
 const PACKAGE: &str = "acme.orders.v1";
 const PATH: &str = "/api/v1/contracts/acme.orders.v1/revisions";
 
-fn number(number: u32) -> RevisionNumber {
+pub(crate) fn number(number: u32) -> RevisionNumber {
     RevisionNumber::try_from(number).unwrap()
 }
 
-fn meta(revision: u32, forced: bool) -> RevisionMeta {
+pub(crate) fn meta(revision: u32, forced: bool) -> RevisionMeta {
     RevisionMeta {
         package: PACKAGE.parse().unwrap(),
         revision: number(revision),
@@ -32,7 +32,7 @@ fn meta(revision: u32, forced: bool) -> RevisionMeta {
     }
 }
 
-fn view() -> ContractView {
+pub(crate) fn view() -> ContractView {
     ContractView {
         package: PACKAGE.parse().unwrap(),
         revision: number(2),
@@ -40,6 +40,7 @@ fn view() -> ContractView {
         pushed_by: "orders-team".to_owned(),
         pushed_at: Ts::try_from(1_800_000_000_000_000).unwrap(),
         forced: false,
+        proto: None,
         ops: vec![ContractOp {
             id: "acme.orders.v1.Orders/Create".parse().unwrap(),
             pattern: ExchangePattern::RequestResponse,
@@ -304,4 +305,27 @@ async fn the_change_summary_of_a_revision_is_found_nowhere_in_the_history() {
 
     assert_eq!(status, StatusCode::OK);
     assert!(!body.to_string().contains("secret summary"), "{body}");
+}
+
+#[tokio::test]
+async fn the_detail_of_a_revision_carries_the_source_of_that_revision_when_it_has_one() {
+    let (app, _queries) = revision(|| {
+        Ok(Some(ContractView {
+            proto: Some("syntax = \"proto3\";\n\npackage acme.orders.v1;\n".to_owned()),
+            ..view()
+        }))
+    });
+
+    let (status, body) = get_json(
+        app,
+        "/api/v1/contracts/acme.orders.v1/revisions/2",
+        &viewer_token(),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["proto"],
+        "syntax = \"proto3\";\n\npackage acme.orders.v1;\n"
+    );
 }

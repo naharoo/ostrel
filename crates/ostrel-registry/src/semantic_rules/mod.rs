@@ -4,9 +4,11 @@
 mod broadcast;
 mod declared_errors;
 mod delivery;
+mod encryption_without_provider;
 mod group_selection;
 mod idempotency;
 mod key_field;
+mod op_names;
 mod quota_anonymous;
 mod quota_clash;
 mod quotas;
@@ -124,6 +126,10 @@ impl<'a> SemanticRules<'a> {
         found.extend(quotas::violations(op));
         found.extend(token_forward::violations(op, self.listeners));
         found.extend(token_unencrypted::violations(op, self.payload_encryption));
+        found.extend(encryption_without_provider::violations(
+            op,
+            self.payload_encryption,
+        ));
         found.extend(quota_anonymous::violations(
             op,
             self.listeners,
@@ -131,6 +137,7 @@ impl<'a> SemanticRules<'a> {
             self.anonymous_tenant,
         ));
         found.extend(quota_clash::violations(op, self.cluster_quotas));
+        found.extend(op_names::violations(op));
         found.sort_by_key(|violation| violation.rule);
         found
     }

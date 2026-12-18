@@ -36,6 +36,7 @@ struct ClientsPage {
 fn method_name(method: ClientAuthMethod) -> String {
     match method {
         ClientAuthMethod::ClientSecret => "client_secret".to_owned(),
+        ClientAuthMethod::PrivateKeyJwt => "private_key_jwt".to_owned(),
         ClientAuthMethod::Federation { entry } => format!("federation:{entry}"),
     }
 }

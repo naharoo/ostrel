@@ -1,12 +1,13 @@
 //! What a handler is told about the invocation it serves, and the one thing it tells back while it runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId};
+use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::sync::{Notify, watch};
 
 use crate::codes::OutcomeCode;
@@ -24,6 +25,8 @@ pub(crate) struct CallDetails {
     pub(crate) deadline: SystemTime,
     pub(crate) attempt_deadline: Option<SystemTime>,
     pub(crate) declared_errors: Vec<String>,
+    pub(crate) request_type: String,
+    pub(crate) response_type: String,
     pub(crate) idempotency_key: Option<String>,
     pub(crate) metadata: BTreeMap<String, String>,
     pub(crate) client: Identity,
@@ -44,12 +47,12 @@ impl Identity {
     pub(crate) fn new(
         id: String,
         labels: BTreeMap<String, String>,
-        attributes: Option<prost_types::Struct>,
+        attributes: HashMap<String, wire::AttributeValue>,
     ) -> Self {
         Self {
             id,
             labels,
-            attributes: attributes.map(Attributes::of),
+            attributes: (!attributes.is_empty()).then(|| Attributes::of(attributes)),
         }
     }
 
@@ -249,6 +252,17 @@ impl Ctx {
     /// The fully-qualified protobuf names of the errors the op declares, in the order the contract lists them.
     pub fn declared_errors(&self) -> &[String] {
         &self.details.declared_errors
+    }
+
+    /// The fully-qualified protobuf name of the op's request message, as the node read it from the revision the
+    /// call was admitted under; empty where the node could not read it.
+    pub fn request_type(&self) -> &str {
+        &self.details.request_type
+    }
+
+    /// The fully-qualified protobuf name of the op's response message, empty where the node could not read it.
+    pub fn response_type(&self) -> &str {
+        &self.details.response_type
     }
 
     pub fn client(&self) -> &Identity {

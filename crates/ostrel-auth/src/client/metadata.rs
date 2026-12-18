@@ -10,6 +10,19 @@ pub const AUTHORIZATION_SERVER_METADATA_PATH: &str = "/.well-known/oauth-authori
 pub const OPENID_CONFIGURATION_PATH: &str = "/.well-known/openid-configuration";
 pub const JWKS_PATH: &str = "/.well-known/jwks.json";
 
+/// The URL of the token endpoint as a listener bound to `host` and `port` serves it: what a client that addresses
+/// the listener by its bind address posts to. A listener bound to a wildcard address has no URL a client uses, so
+/// this one names no audience in practice; the `Host` header is never read, as the sender of a request chooses it.
+pub fn token_endpoint_url_of_listener(secure: bool, host: &str, port: u16) -> String {
+    let scheme = if secure { "https" } else { "http" };
+    let authority = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    format!("{scheme}://{authority}{TOKEN_ENDPOINT_PATH}")
+}
+
 /// `private_key_jwt` names the request form of client assertions, which federated assertions use too.
 const TOKEN_ENDPOINT_AUTH_METHODS: [&str; 3] = [
     "client_secret_basic",

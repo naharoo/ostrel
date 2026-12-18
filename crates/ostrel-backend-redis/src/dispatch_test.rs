@@ -21,6 +21,7 @@ fn text(value: &str) -> Value {
 
 fn to_default() -> DispatchSpec {
     DispatchSpec {
+        prefer: None,
         target: Target::Group {
             span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
@@ -64,6 +65,8 @@ fn dispatch_sends_the_call_its_branch_group_attempt_and_queue_expiry() {
             .text("one")
             .text("")
             .text("0000000000000001")
+            .text("")
+            .text(0)
     );
 }
 
@@ -87,6 +90,8 @@ fn the_session_to_avoid_is_sent_with_the_dispatch() {
             .text("one")
             .text("")
             .text("0000000000000001")
+            .text("")
+            .text(0)
     );
 }
 
@@ -247,7 +252,9 @@ fn a_dispatch_to_the_unassigned_queue_names_the_star_group_and_no_groups_that_ma
             .text("")
             .text("one")
             .text("")
-            .text("0000000000000001"))
+            .text("0000000000000001")
+            .text("")
+            .text(0))
     );
 }
 
@@ -274,6 +281,8 @@ fn the_groups_that_may_claim_from_the_unassigned_queue_are_sent_as_a_list_even_w
             .text("one")
             .text("")
             .text("0000000000000001")
+            .text("")
+            .text(0)
     };
 
     assert_eq!(
@@ -304,7 +313,9 @@ fn a_queue_expiry_beyond_the_backend_time_range_is_rejected() {
             .text("")
             .text("one")
             .text("")
-            .text("0000000000000001"))
+            .text("0000000000000001")
+            .text("")
+            .text(0))
     );
 
     let beyond = DispatchSpec {

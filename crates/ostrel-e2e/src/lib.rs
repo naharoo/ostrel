@@ -5,6 +5,7 @@
 //! scenario kills it.
 
 pub mod armed_loops;
+pub mod browser;
 pub mod chaos;
 pub mod chaos_backend;
 pub mod cluster;

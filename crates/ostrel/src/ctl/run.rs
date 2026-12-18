@@ -6,7 +6,9 @@ use serde_json::Value;
 use super::api::Api;
 use super::args::{CtlArgs, CtlCommand};
 use super::error::CtlError;
-use super::login::{Sleeper, TokioSleeper, login, refresh_if_expired};
+use super::login::{
+    Browser, Revocation, Sleeper, SystemBrowser, TokioSleeper, login, refresh_if_expired, revoke,
+};
 use super::plan::{Fetch, plan};
 use super::render::render;
 use super::time::unix_seconds;
@@ -21,26 +23,28 @@ use crate::token::TokenChain;
 /// What a command answered: the text for the output stream, and a note for the error stream.
 struct Answered {
     out: String,
-    note: Option<&'static str>,
+    note: Option<String>,
 }
 
 /// Runs the command: what it answers to the output stream, why it could not to the error stream. `clock`
 /// is what `--since` is counted back from.
 pub(crate) async fn run(cli: &Cli, args: &CtlArgs, io: &mut Io<'_>, clock: &dyn Clock) -> Exit {
-    run_with(cli, args, io, clock, &TokioSleeper).await
+    run_with(cli, args, io, clock, &TokioSleeper, &SystemBrowser).await
 }
 
-/// [`run`], waiting between the polls of a login with `sleeper`.
+/// [`run`], waiting between the polls of a login with `sleeper` and opening the address of a login in a browser
+/// with `browser`.
 pub(crate) async fn run_with(
     cli: &Cli,
     args: &CtlArgs,
     io: &mut Io<'_>,
     clock: &dyn Clock,
     sleeper: &dyn Sleeper,
+    browser: &dyn Browser,
 ) -> Exit {
-    match answer(cli, args, io, clock, sleeper).await {
+    match answer(cli, args, io, clock, sleeper, browser).await {
         Ok(answered) => {
-            if let Some(note) = answered.note {
+            if let Some(note) = &answered.note {
                 note_to(io, note);
             }
             match io.out.write_all(answered.out.as_bytes()) {
@@ -74,14 +78,15 @@ async fn answer(
     io: &mut Io<'_>,
     clock: &dyn Clock,
     sleeper: &dyn Sleeper,
+    browser: &dyn Browser,
 ) -> Result<Answered, CtlError> {
     let server =
         server_from(cli.server.as_deref(), io.secrets.env_var).ok_or(CtlError::NoServer)?;
     match args.command {
-        CtlCommand::Logout => return logout(&server, io),
+        CtlCommand::Logout => return logout(&server, cli.insecure_http, io).await,
         CtlCommand::Login => {
             return Ok(Answered {
-                out: login(&server, cli.insecure_http, io, clock, sleeper).await?,
+                out: login(&server, cli.insecure_http, io, clock, sleeper, browser).await?,
                 note: None,
             });
         }
@@ -117,7 +122,7 @@ async fn answer(
         }
         Fetch::Bulk { path, body, all } => {
             let (value, more) = bulk(&api, path, body, *all).await?;
-            note = more.then_some(MORE_REMAIN);
+            note = more.then(|| MORE_REMAIN.to_owned());
             value
         }
     };
@@ -135,12 +140,28 @@ async fn answer(
     })
 }
 
-/// Forgets the login to `server`; there is nothing to print.
-fn logout(server: &str, io: &Io<'_>) -> Result<Answered, CtlError> {
-    CredentialStore::in_environment(io.secrets.env_var)?.forget(server)?;
+/// Revokes the refresh token of the login to `server` at its issuer and forgets the login, whatever came of the
+/// revocation: a login that could not be revoked is forgotten here and the command fails saying so.
+async fn logout(server: &str, allow_plain_http: bool, io: &Io<'_>) -> Result<Answered, CtlError> {
+    let store = CredentialStore::in_environment(io.secrets.env_var)?;
+    let Some(login) = store.find(server)? else {
+        return Ok(Answered {
+            out: String::new(),
+            note: None,
+        });
+    };
+    let revocation = revoke(server, allow_plain_http, &login).await;
+    store.forget(server)?;
+    let note = match revocation? {
+        Revocation::Revoked | Revocation::NothingToRevoke => None,
+        Revocation::NotOffered { issuer } => Some(format!(
+            "the issuer `{}` names no revocation endpoint: the login was forgotten on this machine and its refresh token stays valid there until it expires",
+            terminal::safe(&issuer)
+        )),
+    };
     Ok(Answered {
         out: String::new(),
-        note: None,
+        note,
     })
 }
 
@@ -162,14 +183,20 @@ async fn bulk(
     let mut total = 0_u64;
     let mut idle = false;
     loop {
-        let answered = api.call(Method::Post, path, &[], Some(body)).await?;
+        let answered = api
+            .call(Method::Post, path, &[], Some(body))
+            .await
+            .map_err(|cause| interrupted(total, cause))?;
         let cancelled = answered.get("cancelled").and_then(Value::as_u64);
         let more = answered.get("more").and_then(Value::as_bool);
         let (Some(cancelled), Some(more)) = (cancelled, more) else {
-            return Err(CtlError::Unexpected {
-                status: 200,
-                body: terminal::json_text(&answered, false),
-            });
+            return Err(interrupted(
+                total,
+                CtlError::Unexpected {
+                    status: 200,
+                    body: terminal::json_text(&answered, false),
+                },
+            ));
         };
         total = total.saturating_add(cancelled);
         if !all {
@@ -182,9 +209,20 @@ async fn bulk(
             ));
         }
         if cancelled == 0 && idle {
-            return Err(CtlError::NoProgress);
+            return Err(interrupted(total, CtlError::NoProgress));
         }
         idle = cancelled == 0;
+    }
+}
+
+/// The error a bulk cancel stops with, which says what it had cancelled once it had cancelled any.
+fn interrupted(cancelled: u64, cause: CtlError) -> CtlError {
+    if cancelled == 0 {
+        return cause;
+    }
+    CtlError::BulkInterrupted {
+        cancelled,
+        cause: Box::new(cause),
     }
 }
 

@@ -119,3 +119,75 @@ async fn tokens_signed_by_the_old_key_verify_on_every_node_through_both_rolling_
     }
     Ok(())
 }
+
+/// The key sets of the three restarts of a rotation, in order: the new key beside the old, the new key active, and
+/// the new key alone.
+fn the_three_key_sets(old: &SigningKey, new: &SigningKey) -> [Vec<SigningKey>; 3] {
+    [
+        vec![old.clone(), new.clone()],
+        vec![
+            old.with_status(KeyStatus::VerifyOnly),
+            new.with_status(KeyStatus::Active),
+        ],
+        vec![new.with_status(KeyStatus::Active)],
+    ]
+}
+
+/// The mutation that fails it: the third restart keeps the old key, and its token still verifies.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_third_restart_of_a_rotation_removes_the_old_key_and_calls_keep_ending_ok() -> Test {
+    let old = SigningKey::first(KeyStatus::Active);
+    let new = SigningKey::generated(KeyStatus::VerifyOnly)?;
+    let mut cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                signing_keys: vec![old.clone(), new.clone()],
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        ..options(NODES)
+    })
+    .await?;
+    let callers = Proxy::start(vec![cluster.data_address(0)]).await?;
+    let responders = Proxy::start(vec![cluster.data_address(2)]).await?;
+    let responder = cluster.responder_at(&responders.endpoint(), "warehouse", 4)?;
+    responder.until_ready(GRACE).await?;
+    let old_token = cluster.raw_client(0).await?.token().to_owned();
+    let mut served = 0;
+
+    for keys in the_three_key_sets(&old, &new) {
+        for node in 0..NODES {
+            let alive: Vec<_> = (0..NODES)
+                .filter(|other| *other != node)
+                .map(|other| cluster.data_address(other))
+                .collect();
+            callers.point_at(alive.clone());
+            responders.point_at(alive);
+            cluster.restart_node_with_keys(node, keys.clone()).await?;
+            let everyone: Vec<_> = (0..NODES)
+                .map(|other| cluster.data_address(other))
+                .collect();
+            callers.point_at(everyone.clone());
+            responders.point_at(everyone);
+            let caller = cluster.client_of(&callers.endpoint()).await?;
+            cluster.until_serving(&caller).await?;
+            served += 1;
+            let order = format!("third-{served}");
+            let completion = caller.call(issue_call(&order, LONG_CALL)?).await;
+            assert_eq!(invoice_of(completion)?, invoice_number(&order));
+        }
+    }
+    let fresh = cluster.raw_client(1).await?.token().to_owned();
+
+    assert_eq!(key_id_of(&old_token)?, old.kid);
+    assert_eq!(key_id_of(&fresh)?, new.kid);
+    for reader in 0..NODES {
+        assert!(
+            !verifies(&cluster, reader, &old_token).await?,
+            "node {reader} still accepts the token of the removed key"
+        );
+        assert!(verifies(&cluster, reader, &fresh).await?);
+    }
+    Ok(())
+}

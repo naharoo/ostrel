@@ -105,6 +105,7 @@ pub async fn f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers
         counts: Some(NodeCounts {
             connections: 3,
             sessions: 2,
+            draining: true,
         }),
         ..node("1.0.0")
     };
@@ -118,7 +119,7 @@ pub async fn f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers
             listed(&counted, later(began, NODE_TTL)),
             listed(&uncounted, later(began, NODE_TTL)),
         ]),
-        "a node answers the counts it published, or none when it published none, and its lease's end"
+        "a node answers the counts it published with whether it drains, or none when it published none, and its lease's end"
     );
 
     fixture.clock().advance(Duration::from_secs(10))?;
@@ -127,6 +128,7 @@ pub async fn f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers
         counts: Some(NodeCounts {
             connections: 7,
             sessions: 0,
+            draining: false,
         }),
         ..counted.clone()
     };
@@ -138,7 +140,7 @@ pub async fn f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers
             listed(&renewed, later(renewed_at, NODE_TTL)),
             listed(&uncounted, later(began, NODE_TTL)),
         ]),
-        "a renewal replaces the counts and moves the end of the lease; a count of zero is a count"
+        "a renewal replaces the counts and the draining flag and moves the end of the lease; a count of zero is a count"
     );
 
     let silent = NodeInfo {

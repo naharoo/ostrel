@@ -60,7 +60,9 @@ auth:
         u11 = url(11),
         u12 = url(12),
     );
-    ClusterConfig::from_yaml(&yaml).unwrap()
+    let mut config = ClusterConfig::from_yaml(&yaml).unwrap();
+    config.control.ui.enabled = false;
+    config
 }
 
 #[test]

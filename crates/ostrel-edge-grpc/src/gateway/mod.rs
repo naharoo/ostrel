@@ -40,7 +40,7 @@ use self::accepted_call::{BranchFrames, ProgressFrames};
 use self::authentication::{AuthenticatedCaller, CallerAuthentication};
 use self::call_status::{call_status, cancel_status};
 use self::frame_stream::{FrameStream, single_frame};
-use self::frames::final_outcome;
+use self::frames::{final_outcome, fit_call_status};
 use self::session::hello::MetadataSdk;
 use self::session::use_cases::ResponderUseCases;
 use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, rejection_status};
@@ -88,6 +88,14 @@ pub fn server(service: GatewayService) -> GatewayServer<GatewayService> {
         .max_encoding_message_size(largest)
 }
 
+impl GatewayService {
+    /// The largest message this Listener sends or takes: its `max_message_bytes`.
+    pub(crate) fn largest_message(&self) -> usize {
+        usize::try_from(self.authentication.listener().max_message_bytes.bytes())
+            .unwrap_or(usize::MAX)
+    }
+}
+
 /// The capability a caller lists to be sent a frame per branch of a Broadcast.
 const BROADCAST_CAPABILITY: &str = "broadcast";
 
@@ -117,7 +125,8 @@ impl GatewayService {
             Ok(CancelResult::Stopping { .. } | CancelResult::Finished { .. }) => cancel_status(
                 call_id,
                 (self.calls.look_up_after_cancel)(party, call_id, listener).await,
-            ),
+            )
+            .map(|status| fit_call_status(status, self.largest_message())),
             Ok(CancelResult::NotFound) => {
                 call_status(call_id, Err(CallRefused::NotFound { call_id }), true)
             }
@@ -281,11 +290,11 @@ impl Gateway for GatewayService {
         let call_id = parse_call_id(&request.call_id).map_err(|not_a_call| not_a_call.status())?;
         let lookup =
             (self.calls.look_up)(party, call_id, self.authentication.listener().clone()).await;
-        Ok(Response::new(call_status(
-            call_id,
-            lookup,
-            request.include_result,
-        )?))
+        let status = call_status(call_id, lookup, request.include_result)?;
+        Ok(Response::new(fit_call_status(
+            status,
+            self.largest_message(),
+        )))
     }
 
     /// Serves one responder instance's Session: the registrations it holds, the invocations its credits

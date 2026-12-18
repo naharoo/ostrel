@@ -183,6 +183,7 @@ impl<'a> Dispatcher<'a> {
             return self.fail(call, PreClaimOutcome::Overloaded).await;
         };
         let spec = DispatchSpec {
+            prefer: call.prefer().cloned(),
             target: Target::Group {
                 branch: call.branch(),
                 group: group.clone(),
@@ -343,7 +344,8 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// When an unclaimed invocation leaves its queue: never before the call's wait for a responder is over, and
-    /// otherwise a claim grace from now, because advertised credits are approximate. A group that advertises
+    /// otherwise a claim grace from now, because advertised credits are approximate, counted from the end of the wait of an
+    /// instance preference, during which a Responder that does not match cannot claim it. A group that advertises
     /// none ends the attempt `OVERLOADED` at once, and none is returned, when the attempt may not wait: a call
     /// that asked for no wait, and every retry. A call that asked to wait is queued for the grace even when its
     /// wait is over.
@@ -356,11 +358,13 @@ impl<'a> Dispatcher<'a> {
         if selected.advertised_credits == 0 && !call.waits() {
             return Ok(None);
         }
-        let claimable_until = instant_after(now, self.claim_grace).ok_or(
-            DispatchError::QueueExpiryUnrepresentable {
+        let hidden_for = call
+            .prefer()
+            .map_or(Duration::ZERO, |preference| preference.wait);
+        let claimable_until = instant_after(now, self.claim_grace.saturating_add(hidden_for))
+            .ok_or(DispatchError::QueueExpiryUnrepresentable {
                 call_id: call.call_id(),
-            },
-        )?;
+            })?;
         Ok(Some(call.wait_until().max(claimable_until)))
     }
 }

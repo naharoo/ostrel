@@ -6,6 +6,7 @@ fn with_auth(yaml: &str) -> ClusterConfig {
     let client = config.auth.client.take();
     config.auth = parse_section::<AuthConfig>(yaml);
     config.auth.client = config.auth.client.or(client);
+    config.control.ui.enabled = false;
     config
 }
 
@@ -317,5 +318,18 @@ fn rejects_a_client_id_that_begins_with_the_prefix_naming_an_operator() {
             "auth.client.clients[1].id",
             ViolationKind::ReservedPrefix { prefix: "control:" }
         )
+    );
+}
+
+#[test]
+fn an_empty_audience_of_the_cli_login_is_refused_naming_the_key() {
+    let config = with_auth(
+        "control:\n  issuers:\n    - name: corp\n      issuer: https://login.acme.com\n      audiences: [ostrel-control]\n  cli:\n    issuer: corp\n    client_id: ostrel-cli\n    audience: \"\"\n",
+    );
+
+    assert_eq!(
+        violations(&config),
+        [("auth.control.cli.audience", ViolationKind::Empty)]
+            .map(|(key, kind)| (key.to_owned(), kind))
     );
 }

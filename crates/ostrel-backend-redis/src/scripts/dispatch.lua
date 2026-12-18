@@ -21,7 +21,13 @@ if mode == 'one' then
   redis.call('ZREM', keys.expiry('Dispatch'), call_id)
   stop_waiting(call_id, call.op)
   cancel_retry(call)
-  enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, ARGV[10])
+  enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, ARGV[10], ARGV[11], ARGV[12])
+  -- Kept on the call, for the invocations the Backend queues again (a redelivery, a reselection).
+  if ARGV[11] ~= '' then
+    redis.call('HSET', call.key, 'prefer_labels', ARGV[11], 'prefer_wait', ARGV[12])
+  else
+    redis.call('HDEL', call.key, 'prefer_labels', 'prefer_wait')
+  end
   return {'applied', moved_call_row('new', left, 'QUEUED', nil, call, {})}
 end
 

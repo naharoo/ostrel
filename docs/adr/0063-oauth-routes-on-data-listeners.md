@@ -1,6 +1,6 @@
 # 0063. OAuth routes on data listeners
 
-- Status: Accepted
+- Status: Accepted. Amended by [0580](0580-private-key-jwt-keys-are-an-inline-jwks-or-an-https-jwks-uri-and-exactly-one-of-them.md).
 - Date: 2026-12-03
 
 ## Context

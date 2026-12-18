@@ -1,6 +1,6 @@
 # 0337. A call of an op that streams is refused to an attach and a status read in the core
 
-- Status: Accepted
+- Status: Accepted. Amended by [0621](0621-the-status-of-a-call-that-streamed-is-its-outcome-once-it-ended.md)
 - Date: 2026-12-14
 
 ## Context

@@ -14,6 +14,12 @@ use crate::io::Io;
 use crate::terminal;
 use crate::token::{EnvironmentToken, Token};
 
+mod pkce;
+mod revoke;
+
+pub(crate) use pkce::{Browser, SystemBrowser};
+pub(crate) use revoke::{Revocation, revoke};
+
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const REFRESH_GRANT: &str = "refresh_token";
 const DEFAULT_SCOPE: &str = "openid";
@@ -106,10 +112,35 @@ pub(crate) enum LoginError {
         named: String,
     },
     #[error(
-        "the issuer `{}` offers no device authorization grant: use `OSTREL_TOKEN` (a login through a browser on this machine is not supported)",
+        "the issuer `{}` offers neither a device authorization grant nor an authorization endpoint: use `OSTREL_TOKEN`",
         terminal::safe(issuer)
     )]
-    NoDeviceGrant { issuer: String },
+    NoLoginGrant { issuer: String },
+    #[error("a port on the loopback address of this machine cannot be listened on: {0}")]
+    NoLoopback(#[source] std::io::Error),
+    #[error(
+        "the issuer names `{}` as its authorization endpoint, which is not an address",
+        terminal::safe(url)
+    )]
+    BadAuthorizationEndpoint { url: String },
+    #[error("the system gave no random bytes for the login")]
+    NoRandomness,
+    #[error(
+        "the browser did not come back within the time a login is given: run `ostrel ctl login` again"
+    )]
+    CallbackTimedOut,
+    #[error(
+        "the callback address received only requests for other paths: run `ostrel ctl login` again"
+    )]
+    NoCallback,
+    #[error("the browser came back with a state this login did not send: nothing was exchanged")]
+    StateMismatch,
+    #[error("the browser came back with no code and no error")]
+    NoCode,
+    #[error(
+        "the login to `{server}` was forgotten on this machine, but its refresh token was not revoked at the issuer ({reason}): it stays valid there until it expires or is revoked another way"
+    )]
+    NotRevoked { server: String, reason: String },
     #[error("the issuer `{}` names no token endpoint", terminal::safe(issuer))]
     NoTokenEndpoint { issuer: String },
     #[error(
@@ -167,8 +198,11 @@ struct Provider {
     issuer: String,
     client_id: String,
     scope: String,
+    audience: Option<String>,
     device_endpoint: Option<String>,
+    authorization_endpoint: Option<String>,
     token_endpoint: Option<String>,
+    revocation_endpoint: Option<String>,
 }
 
 fn text(document: &Value, answer: &'static str, field: &'static str) -> Result<String, LoginError> {
@@ -265,10 +299,22 @@ async fn named_by(
                 field: "scopes",
             })?,
     };
+    let audience = match login.body.get("audience") {
+        None => None,
+        Some(Value::String(audience)) => Some(audience.clone()),
+        Some(_other) => {
+            return Err(LoginError::Missing {
+                answer: LOGIN_ANSWER,
+                field: "audience",
+            }
+            .into());
+        }
+    };
     Ok(Named {
         issuer,
         client_id,
         scope,
+        audience,
     })
 }
 
@@ -277,6 +323,7 @@ struct Named {
     issuer: String,
     client_id: String,
     scope: String,
+    audience: Option<String>,
 }
 
 /// What the issuer says about itself: its endpoints.
@@ -285,6 +332,7 @@ async fn configure(
     issuer: String,
     client_id: String,
     scope: String,
+    audience: Option<String>,
     allow_plain_http: bool,
 ) -> Result<Provider, CtlError> {
     secure(&issuer, allow_plain_http)?;
@@ -312,8 +360,11 @@ async fn configure(
         issuer,
         client_id,
         scope,
+        audience,
         device_endpoint: optional_text(&configuration.body, "device_authorization_endpoint"),
+        authorization_endpoint: optional_text(&configuration.body, "authorization_endpoint"),
         token_endpoint: optional_text(&configuration.body, "token_endpoint"),
+        revocation_endpoint: optional_text(&configuration.body, "revocation_endpoint"),
     })
 }
 
@@ -331,13 +382,13 @@ async fn authorize_device(
     endpoint: &str,
     client_id: &str,
     scope: &str,
+    audience: Option<&str>,
 ) -> Result<DeviceAuthorization, LoginError> {
-    let answered = read(
-        http.post(endpoint)
-            .form(&[("client_id", client_id), ("scope", scope)]),
-        endpoint,
-    )
-    .await?;
+    let mut form = vec![("client_id", client_id), ("scope", scope)];
+    if let Some(audience) = audience {
+        form.push(("audience", audience));
+    }
+    let answered = read(http.post(endpoint).form(&form), endpoint).await?;
     if answered.status >= 400 {
         return Err(LoginError::DeviceRefused {
             error: optional_text(&answered.body, "error").unwrap_or_else(|| "unknown".to_owned()),
@@ -457,13 +508,15 @@ fn credential_of(
     }
 }
 
-/// Logs in to `server`; the text for the output stream is what it answers.
+/// Logs in to `server`; the text for the output stream is what it answers. The device authorization grant is
+/// used where the issuer offers it, the authorization code flow with PKCE in a browser where it does not.
 pub(crate) async fn login(
     server: &str,
     allow_plain_http: bool,
     io: &mut Io<'_>,
     clock: &dyn Clock,
     sleeper: &dyn Sleeper,
+    browser: &dyn Browser,
 ) -> Result<String, CtlError> {
     let store = CredentialStore::in_environment(io.secrets.env_var)?;
     store.find(server)?;
@@ -474,16 +527,10 @@ pub(crate) async fn login(
         named.issuer,
         named.client_id,
         named.scope,
+        named.audience,
         allow_plain_http,
     )
     .await?;
-    let device_endpoint =
-        provider
-            .device_endpoint
-            .as_deref()
-            .ok_or_else(|| LoginError::NoDeviceGrant {
-                issuer: provider.issuer.clone(),
-            })?;
     let token_endpoint =
         provider
             .token_endpoint
@@ -491,8 +538,22 @@ pub(crate) async fn login(
             .ok_or_else(|| LoginError::NoTokenEndpoint {
                 issuer: provider.issuer.clone(),
             })?;
-    secure(device_endpoint, allow_plain_http)?;
     secure(token_endpoint, allow_plain_http)?;
+    let grant = match (
+        provider.device_endpoint.as_deref(),
+        provider.authorization_endpoint.as_deref(),
+    ) {
+        (Some(device), _) => Grant::Device(device),
+        (None, Some(authorization)) => Grant::Code(authorization),
+        (None, None) => {
+            return Err(LoginError::NoLoginGrant {
+                issuer: provider.issuer.clone(),
+            }
+            .into());
+        }
+    };
+    let (Grant::Device(endpoint) | Grant::Code(endpoint)) = grant;
+    secure(endpoint, allow_plain_http)?;
     say(
         io,
         &format!(
@@ -501,16 +562,47 @@ pub(crate) async fn login(
             terminal::safe(&provider.issuer)
         ),
     );
-    let device =
-        authorize_device(&http, device_endpoint, &provider.client_id, &provider.scope).await?;
-    announce(io, &device);
-    let issued =
-        await_approval(&http, sleeper, token_endpoint, &provider.client_id, &device).await?;
+    let issued = match grant {
+        Grant::Device(device_endpoint) => {
+            let device = authorize_device(
+                &http,
+                device_endpoint,
+                &provider.client_id,
+                &provider.scope,
+                provider.audience.as_deref(),
+            )
+            .await?;
+            announce(io, &device);
+            await_approval(&http, sleeper, token_endpoint, &provider.client_id, &device).await?
+        }
+        Grant::Code(authorization_endpoint) => {
+            pkce::log_in(
+                &http,
+                &pkce::Request {
+                    authorization_endpoint,
+                    token_endpoint,
+                    client_id: &provider.client_id,
+                    scope: &provider.scope,
+                    audience: provider.audience.as_deref(),
+                },
+                io,
+                browser,
+            )
+            .await?
+        }
+    };
     store.put(
         server,
         &credential_of(issued, unix_seconds(clock), &provider.issuer, None),
     )?;
     Ok(format!("logged in to {server}\n"))
+}
+
+/// How a login is made: the endpoint of the grant the issuer offers.
+#[derive(Clone, Copy)]
+enum Grant<'a> {
+    Device(&'a str),
+    Code(&'a str),
 }
 
 fn announce(io: &mut Io<'_>, device: &DeviceAuthorization) {
@@ -569,6 +661,7 @@ pub(crate) async fn refresh_if_expired(
         named.issuer,
         named.client_id,
         named.scope,
+        named.audience,
         allow_plain_http,
     )
     .await?;

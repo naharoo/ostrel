@@ -6,15 +6,15 @@ use serde_json::json;
 use super::*;
 use crate::cel::{CelCompiler, CelLimits};
 use crate::client::{
-    AccessTokenSettings, AccessTokens, BasicCredentials, ClientAssertion, ClientLookupError,
-    ClientRegistry, ClientSecret, Federation, FederationError, IssueError, JwksRefreshPolicy,
-    OAuthError, RateLimit, RateLimited, SigningKeySet, TokenEndpointLimits, TokenRequest,
-    TokenRequestError,
+    AccessTokenSettings, AccessTokens, BasicCredentials, ClientAssertion, ClientAuthMethod,
+    ClientLookupError, ClientRegistry, ClientSecret, Federation, FederationError, IssueError,
+    JwksRefreshPolicy, OAuthError, PrivateKeyJwt, PrivateKeyJwtError, RateLimit, RateLimited,
+    SigningKeySet, TokenEndpointLimits, TokenRequest, TokenRequestError,
 };
 use crate::jwt::{JwsError, KeySelectionError};
 use crate::test_support::{
-    FakeFetcher, K8S_ISSUER, TestKey, at, federated_client, k8s_federation_entry, registry,
-    secret_client,
+    FakeFetcher, K8S_ISSUER, TestKey, at, federated_client, k8s_federation_entry,
+    private_key_client, registry, secret_client,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -247,7 +247,7 @@ fn assertion_request_claiming(sub: &str, client_id: &str) -> TokenRequest {
 }
 
 #[tokio::test]
-async fn the_claimed_client_is_limited_before_its_secret_is_checked() {
+async fn bad_secrets_claiming_a_client_do_not_spend_its_bucket() {
     let auth = client_auth_with(clients());
     let limits = TokenEndpointLimits::default();
     for _ in 0..40 {
@@ -260,12 +260,41 @@ async fn the_claimed_client_is_limited_before_its_secret_is_checked() {
             })
         );
     }
+    assert!(
+        auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_client_that_authenticates_is_limited_by_its_own_bucket() {
+    let auth = client_auth_with(clients());
+    let limits = one_per_second();
+    auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
+        .await
+        .unwrap();
     assert_eq!(
         auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
             .await
             .unwrap_err(),
-        TokenEndpointError::RateLimited(RateLimited {
-            retry_after: Duration::from_millis(50)
+        TokenEndpointError::RateLimited(ONE_SECOND)
+    );
+}
+
+#[tokio::test]
+async fn a_bad_secret_is_refused_as_such_while_the_clients_bucket_is_spent() {
+    let auth = client_auth_with(clients());
+    let limits = one_per_second();
+    auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
+        .await
+        .unwrap();
+    assert_eq!(
+        auth.issue_token(&secret_request("legacy-batch", "guess"), &limits, at(NOW))
+            .await
+            .unwrap_err(),
+        TokenEndpointError::Client(ClientLookupError::SecretMismatch {
+            client_id: "legacy-batch".to_owned()
         })
     );
 }
@@ -294,7 +323,7 @@ async fn another_client_is_not_limited_by_a_busy_one() {
 }
 
 #[tokio::test]
-async fn an_assertion_with_a_client_id_is_limited_by_it_before_verification() {
+async fn an_assertion_with_a_client_id_is_limited_by_it_once_verified() {
     let auth = client_auth_with(clients());
     let limits = one_per_second();
     auth.issue_token(
@@ -306,7 +335,7 @@ async fn an_assertion_with_a_client_id_is_limited_by_it_before_verification() {
     .unwrap();
     assert_eq!(
         auth.issue_token(
-            &assertion_request_claiming("alice", WORKER),
+            &assertion_request_claiming(WORKER, WORKER),
             &limits,
             at(NOW)
         )
@@ -314,6 +343,25 @@ async fn an_assertion_with_a_client_id_is_limited_by_it_before_verification() {
         .unwrap_err(),
         TokenEndpointError::RateLimited(ONE_SECOND)
     );
+}
+
+#[tokio::test]
+async fn an_assertion_that_fails_verification_does_not_spend_the_bucket_of_the_client_it_claims() {
+    let auth = client_auth_with(clients());
+    let limits = one_per_second();
+    assert_eq!(
+        auth.issue_token(
+            &assertion_request_claiming("alice", WORKER),
+            &limits,
+            at(NOW)
+        )
+        .await
+        .unwrap_err(),
+        TokenEndpointError::Federation(FederationError::ConditionNotMet {
+            entry: "k8s".to_owned()
+        })
+    );
+    assert_eq!(limits.admit_client(WORKER, at(NOW)), Ok(()));
 }
 
 #[tokio::test]
@@ -577,7 +625,7 @@ async fn a_token_requests_limits_are_decided_at_the_time_it_is_given_for_them_wh
     let auth = client_auth_with(clients());
     let limits = one_per_second();
     let request = secret_request("legacy-batch", "s3cr3t");
-    auth.issue_token_on(&request, &limits, at(NOW), at(10))
+    auth.issue_token_on(&request, &limits, at(NOW), at(10), None)
         .await
         .unwrap();
 
@@ -587,11 +635,12 @@ async fn a_token_requests_limits_are_decided_at_the_time_it_is_given_for_them_wh
             &limits,
             at(STEPPED_BACK),
             at(10) + Duration::from_millis(500),
+            None,
         )
         .await
         .unwrap_err();
     let admitted = auth
-        .issue_token_on(&request, &limits, at(STEPPED_BACK), at(11))
+        .issue_token_on(&request, &limits, at(STEPPED_BACK), at(11), None)
         .await;
 
     assert_eq!(
@@ -614,6 +663,7 @@ async fn the_time_a_token_is_issued_at_is_the_wall_time_not_the_time_of_the_limi
             &limits,
             at(NOW),
             at(10),
+            None,
         )
         .await
         .unwrap();
@@ -640,4 +690,252 @@ fn a_client_auth_lists_the_clients_of_its_registry() {
 #[test]
 fn an_auth_that_admits_anyone_lists_no_client() {
     assert_eq!(open_auth().client_summaries(), Vec::new());
+}
+
+const PARTNER: &str = "partner-gateway";
+const TOKEN_ENDPOINT: &str = "https://ostrel.internal.acme.com/oauth2/token";
+
+fn partner_key() -> TestKey {
+    TestKey::ed25519(1)
+}
+
+fn partners() -> ClientRegistry {
+    registry(vec![
+        private_key_client(PARTNER, &partner_key()),
+        secret_client("legacy-batch", "s3cr3t"),
+        federated_client(WORKER, "k8s"),
+    ])
+}
+
+fn client_auth_with_private_keys(registry: ClientRegistry) -> ClientAuth {
+    let verifier = PrivateKeyJwt::new(
+        TOKEN_ENDPOINT.to_owned(),
+        "https://ostrel.internal.acme.com".to_owned(),
+        &registry,
+        |uri| panic!("no jwks_uri client expected, asked for {uri}"),
+        JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
+    )
+    .unwrap();
+    client_auth_with(registry).with_private_key_jwt(verifier)
+}
+
+fn private_key_request(sub: &str, jti: &str) -> TokenRequest {
+    let claims =
+        json!({"iss": sub, "sub": sub, "aud": TOKEN_ENDPOINT, "exp": NOW + 60, "jti": jti});
+    TokenRequest {
+        grant_type: Some("client_credentials".to_owned()),
+        client_assertion_type: Some(
+            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_owned(),
+        ),
+        client_assertion: Some(ClientAssertion::new(
+            partner_key().sign(&json!({"alg": "EdDSA", "kid": "pk-1"}), &claims),
+        )),
+        ..TokenRequest::default()
+    }
+}
+
+#[tokio::test]
+async fn a_private_key_jwt_assertion_buys_a_token_for_the_client_that_signed_it() {
+    let auth = client_auth_with_private_keys(partners());
+    let issued = auth
+        .issue_token(
+            &private_key_request(PARTNER, "j1"),
+            &TokenEndpointLimits::default(),
+            at(NOW),
+        )
+        .await
+        .unwrap();
+    let client = auth
+        .validate_access_token(issued.token.expose(), at(NOW + 60))
+        .unwrap();
+    assert_eq!(client.identity.id, PARTNER);
+    assert_eq!(client.expires_at, at(NOW + 900));
+}
+
+#[tokio::test]
+async fn a_federated_assertion_still_goes_to_its_federation_entry() {
+    let auth = client_auth_with_private_keys(partners());
+    let issued = auth
+        .issue_token(
+            &assertion_request(WORKER),
+            &TokenEndpointLimits::default(),
+            at(NOW),
+        )
+        .await
+        .unwrap();
+    let client = auth
+        .validate_access_token(issued.token.expose(), at(NOW + 60))
+        .unwrap();
+    assert_eq!(client.identity.id, WORKER);
+}
+
+#[tokio::test]
+async fn a_replayed_private_key_assertion_is_an_invalid_client() {
+    let auth = client_auth_with_private_keys(partners());
+    let limits = TokenEndpointLimits::default();
+    let request = private_key_request(PARTNER, "j1");
+    auth.issue_token(&request, &limits, at(NOW)).await.unwrap();
+    let error = auth
+        .issue_token(&request, &limits, at(NOW + 1))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        TokenEndpointError::PrivateKeyJwt(PrivateKeyJwtError::Replayed)
+    );
+    assert_eq!(error.oauth_error(), OAuthError::InvalidClient);
+    assert_eq!(error.retry_after(), None);
+}
+
+#[tokio::test]
+async fn an_assertion_whose_subject_is_not_its_issuer_is_an_invalid_client() {
+    let auth = client_auth_with_private_keys(partners());
+    let mut request = private_key_request(PARTNER, "j1");
+    let claims = json!({"iss": PARTNER, "sub": "legacy-batch", "aud": TOKEN_ENDPOINT, "exp": NOW + 60, "jti": "j1"});
+    request.client_assertion = Some(ClientAssertion::new(
+        partner_key().sign(&json!({"alg": "EdDSA", "kid": "pk-1"}), &claims),
+    ));
+    let error = auth
+        .issue_token(&request, &TokenEndpointLimits::default(), at(NOW))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        TokenEndpointError::PrivateKeyJwt(PrivateKeyJwtError::SubjectMismatch)
+    );
+    assert_eq!(error.oauth_error(), OAuthError::InvalidClient);
+}
+
+#[tokio::test]
+async fn a_client_with_a_secret_presenting_an_assertion_is_an_invalid_client() {
+    let auth = client_auth_with_private_keys(partners());
+    let error = auth
+        .issue_token(
+            &private_key_request("legacy-batch", "j1"),
+            &TokenEndpointLimits::default(),
+            at(NOW),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        TokenEndpointError::PrivateKeyJwt(PrivateKeyJwtError::Client(
+            ClientLookupError::MethodNotAllowed {
+                client_id: "legacy-batch".to_owned(),
+                method: ClientAuthMethod::PrivateKeyJwt,
+            }
+        ))
+    );
+    assert_eq!(error.oauth_error(), OAuthError::InvalidClient);
+}
+
+#[tokio::test]
+async fn a_private_key_client_presenting_a_secret_is_an_invalid_client() {
+    let auth = client_auth_with_private_keys(partners());
+    let error = auth
+        .issue_token(
+            &secret_request(PARTNER, "s3cr3t"),
+            &TokenEndpointLimits::default(),
+            at(NOW),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        TokenEndpointError::Client(ClientLookupError::MethodNotAllowed {
+            client_id: PARTNER.to_owned(),
+            method: ClientAuthMethod::ClientSecret,
+        })
+    );
+    assert_eq!(error.oauth_error(), OAuthError::InvalidClient);
+}
+
+#[tokio::test]
+async fn without_private_key_verification_configured_the_assertion_of_a_client_is_unknown_to_federation()
+ {
+    let auth = client_auth_with(partners());
+    let error = auth
+        .issue_token(
+            &private_key_request(PARTNER, "j1"),
+            &TokenEndpointLimits::default(),
+            at(NOW),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        TokenEndpointError::Federation(FederationError::UnknownIssuer {
+            issuer: PARTNER.to_owned()
+        })
+    );
+    assert_eq!(error.oauth_error(), OAuthError::InvalidClient);
+}
+
+#[tokio::test]
+async fn a_full_replay_cache_is_temporarily_unavailable_not_an_invalid_client() {
+    let auth = client_auth_with_private_keys(partners());
+    let verifier = auth.private_key_jwt.as_ref().unwrap();
+    for index in 0..crate::client::JTI_CACHE_CAPACITY {
+        verifier
+            .jtis
+            .admit(PARTNER, &format!("old-{index}"), at(NOW + 60), at(NOW))
+            .unwrap();
+    }
+    let error = auth
+        .issue_token(
+            &private_key_request(PARTNER, "new"),
+            &TokenEndpointLimits::default(),
+            at(NOW),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        TokenEndpointError::PrivateKeyJwt(PrivateKeyJwtError::ReplayCacheFull)
+    );
+    assert_eq!(error.oauth_error(), OAuthError::TemporarilyUnavailable);
+}
+
+#[tokio::test]
+async fn a_rate_limited_assertion_is_sent_again_after_the_wait_and_is_not_a_replay() {
+    let auth = client_auth_with_private_keys(partners());
+    let limits = one_per_second();
+    auth.issue_token(&private_key_request(PARTNER, "j1"), &limits, at(NOW))
+        .await
+        .unwrap();
+    let throttled = private_key_request(PARTNER, "j2");
+    assert_eq!(
+        auth.issue_token(&throttled, &limits, at(NOW))
+            .await
+            .unwrap_err(),
+        TokenEndpointError::RateLimited(ONE_SECOND)
+    );
+    assert!(
+        auth.issue_token(&throttled, &limits, at(NOW + 1))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn rate_limited_assertions_fill_no_slot_of_the_replay_cache() {
+    let auth = client_auth_with_private_keys(partners());
+    let limits = one_per_second();
+    auth.issue_token(&private_key_request(PARTNER, "j0"), &limits, at(NOW))
+        .await
+        .unwrap();
+    for index in 1..=50 {
+        assert_eq!(
+            auth.issue_token(
+                &private_key_request(PARTNER, &format!("flood-{index}")),
+                &limits,
+                at(NOW)
+            )
+            .await
+            .unwrap_err(),
+            TokenEndpointError::RateLimited(ONE_SECOND)
+        );
+    }
+    let verifier = auth.private_key_jwt.as_ref().unwrap();
+    assert_eq!(verifier.jtis.live(at(NOW)), 1);
 }

@@ -158,6 +158,18 @@ struct KindLabels {
     kind: &'static str,
 }
 
+/// The name of a housekeeping loop of the node, from the fixed set of its reaper and sweeper kinds.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct HousekeepingKindLabels {
+    kind: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct KmsLabels {
+    operation: &'static str,
+    outcome: &'static str,
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct MethodLabels {
     method: &'static str,
@@ -213,6 +225,15 @@ where
     let family = Family::default();
     registry.register(name, help, family.clone());
     family
+}
+
+/// The counter of the requests a node sends to the key service.
+fn kms_counter(registry: &mut Registry) -> Family<KmsLabels, Counter> {
+    counters(
+        registry,
+        "ostrel_kms_requests",
+        "Requests this node sent to the key service, each attempt once",
+    )
 }
 
 /// The counters of what an admission answered: a dedup result and a refusing quota.
@@ -318,6 +339,8 @@ pub struct Metrics {
     reaper_claims: Family<KindLabels, Counter>,
     reaper_passes: Family<KindLabels, Counter>,
     sweeper_passes: Family<KindLabels, Counter>,
+    housekeeping: HousekeepingCounters,
+    kms_requests: Family<KmsLabels, Counter>,
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
@@ -359,6 +382,7 @@ impl Metrics {
         let reaper_claims = Family::default();
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
+        let kms_requests = kms_counter(&mut registry);
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let (connections, sessions) = open_gauges(&mut registry);
         let auth_failures = auth_failures_counter(&mut registry);
@@ -405,6 +429,7 @@ impl Metrics {
             sweeper_passes.clone(),
         );
         Self {
+            housekeeping: HousekeepingCounters::registered(&mut registry),
             registry,
             group_label,
             admission_duration,
@@ -420,6 +445,7 @@ impl Metrics {
             reaper_claims,
             reaper_passes,
             sweeper_passes,
+            kms_requests,
             backend_requests,
             backend_errors,
             registry_invalid_ops,
@@ -573,6 +599,44 @@ impl Metrics {
             .get_or_create(&KindLabels {
                 kind: sweep_kind_label(kind),
             })
+            .inc();
+    }
+
+    /// Shows the series of housekeeping kind `kind` at zero, so a scrape lists the counters before any kind has
+    /// failed.
+    pub fn housekeeping_kind_known(&self, kind: &str) {
+        let labels = HousekeepingKindLabels {
+            kind: kind.to_owned(),
+        };
+        let _restarts = self.housekeeping.restarts.get_or_create(&labels);
+        let _given_up = self.housekeeping.given_up.get_or_create(&labels);
+    }
+
+    /// The loop of housekeeping kind `kind` panicked and was started again.
+    pub fn housekeeping_restarted(&self, kind: &str) {
+        self.housekeeping
+            .restarts
+            .get_or_create(&HousekeepingKindLabels {
+                kind: kind.to_owned(),
+            })
+            .inc();
+    }
+
+    /// The loop of housekeeping kind `kind` is not started again: it panicked too often, or it ended while the
+    /// node served.
+    pub fn housekeeping_given_up(&self, kind: &str) {
+        self.housekeeping
+            .given_up
+            .get_or_create(&HousekeepingKindLabels {
+                kind: kind.to_owned(),
+            })
+            .inc();
+    }
+
+    /// One request to the key service ended as `outcome`, which a retry of the same need counts again.
+    pub fn kms_requested(&self, operation: &'static str, outcome: &'static str) {
+        self.kms_requests
+            .get_or_create(&KmsLabels { operation, outcome })
             .inc();
     }
 
@@ -735,3 +799,30 @@ fn failure_kind(error: &BackendError) -> &'static str {
 #[cfg(test)]
 #[path = "metrics_test.rs"]
 mod metrics_test;
+
+/// What a node counts of its housekeeping loops, by their names.
+#[derive(Debug)]
+struct HousekeepingCounters {
+    restarts: Family<HousekeepingKindLabels, Counter>,
+    given_up: Family<HousekeepingKindLabels, Counter>,
+}
+
+impl HousekeepingCounters {
+    fn registered(registry: &mut Registry) -> Self {
+        let counters = Self {
+            restarts: Family::default(),
+            given_up: Family::default(),
+        };
+        registry.register(
+            "ostrel_housekeeping_restarts",
+            "Times a reaper kind or sweeper family of this node was started again after it panicked",
+            counters.restarts.clone(),
+        );
+        registry.register(
+            "ostrel_housekeeping_given_up",
+            "Reaper kinds and sweeper families this node gave up: they panicked too often or ended while the node served",
+            counters.given_up.clone(),
+        );
+        counters
+    }
+}

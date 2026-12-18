@@ -172,3 +172,104 @@ async fn cancelling_a_stream_tells_the_handler_it_was_requested_and_the_caller_c
         .await?;
     Ok(())
 }
+
+/// A Feed Responder of this process whose `watch` writes one item over the largest the op allows (1 MiB by default),
+/// tells what its sender answered, and then writes one that fits.
+struct Oversizing {
+    told: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+impl ostrel_testkit::example_contract::FeedHandler for Oversizing {
+    async fn watch(
+        &self,
+        _ctx: ostrel_sdk::Ctx,
+        _request: pb::CancelOrderRequest,
+        out: ostrel_sdk::Sender<pb::OrderEvent>,
+    ) -> Result<(), ostrel_sdk::HandlerError<ostrel_testkit::example_contract::FeedWatchError>>
+    {
+        let big = pb::OrderEvent {
+            order_id: "order".to_owned(),
+            status: "x".repeat(1024 * 1024),
+        };
+        let refused = out.send(big).await;
+        drop(self.told.send(format!("{refused:?}")));
+        out.send(event("fits")).await?;
+        Ok(())
+    }
+
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
+    async fn sync(
+        &self,
+        _ctx: ostrel_sdk::Ctx,
+        _items: ostrel_sdk::Incoming<pb::OrderEvent>,
+    ) -> Result<pb::Digest, ostrel_sdk::HandlerError<ostrel_testkit::example_contract::FeedSyncError>>
+    {
+        Ok(pb::Digest { events: 0 })
+    }
+
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
+    async fn chat(
+        &self,
+        _ctx: ostrel_sdk::Ctx,
+        _items: ostrel_sdk::Incoming<pb::OrderEvent>,
+        _out: ostrel_sdk::Sender<pb::OrderEvent>,
+    ) -> Result<(), ostrel_sdk::HandlerError<ostrel_testkit::example_contract::FeedChatError>> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rust_responder_is_refused_an_item_over_the_largest_the_op_allows_by_its_own_sdk_and_the_call_goes_on()
+-> Test {
+    use ostrel_testkit::example_contract::FeedHandler as _;
+    let cluster = cluster_serving_contracts(2).await?;
+    let serving_client = cluster.client(1).await?;
+    let (told, mut hears) = tokio::sync::mpsc::unbounded_channel();
+    let mut serving = serving_client
+        .serve(Oversizing { told }.handlers()?)
+        .only(&[Feed::WATCH])
+        .group("feeders")
+        .capacity(2)
+        .drain_timeout(Duration::from_secs(3));
+    let ready = serving.ready();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        drop(
+            serving
+                .run_until(async move {
+                    drop(stopped.await);
+                })
+                .await,
+        );
+    });
+    bounded("the responder being registered", GRACE, ready.wait()).await??;
+    let caller = cluster.client(0).await?;
+
+    let mut events = FeedClient::new(&caller).watch(watch("oversize")).await?;
+    let mut statuses = Vec::new();
+    while let Some(item) = next(&mut events).await? {
+        statuses.push(item?.status);
+    }
+
+    assert_eq!(
+        statuses,
+        ["fits"],
+        "the caller was sent the item that fits and the call ended well"
+    );
+    let answered = bounded("the sender's answer", GRACE, hears.recv())
+        .await?
+        .ok_or("the handler told nothing")?;
+    assert!(
+        answered.starts_with("Err(ItemTooLarge { size: ") && answered.contains("limit: 1048576"),
+        "the sender refused the item before it was written: {answered}"
+    );
+    stop.send(()).map_err(|_gone| "the responder had stopped")?;
+    bounded("the responder draining", GRACE, task).await??;
+    Ok(())
+}

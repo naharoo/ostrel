@@ -225,17 +225,36 @@ fn not_attachable_outcome(call_id: CallId) -> Outcome {
     }
 }
 
-/// The call is of an op that does not stream, or the refusal that says it does.
-pub(super) fn ensure_attachable(call_id: CallId, record: &CallRecord) -> Result<(), CallRefused> {
-    let streams = ExchangePattern::try_from(record.init.exchange_pattern).is_ok_and(|pattern| {
+/// Whether the call is of an op that streams: its items are told in its channels, never in its status.
+pub(crate) fn streams(record: &CallRecord) -> bool {
+    ExchangePattern::try_from(record.init.exchange_pattern).is_ok_and(|pattern| {
         matches!(
             pattern,
             ExchangePattern::RequestStream
                 | ExchangePattern::StreamRequest
                 | ExchangePattern::Channel
         )
-    });
-    if streams {
+    })
+}
+
+/// What a party reads of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reads {
+    /// An attachment, which follows a call to its end: only a call that does not stream has one.
+    Attachment,
+    /// A status read, which a call that streams answers once it ended, with its outcome and no item.
+    Status,
+}
+
+/// The call is of an op that does not stream, or has ended and is only read for its status, or the refusal that
+/// says it streams.
+pub(super) fn ensure_readable(
+    call_id: CallId,
+    record: &CallRecord,
+    reads: Reads,
+) -> Result<(), CallRefused> {
+    let ended = record.state == CallState::Completed;
+    if streams(record) && !(reads == Reads::Status && ended) {
         Err(CallRefused::NotAttachable { call_id })
     } else {
         Ok(())
@@ -505,6 +524,18 @@ fn op_of(call_id: CallId, op_id: &str) -> Result<OpId, CallRefused> {
 }
 
 impl Finished {
+    /// The same, telling no response when `streaming`: a call that streams has its outcome and no item.
+    pub(crate) fn without_response_if(self, streaming: bool) -> Self {
+        if streaming {
+            Self {
+                response: Bytes::new(),
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
     /// What the result a completed call kept delivers. A call that keeps none reports `RESULT_EXPIRED`,
     /// carrying the code and the execution of the outcome it ended with.
     pub fn of_stored(

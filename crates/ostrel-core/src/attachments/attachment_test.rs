@@ -64,6 +64,7 @@ fn an_attachment_keeps_the_call_it_waits_on_and_the_deadline_it_was_given() {
 #[test]
 fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadline() {
     let admitted = AdmittedCall {
+        prefer: None,
         plan: DispatchPlan::Unicast,
         call_id: CallId::generate(),
         op: "acme.orders.v1.Orders/Create"
@@ -84,6 +85,8 @@ fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadli
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     };
 
     let attachment = Attachment::of_caller(&admitted);
@@ -189,6 +192,7 @@ fn an_attachment_that_ran_out_of_its_own_time_reports_an_execution_it_cannot_kno
 
 fn admitted_with(plan: DispatchPlan) -> AdmittedCall {
     AdmittedCall {
+        prefer: None,
         plan,
         call_id: CallId::generate(),
         op: "acme.orders.v1.Orders/Create"
@@ -209,6 +213,8 @@ fn admitted_with(plan: DispatchPlan) -> AdmittedCall {
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     }
 }
 

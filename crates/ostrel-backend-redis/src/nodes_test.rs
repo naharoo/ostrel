@@ -45,6 +45,7 @@ fn a_heartbeat_sends_the_node_its_ttl_and_its_node_lease_entry() {
             .text(FIRST)
             .text("")
             .text("")
+            .text("")
     );
 }
 
@@ -54,6 +55,7 @@ fn a_heartbeat_sends_the_counts_of_its_node_and_an_empty_pair_for_none() {
         counts: Some(NodeCounts {
             connections: 3,
             sessions: 0,
+            draining: true,
         }),
         ..node(FIRST, "1.0.0", 5)
     };
@@ -73,6 +75,7 @@ fn a_heartbeat_sends_the_counts_of_its_node_and_an_empty_pair_for_none() {
             .text(FIRST)
             .text("3")
             .text("0")
+            .text("1")
     );
 }
 
@@ -151,12 +154,14 @@ fn lists_live_nodes_by_node_id() {
             Value::Int(900),
             text("4"),
             text("0"),
+            text("1"),
         ]),
         Value::Array(vec![
             text(FIRST),
             text("1.0.0"),
             Value::Int(5),
             Value::Int(800),
+            text(""),
             text(""),
             text(""),
         ]),
@@ -173,7 +178,8 @@ fn lists_live_nodes_by_node_id() {
                 lease_ends_at: Some(Ts::try_from(900).unwrap()),
                 counts: Some(NodeCounts {
                     connections: 4,
-                    sessions: 0
+                    sessions: 0,
+                    draining: true,
                 }),
                 ..node(SECOND, "1.1.0", 7)
             }
@@ -188,6 +194,7 @@ fn a_node_row_with_extra_fields_is_unexpected() {
         text("1.0.0"),
         Value::Int(5),
         Value::Int(800),
+        text(""),
         text(""),
         text(""),
         text("extra"),
@@ -217,6 +224,7 @@ fn a_node_whose_count_is_not_a_number_is_unexpected() {
         Value::Int(800),
         text("many"),
         text("0"),
+        text("0"),
     ])]);
 
     let error = live_nodes(reply).unwrap_err();
@@ -232,6 +240,76 @@ fn a_node_whose_count_is_not_a_number_is_unexpected() {
             found: "nil".to_owned(),
         })
     );
+}
+
+fn row_with_counts_and_flag(flag: Option<&str>) -> Value {
+    let mut fields = vec![
+        text(FIRST),
+        text("1.0.0"),
+        Value::Int(5),
+        Value::Int(800),
+        text("1"),
+        text("0"),
+    ];
+    fields.extend(flag.map(text));
+    Value::Array(vec![Value::Array(fields)])
+}
+
+fn unexpected_reply(error: &BackendError) -> &RedisBackendError {
+    let BackendError::Internal { source } = error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    source
+        .downcast_ref::<RedisBackendError>()
+        .expect("a Redis adapter error")
+}
+
+#[test]
+fn a_node_whose_draining_flag_is_not_zero_or_one_is_unexpected_and_the_flag_is_shown() {
+    for (flag, shown) in [("yes", "\"yes\""), ("2", "\"2\""), ("", "\"\"")] {
+        let error = live_nodes(row_with_counts_and_flag(Some(flag))).unwrap_err();
+
+        assert_eq!(
+            unexpected_reply(&error),
+            &RedisBackendError::UnexpectedReply {
+                script: "nodes",
+                expected: "a draining flag of 0 or 1",
+                found: shown.to_owned(),
+            },
+            "the flag {flag:?}"
+        );
+    }
+}
+
+#[test]
+fn a_node_with_counts_and_no_draining_flag_is_unexpected() {
+    let error = live_nodes(row_with_counts_and_flag(None)).unwrap_err();
+
+    assert_eq!(
+        unexpected_reply(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "nodes",
+            expected: "a string",
+            found: "nil".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_node_whose_draining_flag_is_zero_or_one_is_listed_with_it() {
+    for (flag, draining) in [("0", false), ("1", true)] {
+        let listed = live_nodes(row_with_counts_and_flag(Some(flag))).unwrap();
+
+        assert_eq!(
+            listed[0].counts,
+            Some(NodeCounts {
+                connections: 1,
+                sessions: 0,
+                draining,
+            }),
+            "the flag {flag:?}"
+        );
+    }
 }
 
 #[test]

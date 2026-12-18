@@ -119,6 +119,8 @@ pub mod waits {
     pub const RESUBMISSION_WINDOW: Wait = Wait::named("sdk-resubmission-window");
     /// The wait between two submissions of a keyed call.
     pub const RESUBMISSION_BACKOFF: Wait = Wait::named("sdk-resubmission-backoff");
+    /// The bound of a first `Invoke`, `Cancel` or `GetCall` a node accepts and does not answer.
+    pub const RPC_ATTEMPT: Wait = Wait::named("sdk-rpc-attempt");
     /// The wait before a re-attach.
     pub const REATTACH_BACKOFF: Wait = Wait::named("sdk-reattach-backoff");
     /// The bound of a re-attach by what is left of the call's deadline.
@@ -133,6 +135,8 @@ pub mod waits {
     pub const SESSION_HEARTBEAT: Wait = Wait::named("sdk-session-heartbeat");
     /// The gap before a handler's next progress report is sent.
     pub const SESSION_PROGRESS: Wait = Wait::named("sdk-session-progress");
+    /// The backoff before a result the node asked for again is sent again.
+    pub const SESSION_RESULT_RETRY: Wait = Wait::named("sdk-session-result-retry");
     /// The drain timeout of a registration.
     pub const SESSION_DRAIN: Wait = Wait::named("sdk-session-drain");
     /// A drained Session waiting for the node to end its side.

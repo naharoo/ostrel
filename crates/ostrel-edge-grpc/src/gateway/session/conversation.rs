@@ -20,7 +20,7 @@ use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::session::Opened;
 use crate::gateway::session::asked::{Asked, asked_of};
-use crate::gateway::session::flight::{Claims, Done, Ended, Event, Flight, StreamStart};
+use crate::gateway::session::flight::{Claims, Delivery, Done, Ended, Event, Flight, Ready};
 use crate::gateway::session::frames::{
     cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
     result_ack, stream_credits, stream_end, stream_half_close, stream_item, welcome,
@@ -82,7 +82,7 @@ pub(crate) async fn converse(
 /// each ends `STREAM_INTERRUPTED` for its caller at once, rather than when the lease of its attempt lapses.
 async fn interrupt_streams_left(service: &GatewayService, calls: Vec<CallId>) {
     for call_id in calls {
-        if let Err(error) = (service.calls.interrupt_stream)(call_id).await {
+        if let Err(error) = (service.calls.interrupt_stream)(call_id, None).await {
             tracing::warn!(%error, %call_id, "the stream of a session that is over could not be interrupted; its attempt's lease ends it");
         }
     }
@@ -207,6 +207,7 @@ async fn exchange(
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
                 claim_tick = ticks.sleep(service.claim_interval);
+                ask_again_to_interrupt_for_gaps(service, flight).await;
                 Woke::ClaimDue
             }
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
@@ -535,8 +536,8 @@ enum Booked {
     Over,
 }
 
-/// Lets the claim in flight of a registration end and books it, before the registration is given up: the
-/// invocations it took are written first, and nothing is booked into a registration that is gone.
+/// Lets the claim in flight of a registration end and books it, and lets the invocations it took be opened and
+/// written, before the registration is given up: the invocations it took are written first, and nothing is booked into a registration that is gone.
 async fn settle_claim_of(
     service: &GatewayService,
     mut session: Session,
@@ -544,7 +545,7 @@ async fn settle_claim_of(
     reg_id: &RegId,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
-    while flight.is_claiming(reg_id) {
+    while flight.is_claiming(reg_id) || flight.is_opening_for(reg_id) {
         let Some(ended) = flight.next_ended().await else {
             break;
         };
@@ -621,7 +622,17 @@ async fn book_step(
     };
     let claimed_for = match &done {
         Done::Claim(begun, _answered) => Some(begun.reg_id),
-        Done::Report(..)
+        Done::Delivery(..)
+        | Done::Report(..)
+        | Done::Heartbeat(..)
+        | Done::StreamAppend(..)
+        | Done::StreamGrant(..)
+        | Done::StreamPass(..) => None,
+    };
+    let delivered = match &done {
+        Done::Delivery(_reg_id, attempt, _delivery) => Some(attempt.clone()),
+        Done::Claim(..)
+        | Done::Report(..)
         | Done::Heartbeat(..)
         | Done::StreamAppend(..)
         | Done::StreamGrant(..)
@@ -629,6 +640,11 @@ async fn book_step(
     };
     if let Booked::Over = book_done(service, &mut session, flight, done, sink).await {
         return Step::Over;
+    }
+    if let Some(attempt) = delivered
+        && flight.take_stop_after_opening(&attempt)
+    {
+        return stopped(service, session, attempt, flight, false, sink).await;
     }
     match claimed_for {
         Some(reg_id) => replay_stops(service, session, &reg_id, flight, sink).await,
@@ -648,7 +664,10 @@ async fn book_done(
             let reg_id = begun.reg_id;
             match (service.responders.finish_claim)(session, &begun, answered) {
                 Ok(invocations) => {
-                    deliver(service, session, flight, reg_id, &invocations, sink).await
+                    for claimed in invocations {
+                        flight.begin_opening(service, reg_id, claimed);
+                    }
+                    Booked::Go
                 }
                 Err(
                     error @ (RegistrationError::UnknownRegistration(_)
@@ -662,6 +681,9 @@ async fn book_done(
                     Booked::Go
                 }
             }
+        }
+        Done::Delivery(reg_id, attempt, delivery) => {
+            deliver(service, session, flight, reg_id, &attempt, delivery, sink).await
         }
         Done::Report(attempt, recorded) => {
             (service.responders.book_result)(session, &attempt, &recorded);
@@ -699,23 +721,7 @@ async fn book_done(
             Booked::Go
         }
         Done::StreamPass(attempt, _forward, passed) => {
-            for entry in passed.entries {
-                let frame = match entry {
-                    StreamItem::Item { seq, payload } => {
-                        stream_item(&attempt, seq, payload.to_vec())
-                    }
-                    StreamItem::End { seq } => stream_half_close(&attempt, seq),
-                };
-                if let Booked::Over = written(sink, frame).await {
-                    return Booked::Over;
-                }
-            }
-            match passed.credits {
-                Some(credits) => {
-                    written(sink, stream_credits(&attempt, credits.items, credits.bytes)).await
-                }
-                None => Booked::Go,
-            }
+            book_stream_pass(service, flight, attempt, passed, sink).await
         }
         Done::Heartbeat(begun, asked) => {
             match (service.responders.finish_heartbeat)(session, &begun, asked) {
@@ -733,6 +739,67 @@ async fn book_done(
                 }
             }
         }
+    }
+}
+
+/// A channel of the attempt's stream holds a gap: the stream is told no more, and the call ends
+/// `STREAM_INTERRUPTED` with the detail code `SEQ_GAP`, once.
+async fn end_for_a_gap(service: &GatewayService, flight: &mut Flight, attempt: &AttemptRef) {
+    if !flight.end_stream_once(attempt, STREAM_INTERRUPTED) {
+        return;
+    }
+    ask_to_interrupt_for_a_gap(service, flight, attempt).await;
+}
+
+/// Asks the Backend to end the call of the attempt for a gap, and owes the request until it is taken: it is asked
+/// again at each claim tick, so that one failed request does not leave the call to its idle timeout.
+async fn ask_to_interrupt_for_a_gap(
+    service: &GatewayService,
+    flight: &mut Flight,
+    attempt: &AttemptRef,
+) {
+    let asked =
+        (service.calls.interrupt_stream)(attempt.call_id, Some(ostrel_proto::detail_code::SEQ_GAP))
+            .await;
+    flight.set_gap_interrupt_owed(attempt, asked.is_err());
+    if let Err(error) = asked {
+        flight.log_context(attempt).span().in_scope(
+            || tracing::warn!(%error, "the stream that holds a gap could not be interrupted; it is asked again at the next claim tick"),
+        );
+    }
+}
+
+async fn ask_again_to_interrupt_for_gaps(service: &GatewayService, flight: &mut Flight) {
+    for attempt in flight.gap_interrupts_owed() {
+        ask_to_interrupt_for_a_gap(service, flight, &attempt).await;
+    }
+}
+
+/// Writes what a pass over the channels of an attempt's stream found, after ending the call for a gap.
+async fn book_stream_pass(
+    service: &GatewayService,
+    flight: &mut Flight,
+    attempt: AttemptRef,
+    passed: ostrel_core::stream_forward::Passed,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Booked {
+    if passed.gap {
+        end_for_a_gap(service, flight, &attempt).await;
+    }
+    for entry in passed.entries {
+        let frame = match entry {
+            StreamItem::Item { seq, payload, .. } => stream_item(&attempt, seq, payload.to_vec()),
+            StreamItem::End { seq } => stream_half_close(&attempt, seq),
+        };
+        if let Booked::Over = written(sink, frame).await {
+            return Booked::Over;
+        }
+    }
+    match passed.credits {
+        Some(credits) => {
+            written(sink, stream_credits(&attempt, credits.items, credits.bytes)).await
+        }
+        None => Booked::Go,
     }
 }
 
@@ -764,7 +831,7 @@ async fn booked_write(
             || tracing::warn!(reason = %refused, "a stream frame of a responder could not be stored; its stream is interrupted"),
         );
         flight.end_stream(attempt, STREAM_INTERRUPTED);
-        if let Err(error) = (service.calls.interrupt_stream)(attempt.call_id).await {
+        if let Err(error) = (service.calls.interrupt_stream)(attempt.call_id, None).await {
             span.in_scope(
                 || tracing::warn!(%error, "the stream could not be interrupted; its deadline or idle timeout ends it"),
             );
@@ -848,6 +915,10 @@ async fn stopped(
     keeping: bool,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
+    if flight.is_opening(&attempt) {
+        flight.keep_stop_while_opening(attempt);
+        return Step::Go(session);
+    }
     let (session, told) = (service.responders.stopped)(session, attempt.clone()).await;
     match told {
         Ok(Some((attempt, AttemptState::CancelRequested { reason }))) => {
@@ -956,99 +1027,81 @@ fn given_back(session: &mut Session, flight: &mut Flight, reg_id: RegId, attempt
     }
 }
 
-/// Writes the invocations one registration's credits claimed. An invocation of a call whose own data or whose
-/// streams this node cannot read is not delivered; its attempt ends with its lease in the Backend, and the
-/// Session gives its credit back.
+/// Writes the invocation the node opened for one attempt its registration's credits claimed. An invocation of a
+/// call whose own data or whose streams this node cannot read is not delivered; its attempt ends with its lease
+/// in the Backend, and the Session gives its credit back.
 async fn deliver(
     service: &GatewayService,
     session: &mut Session,
     flight: &mut Flight,
     reg_id: RegId,
-    claimed: &[ostrel_core::responders::Invocation],
+    attempt: &AttemptRef,
+    delivery: Delivery,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Booked {
-    for claimed in claimed {
-        let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
-        let stream = match (service.responders.streams)(claimed.clone()).await {
-            Ok(stream) => stream,
-            Err(unreadable) => {
-                tracing::warn!(
-                    reason = %unreadable,
-                    call_id = %claimed.attempt_ref.call_id,
-                    "an invocation whose streams this node cannot read was not delivered"
-                );
-                given_back(session, flight, reg_id, &claimed.attempt_ref);
-                continue;
-            }
-        };
-        let start = match &stream {
-            Some(stream) => Some(stream_start(service, claimed, stream).await),
-            None => None,
-        };
-        let mut sent = false;
-        let written = sink
-            .send_with(|| {
-                let time_left = (service.responders.time_left)(claimed);
-                match invocation(claimed, reg_id, &types, stream.as_ref(), time_left) {
-                    Ok(frame) => {
-                        sent = true;
-                        Some(frame)
-                    }
-                    Err(unreadable) => {
-                        tracing::warn!(
-                            reason = %unreadable,
-                            call_id = %claimed.attempt_ref.call_id,
-                            "an invocation this node cannot read was not delivered"
-                        );
-                        None
-                    }
-                }
-            })
-            .await;
-        if written.is_err() {
-            return Booked::Over;
-        }
-        if sent {
-            flight.keep_sent(
-                claimed.attempt_ref.clone(),
-                attempt_context(&claimed.trace, claimed.attempt_span_id),
+    let ready = match delivery {
+        Delivery::Ready(ready) => ready,
+        Delivery::Unopened(undeliverable) => {
+            tracing::warn!(
+                reason = %undeliverable,
+                call_id = %attempt.call_id,
+                "an invocation whose payloads this node cannot open was not delivered"
             );
+            given_back(session, flight, reg_id, attempt);
+            return Booked::Go;
         }
-        if !sent {
-            given_back(session, flight, reg_id, &claimed.attempt_ref);
+        Delivery::Unread(unreadable) => {
+            tracing::warn!(
+                reason = %unreadable,
+                call_id = %attempt.call_id,
+                "an invocation whose streams this node cannot read was not delivered"
+            );
+            given_back(session, flight, reg_id, attempt);
+            return Booked::Go;
         }
-        if sent && let Some(start) = start {
-            flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern, start);
-        }
+    };
+    let Ready {
+        claimed,
+        types,
+        stream,
+        start,
+    } = *ready;
+    let mut sent = false;
+    let written = sink
+        .send_with(|| {
+            let time_left = (service.responders.time_left)(&claimed);
+            match invocation(&claimed, reg_id, &types, stream.as_ref(), time_left) {
+                Ok(frame) => {
+                    sent = true;
+                    Some(frame)
+                }
+                Err(unreadable) => {
+                    tracing::warn!(
+                        reason = %unreadable,
+                        call_id = %claimed.attempt_ref.call_id,
+                        "an invocation this node cannot read was not delivered"
+                    );
+                    None
+                }
+            }
+        })
+        .await;
+    if written.is_err() {
+        return Booked::Over;
+    }
+    if sent {
+        flight.keep_sent(
+            claimed.attempt_ref.clone(),
+            attempt_context(&claimed.trace, claimed.attempt_span_id),
+        );
+    }
+    if !sent {
+        given_back(session, flight, reg_id, &claimed.attempt_ref);
+    }
+    if sent && let Some(start) = start {
+        flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern, start);
     }
     Booked::Go
-}
-
-/// What forwarding the channels of a stream needs, with the watch of its call open before the invocation is sent so
-/// that no activity after it is missed.
-async fn stream_start(
-    service: &GatewayService,
-    claimed: &ostrel_core::responders::Invocation,
-    stream: &ostrel_core::responders::InvocationStream,
-) -> StreamStart {
-    let call_id = claimed.attempt_ref.call_id;
-    let instance = format!("{call_id}/responder");
-    let watch = (service.calls.watch)(call_id).await;
-    let watch = match &service.waits.call_watch {
-        Some(call_watch) => watch.marked_while_subscribed(|| call_watch.for_instance(&instance)),
-        None => watch,
-    };
-    StreamStart {
-        op: claimed.op.clone(),
-        judge: stream.down_judge.clone(),
-        up_from: if stream.first_item.is_some() { 2 } else { 1 },
-        down_told: (
-            u64::from(stream.initial_credits),
-            stream.initial_credit_bytes,
-        ),
-        watch,
-        wait: service.waits.stream_poll.for_instance(&instance),
-    }
 }
 
 /// Renews the Session's access token. The attempts it claimed keep their leases whichever way this ends, so

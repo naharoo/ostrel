@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 
+use std::time::Duration;
+
 use super::*;
 
 /// An environment a test programs: the variables it sets and the files it projects.
@@ -9,6 +11,7 @@ use super::*;
 struct FakeEnvironment {
     vars: BTreeMap<String, OsString>,
     files: BTreeSet<PathBuf>,
+    contents: BTreeMap<PathBuf, String>,
 }
 
 impl FakeEnvironment {
@@ -22,12 +25,26 @@ impl FakeEnvironment {
         self
     }
 
+    /// A file holding text, which exists and can be read.
+    fn holding(mut self, path: &str, contents: &str) -> Self {
+        self.contents
+            .insert(PathBuf::from(path), contents.to_owned());
+        self
+    }
+
     fn resolve(&self, settings: &Settings) -> Result<Config, ConfigError> {
         let var = |key: &str| self.vars.get(key).cloned();
         let file_exists = |path: &Path| self.files.contains(path);
+        let read_file = |path: &Path| {
+            self.contents
+                .get(path)
+                .cloned()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        };
         settings.resolve(&Environment {
             var: &var,
             file_exists: &file_exists,
+            read_file: &read_file,
         })
     }
 }
@@ -326,17 +343,221 @@ fn a_client_secret_method_without_a_secret_is_rejected() {
     );
 }
 
-#[test]
-fn private_key_jwt_is_a_method_this_release_cannot_authenticate_with() {
-    let environment = FakeEnvironment::default()
+fn signing_jwk() -> String {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[3; 32]).expect("a seed of 32 bytes is a key");
+    serde_json::json!({
+        "kty": "OKP", "crv": "Ed25519", "kid": "pk-1",
+        "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+        "d": URL_SAFE_NO_PAD.encode([3u8; 32]),
+    })
+    .to_string()
+}
+
+fn the_key() -> PrivateKey {
+    PrivateKey::from_jwk(&signing_jwk()).expect("the test's own key is usable")
+}
+
+/// An environment of a client that authenticates with a key it has not been given yet.
+fn signing_environment() -> FakeEnvironment {
+    FakeEnvironment::default()
         .with("OSTREL_ENDPOINT", "http://ostrel.ostrel.svc:7700")
         .with("OSTREL_AUTH", "private_key_jwt")
-        .with("OSTREL_PRIVATE_KEY_FILE", "/secrets/key.pem");
+        .with("OSTREL_CLIENT_ID", "partner-gateway")
+}
+
+fn partner_gateway() -> ClientId {
+    "partner-gateway".parse().expect("the test's own client id")
+}
+
+#[test]
+fn a_private_key_client_reads_its_key_from_an_environment_variable() {
+    let environment = signing_environment().with("OSTREL_PRIVATE_KEY", &signing_jwk());
+
+    assert_eq!(
+        environment
+            .resolve(&Settings::default())
+            .map(|config| config.credentials),
+        Ok(Credentials::PrivateKeyJwt {
+            client_id: partner_gateway(),
+            key: the_key(),
+        })
+    );
+}
+
+#[test]
+fn a_private_key_client_reads_its_key_from_a_file() {
+    let environment = signing_environment()
+        .with("OSTREL_PRIVATE_KEY_FILE", "/secrets/key.jwk")
+        .holding("/secrets/key.jwk", &signing_jwk());
+
+    assert_eq!(
+        environment
+            .resolve(&Settings::default())
+            .map(|config| config.credentials),
+        Ok(Credentials::PrivateKeyJwt {
+            client_id: partner_gateway(),
+            key: the_key(),
+        })
+    );
+}
+
+#[test]
+fn a_key_given_in_code_wins_over_the_environment() {
+    let environment = signing_environment().with("OSTREL_PRIVATE_KEY", "not a key");
+    let settings = Settings {
+        private_key: Some(the_key()),
+        ..Settings::default()
+    };
+
+    assert_eq!(
+        environment
+            .resolve(&settings)
+            .map(|config| config.credentials),
+        Ok(Credentials::PrivateKeyJwt {
+            client_id: partner_gateway(),
+            key: the_key(),
+        })
+    );
+}
+
+#[test]
+fn a_key_file_given_in_code_wins_over_the_environment() {
+    let environment = signing_environment()
+        .with("OSTREL_PRIVATE_KEY_FILE", "/secrets/other.jwk")
+        .holding("/secrets/key.jwk", &signing_jwk());
+    let settings = Settings {
+        private_key_file: Some(PathBuf::from("/secrets/key.jwk")),
+        ..Settings::default()
+    };
+
+    assert_eq!(
+        environment
+            .resolve(&settings)
+            .map(|config| config.credentials),
+        Ok(Credentials::PrivateKeyJwt {
+            client_id: partner_gateway(),
+            key: the_key(),
+        })
+    );
+}
+
+#[test]
+fn a_key_id_names_the_key_in_the_assertions_it_signs() {
+    let environment = signing_environment()
+        .with("OSTREL_PRIVATE_KEY", &signing_jwk())
+        .with("OSTREL_KEY_ID", "rotated-2");
+
+    assert_eq!(
+        environment
+            .resolve(&Settings::default())
+            .map(|config| config.credentials),
+        Ok(Credentials::PrivateKeyJwt {
+            client_id: partner_gateway(),
+            key: the_key().with_key_id("rotated-2".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn a_private_key_client_with_no_key_is_refused() {
+    assert_eq!(
+        signing_environment().resolve(&Settings::default()),
+        Err(ConfigError::PrivateKeyMissing)
+    );
+}
+
+#[test]
+fn a_private_key_client_with_a_key_in_a_variable_and_in_a_file_is_refused() {
+    let environment = signing_environment()
+        .with("OSTREL_PRIVATE_KEY", &signing_jwk())
+        .with("OSTREL_PRIVATE_KEY_FILE", "/secrets/key.jwk")
+        .holding("/secrets/key.jwk", &signing_jwk());
 
     assert_eq!(
         environment.resolve(&Settings::default()),
-        Err(ConfigError::PrivateKeyJwtUnsupported)
+        Err(ConfigError::PrivateKeyTwice)
     );
+}
+
+#[test]
+fn a_key_file_that_cannot_be_read_is_reported_with_the_file_and_the_reason() {
+    let environment = signing_environment().with("OSTREL_PRIVATE_KEY_FILE", "/secrets/key.jwk");
+
+    assert_eq!(
+        environment.resolve(&Settings::default()),
+        Err(ConfigError::PrivateKeyFileUnreadable {
+            path: PathBuf::from("/secrets/key.jwk"),
+            kind: io::ErrorKind::NotFound,
+        })
+    );
+}
+
+#[test]
+fn a_key_in_a_variable_that_is_no_jwk_is_reported_with_the_variable() {
+    let environment = signing_environment().with("OSTREL_PRIVATE_KEY", "not a key");
+
+    assert_eq!(
+        environment.resolve(&Settings::default()),
+        Err(ConfigError::PrivateKeyMalformed {
+            origin: "`OSTREL_PRIVATE_KEY`".to_owned(),
+            error: PrivateKeyError::NotJson,
+        })
+    );
+}
+
+#[test]
+fn a_key_in_a_file_that_is_no_jwk_is_reported_with_the_file() {
+    let environment = signing_environment()
+        .with("OSTREL_PRIVATE_KEY_FILE", "/secrets/key.jwk")
+        .holding("/secrets/key.jwk", "{}");
+
+    assert_eq!(
+        environment.resolve(&Settings::default()),
+        Err(ConfigError::PrivateKeyMalformed {
+            origin: "`/secrets/key.jwk`".to_owned(),
+            error: PrivateKeyError::MissingMember { member: "kty" },
+        })
+    );
+}
+
+#[test]
+fn a_key_variable_set_to_nothing_is_a_mistake() {
+    let environment = signing_environment().with("OSTREL_PRIVATE_KEY", "");
+
+    assert_eq!(
+        environment.resolve(&Settings::default()),
+        Err(ConfigError::Empty {
+            key: "OSTREL_PRIVATE_KEY"
+        })
+    );
+}
+
+#[test]
+fn a_private_key_client_needs_the_id_of_the_client_it_belongs_to() {
+    let mut environment = signing_environment().with("OSTREL_PRIVATE_KEY", &signing_jwk());
+    environment.vars.remove("OSTREL_CLIENT_ID");
+
+    assert_eq!(
+        environment.resolve(&Settings::default()),
+        Err(ConfigError::ClientIdMissing)
+    );
+}
+
+#[test]
+fn a_configuration_prints_nothing_of_the_key_it_holds() {
+    let environment = signing_environment().with("OSTREL_PRIVATE_KEY", &signing_jwk());
+    let config = environment
+        .resolve(&Settings::default())
+        .expect("a configuration");
+
+    let printed = format!("{config:?}");
+
+    assert!(printed.contains("PrivateKey(<redacted>)"), "{printed}");
+    assert!(!printed.contains(&signing_jwk()), "{printed}");
 }
 
 #[test]
@@ -383,7 +604,11 @@ fn every_setting_of_the_environment_loses_to_the_one_given_in_code() -> Result<(
         client_assertion_file: Some(PathBuf::from("/chosen/assertion")),
         client_id: Some(client_id("chosen-client")),
         client_secret: None,
+        private_key: None,
+        private_key_file: None,
+        key_id: None,
         certificate_authority: Some(PathBuf::from("/chosen/ca.pem")),
+        bounds: Some(Bounds::default().attempt(Duration::from_secs(3))),
     };
 
     let config = with_a_secret()
@@ -406,6 +631,11 @@ fn every_setting_of_the_environment_loses_to_the_one_given_in_code() -> Result<(
     assert_eq!(
         config.certificate_authority,
         Some(PathBuf::from("/chosen/ca.pem"))
+    );
+    assert_eq!(
+        config.bounds,
+        Bounds::default().attempt(Duration::from_secs(3)),
+        "the bounds given in code are the client's"
     );
     Ok(())
 }
@@ -561,6 +791,7 @@ fn a_config_built_in_code_asks_the_endpoint_for_tokens_and_has_no_certificate_au
             token_endpoint: endpoint("https://ostrel.example:7700/oauth2/token"),
             credentials: secret_credentials(),
             certificate_authority: None,
+            bounds: Bounds::default(),
         }
     );
 }
@@ -595,5 +826,20 @@ fn a_certificate_authority_given_in_code_is_kept() {
     assert_eq!(
         config.token_endpoint,
         endpoint("https://ostrel.example:7700/oauth2/token")
+    );
+}
+
+#[test]
+fn bounds_that_cannot_hold_are_refused_when_the_configuration_is_resolved() {
+    let settings = Settings {
+        bounds: Some(Bounds::default().attempt(Duration::ZERO)),
+        ..Settings::default()
+    };
+
+    assert_eq!(
+        with_a_secret().resolve(&settings),
+        Err(ConfigError::Bounds(BoundsError::Nothing {
+            bound: "attempt"
+        }))
     );
 }

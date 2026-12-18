@@ -16,3 +16,4 @@
 | Secrets in config | Only `*_env`/`*_file` references; `config check` rejects inline secrets. |
 | Header injection to responders | Metadata allow-list by prefix; reserved names stripped. |
 | Responder spoofing results for other attempts | Results accepted only for attempts assigned to the session's registrations (or resumed by the same client_id) [SD]. |
+| Timing of a user token's refusal | A token whose `iss` no configured issuer names is refused before any key lookup, while one whose `iss` is trusted reaches the key cache and may pay a fetch or a signature check, so a caller that holds a valid client token can tell from the latency which `iss` values a node trusts. The detail the caller reads is uniform; only the timing differs. The leak is accepted: it names issuers to a caller that is already authenticated and lets it forge or read nothing [SD]. |

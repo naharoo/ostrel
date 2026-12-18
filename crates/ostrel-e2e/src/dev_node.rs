@@ -53,6 +53,13 @@ ops:
     )
 }
 
+/// How a node is started: the subcommand, its config file and its environment.
+struct Launch {
+    subcommand: &'static str,
+    config: String,
+    env: Vec<(String, String)>,
+}
+
 /// A dev node, killed when this value is dropped.
 pub struct DevNode {
     child: Child,
@@ -83,16 +90,45 @@ impl DevNode {
         op_timeout: Option<Duration>,
         profile: Option<&Path>,
     ) -> Result<Self, DevNodeError> {
+        let launch = Launch {
+            subcommand: "dev",
+            config: config(Ports::ANY, op_timeout),
+            env: Vec::new(),
+        };
+        Self::start_command(binary, &launch, profile).await
+    }
+
+    /// A node of a cluster (`ostrel serve`) on the in-memory Backend, whose config and environment the scenario
+    /// writes: its one data Listener must be called `dev` and every port of it `127.0.0.1:0`.
+    pub async fn serve(
+        binary: &Path,
+        config: String,
+        env: Vec<(String, String)>,
+    ) -> Result<Self, DevNodeError> {
+        let launch = Launch {
+            subcommand: "serve",
+            config,
+            env,
+        };
+        Self::start_command(binary, &launch, None).await
+    }
+
+    async fn start_command(
+        binary: &Path,
+        launch: &Launch,
+        profile: Option<&Path>,
+    ) -> Result<Self, DevNodeError> {
         let directory =
             std::env::temp_dir().join(format!("ostrel-e2e-dev-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&directory).map_err(DevNodeError::Config)?;
         let path = directory.join("dev.yaml");
-        std::fs::write(&path, config(Ports::ANY, op_timeout)).map_err(DevNodeError::Config)?;
+        std::fs::write(&path, &launch.config).map_err(DevNodeError::Config)?;
         let mut command = Command::new(binary);
         command
             .arg("--config")
             .arg(&path)
-            .arg("dev")
+            .arg(launch.subcommand)
+            .envs(launch.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -205,8 +241,18 @@ impl DevNode {
         format!("http://127.0.0.1:{}", self.ports.data)
     }
 
+    /// The port the node's control port bound.
+    pub fn control_port(&self) -> u16 {
+        self.ports.control
+    }
+
     pub fn control_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.ports.control)
+    }
+
+    /// What the node logged on its standard output, one line each.
+    pub fn log_lines(&self) -> Vec<String> {
+        self.logs.lines()
     }
 
     /// What the node printed on its standard error, which is where the banner goes.

@@ -5,7 +5,7 @@
 
 use ostrel_auth::client::{
     AccessTokenError, ClientLookupError, FederationError, IssueError, JwksCacheError,
-    TokenEndpointError, TokenRequestError,
+    PrivateKeyJwtError, TokenEndpointError, TokenRequestError,
 };
 use ostrel_auth::control::ControlAuthError;
 use ostrel_auth::jwt::{ClaimError, JwsError};
@@ -70,10 +70,13 @@ pub enum AuthFailureReason {
     /// A token whose issuer's keys could not be had: the node could not judge it, so nothing is said of the
     /// credential itself.
     KeysUnavailable,
+    /// A `private_key_jwt` assertion that the node did not take because it holds as many live assertions as it
+    /// may: the node's limit, and nothing is said of the credential.
+    AssertionCacheFull,
 }
 
 impl AuthFailureReason {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Missing,
         Self::Malformed,
         Self::Expired,
@@ -81,6 +84,7 @@ impl AuthFailureReason {
         Self::UnknownIssuer,
         Self::NotAccepted,
         Self::KeysUnavailable,
+        Self::AssertionCacheFull,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -92,6 +96,7 @@ impl AuthFailureReason {
             Self::UnknownIssuer => "unknown_issuer",
             Self::NotAccepted => "not_accepted",
             Self::KeysUnavailable => "keys_unavailable",
+            Self::AssertionCacheFull => "assertion_cache_full",
         }
     }
 
@@ -113,7 +118,6 @@ impl AuthFailureReason {
             | Rejection::ExpressionUncompilable { .. }
             | Rejection::PolicyUnrepresentable(_)
             | Rejection::ListenerUnsupported { .. }
-            | Rejection::NotYetSupported(_)
             | Rejection::StreamsNotListed(_)
             | Rejection::PayloadMissing
             | Rejection::FirstItemRequired { .. }
@@ -137,8 +141,7 @@ impl AuthFailureReason {
             | Rejection::QuotaDefinition(_)
             | Rejection::QuotaKeyUnresolved(_)
             | Rejection::AdmissionInvalid(_)
-            | Rejection::DeadlineUnrepresentable
-            | Rejection::UserAttributeNotRepresentable { .. } => None,
+            | Rejection::DeadlineUnrepresentable => None,
         }
     }
 
@@ -148,6 +151,7 @@ impl AuthFailureReason {
         match refusal {
             TokenEndpointError::Client(error) => Some(Self::of_client_lookup(error)),
             TokenEndpointError::Federation(error) => Some(Self::of_federation(error)),
+            TokenEndpointError::PrivateKeyJwt(error) => Some(Self::of_private_key_jwt(error)),
             TokenEndpointError::Issue(IssueError::ClientDisabled { .. }) => Some(Self::Invalid),
             TokenEndpointError::Request(request) => match request {
                 TokenRequestError::NoClientAuthentication => Some(Self::Missing),
@@ -229,6 +233,22 @@ impl AuthFailureReason {
             | FederationError::ConditionFailed { .. }
             | FederationError::ClientIdFailed { .. }
             | FederationError::ClientIdMismatch { .. } => Self::Invalid,
+        }
+    }
+
+    fn of_private_key_jwt(error: &PrivateKeyJwtError) -> Self {
+        match error {
+            PrivateKeyJwtError::Jws(error) => Self::of_jws(error),
+            PrivateKeyJwtError::Keys(error) => Self::of_keys(error),
+            PrivateKeyJwtError::Claims(error) => Self::of_claims(error),
+            PrivateKeyJwtError::Client(error) => Self::of_client_lookup(error),
+            PrivateKeyJwtError::MissingIssuer
+            | PrivateKeyJwtError::SubjectMismatch
+            | PrivateKeyJwtError::LifetimeTooLong
+            | PrivateKeyJwtError::MissingJti
+            | PrivateKeyJwtError::RequestedClientMismatch { .. }
+            | PrivateKeyJwtError::Replayed => Self::Invalid,
+            PrivateKeyJwtError::ReplayCacheFull => Self::AssertionCacheFull,
         }
     }
 

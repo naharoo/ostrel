@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION};
 use ostrel_backend::{BoxError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
+use ostrel_proto::identifiers::CallId;
 
 struct MemoryBackendFactory;
 
@@ -19,6 +20,14 @@ impl BackendFactory for MemoryBackendFactory {
         ready(Ok(
             MemoryBackend::new(clock).with_retention(CONFORMANCE_RETENTION)
         ))
+    }
+
+    fn lose_call(
+        &self,
+        backend: &MemoryBackend,
+        call_id: &CallId,
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        ready(backend.lose_call(call_id).map_err(BoxError::from))
     }
 }
 

@@ -74,6 +74,8 @@ async fn forced_everywhere(
 fn unicast_to_east(options: &mut OpOptions) {
     options.dispatch = Dispatch::Unicast.into();
     options.group_selection = Some(GroupSelection {
+        prefer_instance_labels: std::collections::HashMap::new(),
+        prefer_instance_wait: None,
         mode: group_selection::Mode::Preferred.into(),
         preferred: vec!["east".to_owned()],
         target: None,

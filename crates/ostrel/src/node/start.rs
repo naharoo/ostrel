@@ -88,6 +88,11 @@ impl Start<'_> {
         }
     }
 
+    /// Whether people sign in to the UI of this node, as on a node of a cluster; a dev node has no sign-in.
+    pub(super) fn signs_in_people(&self) -> bool {
+        matches!(self, Self::Serve { .. })
+    }
+
     /// The control auth of the control port: the one its config describes, or the dev one.
     pub(super) fn control(&self, configured: Option<ControlAuth>) -> Option<ControlAuth> {
         match self {

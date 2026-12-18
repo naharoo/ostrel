@@ -1018,6 +1018,13 @@ fn no_crate_names_a_permissive_constructor_or_the_embedded_entry_point_where_it_
 const SOCKET_OWNER: &str = "ostrel/src/node/serving.rs";
 const BIND_LOGGER: &str = "ostrel/src/node/start.rs";
 
+/// The login of `ostrel ctl` listens once, on a loopback port the system picks, to receive the code of an
+/// authorization code flow. It is the CLI's, not a port of a node, so it is the one other file that binds.
+const CLI_LOGIN_LISTENER: &str = "ostrel/src/ctl/login/pkce.rs";
+
+/// The single binding that file may make, which the guard removes before it scans the rest of the file.
+const CLI_LOGIN_BIND: &str = "TcpListener::bind((\"127.0.0.1\", 0))";
+
 /// Whether `text` reaches `bound` or `Bound` of the module that holds them, however the `use` is written: on
 /// one line or several, in braces, renamed, or with a glob, or by a path in the code.
 fn imports_bound(text: &str) -> bool {
@@ -1056,6 +1063,13 @@ const BINDING_NAMES: [&str; 12] = [
     "nix::sys::socket",
 ];
 
+/// The one file that names `socket2` to set the keepalive of the connections the node opens to Redis, which binds
+/// no port: it may name `TcpKeepalive` of it, and any other binding name in it, `socket2` included, is still an
+/// offence.
+const SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS: &str = "ostrel-backend-redis/src/settings.rs";
+
+const KEEPALIVE_OPTIONS_NAME: &str = "socket2::TcpKeepalive";
+
 /// The crates the `ostrel` binary links, directly or through another, which could bind a port. Every crate
 /// the workspace holds is either here or in `NOT_LINKED_BY_THE_NODE`, so a new crate must be placed.
 const LINKED_BY_THE_NODE: [&str; 13] = [
@@ -1088,13 +1102,27 @@ const NOT_LINKED_BY_THE_NODE: [&str; 5] = [
 /// function that takes one without the code that logs the address.
 fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
     let mut offenders = Vec::new();
-    for (relative, text) in files {
+    for (relative, whole) in files {
+        let stripped;
+        let text = if relative == CLI_LOGIN_LISTENER {
+            stripped = whole.replacen(CLI_LOGIN_BIND, "", 1);
+            &stripped
+        } else {
+            whole
+        };
         if is_test_code(relative)
             || relative.starts_with("ostrel-e2e/")
             || relative.starts_with("ostrel-testkit/")
         {
             continue;
         }
+        let without_the_options;
+        let text = if relative == SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS {
+            without_the_options = text.replace(KEEPALIVE_OPTIONS_NAME, "");
+            &without_the_options
+        } else {
+            text
+        };
         if relative != SOCKET_OWNER
             && let Some(name) = BINDING_NAMES.iter().find(|name| text.contains(**name))
         {
@@ -1105,6 +1133,43 @@ fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
         }
     }
     offenders
+}
+
+#[test]
+fn the_file_that_sets_the_options_of_redis_connections_may_name_socket2_and_nothing_that_binds() {
+    let files = [
+        file(
+            SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS,
+            "use redis::io::tcp::socket2::TcpKeepalive;",
+        ),
+        file("ostrel-backend-redis/src/other.rs", "use socket2::Socket;"),
+    ];
+    assert_eq!(
+        unlogged_binds_of(&files),
+        vec!["ostrel-backend-redis/src/other.rs: binds a socket by `socket2`".to_owned()]
+    );
+
+    let socket2_bind = [file(
+        SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS,
+        "use redis::io::tcp::socket2::TcpKeepalive; redis::io::tcp::socket2::Socket::bind(&socket, &address)",
+    )];
+    assert_eq!(
+        unlogged_binds_of(&socket2_bind),
+        vec![format!(
+            "{SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS}: binds a socket by `socket2`"
+        )]
+    );
+
+    let binding = [file(
+        SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS,
+        "use socket2::Socket; TcpSocket::new_v4()",
+    )];
+    assert_eq!(
+        unlogged_binds_of(&binding),
+        vec![format!(
+            "{SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS}: binds a socket by `TcpSocket`"
+        )]
+    );
 }
 
 #[test]
@@ -1131,6 +1196,58 @@ fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
             "ostrel-edge-grpc/src/lib.rs: takes a port without logging it".to_owned(),
         ]
     );
+}
+
+#[test]
+fn the_login_of_the_cli_may_listen_on_loopback_and_no_other_file_of_the_cli_may_bind() {
+    let files = [
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0))",
+        ),
+        file(
+            "ostrel/src/ctl/run.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0))",
+        ),
+        file(
+            "ostrel/src/ctl/login/revoke.rs",
+            "use ostrel::node::serving::bound",
+        ),
+    ];
+
+    assert_eq!(
+        unlogged_binds_of(&files),
+        vec![
+            "ostrel/src/ctl/run.rs: binds a socket by `Listener::bind`".to_owned(),
+            "ostrel/src/ctl/login/revoke.rs: takes a port without logging it".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn the_login_of_the_cli_is_held_to_the_one_loopback_bind_and_to_nothing_else() {
+    let files = [
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"0.0.0.0\", 0))",
+        ),
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0)) and TcpListener::bind(&other)",
+        ),
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0)) and use ostrel::node::serving::bound",
+        ),
+        file(
+            "ostrel/src/ctl/login/pkce.rs",
+            "TcpListener::bind((\"127.0.0.1\", 0)) and TcpSocket::new_v4()",
+        ),
+    ];
+
+    let found = unlogged_binds_of(&files);
+
+    assert_eq!(found.len(), 4, "{found:?}");
 }
 
 #[test]

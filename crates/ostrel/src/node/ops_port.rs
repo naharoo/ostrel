@@ -1,14 +1,16 @@
 //! The ops port: the probes a cluster watches a node with, and the metrics a scraper reads.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use serde::Serialize;
+use ostrel_backend::wait_on;
+use serde::{Deserialize, Serialize};
 
 use ostrel_core::metrics::{Metrics, OPENMETRICS_CONTENT_TYPE};
 
@@ -17,6 +19,13 @@ use super::readiness::{Readiness, ReadinessCheck};
 pub const LIVEZ_PATH: &str = "/livez";
 pub const READYZ_PATH: &str = "/readyz";
 pub const METRICS_PATH: &str = "/metrics";
+/// The route a `preStop` hook asks to make the pod wait before it is stopped, on every Kubernetes version.
+pub const PRESTOP_PATH: &str = "/prestop";
+
+/// The longest a request of [`PRESTOP_PATH`] may ask to wait, which a pod's grace period has to cover.
+const LONGEST_PRESTOP_WAIT: Duration = Duration::from_secs(60);
+
+const PRESTOP_REFUSAL: &str = "seconds is a whole number of seconds from 0 to 60";
 
 /// The Prometheus text exposition format a scraper reads `/metrics` as.
 pub const METRICS_CONTENT_TYPE: &str = ostrel_core::metrics::CONTENT_TYPE;
@@ -51,6 +60,7 @@ pub fn router(readiness: Arc<Readiness>, scrape: Scrape) -> Router {
         .route(LIVEZ_PATH, get(livez))
         .route(READYZ_PATH, get(readyz))
         .route(METRICS_PATH, get(metrics))
+        .route(PRESTOP_PATH, get(prestop))
         .with_state(OpsState { readiness, scrape })
 }
 
@@ -72,6 +82,28 @@ async fn readyz(State(state): State<OpsState>) -> Response {
         }),
     )
         .into_response()
+}
+
+#[derive(Deserialize)]
+struct Wait {
+    seconds: Option<String>,
+}
+
+/// Answers after the seconds it was asked to wait, on the node's clock. A `preStop` hook of a pod asks it, so the
+/// pod keeps serving while the Service withdraws it; it reads nothing and answers the same whether or not the node
+/// is ready.
+async fn prestop(State(state): State<OpsState>, Query(wait): Query<Wait>) -> Response {
+    let Some(seconds) = wait
+        .seconds
+        .as_deref()
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .filter(|wait| *wait <= LONGEST_PRESTOP_WAIT)
+    else {
+        return (StatusCode::BAD_REQUEST, PRESTOP_REFUSAL).into_response();
+    };
+    wait_on(state.readiness.clock(), seconds).await;
+    ALIVE.into_response()
 }
 
 /// The metrics of this node, with the ones that are sampled here read as they are now.

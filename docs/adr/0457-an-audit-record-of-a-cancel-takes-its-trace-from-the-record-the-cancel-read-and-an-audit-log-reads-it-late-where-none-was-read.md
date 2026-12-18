@@ -1,6 +1,6 @@
 # 0457. An audit record of a cancel takes its trace from the record the cancel read, and an audit log reads it late where none was read
 
-- Status: Accepted. Amends [0442](0442-an-audit-record-about-a-call-carries-the-calls-trace-id-read-after-the-cancel-took-effect.md)
+- Status: Accepted. Amends [0442](0442-an-audit-record-about-a-call-carries-the-calls-trace-id-read-after-the-cancel-took-effect.md). Amended by [0598](0598-an-audit-record-of-the-control-port-takes-its-trace-id-and-span-id-from-the-traceparent-of-the-request.md)
 - Date: 2026-12-15
 
 ## Context

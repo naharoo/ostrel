@@ -8,13 +8,11 @@ use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
 use ostrel_auth::tenancy::TenantUnresolved;
 use ostrel_auth::token_issuers::IssuedTokenError;
-use ostrel_proto::detail_code::{
-    PATTERN_UNSUPPORTED, USER_ATTRIBUTE_NOT_REPRESENTABLE, USER_AUTH_NOT_ACCEPTED,
-};
+use ostrel_proto::detail_code::{PATTERN_UNSUPPORTED, USER_AUTH_NOT_ACCEPTED};
 use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
-    ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason,
+    ExchangePattern, Executed, Outcome, OutcomeCode, QuotaLimit, RejectReason,
 };
 use ostrel_registry::op_policy::PolicyField;
 use ostrel_registry::schema_validation::PayloadError;
@@ -25,8 +23,7 @@ use crate::attachments::result_expired_outcome;
 use crate::capabilities::StreamsNotListed;
 use crate::json_transcoding::TranscodeError;
 use crate::policy_snapshot::UnrepresentableDuration;
-use crate::quotas::definition::QuotaDefinitionError;
-use crate::supported_semantics::UnsupportedFeature;
+use crate::quotas::definition::{QuotaDefinitionError, QuotaTerms};
 
 /// What a caller whose SDK this release of Ostrel no longer serves is told. Which SDK it was reaches the
 /// node's log, not the caller, which sent it.
@@ -61,7 +58,6 @@ pub enum Rejection {
         exchange_pattern: ExchangePattern,
         dispatch: Dispatch,
     },
-    NotYetSupported(UnsupportedFeature),
     /// A streaming op asked of a caller that does not list the `streams` capability.
     StreamsNotListed(StreamsNotListed),
     PayloadMissing,
@@ -97,10 +93,6 @@ pub enum Rejection {
     /// A node's own share of a quota cannot be enforced as the quota is defined.
     AdmissionInvalid(String),
     DeadlineUnrepresentable,
-    /// An attribute of the user is an integer that a protobuf `Value` cannot hold exactly.
-    UserAttributeNotRepresentable {
-        attribute: String,
-    },
 }
 
 impl Rejection {
@@ -121,9 +113,9 @@ impl Rejection {
             | Self::PolicyUnrepresentable(_)
             | Self::QuotaDefinition(_)
             | Self::AdmissionInvalid(_) => RejectReason::PolicyInvalid,
-            Self::ListenerUnsupported { .. }
-            | Self::NotYetSupported(_)
-            | Self::StreamsNotListed(_) => RejectReason::Unsupported,
+            Self::ListenerUnsupported { .. } | Self::StreamsNotListed(_) => {
+                RejectReason::Unsupported
+            }
             Self::Payload(PayloadError::TooLarge { .. }) => RejectReason::PayloadTooLarge,
             Self::TenantUnresolved(_)
             | Self::PayloadMissing
@@ -145,8 +137,7 @@ impl Rejection {
             | Self::TargetGroupMismatch { .. }
             | Self::ScopeUnresolved(_)
             | Self::QuotaKeyUnresolved(_)
-            | Self::DeadlineUnrepresentable
-            | Self::UserAttributeNotRepresentable { .. } => RejectReason::InvalidArgument,
+            | Self::DeadlineUnrepresentable => RejectReason::InvalidArgument,
             Self::PermissionDenied(_) => RejectReason::PermissionDenied,
         }
     }
@@ -155,8 +146,6 @@ impl Rejection {
     pub fn detail_code(&self) -> &'static str {
         if matches!(self, Self::UserAuthNotAccepted) {
             USER_AUTH_NOT_ACCEPTED
-        } else if matches!(self, Self::UserAttributeNotRepresentable { .. }) {
-            USER_ATTRIBUTE_NOT_REPRESENTABLE
         } else if matches!(self, Self::ListenerUnsupported { .. }) {
             PATTERN_UNSUPPORTED
         } else {
@@ -193,7 +182,6 @@ impl Rejection {
             Self::PolicyUnrepresentable(unrepresentable) => {
                 format!("the op's {} is out of range", unrepresentable.field.path())
             }
-            Self::NotYetSupported(feature) => feature.to_string(),
             Self::StreamsNotListed(missing) => missing.to_string(),
             Self::FirstItemRequired { read_by } => first_item_required(read_by),
             Self::ListenerUnsupported {
@@ -230,8 +218,7 @@ impl Rejection {
             | Self::ScopeUnresolved(_)
             | Self::QuotaDefinition(_)
             | Self::QuotaKeyUnresolved(_)
-            | Self::DeadlineUnrepresentable
-            | Self::UserAttributeNotRepresentable { .. } => self.to_string(),
+            | Self::DeadlineUnrepresentable => self.to_string(),
         }
     }
 }
@@ -272,7 +259,6 @@ impl fmt::Display for Rejection {
                 exchange_pattern.as_str_name(),
                 dispatch.as_str_name()
             ),
-            Self::NotYetSupported(feature) => write!(f, "{feature}"),
             Self::StreamsNotListed(missing) => write!(f, "{missing}"),
             Self::PayloadMissing => f.write_str("the call has no request payload"),
             Self::FirstItemRequired { read_by } => f.write_str(&first_item_required(read_by)),
@@ -311,10 +297,6 @@ impl fmt::Display for Rejection {
             }
             Self::AdmissionInvalid(detail) => f.write_str(detail),
             Self::DeadlineUnrepresentable => f.write_str("the call's deadline is out of range"),
-            Self::UserAttributeNotRepresentable { attribute } => write!(
-                f,
-                "the user attribute `{attribute}` is an integer that cannot be delivered to a Responder exactly"
-            ),
         }
     }
 }
@@ -357,6 +339,8 @@ pub enum AdmissionError {
     Throttled {
         quota: String,
         retry_after: Duration,
+        /// What the quota allows, when the admission knows it.
+        terms: Option<QuotaTerms>,
     },
     #[error("the backend did not confirm the admission")]
     BackendAmbiguous { call_id: CallId },
@@ -366,6 +350,9 @@ pub enum AdmissionError {
     /// admitted, and the caller is shown nothing of why.
     #[error("the backend found the admission invalid")]
     BackendRefused,
+    /// The key to envelope the call's payloads with cannot be had: nothing was written.
+    #[error("the key for the call's payloads is unavailable")]
+    KeyUnavailable,
     /// Another request holds the key; `call_id` is the call it was made for.
     #[error("the idempotency key is held by call {call_id} for another request")]
     IdempotencyConflict { call_id: CallId },
@@ -377,12 +364,6 @@ pub enum AdmissionError {
         executed: Executed,
         attempts: u32,
     },
-}
-
-impl From<UnsupportedFeature> for Rejection {
-    fn from(feature: UnsupportedFeature) -> Self {
-        Self::NotYetSupported(feature)
-    }
 }
 
 impl From<StreamsNotListed> for Rejection {
@@ -413,6 +394,7 @@ impl AdmissionError {
             | Self::Unavailable
             | Self::Throttled { .. }
             | Self::BackendRefused
+            | Self::KeyUnavailable
             | Self::IdempotencyConflict { .. }
             | Self::ResultExpired { .. } => Some(self.outcome().code()),
         }
@@ -440,11 +422,16 @@ impl AdmissionError {
                 detail: "the backend is unavailable".to_owned(),
                 ..Outcome::default()
             },
-            Self::Throttled { quota, retry_after } => Outcome {
+            Self::Throttled {
+                quota,
+                retry_after,
+                terms,
+            } => Outcome {
                 code: OutcomeCode::Throttled.into(),
                 executed: Executed::No.into(),
                 detail: format!("the quota {quota} is used up"),
                 retry_after: prost_types::Duration::try_from(*retry_after).ok(),
+                quota_limit: terms.map(|terms| Box::new(quota_limit(quota, terms))),
                 ..Outcome::default()
             },
             Self::BackendAmbiguous { call_id } => Outcome {
@@ -469,6 +456,13 @@ impl AdmissionError {
                 detail: "internal error".to_owned(),
                 ..Outcome::default()
             },
+            Self::KeyUnavailable => Outcome {
+                code: OutcomeCode::Internal.into(),
+                executed: Executed::No.into(),
+                detail: "the key for the call's payloads is unavailable".to_owned(),
+                detail_code: "KEY_UNAVAILABLE".to_owned(),
+                ..Outcome::default()
+            },
             Self::IdempotencyConflict { call_id } => Outcome {
                 code: OutcomeCode::IdempotencyConflict.into(),
                 executed: Executed::No.into(),
@@ -489,3 +483,25 @@ impl AdmissionError {
 #[cfg(test)]
 #[path = "rejection_test.rs"]
 mod rejection_test;
+
+/// What a quota allows, as the caller of a throttled call is told: a rate quota's burst with the time that
+/// burst takes to refill, and a concurrency quota's maximum with no window.
+fn quota_limit(quota: &str, terms: QuotaTerms) -> QuotaLimit {
+    let (limit, window) = match terms {
+        QuotaTerms::Rate {
+            rate_per_second,
+            burst,
+        } => (
+            burst,
+            Duration::try_from_secs_f64(f64::from(burst) / rate_per_second)
+                .ok()
+                .and_then(|window| prost_types::Duration::try_from(window).ok()),
+        ),
+        QuotaTerms::Concurrency { max_in_flight } => (max_in_flight, None),
+    };
+    QuotaLimit {
+        quota: quota.to_owned(),
+        limit,
+        window,
+    }
+}

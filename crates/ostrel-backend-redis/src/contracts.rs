@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
+
 use ostrel_backend::types::{
-    ContractChange, ContractChanges, PutRevision, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, Seq,
+    ContractChange, ContractChanges, ContractDeletion, PutRevision, Revision, RevisionMeta,
+    RevisionNumber, RevisionWrite, Seq,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_proto::identifiers::{ContractPackage, OpId};
 use redis::Value;
 
 use crate::error::RedisBackendError;
@@ -27,15 +29,41 @@ pub(crate) fn put_revision_args(w: &RevisionWrite, expect_seq: Seq, channel: &st
         .text(channel)
 }
 
+/// The arguments of the `delete_contract` script: the package, the expected sequence, the channel, then the ops
+/// whose use refuses the deletion.
 pub(crate) fn delete_contract_args(
     package: &ContractPackage,
     expect_seq: Seq,
     channel: &str,
+    ops: &BTreeSet<OpId>,
 ) -> ScriptArgs {
-    ScriptArgs::new()
-        .text(package)
-        .text(expect_seq)
-        .text(channel)
+    ops.iter().fold(
+        ScriptArgs::new()
+            .text(package)
+            .text(expect_seq)
+            .text(channel),
+        ScriptArgs::text,
+    )
+}
+
+/// What a `delete_contract` script decided: the deletion as a revision write is decided, or the ops in use.
+pub(crate) fn deletion_outcome(
+    package: &ContractPackage,
+    reply: Value,
+) -> Result<ContractDeletion> {
+    let mut reply = Fields::new(ScriptName::DeleteContract, reply)?;
+    let tag = reply.text()?;
+    if tag != "in_use" {
+        return Ok(ContractDeletion::Decided(decided_write(
+            package, &tag, reply,
+        )?));
+    }
+    let mut ops = BTreeSet::new();
+    while !reply.is_empty() {
+        ops.insert(reply.parse::<OpId>()?);
+    }
+    reply.finish()?;
+    Ok(ContractDeletion::InUse { ops })
 }
 
 /// The outcome of a `put_revision` or `delete_contract` script for `package`. A contract that never had a
@@ -48,7 +76,12 @@ pub(crate) fn put_outcome(
 ) -> Result<PutRevision> {
     let mut reply = Fields::new(script, reply)?;
     let tag = reply.text()?;
-    let outcome = match tag.as_str() {
+    decided_write(package, &tag, reply)
+}
+
+/// The write `tag` and the rest of `reply` say a `put_revision` or `delete_contract` script decided.
+fn decided_write(package: &ContractPackage, tag: &str, mut reply: Fields) -> Result<PutRevision> {
+    let outcome = match tag {
         "written" => PutRevision::Written {
             seq: Seq::from(reply.number::<u64>()?),
             revision: revision_number(&mut reply)?,
@@ -71,7 +104,7 @@ pub(crate) fn put_outcome(
             }
             .into());
         }
-        _ => return Err(reply.unknown_tag(&tag)),
+        _ => return Err(reply.unknown_tag(tag)),
     };
     reply.finish()?;
     Ok(outcome)

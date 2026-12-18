@@ -47,10 +47,13 @@ pub enum JwksCacheError {
 pub struct JwksCache {
     fetch: FetchKeySet,
     policy: JwksRefreshPolicy,
-    state: Mutex<CacheState>,
-    /// Held for the whole of a fetch: one fetch is in flight at a time, and whoever needs one meanwhile waits for it.
-    fetching: tokio::sync::Mutex<()>,
+    state: Arc<Mutex<CacheState>>,
 }
+
+type FetchOutcome = Result<Arc<KeySet>, JwksFetchError>;
+
+/// The fetch in flight, which runs in a task of its own so that no request that waits for it can cancel it.
+type Flight = tokio::sync::watch::Receiver<Option<FetchOutcome>>;
 
 /// The right of a task to renew a cache's keys, which it holds while it does.
 pub struct BackgroundRefresh {
@@ -78,6 +81,8 @@ struct CacheState {
     keys: Option<Arc<KeySet>>,
     fetched_at: Option<SystemTime>,
     last_attempt: Option<SystemTime>,
+    /// One fetch is in flight at a time, and whoever needs one meanwhile waits for it.
+    flight: Option<Flight>,
     /// How many tasks hold the renewal of the keys.
     refreshed_in_background: usize,
 }
@@ -116,57 +121,91 @@ impl JwksCache {
         Self {
             fetch,
             policy,
-            state: Mutex::default(),
-            fetching: tokio::sync::Mutex::new(()),
+            state: Arc::default(),
         }
     }
 
     /// The key set to verify a token with `kid` (any key, without one) at `now`. A failed fetch keeps the keys
     /// fetched before. A lookup whose `kid` the cache holds never waits for another lookup's fetch: it is served
     /// from what the cache holds. A lookup that needs a fetch waits for the one in flight instead of making its own.
+    /// A fetch goes on when the lookup that started it is dropped.
     pub async fn key_set(
         &self,
         kid: Option<&str>,
         now: SystemTime,
     ) -> Result<Arc<KeySet>, JwksCacheError> {
-        let held = match self.lookup(kid, now) {
-            Lookup::Fresh(keys) | Lookup::Stale(keys) => return Ok(keys),
-            Lookup::MayFetch(held) => held,
-            Lookup::Refused(_) => None,
-        };
-        let _fetching = match (self.fetching.try_lock(), held) {
-            (Ok(fetching), _) => fetching,
-            (Err(_), Some(keys)) => return Ok(keys),
-            (Err(_), None) => self.fetching.lock().await,
-        };
-        let known = match self.lookup(kid, now) {
-            Lookup::Fresh(keys) | Lookup::Stale(keys) => return Ok(keys),
-            Lookup::Refused(error) => return Err(error),
-            Lookup::MayFetch(known) => known,
-        };
-        self.lock().last_attempt = Some(now);
-        self.fetched(now)
-            .await
-            .or_else(|error| known.ok_or(JwksCacheError::Fetch(error)))
+        loop {
+            let step = {
+                let mut state = self.lock();
+                match (self.lookup(&state, kid, now), state.flight.clone()) {
+                    (Lookup::Fresh(keys) | Lookup::Stale(keys), _)
+                    | (Lookup::MayFetch(Some(keys)), Some(_)) => Step::Answer(Ok(keys)),
+                    (Lookup::Refused(error), None) => Step::Answer(Err(error)),
+                    (Lookup::MayFetch(known), None) => {
+                        Step::Fetch(self.start(&mut state, now), known)
+                    }
+                    (Lookup::MayFetch(None) | Lookup::Refused(_), Some(flight)) => {
+                        Step::Wait(flight)
+                    }
+                }
+            };
+            match step {
+                Step::Answer(answer) => return answer,
+                Step::Wait(flight) => {
+                    finished(flight).await;
+                }
+                Step::Fetch(flight, known) => {
+                    if let Some(outcome) = finished(flight).await {
+                        return outcome.or_else(|error| known.ok_or(JwksCacheError::Fetch(error)));
+                    }
+                }
+            }
+        }
     }
 
     /// Fetches the key set now unless one is held, whatever the rate limit of tokens says: a fetch the node
     /// chose to make is not a flood. Waits for a fetch in flight instead of making its own.
     pub async fn warm(&self, now: SystemTime) -> Result<(), JwksFetchError> {
-        let _fetching = self.fetching.lock().await;
-        if self.lock().keys.is_some() {
-            return Ok(());
+        loop {
+            let flight = {
+                let mut state = self.lock();
+                if state.keys.is_some() {
+                    return Ok(());
+                }
+                self.join_or_start(&mut state, now)
+            };
+            match flight {
+                Joined(flight) => {
+                    finished(flight).await;
+                }
+                Started(flight) => {
+                    if let Some(outcome) = finished(flight).await {
+                        return outcome.map(|_keys| ());
+                    }
+                }
+            }
         }
-        self.lock().last_attempt = Some(now);
-        self.fetched(now).await.map(|_keys| ())
     }
 
     /// Fetches the key set now, whether or not one is held and whatever the rate limit of tokens says. A failed
     /// fetch keeps the keys held. Waits for a fetch in flight instead of making its own.
     pub async fn refresh(&self, now: SystemTime) -> Result<(), JwksFetchError> {
-        let _fetching = self.fetching.lock().await;
-        self.lock().last_attempt = Some(now);
-        self.fetched(now).await.map(|_keys| ())
+        loop {
+            let flight = {
+                let mut state = self.lock();
+                self.join_or_start(&mut state, now)
+            };
+            match flight {
+                Joined(flight) => {
+                    finished(flight).await;
+                }
+                Started(flight) => {
+                    if let Some(outcome) = finished(flight).await {
+                        return outcome.map(|_keys| ());
+                    }
+                }
+            }
+        }
     }
 
     pub fn refresh_interval(&self) -> Duration {
@@ -183,17 +222,43 @@ impl JwksCache {
         }
     }
 
-    /// Runs the fetch and keeps its keys. The caller holds the right to fetch.
-    async fn fetched(&self, now: SystemTime) -> Result<Arc<KeySet>, JwksFetchError> {
-        let keys = Arc::new((self.fetch)().await?);
-        let mut state = self.lock();
-        state.keys = Some(Arc::clone(&keys));
-        state.fetched_at = Some(now);
-        Ok(keys)
+    fn join_or_start(&self, state: &mut CacheState, now: SystemTime) -> Own {
+        match state.flight.clone() {
+            Some(flight) => Joined(flight),
+            None => Started(self.start(state, now)),
+        }
     }
 
-    fn lookup(&self, kid: Option<&str>, now: SystemTime) -> Lookup {
-        let state = self.lock();
+    /// Records the attempt and runs the fetch in a task of its own, which keeps its keys and ends the flight
+    /// whether or not anyone still waits for it. The caller holds the state, so the attempt and the flight appear
+    /// together.
+    fn start(&self, state: &mut CacheState, now: SystemTime) -> Flight {
+        let (outcome_to, flight) = tokio::sync::watch::channel(None);
+        state.last_attempt = Some(now);
+        state.flight = Some(flight.clone());
+        let fetch = (self.fetch)();
+        let shared = Arc::clone(&self.state);
+        tokio::spawn(async move {
+            let mut ending = EndsFlight {
+                state: &shared,
+                armed: true,
+            };
+            let outcome = fetch.await.map(Arc::new);
+            {
+                let mut state = lock(&shared);
+                if let Ok(keys) = &outcome {
+                    state.keys = Some(Arc::clone(keys));
+                    state.fetched_at = Some(now);
+                }
+                state.flight = None;
+            }
+            ending.armed = false;
+            outcome_to.send_replace(Some(outcome));
+        });
+        flight
+    }
+
+    fn lookup(&self, state: &CacheState, kid: Option<&str>, now: SystemTime) -> Lookup {
         let known = state
             .keys
             .as_ref()
@@ -221,7 +286,50 @@ impl JwksCache {
 
     /// The state is only ever replaced field by field, so a panic elsewhere cannot leave it inconsistent.
     fn lock(&self) -> MutexGuard<'_, CacheState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
+    }
+}
+
+fn lock(state: &Mutex<CacheState>) -> MutexGuard<'_, CacheState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a request joined the fetch in flight or started one.
+enum Own {
+    Joined(Flight),
+    Started(Flight),
+}
+
+use Own::{Joined, Started};
+
+/// What a lookup does after it has looked at the cache and the flight.
+enum Step {
+    Answer(Result<Arc<KeySet>, JwksCacheError>),
+    Wait(Flight),
+    /// Its own fetch started; the keys held for the `kid`, if any, are what a failed fetch falls back to.
+    Fetch(Flight, Option<Arc<KeySet>>),
+}
+
+/// The outcome of a flight, or `None` when its task ended without one.
+async fn finished(mut flight: Flight) -> Option<FetchOutcome> {
+    flight
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|outcome| outcome.clone())
+}
+
+/// Ends the flight when the fetch's task unwinds before it could.
+struct EndsFlight<'a> {
+    state: &'a Mutex<CacheState>,
+    armed: bool,
+}
+
+impl Drop for EndsFlight<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            lock(self.state).flight = None;
+        }
     }
 }
 

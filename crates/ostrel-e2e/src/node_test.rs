@@ -493,3 +493,43 @@ fn a_node_is_told_the_file_of_its_profile_only_where_the_launch_names_one() {
         Some(Path::new("/profiles/node.folded"))
     );
 }
+
+#[test]
+fn a_node_of_a_scenario_with_no_key_service_is_given_no_aws_environment() {
+    assert_eq!(kms_environment_of(&launch_with(false), "launch-1"), vec![]);
+}
+
+#[test]
+fn a_node_is_given_the_fake_key_service_and_credentials_named_by_its_launch() {
+    let mut launch = launch_with(false);
+    launch.extra.kms_endpoint = Some("http://127.0.0.1:4566".to_owned());
+
+    let environment: std::collections::BTreeMap<_, _> = kms_environment_of(&launch, "launch-1")
+        .into_iter()
+        .collect();
+
+    assert_eq!(
+        environment,
+        [
+            ("AWS_ACCESS_KEY_ID", "launch-1"),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+            ("AWS_ENDPOINT_URL_KMS", "http://127.0.0.1:4566"),
+            ("AWS_REGION", "eu-west-1"),
+            ("AWS_SECRET_ACCESS_KEY", "test-secret"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+    );
+}
+
+#[test]
+fn two_launches_of_one_key_service_are_two_callers_of_it() {
+    let mut launch = launch_with(false);
+    launch.extra.kms_endpoint = Some("http://127.0.0.1:4566".to_owned());
+
+    assert_ne!(
+        kms_environment_of(&launch, "launch-1"),
+        kms_environment_of(&launch, "launch-2")
+    );
+}

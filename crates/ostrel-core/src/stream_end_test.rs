@@ -58,6 +58,7 @@ async fn take_an_item(fixture: &CallFixture) {
             StreamItem::Item {
                 seq: 1,
                 payload: Bytes::from_static(b"a"),
+                charged: 1,
             },
         )
         .await
@@ -171,6 +172,7 @@ async fn an_item_that_moved_the_idle_entry_after_the_claim_keeps_the_stream_and_
             StreamItem::Item {
                 seq: 2,
                 payload: Bytes::from_static(b"b"),
+                charged: 1,
             },
         )
         .await
@@ -255,7 +257,10 @@ async fn the_streams_of_a_lost_node_are_interrupted_one_by_one() {
             FakeCall::StreamingCallsOf {
                 node_id: fixture.node_id
             },
-            FakeCall::Resolve(end_of(ResolveReason::StreamInterrupted, fixture.call_id)),
+            FakeCall::Resolve(end_of(
+                ResolveReason::StreamInterrupted { detail_code: None },
+                fixture.call_id
+            )),
         ]
     );
     assert_eq!(
@@ -517,4 +522,27 @@ async fn an_outcome_that_is_not_a_violation_is_refused_by_the_backend() {
         "{refused:?}"
     );
     assert_eq!(fixture.backend.pending_outcome_of(&fixture.call_id), None);
+}
+
+#[tokio::test]
+async fn a_stream_interrupted_for_a_gap_is_resolved_with_the_detail_code_and_one_that_is_not_has_none()
+ {
+    for (detail, wanted) in [(Some("SEQ_GAP"), Some("SEQ_GAP".to_owned())), (None, None)] {
+        let fixture = CallFixture::running_stream(CallSettings::default()).await;
+
+        interrupt_stream(&fixture.backend, fixture.call_id, detail)
+            .await
+            .expect("the stream is interrupted");
+
+        assert_eq!(
+            fixture.backend.take_calls(),
+            vec![FakeCall::Resolve(end_of(
+                ResolveReason::StreamInterrupted {
+                    detail_code: wanted
+                },
+                fixture.call_id
+            ))],
+            "{detail:?}"
+        );
+    }
 }

@@ -1,6 +1,6 @@
 # 0540. An attempt nobody answered gives the connection up and the next one connects anew
 
-- Status: Accepted
+- Status: Accepted. Amended by [0627](0627-the-bounds-of-a-client-are-settings-and-a-first-rpc-a-node-does-not-answer-is-bounded.md)
 - Date: 2026-12-15
 
 ## Context

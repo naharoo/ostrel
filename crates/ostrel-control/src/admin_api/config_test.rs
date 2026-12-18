@@ -44,7 +44,7 @@ impl Answer {
     }
 }
 
-fn canonical(yaml: &str) -> CanonicalConfig {
+pub(crate) fn canonical(yaml: &str) -> CanonicalConfig {
     CanonicalConfig::of(&ClusterConfig::from_yaml(yaml).unwrap()).unwrap()
 }
 
@@ -55,6 +55,7 @@ fn app(
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     let router = router(AdminApiState {
+        source: crate::admin_api::test_support::source(1_000, &[]),
         failures: ostrel_core::auth_failures::AuthFailures::default(),
         auth: Arc::new(control_auth()),
         check,

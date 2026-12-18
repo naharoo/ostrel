@@ -9,8 +9,8 @@ use super::samples::{
 };
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Channel, Event, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
-    RegistrationInfo,
+    Channel, Deregistration, Event, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal,
+    Registration, RegistrationInfo,
 };
 use crate::{Backend, BackendError};
 
@@ -321,6 +321,89 @@ pub async fn f14_deregister_removes_the_registration<F: BackendFactory>(
         backend.members(&create).await?.len(),
         1,
         "deregistering an absent registration changes nothing"
+    );
+    Ok(())
+}
+
+pub async fn f411_a_deregistration_says_whether_it_removed_a_live_registration<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let create = op("acme.orders.v1.Orders/Create");
+    let s1 = session("s1");
+    let node_id = NodeId::generate();
+    let live = registration(
+        &s1,
+        node_id,
+        &group("default"),
+        std::slice::from_ref(&create),
+    );
+    let lapsing = registration(
+        &s1,
+        node_id,
+        &group("default"),
+        std::slice::from_ref(&create),
+    );
+    let renewed = registration(
+        &s1,
+        node_id,
+        &group("default"),
+        std::slice::from_ref(&create),
+    );
+    backend.register(live.clone()).await?;
+    backend.register(lapsing.clone()).await?;
+    backend.register(renewed.clone()).await?;
+
+    assert_eq!(
+        backend.deregister(&live.reg_id).await?,
+        Deregistration::Removed,
+        "the first removal of a live registration removed it"
+    );
+    assert_eq!(
+        backend.deregister(&live.reg_id).await?,
+        Deregistration::Absent,
+        "the second removed nothing"
+    );
+    assert_eq!(
+        backend.deregister(&RegId::generate()).await?,
+        Deregistration::Absent,
+        "a registration nobody made is absent"
+    );
+
+    fixture.clock().advance(LEASE_TTL / 2)?;
+    backend
+        .renew(
+            &s1,
+            &[RegRenewal {
+                reg_id: renewed.reg_id,
+                advertised_credits: 1,
+            }],
+        )
+        .await?;
+    fixture
+        .clock()
+        .advance(LEASE_TTL / 2 + Duration::from_micros(1))?;
+    assert_eq!(
+        backend.deregister(&lapsing.reg_id).await?,
+        Deregistration::Absent,
+        "a registration whose lease has ended is not live, so nothing live was removed"
+    );
+    assert_eq!(
+        backend.deregister(&renewed.reg_id).await?,
+        Deregistration::Removed,
+        "a registration renewed before its lease ended is live past the end of its first lease"
+    );
+    assert_eq!(
+        backend
+            .registrations(RegFilter::default(), first_page(TEN))
+            .await?
+            .items
+            .len(),
+        0,
+        "and nothing is listed"
     );
     Ok(())
 }

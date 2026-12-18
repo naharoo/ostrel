@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime};
 use futures_core::Stream;
 
 use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::TraceContext;
 use ostrel_proto::ostrel::gateway::v1::{
     AttachHeader, BranchResult as WireBranch, CancelRequest, Final, cancel_request,
 };
@@ -20,7 +21,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use crate::call::{CancelReason, CancelReasonError};
 use crate::conversation::Ended;
 use crate::conversation::{AcceptedCall, Conversation, ProgressReport, Read};
-use crate::gateway::{ATTEMPT_TIMEOUT, Following, Gateway, RpcFailed, remaining};
+use crate::gateway::{Following, Gateway, RpcFailed, remaining};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
@@ -40,6 +41,8 @@ pub struct CallHandle {
     gateway: Arc<Gateway>,
     call: AcceptedCall,
     attachment: Attachment,
+    /// The context the call was submitted with, which every re-attach names so that its spans join the call's.
+    trace: Option<TraceContext>,
 }
 
 impl fmt::Debug for CallHandle {
@@ -63,7 +66,14 @@ impl CallHandle {
                 stream,
                 accepted: true,
             },
+            trace: None,
         }
+    }
+
+    /// The same handle, re-attaching with the context `trace` names.
+    #[must_use]
+    pub(crate) fn tracing(self, trace: Option<TraceContext>) -> Self {
+        Self { trace, ..self }
     }
 
     /// The call a re-attach names and a cancel selects.
@@ -182,6 +192,7 @@ struct Waiting {
     streams: u32,
     failures: u32,
     last_reported: Option<ProgressReport>,
+    trace: Option<TraceContext>,
 }
 
 impl Waiting {
@@ -194,6 +205,7 @@ impl Waiting {
             streams: 1,
             failures: 0,
             last_reported: None,
+            trace: handle.trace,
         }
     }
 
@@ -228,7 +240,14 @@ impl Waiting {
                 }
             }
             self.failures = self.failures.saturating_add(1);
-            match re_attach(&self.gateway, &self.call, self.failures, self.following).await {
+            match re_attach(
+                &self.gateway,
+                &self.call,
+                self.failures,
+                (self.following, self.trace.as_ref()),
+            )
+            .await
+            {
                 Ok(attachment) => {
                     self.streams = self.streams.saturating_add(1);
                     self.open = Some(attachment);
@@ -620,7 +639,7 @@ async fn re_attach(
     gateway: &Gateway,
     call: &AcceptedCall,
     failures: u32,
-    following: Following,
+    (following, trace): (Following, Option<&TraceContext>),
 ) -> Result<Attachment, Retry> {
     let left = left_of(gateway, call)?;
     let drawn = NonZeroU32::new(failures)
@@ -632,7 +651,7 @@ async fn re_attach(
     let header = AttachHeader {
         call_id: call.call_id().to_string(),
         timeout: prost_types::Duration::try_from(left).ok(),
-        trace: None,
+        trace: trace.cloned(),
         on_behalf_of: String::new(),
         expected_op: String::new(),
     };
@@ -640,12 +659,13 @@ async fn re_attach(
         match gateway.hold_token().await {
             Err(failed) => Ok(Err(failed)),
             Ok(()) => {
-                time.timeout(
-                    waits::REATTACH_ATTEMPT,
-                    ATTEMPT_TIMEOUT,
-                    gateway.attach(header, following),
-                )
-                .await
+                gateway
+                    .timed(
+                        waits::REATTACH_ATTEMPT,
+                        gateway.bounds().attempt,
+                        gateway.attach(header, following),
+                    )
+                    .await
             }
         }
     };
@@ -656,7 +676,6 @@ async fn re_attach(
                 call_id = %call.call_id(),
                 "a re-attach nobody answered is given up and tried again on a new connection"
             );
-            gateway.abandon_connection();
             Err(Retry::Again)
         }
         Ok(Ok(Ok(stream))) => Ok(Attachment {
@@ -694,6 +713,12 @@ pub(crate) enum Retry {
 /// pass is, and every other refusal reaches the caller as the interruption it is.
 pub(crate) fn retry_of(failed: RpcFailed) -> Retry {
     match failed {
+        RpcFailed::NoNodeAnswered => {
+            tracing::debug!(
+                "a re-attach no node answered within the bound of an attempt is tried again"
+            );
+            Retry::Again
+        }
         RpcFailed::Refused { code, message } if code.is_transient() => {
             tracing::debug!("a re-attach the gateway refused {code:?} is tried again: {message}");
             Retry::Again

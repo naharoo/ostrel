@@ -87,12 +87,19 @@ struct Chunk {
 
 /// A writer and the body it writes into. The body is bounded: a write waits for the connection to take what was
 /// written before it.
+#[cfg(test)]
 pub(crate) fn sse_channel() -> (SseWriter, Body) {
+    sse_channel_holding(())
+}
+
+/// [`sse_channel`], whose body holds `held` until the body is dropped or has ended, whichever comes first: it is
+/// given up before the end of the body is read.
+pub(crate) fn sse_channel_holding<Held: Send + 'static>(held: Held) -> (SseWriter, Body) {
     let (chunks, queued) = mpsc::channel(CHUNKS_IN_FLIGHT);
     let (taken_by, taken) = mpsc::unbounded_channel();
     let stream = futures_util::stream::unfold(
-        (queued, taken_by, None),
-        |(mut queued, taken_by, owed): (mpsc::Receiver<Chunk>, _, Option<Credits>)| async move {
+        (queued, taken_by, None, held),
+        |(mut queued, taken_by, owed, held): (mpsc::Receiver<Chunk>, _, Option<Credits>, Held)| async move {
             if let Some(credit) = owed
                 && taken_by.send(credit).is_err()
             {
@@ -101,7 +108,7 @@ pub(crate) fn sse_channel() -> (SseWriter, Body) {
             queued.recv().await.map(|chunk| {
                 (
                     Ok::<_, Infallible>(chunk.bytes),
-                    (queued, taken_by, chunk.credit),
+                    (queued, taken_by, chunk.credit, held),
                 )
             })
         },

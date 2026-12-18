@@ -1,0 +1,13 @@
+{% extends "ui/shell.html" %}
+{% import "ui/macros.html" as m %}
+{% block title %}Audit log{% endblock %}
+{% block content %}
+<header class="page-head"><div class="page-head-row"><div class="page-titles"><h1>Audit log</h1><p class="page-sub">What was done through the control plane, newest first.</p></div></div></header>
+<section class="panel panel-filters" aria-labelledby="p-filter"><header class="panel-head"><div class="panel-titles"><h2 id="p-filter">Filter</h2></div></header><div class="panel-body"><form class="filters" action="/ui/audit" method="get" role="search" aria-label="Filter the audit log"><label class="field field-inline"><span class="field-label">Action</span><input name="action" value="{{ action }}" placeholder="any, e.g. call.cancelled"></label><button class="btn btn-primary" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-filter"/></svg><span>Apply</span></button></form></div></section>
+{% if data.list("items").is_empty() %}<div class="empty"><svg class="ico" aria-hidden="true"><use href="#i-audit"/></svg><h2>No event</h2><p>No audit event matches.</p></div>{% else %}
+<div class="tbl-wrap" role="group" aria-labelledby="t-audit" tabindex="0"><table class="tbl tbl-audit"><caption id="t-audit" class="visually-hidden">Audit events</caption><thead><tr><th scope="col">When</th><th scope="col">Action</th><th scope="col">Outcome</th><th scope="col">Who</th><th scope="col">Surface</th><th scope="col">Target</th><th scope="col">Details</th></tr></thead><tbody>
+{% for event in data.list("items") %}<tr><td data-label="When">{{ m::when(event.time("atUnixUs"), event.ago("atUnixUs")) }}</td><th scope="row"><span class="mono">{{ event.s("action") }}</span></th><td data-label="Outcome">{{ m::verdict(event.s("outcome")) }}</td><td data-label="Who"><span class="mono">{{ event.at("actor").s("subject") }}</span></td><td data-label="Surface">{{ event.at("actor").s("surface") }}</td><td data-label="Target"><span class="mono">{{ event.s("target") }}</span></td><td data-label="Details">{% for key in event.keys("details") %}<div><span class="muted">{{ key }}:</span> {{ event.at("details").s(key) }}</div>{% endfor %}</td></tr>{% endfor %}
+</tbody></table></div>
+{{ m::pager(pager.previous, pager.next) }}
+{% endif %}
+{% endblock %}

@@ -16,7 +16,7 @@ use crate::http_calls_support::{
     Log, Rig, SSE_KEEPALIVE_INTERVAL, attaching, cancelling_unruled, finished, polling_branches,
     reading, rig, telling, unreadable, unused_calls,
 };
-use crate::test_support::{Node, admitted_call, calling_client, header, json_of};
+use crate::test_support::{Node, access_token, admitted_call, calling_client, header, json_of};
 
 const CREATE: &str = "/v1/ops/acme.orders.v1.Orders/Create";
 const FAILURE_BOUND: Duration = Duration::from_secs(30);
@@ -882,4 +882,236 @@ async fn a_followed_call_is_told_in_the_revision_its_own_record_names_and_never_
             .collect::<Vec<_>>(),
         vec![format!("telling call {call_id}")]
     );
+}
+
+const REFUSED_DETAIL: &str = "the user already holds the most event streams this listener allows";
+
+/// A call that is going on and has nothing to say, which any number of follows attach to.
+fn going_on(call_id: CallId, log: &Log) -> ostrel_core::call_use_cases::CallUseCases {
+    let mut calls = unused_calls();
+    calls.attach = attaching(vec![Ok(waiting(call_id))], log);
+    calls.poll_branches = polling_branches(vec![Ok(polled(pending()))], log);
+    calls.cancel_unruled = cancelling_unruled(log);
+    calls
+}
+
+async fn follow_as_user(rig: &Rig, call_id: CallId) -> Response<Body> {
+    let token = format!("Bearer {}", access_token().await);
+    rig.call(
+        Method::GET,
+        &events_path(call_id),
+        &[("ostrel-on-behalf-of", &token)],
+        b"",
+    )
+    .await
+}
+
+fn attaches(log: &Log) -> Vec<String> {
+    log.entries()
+        .into_iter()
+        .filter(|entry| entry.starts_with("attach"))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_party_that_holds_the_cap_of_event_streams_is_refused_the_next_before_its_call_is_looked_at()
+ {
+    let call_id = CallId::generate();
+    let log = Log::default();
+    let rig = rig(
+        &the_node().with_event_streams_per_user(2),
+        going_on(call_id, &log),
+        unreadable(),
+    );
+
+    let first = follow(&rig, call_id).await;
+    let second = follow(&rig, call_id).await;
+    let refused = follow(&rig, call_id).await;
+
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(header(&refused, "retry-after"), Some("1".to_owned()));
+    assert_eq!(
+        header(&refused, "ostrel-outcome"),
+        Some("THROTTLED".to_owned())
+    );
+    let problem = json_of(refused).await;
+    assert_eq!(problem["outcome"]["code"], json!("THROTTLED"));
+    assert_eq!(problem["outcome"]["executed"], json!("NO"));
+    assert_eq!(problem["detail"], json!(REFUSED_DETAIL));
+    assert_eq!(
+        attaches(&log),
+        vec![format!("attach legacy-batch {call_id} public None None"); 2]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_the_client_left_frees_its_slot_for_the_next_follow() {
+    let call_id = CallId::generate();
+    let log = Log::default();
+    let rig = rig(
+        &the_node().with_event_streams_per_user(1),
+        going_on(call_id, &log),
+        unreadable(),
+    );
+    let first = Events::of(follow(&rig, call_id).await);
+    assert_eq!(
+        follow(&rig, call_id).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    drop(first);
+
+    let again = follow(&rig, call_id).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(attaches(&log).len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_ended_with_its_call_frees_its_slot_for_the_next_follow() {
+    let call_id = CallId::generate();
+    let mut calls = unused_calls();
+    calls.attach = attaching(vec![Ok(ended(OutcomeCode::Ok, b"abc"))], &Log::default());
+    let rig = rig(
+        &the_node().with_event_streams_per_user(1),
+        calls,
+        reading_telling(telling(false)),
+    );
+    let mut first = Events::of(follow(&rig, call_id).await);
+    assert_eq!(
+        first.next().await,
+        final_event(&json!({"outcome": outcome_json("OK", 1), "result": {"told": 3}}))
+    );
+    first.ended().await;
+
+    let second = follow(&rig, call_id).await;
+
+    assert_eq!(second.status(), StatusCode::OK);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follow_that_is_refused_for_another_reason_holds_no_slot() {
+    let call_id = CallId::generate();
+    let mut calls = unused_calls();
+    calls.attach = attaching(
+        vec![
+            Err(CallRefused::NotFound { call_id }),
+            Err(CallRefused::NotFound { call_id }),
+        ],
+        &Log::default(),
+    );
+    let rig = rig(
+        &the_node().with_event_streams_per_user(1),
+        calls,
+        unreadable(),
+    );
+
+    let first = follow(&rig, call_id).await;
+    let second = follow(&rig, call_id).await;
+
+    assert_eq!(first.status(), StatusCode::NOT_FOUND);
+    assert_eq!(second.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_that_does_not_ask_for_an_event_stream_takes_no_slot_and_is_not_refused_for_the_cap()
+ {
+    let call_id = CallId::generate();
+    let log = Log::default();
+    let rig = rig(
+        &the_node().with_event_streams_per_user(1),
+        going_on(call_id, &log),
+        unreadable(),
+    );
+    let held = follow(&rig, call_id).await;
+
+    let not_a_stream = rig
+        .call(
+            Method::GET,
+            &events_path(call_id),
+            &[("accept", "application/json")],
+            b"",
+        )
+        .await;
+
+    assert_eq!(held.status(), StatusCode::OK);
+    assert_eq!(not_a_stream.status(), StatusCode::NOT_ACCEPTABLE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_user_and_a_client_alone_are_different_parties_and_the_cap_is_the_users_own() {
+    let call_id = CallId::generate();
+    let log = Log::default();
+    let rig = rig(
+        &the_node().with_event_streams_per_user(1),
+        going_on(call_id, &log),
+        unreadable(),
+    );
+
+    let user = follow_as_user(&rig, call_id).await;
+    let user_again = follow_as_user(&rig, call_id).await;
+    let client = follow(&rig, call_id).await;
+    let client_again = follow(&rig, call_id).await;
+
+    assert_eq!(user.status(), StatusCode::OK);
+    assert_eq!(user_again.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(client.status(), StatusCode::OK);
+    assert_eq!(client_again.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invoke_that_asks_for_an_event_stream_counts_against_the_cap_and_is_refused_before_it_is_admitted()
+ {
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.poll_branches = polling_branches(vec![Ok(polled(pending()))], &log);
+    let node = Node::default()
+        .with_event_streams_per_user(1)
+        .programmed(Ok((calling_client(), admitted_call())))
+        .programmed(Ok((calling_client(), admitted_call())));
+    let rig = rig(&node, calls, reading_telling(telling(false)));
+    let headers = [
+        ("accept", "text/event-stream"),
+        ("content-type", "application/x-protobuf"),
+    ];
+
+    let first = rig.call(Method::POST, CREATE, &headers, b"").await;
+    let refused = rig.call(Method::POST, CREATE, &headers, b"").await;
+
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(json_of(refused).await["detail"], json!(REFUSED_DETAIL));
+    assert_eq!(node.asked().admitted.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_stream_and_a_followed_invoke_share_the_slots_of_a_user() {
+    let call_id = CallId::generate();
+    let log = Log::default();
+    let node = Node::default()
+        .with_event_streams_per_user(1)
+        .programmed(Ok((calling_client(), admitted_call())));
+    let rig = rig(
+        &node,
+        going_on(call_id, &log),
+        reading_telling(telling(false)),
+    );
+    let held = follow(&rig, call_id).await;
+
+    let invoke = rig
+        .call(
+            Method::POST,
+            CREATE,
+            &[
+                ("accept", "text/event-stream"),
+                ("content-type", "application/x-protobuf"),
+            ],
+            b"",
+        )
+        .await;
+
+    assert_eq!(held.status(), StatusCode::OK);
+    assert_eq!(invoke.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(node.asked().admitted.len(), 0);
 }

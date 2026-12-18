@@ -8,12 +8,14 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::header::{ALLOW, AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderValue, Method};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use ostrel_core::admission::authentication::{CallerAuthentication, bearer_of};
 use ostrel_core::admission::caller::Caller;
@@ -21,13 +23,17 @@ use ostrel_core::admission::rejection::{AdmissionError, CredentialCarrier, Rejec
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::call_use_cases::Admit;
 use ostrel_core::capabilities::StreamsCapability;
+use ostrel_core::waits::Wait;
 use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, METHOD_NOT_ALLOWED};
 use ostrel_proto::identifiers::NodeId;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 
+pub use crate::event_streams::EventStreamSlot;
+
 use crate::body::{BodyRefusal, read_body};
 use crate::cors::Cors;
-use crate::negotiation::{ResponseForm, request_form, response_form};
+use crate::event_streams::{EventStreamParty, EventStreamSlots, peer_ip};
+use crate::negotiation::{ResponseForm, accepts_event_stream, request_form, response_form};
 use crate::request_headers::{HeaderRefusal, call_headers, on_behalf_of, once};
 use crate::route::{Route, RouteError, route_of};
 use crate::status::{ProblemExtras, problem};
@@ -41,6 +47,8 @@ pub struct AcceptedCall {
     pub admitted: AdmittedCall,
     pub response_form: ResponseForm,
     pub headers: HeaderMap,
+    /// The event stream the caller holds for this call, where it asked for one.
+    pub event_stream: Option<EventStreamSlot>,
 }
 
 /// A request of a call resource, from a caller the edge identified.
@@ -49,6 +57,8 @@ pub struct ResourceRequest {
     pub caller: Caller,
     pub headers: HeaderMap,
     pub body: Bytes,
+    /// The event stream the caller holds for this request, where it asks to follow a call.
+    pub event_stream: Option<EventStreamSlot>,
 }
 
 /// What the edge leaves to the part that waits for a call and reads the calls the node holds.
@@ -69,6 +79,12 @@ pub struct EdgeSettings {
     /// The prefixes of the headers that are custom metadata.
     pub allowed_prefixes: Vec<String>,
     pub cors: Option<Cors>,
+    /// The most event streams one user may hold open (`http.max_event_streams_per_user`).
+    pub max_event_streams_per_user: usize,
+    /// The longest a request body may take to arrive (`http.body_read_timeout`).
+    pub body_read_timeout: Duration,
+    /// What a request body waits for its time on, which is the node's clock.
+    pub body_read: Wait,
 }
 
 /// The HTTP edge of one listener.
@@ -78,6 +94,7 @@ pub struct HttpEdge {
     authentication: CallerAuthentication,
     settings: EdgeSettings,
     responses: Arc<dyn CallResponses>,
+    event_streams: EventStreamSlots,
 }
 
 impl HttpEdge {
@@ -90,6 +107,7 @@ impl HttpEdge {
         Self {
             admit,
             authentication,
+            event_streams: EventStreamSlots::new(settings.max_event_streams_per_user),
             settings,
             responses,
         }
@@ -107,22 +125,15 @@ impl HttpEdge {
         {
             return preflight;
         }
-        let mut response = self
-            .answer_call_request(&parts.method, parts.uri.path(), &parts.headers, body)
-            .await;
+        let mut response = self.answer_call_request(&parts, body).await;
         if let Some(cors) = &self.settings.cors {
             cors.decorate(&parts.headers, &mut response);
         }
         response
     }
 
-    async fn answer_call_request(
-        &self,
-        method: &Method,
-        path: &str,
-        headers: &HeaderMap,
-        body: Body,
-    ) -> Response {
+    async fn answer_call_request(&self, parts: &Parts, body: Body) -> Response {
+        let (method, path, headers) = (&parts.method, parts.uri.path(), &parts.headers);
         let route = match route_of(method, path) {
             Ok(route) => route,
             Err(RouteError::NotFound) => {
@@ -144,13 +155,27 @@ impl HttpEdge {
             Ok(identity) => identity,
             Err(refused) => return refused,
         };
+        let holder = EventStreamParty::of(
+            &identity.caller,
+            identity.client_token.is_some(),
+            peer_ip(&parts.extensions),
+        );
         match route {
-            Route::Invoke { op } => self.invoke(op, identity, headers, body).await,
+            Route::Invoke { op } => self.invoke(op, identity, holder, headers, body).await,
             Route::CancelByKey { .. }
             | Route::Call { .. }
             | Route::CancelCall { .. }
             | Route::CallEvents { .. } => {
-                let body = match read_body(body, self.settings.max_body_bytes).await {
+                let event_stream =
+                    if matches!(route, Route::CallEvents { .. }) && accepts_event_stream(headers) {
+                        match self.event_streams.open(holder) {
+                            Some(slot) => Some(slot),
+                            None => return event_streams_full(),
+                        }
+                    } else {
+                        None
+                    };
+                let body = match self.read_body(body).await {
                     Ok(body) => body,
                     Err(refused) => return unread(refused),
                 };
@@ -160,6 +185,7 @@ impl HttpEdge {
                         caller: identity.caller,
                         headers: headers.clone(),
                         body,
+                        event_stream,
                     })
                     .await
             }
@@ -225,10 +251,19 @@ impl HttpEdge {
         })
     }
 
+    async fn read_body(&self, body: Body) -> Result<Bytes, BodyRefusal> {
+        let timeout = self
+            .settings
+            .body_read
+            .sleep(self.settings.body_read_timeout);
+        read_body(body, self.settings.max_body_bytes, timeout).await
+    }
+
     async fn invoke(
         &self,
         op: String,
         identity: Identity,
+        holder: EventStreamParty,
         headers: &HeaderMap,
         body: Body,
     ) -> Response {
@@ -259,7 +294,15 @@ impl HttpEdge {
             Ok(call_headers) => call_headers,
             Err(refused) => return invalid(&refused),
         };
-        let payload = match read_body(body, self.settings.max_body_bytes).await {
+        let event_stream = if response_form == ResponseForm::EventStream {
+            match self.event_streams.open(holder) {
+                Some(slot) => Some(slot),
+                None => return event_streams_full(),
+            }
+        } else {
+            None
+        };
+        let payload = match self.read_body(body).await {
             Ok(payload) => payload,
             Err(refused) => return unread(refused),
         };
@@ -286,6 +329,7 @@ impl HttpEdge {
                         admitted,
                         response_form,
                         headers: headers.clone(),
+                        event_stream,
                     })
                     .await
             }
@@ -348,6 +392,23 @@ pub(crate) fn refusal(reason: RejectReason, detail_code: &str, detail: &str) -> 
     )
 }
 
+/// The answer to a user that holds the most event streams the listener lets it hold.
+fn event_streams_full() -> Response {
+    problem(
+        &Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            detail: "the user already holds the most event streams this listener allows".to_owned(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 0,
+            }),
+            ..Outcome::default()
+        },
+        &ProblemExtras::default(),
+    )
+}
+
 /// The answer to a body that was not read to its end, which says whether the caller sent too much or did not
 /// finish sending.
 fn unread(refused: BodyRefusal) -> Response {
@@ -361,6 +422,11 @@ fn unread(refused: BodyRefusal) -> Response {
             RejectReason::InvalidArgument,
             "",
             "the request body could not be read",
+        ),
+        BodyRefusal::TooSlow => refusal(
+            RejectReason::InvalidArgument,
+            "",
+            "the request body did not arrive within the body read timeout of the listener",
         ),
     }
 }

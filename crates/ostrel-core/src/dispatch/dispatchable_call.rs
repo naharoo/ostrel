@@ -1,8 +1,8 @@
 //! A call as the dispatch needs it, whichever way the dispatch was reached.
 
 use ostrel_backend::types::{
-    BranchRecord, CallRecord, CallState, CollectRule, GroupLimits, GroupLimitsError, SessionId,
-    pinned_group,
+    BranchRecord, CallRecord, CallState, CollectRule, GroupLimits, GroupLimitsError,
+    InstancePreference, SessionId, pinned_group,
 };
 use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupName, GroupNameError, OpId, OpIdError, Ts,
@@ -13,7 +13,7 @@ use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::group_selection::{GroupSelection, GroupSelectionError};
+use super::group_selection::{GroupSelection, GroupSelectionError, preference_of};
 use super::op_of;
 use crate::admission::AdmittedCall;
 use crate::call_log::{CallLogContext, LogTrace};
@@ -64,6 +64,7 @@ pub struct DispatchableCall {
     call_id: CallId,
     op: OpId,
     selection: GroupSelection,
+    prefer: Option<InstancePreference>,
     group_limits: GroupLimits,
     attempt: AttemptNumber,
     wait_until: Ts,
@@ -118,6 +119,18 @@ pub enum NotDispatchable {
     NoCollectRule { call_id: CallId },
 }
 
+/// The instance preference a call dispatched under `plan` takes from its policy snapshot: a unicast call's, and none
+/// for a Broadcast or a branch of one, which the Backend refuses a preference for.
+pub(crate) fn preference_for(
+    plan: &DispatchPlan,
+    snapshot: &PolicySnapshot,
+) -> Option<InstancePreference> {
+    match plan {
+        DispatchPlan::Unicast => snapshot.group_selection.as_ref().and_then(preference_of),
+        DispatchPlan::Branch(_) | DispatchPlan::Broadcast(_) => None,
+    }
+}
+
 impl DispatchableCall {
     /// The call the node has just admitted, dispatched by that node. With no wait for a responder, the wait
     /// ends at the admission.
@@ -132,6 +145,7 @@ impl DispatchableCall {
             call_id: call.call_id,
             op: call.op.clone(),
             selection: call.selection.clone(),
+            prefer: call.prefer.clone(),
             group_limits: call.group_limits.clone(),
             attempt: AttemptNumber::FIRST,
             wait_until,
@@ -192,6 +206,7 @@ impl DispatchableCall {
             )
             .map_err(|error| NotDispatchable::GroupSelection { call_id, error })?,
         };
+        let prefer = preference_for(&plan, snapshot);
         let group_limits = GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
             .map_err(|error| NotDispatchable::GroupLimits { call_id, error })?;
         let branch = branch_of(call_id, record, &plan)?;
@@ -221,6 +236,7 @@ impl DispatchableCall {
             plan,
             call_id,
             op,
+            prefer,
             selection,
             group_limits,
             attempt,
@@ -275,6 +291,11 @@ impl DispatchableCall {
 
     pub fn selection(&self) -> &GroupSelection {
         &self.selection
+    }
+
+    /// The instance labels the call prefers its claimer to carry, for a unicast call that names some.
+    pub fn prefer(&self) -> Option<&InstancePreference> {
+        self.prefer.as_ref()
     }
 
     /// How many attempts of the call's op each group may run at once, which selection weighs.

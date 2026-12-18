@@ -9,17 +9,25 @@ publish.workspace = true
 [features]
 node = ["dep:ostrel", "dep:ostrel-registry", "dep:bytes"]
 collector = ["dep:opentelemetry-proto", "dep:tonic"]
+oidc = ["dep:base64", "dep:ring", "dep:serde_json"]
+kms = ["dep:aws-sdk-kms", "dep:base64", "dep:ostrel-config", "dep:ostrel-crypto", "dep:serde_json", "ostrel-crypto/aws-kms"]
 
 [dependencies]
+aws-sdk-kms = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 opentelemetry-proto = { workspace = true, optional = true }
 ostrel = { path = "../ostrel", optional = true }
 ostrel-backend = { path = "../ostrel-backend" }
+ostrel-config = { path = "../ostrel-config", optional = true }
+ostrel-crypto = { path = "../ostrel-crypto", optional = true }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry", optional = true }
 ostrel-sdk = { path = "../ostrel-sdk" }
 prost = { workspace = true }
+ring = { workspace = true, optional = true }
 prost-types = { workspace = true }
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "rt-multi-thread", "sync", "time"] }
 tonic = { workspace = true, optional = true, features = ["channel", "codegen", "router", "server"] }

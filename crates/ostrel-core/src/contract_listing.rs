@@ -7,6 +7,7 @@ use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::{ContractPackage, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedRevision};
+use ostrel_registry::render::render_package;
 
 pub use ostrel_backend::types::{RevisionMeta, RevisionNumber};
 
@@ -21,6 +22,9 @@ pub struct ContractView {
     pub forced: bool,
     /// In service and declaration order.
     pub ops: Vec<ContractOp>,
+    /// The source of the revision, printed from its descriptors: set where one revision is read, never in a
+    /// listing, and none where the revision uses what the printer refuses.
+    pub proto: Option<String>,
 }
 
 /// An op of a revision as the node's current config sees it.
@@ -52,8 +56,16 @@ impl From<&LoadedRevision> for ContractView {
                     valid: op.validity().is_valid(),
                 })
                 .collect(),
+            proto: None,
         }
     }
+}
+
+/// `view` of `revision` with the source of the revision.
+fn with_proto(revision: &LoadedRevision) -> ContractView {
+    let mut view = ContractView::from(revision);
+    view.proto = render_package(revision.pool(), view.package.as_str()).ok();
+    view
 }
 
 /// The latest revision of every contract the node holds, in package order.
@@ -69,7 +81,7 @@ pub fn list_contracts(latest: &LatestRevisions) -> Vec<ContractView> {
 pub fn find_contract(latest: &LatestRevisions, package: &ContractPackage) -> Option<ContractView> {
     latest
         .contract(package)
-        .map(|revision| ContractView::from(revision.as_ref()))
+        .map(|revision| with_proto(revision.as_ref()))
 }
 
 /// Every revision the Backend holds of `package`, oldest first; `None` when it holds none.
@@ -91,7 +103,7 @@ pub async fn find_revision(
 ) -> Result<Option<ContractView>, BackendError> {
     let revision: Option<Arc<LoadedRevision>> =
         latest.admitted_revision(backend, package, number).await?;
-    Ok(revision.map(|revision| ContractView::from(revision.as_ref())))
+    Ok(revision.map(|revision| with_proto(revision.as_ref())))
 }
 
 #[cfg(test)]

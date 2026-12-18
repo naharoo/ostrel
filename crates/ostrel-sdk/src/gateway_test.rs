@@ -1,12 +1,15 @@
 use std::path::PathBuf;
 
-use ostrel_proto::ostrel::gateway::v1::{CallHeader, CallStatus, CancelRequest, cancel_request};
+use ostrel_proto::ostrel::gateway::v1::{
+    CallHeader, CallStatus, CancelRequest, GetCallRequest, cancel_request,
+};
 use tonic::Code;
 
 use tokio::time::Instant;
 
 use super::*;
 use crate::backoff::ReconnectBackoff;
+use crate::bounds::Bounds;
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::gateway::Following;
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
@@ -101,6 +104,74 @@ async fn every_rpc_carries_the_client_s_access_token() -> Result<(), RpcFailed> 
     gateway.cancel(cancelling()).await?;
 
     assert_eq!(fake.tokens(), vec!["at-1".to_owned(), "at-1".to_owned()]);
+    Ok(())
+}
+
+/// A token source whose first token comes at once and whose every later one takes `slow`.
+fn renewing_slowly(slow: Duration) -> TokenSource {
+    let issued = Arc::new(Mutex::new(0_u32));
+    TokenSource {
+        read_file: no_assertion(),
+        ask: Arc::new(move |_form| {
+            let issued = Arc::clone(&issued);
+            Box::pin(async move {
+                let count = {
+                    let mut count = issued.lock().expect("the test's own count");
+                    *count += 1;
+                    *count
+                };
+                if count > 1 {
+                    tokio::time::sleep(slow).await;
+                }
+                Ok(EndpointAnswer {
+                    status: 200,
+                    body: format!(r#"{{"access_token": "at-{count}", "expires_in": 900}}"#)
+                        .into_bytes(),
+                })
+            })
+        }),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_endpoint_that_is_slow_to_renew_a_refused_token_is_not_taken_for_a_node_that_does_not_answer()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unauthenticated, "the token expired"),
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), renewing_slowly(Duration::from_secs(30)));
+
+    gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await?;
+
+    assert_eq!(
+        fake.abandonments(),
+        0,
+        "the renewal took longer than the attempt bound, which counts what the node takes and not the token endpoint"
+    );
+    assert_eq!(fake.tokens(), vec!["at-1".to_owned(), "at-2".to_owned()]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_refused_unauthenticated_is_asked_again_with_a_token_that_was_slow_to_renew_and_no_connection_is_given_up()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(Vec::new()).reporting(vec![
+        Err((Code::Unauthenticated, "the token expired")),
+        Ok(CallStatus {
+            call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            state: CallState::Completed.into(),
+            ..CallStatus::default()
+        }),
+    ]);
+    let gateway = gateway(fake.rpcs(), renewing_slowly(Duration::from_secs(30)));
+
+    gateway.call_status(GetCallRequest::default()).await?;
+
+    assert_eq!(fake.abandonments(), 0);
     Ok(())
 }
 
@@ -488,6 +559,7 @@ fn gateway_on_the_test_clock(rpcs: GatewayRpcs) -> Gateway {
         ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
         Time::runtime().with_wall(move || at(NOW) + started.elapsed()),
     )
+    .with_bounds(Bounds::default().attempt(Duration::from_secs(3600)))
 }
 
 fn header_with_timeout(seconds: i64) -> CallHeader {
@@ -654,7 +726,8 @@ async fn the_time_left_for_the_second_sending_is_counted_on_the_monotonic_clock(
                 at(NOW) + elapsed - an_hour
             }
         }),
-    );
+    )
+    .with_bounds(Bounds::default().attempt(an_hour));
 
     gateway
         .invoke(header_with_timeout(30), Following::Result)
@@ -709,4 +782,149 @@ async fn a_request_the_gateway_answered_is_written_on_the_shared_connection_only
 
     assert_eq!(fake.links(), vec![Link::Shared]);
     Ok(())
+}
+
+/// How long `future` takes on the paused clock of the test.
+async fn timed<T>(future: impl Future<Output = T>) -> (T, Duration) {
+    let started = Instant::now();
+    let answered = future.await;
+    (answered, started.elapsed())
+}
+
+fn bounded_gateway(fake: &Arc<FakeGateway>, bounds: Bounds) -> Gateway {
+    gateway(fake.rpcs(), issuing_tokens(&Arc::new(Mutex::new(0)))).with_bounds(bounds)
+}
+
+fn unavailable_without_an_answer(answered: &Result<impl std::fmt::Debug, RpcFailed>) -> bool {
+    matches!(answered, Err(RpcFailed::NoNodeAnswered))
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invoke_a_node_accepts_and_never_answers_ends_unavailable_at_the_attempt_bound_and_gives_its_connection_up()
+ {
+    let fake = FakeGateway::answering(vec![Answer::NeverAnswers]);
+    let gateway = bounded_gateway(&fake, Bounds::default());
+
+    let (answered, took) = timed(gateway.invoke(CallHeader::default(), Following::Result)).await;
+
+    assert!(unavailable_without_an_answer(&answered));
+    assert_eq!(
+        took,
+        Duration::from_secs(10),
+        "a call with no timeout ends at the bound"
+    );
+    assert_eq!(
+        fake.abandonments(),
+        1,
+        "the next submission is on a connection of its own"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bound_of_an_invoke_is_the_attempt_setting_or_what_the_calls_timeout_leaves_if_shorter()
+{
+    for (attempt, timeout, bound) in [
+        (3, None, 3),
+        (10, Some(4), 4),
+        (10, Some(20), 10),
+        (3, Some(3), 3),
+    ] {
+        let fake = FakeGateway::answering(vec![Answer::NeverAnswers]);
+        let gateway = bounded_gateway(
+            &fake,
+            Bounds::default().attempt(Duration::from_secs(attempt)),
+        );
+        let header = timeout.map_or_else(CallHeader::default, header_with_timeout);
+
+        let (answered, took) = timed(gateway.invoke(header, Following::Result)).await;
+
+        assert!(
+            unavailable_without_an_answer(&answered),
+            "{attempt} {timeout:?}"
+        );
+        assert_eq!(
+            took,
+            Duration::from_secs(bound),
+            "attempt {attempt} s, timeout {timeout:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invoke_answered_a_moment_before_the_bound_is_answered_and_gives_nothing_up()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(vec![Answer::Delayed(
+        Duration::from_secs(10) - Duration::from_nanos(1),
+        Box::new(Answer::Closing(vec![responded(b"the response")])),
+    )]);
+    let gateway = bounded_gateway(&fake, Bounds::default());
+
+    gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await?;
+
+    assert_eq!(fake.abandonments(), 0);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_a_node_never_answers_is_asked_again_on_a_fresh_connection_after_the_bound()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(Vec::new())
+        .reporting(vec![Ok(CallStatus {
+            call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            state: CallState::Running.into(),
+            ..CallStatus::default()
+        })])
+        .silent_to_the_next_reads(1);
+    let gateway = bounded_gateway(&fake, Bounds::default());
+
+    let (answered, took) = timed(gateway.cancel(cancelling())).await;
+
+    answered?;
+    assert_eq!(took, Duration::from_secs(10));
+    assert_eq!(fake.cancels().len(), 2, "asked again");
+    assert_eq!(fake.abandonments(), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_status_read_a_node_never_answers_is_asked_again_on_a_fresh_connection_after_the_bound()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(Vec::new())
+        .reporting(vec![Ok(CallStatus {
+            call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            state: CallState::Running.into(),
+            ..CallStatus::default()
+        })])
+        .silent_to_the_next_reads(1);
+    let gateway = bounded_gateway(&fake, Bounds::default().attempt(Duration::from_secs(2)));
+
+    let (answered, took) = timed(gateway.call_status(GetCallRequest {
+        call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+        include_result: false,
+        on_behalf_of: String::new(),
+    }))
+    .await;
+
+    answered?;
+    assert_eq!(took, Duration::from_secs(2));
+    assert_eq!(fake.reads.lock().expect("the test's own reads").len(), 2);
+    assert_eq!(fake.abandonments(), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_a_node_never_answers_is_asked_three_times_and_then_ends_unavailable() {
+    let fake = FakeGateway::answering(Vec::new()).silent_to_the_next_reads(9);
+    let gateway = bounded_gateway(&fake, Bounds::default());
+
+    let (answered, took) = timed(gateway.cancel(cancelling())).await;
+
+    assert!(unavailable_without_an_answer(&answered));
+    assert_eq!(took, Duration::from_secs(30));
+    assert_eq!(fake.cancels().len(), 3);
+    assert_eq!(fake.abandonments(), 3);
 }

@@ -405,6 +405,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
                 progress_interval: Some(Duration::from_millis(10)),
                 attempt_deadline: Some(ts(20_040)),
                 attempt_span_id: crate::state::test_support::span(),
+                encrypt_payloads: false,
             },
             attempt_timeout: Some(Duration::from_millis(20)),
             progress_interval: Some(Duration::from_millis(10)),

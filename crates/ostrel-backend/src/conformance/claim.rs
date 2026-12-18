@@ -626,6 +626,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
             progress_interval: None,
             attempt_deadline: None,
             attempt_span_id: attempt_span_id(),
+            encrypt_payloads: false,
         }],
         "the invocation carries the call's snapshot, request and identity"
     );

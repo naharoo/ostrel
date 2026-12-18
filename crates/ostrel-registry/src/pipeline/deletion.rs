@@ -1,12 +1,11 @@
-//! The deletion of a contract: all its revisions, once none of its ops is in use.
+//! The deletion of a contract: all its revisions, once none of the ops of any revision is in use.
 
-use ostrel_backend::types::PutRevision;
+use ostrel_backend::types::{ContractDeletion, PutRevision};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::{ContractPackage, OpId};
 
-use super::breaking::ops_in_use;
 use super::{RevisionNumber, Seq};
-use crate::latest_revisions::LatestRevisions;
+use crate::latest_revisions::{LatestRevisions, RevisionOpsError};
 
 /// A contract that was deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,12 +29,24 @@ pub enum DeleteError {
         "another push or deletion changed the contracts twice while this one ran (change sequence {current})"
     )]
     Conflict { current: Seq },
+    /// A revision of the contract cannot be read, so the ops it has are not known and their use cannot be checked.
+    #[error("revision {revision} of the contract cannot be read to name its ops")]
+    UnreadableRevision { revision: RevisionNumber },
     #[error("backend: {0}")]
     Backend(#[from] BackendError),
 }
 
-/// Deletes every revision of `package`, expecting the change sequence it checked its ops' use against. When
-/// another write got in first it checks again once, then gives up with [`DeleteError::Conflict`]. The contract is
+impl From<RevisionOpsError> for DeleteError {
+    fn from(error: RevisionOpsError) -> Self {
+        match error {
+            RevisionOpsError::Unreadable { revision } => Self::UnreadableRevision { revision },
+            RevisionOpsError::Backend(error) => Self::Backend(error),
+        }
+    }
+}
+
+/// Deletes every revision of `package` in one step with the check of its ops' use, which the Backend makes at
+/// the change sequence this node holds. When another write got in first it reads the ops again once, then gives up with [`DeleteError::Conflict`]. The contract is
 /// gone from this node's latest revisions when the deletion returns, unless the node could not read the change
 /// back: the deletion happened and must not be reported as failed, so the node follows it at its next sync.
 pub async fn delete_contract(
@@ -46,25 +57,27 @@ pub async fn delete_contract(
     let mut rerun = false;
     loop {
         revisions.sync(backend).await?;
-        let latest = revisions.contract(package).ok_or(DeleteError::NotFound)?;
-        let ops: Vec<OpId> = latest.ops().map(|op| op.id().clone()).collect();
-        let in_use = ops_in_use(backend, &ops).await?;
-        if !in_use.is_empty() {
-            return Err(DeleteError::InUse {
-                ops: in_use.into_iter().collect(),
-            });
-        }
-        match backend.delete_contract(package, revisions.seq()).await? {
-            PutRevision::Written { revision, .. } => {
+        revisions.contract(package).ok_or(DeleteError::NotFound)?;
+        let ops = revisions.ops_of_every_revision(backend, package).await?;
+        match backend
+            .delete_contract(package, revisions.seq(), &ops)
+            .await?
+        {
+            ContractDeletion::InUse { ops } => {
+                return Err(DeleteError::InUse {
+                    ops: ops.into_iter().collect(),
+                });
+            }
+            ContractDeletion::Decided(PutRevision::Written { revision, .. }) => {
                 return Ok(followed(backend, revisions, package, revision, true).await);
             }
-            PutRevision::Unchanged { revision } => {
+            ContractDeletion::Decided(PutRevision::Unchanged { revision }) => {
                 return Ok(followed(backend, revisions, package, revision, false).await);
             }
-            PutRevision::SeqMismatch { current } if rerun => {
+            ContractDeletion::Decided(PutRevision::SeqMismatch { current }) if rerun => {
                 return Err(DeleteError::Conflict { current });
             }
-            PutRevision::SeqMismatch { .. } => rerun = true,
+            ContractDeletion::Decided(PutRevision::SeqMismatch { .. }) => rerun = true,
         }
     }
 }

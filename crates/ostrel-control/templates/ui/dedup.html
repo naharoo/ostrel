@@ -1,0 +1,14 @@
+{% extends "ui/shell.html" %}
+{% import "ui/macros.html" as m %}
+{% block title %}Dedup lookup{% endblock %}
+{% block content %}
+<header class="page-head"><div class="page-head-row"><div class="page-titles"><h1>Dedup lookup</h1><p class="page-sub">Find the record an idempotency key left for an op and scope.</p></div></div></header>
+<section class="panel" aria-labelledby="p-find"><header class="panel-head"><div class="panel-titles"><h2 id="p-find">Find a record</h2></div></header><div class="panel-body"><form class="filters" action="/ui/dedup" method="get" role="search">
+<label class="field field-inline"><span class="field-label">Op</span><input name="op" value="{{ form.op }}" placeholder="acme.orders.v1.Orders/Create" required></label>
+<label class="field field-inline"><span class="field-label">Scope</span><input name="scope" value="{{ form.scope }}" required></label>
+<label class="field field-inline"><span class="field-label">Key</span><input name="key" value="{{ form.key }}" required></label>
+<button class="btn btn-primary" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg><span>Look up</span></button></form></div></section>
+{% if !error.is_empty() %}<div class="callout callout-bad" role="alert"><div class="callout-text"><p class="callout-title">The lookup was refused</p><p>{{ error }}</p></div></div>{% endif %}
+{% if let Some(record) = record %}<section class="panel" aria-labelledby="p-record"><header class="panel-head"><div class="panel-titles"><h2 id="p-record">Record</h2></div></header><div class="panel-body"><dl class="kv"><div class="kv-row"><dt>Call</dt><dd>{{ m::id(record.s("callId"), record.short("callId"), record.link("/ui/calls/", "callId")) }}</dd></div><div class="kv-row"><dt>State</dt><dd><span class="mono">{{ record.s("state") }}</span>{% if record.has("cached") %} · {% if record.b("cached") %}result cached{% else %}result not cached{% endif %}{% endif %}</dd></div><div class="kv-row"><dt>Admitted</dt><dd>{{ m::when(record.time("admittedAtUnixUs"), record.ago("admittedAtUnixUs")) }}</dd></div>{% if record.has("expiresAtUnixUs") %}<div class="kv-row"><dt>Expires</dt><dd>{{ m::when(record.time("expiresAtUnixUs"), record.ago("expiresAtUnixUs")) }}</dd></div>{% endif %}</dl></div></section>{% endif %}
+{% if missing %}<div class="empty"><svg class="ico" aria-hidden="true"><use href="#i-key"/></svg><h2>No record</h2><p>The Backend holds no record for this op, scope and key: it was never seen, or its window has ended.</p></div>{% endif %}
+{% endblock %}

@@ -101,6 +101,15 @@ fn item(seq: u64, text: &str) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: Bytes::copy_from_slice(text.as_bytes()),
+        charged: u64::try_from(text.len()).unwrap_or(u64::MAX),
+    }
+}
+
+fn charged_item(seq: u64, text: &str, charged: u64) -> StreamItem {
+    StreamItem::Item {
+        seq,
+        payload: Bytes::copy_from_slice(text.as_bytes()),
+        charged,
     }
 }
 
@@ -1482,7 +1491,7 @@ pub async fn f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_ca
         matches!(
             backend
                 .resolve(stream_end(
-                    ResolveReason::StreamInterrupted,
+                    ResolveReason::StreamInterrupted { detail_code: None },
                     running.call_id()
                 ))
                 .await?,
@@ -1513,7 +1522,7 @@ pub async fn f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_ca
     assert_eq!(
         backend
             .resolve(stream_end(
-                ResolveReason::StreamInterrupted,
+                ResolveReason::StreamInterrupted { detail_code: None },
                 running.call_id()
             ))
             .await?,
@@ -1553,12 +1562,79 @@ pub async fn f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_ca
     assert_eq!(
         backend
             .resolve(stream_end(
-                ResolveReason::StreamInterrupted,
+                ResolveReason::StreamInterrupted { detail_code: None },
                 running.call_id()
             ))
             .await?,
         Transition::Stale,
         "a call that ended is not interrupted"
+    );
+    Ok(())
+}
+
+pub async fn f416_a_stream_interrupted_resolve_with_a_detail_code_ends_the_call_with_it_and_an_empty_one_is_invalid<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = running_stream(&fixture).await?;
+    let unclaimed = admitted_channel_call(backend).await?;
+    let gap = || ResolveReason::StreamInterrupted {
+        detail_code: Some("SEQ_GAP".to_owned()),
+    };
+
+    assert!(
+        matches!(
+            backend
+                .resolve(stream_end(
+                    ResolveReason::StreamInterrupted {
+                        detail_code: Some(String::new())
+                    },
+                    unclaimed.call_id
+                ))
+                .await,
+            Err(BackendError::Invalid { .. })
+        ),
+        "a detail code that is empty names nothing"
+    );
+    assert_eq!(
+        record_of(backend, &unclaimed.call_id).await?.state,
+        CallState::Admitted,
+        "and the refusal ended nothing"
+    );
+
+    assert!(matches!(
+        backend
+            .resolve(stream_end(gap(), unclaimed.call_id))
+            .await?,
+        Transition::Applied(_)
+    ));
+    assert_eq!(
+        record_of(backend, &unclaimed.call_id)
+            .await?
+            .outcome
+            .map(|outcome| (outcome.code(), outcome.detail_code)),
+        Some((OutcomeCode::StreamInterrupted, "SEQ_GAP".to_owned())),
+        "a call nobody claimed ends with the detail code"
+    );
+
+    assert!(matches!(
+        backend
+            .resolve(stream_end(gap(), running.call_id()))
+            .await?,
+        Transition::Applied(_)
+    ));
+    let pending = record_of(backend, &running.call_id()).await?;
+    assert_eq!(
+        pending
+            .branches
+            .first()
+            .and_then(|branch| branch.pending_outcome.as_ref())
+            .map(|outcome| (outcome.code(), outcome.detail_code.clone())),
+        Some((OutcomeCode::StreamInterrupted, "SEQ_GAP".to_owned())),
+        "a running call keeps the outcome with its detail code pending while its attempt stops"
     );
     Ok(())
 }
@@ -1574,7 +1650,10 @@ pub async fn f339_a_stream_interrupted_resolve_completes_a_call_nobody_claimed_a
 
     assert!(matches!(
         backend
-            .resolve(stream_end(ResolveReason::StreamInterrupted, call.call_id))
+            .resolve(stream_end(
+                ResolveReason::StreamInterrupted { detail_code: None },
+                call.call_id
+            ))
             .await?,
         Transition::Applied(_)
     ));
@@ -1595,7 +1674,10 @@ pub async fn f339_a_stream_interrupted_resolve_completes_a_call_nobody_claimed_a
         ),
         "a call that has no attempt ends at once"
     );
-    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+    for reason in [
+        ResolveReason::StreamInterrupted { detail_code: None },
+        ResolveReason::StreamIdle,
+    ] {
         assert_eq!(
             backend
                 .resolve(stream_end(reason.clone(), call.call_id))
@@ -1626,7 +1708,10 @@ pub async fn f340_the_stream_resolves_refuse_a_target_a_continuation_and_a_call_
     backend.admit(plain.clone()).await?;
     let before = record_of(backend, &running.call_id()).await?;
 
-    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+    for reason in [
+        ResolveReason::StreamInterrupted { detail_code: None },
+        ResolveReason::StreamIdle,
+    ] {
         for (what, resolve) in [
             (
                 "an attempt",
@@ -1711,7 +1796,10 @@ pub async fn f9_a_node_whose_lease_ended_has_its_streaming_calls_interrupted_thr
     for call_id in streams {
         assert!(matches!(
             backend
-                .resolve(stream_end(ResolveReason::StreamInterrupted, call_id))
+                .resolve(stream_end(
+                    ResolveReason::StreamInterrupted { detail_code: None },
+                    call_id
+                ))
                 .await?,
             Transition::Applied(_)
         ));
@@ -1850,7 +1938,7 @@ pub async fn f342_a_stream_violated_resolve_stops_the_attempt_of_a_running_call_
     assert_eq!(
         backend
             .resolve(stream_end(
-                ResolveReason::StreamInterrupted,
+                ResolveReason::StreamInterrupted { detail_code: None },
                 running.call_id()
             ))
             .await?,
@@ -2108,6 +2196,54 @@ pub async fn f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_
         backend.stream_state(&up(&call)).await?.last_seq,
         SLOW_READER_WINDOW + SLOW_READER_ROUNDS - 1,
         "the writer sent as many items as the reader made room for"
+    );
+    Ok(())
+}
+
+pub async fn f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_holds<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    let envelope = "a payload far longer than the bytes it is charged";
+
+    backend.grant(&up(&call), 4, 10).await?;
+    assert_eq!(
+        backend
+            .append(&up(&call), charged_item(1, envelope, 10))
+            .await?,
+        AppendResult::Ok,
+        "an item charged exactly the bytes granted is taken, though its payload is longer"
+    );
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        state(4, 10, 1, 10, false, false),
+        "the bytes appended are the bytes charged, never the payload's length"
+    );
+    assert_eq!(
+        backend.append(&up(&call), charged_item(2, "x", 1)).await?,
+        AppendResult::NoCredit,
+        "one byte charged past the bytes granted is refused"
+    );
+    assert_eq!(
+        backend
+            .append(&up(&call), charged_item(2, envelope, 0))
+            .await?,
+        AppendResult::Ok,
+        "an item charged nothing is taken where the bytes granted are used up"
+    );
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        state(4, 10, 2, 10, false, false),
+        "an item charged nothing adds no bytes"
+    );
+    assert_eq!(
+        read_all(backend, &up(&call)).await?,
+        vec![charged_item(1, envelope, 10), charged_item(2, envelope, 0)],
+        "a read returns each item with the bytes it was charged"
     );
     Ok(())
 }

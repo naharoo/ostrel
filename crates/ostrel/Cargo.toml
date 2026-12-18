@@ -15,6 +15,7 @@ name = "ostrel"
 path = "src/main.rs"
 
 [features]
+aws-kms = ["ostrel-crypto/aws-kms"]
 profiling = ["dep:pprof"]
 
 [dependencies]
@@ -33,6 +34,7 @@ ostrel-codegen = { path = "../ostrel-codegen" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-control = { path = "../ostrel-control" }
 ostrel-core = { path = "../ostrel-core" }
+ostrel-crypto = { path = "../ostrel-crypto" }
 ostrel-edge-grpc = { path = "../ostrel-edge-grpc" }
 ostrel-edge-http = { path = "../ostrel-edge-http" }
 ostrel-proto = { path = "../ostrel-proto" }
@@ -50,7 +52,6 @@ ring = { workspace = true }
 rustls = { workspace = true, features = ["ring", "tls12"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { workspace = true }
@@ -64,12 +65,13 @@ uuid = { workspace = true }
 mimalloc = { workspace = true }
 
 [dev-dependencies]
+ostrel-sdk = { path = "../ostrel-sdk" }
 rcgen = { workspace = true }
 serde-saphyr = { workspace = true }
 tempfile = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
-ostrel-testkit = { path = "../ostrel-testkit", features = ["collector"] }
+ostrel-testkit = { path = "../ostrel-testkit", features = ["collector", "oidc"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 tonic = { workspace = true, features = ["channel", "codegen"] }
 tower = { workspace = true, features = ["util"] }

@@ -21,4 +21,6 @@ pub struct NodeCounts {
     pub connections: u64,
     /// The Responder Sessions open on the node.
     pub sessions: u64,
+    /// Whether the node drains: it is not ready and ends when its connections are gone.
+    pub draining: bool,
 }

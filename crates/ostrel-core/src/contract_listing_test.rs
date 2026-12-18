@@ -216,3 +216,46 @@ async fn a_backend_that_cannot_read_a_revision_fails_the_read() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn a_contract_found_by_its_package_carries_the_source_of_its_latest_revision() {
+    let (_backend, latest) = two_revisions().await;
+
+    let found = find_contract(&latest, &package()).unwrap();
+
+    let proto = found.proto.expect("the source of the revision is rendered");
+    assert!(proto.starts_with("syntax = \"proto3\";\n"), "{proto}");
+    assert!(proto.contains("package acme.orders.v1;"), "{proto}");
+    assert!(
+        proto.contains("  rpc Create(CreateOrder) returns (Order);"),
+        "{proto}"
+    );
+    assert!(!proto.contains("rpc Legacy"), "{proto}");
+}
+
+#[tokio::test]
+async fn a_revision_found_by_its_number_carries_the_source_of_that_revision() {
+    let (backend, latest) = two_revisions().await;
+
+    let older = find_revision(&latest, &backend, &package(), number(1))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let proto = older.proto.expect("the source of the revision is rendered");
+    assert!(
+        proto.contains("rpc Legacy(CreateOrder) returns (Order)"),
+        "{proto}"
+    );
+    assert!(proto.contains("option deprecated = true;"), "{proto}");
+}
+
+#[tokio::test]
+async fn a_contract_in_a_listing_carries_no_source() {
+    let (_backend, latest) = two_revisions().await;
+
+    let listed = list_contracts(&latest);
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].proto, None);
+}

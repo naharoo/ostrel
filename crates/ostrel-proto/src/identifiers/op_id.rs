@@ -3,6 +3,11 @@ use std::str::FromStr;
 
 use crate::literals::OpIdLiteral;
 
+/// The most bytes the names an op's frames carry may total: the op's full name, the full names of its request,
+/// its response and each of its declared errors. A contract over it is refused (`OP_NAMES_TOO_LONG`), so that the
+/// listener's `max_message_bytes` floor can count the identifiers a frame holds beside a payload at a cap.
+pub const MAX_OP_NAMES_BYTES: usize = 2048;
+
 /// The protobuf package naming a contract, e.g. `acme.orders.v2beta1`: dot-separated protobuf identifiers whose
 /// last segment is the major version, `v[1-9][0-9]*` optionally followed by `(alpha|beta)[1-9][0-9]*`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

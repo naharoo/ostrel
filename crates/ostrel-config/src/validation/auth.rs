@@ -1,5 +1,5 @@
 use super::{OPERATOR_BY_PREFIX, Report, UniqueNames, Violation, ViolationKind};
-use crate::{AuthConfig, ClientAuthConfig, ControlAuthConfig, TokenIssuer};
+use crate::{AuthConfig, ClientAuthConfig, ControlAuthConfig, PrivateKeyJwtMethod, TokenIssuer};
 
 pub(super) fn check(auth: &AuthConfig, report: &mut Report) {
     if let Some(client) = &auth.client {
@@ -89,11 +89,8 @@ fn check_client(client: &ClientAuthConfig, report: &mut Report) {
                 },
             );
         }
-        if let Some(method) = &entry.methods.private_key_jwt {
-            report.no_credentials(
-                format!("{key}.methods.private_key_jwt.jwks_uri"),
-                &method.jwks_uri,
-            );
+        if let Some(PrivateKeyJwtMethod::JwksUri(jwks_uri)) = &entry.methods.private_key_jwt {
+            report.no_credentials(format!("{key}.methods.private_key_jwt.jwks_uri"), jwks_uri);
         }
         for (position, name) in entry.methods.federation.iter().enumerate() {
             if !federation_names.contains(name) {
@@ -118,6 +115,9 @@ fn check_control(control: &ControlAuthConfig, report: &mut Report) {
             control.cli.as_ref().map(|cli| &cli.issuer),
         ),
     ];
+    if let Some(audience) = control.cli.as_ref().and_then(|cli| cli.audience.as_deref()) {
+        report.non_empty("auth.control.cli.audience", audience);
+    }
     for (key, issuer) in logins {
         if let Some(issuer) = issuer
             && !issuers.contains(issuer)

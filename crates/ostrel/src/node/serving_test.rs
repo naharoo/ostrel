@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
@@ -216,7 +217,7 @@ async fn a_request_that_follows_one_in_flight_on_a_connection_when_the_stop_is_a
             get({
                 let reached = Arc::clone(&reached);
                 move || async move {
-                    let _before = reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _before = reached.fetch_add(1, Ordering::SeqCst);
                     "second"
                 }
             }),
@@ -279,7 +280,7 @@ async fn a_request_that_follows_one_in_flight_on_a_connection_when_the_stop_is_a
         .expect("serving ends once its connection is gone")
         .expect("serving does not panic");
     assert_eq!(
-        reached.load(std::sync::atomic::Ordering::SeqCst),
+        reached.load(Ordering::SeqCst),
         0,
         "the request of the window reached no handler"
     );
@@ -1491,7 +1492,7 @@ async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause(
     let attempts = std::sync::atomic::AtomicUsize::new(0);
     let scenario = async {
         until_waiting_on(&clock).await;
-        let mut seen = vec![attempts.load(std::sync::atomic::Ordering::SeqCst)];
+        let mut seen = vec![attempts.load(Ordering::SeqCst)];
         clock
             .advance(
                 ACCEPT_RETRY
@@ -1499,7 +1500,7 @@ async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause(
                     .expect("the interval is longer"),
             )
             .unwrap();
-        seen.push(attempts.load(std::sync::atomic::Ordering::SeqCst));
+        seen.push(attempts.load(Ordering::SeqCst));
         assert_eq!(clock.sleepers(), 1, "the port is still waiting, unwoken");
         clock.advance(a_microsecond).unwrap();
         seen
@@ -1507,7 +1508,7 @@ async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause(
 
     let (accepted, seen) = tokio::join!(
         accepted_through_errors(&*clock, || {
-            let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
             async move {
                 if attempt == 0 {
                     Err(io::Error::other("out of file descriptors"))
@@ -1520,11 +1521,7 @@ async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause(
     );
 
     assert_eq!(
-        (
-            accepted,
-            seen,
-            attempts.load(std::sync::atomic::Ordering::SeqCst)
-        ),
+        (accepted, seen, attempts.load(Ordering::SeqCst)),
         ("a connection", vec![1, 1], 2),
         "one attempt, none a microsecond short of the pause, the second at it"
     );
@@ -1536,7 +1533,7 @@ async fn an_error_of_one_connection_is_skipped_without_a_pause() {
     let attempts = std::sync::atomic::AtomicUsize::new(0);
 
     let accepted = accepted_through_errors(&*clock, || {
-        let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let attempt = attempts.fetch_add(1, Ordering::SeqCst);
         async move {
             match attempt {
                 0 => Err(io::ErrorKind::ConnectionReset.into()),
@@ -1548,11 +1545,7 @@ async fn an_error_of_one_connection_is_skipped_without_a_pause() {
     .await;
 
     assert_eq!(
-        (
-            accepted,
-            attempts.load(std::sync::atomic::Ordering::SeqCst),
-            clock.sleepers()
-        ),
+        (accepted, attempts.load(Ordering::SeqCst), clock.sleepers()),
         ("a connection", 3, 0)
     );
 }
@@ -2222,29 +2215,72 @@ fn the_control_port_and_the_ops_port_set_no_idle_bound() {
     );
 }
 
-/// The header read timeout of hyper starts when the connection is first read, so the one bound a listener sets for
-/// the idle gap of an HTTP/1.1 connection is also the bound of its first request when it is shorter than
-/// `FIRST_REQUEST_BOUND`.
+/// Once a request has reached the service, the idle bound is the gap before the next one even where it is shorter
+/// than the first request bound: only a first request whose header is incomplete is stretched to the latter.
 #[tokio::test]
-async fn a_first_request_whose_header_is_incomplete_is_ended_at_the_idle_bound_when_that_is_shorter_than_the_first_request_bound()
+async fn an_http1_connection_that_answered_a_request_idles_at_the_idle_bound_though_it_is_shorter_than_the_first_request_bound()
  {
     let clock = manual();
     let shorter = Duration::from_secs(5);
-    let node = Serving::start(idling_at_most(shorter), clock).await;
+    let node = Serving::start(
+        Transport {
+            first_request_bound: Some(FIRST_REQUEST_BOUND),
+            ..idling_at_most(shorter)
+        },
+        clock,
+    )
+    .await;
+    let mut idle = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, shorter).await;
+
+    assert_eq!(ends_without_an_answer(&mut idle).await, Vec::<u8>::new());
+    node.finish().await;
+}
+
+/// A first request whose header is incomplete has `FIRST_REQUEST_BOUND`, whatever the idle bound of the port is: the
+/// idle bound is the gap between two requests.
+#[tokio::test]
+async fn a_first_request_whose_header_is_incomplete_is_ended_at_the_first_request_bound_though_the_idle_bound_is_shorter()
+ {
+    let clock = manual();
+    let shorter = Duration::from_secs(5);
+    let node = Serving::start(
+        Transport {
+            first_request_bound: Some(FIRST_REQUEST_BOUND),
+            ..idling_at_most(shorter)
+        },
+        clock,
+    )
+    .await;
     let mut slow = TcpStream::connect(node.address).await.expect("connects");
     slow.write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n")
         .await
         .expect("a part of the request is sent");
     until_a_keepalive_waits(clock, 2).await;
 
-    clock
-        .advance(shorter.checked_sub(A_MICROSECOND).expect("a bound"))
-        .expect("the clock moves");
+    clock.advance(shorter).expect("the clock moves");
+    assert_eq!(
+        clock.sleepers(),
+        2,
+        "neither the bound of the first request nor the wait of its header ran out at the idle bound"
+    );
     assert_eq!(node.connections.open(), 1, "the place is still held");
+    clock
+        .advance(
+            FIRST_REQUEST_BOUND
+                .checked_sub(shorter)
+                .and_then(|left| left.checked_sub(A_MICROSECOND))
+                .expect("a bound"),
+        )
+        .expect("the clock moves");
+    assert_eq!(clock.sleepers(), 2, "one microsecond short of the bound");
     clock.advance(A_MICROSECOND).expect("the clock moves");
     tokio::time::timeout(PATIENCE, node.connections.none_open())
         .await
-        .expect("the place is given back when the clock reaches the idle bound");
+        .expect("the place is given back when the clock reaches the first request bound");
 
     assert_eq!(ends_without_an_answer(&mut slow).await, Vec::<u8>::new());
     node.finish().await;
@@ -2254,6 +2290,7 @@ async fn a_first_request_whose_header_is_incomplete_is_ended_at_the_idle_bound_w
 const RELOAD: Duration = TLS_RELOAD_INTERVAL;
 
 struct Rotating {
+    reloadable: Reloadable,
     tls: ostrel_config::ListenerTls,
     node: Serving,
     clock: &'static ostrel_backend::ManualClock,
@@ -2271,7 +2308,7 @@ impl Rotating {
         let clock = manual();
         let node = Serving::start(
             Transport {
-                tls: Some(reloadable),
+                tls: Some(reloadable.clone()),
                 ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
             },
             clock,
@@ -2279,6 +2316,7 @@ impl Rotating {
         .await;
         until_waits(clock, 1).await;
         Self {
+            reloadable,
             tls,
             node,
             clock,
@@ -2299,7 +2337,9 @@ impl Rotating {
     /// Moves the clock to the next poll of the material, and returns once the poll has been made and the next
     /// one is waited for.
     async fn until_polled(&self) {
+        let looked = self.reloadable.looks();
         self.clock.advance(RELOAD).expect("the clock moves");
+        until_looks(&self.reloadable, looked + 1).await;
         until_waits(self.clock, 1).await;
     }
 
@@ -2402,6 +2442,147 @@ async fn a_handshake_not_begun_when_the_material_rotates_finishes_on_the_materia
     assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
     drop(secured);
     rotating.node.finish().await;
+}
+
+/// Returns once `looks` looks at the files have ended: a look runs on a thread of its own, so the yields do not
+/// bound it and the failure bound is real time.
+async fn until_looks(reloadable: &Reloadable, looks: u64) {
+    tokio::time::timeout(PATIENCE, async {
+        while reloadable.looks() < looks {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_elapsed| {
+        panic!(
+            "the look at the files never ended: {} looks, not {looks}",
+            reloadable.looks()
+        )
+    });
+}
+
+impl Rotating {
+    /// Replaces the certificate file with a named pipe, so that a look at the files blocks until the test writes
+    /// the pipe, and returns once the look began: the test's own open of the pipe for writing completes only when
+    /// the node's read has opened it.
+    async fn hold_the_next_look(&self) -> std::fs::File {
+        std::fs::remove_file(&self.tls.cert_file).expect("the file goes");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&self.tls.cert_file)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "the pipe is made");
+        let pipe = self.tls.cert_file.clone();
+        let writer = tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(pipe)
+                .expect("the pipe opens for writing")
+        });
+        self.clock.advance(RELOAD).expect("the clock moves");
+        tokio::time::timeout(PATIENCE, writer)
+            .await
+            .expect("the node began to read the files")
+            .expect("the open ended")
+    }
+
+    /// Ends the read that `hold_the_next_look` held with `content`. The node reads the file a second time to make
+    /// the acceptor from it, so a regular file with the same content is put in the pipe's place first: the held
+    /// read keeps the pipe it opened, and the second read cannot join it or wait for a writer.
+    fn end_the_look(&self, mut held: std::fs::File, content: &[u8]) {
+        let replacement = self.tls.cert_file.with_extension("replacement");
+        std::fs::write(&replacement, content).expect("written");
+        std::fs::rename(&replacement, &self.tls.cert_file)
+            .expect("the file takes the pipe's place");
+        held.write_all(content).expect("the pipe is written");
+        drop(held);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_at_the_files_that_is_held_open_stalls_no_accept_and_the_new_material_is_served_once_it_ends()
+ {
+    let rotating = Rotating::start().await;
+    let issued = crate::test_support::issued("ostrel.test");
+    std::fs::write(&rotating.tls.key_file, &issued.key_pem).expect("written");
+    let held = rotating.hold_the_next_look().await;
+
+    let mut secured = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("a connection accepted while the files are read is served the material it had");
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+
+    let looked = rotating.reloadable.looks();
+    rotating.end_the_look(held, issued.cert_pem.as_bytes());
+    until_looks(&rotating.reloadable, looked + 1).await;
+    let next = rotating.handshake(&issued.cert_pem).await;
+    assert!(next.is_ok(), "{:?}", next.err());
+    drop((secured, next));
+    rotating.node.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_at_the_files_that_is_held_open_and_ends_in_material_that_does_not_load_keeps_the_old_material()
+ {
+    let rotating = Rotating::start().await;
+    let held = rotating.hold_the_next_look().await;
+
+    let mut secured = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("a connection accepted while the files are read is served the material it had");
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+
+    let looked = rotating.reloadable.looks();
+    rotating.end_the_look(held, b"this is no certificate");
+    until_looks(&rotating.reloadable, looked + 1).await;
+    let mut again = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("the material the node started with is still served");
+    assert!(requested(&mut again).await.starts_with("HTTP/1.1 200"));
+    drop((secured, again));
+    rotating.node.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_is_not_begun_while_one_is_still_going_on_and_is_again_once_it_ended() {
+    let rotating = Rotating::start().await;
+    let held = rotating.hold_the_next_look().await;
+    let looked = rotating.reloadable.looks();
+
+    let second = tokio::time::timeout(PATIENCE, begin_look(rotating.reloadable.clone()))
+        .await
+        .expect("a look that is going on is not waited behind")
+        .expect("the thread of the look ends");
+
+    assert_eq!(second, None);
+    assert_eq!(rotating.reloadable.looks(), looked);
+    rotating.end_the_look(held, rotating.served.as_bytes());
+    until_looks(&rotating.reloadable, looked + 1).await;
+    let third = tokio::time::timeout(PATIENCE, begin_look(rotating.reloadable.clone()))
+        .await
+        .expect("the look ends")
+        .expect("the thread of the look ends");
+    assert!(third.is_some());
+    assert_eq!(rotating.reloadable.looks(), looked + 2);
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn a_look_that_panics_is_said_in_the_log_and_ends_as_no_look() {
+    let (logs, _guard) = logging();
+
+    let ended = on_blocking_thread(|| panic!("the read of the files blew up")).await;
+
+    assert_eq!(ended.expect("the panic does not reach the task"), None);
+    let text = logs.text();
+    assert!(text.contains("ERROR"), "{text}");
+    assert!(
+        text.contains("a look at the TLS files of a port panicked"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

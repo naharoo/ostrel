@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::attachments::{Attachment, Finished};
+use ostrel_proto::detail_code::PAYLOAD_TOO_LARGE;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted, BranchResult, Credits, Final, InvokeServerFrame, Item, Keepalive, Moved, Outcome,
-    Progress, invoke_server_frame::Frame,
+    Accepted, BranchResult, CallState, CallStatus, Credits, Final, InvokeServerFrame, Item,
+    Keepalive, Moved, Outcome, OutcomeCode, Progress, invoke_server_frame::Frame,
 };
 
 pub use ostrel_core::wire_time::{timestamp, wire_duration};
@@ -56,12 +57,107 @@ pub fn final_outcome(outcome: Outcome, response: &[u8]) -> InvokeServerFrame {
 }
 
 /// The last frame of a call that finished: its outcome, its response and the branches of a Broadcast.
-pub fn finished_frame(finished: Finished) -> InvokeServerFrame {
-    frame(Frame::Final(Final {
-        outcome: Some(finished.outcome),
-        payload: finished.response.to_vec(),
-        branches: finished.branches,
-    }))
+///
+/// The branches of a Broadcast answer in one frame, each bounded by `caps.max_response_bytes` and together by
+/// nothing, so a frame that would pass `largest`, the largest message of the listener, is not sent: the call ends
+/// `RESPONDER_FAILED/PAYLOAD_TOO_LARGE`, with the outcome of each of its branches and no payload, instead of the
+/// transport failing the stream with no word of how the call ended.
+pub fn finished_frame(finished: Finished, largest: usize) -> InvokeServerFrame {
+    fitting(
+        finished.outcome,
+        finished.response.to_vec(),
+        finished.branches,
+        largest,
+        |outcome, payload, branches| {
+            frame(Frame::Final(Final {
+                outcome: Some(outcome),
+                payload,
+                branches,
+            }))
+        },
+    )
+}
+
+/// The status of a call as the transport may carry it: unchanged while it fits `largest`, the largest message of
+/// the listener, and otherwise as a finished call is told, with how it ended and the outcome of each branch and no
+/// payload. A call that goes on has no result to tell, so it is told without its branches.
+pub fn fit_call_status(status: CallStatus, largest: usize) -> CallStatus {
+    if prost::Message::encoded_len(&status) <= largest {
+        return status;
+    }
+    if status.state() != CallState::Completed {
+        return CallStatus {
+            branches: Vec::new(),
+            ..status
+        };
+    }
+    let CallStatus {
+        outcome,
+        payload,
+        branches,
+        ..
+    } = status.clone();
+    let Some(outcome) = outcome else {
+        return CallStatus {
+            payload: Vec::new(),
+            branches: Vec::new(),
+            ..status
+        };
+    };
+    fitting(
+        outcome,
+        payload,
+        branches,
+        largest,
+        |outcome, payload, branches| CallStatus {
+            outcome: Some(outcome),
+            payload,
+            branches,
+            ..status.clone()
+        },
+    )
+}
+
+/// The whole message while it fits `largest`; otherwise the call ended `PAYLOAD_TOO_LARGE` with the outcome of
+/// each branch and no payload; and, if even that is over, with its own outcome alone.
+fn fitting<M: prost::Message>(
+    outcome: Outcome,
+    payload: Vec<u8>,
+    branches: Vec<BranchResult>,
+    largest: usize,
+    build: impl Fn(Outcome, Vec<u8>, Vec<BranchResult>) -> M,
+) -> M {
+    let whole = build(outcome.clone(), payload, branches.clone());
+    if branches.is_empty() || whole.encoded_len() <= largest {
+        return whole;
+    }
+    let too_large = Outcome {
+        code: OutcomeCode::ResponderFailed.into(),
+        executed: outcome.executed,
+        detail:
+            "the answers of the branches together do not fit the largest message of the listener"
+                .to_owned(),
+        detail_code: PAYLOAD_TOO_LARGE.to_owned(),
+        attempts: outcome.attempts,
+        call_id: outcome.call_id,
+        ..Outcome::default()
+    };
+    let outcomes_only = build(
+        too_large.clone(),
+        Vec::new(),
+        branches
+            .into_iter()
+            .map(|branch| BranchResult {
+                payload: Vec::new(),
+                ..branch
+            })
+            .collect(),
+    );
+    if outcomes_only.encoded_len() <= largest {
+        outcomes_only
+    } else {
+        build(too_large, Vec::new(), Vec::new())
+    }
 }
 
 /// A frame for a branch of a Broadcast that ended while the call goes on.

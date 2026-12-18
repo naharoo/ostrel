@@ -9,11 +9,11 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
-    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Retention, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -33,18 +33,21 @@ use crate::claim::Claiming;
 use crate::completion::Completing;
 use crate::connection::CommandPool;
 use crate::contracts::{
-    contract_changes, delete_contract_args, put_outcome, put_revision_args, revision_history,
-    stored_revision,
+    contract_changes, delete_contract_args, deletion_outcome, put_outcome, put_revision_args,
+    revision_history, stored_revision,
 };
 use crate::counts::cluster_counts;
 use crate::dedup::DedupLookup;
+use crate::deks::{DekPut, dek_args, stored_dek};
 use crate::dispatch::Dispatching;
-use crate::error::{ConnectError, RedisBackendError, command_failed};
+use crate::error::{ConnectError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
 use crate::expiry::{ExpiryAck, ExpiryClaim, ExpiryRelease, acknowledged, released};
 use crate::keys::Keys;
 use crate::layout::{check_migration_target, migration_outcome, migration_source, parse_layout};
-use crate::membership::{Listing, Registering, deregister_args, group_members, leases, renew_args};
+use crate::membership::{
+    Listing, Registering, deregister_args, deregistration, group_members, leases, renew_args,
+};
 use crate::nodes::{Heartbeat, live_nodes, node_leave_args};
 use crate::notifications::{Notifications, published};
 use crate::resolution::Resolving;
@@ -125,6 +128,22 @@ impl RedisBackend {
         })
     }
 
+    /// Deletes the record of `call_id` and nothing else, as a failover that lost its write would. For tests that
+    /// need a call that is gone where other records still name it.
+    ///
+    /// # Errors
+    ///
+    /// When the command is not executed.
+    #[cfg(feature = "test-clock")]
+    pub async fn lose_call(&self, call_id: &CallId) -> Result<()> {
+        let key = format!("{}call:{call_id}", self.keys.prefix());
+        let mut connection = self.pool.connection().await?;
+        connection
+            .query::<()>(redis::cmd("DEL").arg(key))
+            .await
+            .map_err(command_failed)
+    }
+
     async fn run_script<T: redis::FromRedisValue>(
         &self,
         name: ScriptName,
@@ -152,10 +171,6 @@ fn warn_if_unverified(policy: EvictionPolicy) {
             "cannot verify that Redis maxmemory-policy is noeviction; make sure it is, as eviction silently loses Backend state"
         ),
     }
-}
-
-fn not_implemented<T>(method: &'static str) -> Result<T> {
-    Err(RedisBackendError::NotImplemented { method }.into())
 }
 
 #[async_trait::async_trait]
@@ -208,15 +223,16 @@ impl Backend for RedisBackend {
         &self,
         package: &ContractPackage,
         expect_seq: Seq,
-    ) -> Result<PutRevision> {
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         let channel = self.keys.channel(&Channel::Contracts);
         let reply = self
             .run(
                 ScriptName::DeleteContract,
-                &delete_contract_args(package, expect_seq, &channel),
+                &delete_contract_args(package, expect_seq, &channel, ops),
             )
             .await?;
-        put_outcome(ScriptName::DeleteContract, package, reply)
+        deletion_outcome(package, reply)
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -303,11 +319,12 @@ impl Backend for RedisBackend {
         )
     }
 
-    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         let channel = self.keys.channel(&Channel::Membership);
-        self.run(ScriptName::Deregister, &deregister_args(*reg_id, &channel))
-            .await?;
-        Ok(())
+        deregistration(
+            self.run(ScriptName::Deregister, &deregister_args(*reg_id, &channel))
+                .await?,
+        )
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
@@ -490,12 +507,13 @@ impl Backend for RedisBackend {
             .map_err(command_failed)
     }
 
-    async fn put_dek(&self, _dek: WrappedDek) -> Result<()> {
-        not_implemented("put_dek")
+    async fn put_dek(&self, dek: WrappedDek) -> Result<()> {
+        let put = DekPut::new(&dek)?;
+        put.outcome(self.run(ScriptName::PutDek, put.args()).await?)
     }
 
-    async fn dek(&self, _id: &DekId) -> Result<Option<WrappedDek>> {
-        not_implemented("dek")
+    async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>> {
+        stored_dek(self.run(ScriptName::Dek, &dek_args(id)).await?)
     }
 
     async fn append_audit(&self, e: AuditEvent) -> Result<()> {

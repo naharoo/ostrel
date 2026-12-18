@@ -35,7 +35,7 @@ listeners:
       key_file: /etc/planted-3f9a1c/server.key
 ";
 
-fn configured() -> Vec<ListenerConfig> {
+pub(crate) fn configured() -> Vec<ListenerConfig> {
     ClusterConfig::from_yaml(CONFIG)
         .expect("the fixture's config parses")
         .listeners

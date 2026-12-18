@@ -23,6 +23,7 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::call_use_cases::Admit;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
+use ostrel_core::waits::Wait;
 use ostrel_proto::identifiers::{CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use tower::ServiceExt as _;
@@ -35,6 +36,10 @@ pub(crate) const CLIENT: &str = "legacy-batch";
 const SECRET: &str = "s3cr3t";
 pub(crate) const SITE: &str = "https://app.acme.com";
 pub(crate) const MAX_BODY: usize = 64;
+/// The longest a request body may take, distinct from every other duration of a test.
+pub(crate) const BODY_READ_TIMEOUT: Duration = Duration::from_secs(13);
+/// How many event streams a user may hold where a test does not say.
+const EVENT_STREAMS_PER_USER: usize = 1_000;
 
 pub(crate) fn listener(require_client_auth: bool) -> ListenerConfig {
     ListenerConfig {
@@ -145,6 +150,7 @@ pub(crate) fn calling_client() -> Caller {
 
 pub(crate) fn admitted_call() -> AdmittedCall {
     AdmittedCall {
+        prefer: None,
         plan: DispatchPlan::Unicast,
         call_id: CallId::generate(),
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
@@ -163,6 +169,8 @@ pub(crate) fn admitted_call() -> AdmittedCall {
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     }
 }
 
@@ -183,6 +191,8 @@ pub(crate) struct Node {
     asked: Arc<Mutex<Asked>>,
     admits: Arc<Mutex<VecDeque<Admission>>>,
     body_limit: Option<usize>,
+    event_streams_per_user: Option<usize>,
+    body_read: Option<Wait>,
     failures: AuthFailures,
 }
 
@@ -195,6 +205,18 @@ impl Node {
     /// This node, whose listener takes bodies of up to `bytes` rather than [`MAX_BODY`].
     pub(crate) fn with_body_limit(mut self, bytes: usize) -> Self {
         self.body_limit = Some(bytes);
+        self
+    }
+
+    /// This node, whose listener lets a user hold `streams` event streams rather than a thousand.
+    pub(crate) fn with_event_streams_per_user(mut self, streams: usize) -> Self {
+        self.event_streams_per_user = Some(streams);
+        self
+    }
+
+    /// This node, whose request bodies wait for their time on `wait` rather than on the runtime's timer.
+    pub(crate) fn with_body_read_on(mut self, wait: Wait) -> Self {
+        self.body_read = Some(wait);
         self
     }
 
@@ -256,6 +278,11 @@ impl Node {
                     .parse::<NodeId>()
                     .expect("a node id"),
                 max_body_bytes: self.body_limit.unwrap_or(MAX_BODY),
+                max_event_streams_per_user: self
+                    .event_streams_per_user
+                    .unwrap_or(EVENT_STREAMS_PER_USER),
+                body_read_timeout: BODY_READ_TIMEOUT,
+                body_read: self.body_read.clone().unwrap_or_else(Wait::on_runtime),
                 allowed_prefixes: vec!["x-acme-".to_owned()],
                 cors,
             },
@@ -320,6 +347,27 @@ pub(crate) fn streamed(
         .map(|chunk| chunk.map(axum::body::Bytes::from_static));
     request
         .body(Body::from_stream(futures_util::stream::iter(chunks)))
+        .expect("a request")
+}
+
+/// A request whose body delivers `chunks` and then stalls for ever: a caller that stopped sending.
+pub(crate) fn stalled_after(
+    path: &str,
+    headers: &[(&str, &str)],
+    chunks: Vec<&'static [u8]>,
+) -> Request<Body> {
+    use futures_util::StreamExt as _;
+    let mut request = Request::builder().method(Method::POST).uri(path);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let chunks = chunks
+        .into_iter()
+        .map(|chunk| Ok::<_, std::io::Error>(axum::body::Bytes::from_static(chunk)));
+    request
+        .body(Body::from_stream(
+            futures_util::stream::iter(chunks).chain(futures_util::stream::pending()),
+        ))
         .expect("a request")
 }
 

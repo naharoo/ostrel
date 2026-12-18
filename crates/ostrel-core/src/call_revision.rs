@@ -7,7 +7,8 @@ use ostrel_backend::types::RevisionNumber;
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::AppError;
-use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision, OpValidity};
+use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision};
+use prost_reflect::MethodDescriptor;
 
 use crate::json_transcoding::{TranscodeError, protobuf_to_json};
 
@@ -20,8 +21,8 @@ pub enum RevisionUnread {
     BadRecord(String),
     #[error("the Backend could not be read: {0}")]
     Backend(#[from] BackendError),
-    /// The revision is not held, does not load, or has no valid op of that id: never the latest in its place, as
-    /// a result told by another revision would silently lose what the call was made under.
+    /// The revision is not held, does not load, or declares no method for the op: never the latest in its place,
+    /// as a result told by another revision would silently lose what the call was made under.
     #[error("revision {revision} of {op} cannot be read")]
     Unreadable { op: OpId, revision: u32 },
 }
@@ -72,10 +73,7 @@ impl<'a> CallRevisions<'a> {
             .admitted_revision(self.backend, op.package(), number)
             .await?
             .ok_or_else(unread)?;
-        if !matches!(
-            loaded.op(op).map(LoadedOp::validity),
-            Some(OpValidity::Valid(_))
-        ) {
+        if method_of(&loaded, op).is_none() {
             return Err(unread());
         }
         Ok(RevisionOfCall {
@@ -83,6 +81,17 @@ impl<'a> CallRevisions<'a> {
             revision: loaded,
         })
     }
+}
+
+/// The method of the revision's descriptor pool that `op` names, which a revision declares for an op whatever the
+/// op's validity: a policy that changed since the call ran may have made the op INVALID, and its response type
+/// is still the method's.
+fn method_of(revision: &LoadedRevision, op: &OpId) -> Option<MethodDescriptor> {
+    revision
+        .pool()
+        .get_service_by_name(&format!("{}.{}", op.package(), op.service()))?
+        .methods()
+        .find(|method| method.name() == op.method())
 }
 
 /// An op of the revision its call ran under, which tells what the call produced.
@@ -100,16 +109,24 @@ impl RevisionOfCall {
             .is_some_and(LoadedOp::is_deprecated)
     }
 
+    /// The canonical JSON of the request message of the op.
+    pub fn request_json(&self, payload: &[u8]) -> Result<Vec<u8>, TellingRefused> {
+        let method = self.method()?;
+        protobuf_to_json(&method.input(), payload).map_err(TellingRefused::Undecodable)
+    }
+
     /// The canonical JSON of the response message of the op.
     pub fn result_json(&self, payload: &[u8]) -> Result<Vec<u8>, TellingRefused> {
-        let Some(OpValidity::Valid(valid)) = self.revision.op(&self.op).map(LoadedOp::validity)
-        else {
-            return Err(TellingRefused::Undecodable(TranscodeError::Invalid(
-                "the op is not valid in the revision".to_owned(),
-            )));
-        };
-        protobuf_to_json(valid.response_schema().message(), payload)
-            .map_err(TellingRefused::Undecodable)
+        let method = self.method()?;
+        protobuf_to_json(&method.output(), payload).map_err(TellingRefused::Undecodable)
+    }
+
+    fn method(&self) -> Result<MethodDescriptor, TellingRefused> {
+        method_of(&self.revision, &self.op).ok_or_else(|| {
+            TellingRefused::Undecodable(TranscodeError::Invalid(
+                "the revision declares no method for the op".to_owned(),
+            ))
+        })
     }
 
     /// The canonical JSON of the message a declared error carries, by the type it names.

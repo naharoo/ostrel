@@ -110,6 +110,10 @@ pub struct HttpListenerConfig {
     pub max_sync_wait: ConfigDuration,
     /// Unset means `caps.max_request_bytes`; read it through [`HttpListenerConfig::max_body_bytes`].
     pub max_body_bytes: Option<ByteSize>,
+    /// The most event streams one user may hold open on this listener of one node.
+    pub max_event_streams_per_user: u32,
+    /// The longest a request body may take to arrive, from the first byte the node waits for to the last.
+    pub body_read_timeout: ConfigDuration,
     /// Absent means CORS is disabled.
     pub cors: Option<CorsConfig>,
 }
@@ -126,6 +130,8 @@ impl Default for HttpListenerConfig {
             sse_keepalive_interval: ConfigDuration::from_secs(15),
             max_sync_wait: ConfigDuration::from_mins(1),
             max_body_bytes: None,
+            max_event_streams_per_user: 16,
+            body_read_timeout: ConfigDuration::from_mins(1),
             cors: None,
         }
     }

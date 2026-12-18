@@ -33,10 +33,10 @@ use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity, ClaimContinuation,
     ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation, InvocationStream,
-    InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
-    RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions,
-    ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
+    InvocationTypes, LeaseState, NotDelivered, PendingClaim, RegisterError, Registered,
+    RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
+    ResponderSessions, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
+    SessionTerms, SessionToken, SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -64,9 +64,9 @@ use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AskForClaim, AskForProgress, AskToRenew, AuthenticateSession, BeginClaim, BeginHeartbeat,
     BookResult, DeclareInvocationStream, DeclareInvocationTypes, Deregister as DeregisterUseCase,
-    DrawReportId, FinishClaim, NameInstance, RecordResult, Register as RegisterUseCase,
-    RenewSessionToken, ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session,
-    StoppedAttempt, TimeLeftOfInvocation,
+    DrawReportId, FinishClaim, NameInstance, OpenInvocation, RecordResult,
+    Register as RegisterUseCase, RenewSessionToken, ReopenQueueWatch, ResponderUseCases,
+    Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
 };
 use crate::oauth::test_support::{NOW, at, client_auth};
 use ostrel_core::call_use_cases::{
@@ -199,6 +199,18 @@ pub(crate) fn authentication() -> CallerAuthentication {
     CallerAuthentication::new(listener(), caller_auth(), fixed_clock())
 }
 
+/// The authentication of the fixtures' listener, which sends and takes no message over `largest` bytes.
+pub(crate) fn authentication_limited_to(largest: ostrel_config::ByteSize) -> CallerAuthentication {
+    CallerAuthentication::new(
+        ListenerConfig {
+            max_message_bytes: largest,
+            ..listener()
+        },
+        caller_auth(),
+        fixed_clock(),
+    )
+}
+
 /// The authentication of a listener that requires no client auth: its callers hold a user token, and the
 /// issuer of the fixtures' tokens is the one issuer it trusts, so [`access_token`] is also a user token.
 pub(crate) fn public_authentication() -> CallerAuthentication {
@@ -286,6 +298,7 @@ pub(crate) fn deadline() -> Ts {
 /// A call the admission admitted, with the policy of the fixtures.
 pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
     AdmittedCall {
+        prefer: None,
         plan: DispatchPlan::Unicast,
         call_id,
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
@@ -304,6 +317,8 @@ pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     }
 }
 
@@ -482,6 +497,7 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
         progress_interval: None,
         attempt_deadline: None,
         attempt_span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+        encrypt_payloads: false,
     }
 }
 
@@ -529,6 +545,11 @@ struct Programmed {
     type_names: BTreeMap<OpId, InvocationTypes>,
     /// What the node tells of the streams of a claimed call; a call it was told nothing of has none.
     streams: BTreeMap<CallId, Result<InvocationStream, StreamRefusal>>,
+    /// What the node makes of the claimed invocation of a call; a call it was told nothing of is opened as it
+    /// was claimed.
+    openings: BTreeMap<CallId, Result<Invocation, NotDelivered>>,
+    /// The calls whose opening waits, once asked, for a permit of its gate: a key the node waits for.
+    opening_gates: BTreeMap<CallId, Arc<tokio::sync::Semaphore>>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -546,6 +567,8 @@ struct Programmed {
     grants_after: VecDeque<ChannelGrants>,
     /// What the next reads of a channel find, in order; a read past them finds nothing.
     reads: VecDeque<Result<Batch, ReadFailed>>,
+    /// How many of the next requests to interrupt a stream the node fails.
+    interrupts_to_fail: usize,
     /// What the next reads of a grant find, in order; a read past them finds nothing to tell.
     tells: VecDeque<Result<Forward, ReadFailed>>,
     heartbeat_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -622,6 +645,8 @@ pub(crate) struct Asked {
     pub(crate) typed: Vec<(OpId, RevisionNumber)>,
     /// The call of each invocation the node was asked the streams of, in order.
     pub(crate) streamed: Vec<CallId>,
+    /// The call of each invocation the node was asked to open, in order.
+    pub(crate) opened: Vec<CallId>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
     /// The attempts whose recorded result was booked in the Session, in order.
     pub(crate) booked_results: Vec<AttemptRef>,
@@ -629,6 +654,8 @@ pub(crate) struct Asked {
     pub(crate) watched: Vec<CallId>,
     /// What the node was asked to write into the channels of a call, in the order it was asked.
     pub(crate) written: Vec<ChannelWrite>,
+    /// The detail code each interruption of a stream carried, in the order they were asked.
+    pub(crate) interrupt_details: Vec<Option<&'static str>>,
     /// How many writes were begun while another was still unanswered.
     pub(crate) overlapped_writes: usize,
     /// The reader of each read of a channel the node was asked for, in order.
@@ -943,6 +970,28 @@ impl FakeNode {
         }
     }
 
+    /// Resolves once the node was asked to open `count` claimed invocations in all.
+    pub(crate) async fn until_openings(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().opened.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            let opened = self.asked().opened.clone();
+            panic!("the node was asked to open {count} invocations, but only {opened:?}");
+        }
+    }
+
     /// Resolves once the Session has claimed `count` times in all, for any registration: what it claimed
     /// through each is recorded in [`Asked::claimed`].
     pub(crate) async fn until_claims(&self, count: usize) {
@@ -1092,6 +1141,12 @@ impl FakeNode {
     /// The next read of a channel finds `batch`, after the reads programmed before it.
     pub(crate) fn will_read(&self, batch: Batch) -> &Self {
         self.programmed().reads.push_back(Ok(batch));
+        self
+    }
+
+    /// The next `count` requests to interrupt a stream fail.
+    pub(crate) fn will_fail_interrupts(&self, count: usize) -> &Self {
+        self.programmed().interrupts_to_fail = count;
         self
     }
 
@@ -1303,6 +1358,26 @@ impl FakeNode {
         self
     }
 
+    /// The node opens the claimed invocation of the call `call_id` into `opened`, or cannot.
+    pub(crate) fn will_open(
+        &self,
+        call_id: CallId,
+        opened: Result<Invocation, NotDelivered>,
+    ) -> &Self {
+        self.programmed().openings.insert(call_id, opened);
+        self
+    }
+
+    /// The opening of the claimed invocation of the call `call_id` waits, once asked, until the returned gate lets
+    /// it through: the node waits for a key its provider cannot give yet.
+    pub(crate) fn will_hold_the_opening_of(&self, call_id: CallId) -> OpeningGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed()
+            .opening_gates
+            .insert(call_id, Arc::clone(&gate));
+        OpeningGate(gate)
+    }
+
     /// The node cannot read the streams of the call `call_id`.
     pub(crate) fn will_not_read_the_streams_of(&self, call_id: CallId) -> &Self {
         self.programmed()
@@ -1384,6 +1459,7 @@ impl FakeNode {
             finish_claim: self.finishing_claims(),
             types: self.declaring_types(),
             streams: self.declaring_streams(),
+            open: self.opening(),
             time_left: self.telling_time_left(),
             record_result: self.recording_results(),
             book_result: self.booking_results(),
@@ -1811,6 +1887,27 @@ impl FakeNode {
         })
     }
 
+    fn opening(&self) -> OpenInvocation {
+        let node = self.clone();
+        Arc::new(move |claimed| {
+            let node = node.clone();
+            Box::pin(async move {
+                let call_id = claimed.attempt_ref.call_id;
+                node.asked().opened.push(call_id);
+                node.asked_something.notify_waiters();
+                let gate = node.programmed().opening_gates.get(&call_id).cloned();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                node.programmed()
+                    .openings
+                    .get(&call_id)
+                    .cloned()
+                    .unwrap_or(Ok(claimed))
+            })
+        })
+    }
+
     fn declaring_streams(&self) -> DeclareInvocationStream {
         let node = self.clone();
         Arc::new(move |claimed| {
@@ -1906,11 +2003,19 @@ impl FakeNode {
 
     fn interrupting(&self) -> InterruptStream {
         let node = self.clone();
-        Arc::new(move |call_id| {
+        Arc::new(move |call_id, detail_code| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().interrupted.push(call_id);
+                node.asked().interrupt_details.push(detail_code);
                 node.asked_something.notify_waiters();
+                let failing = std::mem::take(&mut node.programmed().interrupts_to_fail);
+                if failing > 0 {
+                    node.programmed().interrupts_to_fail = failing - 1;
+                    return Err(BackendError::Invalid {
+                        detail: "the test's interruption failed".to_owned(),
+                    });
+                }
                 Ok(())
             })
         })
@@ -2558,6 +2663,15 @@ pub(crate) struct WatchGate(Arc<tokio::sync::Semaphore>);
 
 impl WatchGate {
     pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the opening a test held, once.
+pub(crate) struct OpeningGate(Arc<tokio::sync::Semaphore>);
+
+impl OpeningGate {
+    pub(crate) fn open(&self) {
         self.0.add_permits(1);
     }
 }

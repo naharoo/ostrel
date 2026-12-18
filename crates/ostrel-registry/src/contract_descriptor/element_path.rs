@@ -42,6 +42,15 @@ impl ElementPath {
         Self(service.full_name().to_owned())
     }
 
+    /// An rpc by its service and name, as an op id writes it.
+    pub(crate) fn method(method: &MethodDescriptor) -> Self {
+        Self(format!(
+            "{}/{}",
+            method.parent_service().full_name(),
+            method.name()
+        ))
+    }
+
     pub(crate) fn op(op: &OpId) -> Self {
         Self(op.to_string())
     }

@@ -1,6 +1,6 @@
 # 0536. The node pod waits before it stops, because a node with nothing to drain stops before the Service withdraws it
 
-- Status: Accepted. Amended by [0538](0538-the-loss-of-an-accepted-call-under-a-rolling-restart-was-the-sdks-a-re-attach-spent-the-calls-whole-deadline-on-one-connection-attempt-and-the-prestop-wait-only-hides-it.md), [0557](0557-the-example-manifests-leave-the-replica-count-to-the-autoscaler-name-kubernetes-1-30-for-the-native-prestop-sleep-and-say-how-the-migrate-job-is-rolled.md)
+- Status: Accepted. Amended by [0538](0538-the-loss-of-an-accepted-call-under-a-rolling-restart-was-the-sdks-a-re-attach-spent-the-calls-whole-deadline-on-one-connection-attempt-and-the-prestop-wait-only-hides-it.md), [0557](0557-the-example-manifests-leave-the-replica-count-to-the-autoscaler-name-kubernetes-1-30-for-the-native-prestop-sleep-and-say-how-the-migrate-job-is-rolled.md); amended by [0650](0650-the-ops-port-answers-prestop-after-the-wait-it-is-asked-for-so-a-prestop-hook-waits-on-every-kubernetes-version.md)
 - Date: 2026-12-15
 
 ## Context

@@ -1,6 +1,6 @@
 # 0333. The largest message of a grpc listener is a floor above the caps, not a guarantee that a payload at a cap is carried
 
-- Status: Accepted. Amends [0326](0326-the-largest-message-of-a-grpc-listener-holds-the-larger-cap-and-its-framing.md)
+- Status: Accepted. Amends [0326](0326-the-largest-message-of-a-grpc-listener-holds-the-larger-cap-and-its-framing.md). Amended by [0625](0625-a-broadcast-final-over-the-largest-message-ends-responder-failed-payload-too-large.md); [0628](0628-the-sdk-decodes-messages-up-to-a-limit-the-client-sets-32-mib-by-default.md), [0629](0629-the-names-of-an-op-are-bounded-at-contract-time-so-the-floor-of-a-listeners-message-can-count-them.md)
 - Date: 2026-12-14
 
 ## Context

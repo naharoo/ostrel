@@ -42,6 +42,8 @@ fn layer_setting_every_field(source: SourceLayer) -> PolicyLayer {
         group_selection_mode: Some(GroupSelectionMode::Preferred),
         group_selection_preferred: vec![group("eu-west")],
         group_selection_target: Some(CelExpression::new("tenant")),
+        group_selection_prefer_labels: vec![("zone".to_owned(), "b".to_owned())],
+        group_selection_prefer_wait: Some(ConfigDuration::from_secs(7)),
         collect_policy: Some(CollectPolicy::Quorum),
         collect_quorum: Some(2),
         stream_window_items: Some(8),
@@ -107,6 +109,17 @@ fn every_set_field_replaces_its_value() {
     assert_eq!(
         policy.group_selection.preferred,
         Sourced::new(vec![group("eu-west")], SourceLayer::Service)
+    );
+    assert_eq!(
+        policy.group_selection.prefer_instance_labels,
+        Sourced::new(
+            vec![("zone".to_owned(), "b".to_owned())],
+            SourceLayer::Service
+        )
+    );
+    assert_eq!(
+        policy.group_selection.prefer_instance_wait,
+        Sourced::new(ConfigDuration::from_secs(7), SourceLayer::Service)
     );
     assert_eq!(
         policy.group_max_in_flight.default_limit,
@@ -203,4 +216,75 @@ fn group_max_in_flight_source_is_the_source_of_the_default_limit() {
         .find_map(|(field, source)| (field == PolicyField::GroupMaxInFlight).then_some(source));
 
     assert_eq!(source, Some(SourceLayer::Cluster));
+}
+
+fn with_max_attempts(source: SourceLayer) -> EffectiveOpPolicy {
+    let mut policy = builtin_policy();
+    policy.retry.max_attempts = Sourced::new(3, source);
+    policy
+}
+
+#[test]
+fn a_stream_ignores_the_retry_attempts_the_cluster_or_the_service_set() {
+    for source in [SourceLayer::Cluster, SourceLayer::Service] {
+        let streaming = with_max_attempts(source).for_a_stream();
+
+        assert_eq!(
+            (
+                streaming.retry.max_attempts.value,
+                streaming.retry.max_attempts.source
+            ),
+            (1, SourceLayer::Builtin),
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stream_keeps_the_retry_attempts_its_own_op_sets_so_that_the_rule_can_refuse_them() {
+    let streaming = with_max_attempts(SourceLayer::Op).for_a_stream();
+
+    assert_eq!(
+        (
+            streaming.retry.max_attempts.value,
+            streaming.retry.max_attempts.source
+        ),
+        (3, SourceLayer::Op)
+    );
+}
+
+#[test]
+fn a_stream_changes_nothing_else_and_nothing_when_the_attempts_are_the_builtin_one() {
+    let builtin = builtin_policy();
+
+    assert_eq!(builtin.clone().for_a_stream(), builtin);
+}
+
+#[test]
+fn a_higher_layers_instance_labels_replace_the_lower_ones_whole_and_the_wait_is_its_own_field() {
+    let mut policy = builtin_policy();
+    policy.overlay(PolicyLayer {
+        group_selection_prefer_labels: vec![
+            ("tier".to_owned(), "gold".to_owned()),
+            ("zone".to_owned(), "a".to_owned()),
+        ],
+        group_selection_prefer_wait: Some(ConfigDuration::from_secs(9)),
+        ..PolicyLayer::empty(SourceLayer::Service)
+    });
+
+    policy.overlay(PolicyLayer {
+        group_selection_prefer_labels: vec![("zone".to_owned(), "b".to_owned())],
+        ..PolicyLayer::empty(SourceLayer::Op)
+    });
+
+    assert_eq!(
+        policy.group_selection.prefer_instance_labels,
+        Sourced::new(vec![("zone".to_owned(), "b".to_owned())], SourceLayer::Op),
+        "the op's labels replace the service's, tier included"
+    );
+    assert_eq!(
+        policy.group_selection.prefer_instance_wait,
+        Sourced::new(ConfigDuration::from_secs(9), SourceLayer::Service),
+        "the wait the op did not set stays the service's"
+    );
 }

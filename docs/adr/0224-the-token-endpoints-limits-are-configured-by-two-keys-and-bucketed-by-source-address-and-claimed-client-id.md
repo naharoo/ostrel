@@ -1,6 +1,6 @@
 # 0224. The token endpoint's limits are configured by two keys and bucketed by source address and claimed client id
 
-- Status: Accepted. Amended by [0225](0225-the-token-endpoints-limits-are-decided-on-the-monotonic-reading-of-the-node.md)
+- Status: Accepted. Amended by [0225](0225-the-token-endpoints-limits-are-decided-on-the-monotonic-reading-of-the-node.md), [0586](0586-the-client-bucket-of-the-token-endpoint-is-spent-by-the-client-the-credential-authenticates.md)
 - Date: 2026-12-10
 
 ## Context

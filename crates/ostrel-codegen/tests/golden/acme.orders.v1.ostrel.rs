@@ -18,7 +18,7 @@ use ostrel_sdk::{
 use prost::Message as _;
 
 /// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by.
-pub const CONTENT_HASH: &str = "sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338";
+pub const CONTENT_HASH: &str = "sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
@@ -410,7 +410,7 @@ pub trait OrdersHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"),
+            ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Create"), {
                     let handler = Arc::clone(&handler);
@@ -565,7 +565,7 @@ impl OrdersCreateCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call.keyed_by_its_request(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -794,7 +794,7 @@ impl OrdersAmendCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call.keyed_by_its_request(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1020,7 +1020,7 @@ impl OrdersRestockCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call.keyed_by_its_request(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1222,7 +1222,7 @@ impl OrdersCancelCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersCancelError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1426,7 +1426,7 @@ impl OrdersReserveCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.ReserveRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1624,7 +1624,7 @@ impl OrdersTrackCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersTrackError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.TrackRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1822,7 +1822,7 @@ impl OrdersMoveCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersMoveError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -2044,7 +2044,7 @@ pub trait QuotesHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"),
+            ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Quotes/Create"), {
                     let handler = Arc::clone(&handler);
@@ -2172,7 +2172,7 @@ impl QuotesCreateCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Quote".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -2399,7 +2399,7 @@ impl QuotesPriceCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<QuotesPriceError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Quote.Line".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -2734,7 +2734,7 @@ pub trait LedgerHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"),
+            ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Post"), {
                     let handler = Arc::clone(&handler);
@@ -2850,7 +2850,7 @@ impl LedgerPostCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<LedgerPostError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call.generating_a_missing_key(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3053,7 +3053,7 @@ impl LedgerNoteCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<LedgerNoteError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3255,7 +3255,7 @@ impl LedgerCountCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Tally".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3457,7 +3457,7 @@ impl LedgerSettleCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Receipt".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3664,7 +3664,7 @@ impl LedgerCloseCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Batch".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3848,7 +3848,7 @@ pub trait NoticesHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"),
+            ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Notices/Announce"), {
                     let handler = Arc::clone(&handler);
@@ -3948,7 +3948,7 @@ impl NoticesAnnounceCall {
     ) -> Result<NoticesAnnounceBranches, CallError<NoticesAnnounceError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -4218,7 +4218,7 @@ impl NoticesConfirmCall {
     pub async fn branches(self) -> Result<NoticesConfirmBranches, CallError<NoticesConfirmError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         let call = match self.options.apply(call) {
             Ok(call) => call.generating_a_missing_key(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -4486,7 +4486,7 @@ pub trait FeedHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"),
+            ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"),
             vec![
                 Handler::for_request_stream(ostrel_sdk::op_id!("acme.orders.v1.Feed/Watch"), {
                     let handler = Arc::clone(&handler);
@@ -4602,7 +4602,7 @@ impl IntoFuture for FeedWatchCall {
         Box::pin(async move {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
-                .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+                .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
             let call = match self.options.apply(call) {
                 Ok(call) => call,
                 Err(interruption) => return Err(interrupted(interruption)),
@@ -4765,7 +4765,7 @@ impl FeedSyncCall {
     ) -> Result<(FeedSyncSender, FeedSyncResponse), CallError<FeedSyncError>> {
         let mut call = Call::opening(self.op)
             .request_type("acme.orders.v1.OrderEvent".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         if let Some(first) = self.first {
             call = call.first_item(first.encode_to_vec());
         }
@@ -4940,7 +4940,7 @@ impl FeedChatCall {
     pub async fn open(self) -> Result<(FeedChatSender, FeedChatStream), CallError<FeedChatError>> {
         let mut call = Call::opening(self.op)
             .request_type("acme.orders.v1.OrderEvent".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:37581e2f0420b951557fe881e539ae36ee977766a5fec931457e7327dceed338"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:76f11ea7bc7fbf9523540e7e3695f8d9b68bd1ef903a8c1a04b58587e6a1c612"));
         if let Some(first) = self.first {
             call = call.first_item(first.encode_to_vec());
         }

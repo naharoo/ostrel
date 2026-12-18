@@ -2,6 +2,8 @@
 //! contributes the fields it sets; merging the layers and applying caps happen outside this crate.
 //! Enums are the `ostrel/options.proto` enums, spelled like their protobuf values.
 
+use std::collections::BTreeMap;
+
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::{self as proto, collect, group_selection};
 use serde::{Deserialize, Serialize};
@@ -108,6 +110,13 @@ pub struct GroupSelectionDefaults {
     )]
     pub preferred: Vec<GroupName>,
     pub target: Option<CelExpression>,
+    /// Instance labels a unicast call prefers its claiming registration to carry, by name. Empty means unset, and
+    /// is not written, so that the canonical form (and the hash) of a config that sets none is what it was.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub prefer_instance_labels: BTreeMap<String, String>,
+    /// How long a registration without them is kept from the call; unset means the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefer_instance_wait: Option<ConfigDuration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]

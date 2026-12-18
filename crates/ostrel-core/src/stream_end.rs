@@ -59,7 +59,13 @@ pub async fn interrupt_streams_of(
         stale: 0,
     };
     for call_id in backend.streaming_calls_of(node_id).await? {
-        match end_stream(backend, ResolveReason::StreamInterrupted, call_id).await? {
+        match end_stream(
+            backend,
+            ResolveReason::StreamInterrupted { detail_code: None },
+            call_id,
+        )
+        .await?
+        {
             StreamEnded::Applied => interrupted.applied += 1,
             StreamEnded::Stale => interrupted.stale += 1,
         }
@@ -85,13 +91,22 @@ pub async fn interrupt_streams_after(
     interrupt_streams_of(backend, node_id).await
 }
 
-/// Ends one streaming call `STREAM_INTERRUPTED`: the Session that carried its Responder's stream is gone.
+/// Ends one streaming call `STREAM_INTERRUPTED`: the Session that carried its Responder's stream is gone, or the
+/// channel of its stream holds a gap (`SEQ_GAP`).
 /// Stale when the call has ended or is ending already, which is no failure.
 pub async fn interrupt_stream(
     backend: &dyn Backend,
     call_id: CallId,
+    detail_code: Option<&'static str>,
 ) -> Result<StreamEnded, BackendError> {
-    end_stream(backend, ResolveReason::StreamInterrupted, call_id).await
+    end_stream(
+        backend,
+        ResolveReason::StreamInterrupted {
+            detail_code: detail_code.map(str::to_owned),
+        },
+        call_id,
+    )
+    .await
 }
 
 /// Ends one streaming call with the outcome the core decided for an item that broke its stream's policy. Stale

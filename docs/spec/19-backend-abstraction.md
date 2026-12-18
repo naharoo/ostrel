@@ -42,7 +42,8 @@ pub trait Backend: Send + Sync + 'static {
     // ── contracts (§9) ────────────────────────────────────────────────────
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision>;
         // PutRevision::Written{seq, revision} | Unchanged{revision} | SeqMismatch{current}
-    async fn delete_contract(&self, package: &ContractPackage, expect_seq: Seq) -> Result<PutRevision>;
+    async fn delete_contract(&self, package: &ContractPackage, expect_seq: Seq, ops: &BTreeSet<OpId>) -> Result<ContractDeletion>;
+        // ContractDeletion::Decided(PutRevision) | InUse{ops}: the ops of every revision that a live registration serves or a call that is not terminal has, checked and deleted in one step after the sequence check [SD]
     async fn contracts(&self, since: Seq) -> Result<ContractChanges>;   // latest revisions changed after `since`
     async fn revision(&self, package: &ContractPackage, rev: RevisionNumber) -> Result<Option<Revision>>;
     async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>>;
@@ -51,6 +52,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()>;  // upsert + NODE_LEASE expiry
     async fn node_leave(&self, node_id: &NodeId) -> Result<()>;
     async fn nodes(&self) -> Result<Vec<NodeInfo>>;
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease>;      // [SD] SamplerLease::Held | HeldBy(NodeId): one lease for the Backend, below
+    async fn release_sampler(&self, node: &NodeId) -> Result<()>;                                // [SD] gives the lease up if `node` holds it
+    async fn cluster_counts(&self) -> Result<ClusterCounts>;                                    // [SD] the gauges' four counts, read in one step, below
 
     // ── membership (§18) ──────────────────────────────────────────────────
     async fn register(&self, r: Registration) -> Result<RegId>;       // idempotent by r.reg_id; re-binds session/node
@@ -59,7 +63,7 @@ pub trait Backend: Send + Sync + 'static {
         // re-bind a live reg_id, another client naming it → Conflict, and nothing changes
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
         // RegRenewal{reg_id, advertised_credits}; LeaseState::Ok{expires_at} | Gone
-    async fn deregister(&self, reg_id: &RegId) -> Result<()>;
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration>;   // Removed (a live registration) | Absent [SD]
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;    // GroupInfo{group, live_registrations, advertised_credits, running_attempts}; the running attempts of the op in the group, approximate (the claim is exact) and counted from what the adapter keeps for the group, never by a round trip per attempt (the in-process adapter reads its own calls): an adapter may count an attempt whose call has ended until its lease passes, and never counts fewer than the group has, because counting one too many only costs a skipped group
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>>;
 
@@ -82,7 +86,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
         // per-branch precondition: call not terminal/cancelled and target branch(es) ∈ {ADMITTED, WAITING, BACKOFF}
         // (the call itself may be RUNNING when retrying one broadcast branch). → QUEUED.
-        // DispatchSpec{target, attempt, queue_expires_at, avoid_session, collect: Option<CollectRule>}
+        // DispatchSpec{target, attempt, queue_expires_at, avoid_session, collect: Option<CollectRule>, prefer: Option<InstancePreference{labels, wait}>}
         // Invalid (nothing written): a Broadcast with no group, a group named twice, no `collect`, a quorum above
         // the number of groups, `collect` with any other target, a branch retried in another group, a branch
         // the call does not have, a unicast or unassigned target for a Broadcast call, a Broadcast or branch
@@ -95,6 +99,10 @@ pub trait Backend: Send + Sync + 'static {
         // RetryAt/StopAndRetryAt), else the dispatch is Stale; otherwise sets current_attempt = attempt.
         // A dispatch is also Stale at or after the call's deadline by Backend time, which only the deadline handling
         // decides, and from BACKOFF before the time the retry was scheduled for (ADR 0116) [SD].
+        // `prefer`: a claim by a registration whose labels lack any of `prefer.labels` (a label it lacks, or has with another value)
+        // skips the invocation while it is younger than `prefer.wait` of Backend time, from its enqueue, and takes it after that like
+        // any claim; a registration carrying every label claims it at once, and a claim that skips it says `passed_over`. A dispatch
+        // of a Broadcast, or of a branch of one, with a `prefer` is Invalid and writes nothing; no labels is no preference [SD]; a `prefer.wait` that is zero, not whole microseconds or beyond the time range is Invalid (F423) [SD]. An invocation queued again (redelivery, reselection) keeps the preference of the call's last dispatch, its wait counted from that queueing, and a dispatch without one clears it [SD] (F417 to F420, F422, F423, F427, F428)
         // `avoid_session`: a claim by that Session skips the invocation while it is younger than 1 s of Backend time
         // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
         // entries; notifies queue channels
@@ -141,7 +149,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
         // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, QueueReselected{group, queue_expires_at}, WaitExpired, Deadline,
-        //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, StreamViolated{outcome}, Fail{outcome}}
+        //           StopGraceExpired, CollectSatisfied, StreamInterrupted{detail_code}, StreamIdle, StreamViolated{outcome}, Fail{outcome}}
         //   Fail of an attempt no responder has claimed targets the call and the attempt number the failing party read
         //   (ResolveTarget::Unclaimed): applied only to the current attempt of an ADMITTED, WAITING or BACKOFF call while
         //   Backend time is before its deadline, and for a WAITING call once Backend time has reached its `wait_until`,
@@ -201,7 +209,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn stream_state(&self, s: &StreamRef) -> Result<StreamState>;
         // {granted_seq, granted_bytes, last_seq, cum_bytes, closed: bool, call_terminal: bool}
     async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult>;
-        // AppendResult::Ok | Duplicate | NoCredit | SeqConflict | Closed ; refreshes STREAM_IDLE expiry once the call has been claimed (an item taken before the claim arms no entry, F345) [SD]
+        // AppendResult::Ok | Duplicate | NoCredit | SeqConflict | Closed ; refreshes STREAM_IDLE expiry once the call has been claimed (an item taken before the claim arms no entry, F345); an item is charged the bytes it carries, the plaintext size, and never the length of its sealed payload (F407) [SD]
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;  // MAY trim < from_seq
     async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>>;
         // the streaming calls not terminal with a party on the node (caller's node or a live attempt's), by call id; ADR 0241
@@ -213,6 +221,7 @@ pub trait Backend: Send + Sync + 'static {
         // gives up a live claim: the entries it still holds are due at once
     async fn ack_expired(&self, kind: ExpiryKind, claim_id: &ClaimId, ids: &[ExpiryId]) -> Result<()>;   // remove without action, for the claim that holds the entries
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
+        // deletes no more than `batch` records of the kind and returns how many. For `Dedup` that includes an `IN_FLIGHT` record whose call record is gone (a failover lost it); the expired records count first and the sweep looks at no more `IN_FLIGHT` records than the batch they left, deleting those whose call is gone and keeping the rest [SD] (F408 to F410, F424, F426)
 
     // ── notifications (§22.4) ─────────────────────────────────────────────
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream>;

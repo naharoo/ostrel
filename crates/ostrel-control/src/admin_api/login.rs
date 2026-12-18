@@ -20,6 +20,9 @@ pub struct LoginDiscovery {
     pub issuer: String,
     pub client_id: String,
     pub scopes: Vec<String>,
+    /// What the issuer takes as an `audience` request parameter; absent where there is none to send.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
 }
 
 /// The discovery route: it asks for no token and is not audited, since it answers static configuration.

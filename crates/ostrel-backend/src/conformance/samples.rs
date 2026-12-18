@@ -195,6 +195,7 @@ const SAMPLE_CONTENT_HASH: &str =
 /// The first dispatch of a unicast call into `group`'s queue.
 pub(crate) fn dispatch_to(group: &GroupName, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
+        prefer: None,
         target: Target::Group {
             branch: Branch::Unicast,
             group: group.clone(),

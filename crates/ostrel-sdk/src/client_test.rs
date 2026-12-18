@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use opentelemetry::trace::TraceContextExt as _;
 use ostrel_proto::ostrel::gateway::v1::{
     CallStatus, Credits, KeySelector, cancel_request, invoke_server_frame::Frame,
 };
@@ -9,6 +10,7 @@ use tonic::Code;
 
 use super::*;
 use crate::backoff::ReconnectBackoff;
+use crate::bounds::Bounds;
 use crate::codes::{Executed, OutcomeCode};
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ProgressReport};
@@ -628,6 +630,7 @@ async fn a_client_of_a_gateway_whose_certificate_authority_cannot_be_read_cannot
             secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
         },
         certificate_authority: Some(PathBuf::from("/no/such/authority.pem")),
+        bounds: Bounds::default(),
     };
 
     let error = Client::connect(&config)
@@ -790,6 +793,7 @@ async fn a_client_whose_token_endpoint_cannot_be_reached_cannot_be_built() {
             secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
         },
         certificate_authority: None,
+        bounds: Bounds::default(),
     };
 
     let error = Client::connect(&config)
@@ -897,12 +901,15 @@ fn client_with_tokens_waiting(
         secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
     };
     let started = Instant::now();
-    Client::over(Arc::new(Gateway::new(
-        fake.rpcs(),
-        ClientTokens::new(credentials, tokens, &Time::runtime()),
-        ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
-        Time::runtime().with_wall(move || at(NOW) + started.elapsed()),
-    )))
+    Client::over(Arc::new(
+        Gateway::new(
+            fake.rpcs(),
+            ClientTokens::new(credentials, tokens, &Time::runtime()),
+            ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
+            Time::runtime().with_wall(move || at(NOW) + started.elapsed()),
+        )
+        .with_bounds(Bounds::default().attempt(Duration::from_secs(3600))),
+    ))
 }
 
 /// A token the endpoint issues, which lives for `seconds`.
@@ -1221,6 +1228,118 @@ async fn a_keyed_call_whose_resubmission_is_never_answered_ends_with_its_timeout
 
     assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
     assert_eq!(fake.headers().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_first_submission_no_node_answers_is_submitted_again_on_a_fresh_connection_and_served_once()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverAnswers,
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+    let started = Instant::now();
+
+    let completion = client.call(keyed()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    assert_eq!(fake.headers().len(), 2);
+    assert_eq!(
+        fake.abandonments(),
+        1,
+        "the connection that never answered is given up, and the resubmission takes a new one"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(10),
+        "the first submission was given up at the attempt bound"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_stream_broke_gives_up_the_connection_the_stream_was_opened_on_and_no_other()
+ {
+    use crate::channel::Generation;
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ])
+    .opening_on(Generation::named(7));
+
+    client(&fake, issuing()).call(keyed()).await;
+
+    assert_eq!(
+        fake.abandoned(),
+        vec![Some(Generation::named(7))],
+        "the break names the connection of the stream that broke, so a connection made since is kept"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_submitted_again_after_any_break_takes_a_fresh_connection() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+
+    client(&fake, issuing()).call(keyed()).await;
+
+    assert_eq!(fake.abandonments(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_a_node_refuses_with_the_words_of_silence_is_not_taken_for_silence_and_its_connection_is_given_up()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(
+            Code::Unavailable,
+            "no node answered within the bound of an attempt",
+        ),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+
+    let completion = client(&fake, issuing()).call(keyed()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    assert_eq!(
+        fake.abandonments(),
+        1,
+        "only an attempt the sdk gave up on the bound has given its connection up already; a node's words are no proof of it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unkeyed_call_whose_first_submission_no_node_answers_ends_unavailable_unknown_and_is_never_submitted_again()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverAnswers,
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"twice!"),
+        ]),
+    ]);
+    let started = Instant::now();
+
+    let failure = client(&fake, issuing())
+        .start(create())
+        .await
+        .expect_err("no node answered");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(fake.headers().len(), 1);
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
 }
 
 fn delayed(millis: u64, answer: Answer) -> Answer {
@@ -2229,12 +2348,15 @@ mod on_a_time_source {
             client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
             secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
         };
-        Client::over(Arc::new(Gateway::new(
-            fake.rpcs(),
-            ClientTokens::new(credentials, issuing(), &time),
-            ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
-            time,
-        )))
+        Client::over(Arc::new(
+            Gateway::new(
+                fake.rpcs(),
+                ClientTokens::new(credentials, issuing(), &time),
+                ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
+                time,
+            )
+            .with_bounds(Bounds::default().attempt(Duration::from_secs(3600))),
+        ))
     }
 
     fn accepted_after_a_break() -> Vec<Answer> {
@@ -2441,6 +2563,65 @@ async fn call_sends_its_span_in_the_header_and_the_span_lasts_until_the_result()
         call_spans(&exporter).len(),
         1,
         "a dropped call future ends its span"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_re_attach_carries_the_context_the_call_was_submitted_with() {
+    let _exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])])
+    .attaching(vec![Answer::Closing(vec![
+        accepted_attaching(call_id(), at(DEADLINE)),
+        responded(b"once"),
+    ])]);
+
+    let completion = client(&fake, issuing()).call(create()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    let submitted = fake.headers()[0].trace.clone();
+    assert!(submitted.is_some(), "the call was submitted with a context");
+    assert_eq!(
+        fake.attachments()
+            .iter()
+            .map(|header| header.trace.clone())
+            .collect::<Vec<_>>(),
+        vec![submitted],
+        "the re-attach names the span of the call it follows"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plain_attach_carries_the_context_current_where_it_is_made() {
+    let _exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![]).attaching(vec![Answer::Closing(vec![
+        accepted_attaching(call_id(), at(DEADLINE)),
+        responded(b"once"),
+    ])]);
+    let parent = opentelemetry::Context::new().with_remote_span_context(
+        opentelemetry::trace::SpanContext::new(
+            opentelemetry::trace::TraceId::from_hex("0af7651916cd43dd8448eb211c80319c")
+                .expect("a trace id"),
+            opentelemetry::trace::SpanId::from_hex("b7ad6b7169203331").expect("a span id"),
+            opentelemetry::trace::TraceFlags::SAMPLED,
+            true,
+            opentelemetry::trace::TraceState::default(),
+        ),
+    );
+    let _current = parent.attach();
+
+    let attachment = client(&fake, issuing())
+        .attach(call_id(), None)
+        .await
+        .expect("attached");
+
+    drop(attachment);
+    let sent = fake.attachments()[0].trace.clone().expect("a context");
+    assert_eq!(
+        sent.traceparent,
+        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
     );
 }
 

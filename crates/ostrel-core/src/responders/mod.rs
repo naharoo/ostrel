@@ -5,12 +5,14 @@
 //! registrations it holds with their credits, and [`SessionToken`], the access token it is authenticated by.
 //! Everything else is a use case of [`ResponderSessions`], which holds no Session state of its own.
 
+mod attempt_live;
 pub mod completion;
 pub mod credits;
 pub mod detail;
 pub mod heartbeat;
 pub mod invocation_stream;
 pub mod invocation_types;
+mod open_claimed;
 pub mod queue_wakes;
 pub mod queue_watch;
 pub mod registration;
@@ -29,7 +31,9 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
-use ostrel_backend::types::{AttemptProgress, ClaimRequest, RegRenewal, Registration, expires_at};
+use ostrel_backend::types::{
+    AttemptProgress, ClaimRequest, RegRenewal, Registration, ResolveTarget, expires_at,
+};
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_registry::latest_revisions::LatestRevisions;
@@ -41,8 +45,9 @@ pub use self::credits::{
     ClaimRefused, GivenUpClaim, Granted, PendingClaim, SessionRegistrations, UnknownRegistration,
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
-pub use self::invocation_stream::{InvocationStream, StreamUnreadable};
+pub use self::invocation_stream::{InvocationStream, StreamUnreadable, place_of};
 pub use self::invocation_types::InvocationTypes;
+pub use self::open_claimed::{NotDelivered, Undeliverable, end_undeliverable};
 pub use self::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket, HandFedWakes, QueueWakes};
 pub use self::queue_watch::{QueueWatch, Reopened};
 pub use self::registration::{
@@ -57,8 +62,10 @@ pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
+use crate::payload_seal::PayloadSeal;
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
+use crate::stream_seal::StreamSealer;
 use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
@@ -272,6 +279,7 @@ pub struct ResponderSessions<'a> {
     backoff: BackoffDraw<'a>,
     span_ids: SpanIdDraw<'a>,
     retries: RetryTimers,
+    seal: Arc<PayloadSeal>,
 }
 
 struct Waking {
@@ -311,7 +319,15 @@ impl<'a> ResponderSessions<'a> {
             backoff: BackoffDraw::UNIFORM,
             span_ids: SpanIdDraw::RANDOM,
             retries: RetryTimers::disconnected(),
+            seal: Arc::new(PayloadSeal::disabled()),
         }
+    }
+
+    /// The protected fields of the invocations this node claims are opened by `seal` before a responder is given
+    /// them.
+    #[must_use]
+    pub fn sealing_by(self, seal: Arc<PayloadSeal>) -> Self {
+        Self { seal, ..self }
     }
 
     /// Hands the retries the results of this node's responders schedule to `retries`, which a node's timers serve.
@@ -546,6 +562,7 @@ impl<'a> ResponderSessions<'a> {
         self.backend
             .deregister(reg_id)
             .await
+            .map(|_removed| ())
             .map_err(RegistrationError::Backend)
     }
 
@@ -929,7 +946,19 @@ impl<'a> ResponderSessions<'a> {
         &self,
         claimed: &Invocation,
     ) -> Result<Option<InvocationStream>, StreamUnreadable> {
-        invocation_stream::invocation_stream(self.backend, self.latest, claimed).await
+        let sealer = StreamSealer::new(&self.seal, self.clock);
+        let stream =
+            invocation_stream::invocation_stream(self.backend, self.latest, &sealer, claimed).await;
+        if let Err(StreamUnreadable::FirstItemUnopenable { failure, .. }) = &stream {
+            let undeliverable = Undeliverable::of(failure);
+            end_undeliverable(
+                self.backend,
+                ResolveTarget::Attempt(claimed.attempt_ref.clone()),
+                undeliverable,
+            )
+            .await;
+        }
+        stream
     }
 
     /// Records a result in the Backend, and reads nothing of the Session.
@@ -947,6 +976,7 @@ impl<'a> ResponderSessions<'a> {
             reported,
             &self.backoff,
             &self.retries,
+            &self.seal,
         )
         .await
     }

@@ -1,6 +1,6 @@
 # 0320. An HTTP/1.1 connection that idles between requests is bound by the keepalive of its listener
 
-- Status: Accepted
+- Status: Accepted. Amended by [0589](0589-a-first-request-whose-header-is-incomplete-has-the-first-request-bound-whatever-the-idle-bound-is.md)
 - Date: 2026-12-14
 
 ## Context

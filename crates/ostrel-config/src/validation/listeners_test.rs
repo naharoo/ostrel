@@ -4,8 +4,10 @@ use crate::{
     ListenerConfig, ListenerKind, UserTokens, ViolationKind,
 };
 
-/// The floor above the larger cap, spelled out so that changing the allowance fails a test.
-const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17;
+/// The floor above the larger cap, spelled out so that changing the allowance fails a test: 17 bytes of gRPC
+/// framing and nested fields, 286 of a sealed payload's envelope (3 of header, a 255-byte DEK id, a 12-byte nonce
+/// and a 16-byte tag) and 2048 of the names an op's frame carries.
+const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17 + 286 + 2048;
 
 fn listener(name: &str, kind: &str, bind: &str) -> ListenerConfig {
     parse_section(&format!(
@@ -280,6 +282,45 @@ fn rejects_zero_max_body_bytes() {
         violations(&http_listener(http)),
         violation(
             "listeners[0].http.max_body_bytes",
+            ViolationKind::NotPositive
+        )
+    );
+}
+
+#[test]
+fn rejects_a_cap_of_zero_event_streams_per_user() {
+    let http = HttpListenerConfig {
+        max_event_streams_per_user: 0,
+        ..HttpListenerConfig::default()
+    };
+    assert_eq!(
+        violations(&http_listener(http)),
+        violation(
+            "listeners[0].http.max_event_streams_per_user",
+            ViolationKind::NotPositive
+        )
+    );
+}
+
+#[test]
+fn accepts_a_cap_of_one_event_stream_per_user() {
+    let http = HttpListenerConfig {
+        max_event_streams_per_user: 1,
+        ..HttpListenerConfig::default()
+    };
+    assert_eq!(violations(&http_listener(http)), Vec::new());
+}
+
+#[test]
+fn rejects_a_zero_body_read_timeout() {
+    let http = HttpListenerConfig {
+        body_read_timeout: ConfigDuration::ZERO,
+        ..HttpListenerConfig::default()
+    };
+    assert_eq!(
+        violations(&http_listener(http)),
+        violation(
+            "listeners[0].http.body_read_timeout",
             ViolationKind::NotPositive
         )
     );

@@ -224,9 +224,19 @@ async fn a_result_the_node_refuses_for_good_ends_the_attempt_all_the_same() {
     assert_eq!(attempts.len(), 0);
 }
 
+/// An attempt of `attempts` whose result was sent and which the node asks for again.
+async fn asked_for_again(attempts: &mut Attempts) {
+    started(attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(attempts);
+    attempts.acknowledged(&attempt(CALL, 1), Ack::SEND_AGAIN);
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_result_the_node_asks_for_again_is_due_again_at_the_next_beat_and_not_before() {
-    let mut attempts = Attempts::new(Time::runtime());
+async fn a_result_the_node_asks_for_again_is_due_again_after_a_backoff_of_a_hundred_milliseconds_and_not_before()
+ {
+    let time = Time::runtime();
+    let mut attempts = Attempts::new(time.clone());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
     due(&mut attempts);
@@ -234,8 +244,17 @@ async fn a_result_the_node_asks_for_again_is_due_again_at_the_next_beat_and_not_
     let acknowledged = attempts.acknowledged(&attempt(CALL, 1), Ack::SEND_AGAIN);
 
     assert_eq!(acknowledged, Acknowledged::SendAgain);
-    assert_eq!(due(&mut attempts), Vec::new());
-    attempts.retry_due();
+    attempts.retry_due(time.now());
+    assert_eq!(due(&mut attempts), Vec::new(), "not at once");
+    advance(Duration::from_millis(99)).await;
+    attempts.retry_due(time.now());
+    assert_eq!(
+        due(&mut attempts),
+        Vec::new(),
+        "not a millisecond short of the backoff"
+    );
+    advance(Duration::from_millis(1)).await;
+    attempts.retry_due(time.now());
     assert_eq!(
         due(&mut attempts),
         vec![(
@@ -247,13 +266,99 @@ async fn a_result_the_node_asks_for_again_is_due_again_at_the_next_beat_and_not_
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_backoff_doubles_each_time_the_node_asks_and_is_capped_at_the_interval_of_the_heartbeat()
+ {
+    let time = Time::runtime();
+    let mut attempts = Attempts::new(time.clone());
+    attempts.resend_within(Duration::from_secs(1));
+    asked_for_again(&mut attempts).await;
+
+    for wait in [100, 200, 400, 800, 1_000, 1_000] {
+        advance(Duration::from_millis(wait - 1)).await;
+        attempts.retry_due(time.now());
+        assert_eq!(
+            due(&mut attempts),
+            Vec::new(),
+            "{wait} ms: a millisecond short"
+        );
+        advance(Duration::from_millis(1)).await;
+        attempts.retry_due(time.now());
+        assert_eq!(due(&mut attempts).len(), 1, "{wait} ms: due");
+        attempts.acknowledged(&attempt(CALL, 1), Ack::SEND_AGAIN);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_backoff_never_passes_a_cap_below_the_floor() {
+    let time = Time::runtime();
+    let mut attempts = Attempts::new(time.clone());
+    attempts.resend_within(Duration::from_millis(30));
+    asked_for_again(&mut attempts).await;
+
+    advance(Duration::from_millis(30)).await;
+    attempts.retry_due(time.now());
+
+    assert_eq!(due(&mut attempts).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_retry_is_due_when_the_earliest_backoff_ends_and_never_while_none_waits() {
+    let time = Time::runtime();
+    let mut attempts = Attempts::new(time.clone());
+    assert_eq!(attempts.next_retry_due(), None, "nothing runs");
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(&mut attempts);
+    assert_eq!(
+        attempts.next_retry_due(),
+        None,
+        "the result awaits its acknowledgement"
+    );
+
+    attempts.acknowledged(&attempt(CALL, 1), Ack::SEND_AGAIN);
+
+    assert_eq!(
+        attempts.next_retry_due(),
+        Some(time.now() + Duration::from_millis(100))
+    );
+    advance(Duration::from_millis(100)).await;
+    attempts.retry_due(time.now());
+    assert_eq!(
+        attempts.next_retry_due(),
+        None,
+        "once due it waits for no backoff"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_session_starts_the_backoff_again() {
+    let time = Time::runtime();
+    let mut attempts = Attempts::new(time.clone());
+    asked_for_again(&mut attempts).await;
+    advance(Duration::from_millis(100)).await;
+    attempts.retry_due(time.now());
+    due(&mut attempts);
+    attempts.acknowledged(&attempt(CALL, 1), Ack::SEND_AGAIN);
+    attempts.resend_all();
+    due(&mut attempts);
+
+    attempts.acknowledged(&attempt(CALL, 1), Ack::SEND_AGAIN);
+
+    assert_eq!(
+        attempts.next_retry_due(),
+        Some(time.now() + Duration::from_millis(100)),
+        "the second ask of the first session would have waited 200 ms"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_result_nobody_acknowledged_yet_is_not_sent_again_at_a_beat() {
     let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
     due(&mut attempts);
 
-    attempts.retry_due();
+    attempts.retry_due(Time::runtime().now());
 
     assert_eq!(due(&mut attempts), Vec::new());
 }
@@ -352,7 +457,7 @@ async fn an_attempt_that_is_gone_after_its_result_was_sent_is_forgotten_at_once(
     attempts.gone(&attempt(CALL, 1));
 
     assert_eq!(attempts.len(), 0);
-    attempts.retry_due();
+    attempts.retry_due(Moment::START);
     attempts.resend_all();
     assert_eq!(due(&mut attempts), Vec::new());
 }

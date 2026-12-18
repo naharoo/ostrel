@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::gateway::v1::{CallState, CallStatus, ExchangePattern};
 use prost_types::Timestamp;
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use super::*;
 
 fn admitted() -> AdmittedCall {
     AdmittedCall {
+        prefer: None,
         plan: DispatchPlan::Unicast,
         call_id: CallId::generate(),
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
@@ -32,6 +33,8 @@ fn admitted() -> AdmittedCall {
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     }
 }
 
@@ -249,11 +252,14 @@ fn a_final_frame_of_a_finished_call_carries_its_outcome_response_and_branches() 
         payload: b"east".to_vec(),
     }];
 
-    let frame = finished_frame(Finished {
-        outcome: outcome(),
-        response: b"the response".to_vec().into(),
-        branches: branches.clone(),
-    });
+    let frame = finished_frame(
+        Finished {
+            outcome: outcome(),
+            response: b"the response".to_vec().into(),
+            branches: branches.clone(),
+        },
+        usize::MAX,
+    );
 
     assert_eq!(
         frame,
@@ -264,6 +270,160 @@ fn a_final_frame_of_a_finished_call_carries_its_outcome_response_and_branches() 
                 branches,
             }))
         }
+    );
+}
+
+/// A finished Broadcast of `groups` branches that each answered `size` bytes.
+fn broadcast_of(groups: &[&str], size: usize) -> Finished {
+    Finished {
+        outcome: outcome(),
+        response: Vec::new().into(),
+        branches: groups
+            .iter()
+            .map(|group| BranchResult {
+                group: (*group).to_owned(),
+                outcome: Some(outcome()),
+                payload: vec![7; size],
+            })
+            .collect(),
+    }
+}
+
+fn encoded_size(frame: &InvokeServerFrame) -> usize {
+    prost::Message::encoded_len(frame)
+}
+
+#[test]
+fn a_final_that_fits_the_largest_message_exactly_is_sent_whole_and_one_byte_over_it_is_not() {
+    let whole = finished_frame(broadcast_of(&["east", "west"], 40), usize::MAX);
+    let size = encoded_size(&whole);
+
+    assert_eq!(
+        finished_frame(broadcast_of(&["east", "west"], 40), size),
+        whole,
+        "a message of exactly the limit is carried"
+    );
+    let over = finished_frame(broadcast_of(&["east", "west"], 40), size - 1);
+    assert_ne!(over, whole, "a message one byte over the limit is not");
+}
+
+#[test]
+fn a_broadcast_final_over_the_largest_message_ends_responder_failed_with_the_outcomes_of_its_branches()
+ {
+    let whole = finished_frame(broadcast_of(&["east", "west", "north"], 40), usize::MAX);
+
+    let told = finished_frame(
+        broadcast_of(&["east", "west", "north"], 40),
+        encoded_size(&whole) - 1,
+    );
+
+    let Some(Frame::Final(told)) = told.frame else {
+        panic!("a Final");
+    };
+    let ended = told.outcome.expect("an outcome");
+    assert_eq!(
+        (
+            ended.code(),
+            ended.executed(),
+            ended.detail_code.as_str(),
+            ended.attempts,
+            told.payload
+        ),
+        (
+            OutcomeCode::ResponderFailed,
+            Executed::Yes,
+            "PAYLOAD_TOO_LARGE",
+            1,
+            Vec::new()
+        ),
+        "the call ran and its answers together do not fit the listener"
+    );
+    assert_eq!(
+        told.branches,
+        ["east", "west", "north"]
+            .iter()
+            .map(|group| BranchResult {
+                group: (*group).to_owned(),
+                outcome: Some(outcome()),
+                payload: Vec::new(),
+            })
+            .collect::<Vec<_>>(),
+        "each branch keeps its outcome and tells no payload"
+    );
+}
+
+#[test]
+fn a_final_whose_outcomes_of_branches_alone_pass_the_largest_message_tells_the_outcome_of_the_call_and_no_branch()
+ {
+    let finished = broadcast_of(&["east", "west", "north"], 400);
+    let whole = finished_frame(finished.clone(), usize::MAX);
+    let without_payloads = finished_frame(finished.clone(), encoded_size(&whole) - 1);
+    let limit = encoded_size(&without_payloads) - 1;
+
+    let told = finished_frame(finished, limit);
+
+    assert!(
+        encoded_size(&told) <= limit,
+        "the frame fits the largest message: {} bytes over a limit of {limit}",
+        encoded_size(&told)
+    );
+    let Some(Frame::Final(told)) = told.frame else {
+        panic!("a Final");
+    };
+    assert_eq!(
+        told.outcome.expect("an outcome").detail_code,
+        "PAYLOAD_TOO_LARGE"
+    );
+    assert_eq!(told.branches, Vec::new(), "no branch is told");
+}
+
+fn status_of(state: CallState, size: usize) -> CallStatus {
+    let finished = broadcast_of(&["east", "west"], size);
+    CallStatus {
+        call_id: "c_01".to_owned(),
+        state: state.into(),
+        outcome: Some(finished.outcome),
+        branches: finished.branches,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_status_that_fits_the_largest_message_is_told_as_it_is_and_one_that_does_not_is_not() {
+    let status = status_of(CallState::Completed, 40);
+    let size = prost::Message::encoded_len(&status);
+
+    assert_eq!(fit_call_status(status.clone(), size), status);
+    assert_ne!(fit_call_status(status.clone(), size - 1), status);
+}
+
+#[test]
+fn a_status_of_a_call_that_goes_on_is_told_without_its_branches_when_it_does_not_fit() {
+    let status = status_of(CallState::Running, 400);
+
+    let told = fit_call_status(status.clone(), 100);
+
+    assert_eq!(told.branches, Vec::new());
+    assert_eq!(
+        told.outcome, status.outcome,
+        "its outcome so far is not a way it ended"
+    );
+}
+
+#[test]
+fn a_final_without_branches_is_sent_as_it_is_whatever_the_limit() {
+    let finished = Finished {
+        outcome: outcome(),
+        response: vec![1; 64].into(),
+        branches: Vec::new(),
+    };
+
+    let told = finished_frame(finished.clone(), 1);
+
+    assert_eq!(
+        told,
+        finished_frame(finished, usize::MAX),
+        "a response over the limit is refused by the transport, which a payload at a cap never reaches"
     );
 }
 

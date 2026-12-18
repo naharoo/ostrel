@@ -38,6 +38,9 @@ pub(super) struct ContractDetailBody {
     #[serde(flatten)]
     summary: ContractBody,
     ops: Vec<ContractOpBody>,
+    /// The source of the revision, where it could be printed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proto: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -65,6 +68,7 @@ impl From<&ContractView> for ContractBody {
             pushed_at,
             forced,
             ops,
+            proto: _,
         } = view;
         Self {
             package: package.to_string(),
@@ -101,6 +105,7 @@ impl From<&ContractView> for ContractDetailBody {
         Self {
             summary: ContractBody::from(view),
             ops: view.ops.iter().map(ContractOpBody::from).collect(),
+            proto: view.proto.clone(),
         }
     }
 }

@@ -40,6 +40,15 @@ impl<'a> ResolvedOp<'a> {
         self.exchange_pattern.as_str_name()
     }
 
+    /// A violation of `rule` at the op itself.
+    pub(super) fn violation_of_op(&self, rule: SemanticRule, message: String) -> SemanticViolation {
+        SemanticViolation {
+            rule,
+            path: ElementPath::method(self.method),
+            message,
+        }
+    }
+
     /// A violation of `rule` at the option `field` of the layer that supplied it.
     pub(super) fn violation(
         &self,

@@ -56,9 +56,12 @@ impl HttpCalls {
             caller,
             headers,
             body,
+            event_stream,
         } = request;
         if let Route::CallEvents { call_id } = &route {
-            return self.events_of(caller, call_id, &headers).await;
+            return self
+                .events_of(caller, call_id, &headers, event_stream)
+                .await;
         }
         let form = match response_form(&headers, PayloadForm::Json) {
             Ok(ResponseForm::EventStream) | Err(_) => return not_acceptable(),

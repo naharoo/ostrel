@@ -198,6 +198,12 @@ pub(crate) struct FakeGateway {
     pub(crate) followings: Mutex<Vec<(&'static str, Following)>>,
     links: Mutex<Vec<Link>>,
     abandons: std::sync::atomic::AtomicUsize,
+    /// The connection each abandonment named, in order.
+    abandoned: Mutex<Vec<Option<crate::channel::Generation>>>,
+    /// The connection every stream this gateway opens says it was opened on.
+    opened_on: Mutex<Option<crate::channel::Generation>>,
+    /// How many of the next `Cancel`s and `GetCall`s are read and never answered.
+    silent_reads: std::sync::atomic::AtomicUsize,
     detachments: Mutex<Vec<Receiver<()>>>,
     streams: Mutex<VecDeque<StreamAnswer>>,
     stream_headers: Mutex<Vec<CallHeader>>,
@@ -278,6 +284,23 @@ impl FakeGateway {
         Arc::clone(self)
     }
 
+    /// The next `count` `Cancel`s and `GetCall`s are asked of a node that never answers them.
+    pub(crate) fn silent_to_the_next_reads(self: &Arc<Self>, count: usize) -> Arc<Self> {
+        self.silent_reads
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+        Arc::clone(self)
+    }
+
+    fn goes_silent(&self) -> bool {
+        self.silent_reads
+            .try_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
+    }
+
     pub(crate) fn headers(&self) -> Vec<CallHeader> {
         self.headers.lock().expect("the test's own headers").clone()
     }
@@ -304,6 +327,20 @@ impl FakeGateway {
         locked(&self.links).clone()
     }
 
+    /// The connection each abandonment of the shared connection named, in order.
+    pub(crate) fn abandoned(&self) -> Vec<Option<crate::channel::Generation>> {
+        locked(&self.abandoned).clone()
+    }
+
+    /// Every stream this gateway opens from now on says it was opened on `connection`.
+    pub(crate) fn opening_on(
+        self: &Arc<Self>,
+        connection: crate::channel::Generation,
+    ) -> Arc<Self> {
+        *locked(&self.opened_on) = Some(connection);
+        Arc::clone(self)
+    }
+
     pub(crate) fn tokens(&self) -> Vec<String> {
         self.tokens.lock().expect("the test's own tokens").clone()
     }
@@ -322,7 +359,8 @@ impl FakeGateway {
         let streamed = Arc::clone(self);
         let abandoned = Arc::clone(self);
         GatewayRpcs {
-            abandon: Arc::new(move || {
+            abandon: Arc::new(move |failed| {
+                locked(&abandoned.abandoned).push(failed);
                 abandoned
                     .abandons
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -381,6 +419,9 @@ impl FakeGateway {
                         .expect("the test's own cancels")
                         .push(request);
                     gateway.remember(&token);
+                    if gateway.goes_silent() {
+                        std::future::pending::<()>().await;
+                    }
                     gateway.status()
                 })
             }),
@@ -393,6 +434,9 @@ impl FakeGateway {
                         .expect("the test's own reads")
                         .push(request);
                     gateway.remember(&token);
+                    if gateway.goes_silent() {
+                        std::future::pending::<()>().await;
+                    }
                     gateway.status()
                 })
             }),
@@ -422,7 +466,7 @@ impl FakeGateway {
         };
         let (detach, signals) = channel(1);
         locked(&self.detachments).push(signals);
-        Ok(Conversation::new(frames, detach, Time::runtime()))
+        Ok(Conversation::new(frames, detach, Time::runtime()).on(*locked(&self.opened_on)))
     }
 
     fn status(&self) -> Result<CallStatus, Status> {
@@ -439,9 +483,7 @@ pub(crate) fn never_written() -> Status {
 
 pub(crate) fn never_written_saying(message: &'static str) -> Status {
     let mut status = Status::unavailable(message);
-    status.set_source(Arc::new(tonic::ConnectError(Box::new(io::Error::from(
-        io::ErrorKind::ConnectionRefused,
-    )))));
+    status.set_source(Arc::new(crate::channel::Unwritten::because(message)));
     status
 }
 
@@ -676,7 +718,7 @@ pub(crate) fn refusing_every_call() -> GatewayRpcs {
         cancel: refused(),
         call_status: refused(),
         session: refused(),
-        abandon: Arc::new(|| {}),
+        abandon: Arc::new(|_failed| {}),
     }
 }
 

@@ -220,7 +220,44 @@ fn the_config_names_the_secrets_the_node_reads_and_the_secret_template_holds_the
 
     assert_eq!(text(&template[0], "/kind"), "Secret");
     assert_eq!(text(&template[0], "/metadata/name"), SECRET_NAME);
-    assert_eq!(held, BTreeSet::from([variable(&redis.url), signing_keys]));
+    let ui = config
+        .auth
+        .control
+        .as_ref()
+        .and_then(|control| control.ui.as_ref())
+        .expect("the example configures the UI's login");
+    let cookie_key = config
+        .control
+        .session
+        .cookie_key
+        .as_ref()
+        .expect("the example configures the session cookie's key");
+    let client_secret = ui
+        .client_secret
+        .as_ref()
+        .expect("the example configures the UI's client secret");
+    assert_eq!(
+        held,
+        BTreeSet::from([
+            variable(&redis.url),
+            signing_keys,
+            variable(cookie_key),
+            variable(client_secret)
+        ])
+    );
+}
+
+#[test]
+fn the_example_serves_the_ui_by_the_default_and_names_the_address_people_come_back_to() {
+    let config = embedded_config();
+
+    assert!(config.control.ui.enabled);
+    assert!(config.control.mcp.enabled);
+    assert!(!config.control.mcp.allow_writes);
+    assert_eq!(
+        config.control.public_url.as_deref(),
+        Some("https://ostrel-control.example.com")
+    );
 }
 
 #[test]
@@ -337,15 +374,48 @@ fn the_ports_of_the_services_and_the_container_are_the_ports_the_node_listens_on
     );
 }
 
+/// The seconds the `preStop` hook of the node waits: the query of the ops-port route it asks, which answers after
+/// that wait and so works on every Kubernetes version, the native `sleep` action needing 1.30.
+fn pre_stop_seconds() -> u64 {
+    let node = node_container();
+    assert_eq!(
+        node.pointer("/lifecycle/preStop/sleep"),
+        None,
+        "the native sleep action needs Kubernetes 1.30"
+    );
+    assert_eq!(text(&node, "/lifecycle/preStop/httpGet/port"), "ops");
+    let path = text(&node, "/lifecycle/preStop/httpGet/path");
+    let (route, query) = path.split_once('?').expect("the path names its wait");
+    assert_eq!(route, crate::node::ops_port::PRESTOP_PATH);
+    query
+        .strip_prefix("seconds=")
+        .and_then(|seconds| seconds.parse().ok())
+        .expect("the query is seconds=<whole number>")
+}
+
+#[test]
+fn the_pre_stop_hook_asks_the_ops_port_to_wait_and_the_port_it_names_is_the_ops_port() {
+    let ops_port = u64::from(embedded_config().ops.bind.port());
+    let declared = node_container()
+        .pointer("/ports")
+        .and_then(Value::as_array)
+        .and_then(|ports| {
+            ports
+                .iter()
+                .find(|port| port.get("name").and_then(Value::as_str) == Some("ops"))
+        })
+        .map(|port| number(port, "/containerPort"));
+
+    assert_eq!(declared, Some(ops_port));
+    assert_eq!(pre_stop_seconds(), 5);
+}
+
 #[test]
 fn the_grace_period_covers_the_pre_stop_wait_the_drain_and_the_shutdown_grace_of_the_config() {
     let node = embedded_config().node;
     let drain: Duration = node.drain_timeout.into();
     let shutdown: Duration = node.shutdown_grace.into();
-    let pre_stop = Duration::from_secs(number(
-        &node_container(),
-        "/lifecycle/preStop/sleep/seconds",
-    ));
+    let pre_stop = Duration::from_secs(pre_stop_seconds());
     let grace = Duration::from_secs(number(
         &node_pod(),
         "/spec/template/spec/terminationGracePeriodSeconds",

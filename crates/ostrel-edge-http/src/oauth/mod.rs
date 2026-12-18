@@ -9,11 +9,11 @@ mod token_form;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
+use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -25,11 +25,14 @@ use ostrel_auth::client::{
 };
 use serde_json::Value;
 
+use crate::body::{BodyRefusal, read_body};
+
 use self::forwarded_for::forwarded_for;
 use self::response::{OAuthErrorResponse, token_response};
 use self::token_form::{TOKEN_REQUEST_BODY_LIMIT, TokenFormError, parse_token_request};
 
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
+use ostrel_core::waits::Wait;
 use ostrel_core::wall_clock::WallClock;
 
 /// The OAuth routes of one listener: the node's client auth, its token endpoint limits (one set for every listener
@@ -43,7 +46,14 @@ pub struct OAuthRoutes {
     now: WallClock,
     limited_at: WallClock,
     failures: AuthFailures,
+    arrived_at: Option<Arc<str>>,
+    body_read_timeout: Duration,
+    body_read: Wait,
 }
+
+/// The longest a token request body may take to arrive unless the routes are told otherwise: the default of
+/// `http.body_read_timeout`.
+const DEFAULT_BODY_READ_TIMEOUT: Duration = Duration::from_mins(1);
 
 impl OAuthRoutes {
     pub fn new(
@@ -61,6 +71,9 @@ impl OAuthRoutes {
             limited_at: Arc::clone(&now),
             now,
             failures: AuthFailures::default(),
+            arrived_at: None,
+            body_read_timeout: DEFAULT_BODY_READ_TIMEOUT,
+            body_read: Wait::on_runtime(),
         }
     }
 
@@ -68,6 +81,26 @@ impl OAuthRoutes {
     #[must_use]
     pub fn counting(self, failures: AuthFailures) -> Self {
         Self { failures, ..self }
+    }
+
+    /// These routes, whose token request bodies have `timeout` to arrive as a whole, counted on `wait`.
+    #[must_use]
+    pub fn reading_bodies_within(self, timeout: Duration, wait: Wait) -> Self {
+        Self {
+            body_read_timeout: timeout,
+            body_read: wait,
+            ..self
+        }
+    }
+
+    /// These routes, told the URL their token endpoint is served at, which a client assertion may name as its
+    /// audience beside the configured token endpoint and issuer.
+    #[must_use]
+    pub fn arriving_at(self, token_endpoint_url: &str) -> Self {
+        Self {
+            arrived_at: Some(Arc::from(token_endpoint_url)),
+            ..self
+        }
     }
 
     /// These routes, whose limits are decided at the reading of `limited_at`, a clock that never steps back, instead
@@ -96,7 +129,7 @@ async fn token(
     State(routes): State<OAuthRoutes>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Response {
     let now = (routes.now)();
     let limited_at = (routes.limited_at)();
@@ -105,16 +138,27 @@ async fn token(
     if let Err(limited) = routes.limits.admit_source(source, limited_at) {
         return OAuthErrorResponse::from(&TokenEndpointError::from(limited)).into_response();
     }
-    let request = body
-        .map_err(|_unreadable| TokenFormError::UnreadableBody)
-        .and_then(|body| parse_token_request(&headers, &body));
+    let timeout = routes.body_read.sleep(routes.body_read_timeout);
+    let request = match read_body(body, TOKEN_REQUEST_BODY_LIMIT, timeout).await {
+        Ok(body) => parse_token_request(&headers, &body),
+        Err(BodyRefusal::TooSlow) => Err(TokenFormError::BodyTooSlow),
+        Err(BodyRefusal::OverTheLimit | BodyRefusal::Unreadable) => {
+            Err(TokenFormError::UnreadableBody)
+        }
+    };
     let request = match request {
         Ok(request) => request,
         Err(malformed) => return OAuthErrorResponse::from(&malformed).into_response(),
     };
     match routes
         .client_auth
-        .issue_token_on(&request, &routes.limits, now, limited_at)
+        .issue_token_on(
+            &request,
+            &routes.limits,
+            now,
+            limited_at,
+            routes.arrived_at.as_deref(),
+        )
         .await
     {
         Ok(issued) => token_response(&issued),

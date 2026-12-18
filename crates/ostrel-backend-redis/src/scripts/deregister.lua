@@ -4,7 +4,7 @@ local stored = redis.call('HMGET', reg, 'group', 'ops', 'expires_at')
 redis.call('ZREM', keys.regs(), reg_id)
 unindex_registration(reg_id)
 if not stored[1] then
-  return {'ok'}
+  return {'absent'}
 end
 redis.call('DEL', reg)
 local was_live = tonumber(stored[3]) > backend_now()
@@ -14,4 +14,7 @@ for _, op in ipairs(cjson.decode(stored[2])) do
     publish(channel, {event = 'MembershipChanged', op = op})
   end
 end
-return {'ok'}
+if was_live then
+  return {'removed'}
+end
+return {'absent'}

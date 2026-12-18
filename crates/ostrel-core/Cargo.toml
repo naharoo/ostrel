@@ -19,6 +19,7 @@ futures-util = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-config = { path = "../ostrel-config" }
+ostrel-crypto = { path = "../ostrel-crypto" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
 prometheus-client = { workspace = true }

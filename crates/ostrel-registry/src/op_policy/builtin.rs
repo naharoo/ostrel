@@ -52,6 +52,8 @@ pub fn builtin_policy() -> EffectiveOpPolicy {
             mode: builtin(group_selection::Mode::Any),
             preferred: builtin(Vec::new()),
             target: builtin(None),
+            prefer_instance_labels: builtin(Vec::new()),
+            prefer_instance_wait: builtin(ConfigDuration::from_secs(2)),
         },
         collect: EffectiveCollect {
             policy: builtin(collect::Policy::All),

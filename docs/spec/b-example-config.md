@@ -119,6 +119,8 @@ crypto:
       key_id: alias/ostrel-prod
       region: eu-west-1
       dek_scope: tenant_op
+    dek_rotation: { max_age: 1h, max_uses: 16777216 }
+    dek_cache: { max_entries: 10000, ttl: 5m }
 
 observability:
   otlp: { endpoint: http://otel-collector.observability:4317, protocol: grpc, sample_ratio: 0.1 }

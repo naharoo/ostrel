@@ -17,11 +17,18 @@ pub enum StreamDirection {
 }
 
 /// An entry of a stream channel, numbered by a contiguous `seq` starting at 1. The `End` marker of a half-close
-/// takes the next `seq` and needs no credit.
+/// takes the next `seq` and needs no credit. An item is charged the `charged` bytes it says, the size the caller
+/// and the Responder see, and not the length of its payload, which an envelope makes longer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamItem {
-    Item { seq: u64, payload: Bytes },
-    End { seq: u64 },
+    Item {
+        seq: u64,
+        payload: Bytes,
+        charged: u64,
+    },
+    End {
+        seq: u64,
+    },
 }
 
 /// Grants are cumulative: the receiver accepts items up to `granted_seq` and up to `granted_bytes` in total.

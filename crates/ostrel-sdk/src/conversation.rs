@@ -16,6 +16,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use tokio::sync::mpsc::Sender;
 use tonic::Status;
 
+use crate::channel::Generation;
 use crate::gateway::carries_transport_error;
 use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::rpc_code::RpcCode;
@@ -46,6 +47,8 @@ pub(crate) struct Conversation {
     detach: Sender<()>,
     keepalive_interval: Duration,
     time: Time,
+    /// The connection the stream was opened on, which is the one to give up when the stream breaks.
+    connection: Option<Generation>,
 }
 
 /// What one frame of a call stream told a request-response caller.
@@ -110,7 +113,19 @@ impl Conversation {
             detach,
             keepalive_interval: KEEPALIVE_INTERVAL,
             time,
+            connection: None,
         }
+    }
+
+    /// The same conversation, opened on `connection`.
+    #[must_use]
+    pub(crate) fn on(self, connection: Option<Generation>) -> Self {
+        Self { connection, ..self }
+    }
+
+    /// The connection the stream was opened on, as far as the channel could tell.
+    pub(crate) fn connection(&self) -> Option<Generation> {
+        self.connection
     }
 
     /// A conversation over the stream of a streaming call, which is never detached from: its caller ends it by

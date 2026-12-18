@@ -1630,6 +1630,7 @@ impl Cluster {
 
     fn responder_args(endpoint: &str, group: &str, capacity: u32, shipping: bool) -> ResponderArgs {
         ResponderArgs {
+            instance_label: None,
             endpoint: endpoint.to_owned(),
             client_id: CLIENT_ID.to_owned(),
             secret: CLIENT_SECRET.to_owned(),

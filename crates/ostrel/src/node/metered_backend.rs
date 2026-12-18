@@ -9,11 +9,11 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
-    LeaseState, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WrappedDek,
+    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, Moved, NewCall, Next, NodeInfo, Page, Paged,
+    PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveTarget,
+    Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
+    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_core::metrics::Metrics;
@@ -105,6 +105,7 @@ impl MeteredBackend {
             let mut room = room;
             match measured_by(&metrics, "call", inner.call(&call_id)).await {
                 Ok(Some(record)) => {
+                    let record = spans.opened(record).await;
                     room.describing(|| spans.describe(&call_id, &record, &moved, answered_at));
                 }
                 Ok(None) => {}
@@ -224,10 +225,11 @@ impl Backend for MeteredBackend {
         &self,
         package: &ContractPackage,
         expect_seq: Seq,
-    ) -> Result<PutRevision> {
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         self.measured(
             "delete_contract",
-            self.inner.delete_contract(package, expect_seq),
+            self.inner.delete_contract(package, expect_seq, ops),
         )
         .await
     }
@@ -289,7 +291,7 @@ impl Backend for MeteredBackend {
             .await
     }
 
-    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         self.measured("deregister", self.inner.deregister(reg_id))
             .await
     }

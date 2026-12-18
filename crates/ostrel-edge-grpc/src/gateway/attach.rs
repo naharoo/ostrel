@@ -149,7 +149,8 @@ async fn wait(
             {
                 return;
             }
-            sink.end_with(finished_frame(finished)).await;
+            sink.end_with(finished_frame(finished, service.largest_message()))
+                .await;
         }
         Ok((Attached::Waiting(attachment), trace)) => {
             if sink

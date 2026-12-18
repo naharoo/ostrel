@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::{Backend, Clock};
+use ostrel_core::armed_waits::{READY_GRACE_LABEL, announced};
 use ostrel_core::drain::Drain;
+use ostrel_core::node_clock::wait_on;
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::stream_end::interrupt_streams_after;
 use ostrel_proto::identifiers::NodeId;
@@ -321,6 +323,8 @@ const KINDS_ABORT_GRACE: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrainStep {
     MarkedNotReady,
+    /// Went on accepting connections for `node.ready_grace`; a drain with no ready grace has no such step.
+    AcceptedForReadyGrace,
     StoppedAcceptingConnections,
     MovedCallStreams,
     /// Waited for the open connections to close; `timed_out` when `node.drain_timeout` ran out first.
@@ -374,9 +378,11 @@ pub struct DrainOf<'a, 'b, L, W> {
     /// Completes once no write of the control port is running: a write may end a call, whose span is queued
     /// only then, so the drain waits for it (for at most half of the time left) before it flushes the spans.
     pub writes_idle: W,
+    /// `node.ready_grace`: how long the node goes on accepting after it is marked not ready.
+    pub ready_grace: Duration,
     /// `node.drain_timeout`: how long the drain waits for the connections.
     pub timeout: Duration,
-    /// When the shutdown ends, `node.drain_timeout` plus `node.shutdown_grace` after it began: the housekeeping
+    /// When the shutdown ends, `node.ready_grace` plus `node.drain_timeout` plus `node.shutdown_grace` after it began: the housekeeping
     /// may still take to stop and the lease to be given up until then, and the drain ends no later, whatever it
     /// waits for. The node computes it once, for everything that stops with it.
     pub ends_by: Instant,
@@ -439,11 +445,21 @@ pub async fn drain<L: Future<Output = ()>, W: Future<Output = ()>>(
         streams_end,
         spans,
         writes_idle,
+        ready_grace,
         timeout,
         ends_by,
     } = node;
     readiness.withdraw(ReadinessCheck::NotDraining);
     let mut steps = vec![DrainStep::MarkedNotReady];
+    if !ready_grace.is_zero() {
+        housekeeping
+            .alongside(announced(
+                &READY_GRACE_LABEL,
+                wait_on(streams_end.clock, ready_grace),
+            ))
+            .await;
+        steps.push(DrainStep::AcceptedForReadyGrace);
+    }
     listeners.flip();
     steps.push(DrainStep::StoppedAcceptingConnections);
     streams.start();

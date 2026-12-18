@@ -2,18 +2,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use ostrel_backend::types::CallRecord;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptResult, CallMove, CallState, LedTo, Made, Moved, Next, SpanId,
 };
 use ostrel_backend::{Backend as _, Clock as _};
+use ostrel_crypto::Purpose;
+use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, TraceContext,
+};
+use ostrel_proto::ostrel::internal::v1::{
+    TraceUserAttribute, TraceUserAttributes, trace_user_attribute,
 };
 
 use super::*;
 use crate::cancellation::{CancelReason, CancelResult};
 use crate::operator_cancel::OperatorCancels;
+use crate::payload_seal::{LateSeal, Place};
 use crate::spans::{ClientName, PendingEnds, RecordingSpans, SpanStatus, TenantName};
+use crate::test_seal::{SealRig, seal_rig};
 use crate::test_support::{
     CALL_TRACE_ID, CALLING_CLIENT, CREATE, CallFixture, CallSettings, group, op,
 };
@@ -617,5 +625,134 @@ async fn a_retry_scheduled_names_its_delay_from_the_time_it_was_scheduled_to_the
                 },
             },
         ]
+    );
+}
+
+fn subject_attributes() -> TraceUserAttributes {
+    TraceUserAttributes {
+        entries: vec![TraceUserAttribute {
+            name: "subject".to_owned(),
+            value: Some(trace_user_attribute::Value::Text("s-1".to_owned())),
+        }],
+    }
+}
+
+fn listing_the_subject() -> SpanDetail {
+    SpanDetail {
+        include_tenant: false,
+        user_attributes: vec!["subject".to_owned()],
+    }
+}
+
+/// The record of the fixture's call as admission with encryption stores it: the attributes sealed, none in the
+/// clear.
+async fn sealed_record(fixture: &CallFixture, rig: &SealRig) -> CallRecord {
+    let mut record = fixture.record().await;
+    let place = Place {
+        call_id: &record.init.call_id,
+        op_id: &record.init.op_id,
+        tenant: &record.init.tenant,
+        purpose: Purpose::UserAttributes,
+        seq: 0,
+    };
+    let sealed = rig
+        .seal
+        .seal(
+            true,
+            &place,
+            Bytes::from(subject_attributes().encode_to_vec()),
+        )
+        .await
+        .expect("the attributes seal");
+    record.init.sealed_trace_user_attributes = sealed.to_vec();
+    record.init.trace_user_attributes = None;
+    if let Some(policy) = record.init.policy.as_mut() {
+        policy.encrypt_payloads = true;
+    }
+    record
+}
+
+fn shown_on_the_call_span(
+    record: &CallRecord,
+    moved: &Moved,
+    call_id: CallId,
+    at: Ts,
+) -> Vec<SpanAttribute> {
+    let spans = ended_spans(call_id, record, moved, Some(at), &listing_the_subject());
+    spans
+        .iter()
+        .flat_map(|span| span.attributes.iter().cloned())
+        .filter(|attribute| matches!(attribute, SpanAttribute::User(_)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sealed_user_attribute_is_opened_for_the_span_that_shows_it() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let moved = finish_ok(&fixture).await;
+    let rig = seal_rig();
+    let record = sealed_record(&fixture, &rig).await;
+    let late = LateSeal::default();
+    late.set(Arc::clone(&rig.seal));
+    let ended = emitting(&RecordingSpans::default(), listing_the_subject()).opening_by(late);
+
+    let opened = ended.opened(record).await;
+
+    let shown = shown_on_the_call_span(&opened, &moved, fixture.call_id, fixture.clock.now());
+    let expected =
+        crate::spans::shown_user_attributes(Some(&subject_attributes()), &["subject".to_owned()]);
+    assert_eq!(shown.len(), 2, "the call span and the attempt span show it");
+    assert_eq!(shown[0], expected[0]);
+}
+
+#[tokio::test]
+async fn a_sealed_user_attribute_no_key_here_opens_is_shown_on_no_span() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let moved = finish_ok(&fixture).await;
+    let record = sealed_record(&fixture, &seal_rig()).await;
+    let late = LateSeal::default();
+    late.set(seal_rig().seal);
+    let ended = emitting(&RecordingSpans::default(), listing_the_subject()).opening_by(late);
+
+    let opened = ended.opened(record).await;
+
+    assert_eq!(opened.init.trace_user_attributes, None);
+    assert_eq!(
+        shown_on_the_call_span(&opened, &moved, fixture.call_id, fixture.clock.now()),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
+async fn a_sealed_user_attribute_is_shown_on_no_span_before_the_node_has_its_seal() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let moved = finish_ok(&fixture).await;
+    let record = sealed_record(&fixture, &seal_rig()).await;
+    let ended =
+        emitting(&RecordingSpans::default(), listing_the_subject()).opening_by(LateSeal::default());
+
+    let opened = ended.opened(record).await;
+
+    assert_eq!(
+        shown_on_the_call_span(&opened, &moved, fixture.call_id, fixture.clock.now()),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
+async fn a_user_attribute_kept_in_the_clear_is_shown_as_it_was() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let moved = finish_ok(&fixture).await;
+    let mut record = fixture.record().await;
+    record.init.trace_user_attributes = Some(subject_attributes());
+    let ended =
+        emitting(&RecordingSpans::default(), listing_the_subject()).opening_by(LateSeal::default());
+
+    let opened = ended.opened(record.clone()).await;
+
+    assert_eq!(opened, record);
+    assert_eq!(
+        shown_on_the_call_span(&opened, &moved, fixture.call_id, fixture.clock.now()).len(),
+        2
     );
 }

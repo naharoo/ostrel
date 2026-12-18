@@ -9,7 +9,9 @@ use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_config::{ByteSize, ConfigDuration};
 use ostrel_proto::identifiers::{CallId, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode, RejectReason};
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, OutcomeCode, QuotaLimit, RejectReason,
+};
 use ostrel_registry::op_policy::PolicyField;
 use ostrel_registry::schema_validation::PayloadError;
 
@@ -18,8 +20,7 @@ use crate::admission::custom_metadata::MetadataViolation;
 use crate::admission::idempotency_key::KeyError;
 use crate::capabilities::{Party, StreamsNotListed};
 use crate::policy_snapshot::UnrepresentableDuration;
-use crate::quotas::definition::QuotaDefinitionError;
-use crate::supported_semantics::UnsupportedFeature;
+use crate::quotas::definition::{QuotaDefinitionError, QuotaTerms};
 
 fn missing_value() -> EvaluationError {
     EvaluationError::MissingValue {
@@ -86,10 +87,6 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
                 exchange_pattern: ExchangePattern::Channel,
                 dispatch: Dispatch::Unicast,
             },
-            RejectReason::Unsupported,
-        ),
-        (
-            Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
             RejectReason::Unsupported,
         ),
         (
@@ -306,20 +303,6 @@ fn an_uncompilable_expression_names_the_policy_field() {
 }
 
 #[test]
-fn a_feature_not_supported_yet_is_named() {
-    assert_eq!(
-        AdmissionError::from(Rejection::NotYetSupported(
-            UnsupportedFeature::PayloadEncryption
-        ))
-        .outcome(),
-        rejected(
-            RejectReason::Unsupported,
-            "payload encryption is not supported yet"
-        )
-    );
-}
-
-#[test]
 fn an_unexecuted_admission_ends_the_call_unavailable_without_a_call_id() {
     assert_eq!(
         AdmissionError::Unavailable.outcome(),
@@ -332,14 +315,19 @@ fn an_unexecuted_admission_ends_the_call_unavailable_without_a_call_id() {
     );
 }
 
+fn throttled(terms: Option<QuotaTerms>) -> Outcome {
+    AdmissionError::Throttled {
+        quota: "per-tenant".to_owned(),
+        retry_after: Duration::from_millis(1500),
+        terms,
+    }
+    .outcome()
+}
+
 #[test]
 fn a_throttled_admission_ends_the_call_throttled_with_its_retry_after_and_no_call_id() {
     assert_eq!(
-        AdmissionError::Throttled {
-            quota: "per-tenant".to_owned(),
-            retry_after: Duration::from_millis(1500),
-        }
-        .outcome(),
+        throttled(None),
         Outcome {
             code: OutcomeCode::Throttled.into(),
             executed: Executed::No.into(),
@@ -350,6 +338,40 @@ fn a_throttled_admission_ends_the_call_throttled_with_its_retry_after_and_no_cal
             }),
             ..Outcome::default()
         }
+    );
+}
+
+#[test]
+fn a_throttled_rate_quota_tells_its_burst_and_the_time_that_burst_takes_to_refill() {
+    let outcome = throttled(Some(QuotaTerms::Rate {
+        rate_per_second: 2.0,
+        burst: 10,
+    }));
+
+    assert_eq!(
+        outcome.quota_limit.as_deref(),
+        Some(&QuotaLimit {
+            quota: "per-tenant".to_owned(),
+            limit: 10,
+            window: Some(prost_types::Duration {
+                seconds: 5,
+                nanos: 0
+            }),
+        })
+    );
+}
+
+#[test]
+fn a_throttled_concurrency_quota_tells_its_limit_and_no_window() {
+    let outcome = throttled(Some(QuotaTerms::Concurrency { max_in_flight: 4 }));
+
+    assert_eq!(
+        outcome.quota_limit.as_deref(),
+        Some(&QuotaLimit {
+            quota: "per-tenant".to_owned(),
+            limit: 4,
+            window: None,
+        })
     );
 }
 
@@ -442,10 +464,6 @@ fn every_rejection_tells_the_caller_what_it_is() {
                 dispatch: Dispatch::Unicast,
             },
             "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-        ),
-        (
-            Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
-            "payload encryption is not supported yet",
         ),
         (
             Rejection::StreamsNotListed(StreamsNotListed {
@@ -551,10 +569,6 @@ fn every_rejection_tells_the_caller_what_it_is() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one case per rejection, each with the text it logs"
-)]
 fn a_rejection_names_itself_in_the_log() {
     let rejections = [
         Rejection::ClientTokenMissing,
@@ -580,7 +594,6 @@ fn a_rejection_names_itself_in_the_log() {
             exchange_pattern: ExchangePattern::StreamRequest,
             dispatch: Dispatch::Unicast,
         },
-        Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
         Rejection::StreamsNotListed(StreamsNotListed {
             party: Party::Caller,
             exchange_pattern: ExchangePattern::Channel,
@@ -632,7 +645,6 @@ fn a_rejection_names_itself_in_the_log() {
         "the op's authz.call does not compile under the current configuration",
         "the op's result_retention is out of range",
         "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-        "payload encryption is not supported yet",
         "the CHANNEL exchange pattern needs the caller to list the streams capability",
         "the call has no request payload",
         "the header carries no first item, which the op's authz.call reads: send the first item as the header payload",
@@ -768,23 +780,6 @@ fn a_user_token_that_is_not_valid_never_tells_the_caller_which_check_it_failed()
 }
 
 #[test]
-fn a_user_attribute_that_cannot_be_delivered_exactly_tells_the_caller_the_code_of_the_refusal() {
-    assert_eq!(
-        AdmissionError::from(Rejection::UserAttributeNotRepresentable {
-            attribute: "uid".to_owned()
-        })
-        .outcome(),
-        Outcome {
-            detail_code: "USER_ATTRIBUTE_NOT_REPRESENTABLE".to_owned(),
-            ..rejected(
-                RejectReason::InvalidArgument,
-                "the user attribute `uid` is an integer that cannot be delivered to a Responder exactly"
-            )
-        }
-    );
-}
-
-#[test]
 fn a_listener_that_cannot_carry_the_pattern_tells_the_caller_the_code_of_the_refusal() {
     assert_eq!(
         AdmissionError::from(Rejection::ListenerUnsupported {
@@ -812,10 +807,6 @@ fn a_listener_that_cannot_carry_a_pattern_names_a_detail_code_and_an_unrelated_r
         }
         .detail_code(),
         "PATTERN_UNSUPPORTED"
-    );
-    assert_eq!(
-        Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption).detail_code(),
-        ""
     );
     assert_eq!(Rejection::UnknownOp.detail_code(), "");
 }

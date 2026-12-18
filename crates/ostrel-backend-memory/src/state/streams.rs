@@ -96,8 +96,8 @@ impl StreamChannel {
         }
         match item {
             StreamItem::End { .. } => Verdict::Take,
-            StreamItem::Item { payload, .. } => {
-                let bytes = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+            StreamItem::Item { charged, .. } => {
+                let bytes = *charged;
                 let fits = seq <= self.granted_seq
                     && self
                         .cum_bytes
@@ -114,11 +114,9 @@ impl StreamChannel {
 
     fn take(&mut self, item: StreamItem) {
         match &item {
-            StreamItem::Item { seq, payload } => {
+            StreamItem::Item { seq, charged, .. } => {
                 self.last_seq = *seq;
-                self.cum_bytes = self
-                    .cum_bytes
-                    .saturating_add(u64::try_from(payload.len()).unwrap_or(u64::MAX));
+                self.cum_bytes = self.cum_bytes.saturating_add(*charged);
             }
             StreamItem::End { seq } => {
                 self.last_seq = *seq;

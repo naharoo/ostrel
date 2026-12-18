@@ -139,6 +139,7 @@ fn record_of(state: &State, now: i64) -> Option<ostrel_backend::types::DedupReco
     state.dedup.record(
         &RecordKey::named(&create(), DEDUP_SCOPE, DEDUP_KEY),
         ts(now),
+        |held| state.calls.live(held, ts(now)).is_some(),
     )
 }
 

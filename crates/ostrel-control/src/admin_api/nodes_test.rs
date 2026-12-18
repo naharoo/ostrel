@@ -14,7 +14,7 @@ use crate::admin_api::test_support::{
 const NODE: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 const PATH: &str = "/api/v1/nodes";
 
-fn node() -> NodeInfo {
+pub(crate) fn node() -> NodeInfo {
     NodeInfo {
         node_id: NODE.parse().unwrap(),
         version: "1.4.2".to_owned(),
@@ -47,7 +47,7 @@ fn nothing() -> NodesAt {
     })
 }
 
-fn listed(items: Vec<NodeInfo>) -> NodesAt {
+pub(crate) fn listed(items: Vec<NodeInfo>) -> NodesAt {
     at(Paged { items, next: None })
 }
 
@@ -57,6 +57,7 @@ fn leased_until(ends: i64, counts: Option<(u64, u64)>) -> NodeInfo {
         counts: counts.map(|(connections, sessions)| NodeCounts {
             connections,
             sessions,
+            draining: false,
         }),
         ..node()
     }
@@ -207,6 +208,7 @@ async fn a_node_whose_lease_has_not_ended_is_alive_with_its_counts_and_the_end_o
             "leaseEndsAtUnixUs": NOW + 1,
             "connections": 3,
             "sessions": 0,
+            "draining": false,
         })
     );
 }
@@ -221,12 +223,26 @@ async fn a_node_whose_lease_ends_at_the_time_of_the_read_has_lapsed() {
 }
 
 #[tokio::test]
+async fn a_node_that_published_that_it_drains_says_so() {
+    let mut draining = leased_until(NOW + 1, Some((3, 2)));
+    draining.counts = draining.counts.map(|counts| NodeCounts {
+        draining: true,
+        ..counts
+    });
+
+    let shown = first_node_of(listed(vec![draining])).await;
+
+    assert_eq!(shown["draining"], true);
+}
+
+#[tokio::test]
 async fn a_node_record_without_counts_shows_no_count_and_never_zero() {
     let shown = first_node_of(listed(vec![leased_until(NOW + 1, None)])).await;
 
     assert_eq!(shown["health"], "alive");
     assert_eq!(shown.get("connections"), None, "{shown}");
     assert_eq!(shown.get("sessions"), None, "{shown}");
+    assert_eq!(shown.get("draining"), None, "{shown}");
 }
 
 #[tokio::test]
