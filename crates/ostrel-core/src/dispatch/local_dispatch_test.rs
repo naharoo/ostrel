@@ -315,31 +315,6 @@ async fn a_combined_step_that_finds_the_call_stale_changes_nothing_and_is_stale(
 }
 
 #[tokio::test]
-async fn a_claimed_call_whose_seat_is_gone_is_still_the_claimed_attempt_of_the_backend() {
-    let fixture = fixture(CREATE).await;
-    fixture
-        .backend
-        .set_members(&fixture.admitted.op, vec![held_here("eu")]);
-    let seat = seated(&fixture, "eu", CREATE, true).await;
-    let Seated {
-        seats, deliveries, ..
-    } = seat;
-    drop(deliveries);
-
-    let dispatched = locally(&fixture, &seats)
-        .dispatch(&dispatchable(&fixture))
-        .await
-        .expect("the call is dispatched");
-
-    assert_eq!(dispatched, Dispatched::Claimed { group: named("eu") });
-    assert_eq!(
-        fixture.backend.state_of(&fixture.admitted.call_id),
-        Some(CallState::Running),
-        "the attempt is the Backend's: its lease redelivers it"
-    );
-}
-
-#[tokio::test]
 async fn a_combined_step_the_backend_never_applied_is_a_backend_error_and_delivers_nothing() {
     let fixture = fixture(CREATE).await;
     fixture
@@ -816,11 +791,11 @@ async fn a_seat_that_closes_as_the_claimed_invocation_is_handed_over_is_reported
     } = seat;
     let gate = fixture.backend.hold_next_dispatch_and_claim();
     let call = dispatchable(&fixture);
-    let dispatcher = locally(&fixture, &seats);
+    let on_this_node = locally(&fixture, &seats);
 
-    let (dispatched, ()) = tokio::join!(
+    let (outcome, ()) = tokio::join!(
         async {
-            dispatcher
+            on_this_node
                 .dispatch(&call)
                 .await
                 .expect("the call is dispatched")
@@ -832,7 +807,7 @@ async fn a_seat_that_closes_as_the_claimed_invocation_is_handed_over_is_reported
         }
     );
 
-    assert_eq!(dispatched, Dispatched::Claimed { group: named("eu") });
+    assert_eq!(outcome, Dispatched::Claimed { group: named("eu") });
     drop(sender);
     let lines = logs.lines_with("a claimed invocation was not handed to its seat");
     assert_eq!(lines.len(), 1, "{lines:?}");

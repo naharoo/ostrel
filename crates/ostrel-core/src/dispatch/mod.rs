@@ -23,7 +23,7 @@ use ostrel_proto::identifiers::{Branch, CallId, GroupName, NodeId, OpId, OpIdErr
 
 pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchable};
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError, LocalityWeight};
-use self::local_dispatch::LocalDispatch;
+use self::local_dispatch::{LocalDispatch, LocalStep};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, Reselection, expire_unclaimed};
 use self::retry_timers::RetryTimers;
@@ -34,6 +34,9 @@ use crate::metrics::Metrics;
 use crate::node_clock::{NodeClock, instant_after};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
+
+/// How many times the combined dispatch and claim is sent for one call while its answer keeps being lost.
+const COMBINED_STEP_SENDS: u32 = 3;
 
 /// What the dispatch of a call's attempt did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,15 +251,14 @@ impl<'a> Dispatcher<'a> {
             avoid_session: call.avoid_session().cloned(),
             collect: None,
         };
-        let transition = match self.local_claim(call, &group) {
-            Some((local, claim)) => {
+        let transition = match self.local_step(call, &group) {
+            Some(step) => {
                 let claimed = self
-                    .backend
-                    .dispatch_and_claim(&call.call_id(), spec, claim.clone())
+                    .send_combined_step(&call.call_id(), spec, &step.claim)
                     .await?;
                 match claimed {
                     DispatchedClaim::Claimed { invocation, .. } => {
-                        local.hand_over(&claim, call.call_id(), invocation);
+                        step.hand_over(call, invocation);
                         if let Some(metrics) = self.metrics {
                             metrics.dispatched_locally(call.op());
                         }
@@ -287,19 +289,35 @@ impl<'a> Dispatcher<'a> {
         }
     }
 
-    /// The seat of this node the call's attempt may be claimed for as it is dispatched to `group`: only a
-    /// unicast call is, and only where a seat serves its op in that group.
-    fn local_claim(
-        &self,
-        call: &DispatchableCall,
-        group: &GroupName,
-    ) -> Option<(LocalDispatch<'a>, LocalClaim)> {
+    /// The seat of this node the call's attempt may be claimed for as it is dispatched to `group`, with room
+    /// for it: only a unicast call is, and only where a seat that serves its op in that group can take it.
+    fn local_step(&self, call: &DispatchableCall, group: &GroupName) -> Option<LocalStep> {
         let local = self.local?;
         if !matches!(call.plan(), DispatchPlan::Unicast) {
             return None;
         }
-        let claim = local.claim_for(call.op(), group, self.node)?;
-        Some((local, claim))
+        local.step_for(call.op(), group, self.node)
+    }
+
+    /// The combined step, sent again with the same claim id while its answer is lost: the Backend repeats the
+    /// answer of a claimed step, and the claim a lost answer left would otherwise belong to no Responder.
+    async fn send_combined_step(
+        &self,
+        call_id: &CallId,
+        spec: DispatchSpec,
+        claim: &LocalClaim,
+    ) -> Result<DispatchedClaim, BackendError> {
+        let mut sends = 1;
+        loop {
+            match self
+                .backend
+                .dispatch_and_claim(call_id, spec.clone(), claim.clone())
+                .await
+            {
+                Err(BackendError::Ambiguous { .. }) if sends < COMBINED_STEP_SENDS => sends += 1,
+                answer => return answer,
+            }
+        }
     }
 
     /// The `Dispatch` watchdog: dispatches a call whose admitting node died or stalled before it did, so that

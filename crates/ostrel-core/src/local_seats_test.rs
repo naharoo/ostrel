@@ -66,23 +66,24 @@ fn three_ids_in_order() -> [RegId; 3] {
 
 fn picked(seats: &LocalSeats, name: &str, group_name: &str) -> Option<RegId> {
     seats
-        .pick(&op(name), &group(group_name))
-        .map(|seat| seat.reg_id)
+        .reserve(&op(name), &group(group_name))
+        .map(|seat| seat.reg_id())
 }
 
 #[tokio::test]
-async fn an_enrolled_seat_is_picked_for_its_op_and_group_with_its_session() {
+async fn an_enrolled_seat_is_reserved_for_its_op_and_group_with_its_session() {
     let seats = LocalSeats::new();
     let reg_id = RegId::generate();
     let (sender, _deliveries) = mpsc::channel(4);
     let _enrolment = seats.enrol(terms(reg_id, "s-1", "eu", &[CREATE]), sender);
 
+    let seat = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the enrolled seat has room");
+    assert_eq!(seat.reg_id(), reg_id);
     assert_eq!(
-        seats.pick(&op(CREATE), &group("eu")),
-        Some(PickedSeat {
-            reg_id,
-            session_id: SessionId::try_from("s-1").expect("the test session id is not empty"),
-        })
+        *seat.session_id(),
+        SessionId::try_from("s-1").expect("the test session id is not empty")
     );
 }
 
@@ -161,19 +162,15 @@ async fn enrolling_a_registration_again_replaces_its_seat_and_the_old_enrolment_
 
     drop(old);
 
+    let seat = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the seat of the newer Session stays after the older enrolment is dropped");
     assert_eq!(
-        seats
-            .pick(&op(CREATE), &group("eu"))
-            .map(|seat| seat.session_id),
-        Some(SessionId::try_from("s-new").expect("the test session id is not empty")),
-        "the seat of the newer Session stays after the older enrolment is dropped"
+        *seat.session_id(),
+        SessionId::try_from("s-new").expect("the test session id is not empty")
     );
     let call_id = CallId::generate();
-    seats
-        .deliver(LocalDelivery {
-            reg_id,
-            invocation: invocation(call_id),
-        })
+    seat.deliver(invocation(call_id))
         .expect("the newer seat takes the delivery");
     assert_eq!(
         new_deliveries
@@ -189,27 +186,26 @@ async fn enrolling_a_registration_again_replaces_its_seat_and_the_old_enrolment_
 }
 
 #[tokio::test]
-async fn a_delivery_reaches_the_channel_of_the_seat_of_its_registration_exactly() {
+async fn a_delivery_reaches_the_channel_of_the_seat_it_was_reserved_in_exactly() {
     let seats = LocalSeats::new();
-    let reg_id = RegId::generate();
-    let other = RegId::generate();
+    let [first, second, _] = three_ids_in_order();
     let (sender, mut deliveries) = mpsc::channel(4);
     let (other_sender, mut other_deliveries) = mpsc::channel(4);
-    let _enrolment = seats.enrol(terms(reg_id, "s-1", "eu", &[CREATE]), sender);
-    let _other = seats.enrol(terms(other, "s-2", "eu", &[CREATE]), other_sender);
+    let _enrolment = seats.enrol(terms(first, "s-1", "eu", &[CREATE]), sender);
+    let _other = seats.enrol(terms(second, "s-2", "eu", &[CREATE]), other_sender);
     let call_id = CallId::generate();
+    let seat = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("a seat has room");
+    assert_eq!(seat.reg_id(), first);
 
-    seats
-        .deliver(LocalDelivery {
-            reg_id,
-            invocation: invocation(call_id),
-        })
+    seat.deliver(invocation(call_id))
         .expect("the seat takes the delivery");
 
     assert_eq!(
         deliveries.recv().await,
         Some(LocalDelivery {
-            reg_id,
+            reg_id: first,
             invocation: invocation(call_id),
         })
     );
@@ -220,60 +216,79 @@ async fn a_delivery_reaches_the_channel_of_the_seat_of_its_registration_exactly(
 }
 
 #[tokio::test]
-async fn a_delivery_to_a_withdrawn_seat_or_a_closed_channel_is_gone() {
+async fn a_seat_that_was_withdrawn_or_whose_session_stopped_reading_is_not_reserved() {
     let seats = LocalSeats::new();
-    let unknown = LocalDelivery {
-        reg_id: RegId::generate(),
-        invocation: invocation(CallId::generate()),
-    };
-    assert_eq!(
-        seats.deliver(unknown),
-        Err(Undelivered::Gone),
-        "no seat was enrolled"
-    );
+    let [first, second, third] = three_ids_in_order();
+    let (gone_sender, gone_deliveries) = mpsc::channel(4);
+    let (sender, _deliveries) = mpsc::channel(4);
+    let _gone = seats.enrol(terms(first, "s-1", "eu", &[CREATE]), gone_sender);
+    let withdrawn = seats.enrol(terms(second, "s-1", "eu", &[CREATE]), sender.clone());
+    let _third = seats.enrol(terms(third, "s-1", "eu", &[CREATE]), sender);
+    drop(gone_deliveries);
+    drop(withdrawn);
 
-    let reg_id = RegId::generate();
-    let (sender, deliveries) = mpsc::channel(4);
-    let enrolment = seats.enrol(terms(reg_id, "s-1", "eu", &[CREATE]), sender);
-    drop(deliveries);
-    let delivery = LocalDelivery {
-        reg_id,
-        invocation: invocation(CallId::generate()),
-    };
+    assert_eq!(picked(&seats, CREATE, "eu"), Some(third));
     assert_eq!(
-        seats.deliver(delivery.clone()),
-        Err(Undelivered::Gone),
-        "the Session stopped reading"
-    );
-
-    drop(enrolment);
-    assert_eq!(
-        seats.deliver(delivery),
-        Err(Undelivered::Gone),
-        "the seat was withdrawn"
+        picked(&seats, CREATE, "eu"),
+        Some(third),
+        "the turn comes round to the only seat that can take a delivery"
     );
 }
 
 #[tokio::test]
-async fn a_delivery_to_a_full_channel_is_refused_as_full_and_keeps_what_the_channel_holds() {
+async fn nothing_is_reserved_where_every_seat_is_closed() {
+    let seats = LocalSeats::new();
+    let (sender, deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(terms(RegId::generate(), "s-1", "eu", &[CREATE]), sender);
+    drop(deliveries);
+
+    assert_eq!(picked(&seats, CREATE, "eu"), None);
+}
+
+#[tokio::test]
+async fn a_delivery_after_the_session_stopped_reading_is_refused_as_closed() {
+    let seats = LocalSeats::new();
+    let (sender, deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(terms(RegId::generate(), "s-1", "eu", &[CREATE]), sender);
+    let seat = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the seat has room");
+    drop(deliveries);
+
+    assert_eq!(
+        seat.deliver(invocation(CallId::generate())),
+        Err(SeatClosed)
+    );
+}
+
+#[tokio::test]
+async fn a_seat_with_no_room_is_not_reserved_until_the_session_has_read_and_a_dropped_reservation_gives_its_room_back()
+ {
     let seats = LocalSeats::new();
     let reg_id = RegId::generate();
     let (sender, mut deliveries) = mpsc::channel(1);
     let _enrolment = seats.enrol(terms(reg_id, "s-1", "eu", &[CREATE]), sender);
     let first = CallId::generate();
-    seats
-        .deliver(LocalDelivery {
-            reg_id,
-            invocation: invocation(first),
-        })
+
+    let held = seats
+        .reserve(&op(CREATE), &group("eu"))
         .expect("the channel has room for one");
-
-    let refused = seats.deliver(LocalDelivery {
-        reg_id,
-        invocation: invocation(CallId::generate()),
-    });
-
-    assert_eq!(refused, Err(Undelivered::Full));
+    assert_eq!(
+        picked(&seats, CREATE, "eu"),
+        None,
+        "the room is taken by the reservation"
+    );
+    drop(held);
+    let seat = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("a dropped reservation gives its room back");
+    seat.deliver(invocation(first))
+        .expect("the seat takes the delivery");
+    assert_eq!(
+        picked(&seats, CREATE, "eu"),
+        None,
+        "the delivery fills the channel until the Session reads it"
+    );
     assert_eq!(
         deliveries
             .recv()
@@ -281,4 +296,5 @@ async fn a_delivery_to_a_full_channel_is_refused_as_full_and_keeps_what_the_chan
             .map(|delivery| delivery.invocation.attempt_ref.call_id),
         Some(first)
     );
+    assert_eq!(picked(&seats, CREATE, "eu"), Some(reg_id));
 }

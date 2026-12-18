@@ -25,21 +25,43 @@ pub struct LocalDelivery {
     pub invocation: Invocation,
 }
 
-/// The seat dispatch chose: the registration and the Session the claim is made for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PickedSeat {
-    pub reg_id: RegId,
-    pub session_id: SessionId,
+/// The seat dispatch chose, with the room it holds in the seat's channel for the invocation to be claimed: the
+/// slot is taken before anything is claimed, so that a claimed invocation always has a place to go. Dropping it
+/// gives the slot back.
+#[derive(Debug)]
+pub struct ReservedSeat {
+    reg_id: RegId,
+    session_id: SessionId,
+    slot: mpsc::OwnedPermit<LocalDelivery>,
 }
 
-/// Why an invocation could not be handed to a seat. The attempt it belongs to is leased, so the lease lapsing
-/// redelivers it as for any claimed invocation that is never delivered.
+/// The Session stopped reading its deliveries after the slot was reserved, so that the invocation was dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Undelivered {
-    #[error("the seat was withdrawn or its Session no longer reads its deliveries")]
-    Gone,
-    #[error("the Session has not yet read the deliveries it holds")]
-    Full,
+#[error("the Session no longer reads its deliveries")]
+pub struct SeatClosed;
+
+impl ReservedSeat {
+    pub fn reg_id(&self) -> RegId {
+        self.reg_id
+    }
+
+    pub fn session_id(&self) -> &SessionId {
+        &self.session_id
+    }
+
+    /// Puts the claimed invocation in the slot.
+    ///
+    /// # Errors
+    /// [`SeatClosed`] when the Session dropped the receiving end meanwhile; the attempt is the Backend's, whose
+    /// lease lapsing is what ends it, as for a Session that dies after it took a delivery.
+    pub fn deliver(self, invocation: Invocation) -> Result<(), SeatClosed> {
+        let reg_id = self.reg_id;
+        let deliveries = self.slot.send(LocalDelivery { reg_id, invocation });
+        if deliveries.is_closed() {
+            return Err(SeatClosed);
+        }
+        Ok(())
+    }
 }
 
 /// The seats of a node, shared by its dispatch and every Session.
@@ -107,47 +129,37 @@ impl LocalSeats {
         }
     }
 
-    /// The seat of a registration of `group` that serves `op`, the next in turn among those that do.
-    pub fn pick(&self, op: &OpId, group: &GroupName) -> Option<PickedSeat> {
+    /// The seat of a registration of `group` that serves `op` and has room for one more delivery, the next in
+    /// turn among those that do, with that room reserved. A seat that is full or whose Session stopped reading
+    /// is passed over, so that no invocation is ever claimed for a seat that cannot take it.
+    pub fn reserve(&self, op: &OpId, group: &GroupName) -> Option<ReservedSeat> {
         let mut state = self.state();
         let key = (op.clone(), group.clone());
+        let after = state.last_picked.get(&key).copied();
         let serving: Vec<RegId> = state
             .seats
             .iter()
             .filter(|(_, seat)| seat.group == *group && seat.ops.contains(op))
             .map(|(reg_id, _)| *reg_id)
             .collect();
-        let after = state.last_picked.get(&key).copied();
-        let next = serving
-            .iter()
-            .copied()
-            .find(|reg_id| after.is_none_or(|last| *reg_id > last))
-            .or_else(|| serving.first().copied())?;
-        state.last_picked.insert(key, next);
-        let session_id = state.seats.get(&next)?.session_id.clone();
-        Some(PickedSeat {
-            reg_id: next,
-            session_id,
-        })
-    }
-
-    /// Hands a claimed invocation to the seat of its registration.
-    ///
-    /// # Errors
-    /// [`Undelivered`] when the seat is gone or its Session has not read the deliveries it holds.
-    pub fn deliver(&self, delivery: LocalDelivery) -> Result<(), Undelivered> {
-        let deliveries = self
-            .state()
-            .seats
-            .get(&delivery.reg_id)
-            .map(|seat| seat.deliveries.clone())
-            .ok_or(Undelivered::Gone)?;
-        deliveries
-            .try_send(delivery)
-            .map_err(|refused| match refused {
-                mpsc::error::TrySendError::Full(_held) => Undelivered::Full,
-                mpsc::error::TrySendError::Closed(_gone) => Undelivered::Gone,
-            })
+        let (earlier, later): (Vec<RegId>, Vec<RegId>) = serving
+            .into_iter()
+            .partition(|reg_id| after.is_some_and(|last| *reg_id <= last));
+        for reg_id in later.into_iter().chain(earlier) {
+            let Some(seat) = state.seats.get(&reg_id) else {
+                continue;
+            };
+            let session_id = seat.session_id.clone();
+            if let Ok(slot) = seat.deliveries.clone().try_reserve_owned() {
+                state.last_picked.insert(key, reg_id);
+                return Some(ReservedSeat {
+                    reg_id,
+                    session_id,
+                    slot,
+                });
+            }
+        }
+        None
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
