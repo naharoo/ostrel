@@ -9,6 +9,13 @@ ostrel/
 ├── justfile                    # the single entry point for build, test and gate commands
 ├── rust-toolchain.toml         # pinned toolchain
 ├── clippy.toml, rustfmt.toml, deny.toml   # [SD] lint thresholds, formatting, and the dependency policy (§4.2)
+├── README.md, LICENSE
+├── AGENTS.md, CLAUDE.md        # [SD] the rules every agent and every contributor follows
+├── .agents/hooks/              # [SD] the check the agent tools run after an edit and when they finish
+├── .opencode/, .claude/, opencode.jsonc   # [SD] the agent tools' own configuration, plugin and skills
+├── .rust-agent.env             # [SD] the settings of those hooks
+├── .cargo/config.toml          # [SD] cargo's settings for the workspace
+├── .dockerignore               # [SD] what the image build leaves out of its context
 ├── crates/
 │   ├── ostrel/                 # the binary: clap subcommands; the composition root (only place wiring concrete adapters)
 │   ├── ostrel-proto/           # ostrel/options.proto, ostrel/gateway/v1/*.proto, internal protos, generated Rust;
