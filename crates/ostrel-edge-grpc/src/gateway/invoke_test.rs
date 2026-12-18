@@ -1164,3 +1164,110 @@ async fn a_call_is_admitted_with_the_streams_capability_its_caller_lists() {
         );
     }
 }
+
+// ---- the streams a user holds
+
+/// An `Invoke` of the user the fixtures' token names, which the node answers with a call that waits.
+async fn user_invoke(node: &FakeNode) -> Invoke {
+    invoke_without_a_client(
+        node,
+        header(CallHeader {
+            on_behalf_of: access_token().await,
+            ..create()
+        }),
+    )
+    .await
+}
+
+fn waiting_node(streams_per_user: usize) -> FakeNode {
+    let node = FakeNode::capping_user_streams(streams_per_user);
+    node.will_admit_for(user_caller(), Ok(admitted_call(CallId::generate())))
+        .will_admit_for(user_caller(), Ok(admitted_call(CallId::generate())));
+    node
+}
+
+fn user_caller() -> Caller {
+    Caller {
+        client: ClientIdentity::default(),
+        user: [(
+            "subject".to_owned(),
+            AttributeValue::String(USER.to_owned()),
+        )]
+        .into_iter()
+        .collect(),
+        tenant: String::new(),
+        anonymous: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_user_at_the_cap_of_streams_is_refused_before_its_call_reaches_the_admission() {
+    let node = waiting_node(1);
+    let mut held = user_invoke(&node).await;
+    held.next_frame().await;
+
+    let refused = user_invoke(&node).await.refusal();
+
+    assert_eq!(refused.code(), Code::ResourceExhausted);
+    assert_eq!(
+        refused.message(),
+        "the user holds 1 streams on this listener, the most it allows"
+    );
+    assert_eq!(
+        node.asked().admitted.len(),
+        1,
+        "the refused call was never admitted"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_user_under_the_cap_is_admitted_and_a_place_ended_is_given_back() {
+    let node = waiting_node(1);
+    let mut first = user_invoke(&node).await;
+    first.next_frame().await;
+    first.send(invoke_client_frame::Frame::Detach(Detach {})).await;
+    while !first.ended().await {}
+
+    let mut second = user_invoke(&node).await;
+
+    second.next_frame().await;
+    assert_eq!(node.asked().admitted.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_with_no_user_token_is_not_counted_against_a_user_at_the_cap() {
+    let node = waiting_node(1);
+    node.will_admit(Ok(admitted_call(CallId::generate())));
+    let mut held = user_invoke(&node).await;
+    held.next_frame().await;
+
+    let mut client = invoke(&node, header(create())).await;
+
+    client.next_frame().await;
+    assert_eq!(node.asked().admitted.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_user_token_the_node_refuses_holds_no_place_and_reaches_the_admission_that_refuses_it() {
+    let node = FakeNode::capping_user_streams(0);
+    node.will_admit(Err(AdmissionError::Rejected(Rejection::UserTokenRequired)));
+
+    let mut invoke = invoke_without_a_client(
+        &node,
+        header(CallHeader {
+            on_behalf_of: "a.user.jwt".to_owned(),
+            ..create()
+        }),
+    )
+    .await;
+    let frame = invoke.next_frame().await;
+
+    assert_eq!(
+        frame,
+        final_outcome(
+            AdmissionError::Rejected(Rejection::UserTokenRequired).outcome(),
+            &[]
+        )
+    );
+    assert_eq!(node.asked().admitted.len(), 1);
+}

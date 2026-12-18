@@ -289,6 +289,7 @@ impl Node {
         let (read_stream, tell_credits) = finding_nothing_in_any_channel();
         Ok(GatewayService {
             logged_user_attributes: Vec::new(),
+            user_streams: ostrel_edge_grpc::gateway::user_streams::UserStreams::unbounded(),
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
                     let answer = admit.clone();

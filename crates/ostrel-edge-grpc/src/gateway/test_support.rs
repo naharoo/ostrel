@@ -734,6 +734,7 @@ pub(crate) struct FakeNode {
     claim_interval: Duration,
     waits: Waits,
     logged_user_attributes: Vec<String>,
+    user_streams: crate::gateway::user_streams::UserStreams,
     first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
     writes_in_flight: Arc<std::sync::atomic::AtomicUsize>,
     sessions: OpenCount,
@@ -755,6 +756,7 @@ impl Default for FakeNode {
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
             waits: Waits::on_runtime(),
             logged_user_attributes: Vec::new(),
+            user_streams: crate::gateway::user_streams::UserStreams::unbounded(),
             first_reading: Arc::default(),
             writes_in_flight: Arc::default(),
             sessions: OpenCount::default(),
@@ -784,6 +786,14 @@ impl FakeNode {
     pub(crate) fn keeping_alive_every(interval: Duration) -> Self {
         Self {
             keepalive_interval: interval,
+            ..Self::default()
+        }
+    }
+
+    /// A node that lets a user hold `cap` streams.
+    pub(crate) fn capping_user_streams(cap: usize) -> Self {
+        Self {
+            user_streams: crate::gateway::user_streams::UserStreams::new(cap),
             ..Self::default()
         }
     }
@@ -1433,6 +1443,7 @@ impl FakeNode {
             claim_interval: self.claim_interval,
             waits: self.waits.clone(),
             logged_user_attributes: self.logged_user_attributes.clone(),
+            user_streams: self.user_streams.clone(),
         }
     }
 

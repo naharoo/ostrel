@@ -16,8 +16,8 @@ use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{attached, branch_frame, final_outcome};
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, authenticated_client, cancel_stopping, capturing_logs, conversation_ended,
-    deadline, ok_outcome,
+    CLIENT, FakeNode, access_token, authentication_trusting_users, authenticated_client,
+    cancel_stopping, capturing_logs, conversation_ended, deadline, ok_outcome,
 };
 
 /// One `Attach`: the client frames the test sends, and what the conversation answered.
@@ -949,4 +949,59 @@ async fn what_an_attach_logs_carries_the_trace_and_span_of_the_call_it_waits_on(
     ] {
         assert!(line.contains(field), "{field} is not in {line}");
     }
+}
+
+// ---- the streams a user holds
+
+/// An `Attach` of the user the fixtures' token names, on a listener that trusts its issuer.
+async fn user_attach(node: &FakeNode, call_id: CallId) -> Attach {
+    let (client, frames) = frame_channel::<AttachClientFrame>();
+    client
+        .send(header(AttachHeader {
+            on_behalf_of: access_token().await,
+            ..to_call(call_id)
+        }))
+        .await
+        .expect("the conversation reads");
+    let server = serve(
+        &node.service_authenticating(authentication_trusting_users()),
+        authenticated_client().await,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
+        Box::pin(frames),
+    )
+    .await;
+    Attach { client, server }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attach_of_a_user_at_the_cap_of_streams_is_refused_and_attaches_to_nothing() {
+    let call_id = CallId::generate();
+    let node = FakeNode::capping_user_streams(1);
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))));
+    let mut held = user_attach(&node, call_id).await;
+    held.next_frame().await;
+
+    let refused = user_attach(&node, call_id).await.refusal();
+
+    assert_eq!(refused.code(), Code::ResourceExhausted);
+    assert_eq!(
+        refused.message(),
+        "the user holds 1 streams on this listener, the most it allows"
+    );
+    assert_eq!(node.asked().attached.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attach_whose_user_holds_no_place_is_refused_at_a_cap_of_nothing_and_one_with_no_user_is_not() {
+    let call_id = CallId::generate();
+    let node = FakeNode::capping_user_streams(0);
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))));
+
+    let refused = user_attach(&node, call_id).await.refusal();
+    let mut client = attach(&node, header(to_call(call_id))).await;
+    client.next_frame().await;
+
+    assert_eq!(refused.code(), Code::ResourceExhausted);
+    assert_eq!(node.asked().attached.len(), 1);
 }
