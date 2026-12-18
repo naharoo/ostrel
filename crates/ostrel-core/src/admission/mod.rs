@@ -271,8 +271,10 @@ impl<'a> AdmissionPipeline<'a> {
     /// Backend step, under a lease of `lease_ttl`.
     #[must_use]
     pub fn dispatching_locally(self, seats: Arc<LocalSeats>, lease_ttl: Duration) -> Self {
-        let _ = (seats, lease_ttl);
-        self
+        Self {
+            seats: Some((seats, lease_ttl)),
+            ..self
+        }
     }
 
     /// The protected fields of each call this pipeline admits are enveloped by `seal` before the Backend is
@@ -525,6 +527,14 @@ impl<'a> AdmissionPipeline<'a> {
         .backing_off_by(self.backoff)
         .drawing_span_ids_by(self.span_ids)
         .arming_retries_on(self.retries.clone());
+        let dispatcher = match &self.seats {
+            Some((seats, lease_ttl)) => dispatcher.dispatching_locally(seats, *lease_ttl),
+            None => dispatcher,
+        };
+        let dispatcher = match &self.metrics {
+            Some(metrics) => dispatcher.counting_in(metrics),
+            None => dispatcher,
+        };
         let dispatcher = match self.waiters {
             Some(waiters) => dispatcher.holding(waiters),
             None => dispatcher,

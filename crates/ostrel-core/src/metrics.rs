@@ -320,6 +320,40 @@ fn led_to_counters(
     (redeliveries, retries)
 }
 
+/// The counters of a deprecated op's calls and of the items appended to streams.
+fn auxiliary_counters(
+    registry: &mut Registry,
+) -> (Family<OpLabels, Counter>, Family<StreamItemLabels, Counter>) {
+    let deprecated_calls = counters(
+        registry,
+        "ostrel_deprecated_calls",
+        "Calls admitted to an op its contract deprecates",
+    );
+    let stream_items = counters(
+        registry,
+        "ostrel_stream_items",
+        "Items appended to the channels of streams",
+    );
+    (deprecated_calls, stream_items)
+}
+
+/// The counters of where a dispatch of a call went: claimed for a registration of the node at once, or queued.
+fn dispatch_counters(
+    registry: &mut Registry,
+) -> (Family<OpLabels, Counter>, Family<OpLabels, Counter>) {
+    let local = counters(
+        registry,
+        "ostrel_dispatch_local",
+        "Calls queued and claimed for a registration of this node in one Backend step",
+    );
+    let remote = counters(
+        registry,
+        "ostrel_dispatch_remote",
+        "Calls queued for a claim, whether or not this node tried to claim them for a registration of its own",
+    );
+    (local, remote)
+}
+
 /// Every metric a node exposes. A node holds one, shared by everything that measures.
 #[derive(Debug)]
 pub struct Metrics {
@@ -368,26 +402,8 @@ impl Metrics {
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let attempts = Family::default();
         let (redeliveries, retries) = led_to_counters(&mut registry);
-        let deprecated_calls = counters(
-            &mut registry,
-            "ostrel_deprecated_calls",
-            "Calls admitted to an op its contract deprecates",
-        );
-        let dispatch_local = counters(
-            &mut registry,
-            "ostrel_dispatch_local",
-            "Calls queued and claimed for a registration of this node in one Backend step",
-        );
-        let dispatch_remote = counters(
-            &mut registry,
-            "ostrel_dispatch_remote",
-            "Calls queued for a claim, whether or not this node tried to claim them for a registration of its own",
-        );
-        let stream_items = counters(
-            &mut registry,
-            "ostrel_stream_items",
-            "Items appended to the channels of streams",
-        );
+        let (deprecated_calls, stream_items) = auxiliary_counters(&mut registry);
+        let (dispatch_local, dispatch_remote) = dispatch_counters(&mut registry);
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let backend_errors = Family::default();

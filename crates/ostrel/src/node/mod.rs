@@ -61,6 +61,7 @@ use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::drain::Drain;
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::local_call_wakes::LocalCallWakes;
+use ostrel_core::local_seats::LocalSeats;
 use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::payload_seal::LateSeal;
 
@@ -542,6 +543,9 @@ async fn starting(
 
     if let (Some(client), Some(caller_auth)) = (client.as_ref(), caller_auth) {
         let waiters: &'static Waiters = Box::leak(Box::new(Waiters::new(WAITER_CAP)));
+        let seats = LocalSeats::new();
+        let claim_lease = config.responders.lease_ttl.as_duration();
+        let seating: &'static LocalSeats = Box::leak(Box::new(Arc::clone(&seats)));
         let admission: &'static AdmissionPipeline<'static> = Box::leak(Box::new(
             AdmissionPipeline::new(
                 backend,
@@ -564,6 +568,7 @@ async fn starting(
             .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())
             .holding_waiters(waiters)
+            .dispatching_locally(Arc::clone(&seats), claim_lease)
             .sealing_by(Arc::clone(&seal)),
         ));
         let waiting = Dispatcher::new(
@@ -576,6 +581,8 @@ async fn starting(
         .backing_off_by(draws.backoff)
         .drawing_span_ids_by(draws.span_ids)
         .arming_retries_on(retry_timers.clone())
+        .dispatching_locally(seating, claim_lease)
+        .counting_in(sampled_metrics)
         .holding(waiters);
         let waiters_stop = ports.signal();
         let notified = backend.capabilities().notifications;
