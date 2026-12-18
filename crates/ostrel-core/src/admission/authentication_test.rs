@@ -317,7 +317,8 @@ async fn a_user_token_the_node_refuses_is_said_through_the_refusal_log_the_auth_
 #[tokio::test]
 async fn a_silent_refusal_log_says_no_refusal() {
     let (logs, _logging) = logging();
-    let authentication = authentication();
+    let authentication =
+        CallerAuthentication::new(listener("internal"), caller_auth(), Arc::new(now));
     let authenticated = authentication
         .authenticate(Some(&bearer()))
         .expect("a valid token authenticates");
@@ -325,7 +326,7 @@ async fn a_silent_refusal_log_says_no_refusal() {
     authentication
         .party(&authenticated, "not-a-jwt")
         .await
-        .expect_err("a forged user token identifies nobody");
+        .expect_err("a node with no user issuer refuses every user token");
 
     assert_eq!(logs.lines_with("the user token was refused"), Vec::<String>::new());
 }

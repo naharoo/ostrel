@@ -73,6 +73,7 @@ fn caller_auth() -> CallerAuth {
         TenantExpression::compile(&cel, &TenancyConfig::default()).expect("the tenancy compiles"),
         AuthzDefaultRules::compile(&cel, &AuthzDefaults::default())
             .expect("the default authz rules compile"),
+        ostrel_auth::user_auth::RefusalLog::silent(),
     )
 }
 
@@ -99,18 +100,21 @@ fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
         let keys = keys.clone();
         Box::pin(async move { Ok(keys) })
     });
-    Arc::new(ostrel_auth::user_auth::UserAuth::verified(Some(
-        ostrel_auth::token_issuers::TokenIssuers::new(
-            vec![(issuer, fetch)],
-            &cel_compiler(),
-            ostrel_auth::client::JwksRefreshPolicy::new(
-                Duration::from_mins(10),
-                Duration::from_secs(30),
+    Arc::new(ostrel_auth::user_auth::UserAuth::verified(
+        Some(
+            ostrel_auth::token_issuers::TokenIssuers::new(
+                vec![(issuer, fetch)],
+                &cel_compiler(),
+                ostrel_auth::client::JwksRefreshPolicy::new(
+                    Duration::from_mins(10),
+                    Duration::from_secs(30),
+                )
+                .expect("the refresh policy is valid"),
             )
-            .expect("the refresh policy is valid"),
-        )
-        .expect("the fixture's user issuers are valid"),
-    )))
+            .expect("the fixture's user issuers are valid"),
+        ),
+        ostrel_auth::user_auth::RefusalLog::silent(),
+    ))
 }
 
 /// An access token of [`CLIENT`], which on a listener that trusts the fixture issuer is also a user token.

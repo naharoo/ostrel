@@ -102,7 +102,12 @@ fn valid_payload() -> Vec<u8> {
 pub(super) fn pipeline(fixture: &Fixture) -> AdmissionPipeline<'_> {
     pipeline_authenticating_by(
         fixture,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
+        &CallerAuth::new(
+            client_auth(),
+            tenant_expression(),
+            authz_defaults(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
+        )
             .with_user_auth(Arc::clone(&fixture.user_auth)),
     )
 }
@@ -959,7 +964,12 @@ async fn the_now_of_a_call_rule_is_the_wall_time_of_the_clock() {
         &fixture.backend,
         &fixture.latest,
         &fixture.clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), defaults),
+        &CallerAuth::new(
+            client_auth(),
+            tenant_expression(),
+            defaults,
+            ostrel_auth::user_auth::RefusalLog::silent(),
+        ),
         &fixture.cel,
         &config().metadata,
         &housekeeping(),
@@ -1180,7 +1190,12 @@ async fn a_backend_time_beyond_the_largest_time_is_rejected() {
         &backend,
         &latest,
         &clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &CallerAuth::new(
+            client_auth(),
+            tenant_expression(),
+            authz_defaults(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
+        ),
         &cel,
         &config().metadata,
         &housekeeping(),
@@ -1240,7 +1255,12 @@ async fn a_deadline_beyond_the_largest_time_is_rejected() {
         &backend,
         &latest,
         &clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &CallerAuth::new(
+            client_auth(),
+            tenant_expression(),
+            authz_defaults(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
+        ),
         &cel,
         &config().metadata,
         &housekeeping(),
@@ -3297,7 +3317,12 @@ fn pipeline_with<'a>(fixture: &'a Fixture, quotas: &[QuotaConfig]) -> AdmissionP
         &fixture.backend,
         &fixture.latest,
         &fixture.clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
+        &CallerAuth::new(
+            client_auth(),
+            tenant_expression(),
+            authz_defaults(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
+        )
             .with_user_auth(Arc::clone(&fixture.user_auth)),
         &fixture.cel,
         &config().metadata,

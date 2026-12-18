@@ -8,7 +8,7 @@ use ostrel_auth::cel::{Attributes, ClientIdentity};
 use ostrel_auth::client::ClientAuth;
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_auth::token_issuers::BearerToken;
-use ostrel_auth::user_auth::UserAuth;
+use ostrel_auth::user_auth::{RefusalLog, UserAuth};
 use ostrel_config::ListenerConfig;
 
 use crate::admission::rejection::Rejection;
@@ -35,16 +35,17 @@ pub struct CallerAuth {
 }
 
 impl CallerAuth {
-    /// The auth of a node whose user tokens are all refused, until [`CallerAuth::with_user_auth`] says how
-    /// they are read.
+    /// The auth of a node whose user tokens are all refused, and say so as `refusals` allows, until
+    /// [`CallerAuth::with_user_auth`] says how they are read.
     pub fn new(
         client_auth: Arc<ClientAuth>,
         tenant: TenantExpression,
         authz_defaults: AuthzDefaultRules,
+        refusals: RefusalLog,
     ) -> Self {
         Self {
             client_auth,
-            user_auth: Arc::new(UserAuth::verified(None)),
+            user_auth: Arc::new(UserAuth::verified(None, refusals)),
             tenant,
             authz_defaults,
         }

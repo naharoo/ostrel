@@ -1,4 +1,4 @@
-use ostrel_auth::user_auth::UserAuth;
+use ostrel_auth::user_auth::{RefusalLog, UserAuth};
 use ostrel_config::{ClusterConfig, SecretSource};
 
 use super::*;
@@ -44,7 +44,7 @@ fn names(targets: Vec<(String, Arc<JwksCache>)>) -> Vec<String> {
 #[test]
 fn the_key_sets_of_the_user_issuers_are_warmed_with_the_rest() {
     let checked = checked();
-    let users = UserAuth::verified(checked.user_tokens);
+    let users = UserAuth::verified(checked.user_tokens, RefusalLog::silent());
 
     let targets = warmed_key_sets(&checked.federation, checked.control.as_ref(), &users);
 
@@ -81,7 +81,7 @@ fn a_node_with_no_user_issuer_warms_the_key_sets_of_its_federation_alone() {
     )
     .expect("an empty federation builds");
 
-    let targets = warmed_key_sets(&federation, None, &UserAuth::verified(None));
+    let targets = warmed_key_sets(&federation, None, &UserAuth::verified(None, RefusalLog::silent()));
 
     assert_eq!(names(targets), Vec::<String>::new());
 }

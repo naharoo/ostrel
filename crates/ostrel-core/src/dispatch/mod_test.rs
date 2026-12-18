@@ -84,7 +84,12 @@ pub(super) async fn fixture_with_clocks(
         &backend,
         &latest,
         &clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &CallerAuth::new(
+            client_auth(),
+            tenant_expression(),
+            authz_defaults(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
+        ),
         &cel,
         &config().metadata,
         &housekeeping(),

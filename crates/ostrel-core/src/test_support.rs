@@ -700,6 +700,15 @@ pub(crate) fn user_issuer() -> ostrel_config::TokenIssuer {
     }
 }
 
+/// A refusal log that says a refusal at once and then at most once in its interval, on the process's own clock.
+pub(crate) fn saying_refusals() -> ostrel_auth::user_auth::RefusalLog {
+    let origin = std::time::Instant::now();
+    ostrel_auth::user_auth::RefusalLog::new(
+        ostrel_auth::user_auth::REFUSAL_LOG_INTERVAL,
+        Arc::new(move || origin.elapsed()),
+    )
+}
+
 /// A second user issuer, which signs with the same keys under `issuer`.
 pub(crate) fn user_issuer_named(issuer: &str) -> ostrel_config::TokenIssuer {
     ostrel_config::TokenIssuer {
@@ -712,15 +721,18 @@ pub(crate) fn user_issuer_named(issuer: &str) -> ostrel_config::TokenIssuer {
 pub(crate) fn user_auth_of(
     issuers: Vec<(ostrel_config::TokenIssuer, ostrel_auth::client::FetchKeySet)>,
 ) -> Arc<ostrel_auth::user_auth::UserAuth> {
-    Arc::new(ostrel_auth::user_auth::UserAuth::verified(Some(
-        ostrel_auth::token_issuers::TokenIssuers::new(
-            issuers,
-            &cel_compiler(),
-            JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30))
-                .expect("test refresh policy is valid"),
-        )
-        .expect("test user issuers are valid"),
-    )))
+    Arc::new(ostrel_auth::user_auth::UserAuth::verified(
+        Some(
+            ostrel_auth::token_issuers::TokenIssuers::new(
+                issuers,
+                &cel_compiler(),
+                JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30))
+                    .expect("test refresh policy is valid"),
+            )
+            .expect("test user issuers are valid"),
+        ),
+        saying_refusals(),
+    ))
 }
 
 /// A user auth that trusts [`user_issuer`] and fetches its keys.
@@ -733,7 +745,10 @@ pub(crate) fn user_auth() -> Arc<ostrel_auth::user_auth::UserAuth> {
 
 /// A user auth of a node whose config has no `auth.user` section.
 pub(crate) fn no_user_auth() -> Arc<ostrel_auth::user_auth::UserAuth> {
-    Arc::new(ostrel_auth::user_auth::UserAuth::verified(None))
+    Arc::new(ostrel_auth::user_auth::UserAuth::verified(
+        None,
+        saying_refusals(),
+    ))
 }
 
 pub(crate) fn tenant_expression() -> TenantExpression {

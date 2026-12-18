@@ -74,7 +74,12 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         &backend,
         &latest,
         &clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &CallerAuth::new(
+            client_auth(),
+            tenant_expression(),
+            authz_defaults(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
+        ),
         &cel,
         &config().metadata,
         &config().housekeeping,

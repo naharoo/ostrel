@@ -75,7 +75,7 @@ fn dev_user(subject: &str) -> Attributes {
 #[tokio::test]
 async fn a_verified_user_auth_maps_a_valid_token_as_its_issuers_do() {
     let issuers = trusted();
-    let auth = UserAuth::verified(Some(trusted()));
+    let auth = UserAuth::verified(Some(trusted()), RefusalLog::silent());
     let token = signed(&claims());
 
     assert_eq!(
@@ -93,7 +93,7 @@ async fn a_verified_user_auth_maps_a_valid_token_as_its_issuers_do() {
 
 #[tokio::test]
 async fn a_verified_user_auth_without_issuers_refuses_every_token_as_from_an_unknown_issuer() {
-    let auth = UserAuth::verified(None);
+    let auth = UserAuth::verified(None, RefusalLog::silent());
 
     assert_eq!(
         auth.attributes(&signed(&claims()), at(NOW)).await,
@@ -105,7 +105,7 @@ async fn a_verified_user_auth_without_issuers_refuses_every_token_as_from_an_unk
 
 #[tokio::test]
 async fn a_verified_user_auth_refuses_a_token_that_carries_no_signature() {
-    let auth = UserAuth::verified(Some(trusted()));
+    let auth = UserAuth::verified(Some(trusted()), RefusalLog::silent());
 
     let refused = auth.attributes(&unsigned(&claims()), at(NOW)).await;
 
@@ -117,7 +117,7 @@ async fn a_verified_user_auth_refuses_a_token_that_carries_no_signature() {
 
 #[tokio::test]
 async fn a_verified_user_auth_refuses_an_expired_token() {
-    let auth = UserAuth::verified(Some(trusted()));
+    let auth = UserAuth::verified(Some(trusted()), RefusalLog::silent());
     let expired = signed(&json!({
         "iss": IDP, "sub": "ann", "aud": "ostrel-api", "iat": NOW - 3600, "exp": NOW - 1800,
     }));
@@ -130,7 +130,7 @@ async fn a_verified_user_auth_refuses_an_expired_token() {
 
 #[test]
 fn a_verified_user_auth_names_the_key_sets_of_its_issuers_for_the_warmup() {
-    let names: Vec<String> = UserAuth::verified(Some(trusted()))
+    let names: Vec<String> = UserAuth::verified(Some(trusted()), RefusalLog::silent())
         .warmup_targets()
         .into_iter()
         .map(|(name, _keys)| name)
@@ -141,7 +141,7 @@ fn a_verified_user_auth_names_the_key_sets_of_its_issuers_for_the_warmup() {
 
 #[test]
 fn a_verified_user_auth_without_issuers_warms_nothing() {
-    assert_eq!(UserAuth::verified(None).warmup_targets().len(), 0);
+    assert_eq!(UserAuth::verified(None, RefusalLog::silent()).warmup_targets().len(), 0);
 }
 
 // The unverified path of a dev node.
@@ -391,7 +391,7 @@ impl Moved {
 }
 
 fn throttled(clock: &Moved) -> UserAuth {
-    UserAuth::verified(Some(trusted())).logging_refusals_by(clock.log())
+    UserAuth::verified(Some(trusted()), clock.log())
 }
 
 async fn refuse_forged(auth: &UserAuth) -> IssuedTokenError {
@@ -454,7 +454,7 @@ async fn a_failure_of_the_issuers_keys_is_said_though_a_refusal_of_another_kind_
         JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
     )
     .unwrap();
-    let auth = UserAuth::verified(Some(issuers)).logging_refusals_by(clock.log());
+    let auth = UserAuth::verified(Some(issuers), clock.log());
 
     refuse_forged(&auth).await;
     let keys_down = auth.attributes(&signed(&claims()), at(NOW)).await;
@@ -494,8 +494,7 @@ async fn the_keys_of_one_issuer_being_down_does_not_hide_those_of_another_being_
     let said = Said::default();
     let _logging = tracing::subscriber::set_default(said.clone());
     let clock = Moved::default();
-    let auth = UserAuth::verified(Some(issuers_whose_keys_are_both_down()))
-        .logging_refusals_by(clock.log());
+    let auth = UserAuth::verified(Some(issuers_whose_keys_are_both_down()), clock.log());
     let of_issuer = |iss: &str| {
         signed(
             &json!({"iss": iss, "sub": "ann", "aud": "ostrel-api", "iat": NOW, "exp": NOW + 600}),

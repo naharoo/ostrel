@@ -83,9 +83,7 @@ impl Start<'_> {
         clock: Arc<dyn Clock>,
     ) -> UserAuth {
         match self {
-            Self::Serve { .. } => {
-                UserAuth::verified(configured).logging_refusals_by(refusal_log(clock))
-            }
+            Self::Serve { .. } => UserAuth::verified(configured, refusal_log(clock)),
             Self::Dev { .. } | Self::Embedded { .. } => dev::auth::user_auth(configured),
         }
     }

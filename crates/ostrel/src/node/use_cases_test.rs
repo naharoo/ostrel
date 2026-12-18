@@ -168,6 +168,7 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
         TenantExpression::compile(compiler, &TenancyConfig::default())
             .expect("the tenancy compiles"),
         authz.clone(),
+        ostrel_auth::user_auth::RefusalLog::silent(),
     );
     let admission = Box::leak(Box::new(AdmissionPipeline::new(
         backend,

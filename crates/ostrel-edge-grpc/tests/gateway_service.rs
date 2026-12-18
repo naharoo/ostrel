@@ -161,6 +161,7 @@ fn caller_auth() -> Fixture<CallerAuth> {
         Arc::new(client_auth()?),
         TenantExpression::compile(&cel, &TenancyConfig::default())?,
         AuthzDefaultRules::compile(&cel, &AuthzDefaults::default())?,
+        ostrel_auth::user_auth::RefusalLog::silent(),
     ))
 }
 

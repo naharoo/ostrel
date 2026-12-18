@@ -124,6 +124,7 @@ pub(crate) fn caller_auth() -> CallerAuth {
         TenantExpression::compile(&cel, &TenancyConfig::default()).expect("the tenancy compiles"),
         AuthzDefaultRules::compile(&cel, &AuthzDefaults::default())
             .expect("the default authz rules compile"),
+        ostrel_auth::user_auth::RefusalLog::silent(),
     )
 }
 
@@ -239,7 +240,9 @@ pub(crate) fn authentication_trusting_users() -> CallerAuthentication {
 pub(crate) const USER: &str = CLIENT;
 
 fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
-    Arc::new(the_fixture_issuer_trusted())
+    Arc::new(the_fixture_issuer_trusted(
+        ostrel_auth::user_auth::RefusalLog::silent(),
+    ))
 }
 
 /// The authentication of the fixtures' listener whose user auth says why it refused a token as `refusals`
@@ -247,7 +250,7 @@ fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
 pub(crate) fn authentication_saying_refusals_by(
     refusals: ostrel_auth::user_auth::RefusalLog,
 ) -> (CallerAuthentication, Arc<ostrel_auth::user_auth::UserAuth>) {
-    let users = Arc::new(the_fixture_issuer_trusted().logging_refusals_by(refusals));
+    let users = Arc::new(the_fixture_issuer_trusted(refusals));
     let authentication = CallerAuthentication::new(
         listener(),
         caller_auth().with_user_auth(Arc::clone(&users)),
@@ -265,19 +268,28 @@ pub(crate) fn authentication_trusting_users_with_no_subject() -> CallerAuthentic
             "login",
             "claims.sub",
             Vec::new(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
         ))),
         fixed_clock(),
     )
 }
 
-fn the_fixture_issuer_trusted() -> ostrel_auth::user_auth::UserAuth {
-    the_fixture_issuer_mapping("subject", "claims.sub", vec!["subject".to_owned()])
+fn the_fixture_issuer_trusted(
+    refusals: ostrel_auth::user_auth::RefusalLog,
+) -> ostrel_auth::user_auth::UserAuth {
+    the_fixture_issuer_mapping(
+        "subject",
+        "claims.sub",
+        vec!["subject".to_owned()],
+        refusals,
+    )
 }
 
 fn the_fixture_issuer_mapping(
     attribute: &str,
     expression: &str,
     required_attributes: Vec<String>,
+    refusals: ostrel_auth::user_auth::RefusalLog,
 ) -> ostrel_auth::user_auth::UserAuth {
     let issuer = ostrel_config::TokenIssuer {
         name: "idp".to_owned(),
@@ -300,18 +312,21 @@ fn the_fixture_issuer_mapping(
         let keys = keys.clone();
         Box::pin(async move { Ok(keys) })
     });
-    ostrel_auth::user_auth::UserAuth::verified(Some(
-        ostrel_auth::token_issuers::TokenIssuers::new(
-            vec![(issuer, fetch)],
-            &cel_compiler(),
-            ostrel_auth::client::JwksRefreshPolicy::new(
-                Duration::from_mins(10),
-                Duration::from_secs(30),
+    ostrel_auth::user_auth::UserAuth::verified(
+        Some(
+            ostrel_auth::token_issuers::TokenIssuers::new(
+                vec![(issuer, fetch)],
+                &cel_compiler(),
+                ostrel_auth::client::JwksRefreshPolicy::new(
+                    Duration::from_mins(10),
+                    Duration::from_secs(30),
+                )
+                .expect("the refresh policy is valid"),
             )
-            .expect("the refresh policy is valid"),
-        )
-        .expect("the fixture's user issuers are valid"),
-    ))
+            .expect("the fixture's user issuers are valid"),
+        ),
+        refusals,
+    )
 }
 
 /// [`CLIENT`] as the party of a call.
