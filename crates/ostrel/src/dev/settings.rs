@@ -106,7 +106,8 @@ pub struct DevSettings {
     pub config: ClusterConfig,
     pub source: ConfigSource,
     pub ignored: Vec<IgnoredSection>,
-    /// The address `--control-bind` put the control port on, where that is not loopback.
+    /// The address `--control-bind` put the control port on, where that is not loopback. It opens the control
+    /// port to the network only while it is the control bind itself.
     pub exposed_control: Option<HostPort>,
 }
 
@@ -191,6 +192,9 @@ impl DevSettings {
         }
         config.control.bind = config.control.bind.on_port(0);
         config.ops.bind = config.ops.bind.on_port(0);
+        if self.exposed_control.is_some() {
+            self.exposed_control = Some(self.config.control.bind.clone());
+        }
         self
     }
 
@@ -215,7 +219,7 @@ impl DevSettings {
 
     pub(crate) fn loopback_only(&self) -> Result<(), DevRefused> {
         let config = &self.config;
-        let control = (self.exposed_control.is_none())
+        let control = (self.exposed_control.as_ref() != Some(&config.control.bind))
             .then(|| ("control.bind".to_owned(), &config.control.bind));
         let binds = config
             .listeners
