@@ -2,6 +2,8 @@
 
 use std::error::Error;
 use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -243,9 +245,12 @@ impl Dialer {
     }
 
     async fn connected(&self) -> Result<Sender, Unwritten> {
-        let tcp = TcpStream::connect((self.target.host.as_str(), self.target.port))
-            .await
-            .map_err(|error| Unwritten::of("the node could not be reached", error))?;
+        let addresses: Vec<SocketAddr> =
+            tokio::net::lookup_host((self.target.host.as_str(), self.target.port))
+                .await
+                .map_err(|error| Unwritten::of("the host could not be resolved", error))?
+                .collect();
+        let tcp = connect_in_turn(addresses, self.connect, TcpStream::connect).await?;
         if let Err(error) = tcp.set_nodelay(true) {
             tracing::debug!(%error, "TCP_NODELAY could not be set");
         }
@@ -277,6 +282,34 @@ impl Dialer {
         }));
         Ok(sender)
     }
+}
+
+async fn connect_in_turn<T, F, Fut>(
+    addresses: Vec<SocketAddr>,
+    bound: Duration,
+    mut connect: F,
+) -> Result<T, Unwritten>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let mut last = Unwritten::because("the endpoint resolves to no address");
+    let turns = async {
+        for address in addresses {
+            match connect(address).await {
+                Ok(connected) => return Ok(connected),
+                Err(error) => last = Unwritten::of("the node could not be reached", error),
+            }
+        }
+        Err(last)
+    };
+    tokio::time::timeout(bound, turns)
+        .await
+        .unwrap_or_else(|_elapsed| {
+            Err(Unwritten::because(
+                "the node did not answer within the bound",
+            ))
+        })
 }
 
 /// The one connection the requests of a client share, made when the first needs it and again after it closed.
@@ -531,3 +564,7 @@ impl tonic::codegen::Service<http::Request<tonic::body::Body>> for OwnedChannel 
         Box::pin(async move { pool.send(request).await })
     }
 }
+
+#[cfg(test)]
+#[path = "channel_test.rs"]
+mod channel_test;
