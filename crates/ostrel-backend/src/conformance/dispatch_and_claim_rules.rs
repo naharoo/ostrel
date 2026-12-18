@@ -513,9 +513,9 @@ pub async fn f451_a_step_sent_again_is_answered_by_what_it_did_and_a_degrade_is_
         "the credit was used once"
     );
 
-    fixture
-        .clock()
-        .advance(CLAIM_REPLAY_WINDOW - Duration::from_secs(1) - Duration::from_micros(1))?;
+    fixture.clock().advance(
+        CLAIM_REPLAY_WINDOW.saturating_sub(Duration::from_secs(1) + Duration::from_micros(1)),
+    )?;
     assert!(
         matches!(
             combined(backend, &third, &other, "claim-1").await?,
@@ -568,7 +568,12 @@ pub async fn f452_a_step_sent_twice_at_once_claims_once_and_a_lost_reply_is_answ
         vec!["New".to_owned(), "Replay".to_owned()],
         "whichever ran first made the claim and the other found it made"
     );
-    assert_eq!(invocations[0], invocations[1]);
+    let [first, second] = invocations.as_slice() else {
+        return Err(ConformanceError::Setup {
+            what: "two answers were made",
+        });
+    };
+    assert_eq!(first, second);
     let free = backend
         .cluster_counts()
         .await?

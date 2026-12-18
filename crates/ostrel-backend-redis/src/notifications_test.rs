@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU32;
+use std::pin::Pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use ostrel_backend::types::{StreamDirection, StreamRef};
@@ -1361,7 +1363,7 @@ fn connection_of_call(call_id: ostrel_proto::identifiers::CallId) -> usize {
 
 /// Polls `future` once and gives it back, so a test can ask what it has done up to its first wait.
 async fn poll_once<F: Future + Unpin>(future: &mut F) -> bool {
-    poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut *future).poll(cx).is_ready())).await
+    poll_fn(|cx| Poll::Ready(Pin::new(&mut *future).poll(cx).is_ready())).await
 }
 
 #[tokio::test]

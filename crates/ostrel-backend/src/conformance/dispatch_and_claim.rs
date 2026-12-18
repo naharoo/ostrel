@@ -101,6 +101,21 @@ pub(super) async fn state_of<B: Backend>(
     Ok(record_of(backend, call_id).await?.state)
 }
 
+async fn every_due_entry<B: Backend>(
+    backend: &FaultyBackend<B>,
+) -> Result<Vec<(ExpiryKind, ExpirySubject)>, ConformanceError> {
+    let mut due: Vec<(ExpiryKind, ExpirySubject)> = Vec::new();
+    for kind in ExpiryKind::ALL {
+        for expired in backend
+            .claim_expired(ClaimId::generate(), kind, 100, super::scenarios::CLAIM_TTL)
+            .await?
+        {
+            due.push((expired.kind(), expired.subject().clone()));
+        }
+    }
+    Ok(due)
+}
+
 pub async fn f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
@@ -176,15 +191,7 @@ pub async fn f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave<F:
     fixture
         .clock()
         .set(super::samples::later(now, ATTEMPT_LEASE_TTL * 2))?;
-    let mut due: Vec<(ExpiryKind, ExpirySubject)> = Vec::new();
-    for kind in ExpiryKind::ALL {
-        for expired in backend
-            .claim_expired(ClaimId::generate(), kind, 100, super::scenarios::CLAIM_TTL)
-            .await?
-        {
-            due.push((expired.kind(), expired.subject().clone()));
-        }
-    }
+    let due = every_due_entry(backend).await?;
     let kinds_of = |call_id: CallId| {
         let mut kinds: Vec<ExpiryKind> = due
             .iter()
@@ -637,6 +644,36 @@ pub async fn f441_a_call_the_registration_is_kept_from_is_only_dispatched<F: Bac
     Ok(())
 }
 
+/// A call that is a Broadcast, admitted, is refused by the step whatever group it is dispatched to.
+async fn refuse_a_broadcast_call<B: Backend>(
+    backend: &FaultyBackend<B>,
+    r: &Registration,
+    create: &OpId,
+) -> Result<(), ConformanceError> {
+    let mut broadcast = new_call(create, backend.now().await?);
+    if let Some(policy) = broadcast.record.policy.as_mut() {
+        policy.dispatch = ostrel_proto::ostrel::Dispatch::Broadcast.into();
+    }
+    backend.admit(broadcast.clone()).await?;
+    let refused = backend
+        .dispatch_and_claim(
+            &broadcast.call_id,
+            dispatch_to(&r.group, broadcast.deadline),
+            local_claim(r, "claim-4"),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "a call that is a Broadcast is invalid whatever it is dispatched to: {refused:?}"
+    );
+    assert_eq!(
+        state_of(backend, &broadcast.call_id).await?,
+        CallState::Admitted,
+        "and the Broadcast call was not written to"
+    );
+    Ok(())
+}
+
 pub async fn f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
@@ -663,12 +700,6 @@ pub async fn f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing<F: B
         ..dispatch_to(&r.group, call.deadline)
     };
     let to_another_group = dispatch_to(&group("another"), call.deadline);
-    let mut broadcast = new_call(&create, backend.now().await?);
-    if let Some(policy) = broadcast.record.policy.as_mut() {
-        policy.dispatch = ostrel_proto::ostrel::Dispatch::Broadcast.into();
-    }
-    backend.admit(broadcast.clone()).await?;
-    let broadcast_to_a_group = dispatch_to(&r.group, broadcast.deadline);
     let beyond_range = crate::types::DispatchSpec {
         queue_expires_at: Ts::try_from(MAX_BACKEND_TIME_MICROS + 1).map_err(
             |_unrepresentable| ConformanceError::Setup {
@@ -704,22 +735,7 @@ pub async fn f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing<F: B
         matches!(refused, Err(BackendError::Invalid { .. })),
         "a lease of no time is invalid: {refused:?}"
     );
-    let refused = backend
-        .dispatch_and_claim(
-            &broadcast.call_id,
-            broadcast_to_a_group,
-            local_claim(&r, "claim-4"),
-        )
-        .await;
-    assert!(
-        matches!(refused, Err(BackendError::Invalid { .. })),
-        "a call that is a Broadcast is invalid whatever it is dispatched to: {refused:?}"
-    );
-    assert_eq!(
-        state_of(backend, &broadcast.call_id).await?,
-        CallState::Admitted,
-        "and the Broadcast call was not written to"
-    );
+    refuse_a_broadcast_call(backend, &r, &create).await?;
     assert_eq!(
         state_of(backend, &call.call_id).await?,
         CallState::Admitted,

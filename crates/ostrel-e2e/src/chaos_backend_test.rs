@@ -250,11 +250,10 @@ async fn a_call_of_any_backend_method_the_interference_holds_never_answers() {
     assert_held!("dispatch_and_claim", |backend| backend.dispatch_and_claim(
         &call_id,
         dispatch_spec(),
-        ostrel_backend::types::LocalClaim {
+        LocalClaim {
             claim_id: ClaimId::generate(),
-            reg_id: ostrel_proto::identifiers::RegId::generate(),
-            session_id: ostrel_backend::types::SessionId::try_from("session-1")
-                .expect("a session id"),
+            reg_id: RegId::generate(),
+            session_id: SessionId::try_from("session-1").expect("a session id"),
             node_id: NodeId::generate(),
             lease_ttl: Duration::from_secs(30),
         }
