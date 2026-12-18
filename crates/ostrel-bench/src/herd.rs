@@ -16,7 +16,7 @@ use ostrel_proto::identifiers::{GroupName, OpId};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 
-use crate::costs::{backend_on, claim_of, parsed, queue_for, registration_of};
+use crate::costs::{backend_on, claim_of, parsed, queue_for, registration_of, unassigned_for};
 use crate::rig::BenchError;
 use ostrel_backend_redis::RedisBackend;
 use ostrel_bench::samples::{Row, summarize};
@@ -34,11 +34,24 @@ const BOUND: Duration = Duration::from_secs(30);
 /// wake, so that a wake handed on at the end of a chain has begun a chain by then.
 const QUIET: Duration = Duration::from_millis(500);
 
-/// With no enqueue after the backlog: its sizes (one under, one over and far over what a claim reads in a script)
-/// and the registrations measured behind each, and the seconds each is watched.
+/// With nothing takeable enqueued after the backlog: its sizes (under, over and far over what a claim reads in a
+/// script), the registrations measured behind each, and the intervals each is watched.
 const BACKLOGS_WITHOUT_ENQUEUES: [usize; 3] = [100, 300, 1_000];
-const REGISTRATIONS_WITHOUT_ENQUEUES: [usize; 2] = [10, 100];
-const WATCHED_SECONDS: usize = 10;
+const REGISTRATIONS_WITHOUT_ENQUEUES: [usize; 3] = [1, 10, 100];
+const WATCHED_INTERVALS: usize = 10;
+
+struct LongWatch {
+    backlog: usize,
+    registrations: usize,
+    intervals: usize,
+}
+
+/// One watch of ten-second intervals, over two minutes, of the smallest backlog a claim cannot read in a script.
+const LONG_WATCH: LongWatch = LongWatch {
+    backlog: 300,
+    registrations: 1,
+    intervals: 12,
+};
 
 struct Claimed {
     at: Instant,
@@ -77,16 +90,9 @@ impl Herd {
         for _ in 0..backlog {
             let (backend, op, elsewhere) = (Arc::clone(&backend), op.clone(), elsewhere.clone());
             queuing.spawn(async move {
-                queue_for(
-                    backend.as_ref(),
-                    &op,
-                    Target::Unassigned {
-                        span_id: SpanId::from_nonzero(NonZeroU64::MIN),
-                        allowed_groups: Some(vec![elsewhere]),
-                    },
-                )
-                .await
-                .map_err(|error| error.to_string())
+                queue_for(backend.as_ref(), &op, unassigned_for(&elsewhere))
+                    .await
+                    .map_err(|error| error.to_string())
             });
             if queuing.len() >= crate::costs::SETUP_CONCURRENCY {
                 crate::costs::finish_one(&mut queuing).await?;
@@ -146,6 +152,13 @@ impl Herd {
                 .map_err(|()| "the registration to kick had stopped".into()),
             None => Ok(()),
         }
+    }
+
+    /// One invocation of the op that only another group may take.
+    async fn enqueue_for_another_group(&self) -> Result<(), BenchError> {
+        let elsewhere: GroupName = parsed("elsewhere")?;
+        queue_for(self.backend.as_ref(), &self.op, unassigned_for(&elsewhere)).await?;
+        Ok(())
     }
 
     /// One invocation of the group's op that its registrations may take.
@@ -349,38 +362,89 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
     Ok(rows)
 }
 
-/// Whether the claims of a group stop on their own behind a backlog it cannot take, with nothing enqueued after
-/// the backlog: one registration claims once, as a Session does when first credited, and the claim scripts every
-/// second of [`WATCHED_SECONDS`] are counted, and the chains still running at the end.
+/// What starts the claims of a group behind a backlog it cannot take, when nothing takeable is enqueued: the
+/// first claim of a registration that was just credited, or one more invocation queued for another group, which
+/// the unassigned queue's notification wakes every group of the op for.
+#[derive(Debug, Clone, Copy)]
+enum Start {
+    FirstClaim,
+    EnqueueForAnotherGroup,
+}
+
+impl Start {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::FirstClaim => "the first claim of a credited registration",
+            Self::EnqueueForAnotherGroup => "one more invocation queued for another group",
+        }
+    }
+}
+
+/// Whether the claims of a group stop on their own behind a backlog it cannot take, with nothing takeable
+/// enqueued: after one start, the claim scripts of each interval are counted, and the chains still running at the
+/// end.
+async fn watched(
+    url: &str,
+    registrations: usize,
+    backlog: usize,
+    start: Start,
+    intervals: usize,
+    interval: Duration,
+) -> Result<(), BenchError> {
+    let mut herd = Herd::start(url, registrations, backlog).await?;
+    match start {
+        Start::FirstClaim => herd.kick()?,
+        Start::EnqueueForAnotherGroup => herd.enqueue_for_another_group().await?,
+    }
+    let mut per_interval = Vec::new();
+    let mut round = WakeRound::new();
+    for _interval in 0..intervals {
+        let before = round.claims();
+        let until = tokio::time::Instant::now() + interval;
+        while let Ok(Some(report)) = tokio::time::timeout_at(until, herd.reports.recv()).await {
+            match report {
+                Report::ChainBegan => round.chain_began(),
+                Report::ChainEnded => round.chain_ended(),
+                Report::Claim(Claimed { at, took, got }) => round.record(at, took, got),
+            }
+        }
+        per_interval.push(round.claims() - before);
+    }
+    herd.stop();
+    writeln!(
+        std::io::stdout(),
+        "queue wake, nothing takeable enqueued, {backlog} passed-over invocations, {registrations} registrations, started by {}: claim scripts in each {} s {per_interval:?}, {} chains begun, {} running at the end",
+        start.describe(),
+        interval.as_secs(),
+        round.chains(),
+        round.open_chains()
+    )?;
+    Ok(())
+}
+
 async fn queue_wake_without_enqueues(url: &str) -> Result<(), BenchError> {
     for backlog in BACKLOGS_WITHOUT_ENQUEUES {
         for registrations in REGISTRATIONS_WITHOUT_ENQUEUES {
-            let mut herd = Herd::start(url, registrations, backlog).await?;
-            herd.kick()?;
-            let mut per_second = Vec::new();
-            let mut round = WakeRound::new();
-            for _second in 0..WATCHED_SECONDS {
-                let before = round.claims();
-                let until = tokio::time::Instant::now() + Duration::from_secs(1);
-                while let Ok(Some(report)) =
-                    tokio::time::timeout_at(until, herd.reports.recv()).await
-                {
-                    match report {
-                        Report::ChainBegan => round.chain_began(),
-                        Report::ChainEnded => round.chain_ended(),
-                        Report::Claim(Claimed { at, took, got }) => round.record(at, took, got),
-                    }
-                }
-                per_second.push(round.claims() - before);
+            for start in [Start::FirstClaim, Start::EnqueueForAnotherGroup] {
+                watched(
+                    url,
+                    registrations,
+                    backlog,
+                    start,
+                    WATCHED_INTERVALS,
+                    Duration::from_secs(1),
+                )
+                .await?;
             }
-            herd.stop();
-            writeln!(
-                std::io::stdout(),
-                "queue wake with no enqueue after {backlog} passed-over invocations, {registrations} registrations: claim scripts in each second {per_second:?}, {} chains begun, {} running at the end",
-                round.chains(),
-                round.open_chains()
-            )?;
         }
     }
-    Ok(())
+    watched(
+        url,
+        LONG_WATCH.registrations,
+        LONG_WATCH.backlog,
+        Start::FirstClaim,
+        LONG_WATCH.intervals,
+        Duration::from_secs(10),
+    )
+    .await
 }

@@ -132,6 +132,14 @@ pub(crate) fn claim_of(
     })
 }
 
+/// An invocation of the op's unassigned queue that only registrations of `group` may take.
+pub(crate) fn unassigned_for(group: &GroupName) -> Target {
+    Target::Unassigned {
+        span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+        allowed_groups: Some(vec![group.clone()]),
+    }
+}
+
 pub(crate) async fn queue_for(
     backend: &dyn Backend,
     op: &OpId,
@@ -170,16 +178,9 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
         for _ in 0..depth {
             let (backend, op, elsewhere) = (Arc::clone(&backend), op.clone(), elsewhere.clone());
             queuing.spawn(async move {
-                queue_for(
-                    backend.as_ref(),
-                    &op,
-                    Target::Unassigned {
-                        span_id: SpanId::from_nonzero(NonZeroU64::MIN),
-                        allowed_groups: Some(vec![elsewhere]),
-                    },
-                )
-                .await
-                .map_err(|error| error.to_string())
+                queue_for(backend.as_ref(), &op, unassigned_for(&elsewhere))
+                    .await
+                    .map_err(|error| error.to_string())
             });
             if queuing.len() >= SETUP_CONCURRENCY {
                 finish_one(&mut queuing).await?;
@@ -191,15 +192,7 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
         let mut samples = Vec::new();
         let mut claims = Vec::new();
         for claim in 0..CLAIMS_PER_DEPTH {
-            let _call = queue_for(
-                backend.as_ref(),
-                &op,
-                Target::Unassigned {
-                    span_id: SpanId::from_nonzero(NonZeroU64::MIN),
-                    allowed_groups: Some(vec![group.clone()]),
-                },
-            )
-            .await?;
+            let _call = queue_for(backend.as_ref(), &op, unassigned_for(&group)).await?;
             let mut chain = ClaimChain::new();
             let mut request = claim_of(&registration, &format!("claim-{claim}-0"))?;
             loop {
