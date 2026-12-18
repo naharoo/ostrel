@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ostrel_e2e::persistence::{OnTheClock, until_answered};
 use ostrel_e2e::waiting_billing::waiting_for_a_responder;
 use ostrel_sdk::{
     Attachment, Call, CallTimeout, Client, Completion, Config, Credentials, Endpoint, Interruption,
@@ -24,6 +25,7 @@ use tokio::signal::unix::{SignalKind, signal};
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const SERVED_WITHIN: Duration = Duration::from_secs(120);
 const NODES_WITHIN: Duration = Duration::from_secs(120);
+const PUSH_WITHIN: Duration = Duration::from_secs(120);
 const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(500);
 const CONTROL_REQUEST: Duration = Duration::from_secs(10);
 /// How many clients, each with a connection of its own, the single call is made through: the cluster's Service
@@ -147,6 +149,9 @@ async fn control(args: &Args, path: &str, body: Option<Value>) -> Result<Value, 
     Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
 }
 
+/// Pushes each contract, repeating a push the control port refuses. A node refuses a token until it has fetched the
+/// keys of the issuer, which it can only after the Service that reaches the issuer has endpoints, so a refusal is one
+/// more thing the bounded wait outlasts; a repeated push of the same content changes nothing.
 async fn push(args: &Args) -> Result<(), Box<dyn Error>> {
     let billing_descriptor_set = waiting_for_a_responder()?;
     for (package, descriptor_set) in [
@@ -158,7 +163,11 @@ async fn push(args: &Args) -> Result<(), Box<dyn Error>> {
             "descriptor_set": BASE64.encode(descriptor_set),
             "force": false,
         });
-        let pushed = control(args, "contracts:push", Some(body)).await?;
+        let patience = OnTheClock::starting_now(PUSH_WITHIN, BETWEEN_ATTEMPTS);
+        let pushed = until_answered(&patience, async || {
+            control(args, "contracts:push", Some(body.clone())).await
+        })
+        .await?;
         say(&format!("pushed {package}: {pushed}"));
     }
     Ok(())

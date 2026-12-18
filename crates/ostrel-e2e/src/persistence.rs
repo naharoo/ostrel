@@ -47,7 +47,13 @@ pub async fn until_answered<T, E>(
     patience: &impl Patience,
     mut attempt: impl AsyncFnMut() -> Result<T, E>,
 ) -> Result<T, E> {
-    attempt().await
+    loop {
+        match attempt().await {
+            Ok(answer) => return Ok(answer),
+            Err(refused) if patience.spent() => return Err(refused),
+            Err(_outlasted) => patience.pause().await,
+        }
+    }
 }
 
 #[cfg(test)]

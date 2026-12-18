@@ -31,7 +31,10 @@ impl Patience for Attempts {
 }
 
 /// An attempt that is refused `refusals` times, each with its own number, and then answers.
-fn refused_then_answering(refusals: usize, made: &Cell<usize>) -> impl AsyncFnMut() -> Result<&'static str, String> {
+fn refused_then_answering(
+    refusals: usize,
+    made: &Cell<usize>,
+) -> impl AsyncFnMut() -> Result<&'static str, String> {
     async move || {
         made.set(made.get() + 1);
         if made.get() > refusals {
