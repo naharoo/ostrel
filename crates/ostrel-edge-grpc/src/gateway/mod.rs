@@ -158,7 +158,8 @@ impl GatewayService {
 
     /// The stream slot the user of a request holds for the stream it opens, none where the request names no user
     /// the node accepts, or the status that refuses it where the user holds the most streams the Listener allows.
-    /// A user token the node refuses holds no slot: the admission that follows refuses it and counts it.
+    /// A user token the node refuses holds no slot: the admission that follows refuses it and counts it. A
+    /// verified user whose attributes hold no text `subject` holds none either, which the node says.
     pub(crate) async fn hold_user_stream(
         &self,
         authenticated: &AuthenticatedCaller,
@@ -171,9 +172,16 @@ impl GatewayService {
         else {
             return Ok(None);
         };
-        self.user_streams
+        let slot = self
+            .user_streams
             .open(&user)
-            .map_err(|full| Status::resource_exhausted(full.to_string()))
+            .map_err(|full| Status::resource_exhausted(full.to_string()))?;
+        if slot.is_none() {
+            tracing::warn!(
+                "a verified user token names no text subject, so its streams are not counted against the cap per user: its issuer's mapping gives no `subject`"
+            );
+        }
+        Ok(slot)
     }
 
     /// The party a request acts for, or the status it is refused with.
