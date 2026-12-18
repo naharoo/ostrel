@@ -2,9 +2,9 @@ use super::*;
 
 #[test]
 fn the_bounds_are_the_sizes_the_specification_names() {
-    assert_eq!(MAX_USER_TOKEN_BYTES, 4096);
+    assert_eq!(MAX_USER_TOKEN_BYTES, 8192);
     assert_eq!(MAX_TENANT_BYTES, 256);
-    assert_eq!(MAX_IDENTITY_BYTES, 4096);
+    assert_eq!(MAX_IDENTITY_BYTES, 8192);
     assert_eq!(MAX_IDEMPOTENCY_KEY_BYTES, 256);
     assert_eq!(MAX_TRACE_CONTEXT_BYTES, 55 + 512 + 4096);
 }
