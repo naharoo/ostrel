@@ -19,8 +19,10 @@ pub const CALL_RULE_CACHE_CAPACITY: usize = 4_096;
 /// one revision's descriptor pool, so a revision that changes the request type compiles anew. A descriptor is
 /// compared, not hashed, so the rules of one text are searched by their descriptor.
 ///
-/// The first [`CALL_RULE_CACHE_CAPACITY`] distinct rules are kept and none is ever evicted: a rule beyond the
-/// bound is compiled for the call that needs it and dropped, and every call holds the rule it evaluates by `Arc`.
+/// The bound is a working set. Every push of a package makes a pool of its own, so the rules of superseded
+/// revisions are never looked up again and each keeps its pool alive; when the cache is full it drops the rules
+/// that nothing used since it last made room (a rule gets a second chance for each use), and only if all were used
+/// does it drop them all. A call holds the rule it evaluates by `Arc`, so nothing in use is ever freed under it.
 #[derive(Debug)]
 pub struct ProgramCache<T> {
     capacity: usize,
@@ -30,16 +32,38 @@ pub struct ProgramCache<T> {
 #[derive(Debug)]
 struct Kept<T> {
     len: usize,
-    by_text: HashMap<String, Vec<(MessageDescriptor, Arc<T>)>>,
+    by_text: HashMap<String, Vec<Entry<T>>>,
+}
+
+#[derive(Debug)]
+struct Entry<T> {
+    request: MessageDescriptor,
+    rule: Arc<T>,
+    used_since_room_was_made: bool,
 }
 
 impl<T> Kept<T> {
-    fn get(&self, source: &str, request: &MessageDescriptor) -> Option<Arc<T>> {
-        self.by_text
-            .get(source)?
-            .iter()
-            .find(|(kept_request, _rule)| kept_request == request)
-            .map(|(_request, rule)| Arc::clone(rule))
+    fn get(&mut self, source: &str, request: &MessageDescriptor) -> Option<Arc<T>> {
+        let entry = self
+            .by_text
+            .get_mut(source)?
+            .iter_mut()
+            .find(|entry| entry.request == *request)?;
+        entry.used_since_room_was_made = true;
+        Some(Arc::clone(&entry.rule))
+    }
+
+    /// Drops the rules nothing used since room was last made, and all of them if that frees none.
+    fn make_room(&mut self, capacity: usize) {
+        for entries in self.by_text.values_mut() {
+            entries.retain_mut(|entry| std::mem::take(&mut entry.used_since_room_was_made));
+        }
+        self.by_text.retain(|_, entries| !entries.is_empty());
+        self.len = self.by_text.values().map(Vec::len).sum();
+        if self.len >= capacity {
+            self.by_text.clear();
+            self.len = 0;
+        }
     }
 }
 
@@ -76,12 +100,19 @@ impl<T> ProgramCache<T> {
         if let Some(raced) = kept.get(source.as_str(), request) {
             return Ok(raced);
         }
+        if kept.len >= self.capacity {
+            kept.make_room(self.capacity);
+        }
         if kept.len < self.capacity {
             kept.len += 1;
             kept.by_text
                 .entry(source.as_str().to_owned())
                 .or_default()
-                .push((request.clone(), Arc::clone(&compiled)));
+                .push(Entry {
+                    request: request.clone(),
+                    rule: Arc::clone(&compiled),
+                    used_since_room_was_made: false,
+                });
         }
         Ok(compiled)
     }

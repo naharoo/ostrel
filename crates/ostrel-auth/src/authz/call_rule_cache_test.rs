@@ -116,19 +116,44 @@ fn a_rule_that_does_not_compile_is_refused_every_time_and_never_kept() {
 }
 
 #[test]
-fn a_rule_beyond_the_bound_is_compiled_for_its_call_and_the_kept_ones_stay() {
+fn a_rule_beyond_the_bound_takes_the_room_of_the_rules_nothing_used_and_is_kept() {
     let (cache, compiles) = (CallRuleCache::with_capacity(2), Compiles::new());
-    let first = compiles.rule(&cache, "true", &order()).unwrap();
+    compiles.rule(&cache, "true", &order()).unwrap();
     compiles.rule(&cache, "false", &order()).unwrap();
 
     compiles.rule(&cache, "1 == 1", &order()).unwrap();
     compiles.rule(&cache, "1 == 1", &order()).unwrap();
-    let again = compiles.rule(&cache, "true", &order()).unwrap();
+    assert_eq!(
+        compiles.count.get(),
+        3,
+        "the third rule is compiled once and kept"
+    );
+    compiles.rule(&cache, "true", &order()).unwrap();
 
     assert_eq!(
-        (compiles.count.get(), Arc::ptr_eq(&first, &again)),
-        (4, true),
-        "the two kept rules cost nothing again and the third is compiled at each call"
+        compiles.count.get(),
+        4,
+        "the rule nothing used was dropped for it"
+    );
+    assert!(cache.kept().len <= 2);
+}
+
+#[test]
+fn a_cache_whose_rules_were_all_used_drops_them_all_to_make_room() {
+    let (cache, compiles) = (CallRuleCache::with_capacity(2), Compiles::new());
+    for source in ["true", "false", "true", "false"] {
+        compiles.rule(&cache, source, &order()).unwrap();
+    }
+    assert_eq!(compiles.count.get(), 2);
+
+    compiles.rule(&cache, "1 == 1", &order()).unwrap();
+    compiles.rule(&cache, "1 == 1", &order()).unwrap();
+    compiles.rule(&cache, "true", &order()).unwrap();
+
+    assert_eq!(
+        compiles.count.get(),
+        4,
+        "the new rule was kept and the two used ones were dropped to make room for it"
     );
 }
 
@@ -154,13 +179,13 @@ fn a_node_that_keeps_receiving_revisions_keeps_caching_and_lets_the_old_ones_go(
         latest = in_another_revision(&order());
         compiles.rule(&cache, "true", &latest).unwrap();
     }
-    let compiled = compiles.count.get();
+    let compiles_so_far = compiles.count.get();
 
     compiles.rule(&cache, "true", &latest).unwrap();
 
     assert_eq!(
         compiles.count.get(),
-        compiled,
+        compiles_so_far,
         "the newest revision is served from the cache however many came before it"
     );
     assert!(
