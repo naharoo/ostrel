@@ -2935,9 +2935,8 @@ async fn a_request_that_starts_while_the_hook_holds_a_new_connection_waits_for_t
             })
         })
     };
-    let channel = OwnedChannel::new(
-        dialer(&format!("http://{address}"), None).calling_after_dial(hook),
-    );
+    let channel =
+        OwnedChannel::new(dialer(&format!("http://{address}"), None).calling_after_dial(hook));
     let first = tokio::spawn(read_status(channel.clone()));
     crate::test_support::within_real_time("the hook to be entered", hook_entered.recv())
         .await

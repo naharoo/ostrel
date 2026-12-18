@@ -1420,8 +1420,14 @@ async fn a_dev_node_asked_for_a_control_bind_that_clashes_with_another_bind_is_r
         let asked: ostrel_config::HostPort = "0.0.0.0:17711".parse()?;
 
         let aborted = Box::pin(
-            dev(&cli, Some(asked), &secrets, &mut banner, std::future::pending())
-                .with_subscriber(logger_of(&logs)),
+            dev(
+                &cli,
+                Some(asked),
+                &secrets,
+                &mut banner,
+                std::future::pending(),
+            )
+            .with_subscriber(logger_of(&logs)),
         )
         .await;
 

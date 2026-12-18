@@ -319,8 +319,8 @@ fn an_embedded_start_refuses_a_bind_that_is_not_loopback_whoever_set_it() {
 
 #[test]
 fn an_embedded_start_refuses_a_control_bind_that_is_not_the_one_it_was_exposed_on() {
-    let mut settings = DevSettings::built_in()
-        .with_control_bind("10.0.0.1:7003".parse().expect("an address"));
+    let mut settings =
+        DevSettings::built_in().with_control_bind("10.0.0.1:7003".parse().expect("an address"));
     settings.config.control.bind = "10.0.0.9:7003".parse().expect("an address");
     let (embedding, _bound) = Embedding::on(Arc::new(ostrel_backend::ManualClock::new(
         ostrel_proto::identifiers::Ts::UNIX_EPOCH,
