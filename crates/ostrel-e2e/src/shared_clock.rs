@@ -251,6 +251,7 @@ pub fn serve_probe(
     token: &str,
     clock: Arc<FileClock>,
     until_refreshed: Arc<dyn Fn() + Send + Sync>,
+    release: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<probe::Served, ClockFileError> {
     let file = ClockFile::at(path);
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
@@ -270,7 +271,7 @@ pub fn serve_probe(
         loops: Waits::process().snapshot(),
         tallies: Waits::process().tallies(),
     });
-    let served = probe::serve(&listener, token, source, Arc::clone(&advance))
+    let served = probe::serve_releasing(&listener, token, source, Arc::clone(&advance), release)
         .map_err(|error| ClockFileError::Io(error.to_string()))?;
     file.write_probe_port(token, served.port())?;
     std::thread::spawn(move || advance());

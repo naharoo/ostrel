@@ -269,7 +269,13 @@ async fn connected(
 fn following(manual: &FollowedClock) -> Result<Time, Box<dyn std::error::Error>> {
     let path = std::path::PathBuf::from(&manual.file);
     let clock = Arc::new(FileClock::new(path.clone())?);
-    let served = serve_probe(path, &manual.token, Arc::clone(&clock), Arc::new(|| {}))?;
+    let served = serve_probe(
+        path,
+        &manual.token,
+        Arc::clone(&clock),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    )?;
     // Leaked, not dropped: the probe answers until the process is gone.
     Box::leak(Box::new(served));
     Ok(Time::new(FileTime::new(clock)))

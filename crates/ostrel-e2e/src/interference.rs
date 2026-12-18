@@ -31,6 +31,8 @@ use ostrel::node::DecorateBackend;
 use ostrel_backend::types::{Event, ExpiryKind};
 
 use crate::chaos_backend::{ChaosBackend, Interference};
+use crate::probe;
+use crate::shared_clock::{CLOCK_FILE_NAME, ClockFile};
 use crate::wait::{GRACE, Stalled, until};
 
 /// The environment variable that names the directory of the files, which the node binary of the harness reads
@@ -122,6 +124,13 @@ fn ack_file(dir: &Path, launch: &str) -> PathBuf {
 #[derive(Debug, thiserror::Error)]
 #[error("{CHAOS_DIR_VAR} names a directory and {LAUNCH_TOKEN_VAR} names no launch")]
 pub struct NoLaunchToken;
+
+/// The notice that a pause of this process ended: the probe of the node notifies it when the scenario says
+/// `release`, and every paused call of the process looks at its pause again.
+pub fn pauses_ended() -> Arc<tokio::sync::Notify> {
+    static NOTICE: std::sync::OnceLock<Arc<tokio::sync::Notify>> = std::sync::OnceLock::new();
+    Arc::clone(NOTICE.get_or_init(Arc::default))
+}
 
 /// The decoration of the node's Backend by the interference of the files in the directory `CHAOS_DIR_VAR`
 /// names, or none where the environment names no directory.
@@ -294,6 +303,10 @@ impl Interference for FileInterference {
         self.armed("pause-next", pause)
     }
 
+    fn pause_ended(&self) -> Arc<tokio::sync::Notify> {
+        pauses_ended()
+    }
+
     fn holds_claims(&self, kind: ExpiryKind) -> bool {
         self.armed("hold", &claim_subject(kind))
     }
@@ -383,8 +396,16 @@ impl Interventions {
     }
 
     /// Ends every pause of the node of the launch `launch` and no other directive.
+    ///
+    /// The paused calls of the node notice it when the probe of the node, which this tells after the arm file is
+    /// rewritten, notifies them; a node whose probe is not up has no paused call to wake.
     pub fn release_pauses(&self, launch: &str) -> std::io::Result<()> {
-        self.without_directives(launch, |line| line.starts_with("pause-next "))
+        self.without_directives(launch, |line| line.starts_with("pause-next "))?;
+        let file = ClockFile::at(self.dir.join(CLOCK_FILE_NAME));
+        match file.probe_port(launch).map_err(std::io::Error::other)? {
+            Some(port) => probe::tell_pauses_ended(port).map_err(std::io::Error::other),
+            None => Ok(()),
+        }
     }
 
     /// Ends the hold of the delivery of the node of the launch `launch` and no other directive, and the node

@@ -26,9 +26,6 @@ use ostrel_proto::identifiers::{
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
-/// How often a paused call looks whether its pause ended.
-const PAUSE_LOOK: Duration = Duration::from_millis(5);
-
 /// What happens to the traffic between a node and its Backend.
 pub trait Interference: Send + Sync {
     /// Whether a notification that reached the node goes on to the parties waiting for it. Notifications are
@@ -106,16 +103,23 @@ impl ChaosBackend {
     /// Never returns while the interference holds the calls of `method`, and answers an ambiguous error for the
     /// call it fails, which the Backend never saw.
     ///
-    /// A call the interference pauses goes on once its pause ended; the file the pause lives in is looked at every
-    /// [`PAUSE_LOOK`], which decides how soon the call notices the end of its pause and never what happens before
-    /// it, since the pause ends when the scenario says so.
+    /// A call the interference pauses goes on once its pause ended, which it learns from the notice of
+    /// [`Interference::pause_ended`] and from nothing else; the notice is registered before the pause is looked
+    /// at, so an end announced in between is not lost.
     async fn gate(&self, method: &'static str) -> Result<()> {
         if self.interference.holds(method) {
             std::future::pending::<()>().await;
         }
         if let Some(pause) = self.interference.pauses(method) {
-            while self.interference.still_paused(&pause) {
-                tokio::time::sleep(PAUSE_LOOK).await;
+            let ended = self.interference.pause_ended();
+            loop {
+                let notified = ended.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !self.interference.still_paused(&pause) {
+                    break;
+                }
+                notified.await;
             }
         }
         if self.interference.fails(method) {

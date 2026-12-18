@@ -2,6 +2,7 @@ use ostrel_backend::types::{CallState, QueueGroup};
 use ostrel_proto::identifiers::{CallId, OpId};
 
 use super::*;
+use crate::armed_loops::Answer;
 
 const LAUNCH: &str = "launch-7";
 const OTHER_LAUNCH: &str = "launch-8";
@@ -799,19 +800,19 @@ fn a_failure_of_the_next_call_and_a_hold_of_the_next_call_of_one_method_each_tak
 fn releasing_the_pauses_tells_the_probe_of_the_launch_and_no_other_probe() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
-    let file = crate::shared_clock::ClockFile::at(dir.0.join(crate::shared_clock::CLOCK_FILE_NAME));
+    let file = ClockFile::at(dir.0.join(CLOCK_FILE_NAME));
     let told = |launch: &'static str| {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of its own");
-        let released = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let probe = crate::probe::serve_releasing(
+        let released = Arc::new(AtomicU64::new(0));
+        let probe = probe::serve_releasing(
             &listener,
             launch,
-            Arc::new(crate::armed_loops::Answer::default),
+            Arc::new(Answer::default),
             Arc::new(|| {}),
             {
                 let released = Arc::clone(&released);
                 Arc::new(move || {
-                    released.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    released.fetch_add(1, Ordering::SeqCst);
                 })
             },
         )
@@ -828,8 +829,8 @@ fn releasing_the_pauses_tells_the_probe_of_the_launch_and_no_other_probe() {
 
     assert_eq!(
         (
-            released.load(std::sync::atomic::Ordering::SeqCst),
-            other_released.load(std::sync::atomic::Ordering::SeqCst)
+            released.load(Ordering::SeqCst),
+            other_released.load(Ordering::SeqCst)
         ),
         (1, 0)
     );

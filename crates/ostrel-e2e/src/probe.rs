@@ -68,7 +68,6 @@ pub fn serve_releasing(
     advance: Arc<dyn Fn() + Send + Sync>,
     release: Arc<dyn Fn() + Send + Sync>,
 ) -> std::io::Result<Served> {
-    let _ = &release;
     let listener = listener.try_clone()?;
     let asked = format!("{LOOPS} {token}");
     let port = listener.local_addr()?.port();
@@ -84,9 +83,15 @@ pub fn serve_releasing(
                 let Ok(stream) = stream else {
                     continue;
                 };
-                let (source, advance) = (Arc::clone(&source), Arc::clone(&advance));
+                let (source, advance, release) = (
+                    Arc::clone(&source),
+                    Arc::clone(&advance),
+                    Arc::clone(&release),
+                );
                 let asked = asked.clone();
-                std::thread::spawn(move || serve_connection(stream, &asked, &*source, &*advance));
+                std::thread::spawn(move || {
+                    serve_connection(stream, &asked, &*source, &*advance, &*release);
+                });
             }
         })?;
     Ok(Served { port, stopped })
@@ -97,6 +102,7 @@ fn serve_connection(
     asked: &str,
     source: &(dyn Fn() -> Answer + Send + Sync),
     advance: &(dyn Fn() + Send + Sync),
+    release: &(dyn Fn() + Send + Sync),
 ) {
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line).is_err() {
@@ -107,6 +113,10 @@ fn serve_connection(
         line if line == asked => encode_answer(&source()),
         ADVANCE => {
             advance();
+            "done\n".to_owned()
+        }
+        RELEASE => {
+            release();
             "done\n".to_owned()
         }
         other => format!("{REFUSED}{other}\n"),
@@ -133,7 +143,18 @@ pub fn ask(port: u16, token: &str) -> Result<Answer, ProbeError> {
 
 /// Tells the probe at `port` that the pauses of its node ended, and answers once the node has been told.
 pub fn tell_pauses_ended(port: u16) -> Result<(), ProbeError> {
-    let _ = (port, RELEASE);
+    let mut stream = connect(port)?;
+    stream
+        .set_read_timeout(Some(ANSWER_BOUND))
+        .and_then(|()| stream.write_all(format!("{RELEASE}\n").as_bytes()))
+        .map_err(|error| io_error(&error))?;
+    let mut text = String::new();
+    stream
+        .read_to_string(&mut text)
+        .map_err(|error| io_error(&error))?;
+    if let Some(line) = text.strip_prefix(REFUSED) {
+        return Err(ProbeError::Refused(line.trim_end().to_owned()));
+    }
     Ok(())
 }
 
