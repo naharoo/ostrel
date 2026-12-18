@@ -194,3 +194,44 @@ fn an_attempt_a_node_claimed_after_the_instant_the_page_was_read_took_no_time() 
         [("0.50", "Attempt 1: running for 0 ms")]
     );
 }
+
+#[test]
+fn an_attempt_with_no_end_on_a_finished_call_ends_with_the_last_attempt_that_has_one_and_does_not_stretch_the_axis_to_now()
+ {
+    let attempts = vec![ended(1, 0, 5, "RESPONDER_LOST"), running(2, 5)];
+
+    let axis = branch(&attempts, 3_600).attempt_axis(&call(30), true);
+
+    assert_eq!(
+        shape(&axis),
+        [
+            ("bad".to_owned(), "0.00".to_owned(), "100.00".to_owned(), 0),
+            ("live".to_owned(), "99.50".to_owned(), "0.50".to_owned(), 18),
+        ]
+    );
+    assert_eq!(axis.now, None);
+}
+
+#[test]
+fn a_finished_branch_whose_only_attempt_has_no_end_is_one_bar_of_the_least_width() {
+    let attempts = vec![running(1, 4)];
+
+    let axis = branch(&attempts, 3_600).attempt_axis(&call(30), true);
+
+    assert_eq!(
+        shape(&axis),
+        [("live".to_owned(), "99.50".to_owned(), "0.50".to_owned(), 0)]
+    );
+}
+
+#[test]
+fn every_tone_a_bar_can_have_has_a_rule_of_the_stylesheet() {
+    let stylesheet = include_str!("static/ostrel.css");
+
+    for tone in ["ok", "warn", "bad", "neutral", "unknown", "live"] {
+        assert!(
+            stylesheet.contains(&format!(".axis-{tone} {{")),
+            "no rule for the tone {tone}"
+        );
+    }
+}
