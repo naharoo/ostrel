@@ -255,7 +255,29 @@ pub(crate) fn authentication_saying_refusals_by(
     (authentication, users)
 }
 
+/// The authentication of the fixtures' listener whose users the fixtures' issuer maps to a `login` and to no
+/// `subject`.
+pub(crate) fn authentication_trusting_users_with_no_subject() -> CallerAuthentication {
+    CallerAuthentication::new(
+        listener(),
+        caller_auth().with_user_auth(Arc::new(the_fixture_issuer_mapping(
+            "login",
+            "claims.sub",
+            Vec::new(),
+        ))),
+        fixed_clock(),
+    )
+}
+
 fn the_fixture_issuer_trusted() -> ostrel_auth::user_auth::UserAuth {
+    the_fixture_issuer_mapping("subject", "claims.sub", vec!["subject".to_owned()])
+}
+
+fn the_fixture_issuer_mapping(
+    attribute: &str,
+    expression: &str,
+    required_attributes: Vec<String>,
+) -> ostrel_auth::user_auth::UserAuth {
     let issuer = ostrel_config::TokenIssuer {
         name: "idp".to_owned(),
         issuer: ostrel_auth::oauth_fixture::ISSUER.to_owned(),
@@ -264,11 +286,11 @@ fn the_fixture_issuer_trusted() -> ostrel_auth::user_auth::UserAuth {
         algorithms: vec![ostrel_config::SigningAlgorithm::Es256],
         clock_skew: ostrel_config::ConfigDuration::from_secs(30),
         attributes: [(
-            "subject".to_owned(),
-            ostrel_config::CelExpression::new("claims.sub"),
+            attribute.to_owned(),
+            ostrel_config::CelExpression::new(expression),
         )]
         .into(),
-        required_attributes: vec!["subject".to_owned()],
+        required_attributes,
     };
     let keys =
         ostrel_auth::jwt::KeySet::from_jwks_document(client_auth().jwks().to_string().as_bytes())

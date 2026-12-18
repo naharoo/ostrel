@@ -54,9 +54,7 @@ fn a_refused_stream_counts_for_nothing_and_a_released_one_gives_its_place_back()
 
     drop(first);
 
-    let _again = streams
-        .open(&ada)
-        .expect("the released slot is free again");
+    let _again = streams.open(&ada).expect("the released slot is free again");
     streams
         .open(&ada)
         .expect_err("and only the one slot: the refusal counted for nothing");

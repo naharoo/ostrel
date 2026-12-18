@@ -5,7 +5,7 @@ use ostrel_auth::cel::{AttributeValue, ClientIdentity};
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::attachments::{CallRefused, Finished, Polled, Waiting};
+use ostrel_core::attachments::{Attachment, CallRefused, Finished, Polled, Waiting};
 use ostrel_core::cancellation::CallRole;
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_proto::identifiers::CallId;
@@ -20,9 +20,10 @@ use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{accepted, branch_frame, final_outcome};
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, USER, access_token, admitted_call, authenticated_client, cancel_stopping,
-    authentication_trusting_users, capturing_logs, conversation_ended, listener, node_id,
-    ok_outcome, public_authentication, until_the_stream_ends,
+    CLIENT, FakeNode, USER, access_token, admitted_call, authenticated_client,
+    authentication_trusting_users, authentication_trusting_users_with_no_subject, cancel_stopping,
+    capturing_logs, conversation_ended, listener, node_id, ok_outcome, public_authentication,
+    until_the_stream_ends,
 };
 
 /// One `Invoke`: the client frames the test sends, and what the conversation answered.
@@ -1340,15 +1341,13 @@ async fn the_invoke_and_attach_streams_of_a_user_are_one_count() {
     let call_id = CallId::generate();
     let node = waiting_node(1);
     node.will_attach(Ok(ostrel_core::attachments::Attached::Waiting(
-        ostrel_core::attachments::Attachment::new(call_id, crate::gateway::test_support::deadline()),
+        Attachment::new(call_id, crate::gateway::test_support::deadline()),
     )));
     let mut invoke_held = user_invoke(&node).await;
     invoke_held.next_frame().await;
 
     let (_refused_client, attach_refused) = user_attach_to(&node, call_id).await;
-    let attach_refused = attach_refused
-        .err()
-        .expect("the invoke holds the one slot");
+    let attach_refused = attach_refused.err().expect("the invoke holds the one slot");
     invoke_held
         .send(invoke_client_frame::Frame::Detach(Detach {}))
         .await;
@@ -1364,9 +1363,50 @@ async fn the_invoke_and_attach_streams_of_a_user_are_one_count() {
         "the user holds 1 streams on this listener, the most it allows"
     );
     assert!(
-        crate::gateway::test_support::within_real_time("the attach to speak", next_frame(&mut attach_held))
-            .await
-            .is_some(),
+        crate::gateway::test_support::within_real_time(
+            "the attach to speak",
+            next_frame(&mut attach_held)
+        )
+        .await
+        .is_some(),
         "the attach is open"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_verified_user_with_no_text_subject_is_admitted_uncounted_and_the_node_says_so() {
+    let (logs, _logging) = capturing_logs();
+    let call_id = CallId::generate();
+    let node = FakeNode::capping_user_streams(0);
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_keep_waiting(Duration::from_hours(1), 10);
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    client
+        .send(header(CallHeader {
+            on_behalf_of: access_token().await,
+            ..create()
+        }))
+        .await
+        .expect("the conversation reads");
+
+    let server = serve(
+        &node.service_authenticating(authentication_trusting_users_with_no_subject()),
+        authenticated_client().await,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
+        StreamsCapability::NotListed,
+        Box::pin(frames),
+    )
+    .await;
+    let mut invoke = Invoke { client, server };
+    invoke.next_frame().await;
+
+    assert_eq!(
+        node.asked().admitted.len(),
+        1,
+        "the cap of nothing did not count it"
+    );
+    let said = logs.lines_with("names no text subject");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("WARN"), "{said:?}");
 }

@@ -1579,7 +1579,8 @@ async fn a_streaming_caller_that_leaves_a_draining_node_is_not_cancelled_as_deta
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_stream_the_gateway_failed_has_given_its_slot_back_before_the_node_has_cancelled_its_call() {
+async fn a_stream_the_gateway_failed_has_given_its_slot_back_before_the_node_has_cancelled_its_call()
+ {
     let node = FakeNode::capping_user_streams(1);
     let held_cancel = node.will_hold_the_departed_cancels();
     node.will_cancel(Ok(cancel_stopping(CallId::generate())));
