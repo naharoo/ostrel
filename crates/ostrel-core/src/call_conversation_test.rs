@@ -231,7 +231,6 @@ async fn converse_every(
             waits: &waits,
             drain: &drain.signal(),
             keepalive_interval,
-            departure: Departure::Cancels,
             surface: ListenerKind::Http,
         },
         &calling_client(),
@@ -542,7 +541,6 @@ async fn a_streaming_caller_that_leaves_has_its_call_cancelled_as_detached() {
 /// A streaming caller that leaves, whose conversation takes a departure as `departure` says, and the cancels asked
 /// of the node meanwhile.
 async fn streaming_caller_leaves(
-    departure: Departure,
     draining: bool,
 ) -> (CallId, Vec<(CallId, String, String)>) {
     let call_id = CallId::generate();
@@ -570,7 +568,6 @@ async fn streaming_caller_leaves(
             waits: &waits,
             drain: &drain.signal(),
             keepalive_interval: KEEPALIVE,
-            departure,
             surface: ListenerKind::Grpc,
         },
         &calling_client(),
@@ -585,34 +582,19 @@ async fn streaming_caller_leaves(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_streaming_caller_that_leaves_a_draining_node_that_does_not_take_it_for_a_departure_leaves_its_call_running()
+async fn a_streaming_caller_that_leaves_a_draining_node_leaves_its_call_running()
  {
     let (_call_id, cancelled) =
-        streaming_caller_leaves(Departure::CancelsUnlessDraining, true).await;
+        streaming_caller_leaves(true).await;
 
     assert_eq!(cancelled, Vec::new());
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_streaming_caller_that_leaves_a_node_that_is_not_draining_has_its_call_cancelled_whatever_the_departure_rule()
+async fn a_streaming_caller_that_leaves_a_node_that_is_not_draining_has_its_call_cancelled()
  {
     let (call_id, cancelled) =
-        streaming_caller_leaves(Departure::CancelsUnlessDraining, false).await;
-
-    assert_eq!(
-        cancelled,
-        vec![(
-            call_id,
-            calling_client().client.id,
-            "CALLER_DETACHED".to_owned()
-        )]
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_streaming_caller_that_leaves_a_draining_node_whose_departure_always_cancels_has_its_call_cancelled()
- {
-    let (call_id, cancelled) = streaming_caller_leaves(Departure::Cancels, true).await;
+        streaming_caller_leaves(false).await;
 
     assert_eq!(
         cancelled,
@@ -1070,7 +1052,7 @@ async fn a_streaming_caller_found_gone_after_the_node_ended_its_call_has_nothing
     .await;
 }
 
-async fn departed_caller_cancelled(departure: Departure, draining: bool) -> Vec<String> {
+async fn departed_caller_cancelled(draining: bool) -> Vec<String> {
     let call_id = CallId::generate();
     let cancelled = Arc::new(Mutex::new(Vec::new()));
     let mut calls = unused_calls();
@@ -1092,7 +1074,6 @@ async fn departed_caller_cancelled(departure: Departure, draining: bool) -> Vec<
             waits: &waits,
             drain: &drain.signal(),
             keepalive_interval: KEEPALIVE,
-            departure,
             surface: ListenerKind::Grpc,
         },
         &calling_client(),
@@ -1103,23 +1084,16 @@ async fn departed_caller_cancelled(departure: Departure, draining: bool) -> Vec<
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_departed_caller_found_while_the_node_drains_has_nothing_cancelled_unless_the_rule_always_cancels()
+async fn a_departed_caller_found_while_the_node_drains_has_nothing_cancelled()
  {
-    assert_eq!(
-        departed_caller_cancelled(Departure::CancelsUnlessDraining, true).await,
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        departed_caller_cancelled(Departure::Cancels, true).await,
-        vec!["CALLER_DETACHED".to_owned()]
-    );
+    assert_eq!(departed_caller_cancelled(true).await, Vec::<String>::new());
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_departed_caller_found_while_the_node_does_not_drain_has_its_call_cancelled_as_detached()
 {
     assert_eq!(
-        departed_caller_cancelled(Departure::CancelsUnlessDraining, false).await,
+        departed_caller_cancelled(false).await,
         vec!["CALLER_DETACHED".to_owned()]
     );
 }

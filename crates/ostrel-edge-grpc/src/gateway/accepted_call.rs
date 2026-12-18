@@ -4,7 +4,7 @@ use ostrel_config::ListenerKind;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::call_conversation::{
-    Answered, Asked, BranchSink, Cause, Departure, Drained, Over, PartyLink, Seams,
+    Answered, Asked, BranchSink, Cause, Drained, Over, PartyLink, Seams,
     converse_until_settled,
 };
 pub(crate) use ostrel_core::call_conversation::{BranchFrames, Given, Open, ProgressFrames};
@@ -65,7 +65,6 @@ pub(crate) async fn serve<F: Send>(
         waits: &service.waits,
         drain: &service.drain,
         keepalive_interval: service.keepalive_interval,
-        departure: Departure::CancelsUnlessDraining,
         surface: ListenerKind::Grpc,
     };
     converse_until_settled(seams, party, attachment, role, frames, &mut link).await;

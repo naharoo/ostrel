@@ -163,18 +163,6 @@ pub trait PartyLink: BranchSink {
     fn drain_stream(&mut self) -> impl Future<Output = Drained> + Send;
 }
 
-/// What the departure of the caller of a streaming call is taken for. A drain of the node cuts the connections of
-/// every listener it serves once its grace is over, so a caller found gone while the node drains may be one the
-/// node cut, and every listener says so.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Departure {
-    /// The caller left whenever it did: the call is cancelled.
-    Cancels,
-    /// The caller left only if the node was not draining when it was found gone: the call is cancelled then, and
-    /// is the drain's to end otherwise.
-    CancelsUnlessDraining,
-}
-
 /// What the conversation of an accepted call reads and waits on, which the node owns.
 #[derive(Clone, Copy)]
 pub struct Seams<'a> {
@@ -182,7 +170,6 @@ pub struct Seams<'a> {
     pub waits: &'a Waits,
     pub drain: &'a DrainSignal,
     pub keepalive_interval: Duration,
-    pub departure: Departure,
     /// The kind of listener the party is connected through, which its cancels are audited under.
     pub surface: ListenerKind,
 }
@@ -208,7 +195,7 @@ pub async fn converse_until_settled<L: PartyLink>(
 
 impl Seams<'_> {
     fn departure_is_a_drain(&self) -> bool {
-        self.departure == Departure::CancelsUnlessDraining && self.drain.is_draining()
+        self.drain.is_draining()
     }
 }
 
@@ -575,7 +562,9 @@ pub async fn send_branches<S: BranchSink>(
     Open::Yes
 }
 
-/// Cancels the streaming call whose caller left, unless the departure is the drain's. The node does it, so the
+/// Cancels the streaming call whose caller left, unless the departure is the drain's: a drain of the node cuts the
+/// connections of every listener it serves once its grace is over, so a caller found gone while the node drains may
+/// be one the node cut. The node does it, so the
 /// cancel rule of the op, which an anonymous or scope-less caller no rule names, does not stand in its way.
 pub async fn cancel_departed_caller(seams: Seams<'_>, party: &Caller, call_id: CallId) {
     if seams.departure_is_a_drain() {
