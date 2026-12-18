@@ -28,18 +28,22 @@ impl<'a> UserKey<'a> {
 /// The user an invocation delivers: its subject as the id and every normalized attribute, each keeping its type.
 /// None for a call with no user.
 pub(crate) fn user_identity(user: &Attributes) -> Option<Identity> {
-    let subject = text(user, SUBJECT);
-    if subject.is_empty() {
+    if text(user, SUBJECT).is_empty() {
         return None;
     }
-    Some(Identity {
-        id: subject.to_owned(),
+    Some(identity_message(user))
+}
+
+/// The identity message of `user`: its subject, which is empty when it has none, and every attribute.
+pub(crate) fn identity_message(user: &Attributes) -> Identity {
+    Identity {
+        id: text(user, SUBJECT).to_owned(),
         attributes: user
             .into_iter()
             .map(|(name, value)| (name.clone(), wire_value(value)))
             .collect(),
         labels: HashMap::new(),
-    })
+    }
 }
 
 fn text<'a>(user: &'a Attributes, name: &str) -> &'a str {

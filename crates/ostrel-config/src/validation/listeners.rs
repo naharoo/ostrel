@@ -1,4 +1,4 @@
-use ostrel_proto::frame_bounds::BOUNDED_FIELDS_BYTES;
+use ostrel_proto::frame_bounds::{BOUNDED_FIELDS_BYTES, INVOCATION_FIXED_FIELDS_BYTES};
 
 use super::{Condition, Report, UniqueNames, UserTokens, ViolationKind};
 use crate::{
@@ -198,9 +198,13 @@ pub const SEALED_PAYLOAD_OVERHEAD_BYTES: u64 = 3 + 255 + 12 + 16;
 /// error names total more is refused (`OP_NAMES_TOO_LONG`).
 const OP_NAMES_BYTES: u64 = ostrel_proto::identifiers::MAX_OP_NAMES_BYTES as u64;
 
+/// What one custom metadata entry adds to a message beside its key and its value: the tag and the length of the
+/// entry, and the tag and the length of its key and of its value, each length of at most 2 bytes.
+const METADATA_ENTRY_FRAMING_BYTES: u64 = 3 + 2 * 3;
+
 /// The smallest `max_message_bytes` that carries a payload of `largest_cap` bytes with everything a message
-/// carries beside it: the framing, a sealed payload's envelope, the names of an op, every bounded field and the
-/// custom metadata `metadata` allows.
+/// carries beside it: the framing, a sealed payload's envelope, the names of an op, every bounded field, the
+/// fixed fields of an invocation and the custom metadata `metadata` allows, with the framing of its entries.
 #[must_use]
 pub fn least_message_bytes(largest_cap: u64, metadata: &MetadataConfig) -> u64 {
     largest_cap
@@ -208,7 +212,11 @@ pub fn least_message_bytes(largest_cap: u64, metadata: &MetadataConfig) -> u64 {
         .saturating_add(SEALED_PAYLOAD_OVERHEAD_BYTES)
         .saturating_add(OP_NAMES_BYTES)
         .saturating_add(BOUNDED_FIELDS_BYTES)
+        .saturating_add(INVOCATION_FIXED_FIELDS_BYTES)
         .saturating_add(metadata.max_total_bytes.bytes())
+        .saturating_add(
+            u64::from(metadata.max_entries).saturating_mul(METADATA_ENTRY_FRAMING_BYTES),
+        )
 }
 
 fn check_message_limit(

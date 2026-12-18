@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
 use ostrel_auth::cel::{AttributeValue, Attributes};
-use ostrel_proto::frame_bounds::{
-    MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_TRACE_CONTEXT_BYTES, MAX_USER_TOKEN_BYTES,
-};
+use ostrel_proto::frame_bounds::{MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_USER_TOKEN_BYTES};
 use ostrel_proto::ostrel::gateway::v1::{RejectReason, TraceContext};
 
 use super::*;
@@ -54,7 +52,6 @@ fn a_tenant_at_its_bound_is_carried_and_one_byte_over_is_refused() {
 
 /// What the identity of a user takes in a message, measured by encoding the message itself.
 fn encoded_identity(user: &Attributes) -> usize {
-    use prost::Message as _;
     crate::admission::user_identity::user_identity(user)
         .expect("the user has a subject")
         .encoded_len()
@@ -227,7 +224,6 @@ mod worst_case_frame {
     }
 
     fn identity_at_its_bound() -> Identity {
-        use prost::Message as _;
         let filler = (0..MAX_IDENTITY_BYTES)
             .rev()
             .find(|filler| encoded_identity(&user_with_filler(*filler)) <= MAX_IDENTITY_BYTES)
@@ -268,7 +264,8 @@ mod worst_case_frame {
     }
 
     #[test]
-    fn an_invocation_with_every_bounded_field_at_its_bound_and_a_payload_at_the_cap_fits_the_floor() {
+    fn an_invocation_with_every_bounded_field_at_its_bound_and_a_payload_at_the_cap_fits_the_floor()
+    {
         let (op, request_type, response_type, declared_errors) = names_at_their_bound();
         let invocation = ostrel_proto::ostrel::gateway::v1::Invocation {
             r#ref: Some(AttemptRef {
@@ -323,7 +320,8 @@ mod worst_case_frame {
     }
 
     #[test]
-    fn a_call_header_with_every_bounded_field_at_its_bound_and_a_payload_at_the_cap_fits_the_floor() {
+    fn a_call_header_with_every_bounded_field_at_its_bound_and_a_payload_at_the_cap_fits_the_floor()
+    {
         let header = CallHeader {
             op: "o".repeat(MAX_OP_NAMES_BYTES / 2),
             payload: Some(vec![0; CAP]),

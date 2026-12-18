@@ -3,15 +3,15 @@
 
 use std::fmt;
 
-use ostrel_auth::cel::{AttributeValue, Attributes};
+use ostrel_auth::cel::Attributes;
 use ostrel_proto::frame_bounds::{
-    MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_TRACE_CONTEXT_BYTES, MAX_USER_TOKEN_BYTES,
+    MAX_BAGGAGE_BYTES, MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_TRACEPARENT_BYTES,
+    MAX_TRACESTATE_BYTES, MAX_USER_TOKEN_BYTES,
 };
 use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use prost::Message as _;
 
-/// The width a number or a flag of an identity counts as.
-const NUMBER_BYTES: usize = 8;
-const FLAG_BYTES: usize = 1;
+use crate::admission::user_identity::identity_message;
 
 /// A field a call's frame carries that has a bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +19,9 @@ pub enum BoundedField {
     UserToken,
     Tenant,
     Identity,
-    TraceContext,
+    TraceParent,
+    TraceState,
+    Baggage,
 }
 
 impl BoundedField {
@@ -28,7 +30,9 @@ impl BoundedField {
             Self::UserToken => "user token",
             Self::Tenant => "tenant",
             Self::Identity => "identity",
-            Self::TraceContext => "trace context",
+            Self::TraceParent => "traceparent",
+            Self::TraceState => "tracestate",
+            Self::Baggage => "baggage",
         }
     }
 }
@@ -76,24 +80,29 @@ pub fn identity(user: &Attributes) -> Result<(), FieldTooLarge> {
     )
 }
 
+/// Each part of the trace context against its own bound, the first one over named.
 pub fn trace_context(trace: &TraceContext) -> Result<(), FieldTooLarge> {
-    let bytes = trace.traceparent.len() + trace.tracestate.len() + trace.baggage.len();
-    within(BoundedField::TraceContext, bytes, MAX_TRACE_CONTEXT_BYTES)
+    within(
+        BoundedField::TraceParent,
+        trace.traceparent.len(),
+        MAX_TRACEPARENT_BYTES,
+    )?;
+    within(
+        BoundedField::TraceState,
+        trace.tracestate.len(),
+        MAX_TRACESTATE_BYTES,
+    )?;
+    within(
+        BoundedField::Baggage,
+        trace.baggage.len(),
+        MAX_BAGGAGE_BYTES,
+    )
 }
 
-/// What the name and the value of each attribute of `user` take.
+/// What the identity message of `user` takes in a message: the subject as the id and every attribute, with the
+/// tags and lengths that frame them.
 fn identity_bytes(user: &Attributes) -> usize {
-    user.into_iter()
-        .map(|(name, value)| {
-            name.len()
-                + match value {
-                    AttributeValue::String(text) => text.len(),
-                    AttributeValue::StringList(values) => values.iter().map(String::len).sum(),
-                    AttributeValue::Int(_) => NUMBER_BYTES,
-                    AttributeValue::Bool(_) => FLAG_BYTES,
-                }
-        })
-        .sum()
+    identity_message(user).encoded_len()
 }
 
 #[cfg(test)]
