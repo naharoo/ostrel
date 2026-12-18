@@ -14,8 +14,8 @@ mod waiting;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallRecord, CallState, ClaimId, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Resolve,
-    ResolveReason, ResolveTarget, Target, Transition,
+    CallRecord, CallState, ClaimId, DispatchSpec, DispatchedClaim, ExpiryId, ExpiryKind, GroupInfo,
+    LocalClaim, Next, Resolve, ResolveReason, ResolveTarget, Target, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::HousekeepingConfig;
@@ -231,13 +231,58 @@ impl<'a> Dispatcher<'a> {
             avoid_session: call.avoid_session().cloned(),
             collect: None,
         };
-        match self.backend.dispatch(&call.call_id(), spec).await? {
-            Transition::Applied(_) => Ok(Dispatched::Queued {
-                group,
-                queue_expires_at,
-            }),
+        let transition = match self.local_claim(call, &group) {
+            Some((local, claim)) => {
+                let claimed = self
+                    .backend
+                    .dispatch_and_claim(&call.call_id(), spec, claim.clone())
+                    .await?;
+                match claimed {
+                    DispatchedClaim::Claimed { invocation, .. } => {
+                        local.hand_over(&claim, call.call_id(), invocation);
+                        if let Some(metrics) = self.metrics {
+                            metrics.dispatched_locally(call.op());
+                        }
+                        return Ok(Dispatched::Claimed { group });
+                    }
+                    DispatchedClaim::Dispatched {
+                        transition,
+                        because,
+                    } => {
+                        tracing::debug!(call_id = %call.call_id(), ?because, "the call was dispatched and not claimed at once");
+                        transition
+                    }
+                }
+            }
+            None => self.backend.dispatch(&call.call_id(), spec).await?,
+        };
+        match transition {
+            Transition::Applied(_) => {
+                if let Some(metrics) = self.metrics {
+                    metrics.dispatched_remotely(call.op());
+                }
+                Ok(Dispatched::Queued {
+                    group,
+                    queue_expires_at,
+                })
+            }
             Transition::Stale => Ok(Dispatched::Stale),
         }
+    }
+
+    /// The seat of this node the call's attempt may be claimed for as it is dispatched to `group`: only a
+    /// unicast call is, and only where a seat serves its op in that group.
+    fn local_claim(
+        &self,
+        call: &DispatchableCall,
+        group: &GroupName,
+    ) -> Option<(LocalDispatch<'a>, LocalClaim)> {
+        let local = self.local?;
+        if !matches!(call.plan(), DispatchPlan::Unicast) {
+            return None;
+        }
+        let claim = local.claim_for(call.op(), group, self.node)?;
+        Some((local, claim))
     }
 
     /// The `Dispatch` watchdog: dispatches a call whose admitting node died or stalled before it did, so that

@@ -958,6 +958,64 @@ async fn a_branch_that_backed_off_is_dispatched_again_to_its_own_group_alone() {
 }
 
 #[tokio::test]
+async fn the_retry_of_a_branch_takes_no_combined_step_though_a_seat_serves_its_group() {
+    use ostrel_backend::types::SessionId;
+    use tokio::sync::mpsc;
+
+    use crate::local_seats::{LocalSeats, SeatTerms};
+
+    let fixture = admitted(retrying_no_responders).await;
+    let entry = fixture.with_eu_backing_off().await;
+    fixture
+        .time
+        .advance(Duration::from_secs(10))
+        .expect("the test clock stays in range");
+    let seats = LocalSeats::new();
+    let (sender, mut deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(
+        SeatTerms {
+            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
+            group: name("eu"),
+            ops: vec![op(CREATE)],
+        },
+        sender,
+    );
+    fixture.backend.take_calls();
+
+    let dispatched = fixture
+        .dispatcher()
+        .dispatching_locally(&seats, Duration::from_secs(30))
+        .retry_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.call_id,
+            &Branch::Group(name("eu")),
+        )
+        .await
+        .expect("the retry is dispatched");
+
+    assert!(
+        matches!(dispatched, Dispatched::Queued { .. }),
+        "{dispatched:?}"
+    );
+    let calls = fixture.backend.take_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Dispatch { .. })),
+        "the branch was dispatched to its queue: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|call| !matches!(call, FakeCall::DispatchAndClaim { .. })),
+        "a branch of a Broadcast is never claimed in the combined step: {calls:?}"
+    );
+    assert!(deliveries.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn the_retry_of_a_branch_never_goes_to_another_group_whatever_room_it_has() {
     let fixture = admitted(retrying_no_responders).await;
     let entry = fixture.with_eu_backing_off().await;

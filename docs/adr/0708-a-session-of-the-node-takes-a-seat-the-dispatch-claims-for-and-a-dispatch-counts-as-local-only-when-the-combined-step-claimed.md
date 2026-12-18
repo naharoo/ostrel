@@ -1,0 +1,26 @@
+# 0708. A Session of the node takes a seat the dispatch claims for, and a dispatch counts as local only when the combined step claimed
+
+- Status: Accepted
+- Date: 2026-12-18
+
+## Context
+
+[ADR 0702](0702-a-call-is-dispatched-and-claimed-for-a-local-registration-in-one-backend-step-that-never-jumps-a-queue.md) built `dispatch_and_claim` in the Backend, and nothing on the node called it: the node's dispatch does not know which registrations its own Sessions hold, and the claimed `Invocation` has to reach the Session loop of the edge that owns the registration, which `ostrel-core` cannot reach.
+
+## Decision
+
+- `ostrel-core` gains `LocalSeats`, one per node: a Session enrols each registration it holds as a *seat* (registration id, Session id, group, ops) with the sending end of a bounded channel of `LocalDelivery` (registration id and `Invocation`), and its `Enrolment` withdraws the seat on drop. Enrolling a registration again replaces its seat; an older enrolment's drop then withdraws nothing. The hub holds no credits: the Backend decides credits, liveness and queue order inside the step.
+- A `Dispatcher` given the seats (`dispatching_locally`) picks, for a unicast call it has selected a group for, the next seat in turn (registration id order, wrapping) that serves the op in that group, and calls `dispatch_and_claim` with a fresh claim id and the node's lease. A call with no such seat, a Broadcast and a branch retry dispatch as before. `Claimed` hands the invocation to the seat; every `NotClaimed` is the plain dispatch it applied, answered `Queued`, and the claim path takes over.
+- A claimed invocation the seat cannot take (withdrawn, channel closed or full) stays the Backend's attempt: its lease lapses and the attempt is redelivered, as for any claimed invocation never delivered. Nothing is re-queued by the node.
+- `ostrel_dispatch_local_total{op,node}` counts a call the combined step claimed; `ostrel_dispatch_remote_total{op,node}` counts every other call queued in a group's queue (the degrades included), so local over their sum is the hit rate of the steering. A dispatch that queued nothing counts as neither. The counters sit in the `Dispatcher`, beside the answer that decides them, and the admission and the waiting calls' dispatcher both count.
+- The edge owns the other half: its Session loop enrols a seat for each registration, reads `LocalDelivery`, books the claimed invocation against the registration's credits as it books a claim's answer, and delivers it to its Responder.
+
+## Consequences
+
+The node side of the local handoff is built and tested against the core fake Backend, whose `dispatch_and_claim` models a registration not live, an older invocation waiting and the dispatch followed by the claim. Until the edge enrols its seats the hub is empty, every dispatch is as before and `ostrel_dispatch_local_total` stays at zero. A seat is picked in turn, not by credits, so a seat with none is a degrade (one wasted step, then today's path); an edge that tracks credits may enrol and withdraw seats to match.
+
+## Alternatives considered
+
+- A `LocalRegistry` trait the edge implements: a second abstraction seam beside the three ports, for one implementation.
+- Giving the hub the credits: a second copy of what the Backend decides, stale by the time it is read.
+- Re-queueing an invocation no seat takes: the lease already does it, and a second path would have to be as idempotent as the first.

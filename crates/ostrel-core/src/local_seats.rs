@@ -1,7 +1,8 @@
 //! The registrations of the Sessions this node serves, as the node's dispatch sees them: a place a call may be
 //! handed to without a queue and a claim race, which the Backend still decides (`dispatch_and_claim`).
 
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ostrel_backend::types::{Invocation, SessionId};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId};
@@ -44,12 +45,33 @@ pub enum Undelivered {
 /// The seats of a node, shared by its dispatch and every Session.
 #[derive(Default)]
 pub struct LocalSeats {
-    state: Mutex<()>,
+    state: Mutex<State>,
 }
 
-/// A seat held by a Session: dropping it withdraws the seat.
+#[derive(Default)]
+struct State {
+    seats: BTreeMap<RegId, Seat>,
+    /// The last number given to an enrolment, which is never given twice.
+    issued: u64,
+    /// The seat picked last for an op in a group, after which the next pick for it starts.
+    last_picked: HashMap<(OpId, GroupName), RegId>,
+}
+
+struct Seat {
+    /// The enrolment the seat belongs to: no other withdraws it.
+    owner: u64,
+    session_id: SessionId,
+    group: GroupName,
+    ops: Vec<OpId>,
+    deliveries: mpsc::Sender<LocalDelivery>,
+}
+
+/// A seat held by a Session: dropping it withdraws the seat, unless a later enrolment of the registration
+/// replaced it.
 pub struct Enrolment {
     seats: Arc<LocalSeats>,
+    reg_id: RegId,
+    owner: u64,
 }
 
 impl LocalSeats {
@@ -65,31 +87,84 @@ impl LocalSeats {
         terms: SeatTerms,
         deliveries: mpsc::Sender<LocalDelivery>,
     ) -> Enrolment {
-        let _ = (terms, deliveries, &self.state);
+        let mut state = self.state();
+        state.issued += 1;
+        let owner = state.issued;
+        state.seats.insert(
+            terms.reg_id,
+            Seat {
+                owner,
+                session_id: terms.session_id,
+                group: terms.group,
+                ops: terms.ops,
+                deliveries,
+            },
+        );
         Enrolment {
             seats: Arc::clone(self),
+            reg_id: terms.reg_id,
+            owner,
         }
     }
 
     /// The seat of a registration of `group` that serves `op`, the next in turn among those that do.
     pub fn pick(&self, op: &OpId, group: &GroupName) -> Option<PickedSeat> {
-        let _ = (op, group);
-        None
+        let mut state = self.state();
+        let key = (op.clone(), group.clone());
+        let serving: Vec<RegId> = state
+            .seats
+            .iter()
+            .filter(|(_, seat)| seat.group == *group && seat.ops.contains(op))
+            .map(|(reg_id, _)| *reg_id)
+            .collect();
+        let after = state.last_picked.get(&key).copied();
+        let next = serving
+            .iter()
+            .copied()
+            .find(|reg_id| after.is_none_or(|last| *reg_id > last))
+            .or_else(|| serving.first().copied())?;
+        state.last_picked.insert(key, next);
+        let session_id = state.seats.get(&next)?.session_id.clone();
+        Some(PickedSeat {
+            reg_id: next,
+            session_id,
+        })
     }
 
-    /// Hands a claimed invocation to the seat of `reg_id`.
+    /// Hands a claimed invocation to the seat of its registration.
     ///
     /// # Errors
     /// [`Undelivered`] when the seat is gone or its Session has not read the deliveries it holds.
     pub fn deliver(&self, delivery: LocalDelivery) -> Result<(), Undelivered> {
-        let _ = delivery;
-        Err(Undelivered::Gone)
+        let deliveries = self
+            .state()
+            .seats
+            .get(&delivery.reg_id)
+            .map(|seat| seat.deliveries.clone())
+            .ok_or(Undelivered::Gone)?;
+        deliveries
+            .try_send(delivery)
+            .map_err(|refused| match refused {
+                mpsc::error::TrySendError::Full(_held) => Undelivered::Full,
+                mpsc::error::TrySendError::Closed(_gone) => Undelivered::Gone,
+            })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Drop for Enrolment {
     fn drop(&mut self) {
-        let _ = &self.seats;
+        let mut state = self.seats.state();
+        if state
+            .seats
+            .get(&self.reg_id)
+            .is_some_and(|seat| seat.owner == self.owner)
+        {
+            state.seats.remove(&self.reg_id);
+        }
     }
 }
 

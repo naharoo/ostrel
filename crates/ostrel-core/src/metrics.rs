@@ -328,6 +328,8 @@ pub struct Metrics {
     exemplars: bool,
     admission_duration: HistogramFamily<OpLabels>,
     deprecated_calls: Family<OpLabels, Counter>,
+    dispatch_local: Family<OpLabels, Counter>,
+    dispatch_remote: Family<OpLabels, Counter>,
     stream_items: Family<StreamItemLabels, Counter>,
     calls: Family<CallLabels, Counter>,
     dedup: Family<DedupLabels, Counter>,
@@ -370,6 +372,16 @@ impl Metrics {
             &mut registry,
             "ostrel_deprecated_calls",
             "Calls admitted to an op its contract deprecates",
+        );
+        let dispatch_local = counters(
+            &mut registry,
+            "ostrel_dispatch_local",
+            "Calls queued and claimed for a registration of this node in one Backend step",
+        );
+        let dispatch_remote = counters(
+            &mut registry,
+            "ostrel_dispatch_remote",
+            "Calls queued for a claim, whether or not this node tried to claim them for a registration of its own",
         );
         let stream_items = counters(
             &mut registry,
@@ -434,6 +446,8 @@ impl Metrics {
             group_label,
             admission_duration,
             deprecated_calls,
+            dispatch_local,
+            dispatch_remote,
             stream_items,
             calls,
             dedup,
@@ -488,6 +502,20 @@ impl Metrics {
 
     pub fn deprecated_call_admitted(&self, op: &OpId) {
         self.deprecated_calls
+            .get_or_create(&OpLabels { op: op.to_string() })
+            .inc();
+    }
+
+    /// A call of `op` was queued and claimed for a registration of this node in one step.
+    pub fn dispatched_locally(&self, op: &OpId) {
+        self.dispatch_local
+            .get_or_create(&OpLabels { op: op.to_string() })
+            .inc();
+    }
+
+    /// A call of `op` was queued in a group's queue for a claim.
+    pub fn dispatched_remotely(&self, op: &OpId) {
+        self.dispatch_remote
             .get_or_create(&OpLabels { op: op.to_string() })
             .inc();
     }

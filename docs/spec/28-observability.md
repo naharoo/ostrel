@@ -57,6 +57,8 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_dedup_total` | counter | op, result (`new`, `attached`, `conflict`, `cached`, `expired`), node |
 | `ostrel_throttled_total` | counter | op, quota, node |
 | `ostrel_deprecated_calls_total` | counter | op, node |
+| `ostrel_dispatch_local_total` | counter | op, node |
+| `ostrel_dispatch_remote_total` | counter | op, node |
 | `ostrel_connections` | gauge | listener, node |
 | `ostrel_sessions` | gauge | node |
 | `ostrel_auth_failures_total` | counter | surface, reason, node |
@@ -82,6 +84,8 @@ A call's duration (`ostrel_call_duration_seconds`) ends when the node read the a
 `ostrel_throttled_total` counts each admission try that a quota refused, under the name of that quota, including a try the op's retry rule then sends again, so it can exceed the calls that end `THROTTLED`, and does not count a try whose answer was lost [SD].
 
 `ostrel_retries_total` counts each retry the Backend scheduled, under the outcome code of the attempt that is retried: its own outcome when it ended, the outcome of the failure the core decided for an attempt no responder claimed, and the outcome of its timer for an attempt stopped for the retry [SD]. `ostrel_redeliveries_total` counts each redelivery under the op and the group the redelivered attempt was claimed in [SD]. Both are counted from the answer of the transition that made them, never from a replay ([ADR 0174](../adr/0174-a-move-names-what-the-end-of-an-attempt-led-to-so-that-retries-and-redeliveries-are-counted-from-the-answer-of-a-transition.md)).
+
+`ostrel_dispatch_local_total` counts each call that this node queued and claimed for a registration of its own in one Backend step, and `ostrel_dispatch_remote_total` each call it queued in a group's queue for a claim, including a call the combined step degraded to a plain dispatch, so the first over their sum is the hit rate of the node's steering [SD]. A dispatch that queued nothing (no group to take the attempt, a call that moved on, a Broadcast or an unassigned queue) is counted by neither [SD].
 
 `op` and `group` are bounded by registered contracts/groups; operators with very many groups can disable the `group` label via config `observability.metrics.group_label: false` [SD].
 

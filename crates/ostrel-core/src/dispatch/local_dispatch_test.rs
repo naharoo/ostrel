@@ -62,6 +62,7 @@ async fn seated(fixture: &Fixture, group_name: &str, op: &str, live: bool) -> Se
             .await
             .expect("the test registration is accepted");
     }
+    fixture.backend.take_calls();
     let seats = LocalSeats::new();
     let (sender, deliveries) = mpsc::channel(4);
     let enrolment = seats.enrol(
