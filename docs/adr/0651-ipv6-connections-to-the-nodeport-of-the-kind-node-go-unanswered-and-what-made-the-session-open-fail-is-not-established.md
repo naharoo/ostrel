@@ -1,6 +1,6 @@
 # 0651. IPv6 connections to the NodePort of the kind node go unanswered, and what made the Session open fail is not established
 
-- Status: Accepted
+- Status: Accepted. Its dialer impact is resolved by [0741](0741-the-addresses-of-a-host-share-the-connect-bound-in-turn.md)
 - Date: 2026-12-18
 
 ## Context
