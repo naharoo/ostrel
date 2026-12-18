@@ -244,7 +244,23 @@ fn refusal_rows() -> Vec<Row> {
             409,
             "conflict",
             "Conflict",
-            "the results of a Broadcast are those of its branches, which are not shown",
+            "the result of a Broadcast is the results of its branches: name a branch",
+        ),
+        (
+            InspectionRefused::NotABroadcast,
+            409,
+            "conflict",
+            "Conflict",
+            "the call is not a Broadcast, so it has no branches",
+        ),
+        (
+            InspectionRefused::NoSuchBranch {
+                group: "asia".to_owned(),
+            },
+            404,
+            "not-found",
+            "Not found",
+            "the Broadcast has no branch for the group `asia`",
         ),
         (
             InspectionRefused::StreamItems,

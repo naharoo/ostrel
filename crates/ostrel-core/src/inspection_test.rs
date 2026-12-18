@@ -2,7 +2,7 @@ use bytes::Bytes;
 use ostrel_backend::types::{AppErrorBlob, AttemptResult, ForwardedToken, Next};
 use ostrel_crypto::Purpose;
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern};
+use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, Outcome, OutcomeCode};
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 use serde_json::json;
@@ -621,6 +621,22 @@ async fn both_branches_end(fleet: &BroadcastFixture) {
         )
         .await;
     }
+    decided(fleet);
+}
+
+/// The Broadcast is over: the collect rule decided it, as a Backend does once every branch has ended.
+fn decided(fleet: &BroadcastFixture) {
+    let call_id = fleet.call_id.to_string();
+    let outcome = |code: OutcomeCode| Outcome {
+        code: code.into(),
+        call_id: call_id.clone(),
+        ..Outcome::default()
+    };
+    fleet.backend.decide_and_end(
+        fleet.call_id,
+        outcome(OutcomeCode::Ok),
+        &outcome(OutcomeCode::Cancelled),
+    );
 }
 
 #[tokio::test]
@@ -658,6 +674,7 @@ async fn the_result_of_a_branch_that_ended_with_a_declared_error_is_its_payload_
         },
     )
     .await;
+    decided(&fleet);
 
     let shown = branch_of(&fleet, &reader, "eu").await.expect("shown");
 
@@ -687,6 +704,7 @@ async fn a_branch_that_ended_with_no_response_and_no_declared_error_has_nothing_
         },
     )
     .await;
+    decided(&fleet);
 
     let refused = branch_of(&fleet, &reader, "eu").await.expect_err("nothing");
 
@@ -739,7 +757,10 @@ async fn a_call_that_is_no_broadcast_has_no_branch_to_show() {
         .expect_err("a unicast call has no branches");
 
     assert!(matches!(refused, InspectionRefused::NotABroadcast));
-    assert_eq!(refused.to_string(), "the call is not a Broadcast, so it has no branches");
+    assert_eq!(
+        refused.to_string(),
+        "the call is not a Broadcast, so it has no branches"
+    );
 }
 
 #[tokio::test]

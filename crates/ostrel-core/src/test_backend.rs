@@ -1149,6 +1149,18 @@ impl FakeBackend {
         stored.decided = Some(DecidedOutcome { outcome, branches });
     }
 
+    /// As [`Self::decide`], and the call is over with `outcome`: what a Backend does once the rule holds and every
+    /// branch has ended.
+    pub(crate) fn decide_and_end(&self, call_id: CallId, outcome: Outcome, stopping: &Outcome) {
+        self.decide(call_id, outcome.clone(), stopping);
+        let now = self.clock.now();
+        self.state()
+            .admitted
+            .get_mut(&call_id)
+            .expect("a call that is decided was admitted")
+            .complete(outcome, &Bytes::new(), now);
+    }
+
     /// From now `call` finds no record of the call, though the call is still listed.
     /// Forgets every claim it could replay, as the Backend does once its replay window has ended, so a repeat of
     /// one is a new claim.

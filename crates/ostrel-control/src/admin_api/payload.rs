@@ -48,12 +48,15 @@ fn refusal_problem(refusal: &InspectionRefused) -> (ProblemResponse, String) {
         InspectionRefused::NotAdmin | InspectionRefused::NotInspectable { .. } => {
             (response::FORBIDDEN, "Forbidden", StatusCode::FORBIDDEN)
         }
-        InspectionRefused::NoSuchCall => (response::NOT_FOUND, "Not found", StatusCode::NOT_FOUND),
+        InspectionRefused::NoSuchCall | InspectionRefused::NoSuchBranch { .. } => {
+            (response::NOT_FOUND, "Not found", StatusCode::NOT_FOUND)
+        }
         InspectionRefused::RequestGone
         | InspectionRefused::ResultPending
         | InspectionRefused::ResultExpired
         | InspectionRefused::NoResult
         | InspectionRefused::Broadcast
+        | InspectionRefused::NotABroadcast
         | InspectionRefused::StreamItems
         | InspectionRefused::Unreadable(_) => {
             (response::CONFLICT, "Conflict", StatusCode::CONFLICT)
