@@ -540,6 +540,44 @@ fn the_caps_a_scenario_sets_are_the_caps_of_the_config() {
 }
 
 #[test]
+fn a_result_retention_is_the_retention_of_every_op_and_the_cap_that_allows_it() {
+    let options = ConfigOptions {
+        result_retention: Some(Duration::from_hours(240)),
+        ..ConfigOptions::default()
+    };
+
+    let config = rendered(options, Timing::default());
+
+    assert_eq!(
+        config.defaults.op_policy.result_retention,
+        Some(ConfigDuration::from_hours(240))
+    );
+    assert_eq!(
+        config.caps.max_result_retention,
+        ConfigDuration::from_hours(240)
+    );
+    assert_eq!(
+        config.caps.max_timeout,
+        ConfigDuration::from_secs(4 * 60 * 60)
+    );
+}
+
+#[test]
+fn a_result_retention_of_no_time_is_refused() {
+    let options = ConfigOptions {
+        result_retention: Some(Duration::ZERO),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval {
+            name: "result_retention"
+        })
+    );
+}
+
+#[test]
 fn no_cap_leaves_the_caps_of_the_config() {
     let caps = rendered(ConfigOptions::default(), Timing::default()).caps;
 

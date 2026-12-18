@@ -421,6 +421,26 @@ pub struct InstancePreferenceOption {
     pub wait: Duration,
 }
 
+impl InstancePreferenceOption {
+    /// The `group_selection` block of the op policy these options describe.
+    fn lines(&self, yaml: &mut String) {
+        push_line(yaml, 4, "group_selection:");
+        push_line(yaml, 6, "prefer_instance_labels:");
+        for (name, value) in &self.labels {
+            push_line(
+                yaml,
+                8,
+                &format!("{}: {}", yaml_string(name), yaml_string(value)),
+            );
+        }
+        push_line(
+            yaml,
+            6,
+            &format!("prefer_instance_wait: {}ms", self.wait.as_millis()),
+        );
+    }
+}
+
 /// What a scenario sets on the config of a cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigOptions {
@@ -479,6 +499,9 @@ pub struct ConfigOptions {
     pub retry_throttled_attempts: u32,
     /// Whether every op that sets none encrypts its payloads at rest.
     pub encrypt_payloads: bool,
+    /// How long the record of a finished call is kept, for every op that sets none, and the cap that allows it.
+    /// Unset leaves the config's own.
+    pub result_retention: Option<Duration>,
 }
 
 impl Default for ConfigOptions {
@@ -508,6 +531,7 @@ impl Default for ConfigOptions {
             retry_throttled: false,
             retry_throttled_attempts: 10,
             encrypt_payloads: false,
+            result_retention: None,
         }
     }
 }
@@ -549,6 +573,11 @@ impl ConfigOptions {
         }
         if self.op_timeout == Some(Duration::ZERO) {
             return Err(OptionsError::ZeroInterval { name: "op_timeout" });
+        }
+        if self.result_retention == Some(Duration::ZERO) {
+            return Err(OptionsError::ZeroInterval {
+                name: "result_retention",
+            });
         }
         if self.attempt_timeout == Some(Duration::ZERO) {
             return Err(OptionsError::ZeroInterval {
@@ -790,10 +819,17 @@ impl ConfigOptions {
     /// The `caps` section, or nothing when no cap is set.
     pub(crate) fn caps_section(&self) -> String {
         let mut yaml = String::new();
-        if self.caps == Caps::default() {
+        if self.caps == Caps::default() && self.result_retention.is_none() {
             return yaml;
         }
         push_line(&mut yaml, 0, "caps:");
+        if let Some(retention) = self.result_retention {
+            push_line(
+                &mut yaml,
+                2,
+                &format!("max_result_retention: {}ms", retention.as_millis()),
+            );
+        }
         if let Some(timeout) = self.caps.max_timeout {
             push_line(
                 &mut yaml,
@@ -823,6 +859,7 @@ impl ConfigOptions {
             && self.wait_for_responder.is_none()
             && self.group_max_in_flight.is_none()
             && self.instance_preference.is_none()
+            && self.result_retention.is_none()
             && !self.retry_throttled
             && !self.encrypt_payloads
         {
@@ -870,24 +907,18 @@ impl ConfigOptions {
         if let Some(limit) = self.group_max_in_flight {
             push_line(&mut yaml, 4, &format!("group_max_in_flight: {limit}"));
         }
+        if let Some(retention) = self.result_retention {
+            push_line(
+                &mut yaml,
+                4,
+                &format!("result_retention: {}ms", retention.as_millis()),
+            );
+        }
         if self.encrypt_payloads {
             push_line(&mut yaml, 4, "encrypt_payloads: true");
         }
         if let Some(preference) = &self.instance_preference {
-            push_line(&mut yaml, 4, "group_selection:");
-            push_line(&mut yaml, 6, "prefer_instance_labels:");
-            for (name, value) in &preference.labels {
-                push_line(
-                    &mut yaml,
-                    8,
-                    &format!("{}: {}", yaml_string(name), yaml_string(value)),
-                );
-            }
-            push_line(
-                &mut yaml,
-                6,
-                &format!("prefer_instance_wait: {}ms", preference.wait.as_millis()),
-            );
+            preference.lines(&mut yaml);
         }
         if let Some(retry) = &self.retry {
             retry.lines(&mut yaml);
