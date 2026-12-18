@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use opentelemetry::trace::{FutureExt as _, TraceContextExt as _};
 use ostrel_backend::types::{ExpiryKind, SweepKind};
+use ostrel_contract_fixtures::example_contract;
+use ostrel_contract_fixtures::forms_contract::Bookings;
 use ostrel_e2e::cluster::{CliRun, Cluster, ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::{
     ADMIN_SUBJECT, ConfigOptions, ControlPrincipal, ControlRole, TOKENS_OUT_OF_REACH_OF_THE_CLOCK,
@@ -22,8 +24,6 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_sdk::OutcomeCode;
 use ostrel_testkit::collector::Collector;
-use ostrel_testkit::example_contract;
-use ostrel_testkit::forms_contract::Bookings;
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ use crate::support::{
     with_contracts,
 };
 use crate::user_support::{user_auth_lines, user_token};
-use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
+use ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET;
 
 const OPERATOR: &str = "e2e-operator";
 const VIEWER: &str = "e2e-viewer";

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_core::armed_waits::{BACKEND_PROBE_LABEL, NODE_LEASE_HEARTBEAT_LABEL, reaper_label};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
@@ -12,7 +13,6 @@ use ostrel_e2e::registration_credits::renewed;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
-use ostrel_testkit::billing_contract::Invoices;
 
 use crate::support::{
     HEARTBEAT_THAT_RENEWS, Test, accepted, cluster_serving_contracts, cluster_with, create_call,

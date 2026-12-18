@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::shipping_contract::pb as shipping;
 use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::label_number;
 use ostrel_sdk::{Client, Completion, Executed, OutcomeCode, RejectReason};
-use ostrel_testkit::shipping_contract::pb as shipping;
 use prost::Message as _;
 
 use crate::support::{Test, cluster_serving_shipping, dispatch_call, failed, route_call, written};

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract::pb as billing;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -12,7 +13,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, GetCallRequest, OutcomeCode as WireCode,
     RejectReason as WireReason,
 };
-use ostrel_testkit::billing_contract::pb as billing;
 use prost::Message as _;
 use tonic::Code;
 

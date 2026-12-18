@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::example_contract::{self, Orders, pb};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
 use ostrel_e2e::descriptors::Contract;
@@ -17,7 +18,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     InvokeClientFrame, Outcome, OutcomeCode as WireCode, invoke_client_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallTimeout, Completion, Executed, OutcomeCode};
-use ostrel_testkit::example_contract::{self, Orders, pb};
 use prost::Message as _;
 
 use crate::support::{

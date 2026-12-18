@@ -9,6 +9,7 @@ use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
+use ostrel_contract_fixtures::example_contract::pb::CreateOrderResponse;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_proto::identifiers::CallId;
@@ -17,7 +18,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     InvokeClientFrame, InvokeServerFrame, invoke_server_frame,
 };
 use ostrel_sdk::Completion;
-use ostrel_testkit::example_contract::pb::CreateOrderResponse;
 use prost::Message as _;
 
 use crate::support::{

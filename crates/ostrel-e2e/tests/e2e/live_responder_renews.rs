@@ -1,8 +1,8 @@
 //! A responder that stays up keeps its registration, and its credits, however far the cluster's clock is moved:
 //! its heartbeat renews the lease on real time, and the lease only ends for a responder that stopped.
 
+use ostrel_contract_fixtures::example_contract::Orders;
 use ostrel_e2e::wait::{GRACE, bounded, until};
-use ostrel_testkit::example_contract::Orders;
 
 use crate::support::{
     LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call, retry_policy, retrying,

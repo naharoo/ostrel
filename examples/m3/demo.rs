@@ -16,14 +16,14 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract;
+use ostrel_contract_fixtures::example_contract::{self, FeedClient, pb};
 use ostrel_core::node_lease::LEASE_TTL;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_sdk::{CallError, Stream};
-use ostrel_testkit::billing_contract;
-use ostrel_testkit::example_contract::{self, FeedClient, pb};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 

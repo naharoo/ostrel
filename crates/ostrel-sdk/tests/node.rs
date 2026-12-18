@@ -4,13 +4,13 @@
 use std::error::Error;
 use std::future::{Future, IntoFuture};
 
-use ostrel_sdk::{Ctx, HandlerError};
-use ostrel_testkit::call_log::CallLog;
-use ostrel_testkit::example_contract::{
+use ostrel_contract_fixtures::example_contract::{
     DESCRIPTOR_SET, Orders, OrdersAmendError, OrdersCancelError, OrdersClient, OrdersCreateError,
     OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError, OrdersTrackError,
     PACKAGE, pb,
 };
+use ostrel_sdk::{Ctx, HandlerError};
+use ostrel_testkit::call_log::CallLog;
 use ostrel_testkit::node::{Node, Responder};
 use ostrel_testkit::stall::{PATIENCE, within};
 

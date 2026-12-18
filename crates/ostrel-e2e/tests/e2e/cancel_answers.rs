@@ -1,5 +1,6 @@
 //! Who may cancel a call by its idempotency key when several clients share a dedup scope.
 
+use ostrel_contract_fixtures::example_contract::Orders;
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::RawError;
@@ -9,7 +10,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, KeySelector,
     OutcomeCode as WireCode, cancel_request,
 };
-use ostrel_testkit::example_contract::Orders;
 use tonic::Code;
 
 use crate::support::{

@@ -12,6 +12,10 @@ use std::time::Duration;
 use futures_core::Stream;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::broadcast_contract::{Notices, pb};
+use ostrel_contract_fixtures::example_contract::{
+    Notices as OrdersNotices, NoticesAnnounceBranch, NoticesClient, pb as orders_pb,
+};
 use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
@@ -31,10 +35,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     invoke_server_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallTimeout, Completion};
-use ostrel_testkit::broadcast_contract::{Notices, pb};
-use ostrel_testkit::example_contract::{
-    Notices as OrdersNotices, NoticesAnnounceBranch, NoticesClient, pb as orders_pb,
-};
 use prost::Message as _;
 
 use crate::support::{

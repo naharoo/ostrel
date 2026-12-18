@@ -1,7 +1,7 @@
 //! `ostrel contract push` as an operator runs it, against the control port of a node.
 
+use ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET;
 use ostrel_e2e::descriptors::Contract;
-use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
 
 use crate::support::{BILLING_PACKAGE, Test, cluster_serving_contracts};
 

@@ -9,6 +9,7 @@
 //! branch of one group is on the node that drops, the others being told by their notices; every handler reads the
 //! cancel's reason.
 
+use ostrel_contract_fixtures::broadcast_contract::Notices;
 use ostrel_e2e::chaos::Chaos;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::interference::Interventions;
@@ -17,7 +18,6 @@ use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 use ostrel_sdk::{CancelReason, Completion, OutcomeCode};
-use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
 use crate::chaos_support::{seed_case, seeded_schedule, until_completed};

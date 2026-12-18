@@ -7,9 +7,9 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 
+use ostrel_contract_fixtures::forms_contract::Bookings;
 use ostrel_e2e::raw_client::RawClient;
 use ostrel_e2e::wait::{GRACE, read_within};
-use ostrel_testkit::forms_contract::Bookings;
 
 use crate::http_support::{
     HoldingResponder, HttpAnswer, JSON, OTHER_CLIENT, OTHER_SECRET, PROTOBUF, Request, SERVED_OPS,

@@ -40,6 +40,7 @@ axum = { workspace = true, features = ["http1", "tokio"] }
 proptest = { workspace = true }
 prost = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "test-util", "time"] }
+ostrel-contract-fixtures = { path = "../ostrel-contract-fixtures" }
 ostrel-testkit = { path = "../ostrel-testkit", features = ["node"] }
 rcgen = { workspace = true }
 tonic = { workspace = true, features = ["router", "server"] }

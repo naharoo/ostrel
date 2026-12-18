@@ -142,7 +142,7 @@ dev_may_depend_on = ["ostrel-testkit"]
 [crates.ostrel-sdk]
 layer = "client"
 may_depend_on = ["ostrel-proto"]
-dev_may_depend_on = ["ostrel-testkit"]
+dev_may_depend_on = ["ostrel-testkit", "ostrel-contract-fixtures"]
 
 [crates.ostrel-codegen]
 layer = "client"
@@ -158,9 +158,14 @@ may_depend_on = [
     "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
     "ostrel-sdk", "ostrel-codegen",
 ]
-dev_may_depend_on = ["ostrel-testkit"]
+dev_may_depend_on = ["ostrel-testkit", "ostrel-contract-fixtures"]
 
 # test support
+
+[crates.ostrel-contract-fixtures]
+layer = "test-support"
+may_depend_on = ["ostrel-proto", "ostrel-sdk", "ostrel-codegen"]
+dev_may_depend_on = []
 
 [crates.ostrel-testkit]
 layer = "test-support"
@@ -169,20 +174,20 @@ may_depend_on = [
     "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
     "ostrel-sdk", "ostrel-codegen", "ostrel",
 ]
-dev_may_depend_on = []
+dev_may_depend_on = ["ostrel-contract-fixtures"]
 
 [crates.ostrel-e2e]
 layer = "test-support"
 may_depend_on = [
     "ostrel-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
     "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
-    "ostrel-sdk", "ostrel-codegen", "ostrel", "ostrel-testkit",
+    "ostrel-sdk", "ostrel-codegen", "ostrel", "ostrel-contract-fixtures",
 ]
-dev_may_depend_on = []
+dev_may_depend_on = ["ostrel-testkit"]
 
 [crates.ostrel-bench]
 layer = "test-support"
-may_depend_on = ["ostrel-proto", "ostrel-sdk", "ostrel-testkit", "ostrel-e2e", "ostrel-backend", "ostrel-backend-redis", "ostrel-core", "ostrel-config"]
+may_depend_on = ["ostrel-proto", "ostrel-sdk", "ostrel-contract-fixtures", "ostrel-e2e", "ostrel-backend", "ostrel-backend-redis", "ostrel-core", "ostrel-config"]
 dev_may_depend_on = []
 
 # tooling

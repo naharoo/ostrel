@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ostrel_contract_fixtures::billing_contract::{self, Invoices};
+use ostrel_contract_fixtures::example_contract;
 use ostrel_e2e::persistence::{OnTheClock, until_answered};
 use ostrel_e2e::waiting_billing::waiting_for_a_responder;
 use ostrel_sdk::{
     Attachment, Call, CallTimeout, Client, Completion, Config, Credentials, Endpoint, Interruption,
 };
-use ostrel_testkit::billing_contract::{self, Invoices};
-use ostrel_testkit::example_contract;
 use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};

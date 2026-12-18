@@ -11,6 +11,7 @@ default-members = [
     "crates/ostrel-backend-redis",
     "crates/ostrel-codegen",
     "crates/ostrel-config",
+    "crates/ostrel-contract-fixtures",
     "crates/ostrel-control",
     "crates/ostrel-core",
     "crates/ostrel-crypto",

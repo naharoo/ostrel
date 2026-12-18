@@ -4,13 +4,13 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{CancelReason, Completion, Executed, OutcomeCode};
-use ostrel_testkit::billing_contract::Invoices;
 use prost::Message as _;
 use prost_types::FileDescriptorSet;
 
@@ -193,7 +193,7 @@ async fn a_call_cancelled_before_a_responder_claims_it_ends_cancelled_with_execu
 
 fn billing_descriptor_set() -> Result<FileDescriptorSet, Box<dyn std::error::Error>> {
     Ok(FileDescriptorSet::decode(
-        ostrel_testkit::billing_contract::DESCRIPTOR_SET,
+        ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET,
     )?)
 }
 

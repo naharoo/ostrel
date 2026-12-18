@@ -7,6 +7,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ostrel_contract_fixtures::broadcast_contract::{self, Notices};
+use ostrel_contract_fixtures::forms_contract::{Bookings, pb};
+use ostrel_contract_fixtures::passport_contract::Passports;
 use ostrel_core::armed_waits::{
     CALL_WATCH_LABEL, HTTP_POLL_LABEL, STREAM_POLL_LABEL, instance_label,
 };
@@ -28,10 +31,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_proto::ostrel::internal::v1::ForwardBlob;
 use ostrel_sdk::{Client, ClientId, Config, Credentials, Endpoint, PrivateKey};
-use ostrel_testkit::broadcast_contract::{self, Notices};
 use ostrel_testkit::fake_kms::{FakeKms, KmsOperation};
-use ostrel_testkit::forms_contract::{Bookings, pb};
-use ostrel_testkit::passport_contract::Passports;
 use prost::Message as _;
 use reqwest::Method;
 use serde_json::json;
@@ -578,7 +578,7 @@ async fn a_request_stream_over_http_delivers_every_item_as_an_event_while_redis_
                     frame: Some(session_client_frame::Frame::Item(SessionItem {
                         r#ref: Some(attempt.clone()),
                         seq: u64::try_from(index)? + 1,
-                        payload: ostrel_testkit::billing_contract::pb::Invoice {
+                        payload: ostrel_contract_fixtures::billing_contract::pb::Invoice {
                             number: marker.to_owned(),
                         }
                         .encode_to_vec(),
@@ -781,11 +781,12 @@ async fn cluster_with_one_inspectable_op() -> Result<Cluster, Box<dyn std::error
         ..options(1)
     })
     .await?;
-    let inspectable =
-        ostrel_e2e::descriptors::Contract::of(ostrel_testkit::billing_contract::DESCRIPTOR_SET)?
-            .with_op_options("Invoices", "Issue", |options| {
-                options.inspectable = Some(true);
-            })?;
+    let inspectable = ostrel_e2e::descriptors::Contract::of(
+        ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET,
+    )?
+    .with_op_options("Invoices", "Issue", |options| {
+        options.inspectable = Some(true);
+    })?;
     let pushed = cluster
         .push_everywhere(0, BILLING_PACKAGE, &inspectable.descriptor_set)
         .await?;
@@ -1434,7 +1435,7 @@ fn marked(number: u8) -> String {
 }
 
 fn invoice_item(number: &str) -> Vec<u8> {
-    ostrel_testkit::billing_contract::pb::Invoice {
+    ostrel_contract_fixtures::billing_contract::pb::Invoice {
         number: number.to_owned(),
     }
     .encode_to_vec()
@@ -2062,7 +2063,7 @@ async fn an_mcp_client_lists_calls_and_can_neither_read_a_payload_nor_push_a_con
     use rmcp::model::CallToolRequestParams;
 
     let rig = crate::ui_rig::Rig::start("").await?;
-    rig.push_what_the_warehouse_serves(ostrel_testkit::billing_contract::DESCRIPTOR_SET)
+    rig.push_what_the_warehouse_serves(ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET)
         .await?;
     let responder = warehouse_of(&rig).await?;
     let caller = rig.caller().await?;
@@ -2205,11 +2206,12 @@ async fn the_ui_reveal_of_a_payload_is_refused_for_an_op_not_inspectable_and_for
     use crate::m7_ui::WAIT;
 
     let rig = crate::ui_rig::Rig::start("").await?;
-    let inspectable =
-        ostrel_e2e::descriptors::Contract::of(ostrel_testkit::billing_contract::DESCRIPTOR_SET)?
-            .with_op_options("Invoices", "Issue", |options| {
-                options.inspectable = Some(true);
-            })?;
+    let inspectable = ostrel_e2e::descriptors::Contract::of(
+        ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET,
+    )?
+    .with_op_options("Invoices", "Issue", |options| {
+        options.inspectable = Some(true);
+    })?;
     rig.push_what_the_warehouse_serves(&inspectable.descriptor_set)
         .await?;
     let _responder = warehouse_of(&rig).await?;

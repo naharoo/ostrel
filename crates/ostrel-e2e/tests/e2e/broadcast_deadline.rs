@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::broadcast_contract::Notices;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -14,7 +15,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, CallState as WireState, Executed as WireExecuted, InvokeClientFrame,
     InvokeServerFrame, OutcomeCode as WireCode,
 };
-use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
 use crate::support::{

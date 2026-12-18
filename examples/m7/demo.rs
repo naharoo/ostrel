@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use ostrel_contract_fixtures::billing_contract::{self, Invoices};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ADMIN_SUBJECT, ClientSpec, ConfigOptions, client_key_pair};
 use ostrel_e2e::dev_node::DevNode;
@@ -42,7 +43,6 @@ use ostrel_sdk::{
     Attachment, Call, CallHandle, CallTimeout, Client, ClientId, Completion, Config, Credentials,
     Endpoint, PrivateKey,
 };
-use ostrel_testkit::billing_contract::{self, Invoices};
 use ostrel_testkit::oidc::{FakeOidcIssuer, OidcClient};
 use prost::Message as _;
 use serde_json::{Value, json};
@@ -135,8 +135,8 @@ async fn started_cluster(
     let cluster = Cluster::start(options).await?;
     for (package, descriptor_set) in [
         (
-            ostrel_testkit::example_contract::PACKAGE,
-            ostrel_testkit::example_contract::DESCRIPTOR_SET.to_vec(),
+            ostrel_contract_fixtures::example_contract::PACKAGE,
+            ostrel_contract_fixtures::example_contract::DESCRIPTOR_SET.to_vec(),
         ),
         (
             BILLING_PACKAGE,

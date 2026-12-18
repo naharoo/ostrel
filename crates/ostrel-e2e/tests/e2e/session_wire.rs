@@ -6,13 +6,13 @@
 use std::error::Error;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, Invocation, OutcomeCode as WireCode,
     Register, ResultAck, session_client_frame, session_server_frame,
 };
 use ostrel_sdk::Completion;
-use ostrel_testkit::billing_contract::Invoices;
 
 use crate::session::{
     Answer, Session, billing_registration, frame, grant_credits, heartbeat_acked, next_frame,

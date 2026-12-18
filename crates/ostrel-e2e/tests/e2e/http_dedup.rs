@@ -5,14 +5,14 @@
 
 use std::error::Error;
 
+use ostrel_contract_fixtures::forms_contract::Bookings;
+use ostrel_contract_fixtures::forms_contract::pb;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, Executed, InvokeClientFrame, InvokeServerFrame, OutcomeCode, invoke_server_frame,
 };
-use ostrel_testkit::forms_contract::Bookings;
-use ostrel_testkit::forms_contract::pb;
 use prost::Message as _;
 
 use crate::admission::header_frame;

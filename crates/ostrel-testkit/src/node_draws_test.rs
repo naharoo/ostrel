@@ -21,13 +21,13 @@ use ostrel_proto::ostrel::Jitter;
 use ostrel_sdk::{Ctx, HandlerError};
 
 use super::*;
-use crate::example_contract::{
+use crate::stall::within;
+use crate::tapped_backend::{Tap, TappedBackend};
+use ostrel_contract_fixtures::example_contract::{
     DESCRIPTOR_SET, OrdersAmendError, OrdersCancelError, OrdersClient, OrdersCreateError,
     OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError, OrdersTrackError,
     PACKAGE, pb,
 };
-use crate::stall::within;
-use crate::tapped_backend::{Tap, TappedBackend};
 
 type TestResult = Result<(), Box<dyn Error>>;
 

@@ -1,10 +1,10 @@
 //! A streaming op whose window holds no item is refused where a contract is pushed, and one that holds an item
 //! is accepted.
 
+use ostrel_contract_fixtures::billing_contract;
 use ostrel_e2e::descriptors::Contract;
 use ostrel_proto::ostrel::StreamOptions;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_testkit::billing_contract;
 
 use crate::support::{BILLING_PACKAGE, Test, cluster_serving_contracts};
 

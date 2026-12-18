@@ -12,6 +12,7 @@ use axum::http::Request as HttpRequest;
 use bytes::Bytes;
 use h2::RecvStream;
 use h2::client::SendRequest;
+use ostrel_contract_fixtures::billing_contract::pb::Invoice;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::identifiers::CallId;
@@ -20,7 +21,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_client_frame, session_server_frame,
 };
 use ostrel_proto::ostrel::{OpOptions, StreamOptions};
-use ostrel_testkit::billing_contract::pb::Invoice;
 use prost::Message as _;
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;

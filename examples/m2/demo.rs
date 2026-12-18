@@ -14,14 +14,14 @@ use std::error::Error;
 use std::path::Path;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract;
+use ostrel_contract_fixtures::example_contract::{self, Orders, pb};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Attachment, Call, CallTimeout, Client, Completion, OutcomeCode};
-use ostrel_testkit::billing_contract;
-use ostrel_testkit::example_contract::{self, Orders, pb};
 use prost::Message as _;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);

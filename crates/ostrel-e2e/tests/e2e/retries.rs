@@ -11,6 +11,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::example_contract::{Orders, pb};
 use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::RetrySpec;
@@ -25,7 +26,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
 };
 use ostrel_sdk::Completion;
-use ostrel_testkit::example_contract::{Orders, pb};
 use prost::Message as _;
 
 use crate::support::{

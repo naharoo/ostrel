@@ -1,6 +1,7 @@
 //! The writes of the Admin API, and what the cancels of parties leave in the audit log, through real nodes on
 //! Redis.
 
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::cluster::{Cluster, ControlAnswer};
 use ostrel_e2e::node_config::CLIENT_ID;
 use ostrel_e2e::wait::{GRACE, bounded, until};
@@ -11,7 +12,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_server_frame,
 };
 use ostrel_sdk::{OutcomeCode, RejectReason};
-use ostrel_testkit::example_contract::{self, Orders};
 use reqwest::Method;
 use serde_json::{Value, json};
 

@@ -10,6 +10,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use ostrel_contract_fixtures::billing_contract::InvoicesHandler;
+use ostrel_contract_fixtures::example_contract::{
+    Feed, FeedChatError, FeedHandler, FeedSyncError, FeedWatchError, Notices, NoticesHandler,
+    Orders, OrdersHandler, pb,
+};
 use ostrel_e2e::file_time::FileTime;
 use ostrel_e2e::gates::Gates;
 use ostrel_e2e::responder_args::{FollowedClock, ResponderArgs};
@@ -18,11 +23,6 @@ use ostrel_e2e::shared_clock::{FileClock, serve_probe};
 use ostrel_e2e::warehouse::Warehouse;
 use ostrel_sdk::{Client, Config, Credentials, Endpoint, Serve, Time};
 use ostrel_sdk::{Ctx, Incoming, Sender};
-use ostrel_testkit::billing_contract::InvoicesHandler;
-use ostrel_testkit::example_contract::{
-    Feed, FeedChatError, FeedHandler, FeedSyncError, FeedWatchError, Notices, NoticesHandler,
-    Orders, OrdersHandler, pb,
-};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
 

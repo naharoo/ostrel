@@ -9,12 +9,12 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_backend::types::{ExpiryKind, SweepKind};
+use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
+use ostrel_contract_fixtures::example_contract::{DESCRIPTOR_SET, PACKAGE};
 use ostrel_sdk::{
     Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
     Time, Wait,
 };
-use ostrel_testkit::billing_contract::{Invoices, pb as billing};
-use ostrel_testkit::example_contract::{DESCRIPTOR_SET, PACKAGE};
 use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;

@@ -6,10 +6,10 @@
 use std::pin::Pin;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::example_contract;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_sdk::time::waits;
 use ostrel_sdk::{CallError, OutcomeCode, Stream as _};
-use ostrel_testkit::example_contract;
 
 use crate::m6_acceptance::{scraped, until_every_node_sampled_after_moving_by_its_interval};
 use crate::support::{Test, cluster_with, retry_policy, retrying};

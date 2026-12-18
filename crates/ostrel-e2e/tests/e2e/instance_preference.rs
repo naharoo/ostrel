@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::shipping_contract::{
+    ShipmentsClient, ShipmentsRouteError, pb as shipping,
+};
 use ostrel_core::armed_waits::SESSION_CLAIM_LABEL;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, InstancePreferenceOption};
@@ -18,7 +21,6 @@ use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::label_number;
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_sdk::{Client, Completion};
-use ostrel_testkit::shipping_contract::{ShipmentsClient, ShipmentsRouteError, pb as shipping};
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_shipping_with, recorded, responder_binary,

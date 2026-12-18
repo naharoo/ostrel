@@ -1,4 +1,4 @@
-use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
+use ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET;
 
 use super::*;
 use crate::descriptors::Contract;

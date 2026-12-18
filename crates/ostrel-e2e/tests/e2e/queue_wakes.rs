@@ -3,11 +3,11 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_testkit::billing_contract::Invoices;
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_with, invoice_of, issue_call, options, until_logged,

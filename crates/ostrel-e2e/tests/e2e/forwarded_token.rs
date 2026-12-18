@@ -2,12 +2,12 @@
 //! the call ends, for an ending that completes and for one that fails. This is also the scenario that carries a
 //! token through the edge, the Backend and a Responder in one run.
 
+use ostrel_contract_fixtures::passport_contract::Passports;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptRef, OutcomeCode as WireCode, SessionClientFrame, session_server_frame,
 };
-use ostrel_testkit::passport_contract::Passports;
 
 use crate::admission::header_frame;
 use crate::session::{Answer, grant_credits, next_frame, open, register};

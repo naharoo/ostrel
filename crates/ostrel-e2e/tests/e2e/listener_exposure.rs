@@ -1,6 +1,7 @@
 //! Acceptance clause 5 of milestone M4: an op not exposed on a listener is `NOT_FOUND` there, and served on
 //! another listener of the same node.
 
+use ostrel_contract_fixtures::passport_contract::Passports;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::{RawClient, call_header};
@@ -8,7 +9,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     Executed as WireExecuted, OutcomeCode as WireCode, RejectReason as WireReason,
     session_server_frame,
 };
-use ostrel_testkit::passport_contract::Passports;
 
 use crate::admission::{header_frame, refused};
 use crate::session::{Answer, grant_credits, next_frame, open, register};
@@ -87,8 +87,8 @@ async fn an_op_not_exposed_on_a_listener_is_not_found_there_and_served_on_anothe
 #[tokio::test(flavor = "multi_thread")]
 async fn an_op_whose_only_exposure_is_a_label_no_listener_of_a_node_serves_is_not_found_there_and_reachable_where_one_does()
 -> Test {
+    use ostrel_contract_fixtures::example_contract::{self, Orders};
     use ostrel_e2e::descriptors::Contract;
-    use ostrel_testkit::example_contract::{self, Orders};
 
     let mut options = crate::support::on_a_manual_clock(1);
     options.extra.listener_expose = vec!["internal".to_owned(), "private".to_owned()];

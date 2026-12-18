@@ -4,6 +4,7 @@
 use ostrel_backend::types::ExpiryKind;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
 use ostrel_e2e::metrics;
@@ -15,7 +16,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     GrantInvocations, InvokeClientFrame, TraceContext, invoke_client_frame, session_client_frame,
     session_server_frame,
 };
-use ostrel_testkit::billing_contract::{Invoices, pb as billing};
 use ostrel_testkit::collector::Collector;
 use prost::Message as _;
 use serde_json::Value;
@@ -253,7 +253,7 @@ async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_s
 
     let posting = Request::post(&format!(
         "{url}/v1/ops/{}",
-        ostrel_testkit::forms_contract::Bookings::HOLD
+        ostrel_contract_fixtures::forms_contract::Bookings::HOLD
     ))
     .bearer(&token)
     .header("traceparent", &format!("00-{TRACE_ID}-{CALLER_SPAN}-01"))
@@ -314,7 +314,7 @@ async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_s
         assert_eq!(line["trace_id"], TRACE_ID, "{line}");
         assert_eq!(
             line["op"],
-            ostrel_testkit::forms_contract::Bookings::HOLD,
+            ostrel_contract_fixtures::forms_contract::Bookings::HOLD,
             "{line}"
         );
         assert_eq!(line["client_id"], "e2e-client", "{line}");

@@ -2673,6 +2673,7 @@ dependencies = [
  "ostrel-backend-redis",
  "ostrel-codegen",
  "ostrel-config",
+ "ostrel-contract-fixtures",
  "ostrel-control",
  "ostrel-core",
  "ostrel-crypto",
@@ -2790,11 +2791,11 @@ dependencies = [
  "ostrel-backend",
  "ostrel-backend-redis",
  "ostrel-config",
+ "ostrel-contract-fixtures",
  "ostrel-core",
  "ostrel-e2e",
  "ostrel-proto",
  "ostrel-sdk",
- "ostrel-testkit",
  "prost",
  "reqwest",
  "serde_json",
@@ -2827,6 +2828,21 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "ostrel-contract-fixtures"
+version = "0.1.0"
+dependencies = [
+ "ostrel-codegen",
+ "ostrel-proto",
+ "ostrel-sdk",
+ "prost",
+ "prost-build",
+ "prost-types",
+ "protox",
+ "tokio",
+ "tonic",
 ]
 
 [[package]]
@@ -2928,6 +2944,7 @@ dependencies = [
  "ostrel-backend-memory",
  "ostrel-backend-redis",
  "ostrel-config",
+ "ostrel-contract-fixtures",
  "ostrel-core",
  "ostrel-crypto",
  "ostrel-proto",
@@ -3050,6 +3067,7 @@ dependencies = [
  "hyper-util",
  "opentelemetry",
  "opentelemetry_sdk",
+ "ostrel-contract-fixtures",
  "ostrel-proto",
  "ostrel-testkit",
  "proptest",
@@ -3083,17 +3101,15 @@ dependencies = [
  "opentelemetry-proto",
  "ostrel",
  "ostrel-backend",
- "ostrel-codegen",
  "ostrel-config",
+ "ostrel-contract-fixtures",
  "ostrel-core",
  "ostrel-crypto",
  "ostrel-proto",
  "ostrel-registry",
  "ostrel-sdk",
  "prost",
- "prost-build",
  "prost-types",
- "protox",
  "reqwest",
  "ring",
  "serde_json",

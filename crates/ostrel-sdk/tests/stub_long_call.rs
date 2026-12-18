@@ -7,6 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
+use ostrel_contract_fixtures::example_contract::{
+    OrdersClient, OrdersCreateAttachment, OrdersCreateError, OrdersCreateHandle,
+    OrdersMoveAttachment, pb,
+};
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
     Accepted, AppError, AttachClientFrame, AttachHeader, CallHeader, CallState, CallStatus,
@@ -18,10 +22,6 @@ use ostrel_sdk::identifiers::CallId;
 use ostrel_sdk::{
     CallError, CancelError, Client, ClientId, ClientSecret, Config, Credentials,
     Executed as SdkExecuted, Interruption, OutcomeCode as SdkOutcomeCode, ProtocolViolation,
-};
-use ostrel_testkit::example_contract::{
-    OrdersClient, OrdersCreateAttachment, OrdersCreateError, OrdersCreateHandle,
-    OrdersMoveAttachment, pb,
 };
 use ostrel_testkit::stall::{PATIENCE, within};
 use prost::Message as _;

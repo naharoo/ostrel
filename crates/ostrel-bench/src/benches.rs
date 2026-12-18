@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ticks_per_second;
+use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::config_options::RetrySpec;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::Jitter;
 use ostrel_sdk::{Attachment, Call, CallTimeout, Client, Completion};
-use ostrel_testkit::billing_contract::{Invoices, pb as billing};
-use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;

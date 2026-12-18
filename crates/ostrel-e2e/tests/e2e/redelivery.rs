@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::example_contract::{Orders, pb};
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded};
@@ -11,7 +12,6 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 use ostrel_sdk::Completion;
-use ostrel_testkit::example_contract::{Orders, pb};
 use prost::Message as _;
 
 use crate::support::{

@@ -3,6 +3,7 @@
 
 use std::error::Error;
 
+use ostrel_contract_fixtures::forms_contract::{self, Bookings, pb};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
 use ostrel_e2e::descriptors::Contract;
@@ -13,7 +14,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     AppError, AttemptRef, Invocation, Register, Result as WireResult, SessionClientFrame,
     result as wire_result, session_client_frame, session_server_frame,
 };
-use ostrel_testkit::forms_contract::{self, Bookings, pb};
 use prost::Message as _;
 
 use crate::session::{Answer, Session, frame, grant_credits, next_frame, open, register};

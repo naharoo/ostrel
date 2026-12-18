@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract::pb as billing;
+use ostrel_contract_fixtures::example_contract::Orders;
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
 use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_e2e::raw_client::RawError;
@@ -16,8 +18,6 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_sdk::{
     CallState, CancelReason, Completion, Executed, OutcomeCode, RpcCode, RpcFailed, StatusRead,
 };
-use ostrel_testkit::billing_contract::pb as billing;
-use ostrel_testkit::example_contract::Orders;
 use prost::Message as _;
 use tonic::Code;
 
@@ -716,8 +716,10 @@ async fn the_sdk_cannot_cancel_by_key_the_call_of_another_client_and_that_call_r
         return Err(format!("the call ended {ended:?}").into());
     };
     assert_eq!(
-        ostrel_testkit::example_contract::pb::CreateOrderResponse::decode(payload.as_slice())?
-            .order_id,
+        ostrel_contract_fixtures::example_contract::pb::CreateOrderResponse::decode(
+            payload.as_slice()
+        )?
+        .order_id,
         order
     );
     responder.exactly(&format!("started {order}"), 1).await?;

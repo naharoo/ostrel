@@ -7,6 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ThreadStat;
+use ostrel_contract_fixtures::{billing_contract, example_contract};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::dev_node::DevNode;
@@ -17,7 +18,6 @@ use ostrel_e2e::responder_args::ResponderArgs;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
 use ostrel_sdk::{Client, ClientId, ClientSecret, Config, Credentials, Endpoint};
-use ostrel_testkit::{billing_contract, example_contract};
 use serde_json::json;
 
 use ostrel_bench::affinity;

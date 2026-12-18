@@ -3,9 +3,9 @@
 //! when the stream's Session or node is lost. What the responder's handlers do is read from the events the
 //! responder process says, never from time.
 
+use ostrel_contract_fixtures::example_contract::{Feed, FeedClient, pb};
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_sdk::{CallError, OutcomeCode, Stream};
-use ostrel_testkit::example_contract::{Feed, FeedClient, pb};
 
 use std::time::Duration;
 
@@ -179,14 +179,16 @@ struct Oversizing {
     told: tokio::sync::mpsc::UnboundedSender<String>,
 }
 
-impl ostrel_testkit::example_contract::FeedHandler for Oversizing {
+impl ostrel_contract_fixtures::example_contract::FeedHandler for Oversizing {
     async fn watch(
         &self,
         _ctx: ostrel_sdk::Ctx,
         _request: pb::CancelOrderRequest,
         out: ostrel_sdk::Sender<pb::OrderEvent>,
-    ) -> Result<(), ostrel_sdk::HandlerError<ostrel_testkit::example_contract::FeedWatchError>>
-    {
+    ) -> Result<
+        (),
+        ostrel_sdk::HandlerError<ostrel_contract_fixtures::example_contract::FeedWatchError>,
+    > {
         let big = pb::OrderEvent {
             order_id: "order".to_owned(),
             status: "x".repeat(1024 * 1024),
@@ -205,8 +207,10 @@ impl ostrel_testkit::example_contract::FeedHandler for Oversizing {
         &self,
         _ctx: ostrel_sdk::Ctx,
         _items: ostrel_sdk::Incoming<pb::OrderEvent>,
-    ) -> Result<pb::Digest, ostrel_sdk::HandlerError<ostrel_testkit::example_contract::FeedSyncError>>
-    {
+    ) -> Result<
+        pb::Digest,
+        ostrel_sdk::HandlerError<ostrel_contract_fixtures::example_contract::FeedSyncError>,
+    > {
         Ok(pb::Digest { events: 0 })
     }
 
@@ -219,7 +223,10 @@ impl ostrel_testkit::example_contract::FeedHandler for Oversizing {
         _ctx: ostrel_sdk::Ctx,
         _items: ostrel_sdk::Incoming<pb::OrderEvent>,
         _out: ostrel_sdk::Sender<pb::OrderEvent>,
-    ) -> Result<(), ostrel_sdk::HandlerError<ostrel_testkit::example_contract::FeedChatError>> {
+    ) -> Result<
+        (),
+        ostrel_sdk::HandlerError<ostrel_contract_fixtures::example_contract::FeedChatError>,
+    > {
         Ok(())
     }
 }
@@ -227,7 +234,7 @@ impl ostrel_testkit::example_contract::FeedHandler for Oversizing {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rust_responder_is_refused_an_item_over_the_largest_the_op_allows_by_its_own_sdk_and_the_call_goes_on()
 -> Test {
-    use ostrel_testkit::example_contract::FeedHandler as _;
+    use ostrel_contract_fixtures::example_contract::FeedHandler as _;
     let cluster = cluster_serving_contracts(2).await?;
     let serving_client = cluster.client(1).await?;
     let (told, mut hears) = tokio::sync::mpsc::unbounded_channel();
