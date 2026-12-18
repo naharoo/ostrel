@@ -49,6 +49,8 @@ pub(crate) struct Web<'a> {
     pub(crate) body_limit: Option<&'a str>,
     /// Whether the cluster registers [`OTHER_CLIENT`] and lets only the usual client call.
     pub(crate) denying_others: bool,
+    /// `http.max_event_streams_per_user` of the listener, if the scenario sets one.
+    pub(crate) event_stream_cap: Option<u32>,
 }
 
 impl<'a> Web<'a> {
@@ -61,6 +63,7 @@ impl<'a> Web<'a> {
             sync_wait: SHORT_SYNC_WAIT,
             body_limit: None,
             denying_others: false,
+            event_stream_cap: None,
         }
     }
 
@@ -88,6 +91,13 @@ impl<'a> Web<'a> {
         }
     }
 
+    pub(crate) fn capping_event_streams_to(self, cap: u32) -> Self {
+        Self {
+            event_stream_cap: Some(cap),
+            ..self
+        }
+    }
+
     pub(crate) fn limiting_bodies_to(self, body_limit: &'a str) -> Self {
         Self {
             body_limit: Some(body_limit),
@@ -100,13 +110,16 @@ pub(crate) fn http_listener(web: &Web<'_>) -> String {
     let limit = web.body_limit.map_or_else(String::new, |limit| {
         format!("\n      max_body_bytes: {limit}")
     });
+    let cap = web.event_stream_cap.map_or_else(String::new, |cap| {
+        format!("\n      max_event_streams_per_user: {cap}")
+    });
     let cors = if web.cors {
         format!("\n      cors:\n        allowed_origins: [\"{SITE}\"]\n        max_age: 10m")
     } else {
         String::new()
     };
     format!(
-        "  - name: {WEB}\n    kind: http\n    bind: 127.0.0.1:0\n    require_client_auth: {}\n    http:\n      max_sync_wait: {}{limit}{cors}",
+        "  - name: {WEB}\n    kind: http\n    bind: 127.0.0.1:0\n    require_client_auth: {}\n    http:\n      max_sync_wait: {}{limit}{cap}{cors}",
         web.require_client_auth, web.sync_wait
     )
 }

@@ -76,6 +76,7 @@ mod m7_roles;
 mod m7_ui;
 mod m8_connection_break;
 mod m8_failover;
+mod m8_http_edge;
 mod m8_waiter_bound;
 mod mcp_client;
 mod observability;
