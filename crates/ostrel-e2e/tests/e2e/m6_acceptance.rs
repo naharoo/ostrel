@@ -1974,7 +1974,7 @@ fn refusal(answer: Result<ostrel_sdk::Attachment, ostrel_sdk::Failure>) -> Optio
 }
 
 /// How a probe of `node` was answered: nothing for an answer that is no refusal, and the answer of a refusal.
-async fn probed(
+pub(crate) async fn probed(
     cluster: &Cluster,
     clients: &[ostrel_sdk::Client],
     node: usize,

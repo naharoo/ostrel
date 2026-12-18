@@ -1,6 +1,6 @@
 # 0623. A read a party waits on is made once more when it failed
 
-- Status: Accepted. Amends [0552](0552-a-nodes-connection-to-a-replaced-primary-fails-once-per-pool-slot-a-result-reported-into-a-failover-is-delivered-again-at-the-next-heartbeat-and-a-partys-window-is-the-outage.md)
+- Status: Accepted. Amends [0552](0552-a-nodes-connection-to-a-replaced-primary-fails-once-per-pool-slot-a-result-reported-into-a-failover-is-delivered-again-at-the-next-heartbeat-and-a-partys-window-is-the-outage.md). Amended by [0781](0781-a-party-may-be-refused-once-for-a-slot-of-the-pool-a-failover-left-dead-and-zero-refusals-is-not-promised.md)
 - Date: 2026-12-17
 
 ## Context
