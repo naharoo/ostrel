@@ -18,7 +18,8 @@ pub enum Throttled<'a> {
     Client(&'a str),
 }
 
-/// What a node does with each throttled request.
+/// What a node does with each throttled request of the token endpoint. It runs on the thread of the request, so it
+/// must be fast and must not panic.
 pub type ThrottleObserver = std::sync::Arc<dyn Fn(Throttled<'_>) + Send + Sync>;
 
 /// The node-local rate limits of the token endpoint, shared by every listener and the control port of a node: one
@@ -69,9 +70,10 @@ impl TokenEndpointLimits {
             .inspect_err(|_limited| self.told(Throttled::Source))
     }
 
-    /// Admits a refusal sent from `source` to the control port, which shares the limit of the token endpoint.
+    /// Admits a refusal sent from `source` to the control port, which spends the same limit of the source as the
+    /// token endpoint but has no token endpoint to throttle: what it refuses is never told to the observer.
     pub fn admit_control_source(&self, source: IpAddr, now: SystemTime) -> Result<(), RateLimited> {
-        self.admit_source(source, now)
+        self.per_source.admit(&source.to_canonical(), now)
     }
 
     pub(crate) fn admit_client(&self, client_id: &str, now: SystemTime) -> Result<(), RateLimited> {
