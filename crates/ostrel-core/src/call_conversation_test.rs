@@ -1101,9 +1101,6 @@ async fn a_call_that_ends_by_its_poll_is_answered_while_its_watch_is_still_openi
             Waiting::Poll {
                 after: Duration::from_secs(5),
             },
-            Waiting::Poll {
-                after: Duration::from_secs(5),
-            },
             Waiting::Answered(finished(Vec::new())),
         ],
         &reads,
@@ -1138,7 +1135,6 @@ async fn a_watch_that_opens_late_reads_the_call_again_the_moment_it_opens() {
     calls.poll = polling_at(
         vec![
             Waiting::Poll { after: LONG },
-            Waiting::Poll { after: LONG },
             Waiting::Answered(finished(Vec::new())),
         ],
         &reads,
@@ -1163,10 +1159,51 @@ async fn a_watch_that_opens_late_reads_the_call_again_the_moment_it_opens() {
     .await;
 
     assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
-    assert_eq!(reads.lock().unwrap().len(), 3);
+    assert_eq!(reads.lock().unwrap().len(), 2);
     assert_eq!(
         started.elapsed(),
         Duration::from_secs(2),
         "the change between the first read and the open watch is read when the watch opens"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_opens_late_forwards_the_stream_of_the_call_the_moment_it_opens() {
+    let call_id = CallId::generate();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll = polling_at(
+        vec![
+            Waiting::Poll { after: LONG },
+            Waiting::Answered(finished(Vec::new())),
+        ],
+        &reads,
+    );
+    calls.watch = Arc::new(|call_id| {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            CallWatch::unwatched(call_id)
+        })
+    });
+    let (mut link, events) = Link::new();
+    link.streaming = true;
+    let started = tokio::time::Instant::now();
+
+    converse_every(
+        LONG * 2,
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
+    assert_eq!(
+        link.forwarded,
+        vec![Cause::Woken, Cause::Woken],
+        "an item written before the subscription was open is forwarded when it opens, as no wake will tell of it"
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
 }
