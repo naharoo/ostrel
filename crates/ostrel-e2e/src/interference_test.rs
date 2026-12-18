@@ -835,3 +835,44 @@ fn releasing_the_pauses_tells_the_probe_of_the_launch_and_no_other_probe() {
         (1, 0)
     );
 }
+
+#[test]
+fn releasing_one_pause_ends_that_pause_alone_and_the_call_that_follows_it_is_paused_by_the_next_one() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    let first = scenario.pause_next(LAUNCH, "cancel").expect("armed");
+    let second = scenario.pause_next(LAUNCH, "cancel").expect("armed");
+    assert_eq!(node.pauses("cancel"), Some("cancel 1".to_owned()));
+
+    scenario.release_pause(LAUNCH, &first).expect("released");
+
+    assert!(!node.still_paused("cancel 1"), "the first pause ended");
+    assert!(node.still_paused("cancel 2"), "the second still holds");
+    assert_eq!(node.pauses("cancel"), Some("cancel 2".to_owned()));
+    assert_eq!(second, "paused cancel 2");
+    assert_eq!(
+        std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
+        "pause-next cancel 2\n"
+    );
+}
+
+#[test]
+fn releasing_a_pause_that_was_never_armed_changes_nothing_and_a_line_that_names_no_pause_is_refused() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    scenario.pause_next(LAUNCH, "cancel").expect("armed");
+
+    scenario
+        .release_pause(LAUNCH, "paused cancel 9")
+        .expect("a pause that is not armed has nothing to release");
+    let refused = scenario
+        .release_pause(LAUNCH, "held cancel 1")
+        .expect_err("a hold is no pause");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
+        "pause-next cancel 1\n"
+    );
+}
