@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 
 use std::future::Future;
 use std::pin::pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use super::*;
@@ -65,14 +66,15 @@ async fn a_change_to_channels_of_both_connections_waits_for_each_and_holds_both(
     let turns = Turns::new(TWO);
     let on_second = turns.of_channels(&[name_on(1, 1)]).await;
 
-    let mut both = pin!(turns.of_channels(&[name_on(0, 2), name_on(1, 3)]));
+    let named = [name_on(0, 2), name_on(1, 3)];
+    let mut both = pin!(turns.of_channels(&named));
     assert!(
         both.as_mut().now_or_never().is_none(),
         "it waits for connection 1"
     );
     assert!(
-        turns.of_channels(&[name_on(0, 4)]).now_or_never().is_some(),
-        "connection 0 is not held while it waits, so a change to it only does not wait behind it"
+        turns.of_channels(&[name_on(0, 4)]).now_or_never().is_none(),
+        "it holds the turn of connection 0 it has while it waits for connection 1: taking them in order is what keeps two changes from waiting for each other"
     );
     drop(on_second);
     let held = both.await;
@@ -90,9 +92,9 @@ async fn a_change_to_channels_of_both_connections_waits_for_each_and_holds_both(
 
 #[tokio::test]
 async fn changes_that_name_the_connections_in_opposite_orders_do_not_wait_for_each_other_forever() {
-    let turns = std::sync::Arc::new(Turns::new(TWO));
+    let turns = Arc::new(Turns::new(TWO));
     let one = {
-        let turns = std::sync::Arc::clone(&turns);
+        let turns = Arc::clone(&turns);
         tokio::spawn(async move {
             for round in 0..200 {
                 let _held = turns
@@ -103,7 +105,7 @@ async fn changes_that_name_the_connections_in_opposite_orders_do_not_wait_for_ea
         })
     };
     let other = {
-        let turns = std::sync::Arc::clone(&turns);
+        let turns = Arc::clone(&turns);
         tokio::spawn(async move {
             for round in 0..200 {
                 let _held = turns
