@@ -2842,7 +2842,6 @@ dependencies = [
  "prost-types",
  "protox",
  "tokio",
- "tonic",
 ]
 
 [[package]]
