@@ -6,6 +6,7 @@ pub mod authentication;
 pub mod caller;
 pub mod caller_options;
 pub mod custom_metadata;
+pub mod field_bounds;
 pub mod idempotency_key;
 mod joined_call;
 pub mod op_expressions;

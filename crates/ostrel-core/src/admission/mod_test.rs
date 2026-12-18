@@ -400,6 +400,23 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             Vec::new(),
         ),
         (
+            "a trace context over its bound",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.trace.baggage =
+                    "b".repeat(ostrel_proto::frame_bounds::MAX_TRACE_CONTEXT_BYTES);
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                &format!(
+                    "the trace context is {} bytes, over the limit of {} bytes",
+                    ostrel_proto::frame_bounds::MAX_TRACE_CONTEXT_BYTES,
+                    ostrel_proto::frame_bounds::MAX_TRACE_CONTEXT_BYTES
+                ),
+            ),
+            Vec::new(),
+        ),
+        (
             "a caller the op's rule denies",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.op = "acme.orders.v1.Orders/Bulk".to_owned();
