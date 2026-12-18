@@ -258,6 +258,17 @@ fn rejects_zero_connection_limits() {
 }
 
 #[test]
+fn rejects_a_listener_that_lets_a_user_hold_no_stream() {
+    let mut config = valid_config();
+    config.listeners[0].max_streams_per_user = 0;
+    assert_eq!(
+        violations(&config),
+        [("listeners[0].max_streams_per_user", ViolationKind::NotPositive)]
+            .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+#[test]
 fn rejects_zero_sse_keepalive_interval() {
     let http = HttpListenerConfig {
         sse_keepalive_interval: ConfigDuration::ZERO,

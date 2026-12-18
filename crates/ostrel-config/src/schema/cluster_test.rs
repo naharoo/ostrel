@@ -144,7 +144,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_listener_lines("    bogus: 1\n"),
-            "unknown field `bogus`, expected one of name, kind, bind, tls, expose, require_client_auth, accept_user_auth, serve_oauth, max_connections, max_concurrent_streams_per_connection, keepalive, trusted_proxies, max_message_bytes, http",
+            "unknown field `bogus`, expected one of name, kind, bind, tls, expose, require_client_auth, accept_user_auth, serve_oauth, max_connections, max_concurrent_streams_per_connection, max_streams_per_user, keepalive, trusted_proxies, max_message_bytes, http",
         ),
         (
             with_listener_lines(
