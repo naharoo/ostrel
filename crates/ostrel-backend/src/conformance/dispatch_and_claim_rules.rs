@@ -387,6 +387,24 @@ pub async fn f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_wha
             "which left the call as it was"
         );
     }
+
+    let leaving = responder(backend, "s5", "leaving", std::slice::from_ref(&placing), 5).await?;
+    backend.deregister(&leaving.reg_id).await?;
+    let after = admitted(backend, &placing).await?;
+    let (transition, because) = only_dispatched(
+        backend
+            .dispatch_and_claim(
+                &after.call_id,
+                dispatch_to(&group(GROUP_NAME), after.deadline),
+                local_claim(&leaving, "claim-gone"),
+            )
+            .await?,
+    )?;
+    assert!(
+        is_applied_from(&transition, CallState::Admitted),
+        "a registration the Backend no longer holds cannot be checked: the call is dispatched as it is: {transition:?}"
+    );
+    assert_eq!(because, NotClaimed::RegistrationNotLive);
     Ok(())
 }
 

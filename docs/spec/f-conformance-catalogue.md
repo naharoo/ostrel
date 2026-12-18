@@ -296,7 +296,7 @@ F445 an older invocation that is held back by preferred labels the registration 
 
 F446 a call whose queue expiry has come is only dispatched, answered `QueueExpired`, and left queued for its `Queue` reaper, which a claim does not take it from; one microsecond before its expiry it is claimed.
 
-F447 a group or an op the registration does not have is `Invalid` and writes nothing whatever the call or the registration is in: a waiting call, a registration held by another Session, a registration whose lease has ended.
+F447 a group or an op the registration does not have is `Invalid` and writes nothing whatever the call or the registration is in: a waiting, queued, running or completed call, a registration held by another Session, a registration the Backend still holds whose lease has ended. A registration the Backend no longer holds (deregistered, or past the point where the Backend drops it) cannot be checked: the call is dispatched as it is and answered `RegistrationNotLive`.
 
 F448 a claim id used by `claim_invocations` is a `Conflict` for `dispatch_and_claim`, and one used by `dispatch_and_claim` is a `Conflict` for `claim_invocations`; neither writes anything.
 
