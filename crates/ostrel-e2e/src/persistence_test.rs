@@ -50,7 +50,7 @@ async fn an_attempt_that_answers_is_made_once_and_never_paused_for() {
     let patience = Attempts::allowing(5);
     let made = Cell::new(0);
 
-    let answer = until_answered(&patience, refused_then_answering(0, &made)).await;
+    let answer = until_answered(&patience, |_refusal| true, refused_then_answering(0, &made)).await;
 
     assert_eq!(answer, Ok("answered"));
     assert_eq!((made.get(), patience.paused.get()), (1, 0));
@@ -61,7 +61,7 @@ async fn refusals_are_outlasted_one_pause_each_until_it_answers() {
     let patience = Attempts::allowing(5);
     let made = Cell::new(0);
 
-    let answer = until_answered(&patience, refused_then_answering(3, &made)).await;
+    let answer = until_answered(&patience, |_refusal| true, refused_then_answering(3, &made)).await;
 
     assert_eq!(answer, Ok("answered"));
     assert_eq!((made.get(), patience.paused.get()), (4, 3));
@@ -72,7 +72,7 @@ async fn spent_patience_returns_the_last_refusal_not_the_first() {
     let patience = Attempts::allowing(3);
     let made = Cell::new(0);
 
-    let answer = until_answered(&patience, refused_then_answering(100, &made)).await;
+    let answer = until_answered(&patience, |_refusal| true, refused_then_answering(100, &made)).await;
 
     assert_eq!(answer, Err("refused 3".to_owned()));
     assert_eq!((made.get(), patience.paused.get()), (3, 2));
@@ -83,7 +83,7 @@ async fn an_answer_on_the_last_attempt_the_patience_allows_is_returned() {
     let patience = Attempts::allowing(3);
     let made = Cell::new(0);
 
-    let answer = until_answered(&patience, refused_then_answering(2, &made)).await;
+    let answer = until_answered(&patience, |_refusal| true, refused_then_answering(2, &made)).await;
 
     assert_eq!(answer, Ok("answered"));
     assert_eq!(made.get(), 3);
@@ -109,4 +109,34 @@ async fn the_clock_patience_pauses_for_the_time_between_attempts() {
     patience.pause().await;
 
     assert_eq!(Instant::now() - before, Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn a_refusal_the_wait_does_not_outlast_is_returned_at_once_without_a_pause() {
+    let patience = Attempts::allowing(5);
+    let made = Cell::new(0);
+
+    let answer = until_answered(
+        &patience,
+        |refusal: &String| refusal != "refused 2",
+        refused_then_answering(100, &made),
+    )
+    .await;
+
+    assert_eq!(answer, Err("refused 2".to_owned()));
+    assert_eq!(
+        (made.get(), patience.paused.get()),
+        (2, 1),
+        "the first refusal was outlasted, the second was returned where it came"
+    );
+}
+
+#[test]
+fn only_the_refusals_a_cluster_that_is_coming_up_gives_are_outlasted() {
+    let outlasted: Vec<u16> = [200, 400, 401, 403, 404, 409, 422, 429, 500, 502, 503, 504]
+        .into_iter()
+        .filter(|status| warm_up_refusal(*status))
+        .collect();
+
+    assert_eq!(outlasted, [401, 502, 503, 504]);
 }
