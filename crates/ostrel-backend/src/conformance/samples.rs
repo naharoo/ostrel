@@ -226,6 +226,17 @@ pub(crate) fn claim_request(registration: &Registration, claim_id: &str, max: u3
     }
 }
 
+/// The claim `dispatch_and_claim` makes for `registration` by its own Session and node.
+pub(crate) fn local_claim(registration: &Registration, claim_id: &str) -> LocalClaim {
+    LocalClaim {
+        claim_id: parse::<ClaimId>(claim_id),
+        reg_id: registration.reg_id,
+        session_id: registration.session_id.clone(),
+        node_id: registration.node_id,
+        lease_ttl: ATTEMPT_LEASE_TTL,
+    }
+}
+
 /// The report id whose number is `number`, which is not zero.
 #[expect(
     clippy::expect_used,

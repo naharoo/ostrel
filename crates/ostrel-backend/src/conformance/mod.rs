@@ -25,6 +25,7 @@ mod deadline_pending;
 mod dedup;
 mod deks;
 mod dispatch;
+mod dispatch_and_claim;
 mod dispatch_span_ids;
 mod event_stream;
 mod events;
@@ -470,6 +471,20 @@ pub use deadline_pending::{
     f303_a_result_the_stopping_attempt_produces_after_the_call_deadline_wins_over_the_end_of_another_attempt,
     f308_a_cancel_before_the_call_deadline_keeps_the_pending_end_of_another_attempt_and_the_deadline_applied_after_it_decides,
     f309_a_cancel_one_microsecond_before_the_call_deadline_leaves_the_end_of_the_stopping_attempt_to_complete_the_call_with_the_end_of_another_attempt,
+};
+pub use dispatch_and_claim::{
+    f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave,
+    f433_dispatch_and_claim_uses_one_credit_and_wakes_nobody_with_a_queue_notification,
+    f434_dispatch_and_claim_is_idempotent_by_its_claim_id,
+    f435_a_call_that_is_not_admitted_is_only_dispatched,
+    f436_a_registration_that_is_not_live_for_the_session_is_not_claimed_for,
+    f437_a_registration_without_a_free_credit_is_not_claimed_for,
+    f438_a_group_at_its_limit_is_not_claimed_for,
+    f439_a_call_does_not_jump_an_older_invocation_the_registration_may_claim,
+    f440_an_older_invocation_the_registration_may_not_claim_does_not_hold_the_step,
+    f441_a_call_the_registration_is_kept_from_is_only_dispatched,
+    f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing,
+    f443_parallel_steps_for_one_group_hold_its_limit_exactly,
 };
 pub use dispatch_span_ids::{
     f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_group_queue_and_the_unassigned_queue,
@@ -1071,6 +1086,18 @@ macro_rules! run_conformance {
             f429_members_split_each_groups_registrations_and_credits_into_those_of_the_asking_node_and_the_total,
             f430_a_node_with_no_registration_of_an_op_has_an_empty_slice_in_every_group,
             f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_and_the_lease_of_its_registrations,
+            f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave,
+            f433_dispatch_and_claim_uses_one_credit_and_wakes_nobody_with_a_queue_notification,
+            f434_dispatch_and_claim_is_idempotent_by_its_claim_id,
+            f435_a_call_that_is_not_admitted_is_only_dispatched,
+            f436_a_registration_that_is_not_live_for_the_session_is_not_claimed_for,
+            f437_a_registration_without_a_free_credit_is_not_claimed_for,
+            f438_a_group_at_its_limit_is_not_claimed_for,
+            f439_a_call_does_not_jump_an_older_invocation_the_registration_may_claim,
+            f440_an_older_invocation_the_registration_may_not_claim_does_not_hold_the_step,
+            f441_a_call_the_registration_is_kept_from_is_only_dispatched,
+            f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing,
+            f443_parallel_steps_for_one_group_hold_its_limit_exactly,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

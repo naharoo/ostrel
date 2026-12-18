@@ -265,3 +265,27 @@ F429 `members` splits each group's registrations and credits into those of the a
 F430 a node with no registration of an op has an empty slice in every group: a node whose registrations serve another op, and a node that registered nothing, are answered the totals and a zero slice, never an error.
 
 F431 a node's slice follows the renewal, the re-binding, the removal and the lease of its registrations: a renewal replaces the credits the slice sums, a registration re-bound to another node leaves one slice and enters the other, a removed one leaves, and one whose lease ended is in no slice.
+
+F432 `dispatch_and_claim` leaves what a `dispatch` and a `claim_invocations` leave: the call `RUNNING` in one step with the attempt, its lease, its timers and the dispatch record a two-step twin has, no `Dispatch` or `Queue` entry, and the answer says the call went from `ADMITTED` to `RUNNING`.
+
+F433 `dispatch_and_claim` uses one credit of the registration and publishes no `Enqueued` on the queue's channel, only `CallChanged` `RUNNING` on the call's.
+
+F434 `dispatch_and_claim` is idempotent by its claim id within the replay window: a repeat returns the same invocation as found made already and uses no second credit, and a claim id reused for another registration or another call is a conflict that writes nothing.
+
+F435 a call that is not `ADMITTED` is only dispatched: a waiting call is queued as `dispatch` queues it and the answer says `CallNotAdmitted`, and a call that is unknown or queued already is stale.
+
+F436 a registration that is not live for the Session named is not claimed for: an unknown one, one held by another Session, a removed one and one whose lease has ended each leave the call queued by a plain dispatch, answered `RegistrationNotLive`.
+
+F437 a registration without a free credit is not claimed for: none advertised, or the advertised one used by an earlier step, leaves the call queued and answered `NoCredits`.
+
+F438 a group at its `group_max_in_flight` is not claimed for: the call is queued and answered `GroupAtLimit`, the running attempt counted as a claim counts it.
+
+F439 a call does not jump an older invocation the registration may claim: one waiting in the group's queue or in the unassigned queue the group may claim from leaves the call queued by a plain dispatch, answered `OlderInvocationWaits`, and the claim path then takes the older one first.
+
+F440 an older invocation the registration may not claim does not hold the step: one that avoids its Session and one only another group may claim wait for others.
+
+F441 a call the registration is kept from is only dispatched: one the registration's Session avoids for a second, and one that prefers labels the registration lacks for its wait, are answered `KeptFromTheRegistration`; a registration that carries the preferred labels is claimed for.
+
+F442 a step that cannot be meant is `Invalid` and writes nothing: a Broadcast, the unassigned queue, a group that is not the registration's, a queue expiry beyond Backend time and a lease of no time.
+
+F443 parallel steps for one group hold its limit exactly: of twenty parallel steps under a `group_max_in_flight` of three, exactly three claim and the rest only dispatch, answered `GroupAtLimit`.
