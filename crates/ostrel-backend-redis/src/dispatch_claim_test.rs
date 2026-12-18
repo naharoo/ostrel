@@ -125,6 +125,7 @@ fn every_reason_the_script_names_is_the_reason_the_step_reports() {
         ("registration_not_live", NotClaimed::RegistrationNotLive),
         ("no_credits", NotClaimed::NoCredits),
         ("group_at_limit", NotClaimed::GroupAtLimit),
+        ("queue_expired", NotClaimed::QueueExpired),
         (
             "kept_from_the_registration",
             NotClaimed::KeptFromTheRegistration,

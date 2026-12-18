@@ -119,6 +119,7 @@ fn not_claimed(reply: &mut Fields) -> Result<NotClaimed> {
         "registration_not_live" => Ok(NotClaimed::RegistrationNotLive),
         "no_credits" => Ok(NotClaimed::NoCredits),
         "group_at_limit" => Ok(NotClaimed::GroupAtLimit),
+        "queue_expired" => Ok(NotClaimed::QueueExpired),
         "kept_from_the_registration" => Ok(NotClaimed::KeptFromTheRegistration),
         "older_invocation_waits" => Ok(NotClaimed::OlderInvocationWaits),
         _ => Err(reply.unknown_tag(&why)),

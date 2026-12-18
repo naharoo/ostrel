@@ -32,6 +32,24 @@ if retry_pending(call, now) then
   return {'dispatched', 'call_not_admitted', 'stale'}
 end
 
+-- A registration the Backend still holds names the group and the ops it serves, whoever holds it and whether or
+-- not its lease has ended, so a step meant for another group or op is refused whatever the call is in.
+local serves_op = false
+if registration[3] then
+  if registration[3] ~= group then
+    return {'invalid', 'registration ' .. reg_id .. ' is of group ' .. registration[3] .. ', and call ' .. call_id ..
+      ' is dispatched to group ' .. group}
+  end
+  for _, op in ipairs(cjson.decode(registration[4])) do
+    if op == call.op then
+      serves_op = true
+    end
+  end
+  if not serves_op then
+    return {'invalid', 'registration ' .. reg_id .. ' does not serve op ' .. call.op .. ' of call ' .. call_id}
+  end
+end
+
 local function only_dispatched(because)
   leave_for_dispatch(call, prefer_labels, prefer_wait)
   enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, '', span, prefer_labels, prefer_wait)
@@ -44,19 +62,6 @@ end
 if registration[1] ~= session or not registration[2] or tonumber(registration[2]) <= now then
   return only_dispatched('registration_not_live')
 end
-if registration[3] ~= group then
-  return {'invalid', 'registration ' .. reg_id .. ' is of group ' .. registration[3] .. ', and call ' .. call_id ..
-    ' is dispatched to group ' .. group}
-end
-local serves_op = false
-for _, op in ipairs(cjson.decode(registration[4])) do
-  if op == call.op then
-    serves_op = true
-  end
-end
-if not serves_op then
-  return {'invalid', 'registration ' .. reg_id .. ' does not serve op ' .. call.op .. ' of call ' .. call_id}
-end
 local credits = redis.call('HMGET', keys.reg(reg_id), 'advertised_credits', 'claimed')
 if (tonumber(credits[1]) or 0) - (tonumber(credits[2]) or 0) <= 0 then
   return only_dispatched('no_credits')
@@ -64,15 +69,21 @@ end
 if not has_room(call.op, call_id) then
   return only_dispatched('group_at_limit')
 end
+if tonumber(queue_expires_at) <= now then
+  return only_dispatched('queue_expired')
+end
 -- The invocation as it would be queued, to ask whether its claimer is kept from it as a claim would be.
 local invocation = {call_id, UNICAST, attempt, queue_expires_at, avoid, digits(now), '', prefer_labels, prefer_wait}
 if is_avoided(invocation) or is_deferred(invocation) then
   return only_dispatched('kept_from_the_registration')
 end
-local own, unassigned = claimable_head(call.op, group), claimable_head(call.op, '*')
-local own_scan, unassigned_scan = scans[keys.queue(call.op, group)], scans[keys.queue(call.op, '*')]
-if own or unassigned or own_scan.reading == 'bound' or unassigned_scan.reading == 'bound' then
-  return only_dispatched('older_invocation_waits')
+-- Whether an older invocation of any op the registration serves waits, as a claim of it would take it first.
+for _, op in ipairs(cjson.decode(registration[4])) do
+  local own, unassigned = claimable_head(op, group), claimable_head(op, '*')
+  local own_scan, unassigned_scan = scans[keys.queue(op, group)], scans[keys.queue(op, '*')]
+  if own or unassigned or own_scan.reading == 'bound' or unassigned_scan.reading == 'bound' then
+    return only_dispatched('older_invocation_waits')
+  end
 end
 
 leave_for_dispatch(call, prefer_labels, prefer_wait)
