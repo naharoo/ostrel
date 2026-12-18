@@ -5,6 +5,15 @@ use ostrel_proto::identifiers::CallId;
 use crate::{Backend, BoxError, ManualClock};
 
 /// Creates the Backends the conformance suite runs against: a new one, without state, for every test.
+/// A fact a Backend may keep beside the record of a call only to answer `call_status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusFact {
+    /// The timeout the call's policy gave it.
+    TimeoutMs,
+    /// Whether the call's payloads are encrypted.
+    Encrypt,
+}
+
 pub trait BackendFactory: Sync {
     type Backend: Backend;
 
@@ -26,16 +35,18 @@ pub trait BackendFactory: Sync {
         std::future::ready(Err("this factory cannot lose a call".into()))
     }
 
-    /// Removes from `backend` whatever it keeps beside the record of `call_id` only to answer `call_status`, as a
-    /// call admitted by a node that did not keep it lacks it, and nothing else. A factory whose Backend keeps
-    /// nothing of the kind answers `Ok`, because the call is then already as such a call is; a Backend that
-    /// keeps it and cannot lose it answers an error, so that a test never passes without having removed it.
+    /// Removes from `backend` the `facts` it keeps beside the record of `call_id` only to answer `call_status`,
+    /// as a call admitted by a node that did not keep them lacks them, and nothing else. A factory whose Backend
+    /// keeps nothing of the kind answers `Ok`, because the call is then already as such a call is; a Backend
+    /// that keeps them and cannot lose them, or finds one of them already missing, answers an error, so that a
+    /// test never passes without having removed exactly what it names.
     fn forget_status_facts(
         &self,
         backend: &Self::Backend,
         call_id: &CallId,
+        facts: &[StatusFact],
     ) -> impl Future<Output = Result<(), BoxError>> + Send {
-        let _ = (backend, call_id);
+        let _ = (backend, call_id, facts);
         std::future::ready(Err(
             "this factory cannot forget the facts of a status".into()
         ))

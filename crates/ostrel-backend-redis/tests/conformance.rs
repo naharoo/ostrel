@@ -4,7 +4,7 @@ mod support;
 
 use std::sync::Arc;
 
-use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION};
+use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION, StatusFact};
 use ostrel_backend::{BoxError, ManualClock};
 use ostrel_backend_redis::RedisBackend;
 use ostrel_proto::identifiers::CallId;
@@ -128,8 +128,25 @@ impl BackendFactory for RedisFactory {
         &self,
         backend: &RedisBackend,
         call_id: &CallId,
+        facts: &[StatusFact],
     ) -> Result<(), BoxError> {
-        Ok(backend.forget_status_facts(call_id).await?)
+        let fields: Vec<&str> = facts
+            .iter()
+            .map(|fact| match fact {
+                StatusFact::TimeoutMs => "timeout_ms",
+                StatusFact::Encrypt => "encrypt",
+            })
+            .collect();
+        let removed = backend.forget_status_facts(call_id, &fields).await?;
+        if usize::try_from(removed) != Ok(fields.len()) {
+            return Err(format!(
+                "{} of the {} fields {fields:?} were removed from the call",
+                removed,
+                fields.len()
+            )
+            .into());
+        }
+        Ok(())
     }
 }
 

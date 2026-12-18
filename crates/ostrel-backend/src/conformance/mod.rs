@@ -279,7 +279,7 @@ pub use expiry::{
     f103_a_queue_expiry_handled_after_the_deadline_defers_to_deadline_handling,
     f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcome,
 };
-pub use factory::BackendFactory;
+pub use factory::{BackendFactory, StatusFact};
 pub use fault_tolerance::{
     f66_methods_retried_after_the_backend_was_unavailable_take_effect_once,
     f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,

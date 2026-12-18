@@ -12,7 +12,7 @@ use super::progress::{claimed_on, report};
 use super::retrying::{by_id, cancel_request, lost};
 use super::samples::{ATTEMPT_LEASE_TTL, CALL_TIMEOUT, later, new_call, op, redelivery_until};
 use super::scenarios::{app_error, ok_result, record_of, run};
-use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
+use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, StatusFact};
 use crate::Backend;
 use crate::types::{CallState, CallStatus, CollectRule, Next, StatusPolicy, UnicastStatus};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -378,40 +378,46 @@ pub async fn f459_a_call_admitted_without_the_facts_of_a_status_has_the_status_o
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
-    let fixture = ConformanceFixture::new(factory).await?;
-    let backend = fixture.backend();
-    let mut call = new_call(&op("acme.orders.v1.Orders/Create"), backend.now().await?);
-    call.record
-        .policy
-        .as_mut()
-        .ok_or(ConformanceError::Setup {
-            what: "the sample call has a policy",
-        })?
-        .encrypt_payloads = true;
-    let running = run(&fixture, call).await?;
-    let id = running.call_id();
-    let before = status_of(backend, &id).await?;
+    for forgotten in [
+        &[StatusFact::TimeoutMs, StatusFact::Encrypt][..],
+        &[StatusFact::TimeoutMs][..],
+        &[StatusFact::Encrypt][..],
+    ] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let mut call = new_call(&op("acme.orders.v1.Orders/Create"), backend.now().await?);
+        call.record
+            .policy
+            .as_mut()
+            .ok_or(ConformanceError::Setup {
+                what: "the sample call has a policy",
+            })?
+            .encrypt_payloads = true;
+        let running = run(&fixture, call).await?;
+        let id = running.call_id();
+        let before = status_of(backend, &id).await?;
 
-    factory
-        .forget_status_facts(backend.inner(), &id)
-        .await
-        .map_err(|source| ConformanceError::Factory { source })?;
+        factory
+            .forget_status_facts(backend.inner(), &id, forgotten)
+            .await
+            .map_err(|source| ConformanceError::Factory { source })?;
 
-    let record = record_of(backend, &id).await?;
-    let status = status_of(backend, &id).await?;
-    assert_eq!(
-        status,
-        CallStatus::of_record(&record),
-        "the status is the projection of the record"
-    );
-    assert_eq!(
-        status, before,
-        "and it is what it was while the facts were kept"
-    );
-    assert_eq!(
-        status.policy.map(|policy| policy.encrypt_payloads),
-        Some(true),
-        "the encryption of the policy is read from the record, not assumed"
-    );
+        let record = record_of(backend, &id).await?;
+        let status = status_of(backend, &id).await?;
+        assert_eq!(
+            status,
+            CallStatus::of_record(&record),
+            "the status is the projection of the record, without {forgotten:?}"
+        );
+        assert_eq!(
+            status, before,
+            "and it is what it was while the facts were kept, without {forgotten:?}"
+        );
+        assert_eq!(
+            status.policy.map(|policy| policy.encrypt_payloads),
+            Some(true),
+            "the encryption of the policy is read from the record, not assumed, without {forgotten:?}"
+        );
+    }
     Ok(())
 }
