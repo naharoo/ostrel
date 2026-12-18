@@ -11,8 +11,8 @@ use tonic::metadata::MetadataMap;
 
 use super::*;
 use crate::gateway::test_support::{
-    CLIENT, USER, access_token, authentication_trusting_users, caller_auth, fixed_clock, listener,
-    now, public_authentication,
+    CLIENT, USER, access_token, authentication_saying_refusals_by, authentication_trusting_users,
+    caller_auth, capturing_logs, fixed_clock, listener, now, public_authentication,
 };
 
 fn authentication() -> CallerAuthentication {
@@ -430,4 +430,73 @@ async fn an_rpc_with_no_token_a_session_with_none_and_a_valid_rpc_count_as_they_
     ] {
         assert_eq!(refused_by_grpc(&failures, reason), 0, "{reason:?}");
     }
+}
+
+// ---- the user the edge reads for the cap on streams
+
+fn refusals_by(clock: &Arc<std::sync::atomic::AtomicU64>) -> ostrel_auth::user_auth::RefusalLog {
+    let clock = Arc::clone(clock);
+    ostrel_auth::user_auth::RefusalLog::new(
+        ostrel_auth::user_auth::REFUSAL_LOG_INTERVAL,
+        Arc::new(move || Duration::from_secs(clock.load(std::sync::atomic::Ordering::SeqCst))),
+    )
+}
+
+#[tokio::test]
+async fn a_refused_user_token_is_counted_into_the_refusal_log_once_by_the_edge_and_the_admission_together()
+ {
+    let (logs, _logging) = capturing_logs();
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (authentication, loud) = authentication_saying_refusals_by(refusals_by(&clock));
+    let authentication =
+        authentication.reading_users_for_stream_caps_by(Arc::new(loud.saying_nothing()));
+    let authenticated = authentication
+        .authenticate(&bearer().await)
+        .expect("the client token is valid");
+
+    for _request in 0..2 {
+        assert!(
+            authentication
+                .user_of(&authenticated, "not.a.token")
+                .await
+                .is_none()
+        );
+        assert!(
+            authentication
+                .party(&authenticated, "not.a.token")
+                .await
+                .is_err()
+        );
+        clock.fetch_add(
+            ostrel_auth::user_auth::REFUSAL_LOG_INTERVAL.as_secs(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    let said = logs.lines_with("the user token was refused");
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said.iter().all(|line| line.contains("refusals_not_said=0")),
+        "each refused request was counted once, however many times it was verified: {said:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_edge_reads_a_valid_user_token_as_the_admission_does() {
+    let (authentication, loud) = authentication_saying_refusals_by(refusals_by(&Arc::default()));
+    let authentication =
+        authentication.reading_users_for_stream_caps_by(Arc::new(loud.saying_nothing()));
+    let authenticated = authentication
+        .authenticate(&bearer().await)
+        .expect("the client token is valid");
+
+    let user = authentication
+        .user_of(&authenticated, &access_token().await)
+        .await
+        .expect("the issuer of the token is trusted");
+
+    assert_eq!(
+        user.get("subject"),
+        Some(&AttributeValue::String(USER.to_owned()))
+    );
 }

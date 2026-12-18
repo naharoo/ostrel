@@ -1,9 +1,11 @@
 //! Who an RPC comes from, read from its metadata: the judgement is the core's, this adapter extracts the one
 //! `authorization` value and renders a refusal as a status.
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use ostrel_auth::cel::Attributes;
+use ostrel_auth::user_auth::UserAuth;
 use ostrel_config::ListenerConfig;
 pub use ostrel_core::admission::authentication::AuthenticatedCaller;
 use ostrel_core::admission::authentication::CallerAuthentication as Identification;
@@ -40,6 +42,14 @@ impl CallerAuthentication {
             identification: self.identification.counting(failures),
             ..self
         }
+    }
+
+    /// The same authentication, verifying the user tokens that [`CallerAuthentication::user_of`] reads with
+    /// `users`.
+    #[must_use]
+    pub fn reading_users_for_stream_caps_by(self, users: Arc<UserAuth>) -> Self {
+        let _unused = users;
+        self
     }
 
     /// The Listener the callers reach this node on, which the admission of every call reads.

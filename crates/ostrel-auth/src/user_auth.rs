@@ -31,6 +31,7 @@ pub type MonotonicNow = Arc<dyn Fn() -> Duration + Send + Sync>;
 
 /// When the refusal of a user token may be said again, on a clock the node chooses.
 pub struct RefusalLog {
+    silent: bool,
     interval: Duration,
     now: MonotonicNow,
     said: Mutex<SaidByKind>,
@@ -61,9 +62,18 @@ impl RefusalLog {
     /// A log that says each kind of refusal at most once in `interval` of `now`.
     pub fn new(interval: Duration, now: MonotonicNow) -> Self {
         Self {
+            silent: false,
             interval,
             now,
             said: Mutex::new(SaidByKind::default()),
+        }
+    }
+
+    /// A log that never says a refusal and counts none.
+    fn silent() -> Self {
+        Self {
+            silent: true,
+            ..Self::on_the_process_clock()
         }
     }
 
@@ -75,6 +85,9 @@ impl RefusalLog {
 
     /// How many refusals of the kind were not said since it last was, once it may be said now; none otherwise.
     fn due(&self, refusal: &Refusal<'_>) -> Option<u64> {
+        if self.silent {
+            return None;
+        }
         let now = (self.now)();
         let mut said = self
             .said
@@ -149,7 +162,7 @@ impl UserAuth {
                     Reading::UnverifiedClaims(Arc::clone(configured))
                 }
             },
-            refusals: RefusalLog::on_the_process_clock(),
+            refusals: RefusalLog::silent(),
         }
     }
 

@@ -238,6 +238,24 @@ pub(crate) fn authentication_trusting_users() -> CallerAuthentication {
 pub(crate) const USER: &str = CLIENT;
 
 fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
+    Arc::new(the_fixture_issuer_trusted())
+}
+
+/// The authentication of the fixtures' listener whose user auth says why it refused a token as `refusals`
+/// allows, and that user auth.
+pub(crate) fn authentication_saying_refusals_by(
+    refusals: ostrel_auth::user_auth::RefusalLog,
+) -> (CallerAuthentication, Arc<ostrel_auth::user_auth::UserAuth>) {
+    let users = Arc::new(the_fixture_issuer_trusted().logging_refusals_by(refusals));
+    let authentication = CallerAuthentication::new(
+        listener(),
+        caller_auth().with_user_auth(Arc::clone(&users)),
+        fixed_clock(),
+    );
+    (authentication, users)
+}
+
+fn the_fixture_issuer_trusted() -> ostrel_auth::user_auth::UserAuth {
     let issuer = ostrel_config::TokenIssuer {
         name: "idp".to_owned(),
         issuer: ostrel_auth::oauth_fixture::ISSUER.to_owned(),
@@ -259,7 +277,7 @@ fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
         let keys = keys.clone();
         Box::pin(async move { Ok(keys) })
     });
-    Arc::new(ostrel_auth::user_auth::UserAuth::verified(Some(
+    ostrel_auth::user_auth::UserAuth::verified(Some(
         ostrel_auth::token_issuers::TokenIssuers::new(
             vec![(issuer, fetch)],
             &cel_compiler(),
@@ -270,7 +288,7 @@ fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
             .expect("the refresh policy is valid"),
         )
         .expect("the fixture's user issuers are valid"),
-    )))
+    ))
 }
 
 /// [`CLIENT`] as the party of a call.
