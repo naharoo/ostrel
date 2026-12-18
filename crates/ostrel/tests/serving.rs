@@ -362,6 +362,24 @@ async fn a_node_started_on_a_backend_with_no_contract_warns_of_no_op_forwarding_
     Ok(())
 }
 
+/// Reads `url` until it answers `expected`; fails at `FAILURE_BOUND` saying what it last saw.
+async fn until_answered_as(
+    url: &str,
+    expected: (u16, String),
+) -> Result<(u16, String), Box<dyn Error>> {
+    let deadline = Instant::now() + FAILURE_BOUND;
+    loop {
+        let last = answered(url).await?;
+        if last == expected {
+            return Ok(last);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("{url} never answered {expected:?}, and last said {last:?}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Reads `/readyz` until the only condition it names as failing is `contracts_loaded`, which is every other
 /// startup step done; fails at `FAILURE_BOUND` saying what it last saw, and at once on a node that is ready.
 async fn until_only_contracts_are_missing(url: &str) -> Result<(), Box<dyn Error>> {
@@ -582,6 +600,81 @@ async fn a_node_that_gave_a_housekeeping_kind_up_drains_and_exits_with_the_abort
             .iter()
             .any(|line| says(line, "this node drained")),
         "the node ended without draining"
+    );
+    Ok(())
+}
+
+/// The mutations that fail it: a node that gave a kind up answers `/livez` with anything but 200, or `/readyz` with
+/// 200. The drain is held open by a pass of another kind that is in flight and never finishes until the test
+/// releases it, so the ports are read while the node is draining with the kind given up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_gave_a_kind_up_is_live_and_not_ready_while_it_drains() -> Ok {
+    let yaml = format!(
+        "{}housekeeping:\n  sweep_interval: 100ms\n  reaper_interval: 100ms\nnode:\n  drain_timeout: 1h\n",
+        config()
+    );
+    let path = config_file("serving-given-up-kind-probes", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let logs = Captured::default();
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let faulty = FaultyBackend::new(memory);
+    let in_flight = faulty
+        .faults()
+        .hold_pass_of(PassOf::Reaper(ostrel_backend::types::ExpiryKind::Queue));
+    faulty
+        .faults()
+        .panic_pass_of(PassOf::Sweeper(SweepKind::Audit), 1_000);
+
+    let serving = tokio::time::timeout(
+        FAILURE_BOUND,
+        Box::pin(
+            serve_decorated(
+                &cli,
+                &secrets,
+                Box::new(move |_opened| Box::new(faulty)),
+                std::future::pending::<()>(),
+            )
+            .with_subscriber(logger_of(&logs)),
+        ),
+    );
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        tokio::time::timeout(FAILURE_BOUND, in_flight.until_calls(1))
+            .await
+            .map_err(|_elapsed| "no pass of the reaper was in flight")?;
+        logs.until_logged("this node drains and ends: a housekeeping loop was given up")
+            .await?;
+        let ops = format!("http://127.0.0.1:{}", ports.ops);
+        let readiness = until_answered_as(
+            &format!("{ops}/readyz"),
+            (
+                503,
+                r#"{"failing":["not_draining","tasks_running"]}"#.to_owned(),
+            ),
+        )
+        .await?;
+        let alive = answered(&format!("{ops}/livez")).await?;
+        in_flight.release();
+        Ok::<_, Box<dyn Error>>((alive, readiness))
+    };
+    let (served, probed) = tokio::join!(serving, probing);
+
+    let (alive, readiness) = probed?;
+    assert_eq!(alive, (200, "ok".to_owned()));
+    assert_eq!(
+        readiness,
+        (
+            503,
+            r#"{"failing":["not_draining","tasks_running"]}"#.to_owned()
+        )
+    );
+    let served = served.map_err(|_elapsed| "the node did not end")?;
+    assert!(
+        matches!(&served, Err(StartupAbort::HousekeepingGivenUp { kind }) if kind == "sweeper:audit"),
+        "{served:?}"
     );
     Ok(())
 }
