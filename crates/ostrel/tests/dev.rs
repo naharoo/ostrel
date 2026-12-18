@@ -1064,8 +1064,11 @@ const BINDING_NAMES: [&str; 12] = [
 ];
 
 /// The one file that names `socket2` to set the keepalive of the connections the node opens to Redis, which binds
-/// no port: any other binding name in it is still an offence.
+/// no port: it may name `TcpKeepalive` of it, and any other binding name in it, `socket2` included, is still an
+/// offence.
 const SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS: &str = "ostrel-backend-redis/src/settings.rs";
+
+const KEEPALIVE_OPTIONS_NAME: &str = "socket2::TcpKeepalive";
 
 /// The crates the `ostrel` binary links, directly or through another, which could bind a port. Every crate
 /// the workspace holds is either here or in `NOT_LINKED_BY_THE_NODE`, so a new crate must be placed.
@@ -1113,11 +1116,15 @@ fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
         {
             continue;
         }
-        let options_only = relative == SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS;
+        let without_the_options;
+        let text = if relative == SOCKET_OPTIONS_OF_OUTGOING_CONNECTIONS {
+            without_the_options = text.replace(KEEPALIVE_OPTIONS_NAME, "");
+            &without_the_options
+        } else {
+            text
+        };
         if relative != SOCKET_OWNER
-            && let Some(name) = BINDING_NAMES
-                .iter()
-                .find(|name| text.contains(**name) && !(options_only && **name == "socket2"))
+            && let Some(name) = BINDING_NAMES.iter().find(|name| text.contains(**name))
         {
             offenders.push(format!("{relative}: binds a socket by `{name}`"));
         }
