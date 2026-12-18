@@ -751,7 +751,8 @@ fn a_pause_of_the_next_call_names_its_line_and_is_refused_a_method_the_backend_d
 }
 
 #[test]
-fn a_pause_of_the_answer_of_a_claim_is_armed_by_its_own_name_and_no_other_directive_takes_that_name() {
+fn a_pause_of_the_answer_of_a_claim_is_armed_by_its_own_name_and_no_other_directive_takes_that_name()
+ {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     let _probe = with_a_probe(&dir, LAUNCH);

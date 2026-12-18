@@ -273,6 +273,9 @@ impl Interference for FileInterference {
         {
             self.acknowledge("reached", &format!("CancelAttempt {}", attempt.call_id));
         }
+        if matches!(event, Event::Enqueued { .. }) && self.armed("report", "Enqueued") {
+            self.acknowledge("reached", "Enqueued");
+        }
         if let Event::ContractsChanged { seq } = event
             && self.armed("report", "ContractsChanged")
         {
@@ -380,6 +383,13 @@ impl Interventions {
     /// reached only after the hub has read the others, which is how a scenario learns that it has.
     pub fn report_contracts_changed(&self, launch: &str) -> std::io::Result<()> {
         self.arm(launch, "report ContractsChanged")
+    }
+
+    /// Has the node of the launch `launch` say `reached Enqueued` each time a subscriber is given the notification
+    /// that a call was queued, which a scenario counts to learn that the hub of the node read it: the hub's wake of
+    /// that notification is made before anything else the node does with its registrations.
+    pub fn report_enqueued(&self, launch: &str) -> std::io::Result<()> {
+        self.arm(launch, "report Enqueued")
     }
 
     /// Has the node of the launch `launch` pause the first call of the Backend method `method` that reaches it
@@ -556,6 +566,26 @@ impl Interventions {
             Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(unreadable) => Err(unreadable),
         }
+    }
+
+    /// Waits until the node of the launch `launch` has said `line` at least `times` times.
+    pub async fn until_acknowledged_times(
+        &self,
+        launch: &str,
+        line: &str,
+        times: usize,
+    ) -> Result<(), NotAcknowledged> {
+        until("the node saying what it interfered with", GRACE, || async {
+            self.acknowledged(launch)
+                .ok()
+                .filter(|said| said.iter().filter(|said| *said == line).count() >= times)
+                .map(|_said| ())
+        })
+        .await
+        .map_err(|stalled| NotAcknowledged {
+            stalled,
+            said: self.acknowledged(launch).unwrap_or_default(),
+        })
     }
 
     /// Waits until the node of the launch `launch` has said `line` (`dropped CallChanged`, `held dispatch`).
