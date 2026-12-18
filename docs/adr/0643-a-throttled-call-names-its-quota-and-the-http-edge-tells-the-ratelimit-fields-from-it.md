@@ -18,9 +18,13 @@ sees an `Outcome`, and the `Outcome` carried the delay and not the quota that re
   (`burst / rate_per_second`); a concurrency quota's `limit` is its maximum in flight and it has no window.
   Where the name is not among the quotas applied (never so today) there is no `quota_limit`.
 - The HTTP edge writes, from `quota_limit` and the answer's own `Retry-After`:
-  `RateLimit-Policy: "<quota>";q=<limit>;w=<window seconds>` and `RateLimit: "<quota>";r=0;t=<Retry-After
+  `RateLimit-Policy: "<quota>";q=<limit>;w=<window seconds>` and `RateLimit: "<quota>";a=0;w=<Retry-After
   seconds>`. A window is told in whole seconds, rounded up, never below 1; a concurrency quota's policy has no
-  `w`. `r` is always 0: the call was refused because nothing was left.
+  `w`. `a` is always 0: the call was refused because nothing was available.
+- The syntax is that of version 12 of the IETF draft "RateLimit header fields for HTTP" (20 November 2026),
+  where the `RateLimit` item's parameters are `a` (available, required) and `w` (window); drafts 08 to 11
+  called them `r` and `t`. A later draft that renames them again changes this line, not a compatibility
+  layer.
 - **A 503 carries neither field.** No quota refuses with a 503 (a quota is a 429), so a 503 names none, and an
   invented policy name would tell a client something false. The HTTP edge's own refusal of a user that holds
   the most event streams is a 429 without a quota and carries `Retry-After` only.

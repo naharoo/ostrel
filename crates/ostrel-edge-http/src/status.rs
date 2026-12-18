@@ -126,8 +126,9 @@ pub(crate) fn problem(outcome: &Outcome, extras: &ProblemExtras) -> Response {
     response
 }
 
-/// The `RateLimit-Policy` and `RateLimit` fields of the IETF draft for the quota that refused a call: the quota
-/// is named, its limit and window are the policy, and none of it is left until the retry the answer names.
+/// The `RateLimit-Policy` and `RateLimit` fields of the IETF draft (version 12, whose `RateLimit` item carries the
+/// available quota as `a` and the window as `w`) for the quota that refused a call: the quota is named, its limit
+/// and window are the policy, and none of it is available until the retry the answer names.
 fn set_rate_limit_headers(
     headers: &mut HeaderMap,
     limit: &ostrel_proto::ostrel::gateway::v1::QuotaLimit,
@@ -144,7 +145,7 @@ fn set_rate_limit_headers(
         })
         .map_or_else(String::new, |seconds| format!(";w={seconds}"));
     let policy = format!("\"{name}\";q={}{window}", limit.limit);
-    let remaining = format!("\"{name}\";r=0;t={reset_seconds}");
+    let remaining = format!("\"{name}\";a=0;w={reset_seconds}");
     for (header, value) in [(RATE_LIMIT_POLICY, policy), (RATE_LIMIT, remaining)] {
         if let Ok(value) = HeaderValue::from_str(&value) {
             headers.insert(header, value);
