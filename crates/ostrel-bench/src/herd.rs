@@ -1,6 +1,7 @@
 //! The queue wake, measured in process on Redis: one enqueue with idle registrations of one group holding credits,
 //! woken by the node's own `QueueWakes` as a node wakes the registrations of its Sessions. A registration claims
-//! when its feed wakes it and tells the wake how the claim ended, as a Session does.
+//! when its feed wakes it, goes on from each claim's continuation while there is one (as a Session's loop does)
+//! and tells the wake how every claim ended.
 
 use std::io::Write as _;
 use std::num::NonZeroU64;
@@ -8,14 +9,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
-use ostrel_backend::types::{Channel, QueueGroup, SessionId, SpanId, Target};
+use ostrel_backend::types::{Channel, QueueGroup, Registration, SessionId, SpanId, Target};
 use ostrel_backend::{Backend, SystemClock};
 use ostrel_core::responders::{ClaimOutcome, QueueWakes};
 use ostrel_proto::identifiers::{GroupName, OpId};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::costs::{backend_on, claim_of, parsed, queue_for, registration_of};
 use crate::rig::BenchError;
+use ostrel_backend_redis::RedisBackend;
 use ostrel_bench::samples::{Row, summarize};
 use ostrel_bench::wake_round::WakeRound;
 
@@ -25,7 +28,17 @@ pub(crate) const REGISTRATIONS: [usize; 3] = [10, 100, 1_000];
 pub(crate) const BACKLOG: usize = 1_000;
 const REGISTRATIONS_BEHIND_A_BACKLOG: [usize; 2] = [10, 100];
 const ENQUEUES: usize = 7;
-const BOUND: Duration = Duration::from_secs(120);
+/// How long a round may run before it is said not to settle.
+const BOUND: Duration = Duration::from_secs(30);
+/// How long nothing may be reported, with every chain ended, for a round to be settled: more than the hold of a
+/// wake, so that a wake handed on at the end of a chain has begun a chain by then.
+const QUIET: Duration = Duration::from_millis(500);
+
+/// With no enqueue after the backlog: its sizes (one under, one over and far over what a claim reads in a script)
+/// and the registrations measured behind each, and the seconds each is watched.
+const BACKLOGS_WITHOUT_ENQUEUES: [usize; 3] = [100, 300, 1_000];
+const REGISTRATIONS_WITHOUT_ENQUEUES: [usize; 2] = [10, 100];
+const WATCHED_SECONDS: usize = 10;
 
 struct Claimed {
     at: Instant,
@@ -33,29 +46,29 @@ struct Claimed {
     got: usize,
 }
 
-/// For each of `REGISTRATIONS`, `ENQUEUES` enqueues of one invocation for the group, each made after the wake of
-/// the one before had gone as far as it goes: the time from the enqueue until some claim took the invocation, the
-/// claim scripts the wake ran for it and the time they took in all.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one measurement read top to bottom: registrations, enqueues, the claims they report"
-)]
-pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
-    let mut rows = Vec::new();
-    let runs = REGISTRATIONS
-        .into_iter()
-        .map(|registrations| (registrations, 0))
-        .chain(
-            REGISTRATIONS_BEHIND_A_BACKLOG
-                .into_iter()
-                .map(|registrations| (registrations, BACKLOG)),
-        );
-    for (registrations, backlog) in runs {
-        let behind = if backlog == 0 {
-            String::new()
-        } else {
-            format!(" behind {backlog} passed-over invocations")
-        };
+enum Report {
+    ChainBegan,
+    Claim(Claimed),
+    ChainEnded,
+}
+
+/// The registrations of one group on one op, each an enrollment in a node's `QueueWakes` with credits, and the
+/// reports of the claims the wake makes them make.
+struct Herd {
+    backend: Arc<RedisBackend>,
+    op: OpId,
+    group: GroupName,
+    reports: mpsc::UnboundedReceiver<Report>,
+    watchers: Vec<JoinHandle<()>>,
+    serving: AbortHandle,
+    kick: Option<oneshot::Sender<()>>,
+}
+
+impl Herd {
+    /// `registrations` registrations of one group behind `backlog` invocations that only another group may take.
+    /// The first begins a chain of claims when [`kick`](Self::kick) says so, as a Session does when it is first
+    /// credited, and no registration waits for an enqueue to.
+    async fn start(url: &str, registrations: usize, backlog: usize) -> Result<Self, BenchError> {
         let backend = backend_on(url, "herd").await?;
         let op: OpId = parsed("acme.orders.v1.Orders/Create")?;
         let group: GroupName = parsed("herd")?;
@@ -86,8 +99,11 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
         let serving = tokio::spawn({
             let (wakes, backend) = (Arc::clone(&wakes), Arc::clone(&backend));
             async move { wakes.serve(backend.as_ref()).await }
-        });
-        let (report, mut reports) = mpsc::unbounded_channel();
+        })
+        .abort_handle();
+        let (report, reports) = mpsc::unbounded_channel();
+        let (kick, kicked) = oneshot::channel();
+        let mut kicked = Some(kicked);
         let mut watchers = Vec::new();
         for index in 0..registrations {
             let session = SessionId::try_from(format!("session-{index}"))?;
@@ -102,62 +118,195 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
             let feed = wakes
                 .open_feed(backend.as_ref(), enrollment.feed_ticket(), &channels)
                 .await?;
-            let (backend, report, op) = (Arc::clone(&backend), report.clone(), op.clone());
-            watchers.push(tokio::spawn(async move {
-                let mut feed = feed;
-                let mut round = 0_usize;
-                while feed.next().await.is_some() {
-                    let Ok(request) = claim_of(&registration, &format!("claim-{index}-{round}"))
-                    else {
-                        return;
-                    };
-                    round += 1;
-                    enrollment.claim_began();
-                    let started = Instant::now();
-                    let Ok(claimed) = backend.claim_invocations(request).await else {
-                        enrollment.claim_ended(ClaimOutcome::Failed);
-                        return;
-                    };
-                    let at = Instant::now();
-                    let got = claimed.invocations.len();
-                    enrollment.claim_ended(if got > 0 {
-                        ClaimOutcome::Took(vec![op.clone()])
-                    } else if claimed.continuation.is_some() {
-                        ClaimOutcome::Unfinished
-                    } else if claimed.passed_over {
-                        ClaimOutcome::PassedOver
-                    } else {
-                        ClaimOutcome::TookNothing
-                    });
-                    drop(report.send(Claimed {
-                        at,
-                        took: at - started,
-                        got,
-                    }));
-                }
-            }));
+            let watcher = Watcher {
+                backend: Arc::clone(&backend),
+                report: report.clone(),
+                op: op.clone(),
+                registration,
+                enrollment,
+                index,
+            };
+            watchers.push(tokio::spawn(watcher.run(feed, kicked.take())));
         }
+        Ok(Self {
+            backend,
+            op,
+            group,
+            reports,
+            watchers,
+            serving,
+            kick: Some(kick),
+        })
+    }
+
+    fn kick(&mut self) -> Result<(), BenchError> {
+        match self.kick.take() {
+            Some(kick) => kick
+                .send(())
+                .map_err(|()| "the registration to kick had stopped".into()),
+            None => Ok(()),
+        }
+    }
+
+    /// One invocation of the group's op that its registrations may take.
+    async fn enqueue_takeable(&self) -> Result<(), BenchError> {
+        queue_for(
+            self.backend.as_ref(),
+            &self.op,
+            Target::Group {
+                branch: ostrel_proto::identifiers::Branch::Unicast,
+                group: self.group.clone(),
+                span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    fn stop(self) {
+        self.serving.abort();
+        for watcher in &self.watchers {
+            watcher.abort();
+        }
+    }
+}
+
+/// One registration: it claims when its feed wakes it, and when it is kicked.
+struct Watcher {
+    backend: Arc<RedisBackend>,
+    report: mpsc::UnboundedSender<Report>,
+    op: OpId,
+    registration: Registration,
+    enrollment: ostrel_core::responders::Enrollment,
+    index: usize,
+}
+
+impl Watcher {
+    async fn run(
+        self,
+        mut feed: impl futures_util::Stream + Unpin,
+        kicked: Option<oneshot::Receiver<()>>,
+    ) {
+        let mut round = 0_usize;
+        if let Some(kicked) = kicked
+            && kicked.await.is_ok()
+            && self.chain(&mut round).await.is_err()
+        {
+            return;
+        }
+        while feed.next().await.is_some() {
+            if self.chain(&mut round).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// The claims one wake makes: each goes on from the continuation of the one before while there is one, and
+    /// each ends as the wake is told, which is what the loop of a Session does between its frames.
+    async fn chain(&self, round: &mut usize) -> Result<(), ()> {
+        drop(self.report.send(Report::ChainBegan));
+        let mut continuation = None;
+        loop {
+            let Ok(mut request) =
+                claim_of(&self.registration, &format!("claim-{}-{round}", self.index))
+            else {
+                return Err(());
+            };
+            *round += 1;
+            request.continuation = continuation.take();
+            self.enrollment.claim_began();
+            let started = Instant::now();
+            let Ok(claimed) = self.backend.claim_invocations(request).await else {
+                self.enrollment.claim_ended(ClaimOutcome::Failed);
+                return Err(());
+            };
+            let at = Instant::now();
+            let got = claimed.invocations.len();
+            self.enrollment.claim_ended(if got > 0 {
+                ClaimOutcome::Took(vec![self.op.clone()])
+            } else if claimed.continuation.is_some() {
+                ClaimOutcome::Unfinished
+            } else if claimed.passed_over {
+                ClaimOutcome::PassedOver
+            } else {
+                ClaimOutcome::TookNothing
+            });
+            drop(self.report.send(Report::Claim(Claimed {
+                at,
+                took: at - started,
+                got,
+            })));
+            continuation = claimed.continuation;
+            if continuation.is_none() {
+                drop(self.report.send(Report::ChainEnded));
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// The round that followed an enqueue, and whether it settled within [`BOUND`].
+struct Round {
+    round: WakeRound,
+    settled: bool,
+}
+
+/// Reads reports until the round is settled and quiet, or [`BOUND`] has passed.
+async fn settle(reports: &mut mpsc::UnboundedReceiver<Report>) -> Result<Round, BenchError> {
+    let deadline = tokio::time::Instant::now() + BOUND;
+    let mut round = WakeRound::new();
+    loop {
+        let wait = if round.is_settled() {
+            QUIET
+        } else {
+            deadline.saturating_duration_since(tokio::time::Instant::now())
+        };
+        match tokio::time::timeout(wait, reports.recv()).await {
+            Ok(Some(Report::ChainBegan)) => round.chain_began(),
+            Ok(Some(Report::ChainEnded)) => round.chain_ended(),
+            Ok(Some(Report::Claim(Claimed { at, took, got }))) => round.record(at, took, got),
+            Ok(None) => return Err("every registration stopped claiming".into()),
+            Err(_elapsed) => {
+                let settled = round.is_settled();
+                return Ok(Round { round, settled });
+            }
+        }
+    }
+}
+
+/// For each of `REGISTRATIONS`, `ENQUEUES` enqueues of one invocation for the group, each made after the wake of
+/// the one before had gone as far as it goes: the time from the enqueue until some claim took the invocation, the
+/// claim scripts the wake ran for it and the time they took in all. A wake that does not settle within the bound
+/// is said so with what it ran, and its configuration measures no more.
+pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
+    let mut rows = Vec::new();
+    let runs = REGISTRATIONS
+        .into_iter()
+        .map(|registrations| (registrations, 0))
+        .chain(
+            REGISTRATIONS_BEHIND_A_BACKLOG
+                .into_iter()
+                .map(|registrations| (registrations, BACKLOG)),
+        );
+    for (registrations, backlog) in runs {
+        let behind = if backlog == 0 {
+            String::new()
+        } else {
+            format!(" behind {backlog} passed-over invocations")
+        };
+        let mut herd = Herd::start(url, registrations, backlog).await?;
         let mut until_claimed = Vec::new();
         let mut script_time = Vec::new();
         let mut claims = Vec::new();
-        for _ in 0..ENQUEUES {
+        let mut chains = Vec::new();
+        let mut unsettled = None;
+        for enqueue in 1..=ENQUEUES {
             let enqueued = Instant::now();
-            queue_for(
-                backend.as_ref(),
-                &op,
-                Target::Group {
-                    branch: ostrel_proto::identifiers::Branch::Unicast,
-                    group: group.clone(),
-                    span_id: SpanId::from_nonzero(NonZeroU64::MIN),
-                },
-            )
-            .await?;
-            let mut round = WakeRound::new();
-            while !round.is_settled() {
-                match tokio::time::timeout(BOUND, reports.recv()).await {
-                    Ok(Some(Claimed { at, took, got })) => round.record(at, took, got),
-                    _other => return Err("the wake did not settle after the enqueue".into()),
-                }
+            herd.enqueue_takeable().await?;
+            let Round { round, settled } = settle(&mut herd.reports).await?;
+            if !settled {
+                unsettled = Some((enqueue, round.claims(), round.open_chains()));
+                break;
             }
             if round.taken() != 1 {
                 return Err(
@@ -168,14 +317,20 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
                 .push(round.first_taken().ok_or("no claim took the invocation")? - enqueued);
             script_time.push(round.time());
             claims.push(round.claims());
+            chains.push(round.chains());
         }
-        serving.abort();
-        for watcher in &watchers {
-            watcher.abort();
+        herd.stop();
+        if let Some((enqueue, claim_scripts, open)) = unsettled {
+            writeln!(
+                std::io::stdout(),
+                "queue wake, {registrations} registrations{behind}: enqueue {enqueue} did not settle within {} s: {claim_scripts} claim scripts, {open} chains still running; earlier enqueues: claim scripts {claims:?}",
+                BOUND.as_secs()
+            )?;
+            continue;
         }
         writeln!(
             std::io::stdout(),
-            "queue wake, {registrations} registrations{behind}: claim scripts per enqueue {claims:?}"
+            "queue wake, {registrations} registrations{behind}: claim scripts per enqueue {claims:?}, chains per enqueue {chains:?}"
         )?;
         rows.push(summarize(
             &format!("queue wake, {registrations} registrations{behind}: enqueue until claimed"),
@@ -190,5 +345,42 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
             None,
         )?);
     }
+    queue_wake_without_enqueues(url).await?;
     Ok(rows)
+}
+
+/// Whether the claims of a group stop on their own behind a backlog it cannot take, with nothing enqueued after
+/// the backlog: one registration claims once, as a Session does when first credited, and the claim scripts every
+/// second of [`WATCHED_SECONDS`] are counted, and the chains still running at the end.
+async fn queue_wake_without_enqueues(url: &str) -> Result<(), BenchError> {
+    for backlog in BACKLOGS_WITHOUT_ENQUEUES {
+        for registrations in REGISTRATIONS_WITHOUT_ENQUEUES {
+            let mut herd = Herd::start(url, registrations, backlog).await?;
+            herd.kick()?;
+            let mut per_second = Vec::new();
+            let mut round = WakeRound::new();
+            for _second in 0..WATCHED_SECONDS {
+                let before = round.claims();
+                let until = tokio::time::Instant::now() + Duration::from_secs(1);
+                while let Ok(Some(report)) =
+                    tokio::time::timeout_at(until, herd.reports.recv()).await
+                {
+                    match report {
+                        Report::ChainBegan => round.chain_began(),
+                        Report::ChainEnded => round.chain_ended(),
+                        Report::Claim(Claimed { at, took, got }) => round.record(at, took, got),
+                    }
+                }
+                per_second.push(round.claims() - before);
+            }
+            herd.stop();
+            writeln!(
+                std::io::stdout(),
+                "queue wake with no enqueue after {backlog} passed-over invocations, {registrations} registrations: claim scripts in each second {per_second:?}, {} chains begun, {} running at the end",
+                round.chains(),
+                round.open_chains()
+            )?;
+        }
+    }
+    Ok(())
 }
