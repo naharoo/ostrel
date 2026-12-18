@@ -192,6 +192,8 @@ The one allowed use of "provider" is **Key provider**, the implementation of the
 | **Party link** | The `PartyLink` trait of a Conversation: what the party of an accepted call is sent, what it sends and the stream it holds, which a listener implements over its own framing (gRPC frames, SSE events). |
 | **Departure** | A caller found gone from its call: it detached, closed its stream or a write to it failed. One rule on both listeners decides what it is taken for: the call of a streaming caller is cancelled `CANCELLED/CALLER_DETACHED`, unless the node was draining when the caller was found gone, since a drain cuts connections and the drain then ends the call instead. |
 | **Telling** | The revision a call ran under, held as what a listener needs of it (`CallTelling`): whether the op is deprecated there and how the call's result and declared error are told as JSON. A result is always told in the revision of its own call, never in the latest. Not the verb: an outcome or a result is *told* to a caller. |
+| **Long stream** | An `Invoke` or an `Attach` stream of a gRPC listener: it stays open for as long as its call is waited on, unlike a unary RPC, so a listener bounds how many one user holds. |
+| **Stream slot** | What one user holds on one gRPC listener of one node for each of its open long streams; the listener allows a user at most a fixed number of them and refuses the next long stream `RESOURCE_EXHAUSTED`. Not the **place** of a group's in-flight set, and not a step of a stream frame. |
 
 ## HTTP edge
 
