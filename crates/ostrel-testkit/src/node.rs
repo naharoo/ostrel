@@ -403,3 +403,7 @@ mod node_test;
 #[cfg(test)]
 #[path = "node_draws_test.rs"]
 mod node_draws_test;
+
+#[cfg(test)]
+#[path = "sampler_nodes_test.rs"]
+mod sampler_nodes_test;
