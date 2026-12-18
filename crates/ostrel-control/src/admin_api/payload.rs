@@ -114,7 +114,7 @@ pub(super) async fn payload(state: &AdminApiState, caller: &Caller, request: Req
     } else {
         Clearance::NotAdmin
     };
-    match state.reads.payload.read((id, part, clearance)).await {
+    match state.reads.payload.read((id, part, None, clearance)).await {
         Ok(Ok(inspected)) => {
             audit::record_payload_viewed(
                 &state.audit,

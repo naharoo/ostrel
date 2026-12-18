@@ -75,8 +75,12 @@ pub struct AdminReads {
     pub calls: Read<(CallFilter, Page), Paged<CallSummary>>,
     /// The record of one call, if the Backend holds it.
     pub call: Read<CallId, Option<CallRecord>>,
-    /// One payload of a call as JSON, or why it is not shown, for an asker with the given clearance.
-    pub payload: Read<(CallId, PayloadPart, Clearance), Result<Inspected, InspectionRefused>>,
+    /// One payload of a call as JSON, or why it is not shown, for an asker with the given clearance: a part, or
+    /// the result of the branch of a Broadcast that the group names.
+    pub payload: Read<
+        (CallId, PayloadPart, Option<String>, Clearance),
+        Result<Inspected, InspectionRefused>,
+    >,
     /// The canonical rendering of the config this node runs on.
     pub config: Read<(), CanonicalConfig>,
     /// The cluster's counts now.

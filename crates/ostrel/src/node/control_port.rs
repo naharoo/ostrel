@@ -188,16 +188,20 @@ fn payload_read(
     backend: &'static dyn Backend,
     latest: &'static LatestRevisions,
     seal: Arc<PayloadSeal>,
-) -> impl Fn((CallId, PayloadPart, Clearance)) -> ReadFuture<Result<Inspected, InspectionRefused>>
+) -> impl Fn(
+    (CallId, PayloadPart, Option<String>, Clearance),
+) -> ReadFuture<Result<Inspected, InspectionRefused>>
 + Send
 + Sync
 + 'static {
-    move |(call_id, part, clearance)| {
+    move |(call_id, part, branch, clearance)| {
         let seal = Arc::clone(&seal);
         Box::pin(async move {
-            Ok(Inspection::new(backend, latest, &seal)
-                .inspect(call_id, part, clearance)
-                .await)
+            let inspection = Inspection::new(backend, latest, &seal);
+            Ok(match branch {
+                Some(group) => inspection.inspect_branch(call_id, &group, clearance).await,
+                None => inspection.inspect(call_id, part, clearance).await,
+            })
         })
     }
 }
