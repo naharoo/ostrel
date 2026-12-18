@@ -35,6 +35,7 @@ pub(crate) enum ScriptName {
     DispatchAndClaim,
     Claim,
     Call,
+    CallStatus,
     Complete,
     Resolve,
     Progress,
@@ -68,7 +69,7 @@ pub(crate) enum ScriptName {
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 52] = [
+    pub(crate) const ALL: [Self; 53] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -92,6 +93,7 @@ impl ScriptName {
         Self::DispatchAndClaim,
         Self::Claim,
         Self::Call,
+        Self::CallStatus,
         Self::Complete,
         Self::Resolve,
         Self::Progress,
@@ -148,6 +150,7 @@ impl ScriptName {
             Self::DispatchAndClaim => "dispatch_and_claim",
             Self::Claim => "claim",
             Self::Call => "call",
+            Self::CallStatus => "call_status",
             Self::Complete => "complete",
             Self::Resolve => "resolve",
             Self::Progress => "progress",
@@ -217,6 +220,7 @@ impl ScriptName {
                 include_str!("scripts/claim.lua"),
             ),
             Self::Call => include_str!("scripts/call.lua"),
+            Self::CallStatus => include_str!("scripts/call_status.lua"),
             Self::Complete => include_str!("scripts/complete.lua"),
             Self::Resolve => include_str!("scripts/resolve.lua"),
             Self::Progress => include_str!("scripts/progress.lua"),

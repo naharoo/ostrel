@@ -71,12 +71,21 @@ pub(crate) struct Admitting<'c> {
     exchange_pattern: ExchangePattern,
     /// How long the call's streams may go without an item, as its policy says; none for no limit.
     stream_idle_timeout: Option<Duration>,
+    /// The policy snapshot's call timeout in milliseconds and whether it encrypts payloads, which a call's status
+    /// reads without the encoded record.
+    timeout_ms: u64,
+    encrypt_payloads: bool,
 }
 
 impl<'c> Admitting<'c> {
     pub(crate) fn new(call: &'c NewCall) -> Result<Self, AdmissionError> {
         let call_id = call.call_id;
         let validated = ValidatedCall::parse(call)?;
+        let policy = call
+            .record
+            .policy
+            .as_ref()
+            .ok_or(CallRecordError::NoPolicy { call_id })?;
         if !is_within_time_range(call.deadline) {
             return Err(AdmissionError::DeadlineBeyondRange {
                 call_id,
@@ -102,6 +111,8 @@ impl<'c> Admitting<'c> {
             dispatch: validated.dispatch,
             exchange_pattern: validated.exchange_pattern,
             stream_idle_timeout: validated.stream_idle_timeout,
+            timeout_ms: policy.timeout_ms,
+            encrypt_payloads: policy.encrypt_payloads,
         })
     }
 
@@ -151,6 +162,8 @@ impl<'c> Admitting<'c> {
         )
         .text(u8::from(is_sampled(self.call.record.trace.as_ref())))
         .text(sampled_trace_id(self.call.record.trace.as_ref()).unwrap_or_default())
+        .text(self.timeout_ms)
+        .text(u8::from(self.encrypt_payloads))
     }
 
     /// A call id admitted already, or answered already, is a replay when it was sent with the same record,

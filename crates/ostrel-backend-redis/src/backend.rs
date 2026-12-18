@@ -29,6 +29,7 @@ use crate::attempt_progress::Renewing;
 use crate::audit::{AuditAppending, AuditListing};
 use crate::call_listing::CallListing;
 use crate::call_record::stored_call;
+use crate::call_status::stored_status;
 use crate::cancellation::Cancelling;
 use crate::claim::Claiming;
 use crate::completion::Completing;
@@ -398,10 +399,12 @@ impl Backend for RedisBackend {
         )
     }
 
-    async fn call_status(&self, _id: &CallId) -> Result<Option<CallStatus>> {
-        Err(ostrel_backend::BackendError::Invalid {
-            detail: "call_status is not built".to_owned(),
-        })
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        stored_status(
+            id,
+            self.run(ScriptName::CallStatus, &ScriptArgs::new().text(id))
+                .await?,
+        )
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
