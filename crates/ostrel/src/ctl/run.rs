@@ -183,23 +183,20 @@ async fn bulk(
     let mut total = 0_u64;
     let mut idle = false;
     loop {
-        let answered = match api.call(Method::Post, path, &[], Some(body)).await {
-            Ok(answered) => answered,
-            Err(cause) if total > 0 => {
-                return Err(CtlError::BulkInterrupted {
-                    cancelled: total,
-                    cause: Box::new(cause),
-                });
-            }
-            Err(cause) => return Err(cause),
-        };
+        let answered = api
+            .call(Method::Post, path, &[], Some(body))
+            .await
+            .map_err(|cause| interrupted(total, cause))?;
         let cancelled = answered.get("cancelled").and_then(Value::as_u64);
         let more = answered.get("more").and_then(Value::as_bool);
         let (Some(cancelled), Some(more)) = (cancelled, more) else {
-            return Err(CtlError::Unexpected {
-                status: 200,
-                body: terminal::json_text(&answered, false),
-            });
+            return Err(interrupted(
+                total,
+                CtlError::Unexpected {
+                    status: 200,
+                    body: terminal::json_text(&answered, false),
+                },
+            ));
         };
         total = total.saturating_add(cancelled);
         if !all {
@@ -212,9 +209,20 @@ async fn bulk(
             ));
         }
         if cancelled == 0 && idle {
-            return Err(CtlError::NoProgress);
+            return Err(interrupted(total, CtlError::NoProgress));
         }
         idle = cancelled == 0;
+    }
+}
+
+/// The error a bulk cancel stops with, which says what it had cancelled once it had cancelled any.
+fn interrupted(cancelled: u64, cause: CtlError) -> CtlError {
+    if cancelled == 0 {
+        return cause;
+    }
+    CtlError::BulkInterrupted {
+        cancelled,
+        cause: Box::new(cause),
     }
 }
 

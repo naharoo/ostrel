@@ -39,7 +39,7 @@ pub(crate) enum CtlError {
         "two requests running cancelled no call and the control plane says more remain: stopping instead of asking again"
     )]
     NoProgress,
-    #[error("cancelled {cancelled} calls before the next request failed: {cause}")]
+    #[error("cancelled {cancelled} calls before it stopped: {cause}")]
     BulkInterrupted {
         cancelled: u64,
         cause: Box<CtlError>,
