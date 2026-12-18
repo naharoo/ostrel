@@ -16,12 +16,12 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
-    ContractChange, ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec,
-    DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
-    LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    SamplerLease, Seq, SessionId, StateFilter, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WrappedDek,
+    ContractChange, ContractChanges, ContractDeletion, Cursor, DedupRecord, Deregistration,
+    DispatchSpec, DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, StateFilter, StoredResult, StreamItem, StreamRef,
+    StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -31,6 +31,9 @@ use ostrel_proto::identifiers::{
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+/// How long a lease the fake's registrations hold, from its time.
+const LEASE_MICROS: i64 = 30_000_000;
 
 const CAPABILITIES: Capabilities = Capabilities {
     native_expiry: false,
@@ -79,6 +82,7 @@ struct FakeState {
     /// How many of the next `delete_contract` calls find the contract deleted by another node just before.
     deletions_by_another_node: u32,
     calls_queries: Vec<(CallFilter, Page)>,
+    registrations_queries: Vec<(RegFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
     failing_revision_reads: u32,
@@ -134,7 +138,17 @@ impl FakeBackend {
         state.delete(package, expect_seq);
     }
 
+    /// A registration of the op whose lease ends after the fake's time, which is the Unix epoch.
     pub(crate) fn add_member(&self, op: &OpId, group: &str) {
+        self.add_registration(op, group, Ts::try_from(LEASE_MICROS).unwrap());
+    }
+
+    /// A registration of the op whose lease has ended, which a listing of live registrations never returns.
+    pub(crate) fn add_lapsed_member(&self, op: &OpId, group: &str) {
+        self.add_registration(op, group, Ts::UNIX_EPOCH);
+    }
+
+    fn add_registration(&self, op: &OpId, group: &str, expires_at: Ts) {
         self.state
             .lock()
             .unwrap()
@@ -155,7 +169,7 @@ impl FakeBackend {
                     sdk: None,
                 },
                 advertised_credits: 1,
-                expires_at: Ts::UNIX_EPOCH,
+                expires_at,
             });
     }
 
@@ -269,6 +283,10 @@ impl FakeBackend {
     }
 
     /// Every `calls` listing asked for, in order.
+    pub(crate) fn registrations_queries(&self) -> Vec<(RegFilter, Page)> {
+        self.state.lock().unwrap().registrations_queries.clone()
+    }
+
     pub(crate) fn calls_queries(&self) -> Vec<(CallFilter, Page)> {
         self.state.lock().unwrap().calls_queries.clone()
     }
@@ -626,17 +644,23 @@ impl Backend for FakeBackend {
         refused("members")
     }
 
-    async fn registrations(&self, f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
-        let items = f.op.map_or_else(Vec::new, |op| {
-            self.state
-                .lock()
-                .unwrap()
-                .members
-                .get(&op)
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        let mut state = self.state.lock().unwrap();
+        state.registrations_queries.push((f.clone(), page.clone()));
+        let live: Vec<RegistrationInfo> =
+            f.op.and_then(|op| state.members.get(&op))
+                .into_iter()
+                .flatten()
+                .filter(|info| info.expires_at > Ts::UNIX_EPOCH)
                 .cloned()
-                .unwrap_or_default()
-        });
-        Ok(Paged { items, next: None })
+                .collect();
+        let wanted = usize::try_from(page.limit.get()).unwrap();
+        let next = (live.len() > wanted)
+            .then(|| live.get(wanted - 1))
+            .flatten()
+            .map(|last| Cursor::try_from(last.registration.reg_id.to_string().as_str()).unwrap());
+        let items = live.into_iter().take(wanted).collect();
+        Ok(Paged { items, next })
     }
 
     async fn admit(&self, _c: NewCall) -> Result<Admission> {
@@ -838,3 +862,7 @@ impl Backend for FakeBackend {
         refused("audit")
     }
 }
+
+#[cfg(test)]
+#[path = "test_backend_test.rs"]
+mod test_backend_test;
