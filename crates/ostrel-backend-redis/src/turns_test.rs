@@ -2,7 +2,6 @@ use std::num::NonZeroU32;
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use super::*;
@@ -90,35 +89,40 @@ async fn a_change_to_channels_of_both_connections_waits_for_each_and_holds_both(
     drop(held);
 }
 
+/// How long a wait that must end gives up and fails, in real time: no test clock is paused here.
+const FAILURE_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[tokio::test]
-async fn changes_that_name_the_connections_in_opposite_orders_do_not_wait_for_each_other_forever() {
-    let turns = Arc::new(Turns::new(TWO));
-    let one = {
-        let turns = Arc::clone(&turns);
-        tokio::spawn(async move {
-            for round in 0..200 {
-                let _held = turns
-                    .of_channels(&[name_on(0, round), name_on(1, round)])
-                    .await;
-                tokio::task::yield_now().await;
-            }
-        })
-    };
-    let other = {
-        let turns = Arc::clone(&turns);
-        tokio::spawn(async move {
-            for round in 0..200 {
-                let _held = turns
-                    .of_channels(&[name_on(1, round), name_on(0, round)])
-                    .await;
-                tokio::task::yield_now().await;
-            }
-        })
-    };
+async fn changes_that_name_the_connections_in_opposite_orders_do_not_wait_for_each_other() {
+    let turns = Turns::new(TWO);
+    let outside = turns.of_connection(0).await;
+    let forward = [name_on(0, 1), name_on(1, 1)];
+    let backward = [name_on(1, 2), name_on(0, 2)];
+    let mut first = pin!(turns.of_channels(&forward));
+    let mut second = pin!(turns.of_channels(&backward));
+    assert!(
+        first.as_mut().now_or_never().is_none(),
+        "the first change waits for connection 0, which is held outside"
+    );
+    assert!(
+        second.as_mut().now_or_never().is_none(),
+        "so does the second, behind the first"
+    );
 
-    let (one, other) = tokio::join!(one, other);
+    assert!(
+        turns.of_connection(1).now_or_never().is_some(),
+        "the second change, which names connection 1 first, holds no turn of it while it waits for connection 0: it would hold connection 1 against the first change, which holds connection 0 when it is given it and then waits for connection 1"
+    );
+    drop(outside);
 
-    assert!(one.is_ok() && other.is_ok());
+    let held = tokio::time::timeout(FAILURE_BOUND, first)
+        .await
+        .expect("the first change had its turns: the two changes do not wait for each other");
+    drop(held);
+    let held = tokio::time::timeout(FAILURE_BOUND, second)
+        .await
+        .expect("the second change had its turns once the first was over");
+    drop(held);
 }
 
 #[tokio::test]
