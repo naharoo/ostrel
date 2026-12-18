@@ -54,6 +54,41 @@ async fn a_node_with_a_ready_grace_is_not_ready_at_once_accepts_at_one_second_an
     Ok(())
 }
 
+const BEYOND_ANY_REAL_WAIT: Duration = Duration::from_hours(1);
+const ONE_SECOND: Duration = Duration::from_secs(1);
+
+/// A grace that no real wait of the scenario reaches ends only when the node's clock says so. The mutation that
+/// fails it: the grace is waited on real time, so the connection past the hour is still accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ready_grace_of_an_hour_is_over_when_the_node_clock_passes_the_hour_and_not_before() -> Test {
+    let mut options = on_a_manual_clock(1);
+    options.timing.ready_grace = BEYOND_ANY_REAL_WAIT;
+    let mut cluster = cluster_with(options).await?;
+    let data = cluster.data_address(0);
+
+    cluster.nodes[0].terminate()?;
+    cluster.until_asleep(0, READY_GRACE_LABEL).await?;
+    cluster
+        .advance_clock(BEYOND_ANY_REAL_WAIT - ONE_SECOND)
+        .await?;
+    let held = bounded(
+        "a connection a second before the hour is over",
+        GRACE,
+        TcpStream::connect(data),
+    )
+    .await?;
+    held?;
+
+    cluster.advance_clock(ONE_SECOND * 2).await?;
+    until(
+        "the connection a second past the hour being refused",
+        GRACE,
+        || async { TcpStream::connect(data).await.err().map(|_refused| ()) },
+    )
+    .await?;
+    Ok(())
+}
+
 /// How long the node stays in its grace in [`a_draining_node_is_listed_as_draining_by_the_nodes_route`]: longer
 /// than any move the scenario makes.
 const A_LONG_GRACE: Duration = Duration::from_hours(1);
