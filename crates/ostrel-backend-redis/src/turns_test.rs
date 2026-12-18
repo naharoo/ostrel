@@ -1,9 +1,23 @@
 use std::num::NonZeroU32;
 
-use futures_util::FutureExt as _;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 use super::*;
 use crate::notifications::connection_of;
+
+/// What a future answers when it is polled once, or nothing if it is not ready: no clock, no scheduling.
+trait NowOrNever: Future + Sized {
+    fn now_or_never(self) -> Option<Self::Output> {
+        match pin!(self).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(output) => Some(output),
+            Poll::Pending => None,
+        }
+    }
+}
+
+impl<F: Future> NowOrNever for F {}
 
 const TWO: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
 
@@ -51,8 +65,7 @@ async fn a_change_to_channels_of_both_connections_waits_for_each_and_holds_both(
     let turns = Turns::new(TWO);
     let on_second = turns.of_channels(&[name_on(1, 1)]).await;
 
-    let both = turns.of_channels(&[name_on(0, 2), name_on(1, 3)]);
-    futures_util::pin_mut!(both);
+    let mut both = pin!(turns.of_channels(&[name_on(0, 2), name_on(1, 3)]));
     assert!(
         both.as_mut().now_or_never().is_none(),
         "it waits for connection 1"
