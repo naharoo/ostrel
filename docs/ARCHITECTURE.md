@@ -38,7 +38,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 | Where | What |
 |---|---|
 | `Dockerfile`, `.dockerignore`, `scripts/` | The release image (distroless static, user 65532) built from the two static musl binaries of `just dist`, the checks on it (`image-test.sh`, `assert-allocator.sh`, `require-free-image-tag.sh`) and the script of `just kind-acceptance`. |
-| `.github/workflows/release.yml` | Publishes the image and the binaries when the maintainer pushes a tag `v<version>`; `ci.yml` builds the same without publishing (`release-build`) and runs the examples on `kind` (`kind-acceptance`). |
+| `.github/workflows/release.yml` | Publishes the image and the binaries when the maintainer pushes a tag `v<version>`; a pull request runs the same up to publishing, with the image of each architecture started (the other one under emulation); `ci.yml` runs the examples on `kind` (`kind-acceptance`) on a node image below Kubernetes 1.30 and on the current one. |
 | `deploy/examples/` | One manifest file for each kind of Kubernetes object a cluster of nodes needs, run by `kind-acceptance` and checked by the `ostrel` crate's `deploy_examples_test`. |
 | `examples/` | One demo for each milestone, run by `just demo`. |
 

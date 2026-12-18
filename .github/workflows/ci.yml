@@ -69,27 +69,22 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
 
-  # The release build of release.yml, without publishing: both static binaries, the feature check, and the image
-  # for amd64 built into the local Docker and run as a container.
-  release-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install # reads rust-toolchain.toml, which lists the musl targets
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just,cargo-zigbuild@0.25.0
-      - name: Install zig
-        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
-      - run: just release-check
-      - run: just dist
-      - run: just image
-
   # The kind acceptance: deploy/examples/ on a kind cluster with the image built from this commit, a call through three
   # nodes from outside, and every node restarted under a stream of calls. kind and kubectl are pinned with their checksums.
   kind-acceptance:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The node image of the newest Kubernetes the example targets, and one below 1.30, where the native `sleep`
+        # action of a preStop hook does not exist. Each has the kubectl of its own minor version, by checksum.
+        include:
+          - node_image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+            kubectl: v1.36.4
+            kubectl_sha256: 8b8f088da2dab964f853b38464033b1be15ede2839eca751482357c45abdd05a
+          - node_image: kindest/node:v1.29.14@sha256:8703bd94ee24e51b778d5556ae310c6c0fa67d761fae6379c8e0bb480e6fea29
+            kubectl: v1.29.14
+            kubectl_sha256: a4902c8a454a3678d589b51d95d810ec84791c03ed6b5779969df559c9c0357e
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
@@ -106,13 +101,15 @@ jobs:
           sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
       - name: Install kubectl
         run: |
-          curl -fsSLo "$RUNNER_TEMP/kubectl" https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubectl
-          echo "8b8f088da2dab964f853b38464033b1be15ede2839eca751482357c45abdd05a  $RUNNER_TEMP/kubectl" | sha256sum --check
+          curl -fsSLo "$RUNNER_TEMP/kubectl" "https://dl.k8s.io/release/${{ matrix.kubectl }}/bin/linux/amd64/kubectl"
+          echo "${{ matrix.kubectl_sha256 }}  $RUNNER_TEMP/kubectl" | sha256sum --check
           sudo install -m 0755 "$RUNNER_TEMP/kubectl" /usr/local/bin/kubectl
       - run: just dist
       - run: just image
       - run: just kind-helpers
       - run: just kind-acceptance
+        env:
+          KIND_NODE_IMAGE: ${{ matrix.node_image }}
 
   coverage:
     runs-on: ubuntu-latest
