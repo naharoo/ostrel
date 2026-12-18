@@ -837,7 +837,8 @@ fn releasing_the_pauses_tells_the_probe_of_the_launch_and_no_other_probe() {
 }
 
 #[test]
-fn releasing_one_pause_ends_that_pause_alone_and_the_call_that_follows_it_is_paused_by_the_next_one() {
+fn releasing_one_pause_ends_that_pause_alone_and_the_call_that_follows_it_is_paused_by_the_next_one()
+ {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
@@ -858,7 +859,8 @@ fn releasing_one_pause_ends_that_pause_alone_and_the_call_that_follows_it_is_pau
 }
 
 #[test]
-fn releasing_a_pause_that_was_never_armed_changes_nothing_and_a_line_that_names_no_pause_is_refused() {
+fn releasing_a_pause_that_was_never_armed_changes_nothing_and_a_line_that_names_no_pause_is_refused()
+ {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     scenario.pause_next(LAUNCH, "cancel").expect("armed");

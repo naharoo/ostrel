@@ -353,6 +353,13 @@ pub(crate) struct Busy {
 }
 
 pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
+    busy_responder_cluster_on(options(3)).await
+}
+
+/// As [`busy_responder_cluster`], on the nodes `base` describes, whose timing it replaces.
+pub(crate) async fn busy_responder_cluster_on(
+    base: ClusterOptions,
+) -> Result<Busy, Box<dyn Error>> {
     let cluster = cluster_with(ClusterOptions {
         timing: Timing {
             claim_grace: QUEUE_HOLD,
@@ -360,7 +367,7 @@ pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
             lease_ttl: LEASE,
             ..Timing::default()
         },
-        ..options(3)
+        ..base
     })
     .await?;
     let responder = cluster.responder(1, "warehouse", 1)?;

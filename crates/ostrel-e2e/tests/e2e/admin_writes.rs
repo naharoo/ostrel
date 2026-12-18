@@ -32,14 +32,14 @@ fn cancel_of(call_id: CallId, reason: &str) -> CancelRequest {
     }
 }
 
-fn items(body: &Value) -> Vec<Value> {
+pub(crate) fn items(body: &Value) -> Vec<Value> {
     body.get("items")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
 }
 
-fn text(value: &Value, pointer: &str) -> String {
+pub(crate) fn text(value: &Value, pointer: &str) -> String {
     value
         .pointer(pointer)
         .and_then(Value::as_str)
