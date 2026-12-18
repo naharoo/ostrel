@@ -515,7 +515,12 @@ async fn a_kind_that_ends_while_the_node_serves_is_counted_as_given_up_and_never
         counted_of(&report, "ostrel_housekeeping_restarts_total", "ended"),
         0.0
     );
-    assert_eq!(report.first_given_up().await, "ended");
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), report.first_given_up())
+            .await
+            .expect("the give-up was recorded"),
+        "ended"
+    );
 }
 
 #[tokio::test(start_paused = true)]
