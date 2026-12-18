@@ -24,7 +24,7 @@ File names are `NNNN-kebab-case-title.md`.
 
 ## Index
 
-ADRs 0640 to 0669 are work package 7d of M7's; 0670 to 0683 are taken by 7a's fixes, 7c and 7b.
+ADRs 0640 to 0651 are work package 7d of M7's (0652 to 0669 are left unused); 0670 to 0683 are taken by 7a's fixes, 7c and 7b.
 
 ADR 0675 was taken after 0674 by the owned connection of work package 7c of M7, since 0639 is the one number of 0591 to 0669 that package had left. ADRs 0670 to 0674 were taken by the fix round of the auth and the edges of work package 7a of M7, because 0591 to 0669 are reserved for the later work packages of M7 and 0700 is on `master`.
 ADRs 0670 to 0674 were taken by the fix round of the auth and the edges of work package 7a of M7, because 0591 to 0669 are reserved for the later work packages of M7 and 0700 is on `master`. ADRs 0615 to 0677 were taken by the later work packages and fix rounds of M7 (7a and 7c); 7b's last stage continues at 0678.
