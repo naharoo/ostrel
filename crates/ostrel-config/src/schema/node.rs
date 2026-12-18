@@ -60,6 +60,9 @@ pub struct HousekeepingConfig {
     pub stop_grace: Option<ConfigDuration>,
     pub claim_grace: ConfigDuration,
     pub invoke_keepalive_interval: ConfigDuration,
+    /// How many extra shares an `ANY` call's draw gives each eligible group that the admitting node holds a
+    /// registration with credits of; zero draws every eligible group alike.
+    pub local_group_weight: u32,
 }
 
 impl Default for HousekeepingConfig {
@@ -76,6 +79,7 @@ impl Default for HousekeepingConfig {
             stop_grace: None,
             claim_grace: ConfigDuration::from_secs(5),
             invoke_keepalive_interval: ConfigDuration::from_secs(30),
+            local_group_weight: 0,
         }
     }
 }

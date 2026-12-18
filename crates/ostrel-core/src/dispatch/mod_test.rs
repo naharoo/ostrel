@@ -2758,3 +2758,54 @@ async fn a_call_that_prefers_labels_is_queued_past_the_wait_of_its_preference_an
         );
     }
 }
+
+/// The group an `ANY` call is queued in when the draw answers 2 for a node whose locality weight is `weight`, over
+/// a group `eu` it holds nothing of and a group `us` it holds credits of.
+async fn queued_group_for_the_draw_two_at_weight(weight: u32) -> GroupName {
+    let fixture = fixture(CREATE).await;
+    let local_us = GroupInfo {
+        local_registrations: 1,
+        local_credits: 2,
+        ..group("us", 1, 2)
+    };
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4), local_us]);
+    let draw = |_bound: std::num::NonZeroUsize| 2;
+    let housekeeping = HousekeepingConfig {
+        local_group_weight: weight,
+        ..housekeeping()
+    };
+    let dispatched = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        asking_node(),
+        &housekeeping,
+        GroupDraw { below: &draw },
+    )
+    .dispatch(&dispatchable(&fixture))
+    .await
+    .expect("the call is dispatched");
+    let Dispatched::Queued { group, .. } = dispatched else {
+        panic!("the call is queued: {dispatched:?}");
+    };
+    group
+}
+
+#[tokio::test]
+async fn an_any_call_is_drawn_among_the_groups_as_today_while_the_locality_weight_is_zero() {
+    assert_eq!(
+        queued_group_for_the_draw_two_at_weight(0).await,
+        "eu".parse::<GroupName>()
+            .expect("the test group name is valid")
+    );
+}
+
+#[tokio::test]
+async fn an_any_call_is_drawn_with_the_locality_weight_of_the_node() {
+    assert_eq!(
+        queued_group_for_the_draw_two_at_weight(3).await,
+        "us".parse::<GroupName>()
+            .expect("the test group name is valid")
+    );
+}
