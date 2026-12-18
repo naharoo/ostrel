@@ -775,7 +775,7 @@ async fn an_asker_that_is_not_an_admin_is_refused_a_branch_before_anything_is_re
         .expect_err("not an admin");
 
     assert!(matches!(refused, InspectionRefused::NotAdmin));
-    assert!(fleet.backend.take_calls().is_empty());
+    assert_eq!(fleet.backend.take_calls(), Vec::new());
 }
 
 #[tokio::test]

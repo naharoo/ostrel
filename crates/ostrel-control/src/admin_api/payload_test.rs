@@ -196,6 +196,41 @@ type Row = (
 
 /// Every refusal of the read with the problem it is answered with: status, type, title and detail.
 fn refusal_rows() -> Vec<Row> {
+    let mut rows = broadcast_refusal_rows();
+    rows.extend(other_refusal_rows());
+    rows
+}
+
+/// The refusals that concern a Broadcast and its branches.
+fn broadcast_refusal_rows() -> Vec<Row> {
+    vec![
+        (
+            InspectionRefused::Broadcast,
+            409,
+            "conflict",
+            "Conflict",
+            "the result of a Broadcast is the results of its branches: name a branch",
+        ),
+        (
+            InspectionRefused::NotABroadcast,
+            409,
+            "conflict",
+            "Conflict",
+            "the call is not a Broadcast, so it has no branches",
+        ),
+        (
+            InspectionRefused::NoSuchBranch {
+                group: "asia".to_owned(),
+            },
+            404,
+            "not-found",
+            "Not found",
+            "the Broadcast has no branch for the group `asia`",
+        ),
+    ]
+}
+
+fn other_refusal_rows() -> Vec<Row> {
     vec![
         (
             InspectionRefused::NotInspectable { op: OP.to_owned() },
@@ -238,29 +273,6 @@ fn refusal_rows() -> Vec<Row> {
             "conflict",
             "Conflict",
             "the call ended with neither a response nor a declared error to show",
-        ),
-        (
-            InspectionRefused::Broadcast,
-            409,
-            "conflict",
-            "Conflict",
-            "the result of a Broadcast is the results of its branches: name a branch",
-        ),
-        (
-            InspectionRefused::NotABroadcast,
-            409,
-            "conflict",
-            "Conflict",
-            "the call is not a Broadcast, so it has no branches",
-        ),
-        (
-            InspectionRefused::NoSuchBranch {
-                group: "asia".to_owned(),
-            },
-            404,
-            "not-found",
-            "Not found",
-            "the Broadcast has no branch for the group `asia`",
         ),
         (
             InspectionRefused::StreamItems,
