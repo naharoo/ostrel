@@ -2,8 +2,8 @@
 //! idempotency key, are answered by a notification of the call and by their poll, and each mechanism alone is
 //! enough: the cancel of the call answers both before any move of the clock where the poll is out of reach, and
 //! answers both by the poll alone where the notification of the call is dropped. A responder of the party's own
-//! node that records the result answers its caller by the node's own wake, with the notification dropped and the
-//! poll out of reach.
+//! node that records the result answers its caller by the node's own wake, with the poll out of reach, whether the
+//! notification is dropped or has not yet reached the node.
 
 use std::time::Duration;
 
@@ -252,9 +252,9 @@ async fn a_result_recorded_by_a_responder_of_the_callers_own_node_answers_the_ca
     interventions.drop_notifications(&launch, "CallChanged")?;
 
     responder.release("held").await?;
-    interventions
-        .until_acknowledged(&launch, "dropped CallChanged")
-        .await?;
+    // Not ordered on `dropped CallChanged`: the node's own wake may answer the caller and close its watch before
+    // the notification reaches the node, which then has no watch to drop it from. The drop armed before the
+    // result is recorded is what keeps the notification from the caller, in either order.
     let done = final_of(&mut caller).await?;
 
     answered_ok(&done)
@@ -270,13 +270,9 @@ async fn a_result_recorded_by_a_responder_of_the_callers_own_node_answers_the_ca
         mut caller,
         launch,
     } = held_on_the_callers_own_node(&cluster, "woken-before-notified").await?;
-    interventions.drop_notifications(&launch, "CallChanged")?;
     interventions.hold_delivery_of_calls(&launch)?;
 
     responder.release("held").await?;
-    interventions
-        .until_acknowledged(&launch, "dropped CallChanged")
-        .await?;
     let done = final_of(&mut caller).await?;
 
     answered_ok(&done)
