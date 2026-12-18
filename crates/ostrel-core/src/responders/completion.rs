@@ -2,7 +2,7 @@
 
 use ostrel_backend::types::{
     AttemptRecord, AttemptResult, BranchRecord, CallRecord, Completion, Made, Next, Resolve,
-    ResolveReason, ResolveTarget, RevisionNumber, SessionId,
+    ResolveReason, ResolveTarget, RevisionNumber, SessionId, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
@@ -241,11 +241,14 @@ async fn end_call_without_key(
         target: ResolveTarget::Attempt(attempt.clone()),
         next: Next::Final,
     };
-    backend
+    match backend
         .resolve(ended)
         .await
-        .map_err(ResultRefused::Backend)?;
-    Ok(())
+        .map_err(ResultRefused::Backend)?
+    {
+        Transition::Applied(_) => Ok(()),
+        Transition::Stale => Err(ResultRefused::UnknownAttempt),
+    }
 }
 
 /// The payload a responder reported, written for an op that logs payloads, in the context of its attempt.
