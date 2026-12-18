@@ -1534,7 +1534,7 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
 
 /// Two nodes that each reach Redis through a relay over one command connection, with a replica of their Redis in
 /// sync with it. One connection is what makes the moment a node has left the dead primary a single event.
-async fn cluster_with_a_replica()
+pub(crate) async fn cluster_with_a_replica()
 -> Result<(Cluster, ostrel_e2e::redis::Redis), Box<dyn std::error::Error>> {
     cluster_with_a_replica_timing_out_after(None).await
 }
@@ -1554,7 +1554,7 @@ async fn cluster_with_a_replica_timing_out_after(
 
 /// The primary is killed, the replica made a primary, and the address every node reaches Redis at, which a Service
 /// or a proxy that follows the primary moves, leads to it, with the connections to the old one dropped.
-async fn fail_over_to(
+pub(crate) async fn fail_over_to(
     cluster: &Cluster,
     replica: &ostrel_e2e::redis::Redis,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1620,7 +1620,7 @@ pub(crate) async fn read_call(
 /// first command that uses it, and every command after that goes to the replica. A node that is asked about a
 /// call before that answers `INTERNAL`, which says nothing of the call; at most one such answer is passed over per
 /// node, since the nodes have one command connection each, and a node that needs more has not left the primary.
-async fn until_every_node_reads_the_replica(
+pub(crate) async fn until_every_node_reads_the_replica(
     cluster: &Cluster,
     call_id: ostrel_proto::identifiers::CallId,
     within: Duration,
