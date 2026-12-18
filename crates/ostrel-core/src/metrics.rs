@@ -11,6 +11,7 @@ use std::hash::Hash;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use ostrel_auth::client::Throttled;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{ClusterCounts, ExpiryKind, StreamDirection, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
@@ -46,6 +47,36 @@ pub struct BuildInfo<'a> {
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct OpLabels {
     op: String,
+}
+
+/// What a limit of the token endpoint refused: the limit, and the Client it concerns (empty for an address, which
+/// is never a label).
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct TokenThrottleLabels {
+    limit: &'static str,
+    client: String,
+}
+
+impl TokenThrottleLabels {
+    const SOURCE: &'static str = "source";
+    const CLIENT: &'static str = "client";
+
+    fn of(throttled: Throttled<'_>) -> Self {
+        match throttled {
+            Throttled::Source => Self::source(),
+            Throttled::Client(client) => Self {
+                limit: Self::CLIENT,
+                client: client.to_owned(),
+            },
+        }
+    }
+
+    fn source() -> Self {
+        Self {
+            limit: Self::SOURCE,
+            client: String::new(),
+        }
+    }
 }
 
 /// What the Backend answered to a call that claims a key.
@@ -284,6 +315,21 @@ fn auth_failures_counter(registry: &mut Registry) -> AuthFailures {
     auth_failures
 }
 
+/// The counter of the token requests the limits of the token endpoint refused. The series of the address limit
+/// is there from the start, so that the metric shows before the first refusal; a Client's series is made by its
+/// first.
+fn token_throttle_counter(registry: &mut Registry) -> Family<TokenThrottleLabels, Counter> {
+    let throttled = counters(
+        registry,
+        "ostrel_token_requests_throttled",
+        "Token requests a limit of the token endpoint refused, by the limit and the Client it concerns",
+    );
+    {
+        let _source = throttled.get_or_create(&TokenThrottleLabels::source());
+    }
+    throttled
+}
+
 fn open_gauges(registry: &mut Registry) -> (Family<ListenerLabels, Gauge>, Gauge) {
     let connections = Family::<ListenerLabels, Gauge>::default();
     registry.register(
@@ -384,6 +430,7 @@ pub struct Metrics {
     listener_gauges: Mutex<BTreeMap<String, Gauge>>,
     sessions: Gauge,
     auth_failures: AuthFailures,
+    token_throttles: Family<TokenThrottleLabels, Counter>,
     cluster: ClusterSeries,
 }
 
@@ -414,6 +461,7 @@ impl Metrics {
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let (connections, sessions) = open_gauges(&mut registry);
         let auth_failures = auth_failures_counter(&mut registry);
+        let token_throttles = token_throttle_counter(&mut registry);
 
         registry.register(
             "ostrel_calls",
@@ -482,6 +530,7 @@ impl Metrics {
             connections,
             sessions,
             auth_failures,
+            token_throttles,
             cluster: ClusterSeries::new(group_label),
             exemplars: false,
             listener_gauges: Mutex::default(),
@@ -745,6 +794,13 @@ impl Metrics {
     /// The handle every surface that refuses a credential counts its refusals through.
     pub fn auth_failures(&self) -> AuthFailures {
         self.auth_failures.clone()
+    }
+
+    /// A limit of the token endpoint refused a token request.
+    pub fn token_request_throttled(&self, throttled: Throttled<'_>) {
+        self.token_throttles
+            .get_or_create(&TokenThrottleLabels::of(throttled))
+            .inc();
     }
 
     /// The count of the Responder Sessions open on this node.

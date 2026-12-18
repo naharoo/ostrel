@@ -12,7 +12,7 @@ const SPECIFICATION: &str = include_str!("../../../../docs/spec/28-observability
 pub(crate) const KMS: &str = "ostrel_kms_requests_total";
 
 /// Every row of the table but the key provider's: the metric, its type and exactly its label names.
-pub(crate) const EXPECTED: [(&str, &str, &[&str]); 28] = [
+pub(crate) const EXPECTED: [(&str, &str, &[&str]); 29] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -67,6 +67,11 @@ pub(crate) const EXPECTED: [(&str, &str, &[&str]); 28] = [
         "ostrel_auth_failures_total",
         "counter",
         &["surface", "reason", "node"],
+    ),
+    (
+        "ostrel_token_requests_throttled_total",
+        "counter",
+        &["limit", "client", "node"],
     ),
     (
         "ostrel_backend_requests_seconds",

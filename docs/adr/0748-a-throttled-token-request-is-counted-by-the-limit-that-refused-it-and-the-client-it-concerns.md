@@ -1,6 +1,6 @@
 # 0748. The limits of the token endpoint tell an observer of each request they refuse; the metric that counts them is a named remainder
 
-- Status: Accepted
+- Status: Accepted; amended by [0715](0715-the-throttled-token-request-counter-shows-its-address-series-from-the-start-and-the-node-hands-its-metrics-to-the-token-limits.md)
 - Date: 2026-12-18
 
 ## Context

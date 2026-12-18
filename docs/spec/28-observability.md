@@ -62,6 +62,7 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_connections` | gauge | listener, node |
 | `ostrel_sessions` | gauge | node |
 | `ostrel_auth_failures_total` | counter | surface, reason, node |
+| `ostrel_token_requests_throttled_total` | counter | limit (`source`, `client`), client, node |
 | `ostrel_backend_requests_seconds` | histogram | method, node |
 | `ostrel_backend_errors_total` | counter | method, kind, node |
 | `ostrel_reaper_claims_total` | counter | kind, node |
@@ -80,6 +81,8 @@ The four gauges `ostrel_calls_in_flight`, `ostrel_queue_depth`, `ostrel_registra
 A call's duration (`ostrel_call_duration_seconds`) ends when the node read the answer of the transition that finished it, in Backend time [SD]. A call the admission refused is counted in `ostrel_calls_total` under the outcome its caller gets and observed in `ostrel_admission_duration_seconds`, once per request, and has no call duration; only an op a contract registers labels such a refusal, so a request naming any other op is counted under none, and an admission the Backend did not confirm is timed and not counted, as its call may exist and is counted when it ends [SD].
 
 `ostrel_dedup_total` counts a call that claims an idempotency key by what the Backend answered, once per request: `new` where it created the Dedup Record, `attached` for a duplicate of a call that has not finished, `cached` for a duplicate whose kept result is returned, `expired` for a duplicate whose kept result is gone, `conflict` for a key held for another request; a call that claims no key, and one whose admission was refused before the Backend answered, is counted by none [SD].
+
+`ostrel_token_requests_throttled_total` counts each token request a limit of the token endpoint refused, by the limit that refused it (`source`: the address the request came from; `client`: the Client it authenticates) and, for a Client's limit, that Client's id as `client`; the label is empty for an address's limit, and an address is never a label [SD] ([ADR 0748](../adr/0748-a-throttled-token-request-is-counted-by-the-limit-that-refused-it-and-the-client-it-concerns.md), [ADR 0715](../adr/0715-the-throttled-token-request-counter-shows-its-address-series-from-the-start-and-the-node-hands-its-metrics-to-the-token-limits.md)). The series of the address limit is exposed from the start, at zero.
 
 `ostrel_throttled_total` counts each admission try that a quota refused, under the name of that quota, including a try the op's retry rule then sends again, so it can exceed the calls that end `THROTTLED`, and does not count a try whose answer was lost [SD].
 
