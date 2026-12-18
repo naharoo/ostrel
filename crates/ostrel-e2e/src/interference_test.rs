@@ -24,6 +24,24 @@ impl Drop for Dir {
     }
 }
 
+/// A probe of the node of `launch` that serves for as long as the returned value lives and records its port the
+/// way a node on a manual clock does; what it is told to release is of no interest to the test that holds it.
+fn with_a_probe(dir: &Dir, launch: &'static str) -> probe::Served {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of its own");
+    let served = probe::serve_releasing(
+        &listener,
+        launch,
+        Arc::new(Answer::default),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    )
+    .expect("the probe serves");
+    ClockFile::at(dir.0.join(CLOCK_FILE_NAME))
+        .write_probe_port(launch, served.port())
+        .expect("the port is recorded");
+    served
+}
+
 fn call_changed() -> Event {
     Event::CallChanged {
         call_id: CallId::generate(),
@@ -664,6 +682,7 @@ async fn a_stall_of_a_wait_for_the_node_to_say_something_shows_what_the_ack_file
 fn a_pause_of_the_next_call_names_its_line_and_is_refused_a_method_the_backend_does_not_have() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
 
     let line = scenario.pause_next(LAUNCH, "wait").expect("armed");
     let refused = scenario
@@ -682,6 +701,7 @@ fn a_pause_of_the_next_call_names_its_line_and_is_refused_a_method_the_backend_d
 fn a_pause_of_the_next_call_pauses_one_call_of_its_method_says_so_and_ends_when_released() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     scenario.pause_next(LAUNCH, "wait").expect("armed");
 
@@ -708,6 +728,7 @@ fn releasing_the_pauses_leaves_every_other_directive_and_a_node_without_an_arm_f
  {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
     scenario
         .release_pauses(LAUNCH)
         .expect("nothing to release is no failure");
@@ -729,6 +750,7 @@ fn releasing_the_pauses_leaves_every_other_directive_and_a_node_without_an_arm_f
 fn the_pauses_of_one_node_are_not_the_pauses_of_another() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
     let other = FileInterference::of_launch(dir.0.clone(), OTHER_LAUNCH);
     scenario.pause_next(LAUNCH, "wait").expect("armed");
 
@@ -841,6 +863,7 @@ fn releasing_one_pause_ends_that_pause_alone_and_the_call_that_follows_it_is_pau
  {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     let first = scenario.pause_next(LAUNCH, "cancel").expect("armed");
     let second = scenario.pause_next(LAUNCH, "cancel").expect("armed");
@@ -863,6 +886,7 @@ fn releasing_a_pause_that_was_never_armed_changes_nothing_and_a_line_that_names_
  {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
     scenario.pause_next(LAUNCH, "cancel").expect("armed");
 
     scenario
@@ -877,4 +901,85 @@ fn releasing_a_pause_that_was_never_armed_changes_nothing_and_a_line_that_names_
         std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
         "pause-next cancel 1\n"
     );
+}
+
+#[test]
+fn a_pause_on_a_node_without_a_probe_is_refused_because_nothing_could_release_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+
+    let refused = scenario
+        .pause_next(LAUNCH, "wait")
+        .expect_err("a call paused on a node with no probe would hold for ever");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+    assert!(
+        refused.to_string().contains("has no probe"),
+        "the refusal says why: {refused}"
+    );
+    assert!(
+        !arm_file(&dir.0, LAUNCH).exists(),
+        "a refused pause arms nothing"
+    );
+}
+
+#[test]
+fn releasing_a_pause_the_arm_file_holds_on_a_node_without_a_probe_fails_instead_of_reporting_a_release() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    std::fs::write(arm_file(&dir.0, LAUNCH), "pause-next wait 1\n").expect("armed by hand");
+
+    let refused = scenario
+        .release_pauses(LAUNCH)
+        .expect_err("nothing can wake the paused call");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn disarming_a_node_that_holds_a_pause_tells_its_probe_so_that_the_paused_call_goes_on() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let released = Arc::new(AtomicU64::new(0));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of its own");
+    let probe = probe::serve_releasing(
+        &listener,
+        LAUNCH,
+        Arc::new(Answer::default),
+        Arc::new(|| {}),
+        {
+            let released = Arc::clone(&released);
+            Arc::new(move || {
+                released.fetch_add(1, Ordering::SeqCst);
+            })
+        },
+    )
+    .expect("the probe serves");
+    ClockFile::at(dir.0.join(CLOCK_FILE_NAME))
+        .write_probe_port(LAUNCH, probe.port())
+        .expect("the port is recorded");
+    scenario.pause_next(LAUNCH, "wait").expect("armed");
+    scenario.hold_next(LAUNCH, "admit").expect("armed");
+
+    scenario.disarm(LAUNCH).expect("disarmed");
+
+    assert_eq!(
+        released.load(Ordering::SeqCst),
+        1,
+        "the probe was told once"
+    );
+    assert!(!arm_file(&dir.0, LAUNCH).exists());
+}
+
+#[test]
+fn disarming_a_node_that_holds_no_pause_tells_no_probe_and_a_node_without_a_probe_disarms() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    scenario.hold_next(LAUNCH, "admit").expect("armed");
+
+    scenario
+        .disarm(LAUNCH)
+        .expect("a node without a probe holds no pause to wake");
+
+    assert!(!arm_file(&dir.0, LAUNCH).exists());
 }
