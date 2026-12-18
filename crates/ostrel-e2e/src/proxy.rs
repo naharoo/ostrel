@@ -146,8 +146,8 @@ impl Proxy {
             .clone()
     }
 
-    /// Answers once `connections` connections have been accepted and reached a backend, so that a
-    /// [`Proxy::cut_connections`] closes each of them, and at once if they have.
+    /// Answers once `connections` connections are relaying, having been accepted and reached a backend and not
+    /// yet ended or been cut, so that a [`Proxy::cut_connections`] closes each of them, and at once if they are.
     pub async fn until_relaying(&self, connections: usize) {
         let mut relaying = self.state.relaying.subscribe();
         let _relaying = relaying.wait_for(|relaying| *relaying >= connections).await;
@@ -350,6 +350,7 @@ async fn relay(client: TcpStream, state: Arc<State>, gate: Option<Arc<StreamGate
         () = pump(from_backend, to_client, Toward::Client, Arc::clone(&state), gate, born) => {}
         _changed = cut.changed() => {}
     }
+    state.relaying.send_modify(|relaying| *relaying -= 1);
 }
 
 async fn connect_to_a_backend(state: &State) -> Option<TcpStream> {
