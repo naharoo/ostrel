@@ -37,7 +37,7 @@ fn every_log_level_names_its_filter() {
 fn dev_is_a_subcommand_of_its_own() {
     let cli = Cli::try_parse_from(["ostrel", "dev"]).expect("dev parses");
 
-    assert!(matches!(cli.command, Command::Dev));
+    assert!(matches!(cli.command, Command::Dev { control_bind: None }));
 }
 
 #[test]
@@ -67,4 +67,38 @@ fn dev_takes_no_flag_that_loosens_it() {
 
         assert_eq!(refused, clap::error::ErrorKind::UnknownArgument, "{flag}");
     }
+}
+
+#[test]
+fn dev_takes_a_control_bind() {
+    let cli = Cli::try_parse_from(["ostrel", "dev", "--control-bind", "0.0.0.0:7791"])
+        .expect("dev parses");
+
+    let Command::Dev { control_bind } = cli.command else {
+        panic!("a dev command");
+    };
+    assert_eq!(control_bind, Some("0.0.0.0:7791".parse().expect("an address")));
+}
+
+#[test]
+fn a_control_bind_that_is_no_address_is_refused_with_why() {
+    let refused = Cli::try_parse_from(["ostrel", "dev", "--control-bind", "7791"])
+        .expect_err("no host");
+
+    assert_eq!(refused.kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(
+        refused
+            .to_string()
+            .contains("`7791` has no port; expected host:port"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn serve_takes_no_control_bind() {
+    let refused = Cli::try_parse_from(["ostrel", "serve", "--control-bind", "0.0.0.0:7791"])
+        .expect_err("serve takes no such flag")
+        .kind();
+
+    assert_eq!(refused, clap::error::ErrorKind::UnknownArgument);
 }
