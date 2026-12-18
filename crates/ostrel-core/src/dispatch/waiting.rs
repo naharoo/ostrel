@@ -10,7 +10,7 @@ use ostrel_backend::types::{
 use ostrel_proto::identifiers::{Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::Delivery;
 
-use super::group_selection::GroupSelection;
+use super::group_selection::{GroupSelection, LocalityWeight};
 use super::{
     DispatchError, DispatchPlan, DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome,
 };
@@ -146,7 +146,9 @@ impl Dispatcher<'_> {
         let members = self.backend.members(call.op(), &self.node).await?;
         let until = call.wait_until();
         if self.has_usable_group(&call, &members) {
-            let dispatched = self.dispatch_on(&call, &members).await?;
+            let dispatched = self
+                .dispatch_on(&call, &members, LocalityWeight::OFF)
+                .await?;
             if dispatched == Dispatched::Stale {
                 return self
                     .keep_waiting_or_acknowledge(entry, claim_id, call_id, until, now)
@@ -287,7 +289,9 @@ impl Dispatcher<'_> {
             return Ok(None);
         }
         let call = DispatchableCall::of_record(call_id, &record)?;
-        self.dispatch_on(&call, members).await.map(Some)
+        self.dispatch_on(&call, members, self.locality)
+            .await
+            .map(Some)
     }
 
     /// Dispatches one call a listing found waiting, unless it is gone or no longer waits.

@@ -142,7 +142,7 @@ impl Dispatcher<'_> {
     /// stale; the `RetryDue` entry is the reaper's, and a dispatch that took effect removes it.
     pub async fn retry_timer_due(&self, retry: &ArmedRetry) -> Result<Dispatched, DispatchError> {
         match self.backing_off_call(retry.call_id, &retry.branch).await? {
-            Some(call) if call.attempt() == retry.attempt => self.dispatch(&call).await,
+            Some(call) if call.attempt() == retry.attempt => self.redispatch(&call).await,
             Some(_) | None => Ok(Dispatched::Stale),
         }
     }

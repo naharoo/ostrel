@@ -192,9 +192,27 @@ impl<'a> Dispatcher<'a> {
 
     /// Enqueues the invocation of the call's attempt in the group that was selected, or ends the attempt with
     /// the pre-claim outcome of a membership that cannot take it.
+    ///
+    /// The group is drawn with the locality weight of this node: this is the dispatch of the admission and of
+    /// the waiting calls' dispatcher, whose node is the one whose seats the call may be steered to.
     pub async fn dispatch(&self, call: &DispatchableCall) -> Result<Dispatched, DispatchError> {
+        self.dispatching(call, self.locality).await
+    }
+
+    /// `dispatch` for a call another node admitted or one that was dispatched before: a retry, a reaper's
+    /// dispatch. Its group is drawn without the locality weight, whose groups are those of the admitting node
+    /// and not of the node that happens to run the reaper.
+    pub async fn redispatch(&self, call: &DispatchableCall) -> Result<Dispatched, DispatchError> {
+        self.dispatching(call, LocalityWeight::OFF).await
+    }
+
+    async fn dispatching(
+        &self,
+        call: &DispatchableCall,
+        locality: LocalityWeight,
+    ) -> Result<Dispatched, DispatchError> {
         let members = self.backend.members(call.op(), &self.node).await?;
-        let dispatched = self.dispatch_on(call, &members).await?;
+        let dispatched = self.dispatch_on(call, &members, locality).await?;
         self.recheck_held(call, dispatched).await
     }
 
@@ -203,16 +221,15 @@ impl<'a> Dispatcher<'a> {
         &self,
         call: &DispatchableCall,
         members: &[GroupInfo],
+        locality: LocalityWeight,
     ) -> Result<Dispatched, DispatchError> {
         if let DispatchPlan::Broadcast(rule) = call.plan() {
             return self.dispatch_broadcast(call, *rule, members).await;
         }
-        let Some(selected) = call.selection().select_weighted(
-            members,
-            call.group_limits(),
-            &self.draw,
-            self.locality,
-        ) else {
+        let Some(selected) =
+            call.selection()
+                .select_weighted(members, call.group_limits(), &self.draw, locality)
+        else {
             return self.no_group_usable(call).await;
         };
         let group = selected.group.clone();
@@ -301,7 +318,7 @@ impl<'a> Dispatcher<'a> {
             return self.acknowledge(entry, claim_id).await;
         }
         let call = DispatchableCall::of_record(call_id, &record)?;
-        self.dispatch(&call).await
+        self.redispatch(&call).await
     }
 
     /// The `RetryDue` reaper: dispatches the attempt of `branch` a retry waited for, to that branch's group.
@@ -313,7 +330,7 @@ impl<'a> Dispatcher<'a> {
         branch: &Branch,
     ) -> Result<Dispatched, DispatchError> {
         match self.backing_off_call(call_id, branch).await? {
-            Some(call) => self.dispatch(&call).await,
+            Some(call) => self.redispatch(&call).await,
             None => self.acknowledge_retry(entry, claim_id).await,
         }
     }

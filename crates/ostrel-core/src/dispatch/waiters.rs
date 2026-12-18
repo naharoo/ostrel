@@ -177,7 +177,7 @@ impl<'a> Dispatcher<'a> {
         if !self.has_usable_group(call, &members) {
             return Ok(dispatched);
         }
-        let rechecked = self.dispatch_on(call, &members).await?;
+        let rechecked = self.dispatch_on(call, &members, self.locality).await?;
         if !matches!(rechecked, Dispatched::Waiting { .. }) {
             waiters.release(&call.call_id());
         }
