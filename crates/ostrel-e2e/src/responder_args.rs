@@ -51,8 +51,8 @@ pub struct ResponderArgs {
     /// The label key each registration of the shipping contract declares, with the name of its group as the value:
     /// one key with a value for each registration of the Session.
     pub group_label_key: Option<String>,
-    /// A label, with its name and value, that the registration of the shipping contract in the responder's own group
-    /// declares: the instance a call may prefer.
+    /// A label, with its name and value, that the registrations of the shipping and orders contracts in the
+    /// responder's own group declare: the instance a call may prefer.
     pub instance_label: Option<(String, String)>,
 }
 

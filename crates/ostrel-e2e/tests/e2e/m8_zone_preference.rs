@@ -262,7 +262,7 @@ struct Retried {
 
 async fn retried_while_zone_b_is_busy() -> Result<Retried, Box<dyn Error>> {
     let cluster = cluster_with(preferring_zone_b()).await?;
-    let mut zone_b = responder_of(&cluster, "b")?;
+    let zone_b = responder_of(&cluster, "b")?;
     let zone_a = responder_of(&cluster, "a")?;
     zone_b.until_ready(GRACE).await?;
     zone_a.until_ready(GRACE).await?;

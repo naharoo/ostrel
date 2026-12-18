@@ -1546,17 +1546,9 @@ async fn cluster_with_a_replica_timing_out_after(
     cluster_with_a_replica_from(options(2), command_timeout).await
 }
 
-/// As [`cluster_with_a_replica`] for two nodes on a manual clock whose tokens outlast every move of it.
-pub(crate) async fn cluster_with_a_replica_on_a_manual_clock()
--> Result<(Cluster, ostrel_e2e::redis::Redis), Box<dyn std::error::Error>> {
-    cluster_with_a_replica_from(
-        crate::support::with_tokens_out_of_reach_of_the_clock(crate::support::on_a_manual_clock(2)),
-        None,
-    )
-    .await
-}
-
-async fn cluster_with_a_replica_from(
+/// As [`cluster_with_a_replica`] for the cluster `options` describe, with two nodes at least, the nodes giving up on a
+/// Redis command after `command_timeout`.
+pub(crate) async fn cluster_with_a_replica_from(
     mut options: ClusterOptions,
     command_timeout: Option<Duration>,
 ) -> Result<(Cluster, ostrel_e2e::redis::Redis), Box<dyn std::error::Error>> {

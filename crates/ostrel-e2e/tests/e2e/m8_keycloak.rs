@@ -189,8 +189,7 @@ fn kid_of(token: &str) -> Result<String, Box<dyn Error>> {
 /// A caller with an RS256 token of a real Keycloak is admitted, the Responder is told the user the token names, and
 /// the call completes; a token of the same user and realm for another audience is refused.
 ///
-/// The mutation that fails it: RS256 left out of the verification (`algorithms: [RS256]` ignored for the check), or the
-/// audience not compared.
+/// The mutation that fails it: the audience not compared, which admits the token of the other client.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_with_a_keycloak_rs256_token_is_admitted_and_its_call_completes() -> Test {
     if !opted_in("a_caller_with_a_keycloak_rs256_token_is_admitted_and_its_call_completes") {
@@ -251,10 +250,12 @@ async fn after_a_key_rotation_a_token_signed_by_the_new_key_is_admitted() -> Tes
     Ok(())
 }
 
-/// A token signed by a key the realm retired but still publishes is admitted: the key set the issuer publishes decides,
-/// and the node keeps no grace of its own.
+/// A token signed by a key the realm retired but still publishes is admitted: the key set the issuer publishes decides.
+/// The scenario shows that the node holds the whole published set, the retired key with the key that replaced it; that
+/// the node adds no grace of its own is what the scenario of the withdrawn key shows.
 ///
-/// The mutation that fails it: a node that replaces its key set by the active key alone, or by the newest key.
+/// The mutation that fails it: a node that keeps only one key of the set it fetched, which admits the token of the
+/// current key and refuses the retired one at the last assertion.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_of_a_retired_key_the_issuer_still_publishes_is_admitted() -> Test {
     if !opted_in("a_token_of_a_retired_key_the_issuer_still_publishes_is_admitted") {
@@ -267,7 +268,12 @@ async fn a_token_of_a_retired_key_the_issuer_still_publishes_is_admitted() -> Te
     rig.keycloak.retire_signing_key(FIRST_KEY).await?;
     let current = rig.keycloak.login(CALLER_CLIENT).await?;
     assert_ne!(kid_of(&current)?, kid_of(&retired)?);
-    assert_eq!(rig.keycloak.published_key_ids().await?.len(), 2);
+    let published = rig.keycloak.published_key_ids().await?;
+    assert_eq!(published.len(), 2);
+    assert!(
+        published.contains(&kid_of(&retired)?),
+        "the realm still publishes the key it retired"
+    );
     rig.completes(&current).await?;
 
     let acting_user = rig.completes(&retired).await?;

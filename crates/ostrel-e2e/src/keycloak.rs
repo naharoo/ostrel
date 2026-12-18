@@ -76,7 +76,7 @@ pub fn enabled() -> bool {
 }
 
 /// The realm the container imports: [`USER`] with a password, a client whose tokens carry [`AUDIENCE`], a client
-/// whose tokens carry [`OTHER_AUDIENCE`] instead, and one RS256 signing key named [`FIRST_KEY`], the only key the realm has.
+/// whose tokens carry [`OTHER_AUDIENCE`] instead, and one RS256 signing key named [`FIRST_KEY`], the only RS256 key the import defines (Keycloak may add secret keys that no key set publishes).
 pub fn realm_import() -> Value {
     let public_client = |client_id: &str, audience: &str| {
         json!({
