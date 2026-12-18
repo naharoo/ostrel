@@ -927,3 +927,43 @@ async fn a_relay_whose_bound_ended_records_what_it_saw_and_closes_the_connection
         ]
     );
 }
+
+#[tokio::test]
+async fn a_cut_after_the_connection_is_relaying_closes_it_whichever_task_ran_first() {
+    let proxy = Proxy::start(vec![named_backend("a").await])
+        .await
+        .expect("the proxy starts");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+
+    bounded("the connection relaying", GRACE, proxy.until_relaying(1))
+        .await
+        .expect("the proxy relays it");
+    proxy.cut_connections();
+
+    let mut buffer = [0_u8; 8];
+    let read = bounded("the end of the connection", GRACE, stream.read(&mut buffer))
+        .await
+        .expect("the cut closes it")
+        .expect("a closed connection reads to its end");
+    assert_eq!(read, 0);
+}
+
+#[tokio::test]
+async fn until_relaying_does_not_answer_for_a_connection_that_found_no_backend() {
+    use futures_util::FutureExt as _;
+
+    let proxy = Proxy::start(Vec::new()).await.expect("the proxy starts");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut buffer = [0_u8; 8];
+    let read = bounded(
+        "the proxy giving the connection up",
+        GRACE,
+        stream.read(&mut buffer),
+    )
+    .await
+    .expect("a proxy without backends closes what it accepted")
+    .expect("a closed connection reads to its end");
+    assert_eq!(read, 0);
+
+    assert!(proxy.until_relaying(1).now_or_never().is_none());
+}

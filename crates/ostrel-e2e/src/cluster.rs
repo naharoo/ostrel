@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
 use ostrel_contract_fixtures::example_contract::{DESCRIPTOR_SET, PACKAGE};
+use ostrel_sdk::test_hooks::AfterDial;
 use ostrel_sdk::{
     Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
     Time, Wait,
@@ -1481,6 +1482,28 @@ impl Cluster {
         Ok(Client::connect(
             &Config::new(gateway, Credentials::ClientSecret { client_id, secret })
                 .with_token_endpoint(tokens.serving_tokens()),
+        )
+        .await?)
+    }
+
+    /// As [`Cluster::client_through`], whose channel awaits `hook` after each connection it dials and before the
+    /// request that needed it is written: the hook can break a connection at the one moment no network gives on
+    /// demand.
+    pub async fn client_through_hooked(
+        &self,
+        endpoint: &str,
+        node: usize,
+        hook: AfterDial,
+    ) -> Result<Client, ClusterError> {
+        let secret = ClientSecret::try_from(self.secret_of(CLIENT_ID)?).map_err(io_error)?;
+        let client_id: ClientId = CLIENT_ID.parse().map_err(io_error)?;
+        let gateway: Endpoint = endpoint.parse().map_err(io_error)?;
+        let tokens: Endpoint = self.node(node).data_endpoint().parse().map_err(io_error)?;
+        Ok(Client::connect_with_hooks(
+            &Config::new(gateway, Credentials::ClientSecret { client_id, secret })
+                .with_token_endpoint(tokens.serving_tokens()),
+            Time::runtime(),
+            hook,
         )
         .await?)
     }

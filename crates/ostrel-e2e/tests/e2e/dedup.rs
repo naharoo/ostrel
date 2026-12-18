@@ -90,7 +90,7 @@ fn create_header_frame(order_id: &str, sku: &str) -> InvokeClientFrame {
     }
 }
 
-fn order_of(completion: Completion) -> Result<String, Box<dyn std::error::Error>> {
+pub(crate) fn order_of(completion: Completion) -> Result<String, Box<dyn std::error::Error>> {
     match completion {
         Completion::Response(payload) => {
             Ok(pb::CreateOrderResponse::decode(payload.as_slice())?.order_id)
