@@ -984,11 +984,9 @@ async fn cancel_bulk_with_all_that_meets_an_unconfirmed_write_stops_with_its_cod
     .await;
 
     assert_eq!((ran.exit, ran.out.as_str()), (Exit::Unconfirmed, ""));
-    assert!(
-        ran.err
-            .starts_with("cancelled 1000 calls before the next request failed: "),
-        "{}",
-        ran.err
+    assert_eq!(
+        ran.err,
+        "cancelled 1000 calls before it stopped: Unconfirmed (503): x\nthe write may have been applied: read the state before repeating it\n"
     );
     assert_eq!(control.seen().len(), 2);
 }
@@ -1025,12 +1023,52 @@ async fn cancel_bulk_with_all_that_is_refused_after_two_requests_says_the_sum_it
     let ran = ctl(&arguments, &environment(None)).await;
 
     assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
-    assert!(
-        ran.err
-            .starts_with("cancelled 1400 calls before the next request failed: "),
-        "{}",
-        ran.err
+    assert_eq!(
+        ran.err,
+        "cancelled 1400 calls before it stopped: Forbidden (403): no\n"
     );
+}
+
+#[tokio::test]
+async fn cancel_bulk_with_all_that_makes_no_progress_after_cancelling_says_the_sum_it_cancelled() {
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"cancelled\":1000,\"more\":true}"),
+        Answer::json(200, "{\"cancelled\":0,\"more\":true}"),
+        Answer::json(200, "{\"cancelled\":0,\"more\":true}"),
+    ])
+    .await;
+    let arguments = cancel_bulk_all(&control.url);
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+
+    let ran = ctl(&arguments, &environment(None)).await;
+
+    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
+    assert_eq!(
+        ran.err,
+        "cancelled 1000 calls before it stopped: two requests running cancelled no call and the control plane says more remain: stopping instead of asking again\n"
+    );
+    assert_eq!(control.seen().len(), 3);
+}
+
+#[tokio::test]
+async fn cancel_bulk_with_all_whose_answer_turns_malformed_after_cancelling_says_the_sum_it_cancelled()
+ {
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"cancelled\":1000,\"more\":true}"),
+        Answer::json(200, "{\"cancelled\":\"many\",\"more\":true}"),
+    ])
+    .await;
+    let arguments = cancel_bulk_all(&control.url);
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+
+    let ran = ctl(&arguments, &environment(None)).await;
+
+    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
+    assert_eq!(
+        ran.err,
+        "cancelled 1000 calls before it stopped: the control plane answered 200: {\"cancelled\":\"many\",\"more\":true}\n"
+    );
+    assert_eq!(control.seen().len(), 2);
 }
 
 #[tokio::test]
