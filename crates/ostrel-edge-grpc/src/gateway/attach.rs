@@ -26,6 +26,7 @@ use crate::gateway::frames::{attached, final_outcome, finished_frame};
 use crate::gateway::status::{
     ProtocolViolation, parse_call_id, parse_cancel_reason, parse_expected_op,
 };
+use crate::gateway::user_streams::UserStreamSlot;
 use ostrel_core::caller_stream::Takes;
 
 /// Serves one `Attach` of a caller the node authenticated: it reads the attach header and waits on the call
@@ -49,14 +50,13 @@ pub(crate) async fn serve(
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
-        let _slot = slot;
         converse(
             &service,
             &authenticated,
             header,
             (call_id, expected_op),
             (branches, progress),
-            frames,
+            (frames, slot),
             &sink,
         )
         .await;
@@ -97,7 +97,7 @@ async fn converse(
     header: AttachHeader,
     named_call: (CallId, Option<OpId>),
     caller_frames: (BranchFrames, ProgressFrames),
-    frames: ClientFrames<AttachClientFrame>,
+    (frames, slot): (ClientFrames<AttachClientFrame>, Option<UserStreamSlot>),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let party = match service
@@ -106,11 +106,17 @@ async fn converse(
         .await
     {
         Ok(party) => party,
-        Err(rejection) => return refuse(sink, rejection).await,
+        Err(rejection) => {
+            drop(slot);
+            return refuse(sink, rejection).await;
+        }
     };
     let timeout = match attachment_timeout(header.timeout) {
         Ok(timeout) => timeout,
-        Err(rejection) => return refuse(sink, rejection).await,
+        Err(rejection) => {
+            drop(slot);
+            return refuse(sink, rejection).await;
+        }
     };
     wait(
         service,
@@ -118,7 +124,7 @@ async fn converse(
         named_call,
         timeout,
         caller_frames,
-        frames,
+        (frames, slot),
         sink,
     )
     .await;
@@ -130,7 +136,7 @@ async fn wait(
     (call_id, expected_op): (CallId, Option<OpId>),
     timeout: Option<Duration>,
     (branches, progress): (BranchFrames, ProgressFrames),
-    frames: ClientFrames<AttachClientFrame>,
+    (frames, slot): (ClientFrames<AttachClientFrame>, Option<UserStreamSlot>),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     match (service.calls.attach)(
@@ -154,6 +160,7 @@ async fn wait(
             {
                 return;
             }
+            drop(slot);
             sink.end_with(finished_frame(finished, service.largest_message()))
                 .await;
         }
@@ -174,6 +181,7 @@ async fn wait(
                     asked: asked_of_attach,
                     stream: None,
                     role: CallRole::Attached,
+                    slot,
                 },
                 (branches, progress),
                 sink,
@@ -181,7 +189,10 @@ async fn wait(
             .instrument(of_the_call(call_id, &party, trace.as_ref()).span())
             .await;
         }
-        Err(refused) => sink.end_with(final_outcome(refused.outcome(), &[])).await,
+        Err(refused) => {
+            drop(slot);
+            sink.end_with(final_outcome(refused.outcome(), &[])).await;
+        }
     }
 }
 

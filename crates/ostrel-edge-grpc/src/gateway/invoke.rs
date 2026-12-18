@@ -20,6 +20,7 @@ use crate::gateway::frame_stream::{
 };
 use crate::gateway::frames::{accepted, final_outcome};
 use crate::gateway::status::{ProtocolViolation, parse_cancel_reason};
+use crate::gateway::user_streams::UserStreamSlot;
 use ostrel_core::caller_stream::{CallerStream, StreamFrame, Takes};
 
 /// Serves one `Invoke` of a caller the node authenticated: it reads the call header, admits the call and
@@ -41,14 +42,13 @@ pub(crate) async fn serve(
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
-        let _slot = slot;
         converse(
             &service,
             &authenticated,
             header,
             (branches, progress),
             streams,
-            frames,
+            (frames, slot),
             &sink,
         )
         .await;
@@ -123,13 +123,16 @@ async fn converse(
     header: CallHeader,
     (branches, progress): (BranchFrames, ProgressFrames),
     streams: StreamsCapability,
-    frames: ClientFrames<InvokeClientFrame>,
+    (frames, slot): (ClientFrames<InvokeClientFrame>, Option<UserStreamSlot>),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let (party, admitted) =
         match (service.calls.admit)(admission(service, authenticated, header, streams)).await {
             Ok(admitted) => admitted,
-            Err(refused) => return sink.end_with(final_outcome(refused.outcome(), &[])).await,
+            Err(refused) => {
+                drop(slot);
+                return sink.end_with(final_outcome(refused.outcome(), &[])).await;
+            }
         };
     if sink
         .send(accepted(&admitted, service.keepalive_interval))
@@ -154,6 +157,7 @@ async fn converse(
             } else {
                 CallRole::MadeTheCall
             },
+            slot,
         },
         (branches, progress),
         sink,

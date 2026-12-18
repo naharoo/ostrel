@@ -19,6 +19,7 @@ use crate::gateway::frames::{
     branch_frame, final_outcome, finished_frame, keepalive, moved, progress_frame,
 };
 use crate::gateway::status::{ProtocolViolation, refused_write};
+use crate::gateway::user_streams::UserStreamSlot;
 
 /// What a caller is told when the items its Responder wrote could not all be read before the call ended.
 const ITEMS_NOT_FORWARDED: &str = "not every item the Responder sent could be forwarded";
@@ -38,6 +39,8 @@ pub(crate) struct Client<F> {
     pub(crate) asked: fn(F, Takes) -> Result<Request, ProtocolViolation>,
     pub(crate) stream: Option<CallerStream>,
     pub(crate) role: CallRole,
+    /// The stream slot the user of the call holds, given back before the stream is seen to end.
+    pub(crate) slot: Option<UserStreamSlot>,
 }
 
 /// Reads the call for the party waiting on it until it has its outcome, serving the frames of its stream
@@ -77,6 +80,13 @@ struct GrpcLink<'a, F> {
     sink: &'a FrameSink<InvokeServerFrame>,
 }
 
+impl<F> GrpcLink<'_, F> {
+    /// Gives the user's stream slot back: the client that sees the stream end may open the next one at once.
+    fn release_slot(&mut self) {
+        drop(self.client.slot.take());
+    }
+}
+
 /// What the client of an accepted call did with its stream that only this listener acts on.
 enum ClientAsked {
     Stream(StreamFrame),
@@ -114,20 +124,24 @@ impl<F: Send> PartyLink for GrpcLink<'_, F> {
     }
 
     async fn end_finished(&mut self, finished: Finished) {
+        self.release_slot();
         self.sink
             .end_with(finished_frame(finished, self.service.largest_message()))
             .await;
     }
 
     async fn end_refused(&mut self, outcome: Outcome) {
+        self.release_slot();
         self.sink.end_with(final_outcome(outcome, &[])).await;
     }
 
     async fn end_moved(&mut self) {
+        self.release_slot();
         self.sink.end_with(moved()).await;
     }
 
     async fn end_items_not_forwarded(&mut self) {
+        self.release_slot();
         self.sink
             .fail(Status::unavailable(ITEMS_NOT_FORWARDED))
             .await;
@@ -144,12 +158,14 @@ impl<F: Send> PartyLink for GrpcLink<'_, F> {
                 if let Some(stream) = self.client.stream.as_mut()
                     && let Err(refused) = stream.take(&self.service.calls, frame).await
                 {
+                    self.release_slot();
                     self.sink.fail(refused_write(&refused)).await;
                     return Answered::Over(Over::PartyLeft);
                 }
                 Answered::Go
             }
             ClientAsked::Violated(violation) => {
+                self.release_slot();
                 self.sink.fail(violation.status()).await;
                 Answered::Over(Over::PartyLeft)
             }

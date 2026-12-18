@@ -78,6 +78,7 @@ fn start_call_listing(
                 asked: asked_of_invoke,
                 stream: None,
                 role: CallRole::MadeTheCall,
+                slot: None,
             },
             (branches, progress),
             &sink,
