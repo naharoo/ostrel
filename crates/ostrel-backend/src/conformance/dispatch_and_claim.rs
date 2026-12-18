@@ -9,7 +9,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::dedup::concurrently;
 use super::events::next_event;
-use super::group_concurrency::{limited, place};
+use super::group_concurrency::{amend, limited, place};
 use super::samples::{
     ATTEMPT_LEASE_TTL, dispatch_to, group, local_claim, new_call, registration, session,
     unicast_attempt,
@@ -690,6 +690,23 @@ pub async fn f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing<F: B
         state_of(backend, &call.call_id).await?,
         CallState::Admitted,
         "and nothing was written by any of them"
+    );
+    let another_op = admitted(backend, &amend()).await?;
+    let refused = backend
+        .dispatch_and_claim(
+            &another_op.call_id,
+            dispatch_to(&r.group, another_op.deadline),
+            local_claim(&r, "claim-3"),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "an op the registration does not serve is invalid: {refused:?}"
+    );
+    assert_eq!(
+        state_of(backend, &another_op.call_id).await?,
+        CallState::Admitted,
+        "and the call of that op was not written to"
     );
     Ok(())
 }

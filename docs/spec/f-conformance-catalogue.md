@@ -286,6 +286,6 @@ F440 an older invocation the registration may not claim does not hold the step: 
 
 F441 a call the registration is kept from is only dispatched: one the registration's Session avoids for a second, and one that prefers labels the registration lacks for its wait, are answered `KeptFromTheRegistration`; a registration that carries the preferred labels is claimed for.
 
-F442 a step that cannot be meant is `Invalid` and writes nothing: a Broadcast, the unassigned queue, a group that is not the registration's, a queue expiry beyond Backend time and a lease of no time.
+F442 a step that cannot be meant is `Invalid` and writes nothing: a Broadcast, the unassigned queue, a group that is not the registration's, an op the registration does not serve, a queue expiry beyond Backend time and a lease of no time.
 
 F443 parallel steps for one group hold its limit exactly: of twenty parallel steps under a `group_max_in_flight` of three, exactly three claim and the rest only dispatch, answered `GroupAtLimit`.
