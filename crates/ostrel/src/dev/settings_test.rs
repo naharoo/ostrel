@@ -651,3 +651,38 @@ fn settings_the_flag_exposed_pass_the_loopback_check_of_the_start_and_others_do_
         )
     );
 }
+
+#[test]
+fn an_exposure_that_is_not_the_control_bind_does_not_open_it() {
+    let mut settings = DevSettings::built_in().with_control_bind(bind("10.0.0.1:7791"));
+    settings.config.control.bind = bind("10.0.0.2:7791");
+
+    assert_eq!(
+        settings
+            .loopback_only()
+            .err()
+            .map(|refusal| refusal.to_string()),
+        Some(
+            "`control.bind` is `10.0.0.2:7791`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_exposed_control_bind_that_is_moved_to_a_free_port_is_still_the_one_that_was_exposed() {
+    let freed = DevSettings::built_in()
+        .with_control_bind(bind("10.0.0.1:7791"))
+        .on_free_ports();
+
+    assert_eq!(freed.config.control.bind, bind("10.0.0.1:0"));
+    assert_eq!(freed.exposed_control, Some(bind("10.0.0.1:0")));
+    assert!(freed.loopback_only().is_ok());
+}
+
+#[test]
+fn free_ports_expose_nothing_of_a_control_bind_that_was_not_exposed() {
+    let freed = DevSettings::built_in().on_free_ports();
+
+    assert_eq!(freed.exposed_control, None);
+}
