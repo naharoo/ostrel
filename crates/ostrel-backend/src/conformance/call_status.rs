@@ -372,3 +372,46 @@ pub async fn f458_a_call_that_has_expired_has_no_status_as_it_has_no_record<F: B
     assert_eq!(backend.call_status(&id).await?, None, "and so no status");
     Ok(())
 }
+
+pub async fn f459_a_call_admitted_without_the_facts_of_a_status_has_the_status_of_its_record<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut call = new_call(&op("acme.orders.v1.Orders/Create"), backend.now().await?);
+    call.record
+        .policy
+        .as_mut()
+        .ok_or(ConformanceError::Setup {
+            what: "the sample call has a policy",
+        })?
+        .encrypt_payloads = true;
+    let running = run(&fixture, call).await?;
+    let id = running.call_id();
+    let before = status_of(backend, &id).await?;
+
+    factory
+        .forget_status_facts(backend.inner(), &id)
+        .await
+        .map_err(|source| ConformanceError::Factory { source })?;
+
+    let record = record_of(backend, &id).await?;
+    let status = status_of(backend, &id).await?;
+    assert_eq!(
+        status,
+        CallStatus::of_record(&record),
+        "the status is the projection of the record"
+    );
+    assert_eq!(
+        status, before,
+        "and it is what it was while the facts were kept"
+    );
+    assert_eq!(
+        status.policy.map(|policy| policy.encrypt_payloads),
+        Some(true),
+        "the encryption of the policy is read from the record, not assumed"
+    );
+    Ok(())
+}

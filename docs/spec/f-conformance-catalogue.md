@@ -319,3 +319,5 @@ F456 the status of a unicast call is exactly the projection of its record while 
 F457 the status of a Broadcast is the projection of its record: before its dispatch it is the one unicast branch every call is, once dispatched it has none, counts one attempt per branch, and carries the outcome its collect decided with each branch as it stood.
 
 F458 a call whose record has expired has no status, at the instant its record is gone.
+
+F459 a call admitted by a node that did not keep the facts of a status beside its record has the status of its record: the same as before the facts were removed, with the policy's payload encryption read from the record.

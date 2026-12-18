@@ -61,6 +61,14 @@ impl BackendFactory for MeteredMemoryBackendFactory {
         }
         Err("no Backend the factory made holds the call".into())
     }
+
+    async fn forget_status_facts(
+        &self,
+        _backend: &MeteredBackend,
+        _call_id: &CallId,
+    ) -> Result<(), BoxError> {
+        Ok(())
+    }
 }
 
 ostrel_backend::run_conformance!(MeteredMemoryBackendFactory {

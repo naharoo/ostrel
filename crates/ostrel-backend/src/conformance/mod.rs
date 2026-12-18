@@ -158,6 +158,7 @@ pub use call_status::{
     f456_the_status_is_the_projection_of_the_record_at_every_state_a_unicast_call_has,
     f457_the_status_of_a_broadcast_has_no_unicast_branch_once_dispatched_and_carries_what_it_decided,
     f458_a_call_that_has_expired_has_no_status_as_it_has_no_record,
+    f459_a_call_admitted_without_the_facts_of_a_status_has_the_status_of_its_record,
 };
 pub use cancel_by_key::{
     f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
@@ -1134,6 +1135,7 @@ macro_rules! run_conformance {
             f456_the_status_is_the_projection_of_the_record_at_every_state_a_unicast_call_has,
             f457_the_status_of_a_broadcast_has_no_unicast_branch_once_dispatched_and_carries_what_it_decided,
             f458_a_call_that_has_expired_has_no_status_as_it_has_no_record,
+            f459_a_call_admitted_without_the_facts_of_a_status_has_the_status_of_its_record,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

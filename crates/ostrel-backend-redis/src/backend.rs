@@ -147,6 +147,22 @@ impl RedisBackend {
             .map_err(command_failed)
     }
 
+    /// Removes the fields the admission stores for `call_status` from the call, as a call admitted by a node that
+    /// stored none lacks them, and nothing else. For tests of that call.
+    ///
+    /// # Errors
+    ///
+    /// When the command is not executed.
+    #[cfg(feature = "test-clock")]
+    pub async fn forget_status_facts(&self, call_id: &CallId) -> Result<()> {
+        let key = format!("{}call:{call_id}", self.keys.prefix());
+        let mut connection = self.pool.connection().await?;
+        connection
+            .query::<()>(redis::cmd("HDEL").arg(key).arg("timeout_ms").arg("encrypt"))
+            .await
+            .map_err(command_failed)
+    }
+
     async fn run_script<T: redis::FromRedisValue>(
         &self,
         name: ScriptName,

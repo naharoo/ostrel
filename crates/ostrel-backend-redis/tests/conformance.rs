@@ -123,6 +123,14 @@ impl BackendFactory for RedisFactory {
     async fn lose_call(&self, backend: &RedisBackend, call_id: &CallId) -> Result<(), BoxError> {
         Ok(backend.lose_call(call_id).await?)
     }
+
+    async fn forget_status_facts(
+        &self,
+        backend: &RedisBackend,
+        call_id: &CallId,
+    ) -> Result<(), BoxError> {
+        Ok(backend.forget_status_facts(call_id).await?)
+    }
 }
 
 mod on_redis {

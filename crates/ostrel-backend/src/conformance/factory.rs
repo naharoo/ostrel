@@ -25,4 +25,17 @@ pub trait BackendFactory: Sync {
         let _ = (backend, call_id);
         std::future::ready(Err("this factory cannot lose a call".into()))
     }
+
+    /// Removes from `backend` whatever it keeps beside the record of `call_id` only to answer `call_status`, as a
+    /// call admitted by a node that did not keep it lacks it, and nothing else. A factory whose Backend keeps
+    /// nothing of the kind answers `Ok`, because the call is then already as such a call is; a Backend that
+    /// keeps it and cannot lose it answers an error, so that a test never passes without having removed it.
+    fn forget_status_facts(
+        &self,
+        backend: &Self::Backend,
+        call_id: &CallId,
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        let _ = (backend, call_id);
+        std::future::ready(Err("this factory cannot forget the facts of a status".into()))
+    }
 }
