@@ -28,9 +28,10 @@ spec:
             # connections for a moment after it is not ready. Waiting here keeps the node serving until the Service
             # has withdrawn it, which spares callers a reconnect. It is not what keeps their calls: the SDK
             # attaches to an accepted call again on a new connection when the one it used is gone.
-            # The native `sleep` action needs Kubernetes 1.30 or later (beta and on by default from there).
+            # The hook asks the ops port to answer after 5 s, which works on every Kubernetes version; the native
+            # `sleep` action would need 1.30. The wait is the one `terminationGracePeriodSeconds` counts.
             preStop:
-              sleep: { seconds: 5 }
+              httpGet: { path: "/prestop?seconds=5", port: ops }
           ports:
             - { name: grpc, containerPort: 7700 }
             - { name: http, containerPort: 7710 }
