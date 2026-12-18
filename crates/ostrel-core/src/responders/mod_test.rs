@@ -3149,7 +3149,7 @@ async fn a_result_the_backend_refuses_as_unknown_frees_the_capacity_an_attempt_t
 }
 
 #[derive(Clone, Default)]
-struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+pub(crate) struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl std::io::Write for LogBuffer {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -3166,7 +3166,7 @@ impl std::io::Write for LogBuffer {
 }
 
 impl LogBuffer {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8(
             self.0
                 .lock()
