@@ -259,3 +259,9 @@ F426 a record a sweep looked at while its call lived is deleted by a later sweep
 F427 a reselected invocation keeps the instance preference it was dispatched with, its wait counted from the reselection: a registration of the group it landed in without the preferred labels passes it over until the wait has passed since the reselection.
 
 F428 a dispatch without a preference clears the one the call was dispatched with: the redelivery that follows it carries none and is claimable at once by a registration without the labels the first dispatch preferred.
+
+F429 `members` splits each group's registrations and credits into those of the asking node and the total: two nodes with registrations of one group each read their own slice beside the same totals, and a group a node serves none of is listed with an empty slice.
+
+F430 a node with no registration of an op has an empty slice in every group: a node whose registrations serve another op, and a node that registered nothing, are answered the totals and a zero slice, never an error.
+
+F431 a node's slice follows the renewal, the re-binding, the removal and the lease of its registrations: a renewal replaces the credits the slice sums, a registration re-bound to another node leaves one slice and enters the other, a removed one leaves, and one whose lease ended is in no slice.

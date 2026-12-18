@@ -41,6 +41,7 @@ mod group_concurrency;
 mod inflight_sweep;
 mod instance_preference;
 mod invocation_fields;
+mod local_slice;
 mod membership;
 mod meta;
 mod move_identity;
@@ -516,6 +517,11 @@ pub use instance_preference::{
     f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_is_beyond_the_time_range_is_invalid_and_writes_nothing,
     f427_a_reselected_invocation_keeps_the_instance_preference_it_was_dispatched_with_counted_from_the_reselection,
     f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_dispatched_with_so_its_redelivery_is_claimable_at_once,
+};
+pub use local_slice::{
+    f429_members_split_each_groups_registrations_and_credits_into_those_of_the_asking_node_and_the_total,
+    f430_a_node_with_no_registration_of_an_op_has_an_empty_slice_in_every_group,
+    f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_and_the_lease_of_its_registrations,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -1062,6 +1068,9 @@ macro_rules! run_conformance {
             f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_is_beyond_the_time_range_is_invalid_and_writes_nothing,
             f427_a_reselected_invocation_keeps_the_instance_preference_it_was_dispatched_with_counted_from_the_reselection,
             f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_dispatched_with_so_its_redelivery_is_claimable_at_once,
+            f429_members_split_each_groups_registrations_and_credits_into_those_of_the_asking_node_and_the_total,
+            f430_a_node_with_no_registration_of_an_op_has_an_empty_slice_in_every_group,
+            f431_a_nodes_slice_follows_the_renewal_the_rebinding_the_removal_and_the_lease_of_its_registrations,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,
