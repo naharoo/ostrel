@@ -16,8 +16,16 @@ pub(crate) struct ClaimReplaysState {
     by_age: VecDeque<(Ts, ClaimId)>,
 }
 
+/// The method a claim id was used by: a claim id is replayed only by the method that made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaimedBy {
+    ClaimInvocations,
+    DispatchAndClaim,
+}
+
 #[derive(Debug)]
 struct ClaimReplay {
+    by: ClaimedBy,
     request: ClaimRequest,
     claimed: Claimed,
     claimed_at: Ts,
@@ -51,12 +59,13 @@ impl ClaimReplaysState {
     pub(crate) fn replay(
         &mut self,
         request: &ClaimRequest,
+        by: ClaimedBy,
         now: Ts,
     ) -> Result<Option<Claimed>, ClaimReplayError> {
         self.forget_past_the_window(now);
         match self.claims.get(&request.claim_id) {
             None => Ok(None),
-            Some(claim) if claim.request.is_the_same_claim_as(request) => {
+            Some(claim) if claim.by == by && claim.request.is_the_same_claim_as(request) => {
                 Ok(Some(claim.claimed.clone()))
             }
             Some(_) => Err(ClaimReplayError::Reused {
@@ -94,7 +103,13 @@ impl ClaimReplaysState {
 
     /// Keeps what `request` was answered, without the forwarded token of its invocations: a replay is given the
     /// token of the call as it stands then, so this cache never outlives a call's token.
-    pub(crate) fn remember(&mut self, request: ClaimRequest, mut claimed: Claimed, now: Ts) {
+    pub(crate) fn remember(
+        &mut self,
+        request: ClaimRequest,
+        by: ClaimedBy,
+        mut claimed: Claimed,
+        now: Ts,
+    ) {
         for invocation in &mut claimed.invocations {
             invocation.forwarded_token = None;
         }
@@ -102,6 +117,7 @@ impl ClaimReplaysState {
         self.claims.insert(
             request.claim_id.clone(),
             ClaimReplay {
+                by,
                 request,
                 claimed,
                 claimed_at: now,

@@ -181,6 +181,13 @@ impl MembershipState {
             .map(|lease| &lease.registration)
     }
 
+    /// The registration as the Backend holds it, live or not, whichever Session holds it.
+    pub(crate) fn known(&self, reg_id: &RegId) -> Option<&Registration> {
+        self.registrations
+            .get(reg_id)
+            .map(|lease| &lease.registration)
+    }
+
     /// The ops of the registration if it was live, as their membership changed.
     pub(crate) fn deregister(&mut self, reg_id: &RegId, now: Ts) -> Option<Vec<OpId>> {
         self.registrations

@@ -10,7 +10,7 @@ use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
 use super::State;
 use super::calls::CallsState;
 use super::claim_continuation::{ContinuationError, decode, encode};
-use super::claim_replays::ClaimReplayError;
+use super::claim_replays::{ClaimReplayError, ClaimedBy};
 use super::expiry::{attempt_entry, call_entry};
 use super::group_places::GroupPlacesState;
 use super::queues::{Positions, QueuedInvocation, Sweep, Taker};
@@ -75,7 +75,10 @@ impl State {
             Some(continuation) => decode(continuation, &request.reg_id)?,
             None => Positions::default(),
         };
-        if let Some(mut replayed) = self.claim_replays.replay(&request, now)? {
+        if let Some(mut replayed) =
+            self.claim_replays
+                .replay(&request, ClaimedBy::ClaimInvocations, now)?
+        {
             for invocation in &mut replayed.invocations {
                 invocation.forwarded_token =
                     self.calls.forwarded_token_of(&invocation.attempt_ref, now);
@@ -105,7 +108,8 @@ impl State {
         };
         self.membership
             .use_credits(&request.reg_id, claimed.invocations.len());
-        self.claim_replays.remember(request, claimed.clone(), now);
+        self.claim_replays
+            .remember(request, ClaimedBy::ClaimInvocations, claimed.clone(), now);
         Ok(claimed)
     }
 

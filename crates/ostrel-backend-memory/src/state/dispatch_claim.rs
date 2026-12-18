@@ -6,8 +6,9 @@ use ostrel_proto::identifiers::{Branch, CallId, GroupName, OpId, RegId, Ts};
 
 use super::State;
 use super::calls::QueueCallError;
+use super::calls::check_expiry;
 use super::claim::{Claimer, group_has_room};
-use super::claim_replays::ClaimReplayError;
+use super::claim_replays::{ClaimReplayError, ClaimedBy};
 use super::queues::Taker;
 use super::time::{TtlError, expires_at};
 
@@ -82,8 +83,12 @@ impl State {
             return Err(DispatchClaimError::NotAUnicastGroup { call_id: *call_id });
         };
         let lease_expires_at = expires_at(now, claim.lease_ttl)?;
+        check_expiry(*call_id, spec)?;
         let request = claim.as_request();
-        if let Some(mut replayed) = self.claim_replays.replay(&request, now)? {
+        if let Some(mut replayed) =
+            self.claim_replays
+                .replay(&request, ClaimedBy::DispatchAndClaim, now)?
+        {
             return self.replayed_step(call_id, &mut replayed, claim, now);
         }
         if let Some(because) = self.refusal(call_id, spec, group, claim, now)? {
@@ -126,8 +131,12 @@ impl State {
         };
         let invocation = self.start_attempt(&claimer, queued);
         self.membership.use_credits(&claim.reg_id, 1);
-        self.claim_replays
-            .remember(request, Claimed::complete(vec![invocation.clone()]), now);
+        self.claim_replays.remember(
+            request,
+            ClaimedBy::DispatchAndClaim,
+            Claimed::complete(vec![invocation.clone()]),
+            now,
+        );
         let moved = self
             .calls
             .moved_since(call_id, before.as_ref())
@@ -162,8 +171,10 @@ impl State {
             });
         };
         let forwarded_token = self.calls.forwarded_token_of(&invocation.attempt_ref, now);
+        let mut moved = stored.replayed_move();
+        moved.call.outcome = None;
         Ok(DispatchedClaim::Claimed {
-            moved: stored.replayed_move(),
+            moved,
             invocation: ostrel_backend::types::Invocation {
                 forwarded_token,
                 ..invocation
@@ -187,10 +198,29 @@ impl State {
         let Some(stored) = self.calls.live(call_id, now) else {
             return Ok(Some(NotClaimed::CallNotAdmitted));
         };
-        if stored.state() != CallState::Admitted || stored.engine(&Branch::Unicast).is_none() {
+        let is_admitted =
+            stored.state() == CallState::Admitted && stored.engine(&Branch::Unicast).is_some();
+        let op = stored.admitted().op.clone();
+        if let Some(known) = self.membership.known(&claim.reg_id) {
+            if known.group != *group {
+                return Err(DispatchClaimError::OtherGroup {
+                    call_id: *call_id,
+                    reg_id: claim.reg_id,
+                    group: known.group.clone(),
+                    target: group.clone(),
+                });
+            }
+            if !known.ops.contains(&op) {
+                return Err(DispatchClaimError::OpNotServed {
+                    call_id: *call_id,
+                    reg_id: claim.reg_id,
+                    op,
+                });
+            }
+        }
+        if !is_admitted {
             return Ok(Some(NotClaimed::CallNotAdmitted));
         }
-        let op = stored.admitted().op.clone();
         let Some(registration) = self
             .membership
             .held(&claim.reg_id, &claim.session_id, now)
@@ -198,21 +228,6 @@ impl State {
         else {
             return Ok(Some(NotClaimed::RegistrationNotLive));
         };
-        if registration.group != *group {
-            return Err(DispatchClaimError::OtherGroup {
-                call_id: *call_id,
-                reg_id: claim.reg_id,
-                group: registration.group,
-                target: group.clone(),
-            });
-        }
-        if !registration.ops.contains(&op) {
-            return Err(DispatchClaimError::OpNotServed {
-                call_id: *call_id,
-                reg_id: claim.reg_id,
-                op,
-            });
-        }
         if !self.membership.has_free_credit(&claim.reg_id) {
             return Ok(Some(NotClaimed::NoCredits));
         }
@@ -230,6 +245,9 @@ impl State {
         ) {
             return Ok(Some(NotClaimed::GroupAtLimit));
         }
+        if spec.queue_expires_at <= now {
+            return Ok(Some(NotClaimed::QueueExpired));
+        }
         let avoids_the_session = spec.avoid_session.as_ref() == Some(&claim.session_id);
         let prefers_other_labels = spec
             .prefer
@@ -239,7 +257,7 @@ impl State {
             return Ok(Some(NotClaimed::KeptFromTheRegistration));
         }
         let taker = Taker {
-            ops: std::slice::from_ref(&op),
+            ops: &registration.ops,
             group,
             session: &claim.session_id,
             labels: &registration.labels,
