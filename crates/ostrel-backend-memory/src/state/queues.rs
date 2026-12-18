@@ -172,6 +172,22 @@ impl QueuesState {
             .collect()
     }
 
+    /// Whether some invocation of `op` that the claimer may claim and `admits` accepts waits in the claimer's
+    /// group queue or in the unassigned queue, or whether that cannot be shown to be false without reading more
+    /// than a claim reads.
+    pub(crate) fn has_claimable(
+        &self,
+        taker: &Taker<'_>,
+        admits: &impl Fn(&OpId, &AttemptRef) -> bool,
+    ) -> bool {
+        let mut sweep = Sweep::begin(Positions::default());
+        !self.claimable_heads(&mut sweep, taker, admits).is_empty()
+            || sweep
+                .scans
+                .values()
+                .any(|scan| scan.reading == Reading::StoppedAtBound)
+    }
+
     fn claimable_heads(
         &self,
         sweep: &mut Sweep,

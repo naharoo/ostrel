@@ -15,6 +15,8 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         live_registrations,
         advertised_credits,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -569,5 +571,156 @@ fn a_snapshot_naming_no_labels_or_no_wait_makes_no_preference() {
     assert_eq!(
         preference_of(&snapshot_preferring(&[("zone", "b")], 0)),
         None
+    );
+}
+
+/// A group with a live registration of the asking node that advertises `local_credits`, and as many in all.
+fn local(name: &str, local_credits: u64) -> GroupInfo {
+    GroupInfo {
+        local_registrations: 1,
+        local_credits,
+        ..group(name, 1, local_credits)
+    }
+}
+
+/// What the selection takes for each draw below the bound it asked, and the bound it asked.
+fn drawn_weighted(
+    members: &[GroupInfo],
+    limits: &GroupLimits,
+    weight: LocalityWeight,
+) -> (usize, Vec<Option<String>>) {
+    let asked = Mutex::new(Vec::new());
+    let probe = |bound: NonZeroUsize| {
+        asked.lock().unwrap().push(bound.get());
+        0
+    };
+    let _ignored =
+        GroupSelection::Any.select_weighted(members, limits, &GroupDraw { below: &probe }, weight);
+    let bound = asked.lock().unwrap().first().copied().unwrap_or(0);
+    let by_draw = (0..bound)
+        .map(|index| {
+            let draw = move |_bound: NonZeroUsize| index;
+            GroupSelection::Any
+                .select_weighted(members, limits, &GroupDraw { below: &draw }, weight)
+                .map(|info| info.group.to_string())
+        })
+        .collect();
+    (bound, by_draw)
+}
+
+#[test]
+fn a_weight_of_zero_asks_the_draw_what_select_asks_it_and_takes_what_select_takes() {
+    let members = [
+        local("a", 2),
+        group("b", 1, 3),
+        local("c", 1),
+        group("d", 1, 0),
+    ];
+    let asked_by_select = Mutex::new(Vec::new());
+    let probe = |bound: NonZeroUsize| {
+        asked_by_select.lock().unwrap().push(bound.get());
+        0
+    };
+    let _ignored = GroupSelection::Any.select(
+        &members,
+        &GroupLimits::default(),
+        &GroupDraw { below: &probe },
+    );
+
+    let (bound, weighted) = drawn_weighted(&members, &GroupLimits::default(), LocalityWeight::OFF);
+
+    assert_eq!(vec![bound], *asked_by_select.lock().unwrap());
+    let plain: Vec<Option<String>> = (0..bound)
+        .map(|index| selected(&GroupSelection::Any, &members, index))
+        .collect();
+    assert_eq!(weighted, plain);
+}
+
+#[test]
+fn a_weight_adds_that_many_shares_to_each_candidate_with_local_credits() {
+    let members = [local("a", 2), group("b", 1, 3), local("c", 1)];
+
+    let (bound, by_draw) =
+        drawn_weighted(&members, &GroupLimits::default(), LocalityWeight::new(2));
+
+    let named = |name: &str| Some(name.to_owned());
+    assert_eq!(bound, 3 + 2 * 2);
+    assert_eq!(
+        by_draw,
+        vec![
+            named("a"),
+            named("b"),
+            named("c"),
+            named("a"),
+            named("c"),
+            named("a"),
+            named("c")
+        ],
+        "each candidate once, then the local ones in turn, the weight times each"
+    );
+}
+
+#[test]
+fn a_weight_with_no_local_credit_among_the_candidates_changes_nothing() {
+    let members = [group("a", 1, 2), group("b", 1, 3)];
+    let registered_here_without_credit = GroupInfo {
+        local_registrations: 1,
+        ..group("c", 1, 1)
+    };
+
+    let (bound, _) = drawn_weighted(
+        &[members.to_vec(), vec![registered_here_without_credit]].concat(),
+        &GroupLimits::default(),
+        LocalityWeight::new(5),
+    );
+
+    assert_eq!(
+        bound, 3,
+        "a registration here with no credit of its own earns no share"
+    );
+}
+
+#[test]
+fn a_weight_is_never_above_the_eligibility_of_a_group() {
+    let at_its_limit = GroupInfo {
+        running_attempts: 2,
+        ..local("a", 4)
+    };
+    let members = [at_its_limit, group("b", 1, 3)];
+
+    let (bound, by_draw) = drawn_weighted(&members, &limits(Some(2), &[]), LocalityWeight::new(9));
+
+    assert_eq!(
+        (bound, by_draw),
+        (1, vec![Some("b".to_owned())]),
+        "the local group is out of the tier of groups with room, so it has no share and cannot be selected"
+    );
+}
+
+#[test]
+fn a_weight_never_selects_for_preferred_or_targeted_calls() {
+    let members = [group("a", 1, 2), local("b", 3)];
+    let draw = |_bound: NonZeroUsize| 5;
+
+    let preferred_choice = preferred(&["a", "b"])
+        .select_weighted(
+            &members,
+            &GroupLimits::default(),
+            &GroupDraw { below: &draw },
+            LocalityWeight::new(4),
+        )
+        .map(|info| info.group.to_string());
+    let targeted_choice = targeted("a")
+        .select_weighted(
+            &members,
+            &GroupLimits::default(),
+            &GroupDraw { below: &draw },
+            LocalityWeight::new(4),
+        )
+        .map(|info| info.group.to_string());
+
+    assert_eq!(
+        (preferred_choice, targeted_choice),
+        (Some("a".to_owned()), Some("a".to_owned()))
     );
 }

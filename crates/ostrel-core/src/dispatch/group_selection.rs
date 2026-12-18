@@ -19,6 +19,22 @@ pub enum GroupSelection {
     Targeted(GroupName),
 }
 
+/// How much more a group the asking node holds credits of counts in the draw of an `ANY` selection: the number
+/// of extra shares each such candidate gets beside its own one. Zero draws every candidate alike, as the
+/// selection did before locality existed. It orders nothing and filters nothing: it only weighs the groups the
+/// eligibility rules already admit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalityWeight(u32);
+
+impl LocalityWeight {
+    pub const OFF: Self = Self(0);
+
+    #[must_use]
+    pub const fn new(extra_shares: u32) -> Self {
+        Self(extra_shares)
+    }
+}
+
 /// Which of a call's candidate groups `ANY` selection takes: a draw answering a number below the bound it is
 /// given. A number at or above the bound wraps, so no draw selects outside the candidates.
 pub struct GroupDraw<'a> {
@@ -155,13 +171,37 @@ impl GroupSelection {
         limits: &GroupLimits,
         draw: &GroupDraw<'_>,
     ) -> Option<&'m GroupInfo> {
+        self.select_weighted(members, limits, draw, LocalityWeight::OFF)
+    }
+
+    /// `select`, where an `ANY` call's draw also has `weight` extra shares for each candidate the asking node
+    /// holds credits of, after one share for each candidate: share `i` below the number of candidates is
+    /// candidate `i`, and the shares after them go round the candidates with local credits. A weight of zero asks
+    /// the draw what `select` asks it and takes what it takes. `PREFERRED` and `TARGETED` take no weight.
+    pub fn select_weighted<'m>(
+        &self,
+        members: &'m [GroupInfo],
+        limits: &GroupLimits,
+        draw: &GroupDraw<'_>,
+        weight: LocalityWeight,
+    ) -> Option<&'m GroupInfo> {
         let candidates = self.candidates(members, limits);
-        let bound = NonZeroUsize::new(candidates.len())?;
-        let index = match self {
-            Self::Any => (draw.below)(bound) % bound,
-            Self::Preferred(_) | Self::Targeted(_) => 0,
-        };
-        candidates.get(index).copied()
+        if !matches!(self, Self::Any) {
+            return candidates.first().copied();
+        }
+        let locals: Vec<&&GroupInfo> = candidates
+            .iter()
+            .filter(|info| info.local_credits > 0)
+            .collect();
+        let extra = usize::try_from(weight.0)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(locals.len());
+        let bound = NonZeroUsize::new(candidates.len().saturating_add(extra))?;
+        let share = (draw.below)(bound) % bound;
+        match share.checked_sub(candidates.len()) {
+            None => candidates.get(share).copied(),
+            Some(extra_share) => locals.get(extra_share % locals.len()).map(|info| **info),
+        }
     }
 }
 

@@ -23,6 +23,7 @@ use crate::call_record::{call_state, state_name};
 use crate::connection::{CommandPool, PushConnector};
 use crate::error::command_failed;
 use crate::keys::Keys;
+use crate::turns::Turns;
 
 /// How long a dropped pub/sub connection waits before its second attempt to reopen, doubling after each failed one
 /// up to [`LAST_REOPEN_DELAY`]. The first attempt is immediate.
@@ -41,7 +42,7 @@ pub(crate) struct Notifications {
     connections: Arc<[Arc<PubSubConnection>]>,
     hub: Arc<Hub>,
     keys: Keys,
-    changes: Arc<tokio::sync::Mutex<()>>,
+    changes: Arc<Turns>,
     closing: mpsc::UnboundedSender<Arc<Subscription>>,
     reopening: Box<[JoinHandle<()>]>,
     closer: JoinHandle<()>,
@@ -194,7 +195,7 @@ impl Notifications {
     ) -> RedisResult<Self> {
         let hub = Arc::new(Hub::default());
         let connector = pool.push_connector();
-        let changes = Arc::new(tokio::sync::Mutex::new(()));
+        let changes = Arc::new(Turns::new(count));
         let mut connections = Vec::new();
         // A `u32` count converts wherever a `usize` is at least 32 bits wide, which every target this project
         // builds for is; the saturated bound would only be reached on a narrower one.
@@ -242,7 +243,7 @@ impl Notifications {
         }
         let names = self.names(channels);
         let subscription = Subscription::new(names.clone());
-        let _turn = self.changes.lock().await;
+        let _turns = self.changes.of_channels(&names).await;
         self.hub.add(&subscription);
         let events = Subscriber {
             subscription,
@@ -268,7 +269,7 @@ impl Notifications {
             });
         }
         let names = self.names(channels);
-        let _turn = self.changes.lock().await;
+        let _turns = self.changes.of_channels(&names).await;
         self.hub.remove_channels(&names);
         for connection in self.connections.iter() {
             let owned = connection.own(&names);
@@ -306,7 +307,7 @@ async fn keep_open(
     connection: Arc<PubSubConnection>,
     connector: PushConnector,
     hub: Arc<Hub>,
-    changes: Arc<tokio::sync::Mutex<()>>,
+    changes: Arc<Turns>,
 ) {
     loop {
         tokio::select! {
@@ -324,7 +325,7 @@ async fn keep_open(
         loop {
             let reopened = async {
                 let fresh = connection.connect(&connector, &hub).await?;
-                let _turn = changes.lock().await;
+                let _turn = changes.of_connection(connection.index).await;
                 let names: Vec<String> = hub.channels().into_iter().collect();
                 connection.attach(fresh, &names).await
             }
@@ -356,16 +357,15 @@ async fn unsubscribe_dropped(
     mut closed: mpsc::UnboundedReceiver<Arc<Subscription>>,
     connections: Arc<[Arc<PubSubConnection>]>,
     hub: Arc<Hub>,
-    changes: Arc<tokio::sync::Mutex<()>>,
+    changes: Arc<Turns>,
 ) {
     while let Some(subscription) = closed.recv().await {
-        let _turn = changes.lock().await;
+        let own_names: Vec<String> = subscription.channels().clone();
+        let _turns = changes.of_channels(&own_names).await;
         let held = hub.channels();
-        let names: Vec<String> = subscription
-            .channels()
-            .iter()
-            .filter(|name| !held.contains(*name))
-            .cloned()
+        let names: Vec<String> = own_names
+            .into_iter()
+            .filter(|name| !held.contains(name))
             .collect();
         for connection in connections.iter() {
             let owned = connection.own(&names);

@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 use super::{DispatchError, Dispatched, Dispatcher};
 use crate::armed_waits::{Instance, RETRY_TIMER_KIND, instance};
+use crate::call_log::{CallLogContext, LogTrace};
 use crate::node_clock::instant_after;
 
 /// How long after its instant a retry timer wakes: the Backend's own reaper owns the retry until then.
@@ -25,6 +26,9 @@ pub struct ArmedRetry {
     pub branch: Branch,
     pub attempt: AttemptNumber,
     pub at: Ts,
+    /// The trace the call is in, which the lines of the timer carry; none where the call is in no trace a node
+    /// can read.
+    pub trace: Option<LogTrace>,
 }
 
 /// The retry the Backend made of a result's completion, when it made one: the answer is the Backend's own, so
@@ -62,7 +66,19 @@ fn armed_by_move(call_id: CallId, branch: Branch, moved: &Moved) -> Option<Armed
         branch,
         attempt: *attempt,
         at: *at,
+        trace: None,
     })
+}
+
+impl ArmedRetry {
+    /// What the lines of the retry's timer carry: the call, and the trace it is in where it is in one.
+    fn log_context(&self) -> CallLogContext {
+        let context = CallLogContext::of(self.call_id);
+        match &self.trace {
+            Some(trace) => context.in_call_trace(trace),
+            None => context,
+        }
+    }
 }
 
 /// The name of the instance a retry's timer announces, made only where instances are announced.
@@ -120,16 +136,26 @@ impl RetryTimers {
     }
 
     /// Starts the timer of the retry a completion scheduled, if it did.
-    pub fn after_completion(&self, attempt: &AttemptRef, completion: &Completion) {
+    pub fn after_completion(
+        &self,
+        attempt: &AttemptRef,
+        completion: &Completion,
+        trace: Option<LogTrace>,
+    ) {
         if let Some(retry) = armed_by_completion(attempt, completion) {
-            self.arm(retry);
+            self.arm(ArmedRetry { trace, ..retry });
         }
     }
 
     /// Starts the timer of the retry a resolution scheduled, if it did.
-    pub fn after_resolve(&self, resolve: &Resolve, transition: &Transition) {
+    pub fn after_resolve(
+        &self,
+        resolve: &Resolve,
+        transition: &Transition,
+        trace: Option<LogTrace>,
+    ) {
         if let Some(retry) = armed_by_resolve(resolve, transition) {
-            self.arm(retry);
+            self.arm(ArmedRetry { trace, ..retry });
         }
     }
 }
@@ -142,7 +168,7 @@ impl Dispatcher<'_> {
     /// stale; the `RetryDue` entry is the reaper's, and a dispatch that took effect removes it.
     pub async fn retry_timer_due(&self, retry: &ArmedRetry) -> Result<Dispatched, DispatchError> {
         match self.backing_off_call(retry.call_id, &retry.branch).await? {
-            Some(call) if call.attempt() == retry.attempt => self.dispatch(&call).await,
+            Some(call) if call.attempt() == retry.attempt => self.redispatch(&call).await,
             Some(_) | None => Ok(Dispatched::Stale),
         }
     }
@@ -200,15 +226,15 @@ impl Dispatcher<'_> {
         if !self.sleep_until_backend_time(wakes_at, &announcing).await {
             return;
         }
+        let line = retry.log_context().span();
         match self.retry_timer_due(&retry).await {
-            Ok(dispatched) => {
-                tracing::debug!(?dispatched, call_id = %retry.call_id, "a retry timer fired");
-            }
-            Err(error) => tracing::warn!(
-                %error,
-                call_id = %retry.call_id,
-                "a retry timer could not dispatch its retry; the reaper does"
-            ),
+            Ok(dispatched) => line.in_scope(|| tracing::debug!(?dispatched, "a retry timer fired")),
+            Err(error) => line.in_scope(|| {
+                tracing::warn!(
+                    %error,
+                    "a retry timer could not dispatch its retry; the reaper does"
+                );
+            }),
         }
     }
 

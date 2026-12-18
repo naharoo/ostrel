@@ -49,6 +49,13 @@ use crate::dispatch::{GroupDraw, Reselection};
 use crate::test_backend::FakeBackend;
 
 /// The local clock of the node under test: 2027-01-15T08:00:00Z.
+/// The node the dispatchers of the core's tests ask the Backend as: one for the whole process, and never a node
+/// a test registers a Responder on.
+pub(crate) fn asking_node() -> NodeId {
+    static NODE: std::sync::LazyLock<NodeId> = std::sync::LazyLock::new(NodeId::generate);
+    *NODE
+}
+
 pub(crate) const LOCAL_START_MICROS: i64 = 1_800_000_000_000_000;
 /// The Backend's clock runs this far ahead of the node's.
 pub(crate) const BACKEND_AHEAD: Duration = Duration::from_secs(5);
@@ -1817,6 +1824,26 @@ pub(crate) fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
     (logs, set_logger(subscriber))
 }
 
+/// The trace the sample call of [`new_call`] is in, as the lines of its timers and waiters carry it: the trace it was
+/// admitted into and the id of the call's own span that the Backend stored.
+pub(crate) async fn trace_of_the_sample_call(
+    backend: &FakeBackend,
+    call_id: CallId,
+) -> crate::call_log::LogTrace {
+    let record = backend
+        .call(&call_id)
+        .await
+        .expect("the fake Backend answers the record")
+        .expect("the test call has a record");
+    crate::call_log::LogTrace {
+        trace_id: crate::trace_context::TraceId::from_traceparent(&format!(
+            "00-{CALL_TRACE_ID}-00f067aa0ba902b7-01"
+        ))
+        .expect("the sample trace is valid"),
+        call_span: record.span_id,
+    }
+}
+
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
@@ -1876,8 +1903,13 @@ pub(crate) fn branch_targets(groups: Vec<GroupName>) -> Vec<BranchTarget> {
 
 /// How a test's node selects a group again for an invocation nobody claimed: the first candidate, a claim grace
 /// of five seconds after the Backend's time.
-pub(crate) const RESELECTING_THE_FIRST: Reselection<'static> =
-    Reselection::new(&GroupDraw { below: &|_bound| 0 }, Duration::from_secs(5));
+pub(crate) fn reselecting_the_first() -> Reselection<'static> {
+    Reselection::new(
+        &GroupDraw { below: &|_bound| 0 },
+        Duration::from_secs(5),
+        asking_node(),
+    )
+}
 
 /// A node whose payloads are not encrypted, for tests of what a stream does besides sealing its items.
 pub(crate) struct PlainSealing {

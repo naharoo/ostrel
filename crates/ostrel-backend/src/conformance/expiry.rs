@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 use super::events::await_event;
 use super::samples::{
     ATTEMPT_LEASE_TTL, DISPATCH_GRACE, RESULT_RETENTION, claim_request, dispatch_to, earlier,
-    group, later, new_call, node, op, registration, session, subjects, unicast_attempt,
+    group, later, new_call, nobody, node, op, registration, session, subjects, unicast_attempt,
 };
 use super::scenarios::{
     CLAIM_TTL, GROUP, call_outcome, decided, entries_due_for, long_after_deadline, ok_result,
@@ -430,7 +430,7 @@ pub async fn f62_sweep_removes_only_expired_records_of_its_kind<F: BackendFactor
         (
             super::nodes::without_lease_ends(backend.nodes().await?),
             backend
-                .members(&create())
+                .members(&create(), &nobody())
                 .await?
                 .iter()
                 .map(|info| info.live_registrations)
@@ -494,7 +494,7 @@ pub async fn f63_every_record_is_absent_once_expired_without_a_sweep<F: BackendF
     assert_eq!(
         (
             super::nodes::without_lease_ends(backend.nodes().await?),
-            backend.members(&running.call.op).await?
+            backend.members(&running.call.op, &nobody()).await?
         ),
         (Vec::new(), Vec::new()),
         "a node and a registration whose leases ended are absent without a sweep"

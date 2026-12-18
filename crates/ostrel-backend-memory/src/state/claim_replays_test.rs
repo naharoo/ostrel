@@ -38,7 +38,10 @@ fn a_claim_never_made_is_no_replay() {
     let mut replays = ClaimReplaysState::default();
     let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
 
-    assert_eq!(replays.replay(&request, ts(0)), Ok(None));
+    assert_eq!(
+        replays.replay(&request, ClaimedBy::ClaimInvocations, ts(0)),
+        Ok(None)
+    );
 }
 
 #[test]
@@ -48,6 +51,7 @@ fn a_remembered_claim_replays_its_invocations_until_its_window_ends() {
     let invocations = vec![invocation()];
     replays.remember(
         request.clone(),
+        ClaimedBy::ClaimInvocations,
         Claimed::complete(invocations.clone()),
         ts(1_000),
     );
@@ -55,16 +59,20 @@ fn a_remembered_claim_replays_its_invocations_until_its_window_ends() {
     let last_moment = ts(1_000 + window_micros() - 1);
 
     assert_eq!(
-        replays.replay(&request, last_moment),
+        replays.replay(&request, ClaimedBy::ClaimInvocations, last_moment),
         Ok(Some(Claimed::complete(invocations)))
     );
     assert_eq!(
-        replays.replay(&request, ts(1_000 + window_micros())),
+        replays.replay(
+            &request,
+            ClaimedBy::ClaimInvocations,
+            ts(1_000 + window_micros())
+        ),
         Ok(None),
         "a claim id is a new claim once the window has ended"
     );
     assert_eq!(
-        replays.replay(&request, last_moment),
+        replays.replay(&request, ClaimedBy::ClaimInvocations, last_moment),
         Ok(None),
         "an ended window is forgotten"
     );
@@ -80,11 +88,15 @@ fn a_remembered_claim_keeps_no_forwarded_token_of_its_invocations() {
     };
     replays.remember(
         request.clone(),
+        ClaimedBy::ClaimInvocations,
         Claimed::complete(vec![with_token.clone()]),
         ts(0),
     );
 
-    let replayed = replays.replay(&request, ts(1)).unwrap().unwrap();
+    let replayed = replays
+        .replay(&request, ClaimedBy::ClaimInvocations, ts(1))
+        .unwrap()
+        .unwrap();
 
     assert_eq!(
         replayed,
@@ -99,10 +111,15 @@ fn a_remembered_claim_keeps_no_forwarded_token_of_its_invocations() {
 fn a_claim_that_took_nothing_replays_as_nothing() {
     let mut replays = ClaimReplaysState::default();
     let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
-    replays.remember(request.clone(), Claimed::default(), ts(0));
+    replays.remember(
+        request.clone(),
+        ClaimedBy::ClaimInvocations,
+        Claimed::default(),
+        ts(0),
+    );
 
     assert_eq!(
-        replays.replay(&request, ts(1)),
+        replays.replay(&request, ClaimedBy::ClaimInvocations, ts(1)),
         Ok(Some(Claimed::default()))
     );
 }
@@ -111,10 +128,17 @@ fn a_claim_that_took_nothing_replays_as_nothing() {
 fn a_claim_id_reused_for_another_claim_is_rejected_naming_it() {
     let mut replays = ClaimReplaysState::default();
     let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
-    replays.remember(request.clone(), Claimed::default(), ts(0));
+    replays.remember(
+        request.clone(),
+        ClaimedBy::ClaimInvocations,
+        Claimed::default(),
+        ts(0),
+    );
     let other = ClaimRequest { max: 3, ..request };
 
-    let error = replays.replay(&other, ts(1)).unwrap_err();
+    let error = replays
+        .replay(&other, ClaimedBy::ClaimInvocations, ts(1))
+        .unwrap_err();
 
     assert_eq!(
         error,
@@ -144,12 +168,13 @@ fn a_claim_sent_again_replays_the_first_invocations() {
     let invocations = vec![invocation()];
     replays.remember(
         request.clone(),
+        ClaimedBy::ClaimInvocations,
         Claimed::complete(invocations.clone()),
         ts(0),
     );
 
     assert_eq!(
-        replays.replay(&request, ts(1)),
+        replays.replay(&request, ClaimedBy::ClaimInvocations, ts(1)),
         Ok(Some(Claimed::complete(invocations)))
     );
 }
@@ -163,17 +188,32 @@ fn every_claim_past_the_window_is_forgotten_by_the_next_replay_and_none_inside_i
             &format!("claim-{number}"),
             2,
         );
-        replays.remember(request, Claimed::complete(vec![invocation()]), ts(at));
+        replays.remember(
+            request,
+            ClaimedBy::ClaimInvocations,
+            Claimed::complete(vec![invocation()]),
+            ts(at),
+        );
     }
     let other = claim_request(&registration("s1", "default", &[create()]), "other", 2);
 
-    assert_eq!(replays.replay(&other, ts(window_micros() + 9)), Ok(None));
+    assert_eq!(
+        replays.replay(&other, ClaimedBy::ClaimInvocations, ts(window_micros() + 9)),
+        Ok(None)
+    );
     assert_eq!(
         replays.remembered(),
         2,
         "the claim made at 0 is forgotten, the ones made at 10 and 20 are not"
     );
-    assert_eq!(replays.replay(&other, ts(window_micros() + 21)), Ok(None));
+    assert_eq!(
+        replays.replay(
+            &other,
+            ClaimedBy::ClaimInvocations,
+            ts(window_micros() + 21)
+        ),
+        Ok(None)
+    );
     assert_eq!(replays.remembered(), 0);
 }
 
@@ -184,19 +224,51 @@ fn a_claim_id_remembered_again_later_lives_its_own_window_and_not_the_first() {
     let invocations = vec![invocation()];
     replays.remember(
         request.clone(),
+        ClaimedBy::ClaimInvocations,
         Claimed::complete(invocations.clone()),
         ts(0),
     );
     replays.remember(
         request.clone(),
+        ClaimedBy::ClaimInvocations,
         Claimed::complete(invocations.clone()),
         ts(1_000),
     );
 
     assert_eq!(
-        replays.replay(&request, ts(window_micros() + 500)),
+        replays.replay(
+            &request,
+            ClaimedBy::ClaimInvocations,
+            ts(window_micros() + 500)
+        ),
         Ok(Some(Claimed::complete(invocations))),
         "the first remembering is past its window and the second is not"
     );
     assert_eq!(replays.remembered(), 1);
+}
+
+#[test]
+fn a_claim_id_is_replayed_only_by_the_method_that_made_the_claim() {
+    let mut replays = ClaimReplaysState::default();
+    let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 1);
+    replays.remember(
+        request.clone(),
+        ClaimedBy::DispatchAndClaim,
+        Claimed::complete(vec![invocation()]),
+        ts(0),
+    );
+
+    assert_eq!(
+        replays.replay(&request, ClaimedBy::ClaimInvocations, ts(1)),
+        Err(ClaimReplayError::Reused {
+            claim_id: request.claim_id.clone()
+        })
+    );
+    assert!(
+        matches!(
+            replays.replay(&request, ClaimedBy::DispatchAndClaim, ts(1)),
+            Ok(Some(_))
+        ),
+        "the method that made it still gets its answer"
+    );
 }

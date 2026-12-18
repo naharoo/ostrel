@@ -14,7 +14,7 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode, T
 use super::*;
 use crate::payload_seal::{PayloadSeal, Place};
 use crate::responders::mod_test::{
-    Fixture, Running, fixture, fixture_reading, running_on, with_sessions_sealing,
+    Fixture, LogBuffer, Running, fixture, fixture_reading, running_on, with_sessions_sealing,
 };
 use crate::test_backend::FakeCall;
 use crate::test_seal::{SealRig, reading_rig, seal_rig};
@@ -603,5 +603,109 @@ async fn metadata_that_is_no_envelope_ends_the_call_payload_corrupt_through_reso
             "a payload of the call is not a valid envelope",
             "PAYLOAD_CORRUPT"
         )]
+    );
+}
+
+const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
+const ATTEMPT_SPAN: &str = "b7ad6b7169203331";
+
+fn in_trace(mut claimed: Invocation) -> Invocation {
+    claimed.trace = TraceContext {
+        traceparent: format!("00-{TRACE_ID}-{ATTEMPT_SPAN}-01"),
+        ..TraceContext::default()
+    };
+    claimed
+}
+
+fn logging() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+    let log = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.clone())
+        .with_ansi(false)
+        .finish();
+    (log, crate::test_support::set_logger(subscriber))
+}
+
+fn line_with(log: &str, words: &str) -> String {
+    log.lines()
+        .find(|line| line.contains(words))
+        .unwrap_or_else(|| panic!("no line says {words:?}: {log}"))
+        .to_owned()
+}
+
+#[tokio::test]
+async fn the_line_of_a_call_ended_for_a_payload_that_cannot_be_opened_carries_the_trace_of_its_invocation()
+ {
+    let fixture = fixture().await;
+    let claimed = in_trace(sealed_invocation(&seal_rig(), true).await);
+    let strangers = seal_rig();
+    let (log, _installed) = logging();
+
+    with_sessions_sealing!(&fixture, Arc::clone(&strangers.seal), |sessions| {
+        sessions.open_claimed(claimed).await
+    })
+    .expect_err("the key is not held here");
+
+    let line = line_with(&log.text(), "its payloads cannot be opened");
+    assert!(
+        line.contains(&format!("trace_id={TRACE_ID}"))
+            && line.contains(&format!("span_id={ATTEMPT_SPAN}")),
+        "{line}"
+    );
+}
+
+#[tokio::test]
+async fn the_line_of_a_call_ended_for_an_invocation_without_a_trace_carries_none() {
+    let fixture = fixture().await;
+    let claimed = sealed_invocation(&seal_rig(), true).await;
+    let strangers = seal_rig();
+    let (log, _installed) = logging();
+
+    with_sessions_sealing!(&fixture, Arc::clone(&strangers.seal), |sessions| {
+        sessions.open_claimed(claimed).await
+    })
+    .expect_err("the key is not held here");
+
+    let line = line_with(&log.text(), "its payloads cannot be opened");
+    assert!(!line.contains("trace_id="), "{line}");
+}
+
+#[tokio::test]
+async fn the_line_of_an_attempt_given_up_while_its_key_was_awaited_carries_the_trace_of_its_invocation()
+ {
+    let sealing = seal_rig();
+    let reading = reading_rig(&sealing);
+    reading.provider.fail_next_unwraps([unavailable()]);
+    let hold = reading.provider.hold_next_unwrap();
+    let (running, backend_time, claimed) = live_claim(&sealing).await;
+    let claimed = in_trace(claimed);
+    let attempt = running.attempt.clone();
+    let lease = lease_of(&running);
+    let (log, _installed) = logging();
+
+    with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+        let opening = sessions.open_claimed(claimed);
+        let meanwhile = async {
+            hold.reached
+                .await
+                .expect("the provider is asked a second time");
+            backend_time.set(lease).expect("the clock moves forward");
+            running
+                .fixture
+                .backend
+                .resolve(lease_lost(attempt.clone()))
+                .await
+                .expect("the Backend gives the attempt up");
+            hold.release.send(()).expect("the opening still waits");
+        };
+        tokio::join!(opening, meanwhile).0
+    })
+    .expect_err("the attempt is gone");
+
+    let line = line_with(&log.text(), "no longer live after the wait for its key");
+    assert!(
+        line.contains(&format!("trace_id={TRACE_ID}"))
+            && line.contains(&format!("span_id={ATTEMPT_SPAN}")),
+        "{line}"
     );
 }

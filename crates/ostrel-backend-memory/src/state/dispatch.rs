@@ -31,9 +31,7 @@ impl State {
         let Some(invocations) = self.calls.queue(call_id, spec, now)? else {
             return Ok(Transition::Stale);
         };
-        self.expiry
-            .remove(&call_entry(ExpiryKind::Dispatch, *call_id));
-        self.expiry.remove(&call_entry(ExpiryKind::Wait, *call_id));
+        self.drop_dispatch_entries(call_id);
         let allowed_groups = match &spec.target {
             Target::Unassigned { allowed_groups, .. } => allowed_groups.clone(),
             Target::Group { .. } | Target::Broadcast { .. } => None,
@@ -78,6 +76,14 @@ impl State {
             .calls
             .moved_since(call_id, before.as_ref())
             .map_or(Transition::Stale, Transition::Applied))
+    }
+
+    /// Removes the entries that watched for the dispatch the call has now had: its `Dispatch` watchdog and its
+    /// `Wait`.
+    pub(crate) fn drop_dispatch_entries(&mut self, call_id: &CallId) {
+        self.expiry
+            .remove(&call_entry(ExpiryKind::Dispatch, *call_id));
+        self.expiry.remove(&call_entry(ExpiryKind::Wait, *call_id));
     }
 
     pub(crate) fn publish_call_changed(&mut self, call_id: CallId, state: CallState) {

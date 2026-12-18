@@ -193,6 +193,12 @@ impl Dispatching {
         })
     }
 
+    /// Whether this is the dispatch of a unicast call to the queue of one group, which is the only dispatch a
+    /// step of dispatch-and-claim makes.
+    pub(crate) fn is_to_one_group(&self) -> bool {
+        matches!(self.mode, Mode::One { .. }) && matches!(self.group, QueueGroup::Group(_))
+    }
+
     pub(crate) fn args(&self) -> ScriptArgs {
         let branch = match &self.mode {
             Mode::Branch { branch, .. } => branch.clone(),

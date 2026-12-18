@@ -7,6 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use super::attempt_live::attempt_is_live;
 use super::{Invocation, ResponderSessions};
+use crate::call_log::CallLogContext;
 use crate::key_retry::retried_for_a_key;
 use crate::payload_seal::{Place, SealFailure, carries_request};
 
@@ -50,6 +51,14 @@ pub enum NotDelivered {
     AttemptGone,
 }
 
+/// The span the lines about `claimed` are written in: the trace and the attempt span its invocation carries,
+/// already in hand, so no read of the call is made for a line.
+fn logging_in_the_trace_of(claimed: &Invocation) -> tracing::Span {
+    CallLogContext::of(claimed.attempt_ref.call_id)
+        .attempt_trace(&claimed.trace)
+        .span()
+}
+
 impl ResponderSessions<'_> {
     /// `claimed` with its request, forward blob, custom metadata and forwarded token opened, as the responder is given them. A
     /// field that cannot be opened ends the call `INTERNAL`, with the detail code the failure names, and the
@@ -59,7 +68,9 @@ impl ResponderSessions<'_> {
             Ok((opened, waited)) => {
                 if waited && !attempt_is_live(self.backend, &claimed.attempt_ref).await {
                     let call_id = claimed.attempt_ref.call_id;
-                    tracing::warn!(%call_id, "a claimed invocation is not delivered: its attempt is no longer live after the wait for its key");
+                    logging_in_the_trace_of(&claimed).in_scope(|| {
+                        tracing::warn!(%call_id, "a claimed invocation is not delivered: its attempt is no longer live after the wait for its key");
+                    });
                     return Err(NotDelivered::AttemptGone);
                 }
                 Ok(opened)
@@ -67,7 +78,9 @@ impl ResponderSessions<'_> {
             Err(failure) => {
                 let undeliverable = Undeliverable::of(&failure);
                 let call_id = claimed.attempt_ref.call_id;
-                tracing::warn!(%failure, %call_id, "a claimed invocation is not delivered: its payloads cannot be opened");
+                logging_in_the_trace_of(&claimed).in_scope(|| {
+                    tracing::warn!(%failure, %call_id, "a claimed invocation is not delivered: its payloads cannot be opened");
+                });
                 self.end_call(&claimed, undeliverable).await;
                 Err(NotDelivered::Ended(undeliverable))
             }

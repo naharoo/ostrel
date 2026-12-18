@@ -105,14 +105,27 @@ impl Node {
         }
     }
 
-    /// How many times the Backend was asked for the call since the last time this was asked.
-    fn reads_of_the_call(&self) -> usize {
+    /// How many times the Backend was asked for the record of the call since the last time this was asked.
+    fn record_reads_of_the_call(&self) -> usize {
         let call_id = self.call_id();
         self.fixture
             .backend
             .take_calls()
             .iter()
             .filter(|call| matches!(call, FakeCall::Call { call_id: read } if *read == call_id))
+            .count()
+    }
+
+    /// How many times the Backend was asked for the status of the call since the last time this was asked.
+    fn status_reads_of_the_call(&self) -> usize {
+        let call_id = self.call_id();
+        self.fixture
+            .backend
+            .take_calls()
+            .iter()
+            .filter(
+                |call| matches!(call, FakeCall::CallStatus { call_id: read } if *read == call_id),
+            )
             .count()
     }
 }
@@ -544,7 +557,7 @@ async fn an_attachment_waits_while_its_call_is_still_running() {
     );
     assert_eq!(
         node.fixture.backend.take_calls(),
-        vec![FakeCall::Call {
+        vec![FakeCall::CallStatus {
             call_id: node.call_id()
         }],
         "a call still in progress is one read"
@@ -583,7 +596,7 @@ async fn an_attachment_whose_own_deadline_passes_leaves_its_call_untouched() {
     );
     assert_eq!(
         node.fixture.backend.take_calls(),
-        vec![FakeCall::Call {
+        vec![FakeCall::CallStatus {
             call_id: node.call_id()
         }],
         "nothing but the read reached the Backend"
@@ -639,7 +652,7 @@ async fn an_attachment_at_the_call_deadline_makes_the_transition_itself() {
     assert_eq!(
         node.fixture.backend.take_calls(),
         vec![
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: node.call_id()
             },
             FakeCall::Resolve(Resolve {
@@ -647,7 +660,7 @@ async fn an_attachment_at_the_call_deadline_makes_the_transition_itself() {
                 target: ResolveTarget::Call(node.call_id()),
                 next: Next::Final,
             }),
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: node.call_id()
             },
         ],
@@ -1067,7 +1080,7 @@ async fn a_party_that_cancelled_is_answered_the_pending_outcome_of_another_attem
 async fn a_backend_the_node_cannot_read_twice_leaves_the_attachment_to_its_next_read() {
     let node = Node::running().await;
     let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
-    node.fixture.backend.fail(FailingMethod::Call, 2);
+    node.fixture.backend.fail(FailingMethod::CallStatus, 2);
 
     let failed = node.attachments().poll(&attachment).await;
 
@@ -1084,7 +1097,7 @@ async fn a_backend_the_node_cannot_read_twice_leaves_the_attachment_to_its_next_
 async fn a_read_of_the_call_that_failed_once_is_made_again_and_answers_the_attachment() {
     let node = Node::running().await;
     let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
-    node.fixture.backend.fail(FailingMethod::Call, 1);
+    node.fixture.backend.fail(FailingMethod::CallStatus, 1);
     node.fixture.backend.take_calls();
 
     let polled = node.attachments().poll(&attachment).await;
@@ -1095,7 +1108,7 @@ async fn a_read_of_the_call_that_failed_once_is_made_again_and_answers_the_attac
             .backend
             .take_calls()
             .into_iter()
-            .filter(|call| matches!(call, FakeCall::Call { .. }))
+            .filter(|call| matches!(call, FakeCall::CallStatus { .. }))
             .count(),
         2,
         "the call was read twice: the read that failed, and once more"
@@ -1421,7 +1434,7 @@ async fn an_attachment_a_party_already_holds_is_read_without_the_rules_again() {
     );
     assert_eq!(
         node.fixture.backend.take_calls(),
-        vec![FakeCall::Call {
+        vec![FakeCall::CallStatus {
             call_id: node.call_id()
         }],
         "a read of a call a party already waits on costs one read and no rule"
@@ -1950,7 +1963,7 @@ async fn a_wake_that_made_the_deadline_transition_and_still_waits_carries_the_re
     assert_eq!(
         node.fixture.backend.take_calls(),
         vec![
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: node.call_id()
             },
             FakeCall::Resolve(Resolve {
@@ -1958,7 +1971,7 @@ async fn a_wake_that_made_the_deadline_transition_and_still_waits_carries_the_re
                 target: ResolveTarget::Call(node.call_id()),
                 next: Next::Final,
             }),
-            FakeCall::Call {
+            FakeCall::CallStatus {
                 call_id: node.call_id()
             },
         ]
@@ -2303,13 +2316,13 @@ async fn an_attachment_that_waits_reads_its_call_again_when_the_clock_reaches_th
     let attachments = node.attachments();
     let scenario = async {
         until_waiting_on(&node.local, "the attachment").await;
-        let mut reads = vec![node.reads_of_the_call()];
+        let mut reads = vec![node.status_reads_of_the_call()];
         node.advance(
             POLL_INTERVAL
                 .checked_sub(A_MICROSECOND)
                 .expect("the interval is longer"),
         );
-        reads.push(node.reads_of_the_call());
+        reads.push(node.status_reads_of_the_call());
         assert_eq!(
             node.local.sleepers(),
             1,
@@ -2317,7 +2330,7 @@ async fn an_attachment_that_waits_reads_its_call_again_when_the_clock_reaches_th
         );
         node.advance(A_MICROSECOND);
         until_waiting_on(&node.local, "the attachment after its second read").await;
-        reads.push(node.reads_of_the_call());
+        reads.push(node.status_reads_of_the_call());
         node.fixture
             .backend
             .complete(
@@ -2715,7 +2728,11 @@ async fn a_re_attach_to_a_call_in_progress_answers_the_trace_and_span_of_the_cal
 
     assert!(matches!(attached, Attached::Waiting(_)), "{attached:?}");
     assert_eq!(trace, Some(the_calls_log_trace()));
-    assert_eq!(node.reads_of_the_call(), 1, "the trace costs no read");
+    assert_eq!(
+        node.record_reads_of_the_call(),
+        1,
+        "the trace costs no read"
+    );
 }
 
 #[tokio::test]
@@ -3170,4 +3187,28 @@ mod opened_results {
         assert_eq!(finished.response, Bytes::from_static(RESPONSE));
         assert_eq!(finished.outcome, ok(node.call_id()));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_completes_a_call_wakes_its_own_watch_though_the_backend_notifies_nothing() {
+    let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
+    let call_id = node.call_id();
+    let wakes = LocalCallWakes::new();
+    let mut watch = node
+        .attachments()
+        .waking_locally(Arc::clone(&wakes))
+        .watch(call_id)
+        .await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), watch.changed())
+            .await
+            .is_err(),
+        "nothing completed yet"
+    );
+
+    wakes.completed(call_id);
+
+    tokio::time::timeout(Duration::from_secs(1), watch.changed())
+        .await
+        .expect("the node woke its own watch at once");
 }

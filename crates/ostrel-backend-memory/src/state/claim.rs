@@ -5,12 +5,14 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, CallState, ClaimRequest, Claimed, ExpiryKind, Invocation, Registration,
 };
-use ostrel_proto::identifiers::{AttemptRef, Ts};
+use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
 
 use super::State;
+use super::calls::CallsState;
 use super::claim_continuation::{ContinuationError, decode, encode};
-use super::claim_replays::ClaimReplayError;
+use super::claim_replays::{ClaimReplayError, ClaimedBy};
 use super::expiry::{attempt_entry, call_entry};
+use super::group_places::GroupPlacesState;
 use super::queues::{Positions, QueuedInvocation, Sweep, Taker};
 use super::time::{TtlError, due_after, expires_at};
 
@@ -40,11 +42,27 @@ impl From<ClaimError> for BackendError {
 }
 
 /// Who claims: the registration, its Session and the claiming node, and the claim's time and lease end.
-struct Claimer<'a> {
-    registration: &'a Registration,
-    request: &'a ClaimRequest,
+pub(super) struct Claimer<'a> {
+    pub(super) registration: &'a Registration,
+    pub(super) request: &'a ClaimRequest,
+    pub(super) now: Ts,
+    pub(super) lease_expires_at: Ts,
+}
+
+/// Whether the call of an attempt leaves `group` room for one more attempt of `op`, by its policy's limit.
+pub(super) fn group_has_room<'a>(
+    calls: &'a CallsState,
+    places: &'a GroupPlacesState,
+    group: &'a GroupName,
     now: Ts,
-    lease_expires_at: Ts,
+) -> impl Fn(&OpId, &AttemptRef) -> bool + 'a {
+    move |op, attempt| {
+        let Some(limit) = calls.group_limit(&attempt.call_id, group) else {
+            return true;
+        };
+        let running = places.running(op, group, |held| calls.holds_group_place(held, now));
+        u32::try_from(running).is_ok_and(|running| running < limit.get())
+    }
 }
 
 impl State {
@@ -57,7 +75,10 @@ impl State {
             Some(continuation) => decode(continuation, &request.reg_id)?,
             None => Positions::default(),
         };
-        if let Some(mut replayed) = self.claim_replays.replay(&request, now)? {
+        if let Some(mut replayed) =
+            self.claim_replays
+                .replay(&request, ClaimedBy::ClaimInvocations, now)?
+        {
             for invocation in &mut replayed.invocations {
                 invocation.forwarded_token =
                     self.calls.forwarded_token_of(&invocation.attempt_ref, now);
@@ -87,7 +108,8 @@ impl State {
         };
         self.membership
             .use_credits(&request.reg_id, claimed.invocations.len());
-        self.claim_replays.remember(request, claimed.clone(), now);
+        self.claim_replays
+            .remember(request, ClaimedBy::ClaimInvocations, claimed.clone(), now);
         Ok(claimed)
     }
 
@@ -114,18 +136,12 @@ impl State {
         let mut sweep = Sweep::begin(start);
         let mut started = Vec::new();
         while started.len() < room {
-            let calls = &self.calls;
-            let places = &self.places;
-            let round =
-                self.queues
-                    .take_round(&mut sweep, &taker, room - started.len(), |op, attempt| {
-                        let Some(limit) = calls.group_limit(&attempt.call_id, group) else {
-                            return true;
-                        };
-                        let running =
-                            places.running(op, group, |held| calls.holds_group_place(held, now));
-                        u32::try_from(running).is_ok_and(|running| running < limit.get())
-                    });
+            let round = self.queues.take_round(
+                &mut sweep,
+                &taker,
+                room - started.len(),
+                group_has_room(&self.calls, &self.places, group, now),
+            );
             if round.is_empty() {
                 break;
             }
@@ -148,7 +164,11 @@ impl State {
         clippy::expect_used,
         reason = "a queued invocation is always of the current attempt of its QUEUED call: every transition that changes either deletes the invocation"
     )]
-    fn start_attempt(&mut self, claimer: &Claimer<'_>, queued: QueuedInvocation) -> Invocation {
+    pub(super) fn start_attempt(
+        &mut self,
+        claimer: &Claimer<'_>,
+        queued: QueuedInvocation,
+    ) -> Invocation {
         let attempt_ref = queued.attempt_ref;
         let attempt = |span_id| AttemptRecord {
             redelivered: false,

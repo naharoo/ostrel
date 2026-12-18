@@ -13,7 +13,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 26] = [
+const TABLE: [(&str, &str, &[&str], bool); 28] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -79,6 +79,18 @@ const TABLE: [(&str, &str, &[&str], bool); 26] = [
     ),
     (
         "ostrel_deprecated_calls_total",
+        "counter",
+        &["op", "node"],
+        true,
+    ),
+    (
+        "ostrel_dispatch_local_total",
+        "counter",
+        &["op", "node"],
+        true,
+    ),
+    (
+        "ostrel_dispatch_remote_total",
         "counter",
         &["op", "node"],
         true,
@@ -326,6 +338,8 @@ fn measured() -> (Metrics, NodeId) {
     let metrics = metrics_of(node);
     metrics.admission_observed(&op(), Duration::from_millis(5));
     metrics.deprecated_call_admitted(&op());
+    metrics.dispatched_locally(&op());
+    metrics.dispatched_remotely(&op());
     metrics.stream_item_appended(&op(), StreamDirection::Up);
     metrics.call_finished(&finished(OutcomeCode::Ok));
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
@@ -645,6 +659,57 @@ fn a_deprecated_call_is_counted_by_op() {
             &[("op", OP), ("node", &node.to_string())]
         ),
         Some(2.0)
+    );
+}
+
+#[test]
+fn a_local_and_a_remote_dispatch_are_counted_by_op_apart() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.dispatched_locally(&op());
+    metrics.dispatched_remotely(&op());
+    metrics.dispatched_remotely(&op());
+
+    let read = exposed(&metrics.render());
+
+    let labels = [("op", OP), ("node", &node.to_string())];
+    assert_eq!(
+        read.value("ostrel_dispatch_local_total", &labels),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value("ostrel_dispatch_remote_total", &labels),
+        Some(2.0)
+    );
+}
+
+#[test]
+fn an_op_dispatched_only_one_way_shows_the_other_dispatch_counter_at_zero() {
+    let node = node();
+    let labels = [("op", OP), ("node", &node.to_string())];
+
+    let remote_only = metrics_of(node);
+    remote_only.dispatched_remotely(&op());
+    let read = exposed(&remote_only.render());
+    assert_eq!(
+        read.value("ostrel_dispatch_local_total", &labels),
+        Some(0.0)
+    );
+    assert_eq!(
+        read.value("ostrel_dispatch_remote_total", &labels),
+        Some(1.0)
+    );
+
+    let local_only = metrics_of(node);
+    local_only.dispatched_locally(&op());
+    let read = exposed(&local_only.render());
+    assert_eq!(
+        read.value("ostrel_dispatch_local_total", &labels),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value("ostrel_dispatch_remote_total", &labels),
+        Some(0.0)
     );
 }
 

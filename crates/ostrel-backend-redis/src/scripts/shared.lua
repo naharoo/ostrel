@@ -941,10 +941,17 @@ end
 -- the group `*` is the op's unassigned queue, which only the registrations of `allowed_groups` (a JSON list, if
 -- any) may claim from. A session to avoid may not claim it for a second, and a registration without the labels of
 -- `prefer_labels` (a flat JSON list of names and values) may not claim it for `prefer_wait` microseconds.
-local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span, prefer_labels, prefer_wait)
+local function record_dispatch(call, attempt, now, span)
   redis.call('HSET', call.key, dispatched_field(call.branch, attempt), span, queued_field(call.branch, attempt),
     digits(now))
   redis.call('HDEL', call.key, branch_field(call.branch, 'passed'))
+  redis.call('HSET', call.key, branch_field(call.branch, 'current_attempt'), digits(attempt),
+    branch_field(call.branch, 'begun'), digits(attempt))
+  call.current_attempt, call.begun = attempt, attempt
+end
+
+local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span, prefer_labels, prefer_wait)
+  record_dispatch(call, attempt, now, span)
   -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(attempt),
@@ -959,12 +966,24 @@ local function enqueue_invocation(call, group, attempt, queue_expires_at, now, a
   index_queue(call.op, group)
   schedule_expiry('Queue', queue_expires_at, attempt_id(call.id, call.branch, attempt))
   set_branch_state(call, 'QUEUED')
-  redis.call('HSET', call.key, branch_field(call.branch, 'current_attempt'), digits(attempt),
-    branch_field(call.branch, 'inv'), inv_id, branch_field(call.branch, 'group'), group,
-    branch_field(call.branch, 'begun'), digits(attempt))
+  redis.call('HSET', call.key, branch_field(call.branch, 'inv'), inv_id, branch_field(call.branch, 'group'), group)
   publish(channels.queue(call.op, group), {event = 'Enqueued', op = call.op, group = group})
   announce_state(call, 'QUEUED')
-  call.current_attempt, call.begun, call.inv, call.group = attempt, attempt, inv_id, group
+  call.inv, call.group = inv_id, group
+end
+
+-- The part of a dispatch of a unicast call that is not the queueing: the call leaves the states the watchdogs of its
+-- dispatch watch, and the preference it was dispatched with is kept on it for the invocations the Backend queues
+-- again.
+local function leave_for_dispatch(call, prefer_labels, prefer_wait)
+  redis.call('ZREM', keys.expiry('Dispatch'), call.id)
+  stop_waiting(call.id, call.op)
+  cancel_retry(call)
+  if prefer_labels ~= '' then
+    redis.call('HSET', call.key, 'prefer_labels', prefer_labels, 'prefer_wait', prefer_wait)
+  else
+    redis.call('HDEL', call.key, 'prefer_labels', 'prefer_wait')
+  end
 end
 
 -- Queues the next attempt at once in `group` until `queue_expires_at`.

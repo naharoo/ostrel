@@ -260,6 +260,67 @@ F427 a reselected invocation keeps the instance preference it was dispatched wit
 
 F428 a dispatch without a preference clears the one the call was dispatched with: the redelivery that follows it carries none and is claimable at once by a registration without the labels the first dispatch preferred.
 
+F429 `members` splits each group's registrations and credits into those of the asking node and the total: two nodes with registrations of one group each read their own slice beside the same totals, and a group a node serves none of is listed with an empty slice.
+
+F430 a node with no registration of an op has an empty slice in every group: a node whose registrations serve another op, and a node that registered nothing, are answered the totals and a zero slice, never an error.
+
+F431 a node's slice follows the renewal, the re-binding, the removal and the lease of its registrations: a renewal replaces the credits the slice sums, a registration re-bound to another node leaves one slice and enters the other, a removed one leaves, and one whose lease ended is in no slice.
+
+F432 `dispatch_and_claim` leaves what a `dispatch` and a `claim_invocations` leave: the call `RUNNING` in one step with the attempt, its lease, its timers and the dispatch record a two-step twin has, no `Dispatch` or `Queue` entry, and the answer says the call went from `ADMITTED` to `RUNNING`.
+
+F433 `dispatch_and_claim` uses one credit of the registration and publishes no `Enqueued` on the queue's channel, only `CallChanged` `RUNNING` on the call's.
+
+F434 `dispatch_and_claim` is idempotent by its claim id within the replay window: a repeat returns the same invocation as found made already and uses no second credit, and a claim id reused for another registration or another call is a conflict that writes nothing.
+
+F435 a call that is not `ADMITTED` is only dispatched: a waiting call is queued as `dispatch` queues it and the answer says `CallNotAdmitted`, and a call that is unknown or queued already is stale.
+
+F436 a registration that is not live for the Session named is not claimed for: an unknown one, one held by another Session, a removed one and one whose lease has ended each leave the call queued by a plain dispatch, answered `RegistrationNotLive`.
+
+F437 a registration without a free credit is not claimed for: none advertised, or the advertised one used by an earlier step, leaves the call queued and answered `NoCredits`.
+
+F438 a group at its `group_max_in_flight` is not claimed for: the call is queued and answered `GroupAtLimit`, the running attempt counted as a claim counts it.
+
+F439 a call does not jump an older invocation the registration may claim: one waiting in the group's queue or in the unassigned queue the group may claim from leaves the call queued by a plain dispatch, answered `OlderInvocationWaits`, and the claim path then takes the older one first.
+
+F440 an older invocation the registration may not claim does not hold the step: one that avoids its Session and one only another group may claim wait for others.
+
+F441 a call the registration is kept from is only dispatched: one the registration's Session avoids for a second, and one that prefers labels the registration lacks for its wait, are answered `KeptFromTheRegistration`; a registration that carries the preferred labels is claimed for.
+
+F442 a step that cannot be meant is `Invalid` and writes nothing: a Broadcast target, a Broadcast call, the unassigned queue, a group that is not the registration's, an op the registration does not serve, a queue expiry beyond Backend time and a lease of no time.
+
+F443 parallel steps for one group hold its limit exactly: of twenty parallel steps under a `group_max_in_flight` of three, exactly three claim and the rest only dispatch, answered `GroupAtLimit`.
+
+F444 an older invocation of any op the registration serves holds the step: a registration of two ops is held by an older invocation of the other op, answered `OlderInvocationWaits`, as the claim path would take it first; a registration that does not serve that op is not.
+
+F445 an older invocation that is held back by preferred labels the registration lacks, by a group without room for its own call, or by its queue expiry having come, does not hold the step.
+
+F446 a call whose queue expiry has come is only dispatched, answered `QueueExpired`, and left queued for its `Queue` reaper, which a claim does not take it from; one microsecond before its expiry it is claimed.
+
+F447 a group or an op the registration does not have is `Invalid` and writes nothing whatever the call or the registration is in: a waiting, queued, running or completed call, a registration held by another Session, a registration the Backend still holds whose lease has ended. A registration the Backend no longer holds (deregistered, or past the point where the Backend drops it) cannot be checked: the call is dispatched as it is and answered `RegistrationNotLive`.
+
+F448 a claim id used by `claim_invocations` is a `Conflict` for `dispatch_and_claim`, and one used by `dispatch_and_claim` is a `Conflict` for `claim_invocations`; neither writes anything.
+
+F449 a step sent again is validated before it is recognised: a queue expiry or preference wait the Backend cannot represent, or a lease of no time, is `Invalid` also as a repeat of a claimed step.
+
+F450 a step sent again after its attempt completed is answered the claim, `Made::Replay`, without the call's outcome.
+
+F451 a step sent again is answered by what it did: a degrade is not remembered, so its repeat is stale and its claim id is free for another call; a claimed step answers `Made::Replay` any number of times and uses one credit, until the replay window ends.
+
+F452 two identical steps at once claim once, one answered as new and the other as found made, and a step executed twice, as after a lost reply, uses one credit and makes one attempt.
+
+F453 where two refusals hold, the earlier in the documented order answers: `CallNotAdmitted`, `RegistrationNotLive`, `NoCredits`, `GroupAtLimit`, `QueueExpired`, `KeptFromTheRegistration`, `OlderInvocationWaits`, each adjacent pair.
+
+F454 a check that reaches the claim's pass bound only dispatches and loses no call: behind exactly the bound of invocations the registration is kept from the step claims, behind one more it is answered `OlderInvocationWaits`, and the claim path with its continuation reaches the call.
+
+F455 the status of a call nobody admitted is `None`; the status of an admitted call carries its op, tenant, the policy's dispatch, timeout and payload encryption, its state and deadline, and nothing decided.
+
+F456 the status of a unicast call is exactly the projection of its record while it is claimed, while it reports progress, backs off, is redelivered (attempts count the redelivery, not a retry that is only scheduled), is completed with its outcome, and is stopping under a cancel (the cancel stands and the outcome Ostrel decided is pending).
+
+F457 the status of a Broadcast is the projection of its record: before its dispatch it is the one unicast branch every call is, once dispatched it has none, counts one attempt per branch, and carries the outcome its collect decided with each branch as it stood.
+
+F458 a call whose record has expired has no status, at the instant its record is gone.
+
+F459 a call admitted by a node that did not keep the facts of a status beside its record, or kept only one of them (the timeout, or the payload encryption), has the status of its record: the same as before the facts were removed, with the policy's payload encryption read from the record.
 F470 an attempt in flight of a registration that was deregistered still completes its call: the removal (an operator's forced removal) answers `Removed`, the attempt's result is accepted as the final one, the call ends `COMPLETED` with the result the attempt gave and not as a lost responder, and the registration is no member of its op.
 
 F471 a registration that was deregistered claims nothing, however many invocations its claim says it can take, and the calls it left queued are taken by a live registration of its group, oldest first.

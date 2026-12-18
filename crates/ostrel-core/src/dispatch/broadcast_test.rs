@@ -22,8 +22,8 @@ use crate::node_clock::NodeClock;
 use crate::retry_decision::BackoffDraw;
 use crate::test_backend::{FakeBackend, FakeCall};
 use crate::test_support::{
-    CREATE, CallSettings, ORDERS_CONTRACT, at_least_once, backend_clock, config, local_clock,
-    new_call, op, orders_revision, retrying, synced_revisions,
+    CREATE, CallSettings, ORDERS_CONTRACT, asking_node, at_least_once, backend_clock, config,
+    local_clock, new_call, op, orders_revision, retrying, synced_revisions,
 };
 use ostrel_backend::types::{CallState, ExpiryId};
 
@@ -39,6 +39,8 @@ fn member(group: &str, live_registrations: u32) -> GroupInfo {
         live_registrations,
         advertised_credits: 4,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -97,6 +99,7 @@ impl Fixture {
         Dispatcher::new(
             &self.backend,
             &self.clock,
+            asking_node(),
             &config().housekeeping,
             GroupDraw { below: &|_bound| 0 },
         )
@@ -235,6 +238,48 @@ async fn a_broadcast_goes_to_every_group_with_a_live_registration_in_one_dispatc
             collect: Some(CollectRule::All),
         }]
     );
+}
+
+#[tokio::test]
+async fn a_broadcast_takes_no_combined_step_though_a_seat_serves_one_of_its_groups() {
+    use ostrel_backend::types::SessionId;
+    use tokio::sync::mpsc;
+
+    use crate::local_seats::{LocalSeats, SeatTerms};
+
+    let fixture = admitted(|_policy| {}).await;
+    fixture.members(vec![member("eu", 2), member("us", 1)]);
+    let seats = LocalSeats::new();
+    let (sender, mut deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(
+        SeatTerms {
+            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
+            group: name("eu"),
+            ops: vec![op(CREATE)],
+        },
+        sender,
+    );
+
+    let dispatched = fixture
+        .dispatcher()
+        .dispatching_locally(&seats, Duration::from_secs(30))
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+
+    assert!(
+        matches!(dispatched, Dispatched::Broadcast { .. }),
+        "{dispatched:?}"
+    );
+    let calls = fixture.backend.take_calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| !matches!(call, FakeCall::DispatchAndClaim { .. })),
+        "a Broadcast branch is dispatched to its queue as before: {calls:?}"
+    );
+    assert!(deliveries.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -913,6 +958,64 @@ async fn a_branch_that_backed_off_is_dispatched_again_to_its_own_group_alone() {
 }
 
 #[tokio::test]
+async fn the_retry_of_a_branch_takes_no_combined_step_though_a_seat_serves_its_group() {
+    use ostrel_backend::types::SessionId;
+    use tokio::sync::mpsc;
+
+    use crate::local_seats::{LocalSeats, SeatTerms};
+
+    let fixture = admitted(retrying_no_responders).await;
+    let entry = fixture.with_eu_backing_off().await;
+    fixture
+        .time
+        .advance(Duration::from_secs(10))
+        .expect("the test clock stays in range");
+    let seats = LocalSeats::new();
+    let (sender, mut deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(
+        SeatTerms {
+            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
+            group: name("eu"),
+            ops: vec![op(CREATE)],
+        },
+        sender,
+    );
+    fixture.backend.take_calls();
+
+    let dispatched = fixture
+        .dispatcher()
+        .dispatching_locally(&seats, Duration::from_secs(30))
+        .retry_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.call_id,
+            &Branch::Group(name("eu")),
+        )
+        .await
+        .expect("the retry is dispatched");
+
+    assert!(
+        matches!(dispatched, Dispatched::Queued { .. }),
+        "{dispatched:?}"
+    );
+    let calls = fixture.backend.take_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Dispatch { .. })),
+        "the branch was dispatched to its queue: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|call| !matches!(call, FakeCall::DispatchAndClaim { .. })),
+        "a branch of a Broadcast is never claimed in the combined step: {calls:?}"
+    );
+    assert!(deliveries.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn the_retry_of_a_branch_never_goes_to_another_group_whatever_room_it_has() {
     let fixture = admitted(retrying_no_responders).await;
     let entry = fixture.with_eu_backing_off().await;
@@ -1210,7 +1313,7 @@ async fn the_queue_expiry_of_a_branch_looks_only_at_the_group_of_that_branch() {
         &crate::test_backend::unclaimed(),
         &queued,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -1667,13 +1770,15 @@ mod arming {
             &crate::test_backend::unclaimed(),
             &queued,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &retries,
         )
         .await
         .expect("the expiry is handled");
 
         assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::NoResponders));
+        let trace =
+            crate::test_support::trace_of_the_sample_call(&fixture.backend, fixture.call_id).await;
         assert_eq!(
             queue.armed_so_far(),
             vec![ArmedRetry {
@@ -1682,6 +1787,7 @@ mod arming {
                 attempt: AttemptNumber::try_from(2)
                     .expect("the retry of the first attempt is the second"),
                 at: retry_at,
+                trace: Some(trace),
             }]
         );
     }

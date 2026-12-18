@@ -78,6 +78,43 @@ async fn an_op_without_registrations_is_looked_up_with_one_listing_of_its_non_te
 }
 
 #[tokio::test]
+async fn an_op_is_looked_up_with_one_listing_of_its_registrations_of_one_item() {
+    let backend = FakeBackend::new();
+
+    ops_in_use(&backend, &[op(CANCEL)]).await.unwrap();
+
+    assert_eq!(
+        backend.registrations_queries(),
+        [(
+            RegFilter {
+                op: Some(op(CANCEL)),
+                ..RegFilter::default()
+            },
+            Page {
+                after: None,
+                limit: NonZeroU32::MIN,
+            }
+        )]
+    );
+}
+
+#[tokio::test]
+async fn an_op_whose_only_registration_has_lapsed_is_not_in_use() {
+    let backend = FakeBackend::new();
+    backend.add_lapsed_member(&op(CANCEL), "eu");
+
+    assert_eq!(
+        ops_in_use(&backend, &[op(CANCEL)]).await.unwrap(),
+        BTreeSet::new()
+    );
+    assert_eq!(
+        backend.calls_queries().len(),
+        1,
+        "so its calls are looked at"
+    );
+}
+
+#[tokio::test]
 async fn an_op_with_a_live_registration_lists_no_calls() {
     let backend = FakeBackend::new();
     backend.add_member(&op(CANCEL), "eu");

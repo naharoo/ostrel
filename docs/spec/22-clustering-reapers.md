@@ -38,6 +38,7 @@ Node subscriptions:
 - `Node(self)` (always): cancel-attempt events for local sessions;
 - `Queue{op, group}` and `Queue{op, "*"}` for every `(op, group)` registered by a local session;
 - `Call(call_id)` for every call with a local attachment (unary waiters, stream parties), unsubscribed when done.
+- [SD] **Local completion wake** ([ADR 0707](../adr/0707-a-node-that-records-a-result-wakes-its-own-parties-of-the-call-as-a-hint-beside-the-notification-and-the-poll.md)): a node that records a result for a call itself wakes its own parties of that call at once, as a hint beside the `Call` notification and the poll. It is never the guarantee: a party that is not woken, a Backend that publishes nothing and a result another node recorded are served by the notification and the poll, unchanged.
 
 Polling fallbacks (always active, independent of notifications):
 - attachments poll `call(call_id)` every `poll_interval` (1 s) [SD]; with notifications available a node MAY back off to 5 s for calls older than 1 min;

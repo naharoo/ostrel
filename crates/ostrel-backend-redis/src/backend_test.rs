@@ -378,12 +378,14 @@ async fn no_method_fails_as_not_implemented() {
         "admit",
         "wait",
         "dispatch",
+        "dispatch_and_claim",
         "claim_invocations",
         "complete",
         "resolve",
         "progress",
         "cancel",
         "call",
+        "call_status",
         "calls",
         "result",
         "branch_results",
@@ -1237,6 +1239,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "client_id",
             "deadline",
             "dispatch_grace",
+            "encrypt",
             "init",
             "op",
             "pattern",
@@ -1246,6 +1249,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "span",
             "state",
             "tenant",
+            "timeout_ms",
             "trace_id",
         ]
     );
@@ -2347,7 +2351,13 @@ mod test_clock {
         backend.register(registration("blue")).await.unwrap();
         clock.advance(Duration::from_secs(30)).unwrap();
 
-        assert_eq!(backend.members(&create()).await.unwrap(), Vec::new());
+        assert_eq!(
+            backend
+                .members(&create(), &NodeId::generate())
+                .await
+                .unwrap(),
+            Vec::new()
+        );
         assert_eq!(
             scored(&redis, &format!("test:members:{CREATE}")).await,
             Vec::new()
@@ -3010,6 +3020,50 @@ mod test_clock {
     }
 
     #[tokio::test]
+    async fn the_registrations_of_one_op_are_read_from_that_ops_members_and_not_by_walking_every_registration()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at(&redis, 1_000).await;
+        let serving = registration("blue");
+        backend.register(serving.clone()).await.unwrap();
+        redis
+            .admin()
+            .await
+            .zrem::<_, _, ()>("test:regs", serving.reg_id.to_string())
+            .await
+            .unwrap();
+        let of_the_op = RegFilter {
+            op: Some(create()),
+            ..RegFilter::default()
+        };
+        let one = Page {
+            after: None,
+            limit: NonZeroU32::MIN,
+        };
+
+        let listed = backend.registrations(of_the_op, one.clone()).await.unwrap();
+
+        assert_eq!(
+            listed
+                .items
+                .iter()
+                .map(|info| info.registration.reg_id)
+                .collect::<Vec<_>>(),
+            vec![serving.reg_id],
+            "found by the op's members although the set of every registration no longer holds it"
+        );
+        let of_every_op = backend
+            .registrations(RegFilter::default(), one)
+            .await
+            .unwrap();
+        assert_eq!(
+            of_every_op.items.len(),
+            0,
+            "while a listing of every registration reads that set, which is how the arrangement is told apart"
+        );
+    }
+
+    #[tokio::test]
     async fn a_registration_its_native_expiry_deleted_is_still_swept_and_announced() {
         let redis = TestRedis::start().await;
         let (backend, clock) = connect_at(&redis, 1_000).await;
@@ -3556,7 +3610,10 @@ async fn members_counts_the_attempts_of_a_group_by_their_leases_and_reads_no_cal
         let _: () = admin.zadd(GINFLIGHT, member, score).await.unwrap();
     }
 
-    let members = backend.members(&create()).await.unwrap();
+    let members = backend
+        .members(&create(), &NodeId::generate())
+        .await
+        .unwrap();
 
     assert_eq!(
         members
