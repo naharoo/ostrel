@@ -52,7 +52,7 @@ pub use secret::{ClientSecret, ClientSecretHash, ClientSecretHashError, hash_cli
 pub use signing_keys::{
     SigningError, SigningKeySet, SigningKeyStatus, SigningKeysError, TokenSigningAlgorithm,
 };
-pub use token_endpoint_limits::TokenEndpointLimits;
+pub use token_endpoint_limits::{ThrottleObserver, Throttled, TokenEndpointLimits};
 pub use token_request::{
     BasicCredentials, ClientAuthentication, OAuthError, TokenRequest, TokenRequestError,
 };

@@ -233,17 +233,21 @@ fn the_refusal_names_every_key_it_refuses() {
 
 // ---- throttles that are told to an observer
 
-fn observed() -> (TokenEndpointLimits, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+fn observed() -> (
+    TokenEndpointLimits,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let told = std::sync::Arc::clone(&seen);
-    let limits = TokenEndpointLimits::default().observed_by(std::sync::Arc::new(move |throttled| {
-        told.lock()
-            .expect("the test's own record")
-            .push(match throttled {
-                Throttled::Source => "source".to_owned(),
-                Throttled::Client(id) => format!("client {id}"),
-            });
-    }));
+    let limits =
+        TokenEndpointLimits::default().observed_by(std::sync::Arc::new(move |throttled| {
+            told.lock()
+                .expect("the test's own record")
+                .push(match throttled {
+                    Throttled::Source => "source".to_owned(),
+                    Throttled::Client(id) => format!("client {id}"),
+                });
+        }));
     (limits, seen)
 }
 
@@ -252,10 +256,15 @@ fn told(seen: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
 }
 
 #[test]
-fn a_source_over_its_limit_is_told_as_a_source_once_for_each_refusal_and_never_for_an_admitted_request() {
+fn a_source_over_its_limit_is_told_as_a_source_once_for_each_refusal_and_never_for_an_admitted_request()
+ {
     let (limits, seen) = observed();
     admit_sources(&limits, SOURCE, 40);
-    assert_eq!(told(&seen), Vec::<String>::new(), "an admitted request is no throttle");
+    assert_eq!(
+        told(&seen),
+        Vec::<String>::new(),
+        "an admitted request is no throttle"
+    );
 
     assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(FIFTY_MILLIS));
     assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(FIFTY_MILLIS));

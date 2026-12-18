@@ -688,4 +688,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0745](0745-an-embedded-node-judges-sdks-against-a-release-a-program-names.md) | An embedded node judges SDKs against a release a program names | Accepted |
 | [0746](0746-the-envelope-and-the-static-key-provider-seal-with-aes-gcm-of-rustcrypto-which-clears-its-round-keys.md) | The envelope and the static key provider seal with aes-gcm of RustCrypto, which clears its round keys | Accepted. Amends [0578](0578-a-scope-makes-its-dek-and-a-dek-is-opened-under-a-lock-of-their-own-idle-deks-are-dropped-and-a-credential-error-of-kms-is-asked-again.md) |
 | [0747](0747-the-call-page-draws-its-attempts-on-a-time-axis-of-svg-shapes.md) | The call page draws its attempts on a time axis of SVG shapes | Accepted. Amends [0608](0608-the-call-page-lists-attempts-the-rail-s-search-is-a-link-and-the-bars-are-text-until-the-stage-that-reviews-th.md) |
-
+| [0748](0748-a-throttled-token-request-is-counted-by-the-limit-that-refused-it-and-the-client-it-concerns.md) | A throttled token request is counted by the limit that refused it and the Client it concerns | Accepted |
