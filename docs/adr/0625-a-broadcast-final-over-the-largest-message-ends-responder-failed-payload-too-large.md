@@ -13,7 +13,7 @@ A `Final` that would pass the listener's `max_message_bytes` is not sent whole: 
 
 ## Consequences
 
-**Not built here**: the floor of the config check is not raised to count the envelope, and the SDK's decoding limit is the SDK package's. The envelope of a frame holds op ids and type names, which no cap bounds, so a floor would not make a payload at a cap a guarantee; a cap on them is a contract rule the maintainer decides. `DEFERRED.md` keeps the row.
+**Not built here**: the floor of the config check is not raised to count the envelope, and the SDK's decoding limit is the SDK package's. The envelope of a frame holds op ids and type names, which no cap bounds, so a floor would not make a payload at a cap a guarantee; a cap on them is a contract rule, taken in [0629](0629-the-names-of-an-op-are-bounded-at-contract-time-so-the-floor-of-a-listener-s-message-can-count-them.md) (`OP_NAMES_TOO_LONG`). `DEFERRED.md` keeps the row.
 
 ## Amendment (2026-12-17)
 

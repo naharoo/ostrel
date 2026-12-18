@@ -17,7 +17,7 @@ Read at the versions locked: `aws-sdk-kms` 1.137.0, `aws-config` 1.15.0, `aws-sm
 
 `aws-sdk-kms` and `aws-config` are declared once in `[workspace.dependencies]` with default features off and `default-https-client`, `rt-tokio` and `behavior-version-latest` on: TLS is rustls on `aws-lc-rs`, the SDK's supported default. `aws-config` loses its default `sso` and `credentials-process` features: a node reads the environment, EKS Pod Identity and IRSA, never an SSO profile.
 
-`aws-lc-sys` compiles C, so the release build (`just dist`, which now builds `ostrel` with `--features aws-kms`) needs `cmake` beside zig for the musl targets; `.brief/dist-prep.sh` and the dist gate must provide it. The default build and `ostrel dev` do not enable the feature and compile none of it.
+`aws-lc-sys` compiles C, so the release build (`just dist`, which now builds `ostrel` with `--features aws-kms`) needs `cmake` beside zig for the musl targets; every environment that runs `just dist` (the release workflows, a developer's machine, the build container of the gate) must provide it. The default build and `ostrel dev` do not enable the feature and compile none of it.
 
 The node's own TLS names `ring` explicitly everywhere. With the feature on, rustls holds two providers and would refuse code that asks for the process default, so the aws-kms provider's construction installs `ring` as the process default when none is installed.
 
