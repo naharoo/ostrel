@@ -11,6 +11,7 @@ use ostrel_auth::token_issuers::BearerToken;
 use ostrel_auth::user_auth::{RefusalLog, UserAuth};
 use ostrel_config::ListenerConfig;
 
+use crate::admission::field_bounds;
 use crate::admission::rejection::Rejection;
 
 /// The party a call comes from.
@@ -78,12 +79,13 @@ pub async fn identify_caller(
     let client = identify_client(listener, client_token, auth, now)?;
     let user = match user_token {
         Some(_) if !listener.accept_user_auth => return Err(Rejection::UserAuthNotAccepted),
-        Some(token) => Some(
+        Some(token) => Some({
+            field_bounds::user_token(token)?;
             auth.user_auth
                 .attributes(&BearerToken::new(token.to_owned()), now)
                 .await
-                .map_err(Rejection::UserTokenInvalid)?,
-        ),
+                .map_err(Rejection::UserTokenInvalid)?
+        }),
         None if !listener.require_client_auth => return Err(Rejection::UserTokenRequired),
         None => None,
     };
@@ -143,6 +145,8 @@ fn caller_of(
         .tenant
         .resolve(&client, &user)
         .map_err(Rejection::TenantUnresolved)?;
+    field_bounds::identity(&user)?;
+    field_bounds::tenant(&tenant)?;
     Ok(Caller {
         client,
         user,

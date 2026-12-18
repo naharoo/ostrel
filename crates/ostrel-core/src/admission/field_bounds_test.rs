@@ -4,9 +4,10 @@ use ostrel_auth::cel::{AttributeValue, Attributes};
 use ostrel_proto::frame_bounds::{
     MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_TRACE_CONTEXT_BYTES, MAX_USER_TOKEN_BYTES,
 };
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_proto::ostrel::gateway::v1::{RejectReason, TraceContext};
 
 use super::*;
+use crate::admission::rejection::Rejection;
 
 fn attributes(entries: &[(&str, AttributeValue)]) -> Attributes {
     entries

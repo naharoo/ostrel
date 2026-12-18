@@ -403,17 +403,20 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             "a trace context over its bound",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.trace.baggage =
-                    "b".repeat(ostrel_proto::frame_bounds::MAX_TRACE_CONTEXT_BYTES);
+                    "b".repeat(ostrel_proto::frame_bounds::MAX_TRACE_CONTEXT_BYTES + 1);
             }),
-            rejected(
-                OutcomeCode::Rejected,
-                RejectReason::InvalidArgument,
-                &format!(
-                    "the trace context is {} bytes, over the limit of {} bytes",
-                    ostrel_proto::frame_bounds::MAX_TRACE_CONTEXT_BYTES,
-                    ostrel_proto::frame_bounds::MAX_TRACE_CONTEXT_BYTES
-                ),
-            ),
+            Outcome {
+                detail_code: "FIELD_TOO_LARGE".to_owned(),
+                ..rejected(
+                    OutcomeCode::Rejected,
+                    RejectReason::InvalidArgument,
+                    &format!(
+                        "the trace context is {} bytes, over the limit of {} bytes",
+                        ostrel_proto::frame_bounds::MAX_TRACE_CONTEXT_BYTES + 1,
+                        ostrel_proto::frame_bounds::MAX_TRACE_CONTEXT_BYTES
+                    ),
+                )
+            },
             Vec::new(),
         ),
         (

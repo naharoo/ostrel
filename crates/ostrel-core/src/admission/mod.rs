@@ -605,6 +605,7 @@ impl<'a> AdmissionPipeline<'a> {
             .backend_now()
             .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
         let now = system_time(self.clock.local_wall_now());
+        field_bounds::trace_context(&request.trace).map_err(Rejection::from)?;
         let caller = self.identify(request, now).await?;
         trail.caller = Some(caller.clone());
         let op = resolve_op(self.latest, &request.op, &request.listener)?;

@@ -15,6 +15,7 @@ use ostrel_proto::frame_bounds::{MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_USER_
 
 use super::*;
 use crate::admission::CallerAuth;
+use crate::admission::field_bounds::{BoundedField, FieldTooLarge};
 use crate::test_support::{
     LOCAL_START_MICROS, access_token, authz_defaults, cel_compiler, client_auth, fetching,
     listener, logging, no_user_auth, open_client_auth, system_time, tenant_expression,

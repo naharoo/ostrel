@@ -124,6 +124,7 @@ impl AuthFailureReason {
             | Rejection::Payload(_)
             | Rejection::JsonPayload(_)
             | Rejection::Metadata(_)
+            | Rejection::FieldTooLarge(_)
             | Rejection::PermissionDenied(_)
             | Rejection::TimeoutNotPositive
             | Rejection::TimeoutUnderAMillisecond

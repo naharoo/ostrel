@@ -8,11 +8,8 @@ use crate::{
 /// framing and nested fields, 286 of a sealed payload's envelope (3 of header, a 255-byte DEK id, a 12-byte nonce
 /// and a 16-byte tag), 2048 of the names an op's frame carries, the bounds of the fields a frame carries beside its
 /// payload and the 8 KiB of custom metadata the default allows.
-const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17
-    + 286
-    + 2048
-    + ostrel_proto::frame_bounds::BOUNDED_FIELDS_BYTES
-    + 8 * 1024;
+const LARGEST_CAP_FLOOR_OVERHEAD: u64 =
+    17 + 286 + 2048 + ostrel_proto::frame_bounds::BOUNDED_FIELDS_BYTES + 8 * 1024;
 
 fn listener(name: &str, kind: &str, bind: &str) -> ListenerConfig {
     parse_section(&format!(

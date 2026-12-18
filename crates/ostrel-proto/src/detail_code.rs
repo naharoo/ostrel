@@ -9,6 +9,9 @@ pub const UNDECLARED_ERROR: &str = "UNDECLARED_ERROR";
 /// A call carried a user token to a listener with `accept_user_auth: false`.
 pub const USER_AUTH_NOT_ACCEPTED: &str = "USER_AUTH_NOT_ACCEPTED";
 
+/// A field of a call's frame (the user token, the tenant, the identity, the trace context) is over its bound.
+pub const FIELD_TOO_LARGE: &str = "FIELD_TOO_LARGE";
+
 /// A stream's channel holds a gap: an entry a Backend lost or trimmed, so that the stream can no longer be told whole.
 pub const SEQ_GAP: &str = "SEQ_GAP";
 
