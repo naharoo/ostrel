@@ -198,8 +198,9 @@ impl AnonymousCallerKey {
 }
 
 impl CelCompiler {
-    /// How many compiled expressions a compiler keeps; past it an expression is compiled at each use, as if none
-    /// were kept.
+    /// How many compiled expressions a compiler keeps. The first this many distinct texts stay for the compiler's
+    /// lifetime, texts that nothing uses any more included: nothing is evicted, so past it an expression not yet
+    /// kept is compiled at each use, as if none were kept.
     pub const MEMOIZED_EXPRESSIONS: usize = 4096;
 
     pub fn new(limits: CelLimits) -> Self {
@@ -218,8 +219,8 @@ impl CelCompiler {
         self.compilations.load(Ordering::SeqCst)
     }
 
-    /// The tag of the environments a contract expression may be kept for: those that read no request schema, so
-    /// the text and the environment alone make the program. Other environments are compiled at each use.
+    /// The tag of the environments an expression may be kept for: those that read no request schema, so the text
+    /// and the environment alone make the program. Other environments are compiled at each use.
     const fn memo_tag(environment: &CelEnvironment) -> Option<u8> {
         match environment {
             CelEnvironment::Scope => Some(0),
