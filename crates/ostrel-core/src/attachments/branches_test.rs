@@ -570,7 +570,7 @@ async fn a_read_of_the_call_that_failed_twice_is_a_refusal_with_no_branch() {
     let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
     answer(&fleet, "eu", b"e").await;
     let node = Node::of(&fleet.backend).await;
-    fleet.backend.fail(FailingMethod::Call, 2);
+    fleet.backend.fail(FailingMethod::CallStatus, 2);
 
     let refused = attachments(&node, &fleet.backend, &fleet.latest)
         .poll_with_branches(&the_broadcast(&fleet), &given(&[]))
@@ -778,7 +778,7 @@ async fn a_joined_caller_whose_first_read_finds_no_record_is_refused_not_found()
 async fn a_joined_caller_whose_first_read_fails_twice_is_refused_with_the_failure() {
     let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
     let node = Node::of(&fleet.backend).await;
-    fleet.backend.fail(FailingMethod::Call, 2);
+    fleet.backend.fail(FailingMethod::CallStatus, 2);
     fleet.backend.take_calls();
 
     let refused = attachments(&node, &fleet.backend, &fleet.latest)
@@ -1226,7 +1226,7 @@ async fn a_wake_for_progress_of_a_call_the_backend_does_not_hold_or_fails_to_rea
 
     let missing =
         wake_for_progress(&fleet, &Attachment::of_broadcast(unknown, fleet.deadline)).await;
-    fleet.backend.fail(FailingMethod::Call, 2);
+    fleet.backend.fail(FailingMethod::CallStatus, 2);
     let failed = wake_for_progress(&fleet, &the_broadcast(&fleet)).await;
 
     assert_eq!(missing, Err(CallRefused::NotFound { call_id: unknown }));

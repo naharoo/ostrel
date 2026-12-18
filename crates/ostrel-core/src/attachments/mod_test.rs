@@ -1080,7 +1080,7 @@ async fn a_party_that_cancelled_is_answered_the_pending_outcome_of_another_attem
 async fn a_backend_the_node_cannot_read_twice_leaves_the_attachment_to_its_next_read() {
     let node = Node::running().await;
     let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
-    node.fixture.backend.fail(FailingMethod::Call, 2);
+    node.fixture.backend.fail(FailingMethod::CallStatus, 2);
 
     let failed = node.attachments().poll(&attachment).await;
 
@@ -1097,7 +1097,7 @@ async fn a_backend_the_node_cannot_read_twice_leaves_the_attachment_to_its_next_
 async fn a_read_of_the_call_that_failed_once_is_made_again_and_answers_the_attachment() {
     let node = Node::running().await;
     let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
-    node.fixture.backend.fail(FailingMethod::Call, 1);
+    node.fixture.backend.fail(FailingMethod::CallStatus, 1);
     node.fixture.backend.take_calls();
 
     let polled = node.attachments().poll(&attachment).await;

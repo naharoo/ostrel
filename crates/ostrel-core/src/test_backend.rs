@@ -244,6 +244,8 @@ pub(crate) enum FailingMethod {
     ProgressAnswerLost,
     Cancel,
     Call,
+    /// The read of the status of a call fails as never sent; the read of its record is another method.
+    CallStatus,
     /// The read of the stored result of a finished call fails as never sent.
     Result,
     Revision,
@@ -2326,8 +2328,8 @@ impl FakeBackend {
     }
 
     /// A read of a call's record, which a test may fail, hold or lose.
-    async fn read_record(&self, id: &CallId) -> Result<Option<CallRecord>> {
-        if failing(&mut self.state(), FailingMethod::Call) {
+    async fn read_record(&self, id: &CallId, method: FailingMethod) -> Result<Option<CallRecord>> {
+        if failing(&mut self.state(), method) {
             return scripted(|source| BackendError::NotExecuted { source });
         }
         let read = if self.state().lost_records.contains(id) {
@@ -4878,13 +4880,13 @@ impl Backend for FakeBackend {
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         self.record(FakeCall::Call { call_id: *id });
-        self.read_record(id).await
+        self.read_record(id, FailingMethod::Call).await
     }
 
     async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
         self.record(FakeCall::CallStatus { call_id: *id });
         Ok(self
-            .read_record(id)
+            .read_record(id, FailingMethod::CallStatus)
             .await?
             .map(|record| CallStatus::of_record(&record)))
     }

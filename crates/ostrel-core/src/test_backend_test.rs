@@ -8074,3 +8074,42 @@ async fn the_slice_of_the_asking_node_sums_its_live_registrations_of_the_group()
         "a lapsed registration is in no slice and its group is gone"
     );
 }
+
+#[tokio::test]
+async fn the_read_of_a_call_and_the_read_of_its_status_fail_independently() {
+    let backend = FakeBackend::new(backend_clock());
+    let id = call_id();
+
+    backend.fail(FailingMethod::CallStatus, 1);
+    assert_eq!(
+        backend
+            .call(&id)
+            .await
+            .expect("the record read is not failed"),
+        None
+    );
+    assert!(matches!(
+        backend.call_status(&id).await,
+        Err(BackendError::NotExecuted { .. })
+    ));
+    assert_eq!(
+        backend
+            .call_status(&id)
+            .await
+            .expect("the failure was scripted once"),
+        None
+    );
+
+    backend.fail(FailingMethod::Call, 1);
+    assert_eq!(
+        backend
+            .call_status(&id)
+            .await
+            .expect("the status read is not failed"),
+        None
+    );
+    assert!(matches!(
+        backend.call(&id).await,
+        Err(BackendError::NotExecuted { .. })
+    ));
+}
