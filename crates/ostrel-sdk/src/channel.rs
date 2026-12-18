@@ -284,6 +284,10 @@ impl Dialer {
     }
 }
 
+/// Connects to `addresses` in turn, and gives each the share of what is left of `bound` that its position leaves
+/// it: the whole of it for the last address, half for the first of two. An address that does not answer in its
+/// share, or that fails, costs the ones after it nothing but the time it took, so that one dead address of a
+/// host, such as a route that is down ahead of a live one, does not use the whole bound.
 async fn connect_in_turn<T, F, Fut>(
     addresses: Vec<SocketAddr>,
     bound: Duration,
@@ -293,23 +297,23 @@ where
     F: FnMut(SocketAddr) -> Fut,
     Fut: Future<Output = io::Result<T>>,
 {
+    let started = tokio::time::Instant::now();
     let mut last = Unwritten::because("the endpoint resolves to no address");
-    let turns = async {
-        for address in addresses {
-            match connect(address).await {
-                Ok(connected) => return Ok(connected),
-                Err(error) => last = Unwritten::of("the node could not be reached", error),
+    for (position, address) in addresses.iter().copied().enumerate() {
+        let addresses_left =
+            u32::try_from(addresses.len().saturating_sub(position)).unwrap_or(u32::MAX);
+        let share = bound.saturating_sub(started.elapsed()) / addresses_left;
+        match tokio::time::timeout(share, connect(address)).await {
+            Ok(Ok(connected)) => return Ok(connected),
+            Ok(Err(error)) => last = Unwritten::of("the node could not be reached", error),
+            Err(_elapsed) => {
+                last = Unwritten::because(
+                    "the node did not answer within its share of the bound of a connection attempt",
+                );
             }
         }
-        Err(last)
-    };
-    tokio::time::timeout(bound, turns)
-        .await
-        .unwrap_or_else(|_elapsed| {
-            Err(Unwritten::because(
-                "the node did not answer within the bound",
-            ))
-        })
+    }
+    Err(last)
 }
 
 /// The one connection the requests of a client share, made when the first needs it and again after it closed.
