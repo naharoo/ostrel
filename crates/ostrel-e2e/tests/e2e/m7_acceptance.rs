@@ -1122,6 +1122,7 @@ async fn answered_calls(
             accepted_call_id(&mut stream).await?;
             streams.push(stream);
         }
+        let mut acknowledged = 0;
         for _answered in &streams {
             let invocation = loop {
                 let frame = next_frame(session).await?;
@@ -1131,6 +1132,7 @@ async fn answered_calls(
                 if !matches!(frame, session_server_frame::Frame::ResultAck(_)) {
                     return Err(format!("the session was given {frame:?}, no invocation").into());
                 }
+                acknowledged += 1;
             };
             session
                 .send(pass_result(
@@ -1138,6 +1140,16 @@ async fn answered_calls(
                     "answer",
                 ))
                 .await?;
+        }
+        // The capacity of an answered attempt is free once the node has booked its result, which its
+        // acknowledgement says; credits granted before that are refused as more than the capacity leaves free,
+        // and the calls of the next group would wait for credits that were never given.
+        while acknowledged < size {
+            let frame = next_frame(session).await?;
+            if !matches!(frame, session_server_frame::Frame::ResultAck(_)) {
+                return Err(format!("the session was given {frame:?}, no result ack").into());
+            }
+            acknowledged += 1;
         }
         for stream in &mut streams {
             let done = final_of(stream).await?;
