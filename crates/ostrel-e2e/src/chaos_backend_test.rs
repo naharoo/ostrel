@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::{FutureExt as _, StreamExt as _};
 use ostrel_backend::types::{
-    CallState, Channel, DispatchSpec, Event, StreamDirection, StreamRef, Target,
+    CallState, Channel, ClaimRequest, DispatchSpec, Event, StreamDirection, StreamRef, Target,
 };
 use std::time::Duration;
 
@@ -892,8 +892,8 @@ impl Interference for PausesOneMethod {
     fn lost_claim(&self, _kind: ExpiryKind, _entries: usize) {}
 }
 
-fn claim_of_a_registration() -> ostrel_backend::types::ClaimRequest {
-    ostrel_backend::types::ClaimRequest {
+fn claim_of_a_registration() -> ClaimRequest {
+    ClaimRequest {
         claim_id: ClaimId::generate(),
         reg_id: RegId::generate(),
         session_id: SessionId::try_from("session-1").expect("a session id"),

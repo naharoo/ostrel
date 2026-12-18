@@ -80,7 +80,7 @@ impl Rig {
         self.cluster
             .until_credits_advertised(Invoices::ISSUE, self.known.len())
             .await?;
-        if !self.known.windows(2).all(|pair| pair[0] < pair[1]) {
+        if !self.known.is_sorted() {
             return Err(format!(
                 "the registrations are not in the order they were made in, which the turn of a wake follows: {:?}",
                 self.known
