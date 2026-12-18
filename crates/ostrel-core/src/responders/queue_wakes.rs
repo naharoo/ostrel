@@ -26,6 +26,9 @@ pub enum ClaimOutcome {
     /// It took nothing yet but stopped at the bound of a turn with entries left to read, which it goes on from
     /// at its next turn: the queue is not empty, so the next registration is woken as for `Took`.
     Unfinished,
+    /// As `Unfinished`, and the Backend also said the claim passed over an invocation another registration of
+    /// the group may take: that invocation must reach one of them.
+    UnfinishedPassedOver,
     /// It was made, took nothing, and the Backend said it passed over an invocation another registration of the
     /// group may take (one that avoids this registration's Session): the wake it answered goes on to the next.
     PassedOver,
@@ -873,7 +876,10 @@ impl State {
         let group = slot.group.clone();
         let ops = slot.ops.clone();
         let unfinished_chain = slot.chain == Chain::Unfinished;
-        if outcome != ClaimOutcome::Unfinished {
+        if !matches!(
+            outcome,
+            ClaimOutcome::Unfinished | ClaimOutcome::UnfinishedPassedOver
+        ) {
             slot.chain = Chain::Over;
         }
         if let Some(again) = again {
@@ -883,8 +889,8 @@ impl State {
         }
         match outcome {
             ClaimOutcome::Took(taken) => self.wake_next_for(reg_id, &group, taken, Wake::plain),
-            ClaimOutcome::Unfinished if unfinished_chain => {}
-            ClaimOutcome::Unfinished => {
+            ClaimOutcome::Unfinished | ClaimOutcome::UnfinishedPassedOver if unfinished_chain => {}
+            ClaimOutcome::Unfinished | ClaimOutcome::UnfinishedPassedOver => {
                 self.wake_next_for(reg_id, &group, ops, Wake::from_unfinished);
             }
             ClaimOutcome::NotMade | ClaimOutcome::Failed | ClaimOutcome::PassedOver => {
