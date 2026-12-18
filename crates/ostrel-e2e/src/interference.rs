@@ -17,9 +17,16 @@
 //! `held notifications` and reads nothing until the directive is released, so the notifications pile up in the
 //! subscription's inbox; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop notice
 //! a subscription delivers, `report ContractsChanged` says `reached ContractsChanged <seq>` for each change of
-//! the contracts, in the order a subscription delivers them. The node reads its Backend notifications from one
+//! the contracts, in the order a subscription delivers them; `report Enqueued` says `reached Enqueued` each time a
+//! subscriber is given the notification that a call was queued. The node reads its Backend notifications from one
 //! pub/sub connection, in publish order, so a change of the contracts published after other notices is reached
 //! only once the hub has taken the others in.
+//!
+//! `pause-next <method> <n>` holds the answer of the first call of that method that has not been paused yet, after
+//! the Backend applied the call, until the directive is released, and the node says `paused <method> <n>`. The one
+//! method a pause names is [`CLAIM_ANSWER`], which is no method of the port: the answer of a claim, held after the
+//! Backend applied the claim and before its Session has read the answer. A pause is released by the scenario and
+//! woken through the probe of a node on a manual clock, which only such a node has.
 
 use std::collections::BTreeSet;
 use std::io::Write;
