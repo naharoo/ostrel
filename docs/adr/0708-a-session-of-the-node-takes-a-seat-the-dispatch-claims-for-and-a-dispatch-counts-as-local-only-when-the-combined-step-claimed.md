@@ -18,7 +18,14 @@
 
 ## Consequences
 
-The node side of the local handoff is built and tested against the core fake Backend, whose `dispatch_and_claim` models a registration not live, an older invocation waiting and the dispatch followed by the claim. Until the edge enrols its seats the hub is empty, every dispatch is as before and `ostrel_dispatch_local_total` stays at zero. A seat is picked in turn, not by credits, so a seat with none is a degrade (one wasted step, then today's path); an edge that tracks credits may enrol and withdraw seats to match.
+The node's Sessions take their seats: the gRPC edge enrols one for each registration a Session holds, on one
+bounded channel of the Session (`LOCAL_DELIVERIES_PARKED`), reads it beside its frames and books a delivery as a
+claim's answer is booked (a credit spent, the attempt in flight, no claim made: `SessionRegistrations::delivered_locally`).
+A seat lives as long as its registration: it is given up on a deregister, on a lease the Backend lost, by a
+responder that drains and by a node that drains. A seat is picked in turn, not by credits, so a seat with none
+is a degrade (one wasted step, then today's path); an edge that tracks credits may enrol and withdraw seats to
+match. What the node already claimed for a Session that then ends is the Session dying after it took a delivery,
+which the lease covers.
 
 ## Alternatives considered
 

@@ -67,6 +67,7 @@ mod lease_survivors;
 mod listener_exposure;
 mod listener_hardening;
 mod live_responder_renews;
+mod local_dispatch;
 mod lost_stop_notice;
 mod m6_acceptance;
 mod m7_acceptance;
