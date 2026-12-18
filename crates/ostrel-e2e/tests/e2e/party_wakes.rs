@@ -11,10 +11,13 @@ use ostrel_core::armed_waits::{ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, instance
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node_config::Timing;
+use ostrel_e2e::raw_client::RawStream;
+use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
-    CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode, cancel_request,
+    CancelRequest, Executed as WireExecuted, Final, InvokeClientFrame, InvokeServerFrame,
+    OutcomeCode as WireCode, cancel_request,
 };
 
 use crate::support::{
@@ -174,16 +177,23 @@ async fn a_cancel_answers_the_caller_and_an_attached_duplicate_by_their_poll_whe
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_result_recorded_by_a_responder_of_the_callers_own_node_answers_the_caller_with_the_notification_dropped_and_the_poll_out_of_reach()
--> Test {
-    let cluster = cluster_with(options(POLL_OUT_OF_REACH)).await?;
-    let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+/// A call whose handler is held by a responder of the caller's own node, with its caller watching it and asleep
+/// in its poll.
+struct HeldOnTheCallersOwnNode {
+    responder: ResponderProcess,
+    caller: RawStream<InvokeClientFrame, InvokeServerFrame>,
+    /// The launch of the node of the caller and the responder.
+    launch: String,
+}
+
+async fn held_on_the_callers_own_node(
+    cluster: &ostrel_e2e::cluster::Cluster,
+    name: &str,
+) -> Result<HeldOnTheCallersOwnNode, Box<dyn std::error::Error>> {
     let mut responder = cluster.responder(PARTY_NODE, "warehouse", 2)?;
     responder.until_ready(GRACE).await?;
-    let order = Behaviour::Gate("held".to_owned()).order_id("woken-locally");
-    let raw = cluster.raw_client(PARTY_NODE).await?;
-    let mut caller = raw.invoke();
+    let order = Behaviour::Gate("held".to_owned()).order_id(name);
+    let mut caller = cluster.raw_client(PARTY_NODE).await?.invoke();
     caller.send(create_header_frame(&order)).await?;
     let accepted = accepted_frame(&mut caller).await?;
     responder
@@ -209,14 +219,14 @@ async fn a_result_recorded_by_a_responder_of_the_callers_own_node_answers_the_ca
         .ok_or("the party node is no node")?
         .launch_token()
         .to_owned();
-    interventions.drop_notifications(&launch, "CallChanged")?;
+    Ok(HeldOnTheCallersOwnNode {
+        responder,
+        caller,
+        launch,
+    })
+}
 
-    responder.release("held").await?;
-    interventions
-        .until_acknowledged(&launch, "dropped CallChanged")
-        .await?;
-    let done = final_of(&mut caller).await?;
-
+fn answered_ok(done: &Final) -> Test {
     assert_eq!(
         triple(
             done.outcome
@@ -227,4 +237,47 @@ async fn a_result_recorded_by_a_responder_of_the_callers_own_node_answers_the_ca
         WireCode::Ok
     );
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_recorded_by_a_responder_of_the_callers_own_node_answers_the_caller_with_the_notification_dropped_and_the_poll_out_of_reach()
+-> Test {
+    let cluster = cluster_with(options(POLL_OUT_OF_REACH)).await?;
+    let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+    let HeldOnTheCallersOwnNode {
+        mut responder,
+        mut caller,
+        launch,
+    } = held_on_the_callers_own_node(&cluster, "woken-locally").await?;
+    interventions.drop_notifications(&launch, "CallChanged")?;
+
+    responder.release("held").await?;
+    interventions
+        .until_acknowledged(&launch, "dropped CallChanged")
+        .await?;
+    let done = final_of(&mut caller).await?;
+
+    answered_ok(&done)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_recorded_by_a_responder_of_the_callers_own_node_answers_the_caller_before_the_notification_of_the_call_reaches_the_node()
+-> Test {
+    let cluster = cluster_with(options(POLL_OUT_OF_REACH)).await?;
+    let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+    let HeldOnTheCallersOwnNode {
+        mut responder,
+        mut caller,
+        launch,
+    } = held_on_the_callers_own_node(&cluster, "woken-before-notified").await?;
+    interventions.drop_notifications(&launch, "CallChanged")?;
+    interventions.hold_delivery_of_calls(&launch)?;
+
+    responder.release("held").await?;
+    interventions
+        .until_acknowledged(&launch, "dropped CallChanged")
+        .await?;
+    let done = final_of(&mut caller).await?;
+
+    answered_ok(&done)
 }
