@@ -11,13 +11,16 @@ use ostrel::dev::settings::DevSettings;
 use ostrel::node::draws::{BackoffDraw, Draws, SpanIdDraw};
 use ostrel::node::embedding::Embedding;
 use ostrel_backend::types::ExpiryKind;
-use ostrel_backend::types::{Next, ReportId, Resolve, SpanId, Target};
+use ostrel_backend::types::{
+    Next, ReportId, Resolve, ResolveReason, ResolveTarget, SpanId, Target,
+};
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_core::armed_waits::{
-    ATTACHMENT_POLL_LABEL, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, Waits, reaper_label,
+    ATTACHMENT_POLL_LABEL, KEEPALIVE_LABEL, RETRY_TIMER_KIND, SESSION_CLAIM_LABEL, Waits,
+    reaper_label,
 };
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::Jitter;
+use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::ostrel::{Jitter, RetryOn};
 use ostrel_sdk::{Ctx, HandlerError};
 
 use super::*;
@@ -124,11 +127,20 @@ enum Create {
     Answers,
     Reports,
     Fails,
+    /// Tells `Hold::started` and never answers.
+    Holds,
+}
+
+/// What a handler that holds its attempt tells the test.
+#[derive(Default)]
+struct Hold {
+    started: tokio::sync::Notify,
 }
 
 struct Warehouse {
     create: Create,
     tap: Arc<Tap>,
+    hold: Arc<Hold>,
 }
 
 impl OrdersHandler for Warehouse {
@@ -140,6 +152,7 @@ impl OrdersHandler for Warehouse {
     {
         let create = self.create;
         let tap = Arc::clone(&self.tap);
+        let hold = Arc::clone(&self.hold);
         async move {
             match create {
                 Create::Answers => {}
@@ -150,6 +163,10 @@ impl OrdersHandler for Warehouse {
                 }
                 Create::Fails => {
                     return Err(HandlerError::undeclared(std::io::Error::other("it broke")));
+                }
+                Create::Holds => {
+                    hold.started.notify_one();
+                    std::future::pending::<()>().await;
                 }
             }
             Ok(pb::CreateOrderResponse {
@@ -221,6 +238,7 @@ fn self_warehouse(drawing: &Drawing, create: Create) -> Warehouse {
     Warehouse {
         create,
         tap: Arc::clone(&drawing.tap),
+        hold: Arc::new(Hold::default()),
     }
 }
 
@@ -687,5 +705,258 @@ async fn the_retry_the_nodes_timer_dispatch_schedules_is_dispatched_by_the_nodes
     retried.call.abort();
     responder.stop().await?;
     retried.drawing.node.shutdown().await?;
+    Ok(())
+}
+
+/// The call a resolution is about.
+fn call_of(target: &ResolveTarget) -> CallId {
+    match target {
+        ResolveTarget::Attempt(attempt) => attempt.call_id,
+        ResolveTarget::Branch { call_id, .. } | ResolveTarget::Unclaimed { call_id, .. } => {
+            *call_id
+        }
+        ResolveTarget::Call(call_id) => *call_id,
+    }
+}
+
+/// Waits until the timer of the retry of `call_id` is asleep on the node's clock, so that a move of the clock
+/// reaches it.
+async fn until_the_timer_of_the_retry_sleeps(call_id: CallId) {
+    let prefix = format!("{RETRY_TIMER_KIND}:{call_id}/");
+    while !Waits::process()
+        .snapshot()
+        .iter()
+        .any(|(slot, armed)| slot.label.starts_with(&prefix) && armed.asleep)
+    {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Moves the clock to the instant of the retry the first backoff draws and past the grace its timer keeps, once
+/// the timer of the retry of `call_id` sleeps, and answers the spans of the attempts the node has dispatched
+/// once `attempts` of them have.
+async fn until_the_timer_dispatches(
+    drawing: &Drawing,
+    call_id: CallId,
+    attempts: usize,
+) -> Result<Vec<Option<SpanId>>, Box<dyn Error>> {
+    within(
+        "the timer of the retry asleep",
+        PATIENCE,
+        until_the_timer_of_the_retry_sleeps(call_id),
+    )
+    .await?;
+    drawing
+        .clock
+        .advance(DRAWN_DELAY + TIMER_GRACE)
+        .expect("the clock moves forward");
+    Ok(within(
+        "the node dispatching the retry",
+        PATIENCE,
+        drawing.tap.until(|tap| {
+            let dispatched = tap.dispatched.lock().unwrap();
+            (dispatched.len() == attempts)
+                .then(|| dispatched.iter().map(span_of).collect::<Vec<_>>())
+        }),
+    )
+    .await?)
+}
+
+/// The op policy of a node whose attempts end with their responder and are retried, on a clock whose one move
+/// reaches every reaper and no lease is renewed by a heartbeat.
+fn retrying_a_lost_attempt(settings: &mut DevSettings) -> TestResult {
+    let policy = &mut settings.config.defaults.op_policy;
+    policy.timeout = Some("3h".parse()?);
+    policy.idempotency.window = Some("4h".parse()?);
+    policy.max_redeliveries = Some(0);
+    Ok(())
+}
+
+/// A node whose first attempt of an `Orders/Create` a responder held and whose lease ran out with the responder
+/// that was killed, and what the node resolved that attempt with.
+struct LeaseLost {
+    drawing: Drawing,
+    call: tokio::task::JoinHandle<()>,
+    lost: Resolve,
+    _responder_client: Client,
+}
+
+async fn until_the_lease_of_a_held_attempt_is_lost() -> Result<LeaseLost, Box<dyn Error>> {
+    let drawing = Drawing::start_with(retrying_a_lost_attempt).await?;
+    let warehouse = self_warehouse(&drawing, Create::Holds);
+    let hold = Arc::clone(&warehouse.hold);
+    let (client, responder) = drawing.responder(warehouse).await?;
+    let call = tokio::spawn({
+        let call = OrdersClient::new(&client).create(create_request());
+        async move {
+            drop(call.into_future().await);
+        }
+    });
+    within(
+        "the handler holding the attempt",
+        PATIENCE,
+        hold.started.notified(),
+    )
+    .await?;
+    within(
+        "the reaper of attempt leases asleep",
+        PATIENCE,
+        until_the_reaper_sleeps(ExpiryKind::AttemptLease),
+    )
+    .await?;
+    responder.killed().await?;
+
+    drawing
+        .clock
+        .advance(LONGEST_REAPER_WAIT)
+        .expect("the clock moves forward");
+    let lost = within(
+        "the node ending the attempt whose lease ran out",
+        PATIENCE,
+        drawing.tap.until(|tap| {
+            tap.resolved
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|resolve| matches!(resolve.reason, ResolveReason::AttemptLost))
+                .cloned()
+        }),
+    )
+    .await?;
+    Ok(LeaseLost {
+        drawing,
+        call,
+        lost,
+        _responder_client: client,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retry_the_node_decides_on_a_lost_lease_is_timed_by_the_backoff_the_node_draws()
+-> TestResult {
+    let lease_lost = until_the_lease_of_a_held_attempt_is_lost().await?;
+
+    let due = due_after_the_drawn_delay(lease_lost.drawing.clock.now())?;
+    assert_eq!(lease_lost.lost.next, Next::RetryAt(due));
+    lease_lost.call.abort();
+    lease_lost.drawing.node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retry_the_node_decides_on_a_lost_lease_is_dispatched_by_the_nodes_timer_at_its_instant()
+-> TestResult {
+    let lease_lost = until_the_lease_of_a_held_attempt_is_lost().await?;
+    let drawing = &lease_lost.drawing;
+    let (_responder_client, responder) = drawing
+        .responder(self_warehouse(drawing, Create::Answers))
+        .await?;
+
+    let dispatched =
+        until_the_timer_dispatches(drawing, call_of(&lease_lost.lost.target), 2).await?;
+
+    let id = SpanId::from_nonzero(drawn_id());
+    assert_eq!(dispatched, vec![Some(id), Some(id)]);
+    lease_lost.call.abort();
+    responder.stop().await?;
+    lease_lost.drawing.node.shutdown().await?;
+    Ok(())
+}
+
+/// The op policy of a node whose calls wait for a responder for ten seconds and retry a wait that found none.
+fn retrying_an_ended_wait(settings: &mut DevSettings) -> TestResult {
+    let policy = &mut settings.config.defaults.op_policy;
+    policy.timeout = Some("3h".parse()?);
+    policy.idempotency.window = Some("4h".parse()?);
+    policy.wait_for_responder = Some("10s".parse()?);
+    policy.retry.retry_on = vec![RetryOn::NoResponders];
+    Ok(())
+}
+
+/// A node whose `Orders/Move`, an op delivered at most once and so one that waits for a responder where it is,
+/// found none until the end of its wait, and what the node resolved the call with.
+struct WaitEnded {
+    drawing: Drawing,
+    call: tokio::task::JoinHandle<()>,
+    ended: Resolve,
+}
+
+async fn until_the_wait_of_a_call_ends() -> Result<WaitEnded, Box<dyn Error>> {
+    let drawing = Drawing::start_with(retrying_an_ended_wait).await?;
+    let client = drawing.node.client().await?;
+    let call = tokio::spawn({
+        let call = OrdersClient::new(&client).r#move(pb::CancelOrderRequest {
+            order_id: "order-1".to_owned(),
+        });
+        async move {
+            drop(call.into_future().await);
+        }
+    });
+    within(
+        "the Backend holding the call waiting",
+        PATIENCE,
+        drawing
+            .tap
+            .until(|tap| (!tap.waits_made.lock().unwrap().is_empty()).then_some(())),
+    )
+    .await?;
+    within(
+        "the reaper of waits asleep",
+        PATIENCE,
+        until_the_reaper_sleeps(ExpiryKind::Wait),
+    )
+    .await?;
+
+    drawing
+        .clock
+        .advance(LONGEST_REAPER_WAIT)
+        .expect("the clock moves forward");
+    let ended = within(
+        "the node ending the wait",
+        PATIENCE,
+        drawing.tap.until(|tap| {
+            tap.resolved
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|resolve| matches!(resolve.reason, ResolveReason::WaitExpired))
+                .cloned()
+        }),
+    )
+    .await?;
+    Ok(WaitEnded {
+        drawing,
+        call,
+        ended,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retry_the_node_decides_where_the_wait_for_a_responder_ends_is_timed_by_the_backoff_the_node_draws()
+-> TestResult {
+    let waited = until_the_wait_of_a_call_ends().await?;
+
+    let due = due_after_the_drawn_delay(waited.drawing.clock.now())?;
+    assert_eq!(waited.ended.next, Next::RetryAt(due));
+    waited.call.abort();
+    waited.drawing.node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retry_the_node_decides_where_the_wait_for_a_responder_ends_is_dispatched_by_the_nodes_timer_at_its_instant()
+-> TestResult {
+    let waited = until_the_wait_of_a_call_ends().await?;
+    let drawing = &waited.drawing;
+    let (_responder_client, responder) = drawing
+        .responder(self_warehouse(drawing, Create::Answers))
+        .await?;
+
+    let dispatched = until_the_timer_dispatches(drawing, call_of(&waited.ended.target), 1).await?;
+
+    assert_eq!(dispatched, vec![Some(SpanId::from_nonzero(drawn_id()))]);
+    waited.call.abort();
+    responder.stop().await?;
+    waited.drawing.node.shutdown().await?;
     Ok(())
 }

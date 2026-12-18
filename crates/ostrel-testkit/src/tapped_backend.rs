@@ -36,6 +36,9 @@ pub(crate) struct Tap {
     /// The dispatches the Backend has made, noted once it has made them, unlike `dispatched`, which notes what
     /// the node passed it.
     pub(crate) dispatches_made: Mutex<Vec<Target>>,
+    /// The calls the Backend has answered a wait for, noted once it has: each time a call is made to wait or
+    /// its wait is moved.
+    pub(crate) waits_made: Mutex<Vec<CallId>>,
     pub(crate) completed: Mutex<Vec<(AttemptRef, Next)>>,
     pub(crate) resolved: Mutex<Vec<Resolve>>,
     pub(crate) reports: Mutex<Vec<ReportId>>,
@@ -186,7 +189,10 @@ impl Backend for TappedBackend {
     }
 
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.inner.wait(call, until, recheck_at).await
+        let transition = self.inner.wait(call, until, recheck_at).await?;
+        recorded(&self.tap.waits_made).push(*call);
+        self.tap.changed.notify_waiters();
+        Ok(transition)
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
