@@ -41,7 +41,11 @@ impl Compiles {
 /// The same message of the same schema, from a pool of its own, as another revision of the contract has.
 fn in_another_revision(descriptor: &MessageDescriptor) -> MessageDescriptor {
     let set = FileDescriptorSet {
-        file: descriptor.parent_pool().file_descriptor_protos().cloned().collect(),
+        file: descriptor
+            .parent_pool()
+            .file_descriptor_protos()
+            .cloned()
+            .collect(),
     };
     DescriptorPool::decode(set.encode_to_vec().as_slice())
         .unwrap()
@@ -101,8 +105,12 @@ fn another_text_for_the_same_request_type_is_not_shared() {
 fn a_rule_that_does_not_compile_is_refused_every_time_and_never_kept() {
     let (cache, compiles) = (CallRuleCache::default(), Compiles::new());
 
-    let first = compiles.rule(&cache, "request.id ==", &order()).unwrap_err();
-    let second = compiles.rule(&cache, "request.id ==", &order()).unwrap_err();
+    let first = compiles
+        .rule(&cache, "request.id ==", &order())
+        .unwrap_err();
+    let second = compiles
+        .rule(&cache, "request.id ==", &order())
+        .unwrap_err();
 
     assert_eq!((compiles.count.get(), first), (2, second));
 }

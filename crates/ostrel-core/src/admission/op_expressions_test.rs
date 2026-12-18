@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use ostrel_auth::authz::{AuthzDecision, CallRule, Denial};
+use ostrel_auth::authz::{AuthzDecision, CallRule, CallRuleCache, Denial};
 use ostrel_auth::cel::{
     Attributes, CelEnvironment, ClientIdentity, CompileError, CompiledExpression, EvaluationError,
     RequestSchema, Variables,
@@ -98,6 +98,7 @@ fn authorize(
         &context(&op, caller, request),
         &cel_compiler(),
         &authz_defaults(),
+        &CallRuleCache::with_capacity(0),
     )
 }
 

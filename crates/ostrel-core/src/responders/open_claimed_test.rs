@@ -634,7 +634,8 @@ fn line_with(log: &str, words: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_line_of_a_call_ended_for_a_payload_that_cannot_be_opened_carries_the_trace_of_its_invocation() {
+async fn the_line_of_a_call_ended_for_a_payload_that_cannot_be_opened_carries_the_trace_of_its_invocation()
+ {
     let fixture = fixture().await;
     let claimed = in_trace(sealed_invocation(&seal_rig(), true).await);
     let strangers = seal_rig();

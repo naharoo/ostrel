@@ -228,6 +228,7 @@ pub struct AdmissionPipeline<'a> {
     spans: Option<AdmitSpans>,
     seal: Arc<PayloadSeal>,
     seats: Option<(Arc<LocalSeats>, Duration)>,
+    call_rules: Arc<CallRuleCache>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -265,6 +266,7 @@ impl<'a> AdmissionPipeline<'a> {
             spans: None,
             seal: Arc::new(PayloadSeal::disabled()),
             seats: None,
+            call_rules: Arc::new(CallRuleCache::with_capacity(0)),
         }
     }
 
@@ -281,7 +283,8 @@ impl<'a> AdmissionPipeline<'a> {
     /// The contract `authz.call` rules this pipeline evaluates are compiled once per revision and request type
     /// into `cache`, which a node shares among its pipelines.
     #[must_use]
-    pub fn caching_programs_in(self, _cache: Arc<CallRuleCache>) -> Self {
+    pub fn caching_programs_in(mut self, cache: Arc<CallRuleCache>) -> Self {
+        self.call_rules = cache;
         self
     }
 
@@ -609,7 +612,13 @@ impl<'a> AdmissionPipeline<'a> {
             request: &payload,
             now,
         };
-        authorize_call(&op.policy, &context, self.cel, self.auth.authz_defaults())?;
+        authorize_call(
+            &op.policy,
+            &context,
+            self.cel,
+            self.auth.authz_defaults(),
+            &self.call_rules,
+        )?;
         let tightened = tighten_caller_options(&op.policy, &request.options)?;
         let key = call_key(&op, &payload, &tightened)?;
         let policy = tightened_policy(&op.policy, &tightened);

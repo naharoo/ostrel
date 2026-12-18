@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use ostrel_auth::authz::{AuthzDecision, AuthzDefaultRules, CallRule};
+use ostrel_auth::authz::{AuthzDecision, AuthzDefaultRules, CallRule, CallRuleCache};
 use ostrel_auth::cel::{
     CelCompiler, CelEnvironment, DEFAULT_SCOPE_EXPRESSION, RequestSchema, Variables,
 };
@@ -28,18 +28,19 @@ pub fn authorize_call(
     context: &CallContext<'_>,
     compiler: &CelCompiler,
     defaults: &AuthzDefaultRules,
+    rules: &CallRuleCache,
 ) -> Result<(), Rejection> {
     let decision = match policy.authz.call.source {
         SourceLayer::Op | SourceLayer::Service => {
-            let rule = CallRule::compile_contract(
-                compiler,
-                &policy.authz.call.value,
-                context.request.descriptor(),
-            )
-            .map_err(|error| Rejection::ExpressionUncompilable {
-                field: PolicyField::AuthzCall,
-                error,
-            })?;
+            let request = context.request.descriptor();
+            let rule = rules
+                .rule(&policy.authz.call.value, &request, || {
+                    CallRule::compile_contract(compiler, &policy.authz.call.value, request.clone())
+                })
+                .map_err(|error| Rejection::ExpressionUncompilable {
+                    field: PolicyField::AuthzCall,
+                    error,
+                })?;
             rule.authorize(
                 &context.caller.client,
                 &context.caller.user,
