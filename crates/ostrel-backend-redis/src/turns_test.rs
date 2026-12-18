@@ -24,7 +24,7 @@ const TWO: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
 
 /// A channel name the Redis channel hash puts on pub/sub connection `index` of two.
 fn name_on(index: usize, number: u32) -> String {
-    (0..)
+    (0..10_000)
         .map(|salt| format!("ostrel:turns:{number}:{salt}"))
         .find(|name| connection_of(name, TWO) == index)
         .expect("some name hashes to each connection")

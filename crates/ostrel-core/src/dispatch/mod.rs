@@ -21,7 +21,7 @@ use ostrel_config::HousekeepingConfig;
 use ostrel_proto::identifiers::{Branch, CallId, GroupName, NodeId, OpId, OpIdError, Ts};
 
 pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchable};
-pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
+pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError, LocalityWeight};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, Reselection, expire_unclaimed};
 use self::retry_timers::RetryTimers;
@@ -82,6 +82,7 @@ pub struct Dispatcher<'a> {
     clock: &'a NodeClock,
     node: NodeId,
     claim_grace: Duration,
+    locality: LocalityWeight,
     recheck_interval: Duration,
     draw: GroupDraw<'a>,
     backoff: BackoffDraw<'a>,
@@ -109,6 +110,7 @@ impl<'a> Dispatcher<'a> {
             clock,
             node,
             claim_grace: housekeeping.claim_grace.as_duration(),
+            locality: LocalityWeight::new(housekeeping.local_group_weight),
             recheck_interval: housekeeping.wait_recheck_interval.as_duration(),
             draw,
             backoff: BackoffDraw::UNIFORM,
@@ -175,10 +177,12 @@ impl<'a> Dispatcher<'a> {
         if let DispatchPlan::Broadcast(rule) = call.plan() {
             return self.dispatch_broadcast(call, *rule, members).await;
         }
-        let Some(selected) = call
-            .selection()
-            .select(members, call.group_limits(), &self.draw)
-        else {
+        let Some(selected) = call.selection().select_weighted(
+            members,
+            call.group_limits(),
+            &self.draw,
+            self.locality,
+        ) else {
             return self.no_group_usable(call).await;
         };
         let group = selected.group.clone();

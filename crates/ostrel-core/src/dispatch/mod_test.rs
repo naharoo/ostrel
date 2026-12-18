@@ -2795,7 +2795,7 @@ async fn queued_group_for_the_draw_two_at_weight(weight: u32) -> GroupName {
 #[tokio::test]
 async fn an_any_call_is_drawn_among_the_groups_as_today_while_the_locality_weight_is_zero() {
     assert_eq!(
-        queued_group_for_the_draw_two_at_weight(0).await,
+        Box::pin(queued_group_for_the_draw_two_at_weight(0)).await,
         "eu".parse::<GroupName>()
             .expect("the test group name is valid")
     );
@@ -2804,7 +2804,7 @@ async fn an_any_call_is_drawn_among_the_groups_as_today_while_the_locality_weigh
 #[tokio::test]
 async fn an_any_call_is_drawn_with_the_locality_weight_of_the_node() {
     assert_eq!(
-        queued_group_for_the_draw_two_at_weight(3).await,
+        Box::pin(queued_group_for_the_draw_two_at_weight(3)).await,
         "us".parse::<GroupName>()
             .expect("the test group name is valid")
     );
