@@ -51,6 +51,7 @@ use ostrel_control::ClientSource;
 use ostrel_control::admin_api::{WriteTasks, login_route};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
+use ostrel_core::armed_waits::TOKEN_BODY_READ_LABEL;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::auth_failures::AuthFailures;
 use ostrel_core::call_authz::CallAuthz;
@@ -1004,7 +1005,10 @@ fn oauth_routes(
     )
     .limited_at(steady_clock(clock))
     .arriving_at(token_endpoint_url)
-    .reading_bodies_within(body_read_timeout, body_read_wait(clock))
+    .reading_bodies_within(
+        body_read_timeout,
+        body_read_wait(clock, &TOKEN_BODY_READ_LABEL),
+    )
     .counting(failures)
     .into_router()
 }

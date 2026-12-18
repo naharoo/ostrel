@@ -383,7 +383,7 @@ async fn the_body_read_wait_ends_when_the_nodes_clock_reaches_it() {
             .unwrap(),
     ));
 
-    asleep_until_the_clock_moves(&body_read_wait(clock, BODY_READ_LABEL), &local).await;
+    asleep_until_the_clock_moves(&body_read_wait(clock, &BODY_READ_LABEL), &local).await;
 }
 
 #[tokio::test]
@@ -397,7 +397,7 @@ async fn the_body_read_wait_sleeps_under_its_label_until_the_clock_reaches_it() 
             .await
             .unwrap(),
     ));
-    let mut sleeping = body_read_wait(clock, BODY_READ_LABEL).sleep(SLEEP);
+    let mut sleeping = body_read_wait(clock, &BODY_READ_LABEL).sleep(SLEEP);
 
     assert_eq!(poll_once(&mut sleeping), Poll::Pending);
     assert_eq!(
@@ -432,7 +432,7 @@ async fn the_wait_of_the_token_endpoint_bodies_sleeps_under_a_label_of_its_own()
             .await
             .unwrap(),
     ));
-    let mut sleeping = body_read_wait(clock, TOKEN_BODY_READ_LABEL).sleep(SLEEP);
+    let mut sleeping = body_read_wait(clock, &TOKEN_BODY_READ_LABEL).sleep(SLEEP);
 
     assert_eq!(poll_once(&mut sleeping), Poll::Pending);
 
