@@ -19,6 +19,7 @@ mod handed_waits;
 #[cfg(test)]
 mod test_support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_core::admission::caller::Caller;
@@ -48,6 +49,7 @@ use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, reject
 use self::user_streams::{UserStreamSlot, UserStreams};
 use ostrel_core::call_use_cases::CallUseCases;
 use ostrel_core::drain::DrainSignal;
+use ostrel_core::local_seats::LocalSeats;
 use ostrel_core::waits::Waits;
 
 /// What one gRPC Listener serves the Gateway service with. The composition root binds each use case to
@@ -79,6 +81,10 @@ pub struct GatewayService {
     pub logged_user_attributes: Vec<String>,
     /// The stream slots each user holds on this Listener of this node.
     pub user_streams: UserStreams,
+    /// The seats of this node, one hub for every Listener: each Session takes a seat for each registration it
+    /// holds, so that a call the node dispatches for a registration of its own is handed to the Session
+    /// without a queue and a claim race.
+    pub seats: Arc<LocalSeats>,
 }
 
 /// The Gateway service as a gRPC server, which the composition root serves on the Listener's port. It decodes

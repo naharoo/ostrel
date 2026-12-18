@@ -24,6 +24,7 @@ use ostrel_core::attachments::{
     Waiting,
 };
 use ostrel_core::call_log::LogTrace;
+use ostrel_core::local_seats::LocalSeats;
 use ostrel_core::cancellation::{
     CallMove, CallRole, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };
@@ -780,6 +781,7 @@ pub(crate) struct FakeNode {
     first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
     writes_in_flight: Arc<std::sync::atomic::AtomicUsize>,
     sessions: OpenCount,
+    seats: Arc<LocalSeats>,
 }
 
 impl Default for FakeNode {
@@ -802,6 +804,7 @@ impl Default for FakeNode {
             first_reading: Arc::default(),
             writes_in_flight: Arc::default(),
             sessions: OpenCount::default(),
+            seats: LocalSeats::new(),
         }
     }
 }
@@ -1493,7 +1496,13 @@ impl FakeNode {
             waits: self.waits.clone(),
             logged_user_attributes: self.logged_user_attributes.clone(),
             user_streams: self.user_streams.clone(),
+            seats: Arc::clone(&self.seats),
         }
+    }
+
+    /// The seats this node's Sessions take, which its dispatch would reserve from.
+    pub(crate) fn seats(&self) -> &Arc<LocalSeats> {
+        &self.seats
     }
 
     /// The responder use cases of this node. Each answers what the test programmed, except the two that

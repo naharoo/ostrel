@@ -6,6 +6,7 @@ pub mod flight;
 pub mod frames;
 pub mod hello;
 pub mod invocations;
+pub mod seating;
 pub mod use_cases;
 
 use ostrel_core::open_count::Open;

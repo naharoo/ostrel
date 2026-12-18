@@ -290,6 +290,7 @@ impl Node {
         Ok(GatewayService {
             logged_user_attributes: Vec::new(),
             user_streams: ostrel_edge_grpc::gateway::user_streams::UserStreams::unbounded(),
+            seats: ostrel_core::local_seats::LocalSeats::new(),
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
                     let answer = admit.clone();
