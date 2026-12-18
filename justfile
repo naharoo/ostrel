@@ -132,7 +132,7 @@ kind-helpers:
     mkdir -p dist/kind
     cp "${CARGO_TARGET_DIR:-target}/$target/release/ostrel-e2e-kind-caller" "${CARGO_TARGET_DIR:-target}/$target/release/ostrel-e2e-responder" dist/kind/
 
-# Clause 6 of M6: the example manifests on a `kind` cluster with the release image (run `just image` and
+# The kind acceptance: the example manifests on a `kind` cluster with the release image (run `just image` and
 # `just kind-helpers` first). Needs docker, kind and kubectl; runs where Docker is.
 kind-acceptance:
     scripts/kind-acceptance.sh

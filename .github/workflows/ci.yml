@@ -86,7 +86,7 @@ jobs:
       - run: just dist
       - run: just image
 
-  # Clause 6 of M6: deploy/examples/ on a kind cluster with the image built from this commit, a call through three
+  # The kind acceptance: deploy/examples/ on a kind cluster with the image built from this commit, a call through three
   # nodes from outside, and every node restarted under a stream of calls. kind and kubectl are pinned with their checksums.
   kind-acceptance:
     runs-on: ubuntu-latest
