@@ -422,7 +422,8 @@ impl Backend for RedisBackend {
                 .await?,
         )?;
         match read {
-            StatusRead::Status(status) => Ok(status),
+            StatusRead::Absent => Ok(None),
+            StatusRead::Status(status) => Ok(Some(*status)),
             StatusRead::ReadTheRecord => {
                 Ok(self.call(id).await?.as_ref().map(CallStatus::of_record))
             }

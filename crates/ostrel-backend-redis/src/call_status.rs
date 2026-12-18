@@ -13,7 +13,8 @@ use crate::scripts::ScriptName;
 /// is to be read as a record.
 #[derive(Debug, PartialEq)]
 pub(crate) enum StatusRead {
-    Status(Option<CallStatus>),
+    Absent,
+    Status(Box<CallStatus>),
     ReadTheRecord,
 }
 
@@ -27,7 +28,7 @@ pub(crate) fn stored_status(id: &CallId, reply: Value) -> Result<StatusRead, Bac
     match tag.as_str() {
         "absent" => {
             reply.finish()?;
-            Ok(StatusRead::Status(None))
+            Ok(StatusRead::Absent)
         }
         "unprojected" => {
             reply.finish()?;
@@ -59,7 +60,7 @@ pub(crate) fn stored_status(id: &CallId, reply: Value) -> Result<StatusRead, Bac
             let attempts = reply.number()?;
             let decided_outcome = decided_outcome(reply.nested()?, &call_id)?;
             reply.finish()?;
-            Ok(StatusRead::Status(Some(CallStatus {
+            Ok(StatusRead::Status(Box::new(CallStatus {
                 op_id,
                 tenant,
                 policy: Some(StatusPolicy {

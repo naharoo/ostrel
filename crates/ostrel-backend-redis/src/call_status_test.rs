@@ -26,7 +26,8 @@ fn internal(error: &BackendError) -> &RedisBackendError {
 /// The status the reply names, for a reply that names one.
 fn stored(id: &CallId, reply: Value) -> Result<Option<CallStatus>, BackendError> {
     match stored_status(id, reply)? {
-        StatusRead::Status(status) => Ok(status),
+        StatusRead::Absent => Ok(None),
+        StatusRead::Status(status) => Ok(Some(*status)),
         StatusRead::ReadTheRecord => panic!("the reply sends the reader to the record"),
     }
 }
