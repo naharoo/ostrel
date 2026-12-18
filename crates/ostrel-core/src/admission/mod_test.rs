@@ -497,6 +497,119 @@ async fn the_admission_writes_the_call_and_then_dispatches_it() {
 }
 
 #[tokio::test]
+async fn an_admitted_call_is_dispatched_and_claimed_for_a_seat_of_the_node_that_serves_its_group() {
+    use ostrel_backend::types::{Registration, SessionId};
+    use tokio::sync::mpsc;
+
+    use crate::local_seats::{LocalSeats, SeatTerms};
+
+    let fixture = fixture().await;
+    let node = fixture.request.node_id;
+    fixture.backend.set_members(
+        &op(CREATE),
+        vec![GroupInfo {
+            local_registrations: 1,
+            local_credits: 4,
+            ..group("eu", 1, 4)
+        }],
+    );
+    let reg_id = ostrel_proto::identifiers::RegId::generate();
+    let session_id = SessionId::try_from("session-here").unwrap();
+    fixture
+        .backend
+        .register(Registration {
+            reg_id,
+            client_id: "orders-app".to_owned(),
+            session_id: session_id.clone(),
+            node_id: node,
+            group: "eu".parse().unwrap(),
+            ops: vec![op(CREATE)],
+            capacity: 4,
+            labels: BTreeMap::new(),
+            lease_ttl: Duration::from_secs(600),
+            sdk: None,
+        })
+        .await
+        .unwrap();
+    let seats = LocalSeats::new();
+    let (sender, mut deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(
+        SeatTerms {
+            reg_id,
+            session_id,
+            group: "eu".parse().unwrap(),
+            ops: vec![op(CREATE)],
+        },
+        sender,
+    );
+    let metrics = metrics_of(&fixture);
+    fixture.backend.take_calls();
+
+    let admitted = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .dispatching_locally(Arc::clone(&seats), Duration::from_secs(30))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let calls = fixture.backend.take_calls();
+    assert!(matches!(calls[0], FakeCall::Admit(_)), "{calls:?}");
+    assert!(matches!(calls[1], FakeCall::Members { .. }), "{calls:?}");
+    assert!(
+        matches!(calls[2], FakeCall::DispatchAndClaim { .. }),
+        "{calls:?}"
+    );
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Running)
+    );
+    let delivery = deliveries
+        .try_recv()
+        .expect("the claimed invocation reached the seat");
+    assert_eq!(delivery.reg_id, reg_id);
+    assert_eq!(delivery.invocation.attempt_ref.call_id, admitted.call_id);
+    let exposition = metrics.render();
+    assert_eq!(
+        series_of_op(&exposition, "ostrel_dispatch_local_total", CREATE),
+        Some(1.0)
+    );
+    assert_eq!(
+        series_of_op(&exposition, "ostrel_dispatch_remote_total", CREATE),
+        None
+    );
+}
+
+#[tokio::test]
+async fn an_admitted_call_of_a_pipeline_with_no_seats_is_queued_and_counted_remote() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    let metrics = metrics_of(&fixture);
+
+    let admitted = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+    let exposition = metrics.render();
+    assert_eq!(
+        series_of_op(&exposition, "ostrel_dispatch_remote_total", CREATE),
+        Some(1.0)
+    );
+    assert_eq!(
+        series_of_op(&exposition, "ostrel_dispatch_local_total", CREATE),
+        None
+    );
+}
+
+#[tokio::test]
 async fn two_admissions_of_the_same_request_are_two_calls() {
     let fixture = fixture().await;
 

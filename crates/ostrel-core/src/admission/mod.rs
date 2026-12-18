@@ -72,6 +72,7 @@ use crate::dispatch::dispatchable_call::preference_for;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
 use crate::json_transcoding::json_to_protobuf;
+use crate::local_seats::LocalSeats;
 use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{BackendTimeOutOfRange, NodeClock, instant_after, system_time};
 use crate::payload_log::{PayloadLine, log_payload, shown};
@@ -225,6 +226,7 @@ pub struct AdmissionPipeline<'a> {
     retries: RetryTimers,
     spans: Option<AdmitSpans>,
     seal: Arc<PayloadSeal>,
+    seats: Option<(Arc<LocalSeats>, Duration)>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -261,7 +263,16 @@ impl<'a> AdmissionPipeline<'a> {
             retries: RetryTimers::disconnected(),
             spans: None,
             seal: Arc::new(PayloadSeal::disabled()),
+            seats: None,
         }
+    }
+
+    /// A call this pipeline dispatches to a group one of `seats` serves is claimed for that seat in the same
+    /// Backend step, under a lease of `lease_ttl`.
+    #[must_use]
+    pub fn dispatching_locally(self, seats: Arc<LocalSeats>, lease_ttl: Duration) -> Self {
+        let _ = (seats, lease_ttl);
+        self
     }
 
     /// The protected fields of each call this pipeline admits are enveloped by `seal` before the Backend is
