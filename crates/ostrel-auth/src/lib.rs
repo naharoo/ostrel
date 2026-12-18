@@ -5,6 +5,8 @@ pub mod cel;
 pub mod client;
 pub mod control;
 pub mod jwt;
+#[cfg(feature = "test-support")]
+pub mod oauth_fixture;
 pub mod tenancy;
 #[cfg(test)]
 mod test_support;
