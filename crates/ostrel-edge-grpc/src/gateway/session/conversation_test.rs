@@ -2589,6 +2589,48 @@ async fn a_registration_that_goes_on_from_a_continuation_says_nothing_until_the_
     );
 }
 
+/// The sizes of the claims the Session made, in order, for the registration it holds.
+fn claim_sizes(node: &FakeNode) -> Vec<Option<u32>> {
+    node.asked()
+        .claims
+        .iter()
+        .map(|(_reg_id, pending)| pending.as_ref().map(|pending| pending.max.get()))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_and_a_grant_that_are_ready_together_are_taken_in_that_order_the_wake_first() {
+    let node = node_that_claims_on_wakes();
+    let (mut session, calls) = credited_session(&node, reg_id(), "orders").await;
+
+    calls.queue();
+    session.send(grant(1)).await;
+    node.until_claims(4).await;
+
+    assert_eq!(
+        claim_sizes(&node),
+        vec![Some(1), Some(1), Some(1), Some(2)],
+        "the claim of the wake is made with the credit the registration held before the grant, and the claim that follows the grant with both"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_that_follows_a_grant_the_session_booked_claims_with_every_credit() {
+    let node = node_that_claims_on_wakes();
+    let (mut session, calls) = credited_session(&node, reg_id(), "orders").await;
+
+    session.send(grant(1)).await;
+    node.until_claims(3).await;
+    calls.queue();
+    node.until_claims(4).await;
+
+    assert_eq!(
+        claim_sizes(&node),
+        vec![Some(1), Some(1), Some(2), Some(2)],
+        "the grant is a claim of both credits, and the wake that follows it claims with them again"
+    );
+}
+
 /// A Session whose one registration holds a queue watch with no subscription, and the credits to claim.
 async fn session_with_a_closed_queue_watch(node: &FakeNode) -> ResponderSession {
     node.will_watch_closed_queues(reg_id());
