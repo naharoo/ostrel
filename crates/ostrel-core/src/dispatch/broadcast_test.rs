@@ -241,6 +241,48 @@ async fn a_broadcast_goes_to_every_group_with_a_live_registration_in_one_dispatc
 }
 
 #[tokio::test]
+async fn a_broadcast_takes_no_combined_step_though_a_seat_serves_one_of_its_groups() {
+    use ostrel_backend::types::SessionId;
+    use tokio::sync::mpsc;
+
+    use crate::local_seats::{LocalSeats, SeatTerms};
+
+    let fixture = admitted(|_policy| {}).await;
+    fixture.members(vec![member("eu", 2), member("us", 1)]);
+    let seats = LocalSeats::new();
+    let (sender, mut deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(
+        SeatTerms {
+            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
+            group: name("eu"),
+            ops: vec![op(CREATE)],
+        },
+        sender,
+    );
+
+    let dispatched = fixture
+        .dispatcher()
+        .dispatching_locally(&seats, Duration::from_secs(30))
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+
+    assert!(
+        matches!(dispatched, Dispatched::Broadcast { .. }),
+        "{dispatched:?}"
+    );
+    let calls = fixture.backend.take_calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| !matches!(call, FakeCall::DispatchAndClaim { .. })),
+        "a Broadcast branch is dispatched to its queue as before: {calls:?}"
+    );
+    assert!(deliveries.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn each_branch_of_a_broadcast_gets_its_own_id_in_the_order_of_its_groups() {
     let fixture = admitted(|_policy| {}).await;
     fixture.members(vec![member("eu", 2), member("ap", 0), member("us", 1)]);

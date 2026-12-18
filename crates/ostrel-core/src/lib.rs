@@ -33,6 +33,7 @@ pub mod key_paging;
 pub(crate) mod key_retry;
 pub mod live_counts;
 pub mod local_call_wakes;
+pub mod local_seats;
 pub mod membership_listing;
 pub mod metrics;
 pub mod node_clock;

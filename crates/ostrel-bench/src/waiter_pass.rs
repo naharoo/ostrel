@@ -149,6 +149,7 @@ async fn make_wait(
     {
         Dispatched::Waiting { .. } => Ok(()),
         other @ (Dispatched::Queued { .. }
+        | Dispatched::Claimed { .. }
         | Dispatched::Failed(_)
         | Dispatched::Retried(_)
         | Dispatched::Broadcast { .. }

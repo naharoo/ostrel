@@ -4,6 +4,7 @@
 mod broadcast;
 pub mod dispatchable_call;
 pub mod group_selection;
+mod local_dispatch;
 pub mod pre_claim;
 pub mod queue_expiry;
 pub mod retry_timers;
@@ -22,11 +23,14 @@ use ostrel_proto::identifiers::{Branch, CallId, GroupName, NodeId, OpId, OpIdErr
 
 pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchable};
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError, LocalityWeight};
+use self::local_dispatch::LocalDispatch;
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, Reselection, expire_unclaimed};
 use self::retry_timers::RetryTimers;
 pub use self::waiters::{WAITER_CAP, Waiters};
 use crate::attempt_end::next_after;
+use crate::local_seats::LocalSeats;
+use crate::metrics::Metrics;
 use crate::node_clock::{NodeClock, instant_after};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
@@ -39,6 +43,9 @@ pub enum Dispatched {
         group: GroupName,
         queue_expires_at: Ts,
     },
+    /// The attempt was queued and claimed for a registration of this node in one Backend step, and its
+    /// invocation was handed to the Session of that registration.
+    Claimed { group: GroupName },
     /// No responder could take the attempt, which ended with its pre-claim outcome.
     Failed(PreClaimOutcome),
     /// No responder could take the attempt, and its call waits for the retry its policy asks for.
@@ -89,6 +96,8 @@ pub struct Dispatcher<'a> {
     span_ids: SpanIdDraw<'a>,
     waiters: Option<&'a Waiters>,
     retries: RetryTimers,
+    local: Option<LocalDispatch<'a>>,
+    metrics: Option<&'a Metrics>,
 }
 
 impl<'a> Dispatcher<'a> {
@@ -117,6 +126,27 @@ impl<'a> Dispatcher<'a> {
             span_ids: SpanIdDraw::RANDOM,
             waiters: None,
             retries: RetryTimers::disconnected(),
+            local: None,
+            metrics: None,
+        }
+    }
+
+    /// Dispatches a call to a group one of `seats` serves with the combined dispatch-and-claim step, claiming
+    /// the attempt for that seat's registration under a lease of `lease_ttl`.
+    #[must_use]
+    pub fn dispatching_locally(self, seats: &'a LocalSeats, lease_ttl: Duration) -> Self {
+        Self {
+            local: Some(LocalDispatch { seats, lease_ttl }),
+            ..self
+        }
+    }
+
+    /// Counts each dispatch to a group in `metrics`, as local or remote.
+    #[must_use]
+    pub fn counting_in(self, metrics: &'a Metrics) -> Self {
+        Self {
+            metrics: Some(metrics),
+            ..self
         }
     }
 

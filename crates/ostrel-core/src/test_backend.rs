@@ -219,6 +219,8 @@ pub(crate) enum FailingMethod {
     ReleaseSampler,
     ClusterCounts,
     Members,
+    /// The combined dispatch and claim fails as never sent.
+    DispatchAndClaim,
     /// The listing of the live registrations fails as never sent.
     Registrations,
     Register,
@@ -724,6 +726,8 @@ struct FakeState {
     passing: BTreeMap<FailingMethod, u32>,
     failures: BTreeMap<FailingMethod, u32>,
     dispatch_replies: VecDeque<TransitionReply>,
+    /// Why the next `dispatch_and_claim` calls only dispatch, in order, whatever the registration holds.
+    claim_degrades: VecDeque<NotClaimed>,
     wait_replies: VecDeque<TransitionReply>,
     resolve_replies: VecDeque<TransitionReply>,
     complete_replies: VecDeque<CompleteReply>,
@@ -1041,6 +1045,12 @@ impl FakeBackend {
     /// The next `dispatch` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_dispatches(&self, replies: impl IntoIterator<Item = TransitionReply>) {
         self.state().dispatch_replies.extend(replies);
+    }
+
+    /// The next `dispatch_and_claim` calls only dispatch, each for the reason given, in order; later calls
+    /// decide by what the fake holds.
+    pub(crate) fn script_claim_degrades(&self, because: impl IntoIterator<Item = NotClaimed>) {
+        self.state().claim_degrades.extend(because);
     }
 
     /// The next `wait` calls are answered by `replies`, in order; later calls behave normally.
@@ -1797,6 +1807,74 @@ impl FakeBackend {
 
     /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
     /// the `Queue` entry of the enqueued invocation.
+    /// `dispatch_and_claim` as the port specifies it, for the rules the fake models: a scripted degrade first,
+    /// then a registration that is not live for its Session, then an older invocation the registration may
+    /// claim, and otherwise the dispatch followed by the claim of that one call.
+    fn apply_dispatch_and_claim(
+        &self,
+        call_id: CallId,
+        spec: &DispatchSpec,
+        claim: &LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let now = self.clock.now();
+        let because = {
+            let mut state = self.state();
+            if failing(&mut state, FailingMethod::DispatchAndClaim) {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
+            if let Some(scripted) = state.claim_degrades.pop_front() {
+                Some(scripted)
+            } else {
+                let live = state
+                    .registrations
+                    .get(&claim.reg_id)
+                    .filter(|stored| {
+                        stored.expires_at > now
+                            && stored.registration.session_id == claim.session_id
+                    })
+                    .map(|stored| stored.registration.clone());
+                match live {
+                    None => Some(NotClaimed::RegistrationNotLive),
+                    Some(registration) => {
+                        let older = scan_queue(&state, &registration, now, 1, None);
+                        (!older.taken.is_empty()).then_some(NotClaimed::OlderInvocationWaits)
+                    }
+                }
+            }
+        };
+        let transition = self.apply_dispatch(call_id, spec)?;
+        let Some(because) = because else {
+            let Transition::Applied(moved) = transition else {
+                return Ok(DispatchedClaim::Dispatched {
+                    transition,
+                    because: NotClaimed::CallNotAdmitted,
+                });
+            };
+            let taken = self.apply_claim(&claim.as_request())?;
+            let invocation = taken
+                .invocations
+                .into_iter()
+                .find(|invocation| invocation.attempt_ref.call_id == call_id)
+                .expect(
+                    "the fake's claim of a live registration with nothing older takes the call",
+                );
+            return Ok(DispatchedClaim::Claimed {
+                moved: Moved {
+                    call: CallMove {
+                        entered: CallState::Running,
+                        ..moved.call
+                    },
+                    ..moved
+                },
+                invocation,
+            });
+        };
+        Ok(DispatchedClaim::Dispatched {
+            transition,
+            because,
+        })
+    }
+
     fn apply_dispatch(&self, call_id: CallId, spec: &DispatchSpec) -> Result<Transition> {
         let mut state = self.state();
         match state.dispatch_replies.pop_front() {
@@ -4650,12 +4728,9 @@ impl Backend for FakeBackend {
         self.record(FakeCall::DispatchAndClaim {
             call_id: *call,
             spec: d.clone(),
-            claim,
+            claim: claim.clone(),
         });
-        Ok(DispatchedClaim::Dispatched {
-            transition: self.apply_dispatch(*call, &d)?,
-            because: NotClaimed::RegistrationNotLive,
-        })
+        self.apply_dispatch_and_claim(*call, &d, &claim)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
