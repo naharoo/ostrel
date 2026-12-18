@@ -401,6 +401,25 @@ impl Interventions {
     /// rewritten, notifies them; a node whose probe is not up has no paused call to wake.
     pub fn release_pauses(&self, launch: &str) -> std::io::Result<()> {
         self.without_directives(launch, |line| line.starts_with("pause-next "))?;
+        self.tell_the_probe_of(launch)
+    }
+
+    /// Ends the one pause that said `acknowledgement` (the line [`Self::pause_next`] returned) and no other, so
+    /// that the call it held goes on while the pauses armed after it still hold theirs. A pause that is not armed
+    /// has nothing to release.
+    pub fn release_pause(&self, launch: &str, acknowledgement: &str) -> std::io::Result<()> {
+        let Some(pause) = acknowledgement.strip_prefix("paused ") else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("`{acknowledgement}` is no line a pause says"),
+            ));
+        };
+        let directive = format!("pause-next {pause}\n");
+        self.without_directives(launch, |line| line == directive)?;
+        self.tell_the_probe_of(launch)
+    }
+
+    fn tell_the_probe_of(&self, launch: &str) -> std::io::Result<()> {
         let file = ClockFile::at(self.dir.join(CLOCK_FILE_NAME));
         match file.probe_port(launch).map_err(std::io::Error::other)? {
             Some(port) => probe::tell_pauses_ended(port).map_err(std::io::Error::other),
