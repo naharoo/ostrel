@@ -17,6 +17,8 @@ pub enum ProbeError {
     Refused(String),
     #[error("the probe answered what is no answer: {0}")]
     Unreadable(#[from] Unreadable),
+    #[error("the probe answered `{0}` to a release, and only `done` says that the node was told")]
+    NotDone(String),
 }
 
 /// How long an ask waits for the answer of a node: no longer than the wait of a scenario that asks.
@@ -155,7 +157,11 @@ pub fn tell_pauses_ended(port: u16) -> Result<(), ProbeError> {
     if let Some(line) = text.strip_prefix(REFUSED) {
         return Err(ProbeError::Refused(line.trim_end().to_owned()));
     }
-    Ok(())
+    if text == "done\n" {
+        Ok(())
+    } else {
+        Err(ProbeError::NotDone(text))
+    }
 }
 
 /// Tells the probe at `port` that the offset file changed, without waiting for it to have followed.

@@ -378,8 +378,12 @@ impl Interventions {
     /// Has the node of the launch `launch` pause the first call of the Backend method `method` that reaches it
     /// after this, and no other, until [`Self::release_pauses`]: the call then goes on to the Backend. Returns the
     /// line the node says when it pauses the call, `paused <method> <n>`.
+    ///
+    /// A paused call wakes only when the probe of its node is told, and only a node on a manual clock has a
+    /// probe: a pause on any other node is refused, for no release could end it.
     pub fn pause_next(&self, launch: &str, method: &str) -> std::io::Result<String> {
         Self::refuse_an_unknown_method(method)?;
+        self.probe_port_of(launch)?;
         let number = self.armed_holds.fetch_add(1, Ordering::Relaxed) + 1;
         self.arm(launch, &format!("pause-next {method} {number}"))?;
         Ok(format!("paused {method} {number}"))
@@ -398,10 +402,11 @@ impl Interventions {
     /// Ends every pause of the node of the launch `launch` and no other directive.
     ///
     /// The paused calls of the node notice it when the probe of the node, which this tells after the arm file is
-    /// rewritten, notifies them; a node whose probe is not up has no paused call to wake.
+    /// rewritten, notifies them. A pause the arm file holds on a node with no probe is an error: nothing can wake
+    /// the call it paused.
     pub fn release_pauses(&self, launch: &str) -> std::io::Result<()> {
-        self.without_directives(launch, |line| line.starts_with("pause-next "))?;
-        self.tell_the_probe_of(launch)
+        let removed = self.without_directives(launch, |line| line.starts_with("pause-next "))?;
+        self.tell_the_probe_of(launch, removed)
     }
 
     /// Ends the one pause that said `acknowledgement` (the line [`Self::pause_next`] returned) and no other, so
@@ -415,44 +420,66 @@ impl Interventions {
             ));
         };
         let directive = format!("pause-next {pause}\n");
-        self.without_directives(launch, |line| line == directive)?;
-        self.tell_the_probe_of(launch)
+        let removed = self.without_directives(launch, |line| line == directive)?;
+        self.tell_the_probe_of(launch, removed)
     }
 
-    fn tell_the_probe_of(&self, launch: &str) -> std::io::Result<()> {
+    /// Tells the probe of `launch` that pauses ended. `pauses_ended` says that the arm file held a pause that is
+    /// gone now; a node with no probe has none to tell, which is no failure unless a pause was ended.
+    fn tell_the_probe_of(&self, launch: &str, pauses_ended: bool) -> std::io::Result<()> {
         let file = ClockFile::at(self.dir.join(CLOCK_FILE_NAME));
         match file.probe_port(launch).map_err(std::io::Error::other)? {
             Some(port) => probe::tell_pauses_ended(port).map_err(std::io::Error::other),
+            None if pauses_ended => self.probe_port_of(launch).map(|_port| ()),
             None => Ok(()),
         }
+    }
+
+    /// The port of the probe of `launch`, or the refusal that the node has none.
+    fn probe_port_of(&self, launch: &str) -> std::io::Result<u16> {
+        ClockFile::at(self.dir.join(CLOCK_FILE_NAME))
+            .probe_port(launch)
+            .map_err(std::io::Error::other)?
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    format!(
+                        "the node of the launch {launch} has no probe, which is the only way a paused call is woken: run it on a manual clock"
+                    ),
+                )
+            })
     }
 
     /// Ends the hold of the delivery of the node of the launch `launch` and no other directive, and the node
     /// delivers what its subscriptions kept.
     pub fn release_delivery(&self, launch: &str) -> std::io::Result<()> {
         self.without_directives(launch, |line| line == "hold notifications\n")
+            .map(|_removed| ())
     }
 
     /// Rewrites the arm file of `launch` without the lines `removed` names, whole, so that a node that reads it
     /// never sees half a line.
+    /// Whether it removed any.
     fn without_directives(
         &self,
         launch: &str,
         removed: impl Fn(&str) -> bool,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<bool> {
         let armed = arm_file(&self.dir, launch);
         let directives = match std::fs::read_to_string(&armed) {
             Ok(directives) => directives,
-            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(unreadable) => return Err(unreadable),
         };
         let kept: String = directives
             .split_inclusive('\n')
             .filter(|line| !removed(line))
             .collect();
+        let anything_removed = kept.len() != directives.len();
         let writing = armed.with_extension("arm.writing");
         std::fs::write(&writing, kept)?;
-        std::fs::rename(writing, armed)
+        std::fs::rename(writing, armed)?;
+        Ok(anything_removed)
     }
 
     /// A method the Backend does not have would be armed and never applied, so it is refused.
@@ -474,11 +501,26 @@ impl Interventions {
         self.arm(launch, &format!("hold {}", claim_subject(kind)))
     }
 
-    /// Ends every interference of the node of the launch `launch`.
+    /// Ends every interference of the node of the launch `launch`, and wakes the calls it had paused by telling
+    /// its probe, as [`Self::release_pauses`] does.
     pub fn disarm(&self, launch: &str) -> std::io::Result<()> {
-        match std::fs::remove_file(arm_file(&self.dir, launch)) {
-            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
+        let armed = arm_file(&self.dir, launch);
+        let held_a_pause = match std::fs::read_to_string(&armed) {
+            Ok(directives) => directives
+                .lines()
+                .any(|line| line.starts_with("pause-next ")),
+            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => false,
+            Err(unreadable) => return Err(unreadable),
+        };
+        match std::fs::remove_file(&armed) {
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}
+            Err(unremovable) => return Err(unremovable),
+            Ok(()) => {}
+        }
+        if held_a_pause {
+            self.tell_the_probe_of(launch, true)
+        } else {
+            Ok(())
         }
     }
 
