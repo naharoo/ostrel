@@ -52,6 +52,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()>;  // upsert + NODE_LEASE expiry
     async fn node_leave(&self, node_id: &NodeId) -> Result<()>;
     async fn nodes(&self) -> Result<Vec<NodeInfo>>;
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease>;      // [SD] SamplerLease::Held | HeldBy(NodeId): one lease for the Backend, below
+    async fn release_sampler(&self, node: &NodeId) -> Result<()>;                                // [SD] gives the lease up if `node` holds it
+    async fn cluster_counts(&self) -> Result<ClusterCounts>;                                    // [SD] the gauges' four counts, read in one step, below
 
     // ── membership (§18) ──────────────────────────────────────────────────
     async fn register(&self, r: Registration) -> Result<RegId>;       // idempotent by r.reg_id; re-binds session/node
