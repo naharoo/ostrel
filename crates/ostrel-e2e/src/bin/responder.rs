@@ -96,7 +96,9 @@ async fn run(
         .only(&served)
         .group(&args.group)
         .capacity(args.capacity)
-        .drain_timeout(drain_timeout)
+        .drain_timeout(drain_timeout);
+    let serving = labelled_by_instance(serving, args.instance_label.as_ref());
+    let serving = serving
         .and_serve(InvoicesHandler::handlers(warehouse.clone())?)
         .group(&args.group)
         .capacity(args.capacity)

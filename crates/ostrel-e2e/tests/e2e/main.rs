@@ -80,6 +80,7 @@ mod m8_http_edge;
 mod m8_revision_swept;
 mod m8_waiter_bound;
 mod m8_write_races;
+mod m8_zone_preference;
 mod mcp_client;
 mod observability;
 mod op_quotas;
