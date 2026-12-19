@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
 # Fails if the version of any SDK manifest differs from the version of the workspace, the one every crate, the
-# released binary and every SDK carry, and names each manifest that differs.
+# released binary and every SDK carry, and names each manifest that differs, or that asks of another package of the
+# workspace a version other than it.
 # Usage: scripts/sdk-versions.sh [repository root]
 set -eu
 
@@ -40,6 +41,21 @@ for manifest in \
         failed=1
     elif [ "$version" != "$workspace" ]; then
         echo "sdk-versions: $manifest is $version, the workspace is $workspace" >&2
+        failed=1
+    fi
+done
+
+# A package of the workspace that depends on another package of it asks for exactly the version of the workspace,
+# because npm publishes the range as it is written.
+for manifest in sdks/ts/packages/*/package.json; do
+    [ -f "$manifest" ] || continue
+    mismatched=$(sed -n 's/^ *"\(@naharoo\/ostrel-[a-z-]*\)": *"\([^"]*\)",\{0,1\}$/\1 \2/p' "$manifest" | while read -r name range; do
+        if [ "$range" != "$workspace" ]; then
+            echo "sdk-versions: $manifest depends on $name $range, the workspace is $workspace"
+        fi
+    done)
+    if [ -n "$mismatched" ]; then
+        echo "$mismatched" >&2
         failed=1
     fi
 done

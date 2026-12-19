@@ -17,7 +17,7 @@
     "dist"
   ],
   "dependencies": {
-    "@naharoo/ostrel-sdk": "*"
+    "@naharoo/ostrel-sdk": "0.1.0"
   },
   "publishConfig": {
     "access": "public"
