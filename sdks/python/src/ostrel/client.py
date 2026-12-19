@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ssl
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, Unpack
 
 from google.protobuf.message import Message
 
 from ostrel import waits
+from ostrel.backoff import ReconnectBackoff
 from ostrel.call import CallOptions, call_id, cancel_reason, prepare, timeout_of
 from ostrel.conversation import (
     Accepted,
@@ -18,7 +20,7 @@ from ostrel.conversation import (
     StreamBroke,
 )
 from ostrel.gateway.v1 import gateway_pb2 as pb
-from ostrel.gateway_rpcs import Following, RpcFailed
+from ostrel.gateway_rpcs import Following, Gateway, RpcFailed
 from ostrel.handle import Branches, CallHandle, Collected, whole_microseconds
 from ostrel.ops import Op, result_of
 from ostrel.outcome import (
@@ -31,14 +33,18 @@ from ostrel.outcome import (
     ServerFrameKind,
     Violation,
 )
-from ostrel.timing import Elapsed, Moment
+from ostrel.pool import AuthorityReloader, Pool
+from ostrel.timing import Elapsed, Moment, Time
+from ostrel.token import ClientTokens, TokenError
+from ostrel.token_http import token_source
+from ostrel.transport import Target
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from ostrel.call import Call
+    from ostrel.config import Config
     from ostrel.conversation import Conversation
-    from ostrel.gateway_rpcs import Gateway
     from ostrel.snapshot import CallSnapshot
 
 Resp = TypeVar("Resp", bound=Message)
@@ -117,8 +123,62 @@ def _before_accepted(frame: ServerFrameKind) -> CallFailed:
 class Ostrel:
     """The client a caller reaches Ostrel through."""
 
-    def __init__(self, gateway: Gateway) -> None:
+    def __init__(
+        self, gateway: Gateway, *, closing: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         self._gateway = gateway
+        self._closing = closing
+
+    @classmethod
+    async def connect(
+        cls,
+        config: Config,
+        *,
+        time: Time | None = None,
+        backoff: ReconnectBackoff | None = None,
+    ) -> Ostrel:
+        """A client over `config`, holding its first access token: a credential the token endpoint
+        refuses, or a certificate authority that cannot be used, is known here and not at the
+        first call."""
+        time = time or Time.runtime()
+        context = ssl.create_default_context() if config.endpoint.is_tls else None
+        target = Target(config.endpoint.host, config.endpoint.port, tls=context)
+        pool = Pool(target, time=time, connect_timeout=config.bounds.connect)
+        reloader = None
+        if config.certificate_authority is not None and config.endpoint.is_tls:
+            reloader = await AuthorityReloader.start(
+                config.certificate_authority, time, trust=pool.trust
+            )
+        tokens = ClientTokens(
+            config.credentials,
+            token_source(config.token_endpoint, pool.tls, time),
+            time,
+            token_endpoint=config.token_endpoint,
+        )
+        gateway = Gateway(pool, tokens, time, config.bounds, backoff or ReconnectBackoff.uniform())
+
+        async def close() -> None:
+            if reloader is not None:
+                await reloader.aclose()
+            await pool.aclose()
+
+        try:
+            await gateway.authenticate()
+        except TokenError:
+            await close()
+            raise
+        return cls(gateway, closing=close)
+
+    async def aclose(self) -> None:
+        """Closes the connection to the gateway; the calls still on it are broken."""
+        if self._closing is not None:
+            await self._closing()
+
+    async def __aenter__(self) -> Ostrel:
+        return self
+
+    async def __aexit__(self, *_exit: object) -> None:
+        await self.aclose()
 
     async def call(
         self, op: Op[Any, Resp, Any], request: Message, **options: Unpack[CallOptions]

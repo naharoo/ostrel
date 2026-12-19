@@ -91,6 +91,11 @@ class Pool:
         self._arrivals = asyncio.Event()
         self._closed = False
 
+    @property
+    def tls(self) -> ssl.SSLContext | None:
+        """The context connections are verified against."""
+        return self._target.tls
+
     def trust(self, context: ssl.SSLContext) -> None:
         """Verifies the connections made from now on against `context`; the one held stays."""
         self._target = replace(self._target, tls=context)
