@@ -25,6 +25,7 @@ describe('the surface of the runtime', () => {
         'PrivateKeyError',
         'SDK_NAME',
         'SDK_VERSION',
+        'StreamSendError',
         'TokenError',
         'broadcastOp',
         'bytesFromBase64',

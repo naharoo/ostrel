@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { OstrelCallError } from './outcome.js';
 import { Ostrel, type CallHandle } from './ostrel.js';
-import { broadcastOp, channelOp, requestStreamOp, streamRequestOp, unaryOp } from './ops.js';
+import { unaryOp } from './ops.js';
 import type { CallDeps } from './call.js';
 import type { CallOptions, DeclaredErrors, OpSpec } from './ops.js';
 import { bounded } from './testing/bounded.js';
@@ -475,33 +475,6 @@ describe('what is asked of Ostrel besides a call', () => {
     expect(await bounded('the snapshot', reading)).toMatchObject({ state: 'COMPLETED' });
   });
 });
-
-describe('the shapes of an op that this runtime does not call yet', () => {
-  it.each([
-    ['broadcast', (o: Ostrel) => o.branches(broadcastOp(spec()), request)],
-    ['broadcast collected', (o: Ostrel) => o.collect(broadcastOp(spec()), request)],
-  ])('is refused as %s, loudly', async (_what, run) => {
-    const w = await world();
-    await expect(run(w.ostrel)).rejects.toThrow(
-      /`acme.orders.v1.Orders\/Create`, is not built in this version/,
-    );
-  });
-
-  it.each([
-    ['a request stream', (o: Ostrel) => o.requestStream(requestStreamOp(spec()), request)],
-    ['a client stream', (o: Ostrel) => o.streamRequest(streamRequestOp(spec()))],
-    ['a channel', (o: Ostrel) => o.channel(channelOp(spec()))],
-  ])('is refused as %s, loudly', async (_what, run) => {
-    const w = await world();
-    expect(() => run(w.ostrel)).toThrow(
-      /`acme.orders.v1.Orders\/Create`, is not built in this version/,
-    );
-  });
-});
-
-function spec(): OpSpec<GetCallRequest, CallStatus, Declared> {
-  return opOf().spec;
-}
 
 const TRACED: RemoteTrace = {
   span: {

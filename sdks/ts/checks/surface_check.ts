@@ -97,3 +97,88 @@ export function optionTypes(): void {
   // @ts-expect-error `throwOnError` is a boolean
   void ostrel.call(create_, request, { throwOnError: 'yes' });
 }
+
+const spec = {
+  contentHash: 'sha256:00',
+  requestType: 'acme.orders.v1.CreateOrderRequest',
+  request: pb.CreateOrderRequestSchema,
+  response: pb.CreateOrderResponseSchema,
+  errors: { decode: () => undefined, encode: (error: never) => error },
+} as const;
+const watch = sdk.requestStreamOp({ id: 'acme.feed.v1.Feed/Watch', ...spec });
+const sync = sdk.streamRequestOp({ id: 'acme.feed.v1.Feed/Sync', ...spec });
+const chat = sdk.channelOp({ id: 'acme.feed.v1.Feed/Chat', ...spec });
+const announce = sdk.broadcastOp({ id: 'acme.notices.v1.Notices/Announce', ...spec });
+type Req = pb.CreateOrderRequest;
+
+export async function requestStreamTypes(): Promise<void> {
+  const stream = ostrel.requestStream(watch, request);
+  holds<Equal<typeof stream, sdk.ServerStream<Res, never>>>();
+  for await (const item of stream) {
+    holds<Equal<typeof item, Res>>();
+  }
+  const ended = await stream.result();
+  holds<Equal<typeof ended, sdk.Result<void, never>>>();
+  const id = await stream.callId();
+  holds<Equal<typeof id, string | undefined>>();
+  await stream.cancel('why');
+  // @ts-expect-error the result of a request stream is the end of the call, not a response
+  const asResponse: sdk.Result<Res, never> = await stream.result();
+  void asResponse;
+  // @ts-expect-error a unary op is not opened as a request stream
+  ostrel.requestStream(create_, request);
+  // @ts-expect-error a channel op is not opened as a request stream
+  ostrel.requestStream(chat, request);
+}
+
+export async function streamRequestTypes(): Promise<void> {
+  const stream = ostrel.streamRequest(sync, { timeoutMs: 1 }, request);
+  holds<Equal<typeof stream, sdk.ClientStream<Req, Res, never>>>();
+  await stream.send(request);
+  await stream.close();
+  const response = await stream.result();
+  holds<Equal<typeof response, sdk.Result<Res, never>>>();
+  // @ts-expect-error an item is of the request type of the op
+  await stream.send(create(pb.CancelOrderRequestSchema));
+  // @ts-expect-error a request stream op is not opened as a stream request
+  ostrel.streamRequest(watch);
+}
+
+export async function channelTypes(): Promise<void> {
+  const channel = ostrel.channel(chat);
+  holds<Equal<typeof channel, sdk.BidiStream<Req, Res, never>>>();
+  await channel.send(request);
+  for await (const item of channel) {
+    holds<Equal<typeof item, Res>>();
+  }
+  const ended = await channel.result();
+  holds<Equal<typeof ended, sdk.Result<void, never>>>();
+  // @ts-expect-error an item is of the request type of the op
+  await channel.send(create(pb.CancelOrderRequestSchema));
+  // @ts-expect-error a stream request op is not opened as a channel
+  ostrel.channel(sync);
+}
+
+export async function broadcastTypes(): Promise<void> {
+  const branches = await ostrel.branches(announce, request);
+  holds<Equal<typeof branches, sdk.Branches<Res, never>>>();
+  holds<Equal<typeof branches.callId, string>>();
+  for await (const branch of branches) {
+    holds<Equal<typeof branch, sdk.BranchResult<Res, never>>>();
+    holds<Equal<typeof branch.responder, string>>();
+  }
+  const collected = await ostrel.collect(announce, request, { throwOnError: true });
+  holds<Equal<typeof collected, sdk.Collected<Res, never>>>();
+  holds<Equal<typeof collected.decided, boolean>>();
+  holds<Equal<typeof collected.callId, string | undefined>>();
+  holds<Equal<typeof collected.outcome, sdk.Result<Res, never>>>();
+  // @ts-expect-error a unary op is not called as a broadcast
+  await ostrel.branches(create_, request);
+  // @ts-expect-error a broadcast is collected, never answered as a result
+  const asResult: sdk.Result<Res, never> = await ostrel.collect(announce, request);
+  void asResult;
+}
+
+export function sendErrorTypes(): void {
+  holds<Equal<sdk.StreamSendError['kind'], 'larger_than_the_window' | 'ended' | 'closed'>>();
+}
