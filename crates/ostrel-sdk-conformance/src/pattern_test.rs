@@ -508,3 +508,63 @@ fn a_regex_whose_group_disagrees_with_a_bound_capture_does_not_match_and_binds_n
     assert!(outcome.is_err());
     assert_eq!(captures.get("version"), None);
 }
+
+#[test]
+fn set_matches_an_array_in_any_order_and_nothing_else() {
+    let mut captures = Captures::new();
+    matched(
+        json!({"$set": ["drain_ack", "progress", "resume", "streams"]}),
+        &json!(["streams", "resume", "drain_ack", "progress"]),
+        &mut captures,
+    );
+    assert_eq!(
+        mismatch_of(json!({"$set": ["a", "b"]}), &json!(["a", "c"])),
+        "at `$`: expected the elements [\"a\",\"b\"] in any order, got [\"a\",\"c\"]"
+    );
+    assert_eq!(
+        mismatch_of(json!({"$set": ["a", "b"]}), &json!(["a"])),
+        "at `$`: expected 2 elements, got 1"
+    );
+    assert_eq!(
+        mismatch_of(json!({"$set": ["a", "b"]}), &json!(["a", "b", "b"])),
+        "at `$`: expected 2 elements, got 3"
+    );
+    assert_eq!(
+        mismatch_of(json!({"$set": ["a", "a"]}), &json!(["a", "b"])),
+        "at `$`: expected the elements [\"a\",\"a\"] in any order, got [\"a\",\"b\"]"
+    );
+    assert_eq!(
+        mismatch_of(json!({"$set": ["a"]}), &json!("a")),
+        "at `$`: expected an array, got \"a\""
+    );
+}
+
+#[test]
+fn set_pairs_each_pattern_with_a_distinct_element_and_binds_what_the_pairing_needs() {
+    let mut captures = Captures::new();
+    matched(
+        json!({"$set": [{"id": "$first", "kind": "a"}, {"id": "$second", "kind": "b"}]}),
+        &json!([{"id": 2, "kind": "b"}, {"id": 1, "kind": "a"}]),
+        &mut captures,
+    );
+    assert_eq!(captures.get("first"), Some(&json!(1)));
+    assert_eq!(captures.get("second"), Some(&json!(2)));
+
+    let mut kept = Captures::new();
+    let failed = parsed(json!({"$set": [{"id": "$x", "kind": "a"}, {"kind": "z"}]}))
+        .matches(&json!([{"id": 9, "kind": "a"}, {"kind": "b"}]), &mut kept);
+    assert!(failed.is_err());
+    assert_eq!(kept.get("x"), None);
+}
+
+#[test]
+fn set_takes_an_array_of_patterns() {
+    assert_eq!(
+        Pattern::parse(&json!({"$set": "a"})).unwrap_err(),
+        PatternError::BadOperand {
+            path: "$".to_owned(),
+            name: "$set".to_owned(),
+            wants: "an array"
+        }
+    );
+}
