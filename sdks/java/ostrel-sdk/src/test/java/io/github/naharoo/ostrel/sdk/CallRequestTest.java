@@ -76,6 +76,17 @@ class CallRequestTest {
   }
 
   @Test
+  void metadataAddedToACopyOfACallIsStillWrittenInTheOrderOfTheWholeNames() throws IOException {
+    CallRequest request = CallRequest.of(OP, new byte[0]).metadata("x-b", "v");
+    CallRequest copy = request.withTimeout(Duration.ofSeconds(1));
+    for (String name : List.of("x-ab", "x-a", "x-c", "x-a-b")) {
+      copy.metadata(name, "v");
+    }
+
+    assertEquals(BY_WHOLE_NAME, metadataNamesInWireOrder(copy.header()));
+  }
+
+  @Test
   void theMetadataOfTheOptionsOfACallIsWrittenInTheOrderOfTheWholeNames() throws IOException {
     CallOptions.Builder options = CallOptions.builder();
     for (String name : NEITHER_SORTED_NOR_REVERSED) {
