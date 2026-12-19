@@ -12,6 +12,7 @@ import {
   QUOTE,
   REG,
   REG_TWO,
+  WELCOME_WAIT_MS,
   answered,
   cancelFrame,
   invocation,
@@ -1174,5 +1175,37 @@ describe('a write the node does not take', () => {
     expect(new SessionEnd({ kind: 'closed' }).message).toBe('the node closed the session');
     expect(create(CallStatusSchema, {}).callId).toBe('');
     expect({} as SessionClientFrame).toEqual({});
+  });
+});
+
+describe('a session the node opened and said nothing in', () => {
+  it('ends as broken, naming the Welcome that did not come, once the wait for it is over', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const ended = rig.responder.serveSession(fake, false, rig.shutdown);
+    await bounded(
+      'the wait for the Welcome to begin',
+      rig.manual.untilDue(waits.sessionWelcome, [WELCOME_WAIT_MS]),
+    );
+    rig.manual.advance(WELCOME_WAIT_MS);
+    expect(await bounded('the end of the session', ended)).toEqual({
+      kind: 'broken',
+      broken: { kind: 'no_welcome', waitedMs: WELCOME_WAIT_MS },
+    });
+    expect(fake.sent).toEqual([]);
+  });
+
+  it('leaves no wait for the Welcome behind where it came', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const { ended } = await registeredSession(rig, fake);
+    expect(rig.manual.asleep(waits.sessionWelcome)).toBe(0);
+    await endOf(fake, ended);
+  });
+
+  it('says in words which frame it waited for and for how long', () => {
+    expect(describeBroken({ kind: 'no_welcome', waitedMs: 10_000 })).toBe(
+      'the node opened the session and sent no Welcome within 10s',
+    );
   });
 });

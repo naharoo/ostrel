@@ -42,6 +42,8 @@ export const CALL_TWO = 'c_01890a5d-ac96-774b-bcce-b302099a8059';
 export const REG = 'r_01890a5d-ac96-774b-bcce-b302099a8058';
 export const REG_TWO = 'r_01890a5d-ac96-774b-bcce-b302099a805a';
 export const NOW_MS = 1_700_000_000_000;
+/** How long a responder of the rig waits for the Welcome of a session the node opened. */
+export const WELCOME_WAIT_MS = 10_000;
 
 const NO_ERRORS: DeclaredErrors<never> = { decode: () => undefined, encode: (error) => error };
 
@@ -143,7 +145,7 @@ export function responderRig(drafts: Partial<Draft>[] = [{}]): ResponderRig {
   const shutdown = new Shutdown(stop.signal, registrations.longestDrainTimeoutMs(), manual.time());
   const ready = readyLog();
   const responder = new Responder(
-    { time: manual.time(), tokens, log },
+    { time: manual.time(), tokens, log, welcomeWaitMs: WELCOME_WAIT_MS },
     registrations,
     ready.signal,
   );
