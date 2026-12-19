@@ -367,9 +367,10 @@ fn types_declared_by(code: &str) -> Vec<String> {
         .filter(|word| !word.is_empty())
         .collect();
     words
-        .windows(2)
-        .filter(|pair| matches!(pair[0], "class" | "interface" | "record" | "enum"))
-        .map(|pair| pair[1].to_owned())
+        .iter()
+        .zip(words.iter().skip(1))
+        .filter(|(keyword, _)| matches!(**keyword, "class" | "interface" | "record" | "enum"))
+        .map(|(_, name)| (*name).to_owned())
         .collect()
 }
 
