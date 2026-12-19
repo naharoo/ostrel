@@ -1,0 +1,16 @@
+name: a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing
+summary: "when every connection the node is offered is dropped the call ends UNAVAILABLE and no frame of it reaches the node"
+covers: [connection_refused]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - connections: refuse
+  - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello}}
+  - completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE}}}}
+  - counted: {refused: {$ge: 1}}

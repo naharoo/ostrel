@@ -1,0 +1,32 @@
+name: selftest_invoke_conversation
+summary: an Invoke is accepted, read frame by frame, answered and finished, and the driver reports what it read
+steps:
+  - command:
+      cmd: raw_invoke
+      as: c1
+      wait: false
+      with:
+        rpc: Invoke
+        headers: {ostrel-sdk: ostrel-selftest/1.0.0}
+        send: [{header: {op: acme.orders.v1.Orders/Create, timeout: 30s}}]
+        half_close: true
+        read_frames: 2
+  - accept:
+      rpc: Invoke
+      as: s1
+      connection: $k
+      headers:
+        ostrel-sdk: {$regex: '^ostrel-selftest/\d+\.\d+\.\d+$'}
+        ':path': /ostrel.gateway.v1.Gateway/Invoke
+  - expect: {from: s1, frame: {header: {op: $op, timeout: {$le: 60s}}}}
+  - expect: {from: s1, end: half_close}
+  - send: {to: s1, frame: {accepted: {call_id: c-1, keepalive_interval: 5s}}}
+  - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
+  - finish: {stream: s1}
+  - completes:
+      command: c1
+      result:
+        frames:
+          - {accepted: {call_id: c-1}}
+          - {final: {outcome: {code: OK}, payload: {$utf8: done}}}
+        trailers: {grpc-status: '0'}

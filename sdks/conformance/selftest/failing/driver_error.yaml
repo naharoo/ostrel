@@ -1,0 +1,4 @@
+name: driver_error
+summary: the driver answers with an error the scenario did not expect
+steps:
+  - command: {cmd: fail, with: {message: boom}}

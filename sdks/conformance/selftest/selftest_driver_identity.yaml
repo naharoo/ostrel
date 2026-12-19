@@ -1,0 +1,14 @@
+name: selftest_driver_identity
+summary: the SDK a driver announces is bound as driver_sdk, driver_sdk_version and driver_sdk_header before the first step
+steps:
+  - command:
+      cmd: echo
+      with: {sdk: $driver_sdk, version: $driver_sdk_version, header: $driver_sdk_header}
+      result: {echoed: {sdk: ostrel-selftest, version: 1.0.0, header: ostrel-selftest/1.0.0}}
+  - command:
+      cmd: raw_invoke
+      as: c1
+      wait: false
+      with: {rpc: Invoke, headers: {ostrel-sdk: ostrel-selftest/1.0.0}, send: [{header: {op: a}}], read_frames: 0}
+  - accept: {rpc: Invoke, as: s1, headers: {ostrel-sdk: $driver_sdk_header}}
+  - expect: {from: s1, frame: {header: {op: a}}}

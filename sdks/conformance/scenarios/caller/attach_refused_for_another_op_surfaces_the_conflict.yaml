@@ -1,0 +1,18 @@
+name: attach_refused_for_another_op_surfaces_the_conflict
+summary: "a node that refuses an attach naming another op says IDEMPOTENCY_CONFLICT with ATTACH_OP_MISMATCH, executed NO, and the caller reads it as it is"
+covers: [attach, attach_op_mismatch]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: attach, as: a_h1, wait: false, with: {call_id: c_01950000-0000-7000-8000-000000000001, handle: h1, expecting: acme.orders.v1.Orders/Create}}
+  - accept: {rpc: Attach, as: s1}
+  - expect: {from: s1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, expected_op: acme.orders.v1.Orders/Create}}}
+  - send: {to: s1, frame: {final: {outcome: {code: IDEMPOTENCY_CONFLICT, executed: 'NO', detail_code: ATTACH_OP_MISMATCH}}}}
+  - finish: {stream: s1}
+  - completes: {command: a_h1, result: {ended: {failed: {code: IDEMPOTENCY_CONFLICT, executed: 'NO', detail_code: ATTACH_OP_MISMATCH}}}}

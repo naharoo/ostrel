@@ -185,6 +185,11 @@ may_depend_on = [
 ]
 dev_may_depend_on = ["ostrel-testkit"]
 
+[crates.ostrel-sdk-conformance]
+layer = "test-support"
+may_depend_on = ["ostrel-proto", "ostrel-sdk", "ostrel-contract-fixtures"]
+dev_may_depend_on = []
+
 [crates.ostrel-bench]
 layer = "test-support"
 may_depend_on = ["ostrel-proto", "ostrel-sdk", "ostrel-contract-fixtures", "ostrel-e2e", "ostrel-backend", "ostrel-backend-redis", "ostrel-core", "ostrel-config"]

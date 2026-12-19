@@ -378,6 +378,10 @@ fn transient(failed: RpcFailed) -> Result<(), ServeError> {
             );
             Ok(())
         }
+        RpcFailed::Unwritten { message } => {
+            tracing::info!("no node received the opening of the session: {message}");
+            Ok(())
+        }
         RpcFailed::Refused { code, message } if code.is_transient() => {
             tracing::info!("the node refused the session {code:?}: {message}");
             Ok(())

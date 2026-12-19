@@ -1,0 +1,5 @@
+name: driver_dies
+summary: the driver exits while the scenario waits for a command it has not completed
+steps:
+  - command: {cmd: crash, as: c1, wait: false}
+  - completes: {command: c1}
