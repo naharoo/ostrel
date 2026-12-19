@@ -45,10 +45,11 @@ ostrel/
 ├── .openidea/                  # [SD] a `.gitignore` for the per-user state of an IDE
 ├── Dockerfile                  # [SD] the release image on the prebuilt binary (§4.3)
 ├── sdks/                       # created when M9 starts
-│   ├── java/                   # Gradle project: ostrel-sdk (runtime), ostrel-testkit
-│   ├── ts/                     # npm workspace: @ostrel/sdk, @ostrel/testkit
-│   └── python/                 # pyproject: ostrel (runtime + testkit)
+│   ├── java/                   # Gradle project: io.github.naharoo:ostrel-sdk (runtime), io.github.naharoo:ostrel-testkit (Java packages io.ostrel.*)
+│   ├── ts/                     # npm workspace: @naharoo/ostrel-sdk, @naharoo/ostrel-testkit
+│   └── python/                 # pyproject: ostrel (runtime; the test kit is the `testkit` extra)
 ├── proto/ostrel/               # canonical .proto sources (copied into ostrel-proto at build)
+├── proto/examples/             # [SD] the example contracts every language's fixtures and goldens use
 ├── deploy/examples/            # example Kubernetes manifests (§6.1)
 ├── examples/                   # end-to-end demo scripts per milestone (§31)
 └── docs/                       # spec, glossary, ADRs, architecture, testing and code-style guides
@@ -88,4 +89,4 @@ Unit tests live next to the code they test, integration tests in each crate's `t
 - One statically linkable binary `ostrel` (Linux x86_64 and aarch64 musl targets [SD]); container image `ostrel:<version>` based on `gcr.io/distroless/static` [SD].
 - The image is published as `ghcr.io/naharoo/ostrel:<version>`, for linux/amd64 and linux/arm64, when the maintainer pushes the tag `v<version>`, and no `latest` is published; it runs as the numeric user 65532 with `serve` as its default command, has no shell, and carries the `org.opencontainers.image.*` labels. `ostrel version` reports which of `test-clock` and `profiling` the binary was built with, and a release is built only if both are off [SD].
 - The UI's static assets (htmx, CSS, icons) MUST be embedded in the binary.
-- Each SDK is published from `sdks/*` with the same version number as the binary ([§30.9](30-sdks-codegen.md)).
+- Each SDK is published from `sdks/*` with the same version number as the binary ([§30.9](30-sdks-codegen.md)); Rust publishes `ostrel-proto`, `ostrel-sdk` and `ostrel-codegen` ([ADR 0908](../adr/0908-rust-publishes-ostrel-proto-ostrel-sdk-and-ostrel-codegen-and-the-rust-test-kit-stays-in-the-repository.md)).

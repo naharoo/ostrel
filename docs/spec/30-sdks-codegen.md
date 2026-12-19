@@ -3,7 +3,7 @@
 ## 30.1 Architecture
 
 Each SDK has two layers:
-1. **Runtime** (`ostrel-sdk` crate, `io.ostrel:ostrel-sdk`, `@ostrel/sdk`, `ostrel` PyPI): connection management to a gRPC listener (one HTTP/2 connection pool; one `Invoke` stream per call; one `Session` per process when serving), client auth and token refresh, transparent re-attach, Session protocol (registrations, credits, heartbeats, resume, re-auth, drain), stream credit management, tracing propagation, capability negotiation.
+1. **Runtime** (`ostrel-sdk` crate, `io.github.naharoo:ostrel-sdk` on Maven Central, `@naharoo/ostrel-sdk` on npm, `ostrel` on PyPI; the Java packages stay `io.ostrel.*`, [ADR 0905](../adr/0905-the-packages-of-the-sdks-are-io-github-naharoo-ostrel-sdk-naharoo-ostrel-sdk-ostrel-and-the-crate-ostrel-sdk-and-the-java-packages-stay-io-ostrel.md)): connection management to a gRPC listener (one HTTP/2 connection pool; one `Invoke` stream per call; one `Session` per process when serving), client auth and token refresh, transparent re-attach, Session protocol (registrations, credits, heartbeats, resume, re-auth, drain), stream credit management, tracing propagation, capability negotiation.
 2. **Generated stubs** (from `protoc-gen-ostrel`): a typed **client** per service and a **handler interface** per service, typed declared-error unions per op, and the embedded canonical descriptor set.
 
 ## 30.2 Configuration (all SDKs)
@@ -111,9 +111,9 @@ while let Some(event) = std::future::poll_fn(|cx| Pin::new(&mut rx).poll_next(cx
 
 Java 21+: blocking API on virtual threads plus `CompletableFuture` variants (`createAsync`); streams as `Iterator`/`Stream` with blocking pulls; typed errors as sealed interfaces with records; `CallException` carrying the `Outcome`. No reactive framework dependency.
 
-TypeScript (Node 20+): `await orders.create(req, { onBehalfOf, timeoutMs })`; returns a discriminated union or throws `OstrelCallError` [SD: returns `Result`-like union by default, `throwOnError` option]; streams as `AsyncIterable`; `start()` returns a `CallHandle`.
+TypeScript (Node 22+): `await orders.create(req, { onBehalfOf, timeoutMs })`; returns a discriminated union or throws `OstrelCallError` [SD: returns `Result`-like union by default, `throwOnError` option, [ADR 0912](../adr/0912-the-typescript-caller-returns-the-declared-error-union-by-default-and-throws-only-when-asked.md)]; streams as `AsyncIterable`; `start()` returns a `CallHandle`.
 
-Python 3.10+: asyncio API (`await orders.create(req, on_behalf_of=…)`), async iterators for streams, typed errors as exception subclasses per declared error; a thin sync wrapper (`ostrel.sync`) running an event loop in a background thread.
+Python 3.11+: asyncio API (`await orders.create(req, on_behalf_of=…)`), async iterators for streams, typed errors as exception subclasses per declared error; a thin sync wrapper (`ostrel.sync`) running an event loop in a background thread.
 
 ## 30.6 Generated client stubs
 
@@ -255,13 +255,24 @@ ostrel
 
 ## 30.9 Versioning & compatibility
 
-- Ostrel binary and all SDKs share one semver version line.
+- Ostrel binary and all SDKs share one semver version line, the workspace version; a script fails when an SDK manifest differs ([ADR 0913](../adr/0913-the-sdks-share-one-version-line-taken-from-the-workspace-version-and-a-script-checks-every-manifest.md)).
 - Gateway protocol: `ostrel.gateway.v1`; only compatible changes within v1; a breaking change introduces `ostrel.gateway.v2` served side by side during a deprecation period.
-- **Capability negotiation**: `Hello.capabilities` / `Welcome.capabilities`, and the `ostrel-sdk` / `ostrel-capabilities` metadata headers on every RPC ([§23.1](23-edge-grpc.md)), list optional features; a feature is used only if both sides list it. v1 capability names: `resume`, `progress`, `broadcast`, `streams`, `cancel_by_key`, `moved`, `attach`, `drain_ack`. Only `streams` is gated on the node: a caller that does not list it is refused a streaming op, a responder that does not list it is refused the registration of one, and every other frame and op is served whatever is listed; a node lists `streams` in `Welcome.capabilities` once it serves streaming calls. Older SDKs keep working without newer features.
+- **Runtime floors**: Java 21, Node 22 and Python 3.11, each tested at its floor by the continuous integration ([ADR 0906](../adr/0906-the-runtime-floors-are-java-21-node-22-and-python-3-11-and-the-continuous-integration-tests-each-floor.md)).
+- **Capability negotiation**: `Hello.capabilities` / `Welcome.capabilities`, and the `ostrel-sdk` / `ostrel-capabilities` metadata headers on every RPC ([§23.1](23-edge-grpc.md)), list optional features; a feature is used only if both sides list it. v1 capability names: `resume`, `progress`, `broadcast`, `streams`, `cancel_by_key`, `moved`, `attach`, `drain_ack`. Only `streams` is gated on the node: a caller that does not list it is refused a streaming op, a responder that does not list it is refused the registration of one, and every other frame and op is served whatever is listed; a node lists `streams` in `Welcome.capabilities` once it serves streaming calls. Older SDKs keep working without newer features. The capabilities each rpc lists are the same in every SDK, and an SDK lists a capability if and only if it handles every frame the capability enables ([ADR 0917](../adr/0917-the-capabilities-an-sdk-lists-per-rpc-are-normative-and-an-sdk-that-lists-one-handles-its-frames.md)):
+
+| Rpc | `ostrel-capabilities` |
+|---|---|
+| `Invoke` of a call read for one result, `Attach`, `Cancel`, `GetCall` | `attach,cancel_by_key,moved,progress` |
+| `Invoke` or `Attach` of a handle that follows a Broadcast's branches | `attach,broadcast,cancel_by_key,moved,progress` |
+| `Invoke` of a streaming call | `streams` |
+| the Session rpc, and `Hello.capabilities` | `drain_ack,progress,resume,streams` |
+
+The `ostrel-sdk` metadata and the `Hello` name the same SDK and version in every SDK ([ADR 0918](../adr/0918-the-sdk-name-and-version-of-the-header-and-of-the-hello-agree-in-every-sdk-and-a-harness-scenario-pins-it.md)); the names are `ostrel-rust`, `ostrel-java`, `ostrel-ts` and `ostrel-python`.
 - **Support window**: an Ostrel release with minor `M` (same major) treats SDK minors `≥ M−4` as `SUPPORTED`; `M−6 ≤ minor < M−4` as `DEPRECATED` (works, `Welcome.sdk_status = DEPRECATED`, logged, shown in UI) [SD tiering]; older as unsupported → rejected with `REJECTED/SDK_UNSUPPORTED`. SDK versions per client are visible in the Control plane (registrations list, nodes' connection stats).
 - Generated code declares its required runtime range and fails fast on mismatch.
 
 ## 30.10 Test kits
 
-- Rust: `ostrel-testkit` starts an in-process node with the in-memory backend (`ostrel dev` equivalent), permissive auth, and a manual clock option (the tokens it lets in are checked against that injected clock, not the wall clock [SD]); helpers to register handlers and assert calls.
-- Java/TS/Python: test kits start the `ostrel` container (`ostrel dev`) via Testcontainers (or a local binary if `OSTREL_BIN` is set), push contracts from the generated descriptor sets, and expose a configured client.
+- Rust: `ostrel-testkit` starts an in-process node with the in-memory backend (`ostrel dev` equivalent), permissive auth, and a manual clock option (the tokens it lets in are checked against that injected clock, not the wall clock [SD]); helpers to register handlers and assert calls. It links the whole node and stays in the repository, unpublished ([ADR 0908](../adr/0908-rust-publishes-ostrel-proto-ostrel-sdk-and-ostrel-codegen-and-the-rust-test-kit-stays-in-the-repository.md)).
+- Java/TS/Python: test kits start the `ostrel` container (`ostrel dev`) via Testcontainers (or a local binary if `OSTREL_BIN` is set; a container image other than the released one if `OSTREL_IMAGE` is set, and otherwise `ghcr.io/naharoo/ostrel:<the SDK's version>`, [ADR 0903](../adr/0903-a-test-kit-takes-its-node-from-ostrel-image-or-ostrel-bin-and-the-released-image-is-tested-after-the-tag.md)), publish the data port with `--data-bind` and the control port with `--control-bind` ([§5.2](05-binary-subcommands.md)), push contracts from the generated descriptor sets through the control port, and expose a configured client. The Python kit is the `testkit` extra of `ostrel` ([ADR 0915](../adr/0915-the-python-test-kit-is-the-testkit-extra-of-the-ostrel-package.md)).
+- Four SDK runtimes are published (Rust, Java, TypeScript, Python) and three container-based test kits (Java, TypeScript, Python).
