@@ -507,8 +507,9 @@ class _Writing(_Stream[Req, Resp]):
         if running.sender_done:
             return
         running.finish_sender()
-        if not running.ended:
-            running.write(pb.InvokeClientFrame(cancel=pb.CancelCall(reason=DROPPED_SENDER)))
+        # Rust skips this write once the call ended. Here the writer is cancelled in the same step
+        # that marks the end, so a frame queued after it is never written and no guard is needed.
+        running.write(pb.InvokeClientFrame(cancel=pb.CancelCall(reason=DROPPED_SENDER)))
 
     async def aclose(self) -> None:
         """Closes the stream; a sender not closed cancels the call first."""

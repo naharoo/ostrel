@@ -232,6 +232,8 @@ async def test_an_item_that_is_no_message_of_the_op_ends_the_stream_unreadable()
         assert isinstance(failure, CallFailed)
         assert (failure.code, failure.executed) == (OutcomeCode.INTERNAL, Executed.YES)
         assert failure.detail_code == "INVALID_RESPONSE"
+        assert failure.interruption is not None
+        assert failure.interruption.why is Interruption.unreadable_response("", Executed.YES).why
         assert failure.detail.startswith("the result the responder sent cannot be read: ")
         await ended_clean(stream)
         assert await opening.invocation.stream.reset_by_client() is h2.errors.ErrorCodes.CANCEL

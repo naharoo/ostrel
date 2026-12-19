@@ -244,9 +244,11 @@ async def test_an_item_over_the_window_is_refused_and_takes_no_credit_or_number(
             "an item of 7 bytes is larger than the window of 4 bytes, so no grant can cover it"
         )
         assert isinstance(raised.value, SendError)
-        await bounded("the send", stream.send(message(b"1")))
+        exact = message(b"12")
+        assert len(exact.SerializeToString()) == 4
+        await bounded("the send", stream.send(exact))
 
-        assert await written(opening.invocation) == sent_item(1, b"1")
+        assert await written(opening.invocation) == sent_item(1, b"12")
 
 
 @async_test
@@ -418,7 +420,7 @@ async def test_closing_the_stream_ends_the_response_and_wakes_a_waiting_send() -
 
         await stream.aclose()
 
-        with pytest.raises(SendError):
+        with pytest.raises(SenderClosed):
             await bounded("the send", waiting)
         lost = await bounded("the response", response)
         assert isinstance(lost, CallFailed)
@@ -557,6 +559,10 @@ async def test_a_channel_item_that_is_no_message_of_the_op_ends_the_channel() ->
         with pytest.raises(CallFailed) as raised:
             await bounded("the end", anext(stream))
         assert raised.value.detail_code == "INVALID_RESPONSE"
+        assert raised.value.interruption is not None
+        assert (
+            raised.value.interruption.why is Interruption.unreadable_response("", Executed.YES).why
+        )
         assert await written(opening.invocation) == sent_credits(1, 3)
         assert await written(opening.invocation) == sent_cancel(DROPPED_SENDER)
 

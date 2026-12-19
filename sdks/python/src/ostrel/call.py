@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NoReturn, TypedDict
 
 from google.protobuf.duration_pb2 import Duration
@@ -141,7 +141,7 @@ class Call:
     request_type: str
     descriptor_hash: str
     client_request_id: str
-    on_behalf_of: str = ""
+    on_behalf_of: str = field(default="", repr=False)
     timeout: float | None = None
     target_group: str = ""
     metadata: tuple[tuple[str, str], ...] = ()

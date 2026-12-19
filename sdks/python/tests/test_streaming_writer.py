@@ -6,14 +6,17 @@ import asyncio
 from collections import deque
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from ostrel.call import prepare
-from ostrel.conversation import Accepted, AcceptedCall
+from ostrel.conversation import Accepted, AcceptedCall, StreamFinal
 from ostrel.gateway.v1 import gateway_pb2 as pb
-from ostrel.streaming import ClientStream
+from ostrel.outcome import Response
+from ostrel.streaming import BidiStream, ClientStream
 from ostrel.transport import TransportError
 from support import gateway as g
 from support.aio import async_test, bounded
-from support.streams import upload_op
+from support.streams import chat_op, upload_op
 
 if TYPE_CHECKING:
     from ostrel.conversation import StreamRead
@@ -80,3 +83,24 @@ async def test_a_write_the_connection_refuses_ends_the_writer_and_closing_ends_t
 
     assert [frame.WhichOneof("frame") for frame in conversation.attempts] == ["item"]
     assert conversation.closed
+
+
+class Finished(BrokenWriter):
+    """A conversation that ends the call at once and records every write."""
+
+    async def write(self, frame: pb.InvokeClientFrame) -> None:
+        self.attempts.append(frame)
+
+
+@async_test
+async def test_a_sender_aborted_after_the_call_ended_writes_nothing() -> None:
+    conversation = Finished([accepted(), StreamFinal(Response(b""))])
+    gateway: Any = GatewayOf(conversation)
+    stream = BidiStream(gateway, chat_op(), prepare(chat_op(), None, {}, 0.0))
+    with pytest.raises(StopAsyncIteration):
+        await bounded("the end", anext(stream))
+
+    stream.abort()
+    await bounded("the close", stream.aclose())
+
+    assert conversation.attempts == []
