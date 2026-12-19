@@ -560,6 +560,25 @@ service Orders {
 }
 
 #[test]
+fn a_key_field_in_a_oneof_names_the_oneof_and_a_proto3_optional_does_not() {
+    let contract = contract_of(
+        r#"
+message M { oneof choice { string order_id = 1; bytes token = 2; } optional string note = 3; }
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "order_id" } }; }
+  rpc Note(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "note" } }; }
+}
+"#,
+    );
+
+    let ops = contract.services()[0].ops();
+    let in_oneof = ops[0].key_field().expect("a key field").leaf();
+    let optional = ops[1].key_field().expect("a key field").leaf();
+    assert_eq!(in_oneof.oneof(), Some("choice"));
+    assert_eq!(optional.oneof(), None);
+}
+
+#[test]
 fn a_key_field_of_every_allowed_kind_resolves() {
     for (declaration, kind, presence) in [
         ("string key = 1;", ScalarKind::Text, false),
