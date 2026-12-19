@@ -58,6 +58,23 @@ Capture raw, filter at read time. Isolate by checking out what you measure, neve
 INDETERMINATE, never a kill. Where git holds the pristine state, compare against git. Where a port cannot reproduce
 Rust, declare and test the divergence.
 
-## Running state
-Provisional. At park, this section says what was killed. Queued when written: my `cargo-run.sh m9f` completion
-mutation run and the responder's red run, both waiting on slots behind other worktrees.
+## Results read at park
+- ADR 0991 mutation: baseline exit 0, mutant exit 1 killed by
+  `FAILED tests/test_streaming_client.py::test_the_response_of_a_stream_request_can_be_awaited_more_than_once`,
+  file restored. Log: `T/opencode/m9f-completion-mut.log`. The test is therefore proven, not just committed.
+  (T = /private/var/folders/x_/2_dp5k0j7rv7rw1xf7rzn7wh0000gn/T)
+- Responder trace tests, red on the unchanged source (`T/opencode/m9f-prop-red3.log`): 26 failed, 61 passed, every
+  failure an assertion on a named case (32-piece cap, empty pieces, `a==b`, `=1`, duplicates, 14-byte vendor part,
+  baggage properties), no collection error. Green patch still NOT applied.
+- NEW `.brief/sweep.py` self-test FAILED (`T/opencode/m9f-selftest.log`, `sweep exit: 1`). The three assertion-canary
+  cases behaved as intended (valid exits 0; wrong test name aborts; unpinned boundary aborts), and `PYTHONOPTIMIZE=1`
+  is refused. BUT the control (a mutant the tests kill) must exit 0 and exited 1, and the cases for a hang, a surviving
+  mutant and a digest change show only `exit 1` with no marker line. So the new sweep.py is NOT yet trusted: find
+  out why the control exits 1 before any sweep with it counts. The clean stage-4/stage-2 re-run has NOT been done.
+  Only the old-harness run (64 and 66 entries, 0 survivors, no INDETERMINATE possible) exists, and it is not clean.
+
+## Running state at park
+Nothing is running: no watcher, queued job or container of 9f or its helpers (checked with `ps` and `docker ps`).
+All five 9f worktrees are clean: m9f `7c6b4c1ed` plus this note, m9f-responder `e14968572`, m9f-sweep4 `659296c36`
+(detached), m9f-streams `e55d49008`, m9f-testkit `bc45075e9`. Other packages' jobs were left alone.
+The responder helper session `ses_d7094fcafffelbAVk4vHEKJYwO` is idle; resume it, with this note, to continue.
