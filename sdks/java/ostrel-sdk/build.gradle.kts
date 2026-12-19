@@ -15,6 +15,7 @@ val wireProtos = tasks.register<Sync>("wireProtos") {
     from(gatewayProto) {
         // protoc refuses `Identity` as written: it reserves the name `attributes` and declares a field of that
         // name. A reserved name changes no byte on the wire, so the copy drops the reservation.
+        // TEMPORARY: remove the `reserved "attributes";` rewrite once the corrected gateway.proto lands.
         filter { line ->
             when {
                 line.startsWith("package ") ->
