@@ -110,7 +110,7 @@ class Status:
     trailers: Mapping[str, str] = field(default_factory=dict)
 
 
-async def _open_socket(target: Target) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+async def open_socket(target: Target) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     if target.tls is None:
         return await asyncio.open_connection(target.host, target.port)
     target.tls.set_alpn_protocols(["h2"])
@@ -294,7 +294,7 @@ class Connection:
         max_message: int = DEFAULT_MAX_MESSAGE,
         opener: Callable[
             [Target], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]
-        ] = _open_socket,
+        ] = open_socket,
     ) -> Connection:
         """Connects within `connect_timeout`; failing to is `ConnectFailed`, never written."""
         try:
@@ -351,6 +351,11 @@ class Connection:
         else:
             self._start(opening)
         return stream
+
+    @property
+    def is_usable(self) -> bool:
+        """Whether a new call may be opened on this connection."""
+        return self._lost is None and not self._going_away
 
     async def until_queued(self, count: int) -> None:
         """Returns once `count` calls wait for a stream slot."""

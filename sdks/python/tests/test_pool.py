@@ -7,6 +7,8 @@ import ssl
 from typing import TYPE_CHECKING
 
 import pytest
+
+from ostrel import waits
 from ostrel.pool import (
     AuthorityReloader,
     AuthorityUnreadableError,
@@ -14,8 +16,6 @@ from ostrel.pool import (
     Pool,
     authority_context,
 )
-
-from ostrel import waits
 from ostrel.timing import Time
 from ostrel.transport import ConnectFailed, Target
 from support.aio import async_test, bounded
@@ -204,7 +204,16 @@ def test_an_authority_is_a_context_that_trusts_the_certificates_it_holds(tmp_pat
     assert server is not None
 
 
-@pytest.mark.parametrize("pem", [b"", b"not a certificate", b"\xff\xfe"])
+@pytest.mark.parametrize(
+    "pem",
+    [
+        b"",
+        b"not a certificate",
+        b"\xff\xfe",
+        b"-----BEGIN CERTIFICATE-----\nbm90\n-----END CERTIFICATE-----\n",
+        b"-----BEGIN CERTIFICATE-----\n\xff\n-----END CERTIFICATE-----\n",
+    ],
+)
 def test_an_authority_that_holds_no_certificate_is_unusable(pem: bytes) -> None:
     with pytest.raises(AuthorityUnusableError):
         authority_context(pem)
@@ -269,6 +278,7 @@ async def test_the_authority_is_read_again_every_thirty_seconds_and_a_changed_on
     clock.advance(29.5)
     assert clock.asleep(waits.AUTHORITY_RELOAD) == 1
     clock.advance(0.5)
+    assert clock.asleep(waits.AUTHORITY_RELOAD) == 0
     await clock.until_asleep(waits.AUTHORITY_RELOAD)
     assert len(authority.trusted) == 1
     authority.contents = second
@@ -313,3 +323,41 @@ async def test_closing_a_reloader_ends_its_wait(tmp_path: Path) -> None:
     await clock.until_asleep(waits.AUTHORITY_RELOAD)
     await reloader.aclose()
     assert clock.asleep(waits.AUTHORITY_RELOAD) == 0
+
+
+@async_test
+async def test_a_pool_that_never_dialed_closes_and_refuses_what_comes_after() -> None:
+    async with ScriptedPeer.listen() as peer:
+        dials = Dials(peer)
+        pool = pool_of(peer, dials)
+        await pool.aclose()
+        with pytest.raises(ConnectFailed, match="closed"):
+            await pool.fresh()
+        assert dials.targets == []
+
+
+@async_test
+async def test_a_wait_for_requests_that_are_not_there_yet_returns_when_they_arrive() -> None:
+    async with ScriptedPeer.listen() as peer:
+        dials = Dials(peer)
+        dials.gate = asyncio.Event()
+        pool = pool_of(peer, dials)
+        counting = asyncio.ensure_future(pool.until_waiting(2))
+        assert not counting.done()
+        first = asyncio.ensure_future(pool.connection())
+        second = asyncio.ensure_future(pool.connection())
+        await bounded("two requests to wait", counting)
+        dials.gate.set()
+        await bounded("the first", first)
+        await bounded("the second", second)
+        await pool.aclose()
+
+
+@async_test
+async def test_the_authority_file_of_the_filesystem_is_read_by_default(tmp_path: Path) -> None:
+    (tmp_path / "ca.pem").write_bytes(pem_of(tmp_path / "a"))
+    clock = ManualTime()
+    trusted: list[ssl.SSLContext] = []
+    reloader = await AuthorityReloader.start(tmp_path / "ca.pem", Time(clock), trust=trusted.append)
+    assert len(trusted) == 1
+    await reloader.aclose()
