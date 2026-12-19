@@ -2,7 +2,7 @@ import { create } from '@bufbuild/protobuf';
 
 import { withTimeout, isRpcFailed, type Gateway, type Opened } from './wire/gateway.js';
 import type { PreparedCall } from './call.js';
-import { readFrame } from './conversation.js';
+import { readFrame, type Read } from './conversation.js';
 import { cancelCall, CallHandle, leftMs } from './handle.js';
 import { durationOfMs } from './duration.js';
 import {
@@ -94,7 +94,7 @@ export class Client {
    * recognise again is submitted again, with the same key, after a break before acceptance, at most
    * {@link SUBMISSIONS} times and while the window of a minute is open; any other call is never submitted again.
    */
-  start(call: PreparedCall): Promise<Started<Attachment>> {
+  start(call: PreparedCall): Promise<Started<CallHandle>> {
     return call.keyed ? this.#startKeyed(call) : this.#submit(call.header);
   }
 
@@ -114,7 +114,7 @@ export class Client {
     } catch (error) {
       return fail(must(error, isRpcFailed).onAttach());
     }
-    return this.#joined(opened, callId);
+    return this.#joinedTo(opened, callId);
   }
 
   /** Asks Ostrel to stop the call, for every party waiting on it, and answers where it stands afterwards. */
@@ -140,32 +140,15 @@ export class Client {
     }
   }
 
-  async #submit(header: CallHeader): Promise<Started<Attachment>> {
+  async #submit(header: CallHeader): Promise<Started<CallHandle>> {
     const opened = await this.#open(header);
-    return opened.ok ? this.#joined(opened.value) : opened;
+    return opened.ok ? this.#accepted(opened.value) : opened;
   }
 
-  /** The first frame of a stream that was to join a call: the accepted call, or how the call had already ended. */
-  async #joined(opened: Opened, joining?: string): Promise<Started<Attachment>> {
+  /** The first frame of a stream, or why the stream carries none. */
+  async #first(opened: Opened): Promise<Started<Read>> {
     try {
-      const read = await readFrame(opened.stream);
-      switch (read.kind) {
-        case 'accepted':
-          return joining !== undefined && read.call.callId !== joining
-            ? fail(Interruption.protocol(ProtocolViolation.attachedAnotherCall(read.call.callId)))
-            : ok({
-                running: true,
-                handle: new CallHandle(this.#gateway, read.call, opened),
-              });
-        case 'completed':
-          return read.completion.kind === 'failed' || joining !== undefined
-            ? ok({ running: false, completion: read.completion })
-            : fail(Interruption.protocol(ProtocolViolation.completedBeforeAccepted()));
-        case 'progress':
-          return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('progress')));
-        case 'branch':
-          return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('a branch result')));
-      }
+      return ok(await readFrame(opened.stream));
     } catch (error) {
       const { ended } = must(error, isStreamEnded);
       return 'broken' in ended
@@ -174,11 +157,53 @@ export class Client {
     }
   }
 
+  /** The handle of the call a stream accepted, or how the call ended before that. */
+  async #accepted(opened: Opened): Promise<Started<CallHandle>> {
+    const first = await this.#first(opened);
+    if (!first.ok) {
+      return first;
+    }
+    const read = first.value;
+    switch (read.kind) {
+      case 'accepted':
+        return ok(new CallHandle(this.#gateway, read.call, opened));
+      case 'completed':
+        return read.completion.kind === 'failed'
+          ? { ok: false, failure: read.completion.failure }
+          : fail(Interruption.protocol(ProtocolViolation.completedBeforeAccepted()));
+      case 'progress':
+        return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('progress')));
+      case 'branch':
+        return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('a branch result')));
+    }
+  }
+
+  /** The first frame of a stream that was to join `callId`: the accepted call, or how the call had already ended. */
+  async #joinedTo(opened: Opened, callId: string): Promise<Started<Attachment>> {
+    const first = await this.#first(opened);
+    if (!first.ok) {
+      return first;
+    }
+    const read = first.value;
+    switch (read.kind) {
+      case 'accepted':
+        return read.call.callId === callId
+          ? ok({ running: true, handle: new CallHandle(this.#gateway, read.call, opened) })
+          : fail(Interruption.protocol(ProtocolViolation.attachedAnotherCall(read.call.callId)));
+      case 'completed':
+        return ok({ running: false, completion: read.completion });
+      case 'progress':
+        return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('progress')));
+      case 'branch':
+        return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('a branch result')));
+    }
+  }
+
   /** One submission, given up on opening its stream when `windowMs` is over; nothing is answered then. */
   async #submitWithin(
     header: CallHeader,
     windowMs: number | undefined,
-  ): Promise<{ answered: Started<Attachment>; generation: number | undefined } | undefined> {
+  ): Promise<{ answered: Started<CallHandle>; generation: number | undefined } | undefined> {
     let opened: Started<Opened>;
     if (windowMs === undefined) {
       opened = await this.#open(header);
@@ -193,11 +218,11 @@ export class Client {
       }
     }
     return opened.ok
-      ? { answered: await this.#joined(opened.value), generation: opened.value.generation }
+      ? { answered: await this.#accepted(opened.value), generation: opened.value.generation }
       : { answered: opened, generation: undefined };
   }
 
-  async #startKeyed(call: PreparedCall): Promise<Started<Attachment>> {
+  async #startKeyed(call: PreparedCall): Promise<Started<CallHandle>> {
     const submission = { mayHaveBeenWritten: false };
     const answered = await this.#submitKeyed(call, submission);
     return !answered.ok && submission.mayHaveBeenWritten
@@ -209,7 +234,7 @@ export class Client {
   async #submitKeyed(
     call: PreparedCall,
     submission: { mayHaveBeenWritten: boolean },
-  ): Promise<Started<Attachment>> {
+  ): Promise<Started<CallHandle>> {
     const gateway = this.#gateway;
     const { time } = gateway;
     const started = time.now();

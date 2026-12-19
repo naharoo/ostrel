@@ -1,7 +1,7 @@
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
-import { Client } from './client.js';
+import { Client, type Started } from './client.js';
 import { retryOf } from './handle.js';
 import { Interruption, ProtocolViolation } from './outcome.js';
 import { RpcFailed } from './wire/gateway.js';
@@ -101,7 +101,7 @@ async function afterWaiting(manual: ManualTime, wait: Wait, ms: number): Promise
   manual.advance(ms);
 }
 
-function failureOf(started: Awaited<ReturnType<Client['start']>>): unknown {
+function failureOf<T>(started: Started<T>): unknown {
   if (started.ok) {
     throw new Error('the call was started, though it was to fail');
   }
@@ -109,10 +109,17 @@ function failureOf(started: Awaited<ReturnType<Client['start']>>): unknown {
 }
 
 function runningOf(started: Awaited<ReturnType<Client['start']>>) {
-  if (!started.ok || !started.value.running) {
+  if (!started.ok) {
     throw new Error('the call is not running');
   }
-  return started.value.handle;
+  return started.value;
+}
+
+function attachedOf(attached: Awaited<ReturnType<Client['attach']>>) {
+  if (!attached.ok || !attached.value.running) {
+    throw new Error('the call is not running');
+  }
+  return attached.value.handle;
 }
 
 function completionOf(completion: Completion): unknown {
@@ -141,11 +148,8 @@ describe('a call that is started', () => {
     arrived.write(ended(OutcomeCode.THROTTLED, { retryAfter: { seconds: 2n } }));
     const started = await bounded('the start', starting);
     expect(started).toMatchObject({
-      ok: true,
-      value: {
-        running: false,
-        completion: { kind: 'failed', failure: { code: 'THROTTLED', retryAfterMs: 2_000 } },
-      },
+      ok: false,
+      failure: { code: 'THROTTLED', retryAfterMs: 2_000 },
     });
   });
 
@@ -810,7 +814,7 @@ describe('a call that is attached to', () => {
     });
     arrived.open();
     arrived.write(accepted({ attached: true }));
-    expect(runningOf(await bounded('the attach', attaching))).toMatchObject({
+    expect(attachedOf(await bounded('the attach', attaching))).toMatchObject({
       callId: CALL_ID,
       attached: true,
     });
