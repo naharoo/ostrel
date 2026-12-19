@@ -1,6 +1,8 @@
 import http2 from 'node:http2';
 import type { AddressInfo } from 'node:net';
 
+import type { Issued } from './certificate.js';
+
 const { constants } = http2;
 
 /** One request stream a scripted peer received. The peer decides what happens to it, and when. */
@@ -47,13 +49,13 @@ export class PeerStream {
 /** An HTTP/2 peer a test scripts: it receives streams and does what the test says to each, once the test has seen it read. */
 export class ScriptedPeer {
   readonly port: number;
-  readonly #server: http2.Http2Server;
+  readonly #server: http2.Http2Server | http2.Http2SecureServer;
   readonly #sessions: http2.ServerHttp2Session[] = [];
   readonly #received: PeerStream[] = [];
   readonly #waiting: ((stream: PeerStream) => void)[] = [];
   #taken = 0;
 
-  private constructor(server: http2.Http2Server, port: number) {
+  private constructor(server: http2.Http2Server | http2.Http2SecureServer, port: number) {
     this.#server = server;
     this.port = port;
     server.on('session', (session) => {
@@ -68,11 +70,18 @@ export class ScriptedPeer {
   }
 
   static async start(
-    options: { readonly maxConcurrentStreams?: number } = {},
+    options: { readonly maxConcurrentStreams?: number; readonly tls?: Issued } = {},
   ): Promise<ScriptedPeer> {
-    const server = http2.createServer({
-      settings: { maxConcurrentStreams: options.maxConcurrentStreams ?? 100 },
-    });
+    const settings = { maxConcurrentStreams: options.maxConcurrentStreams ?? 100 };
+    const server =
+      options.tls === undefined
+        ? http2.createServer({ settings })
+        : http2.createSecureServer({
+            settings,
+            key: options.tls.key,
+            cert: options.tls.certificate,
+            allowHTTP1: false,
+          });
     await new Promise<void>((resolve) => {
       server.listen(0, '127.0.0.1', resolve);
     });
