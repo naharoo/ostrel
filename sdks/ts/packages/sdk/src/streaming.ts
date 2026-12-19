@@ -1,5 +1,6 @@
 import { create, fromBinary, toBinary, type Message } from '@bufbuild/protobuf';
 
+import { CallSpan } from './propagation.js';
 import { prepareCall, serializerOf, type CallDeps, type PreparedCall } from './call.js';
 import { cancelCall } from './handle.js';
 import { must } from './must.js';
@@ -19,6 +20,7 @@ import { readStreamFrame, type StreamAccepted, type StreamRead } from './stream-
 import { StreamSendError } from './streams.js';
 import { isStreamEnded, type CallStream, type Ended } from './wire/call-stream.js';
 import {
+  CallHeaderSchema,
   CreditsSchema,
   HalfCloseSchema,
   InvokeClientFrameSchema,
@@ -265,18 +267,30 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
   }
 
   async #open(): Promise<StreamAccepted | undefined> {
+    const { op } = this.#init;
+    const span = CallSpan.begin(op.spec.id);
+    try {
+      return await this.#opened_(span);
+    } finally {
+      span.end();
+    }
+  }
+
+  async #opened_(span: CallSpan): Promise<StreamAccepted | undefined> {
     const { gateway, op, request, options, deps } = this.#init;
     let prepared: PreparedCall;
     try {
       prepared = prepareStreaming(op, request, options, deps);
     } catch (error) {
-      return this.#unaccepted(failedWith(must(error, isInterruption)));
+      return this.#unaccepted(failedWith(must(error, isInterruption)), span);
     }
     let opened;
     try {
-      opened = await gateway.invokeStreaming(prepared.header);
+      opened = await gateway.invokeStreaming(
+        create(CallHeaderSchema, { ...prepared.header, trace: span.trace() }),
+      );
     } catch (error) {
-      return this.#unaccepted(failedWith(must(error, isRpcFailed).beforeAccepted()));
+      return this.#unaccepted(failedWith(must(error, isRpcFailed).beforeAccepted()), span);
     }
     const { stream } = opened;
     let read: StreamRead;
@@ -284,13 +298,14 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
       read = await readStreamFrame(stream);
     } catch (error) {
       stream.abandon();
-      return this.#unaccepted(beforeAcceptance(must(error, isStreamEnded).ended));
+      return this.#unaccepted(beforeAcceptance(must(error, isStreamEnded).ended), span);
     }
     const refused = this.#refusal(read);
     if (refused !== undefined || read.kind !== 'accepted') {
       stream.abandon();
       return this.#unaccepted(
         refused ?? failedWith(Interruption.protocol(ProtocolViolation.completedBeforeAccepted())),
+        span,
       );
     }
     if (this.#end !== undefined) {
@@ -305,6 +320,7 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
       this.#credit.tryTake(prepared.header.payload.length);
       this.#nextSeq = 2;
     }
+    span.accepted(call.callId);
     void this.#pump(stream);
     return call;
   }
@@ -323,7 +339,10 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
     }
   }
 
-  #unaccepted(completion: Completion): StreamAccepted | undefined {
+  #unaccepted(completion: Completion, span: CallSpan): StreamAccepted | undefined {
+    if (completion.kind === 'failed') {
+      span.failedWith(completion.failure.code);
+    }
     this.#fail(completion);
     return undefined;
   }

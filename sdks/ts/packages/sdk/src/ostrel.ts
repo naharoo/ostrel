@@ -278,18 +278,35 @@ export class Ostrel {
     );
   }
 
+  /** Submits a broadcast inside the `ostrel.call` span of the context the caller is in, which ends once the open returns. */
   async #broadcastStarted<Req extends Message, Res extends Message, E>(
     op: Op<Req, Res, E, 'broadcast'>,
     request: Req,
     options: CallOptions | undefined,
   ): Promise<Started<AcceptedCall>> {
-    let prepared;
+    const span = CallSpan.begin(op.spec.id);
     try {
-      prepared = prepareCall(op, request, options, this.#deps);
-    } catch (error) {
-      return { ok: false, failure: Failure.interrupted(must(error, isInterruption)) };
+      let prepared;
+      try {
+        prepared = prepareCall(op, request, options, this.#deps);
+      } catch (error) {
+        const failure = Failure.interrupted(must(error, isInterruption));
+        span.failedWith(failure.code);
+        return { ok: false, failure };
+      }
+      const started = await this.#broadcasts.start({
+        ...prepared,
+        header: create(CallHeaderSchema, { ...prepared.header, trace: span.trace() }),
+      });
+      if (started.ok) {
+        span.accepted(started.value.callId);
+      } else {
+        span.failedWith(started.failure.code);
+      }
+      return started;
+    } finally {
+      span.end();
     }
-    return await this.#broadcasts.start(prepared);
   }
 
   async #started<Req extends Message, Res extends Message, E, O extends CallOptions>(
