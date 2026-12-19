@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_config::{MetadataConfig, least_message_bytes};
+use ostrel_contract_fixtures::passport_contract::{Passports, pb as passports};
 use ostrel_contract_fixtures::shipping_contract::{
     Shipments, ShipmentsDispatchError, ShipmentsHandler, ShipmentsRouteError, ShipmentsSortError,
     ShipmentsWeighError, pb as shipping,
@@ -27,7 +28,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     OutcomeCode as WireCode, TraceContext, session_server_frame,
 };
 use ostrel_sdk::{Client, Completion, Ctx, Executed, HandlerError, OutcomeCode, RejectReason};
-use ostrel_contract_fixtures::passport_contract::{Passports, pb as passports};
 use prost::Message as _;
 use tokio::sync::oneshot;
 

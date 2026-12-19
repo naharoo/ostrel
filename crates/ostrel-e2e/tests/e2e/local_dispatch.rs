@@ -1,11 +1,11 @@
 //! A call to a group one of the admitting node's own Sessions serves is handed to that Session in the step of
 //! its dispatch, and a Session that stopped taking calls is no longer handed any.
 
+use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::metrics;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_contract_fixtures::billing_contract::Invoices;
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_contracts, invoice_of, issue_call,
