@@ -130,3 +130,113 @@ with a manual clock:
 - Nothing else in the port may read a clock or sleep.
 
 `PROTOCOL.md` gives the commands. The runner itself never waits on time and is never moved by it.
+
+## The scenarios
+
+Every port passes all of them. `name`: what it pins.
+
+### caller
+
+- `a_broadcast_attach_lists_the_broadcast_capability_and_collects_every_branch`: attaching to a Broadcast opens an Attach that lists broadcast and ends with every branch of its Final
+- `a_broadcast_lists_the_broadcast_capability_and_yields_each_branch_as_it_ends`: a Broadcast opens an Invoke that also lists broadcast, yields a branch when its frame arrives, and collects every branch the Final lists
+- `a_call_carries_the_trace_context_of_its_caller_in_its_header`: the trace id, trace state and baggage of the context the caller is in reach the call header, the baggage percent-encoded
+- `a_call_made_outside_any_trace_sends_no_trace_context`: a call made where the application has no trace context and no baggage sends none
+- `a_cancel_reason_over_256_characters_is_refused_before_anything_is_sent`: a reason longer than the node keeps is refused by the SDK and nothing is written on the stream
+- `a_channel_numbers_the_items_of_each_direction_from_one`: a channel sends its items from 1 and half-closes one past the last while the items it receives are granted back one by one
+- `a_generated_key_is_the_same_on_every_submission`: a key the SDK generates for a call that needs one is made once and reused on each submission
+- `a_goaway_proves_nothing_so_an_unkeyed_call_is_not_sent_again`: a GOAWAY that ends the connection does not prove the request was not read: an unkeyed call ends UNAVAILABLE, executed UNKNOWN
+- `a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing`: when every connection the node is offered is dropped the call ends UNAVAILABLE and no frame of it reaches the node
+- `a_refused_stream_is_sent_again_on_a_connection_of_its_own_whatever_the_call`: a stream the node refuses REFUSED_STREAM proves the request was never read, so any call is sent once more on a new connection
+- `a_request_stream_lists_only_streams_leaves_its_grant_to_the_policy_and_grants_credit_back_per_item_taken`: a request-stream lists only streams, leaves its initial grants at zero for the policy window, and grants one item and its bytes back when the consumer takes an item
+- `a_second_unauthenticated_reaches_the_caller`: an UNAUTHENTICATED answer after a renewal is not retried: the caller gets a rejection
+- `a_send_without_credit_writes_nothing_and_fails_when_the_call_ends`: an item beyond the grant of Accepted is not written, and the send fails once the call ends
+- `a_sender_dropped_unclosed_cancels_the_call`: an item sender dropped before it was closed writes a cancel on the stream
+- `a_state_the_sdk_does_not_know_is_a_protocol_violation_and_never_a_value`: a status with a state number this SDK does not know is refused as a protocol violation
+- `a_stream_request_numbers_its_items_from_one_waits_for_credit_and_half_closes_one_past_the_last`: a stream-request sends items 1 and 2 against a grant of two, the third only once credits arrive, and half-closes at 4
+- `a_stream_request_that_sent_no_item_half_closes_at_one`: a stream-request closed before any item half-closes at sequence 1
+- `a_stream_that_breaks_ends_stream_interrupted_and_is_never_started_again`: a streaming call whose stream closes with UNAVAILABLE ends STREAM_INTERRUPTED and the SDK opens neither Invoke nor Attach again
+- `a_stream_that_is_silent_for_three_intervals_before_accepted_ends_the_keyed_call_and_is_not_sent_again`: a keyed call whose stream the node answered with keepalives only is ended UNAVAILABLE with the execution unknown once three intervals of the default pass in silence, and is not submitted again
+- `a_token_endpoint_that_answers_nothing_is_given_up_after_the_bound_of_a_request`: an unanswered token request is bounded by its own wait and ends the connect with an error
+- `a_token_response_without_expires_in_is_malformed`: a token response that does not say how long the token lives is refused
+- `an_accepted_that_marks_the_call_deprecated_reaches_the_caller`: Accepted.deprecated is surfaced on the handle of the call
+- `an_attach_carries_the_trace_context_of_its_caller_in_its_header`: the trace id of the context the caller is in reaches the header of an Attach
+- `an_sdk_the_node_does_not_support_ends_rejected_sdk_unsupported_and_is_not_sent_again`: a call the node refuses REJECTED/SDK_UNSUPPORTED ends so, executed NO, and is not submitted again
+- `attach_names_the_call_and_the_op_it_expects`: an attach by call id sends the call id and the op the caller expects, which a node refuses another op for
+- `attach_refused_for_another_op_surfaces_the_conflict`: a node that refuses an attach naming another op says IDEMPOTENCY_CONFLICT with ATTACH_OP_MISMATCH, executed NO, and the caller reads it as it is
+- `attach_without_an_op_names_none`: an attach that expects no op sends no expected op
+- `call_is_accepted_and_answered`: a request-response call opens an Invoke with the SDK identity, the token and the capabilities of a caller, and ends with the response of the Final frame
+- `cancel_by_call_id_is_the_cancel_rpc_with_the_reason`: cancelling a call by its id sends the Cancel rpc with the call id and the reason, and returns the status it answers
+- `cancel_by_key_is_the_cancel_rpc_with_the_key_selector`: cancelling by op and key sends the Cancel rpc with the key selector
+- `cancel_of_a_handle_is_the_cancel_rpc_while_the_stream_stays_open`: cancelling the handle of a running call sends the Cancel rpc and leaves the call stream to carry the outcome
+- `detach_gives_the_node_five_seconds_to_close_the_stream`: a detach whose stream the node does not close returns once the grace has passed
+- `detach_writes_a_detach_frame_and_ends_when_the_stream_closes`: detaching writes a Detach frame and returns once the node closed the stream
+- `moved_before_accepted_ends_an_unkeyed_call_unavailable`: a Moved before Accepted of a call that is not keyed is not followed by a submission
+- `moved_before_accepted_is_a_break_for_a_keyed_call`: a Moved before Accepted is read as a break and a keyed call is submitted again
+- `progress_frames_reach_the_observer_of_a_result`: a Progress frame reaches the observer given with the result
+- `reattach_after_a_break_after_accepted`: a stream that breaks after Accepted is re-attached by the call id with the time left to the original deadline, and the call ends with what the attachment says
+- `reattach_after_moved_after_accepted`: a Moved after Accepted ends the stream and the call is re-attached by its id
+- `reattach_backs_off_and_the_window_is_not_reset_while_one_result_waits`: each re-attach waits within a window that doubles with every break, and a re-attach that was accepted does not reset it
+- `reattach_out_of_time_ends_deadline_exceeded_with_the_execution_unknown`: a call that cannot be re-attached before its deadline ends DEADLINE_EXCEEDED, executed UNKNOWN
+- `reattach_refused_not_found_ends_unavailable_with_the_execution_unknown`: an attachment the node refuses as NOT_FOUND ends the call UNAVAILABLE, executed UNKNOWN
+- `resubmission_of_a_call_keyed_by_its_request_sends_no_key_header`: a call whose key is a field of the request is submitted again without a key in the header
+- `resubmission_of_a_call_with_a_key_the_contract_does_not_deduplicate_on_is_none`: naming a key does not make a call keyed: a break before Accepted ends it UNAVAILABLE, executed UNKNOWN
+- `resubmission_of_a_call_with_no_key_is_none`: a call without a key is never submitted again
+- `resubmission_of_a_keyed_call_after_a_break_before_accepted`: a call the contract marks as keyed is submitted again with the same key and client request id when its stream breaks before Accepted
+- `resubmission_stops_after_four_submissions`: a keyed call whose stream breaks before Accepted four times ends UNAVAILABLE with the execution UNKNOWN and is not submitted a fifth time
+- `status_asks_for_the_call_and_reads_its_state`: a status read sends the call id and whether the result is wanted and returns the state the node answers
+- `the_first_item_of_the_header_is_item_one_and_spends_credit`: an item carried by the call header is item 1, the next sent is 2, and the half-close is 4 after the third
+- `three_missed_keepalives_break_the_stream_and_the_call_is_re_attached`: a stream that is silent for three keepalive intervals is broken and the call is attached again
+- `token_by_federation_posts_the_assertion_the_platform_projected`: a federated client posts the assertion it reads from its file
+- `token_by_private_key_jwt_signs_a_fresh_assertion_naming_the_token_endpoint`: a private_key_jwt client posts a signed assertion and its client id
+- `token_is_renewed_at_two_thirds_of_its_lifetime`: a token that lives 300 seconds is used until 200 seconds have passed and renewed before the next call after that
+- `unauthenticated_renews_the_token_once_and_starts_the_call_again`: an UNAUTHENTICATED answer to a start renews the token once and the start is sent again with the new one
+
+### responder
+
+- `a_cancel_invocation_stops_the_handler_with_the_reason_and_the_result_is_a_cancel_ack`: CancelInvocation stops the handler as requested with its reason, and the result it returns is a cancel ack
+- `a_cancelled_error_returned_with_nothing_asking_for_it_is_sent_as_it_is`: a handler that returns the cancelled error when nothing stopped it has it reported as a cancel ack at once
+- `a_channel_handler_writes_its_own_items_and_ends_when_the_caller_half_closes`: a channel numbers the items the handler sends from one and ends with its result after the caller's half-close
+- `a_deadline_that_only_the_responder_noticed_holds_the_cancel_until_the_node_asks`: when time_left passes the handler is stopped for its deadline, the cancelled error it returns is not sent, and the attempt stays in flight listed by the heartbeat until the node asks it to stop
+- `a_declared_error_is_reported_as_an_app_error_with_its_retryable_flag`: a handler that answers with a declared error has it written as an AppError with its type, payload and retryable flag
+- `a_drained_the_responder_never_asked_for_is_a_violation`: Drained on a Session that was not asked to drain ends the responder
+- `a_goaway_makes_the_responder_reconnect_after_the_wait_it_names_and_resume`: after GoAway{reconnect_after: 2s} the responder opens no Session until the clock reaches that wait, then resumes the Session it had
+- `a_half_close_that_is_not_one_past_the_last_item_is_refused_to_the_handler`: a half-close whose sequence is not the one after the last item the node sent stops the handler's reading with an error
+- `a_handler_sees_the_call_the_node_describes_and_a_64_bit_attribute_exactly`: the context of a handler carries the call id, key, types, declared errors, tenant, identities with typed attributes, metadata, forwarded token and the trace of the invocation
+- `a_handler_that_outlives_the_drain_timeout_is_failed_drain_timeout`: after the drain timeout the running handler is stopped and its attempt reported RESPONDER_FAILED/DRAIN_TIMEOUT, then the registration is given up
+- `a_heartbeat_ack_that_asks_for_a_cancel_stops_the_handler_as_requested`: a HeartbeatAck that lists the attempt CANCEL_REQUESTED stops its handler with the reason it gives
+- `a_heartbeat_ack_that_says_gone_stops_the_handler_drops_its_result_and_frees_its_credit`: an attempt the node reports GONE is stopped as gone, no result is sent for it and its credit is granted again
+- `a_held_cancellation_is_dropped_when_the_node_says_the_attempt_is_gone`: a cancellation held for a deadline only the responder noticed is dropped, with no result, when the node reports the attempt GONE
+- `a_node_that_does_not_list_resume_gets_a_new_registration_and_the_result_it_never_acknowledged`: without the resume capability the next Hello carries no resume and a Register again, and a result the node never accepted is sent again once the registration is answered
+- `a_progress_report_over_one_hundred_percent_is_dropped`: a report the node would refuse is not written: the next frame of the attempt is its result
+- `a_progress_report_rides_on_a_heartbeat_when_the_node_lists_progress`: ctx.progress is written as a heartbeat that carries only the report, and the result follows
+- `a_registration_the_node_refuses_ends_the_responder_with_the_refusal`: a RegisterFailed ends the responder: ready and the run fail with the node's refusal
+- `a_request_stream_handler_sends_items_from_one_against_its_credits_and_ends_with_an_empty_result`: a request-stream sends items 1 and 2 against the grant of two, item 3 once the node grants more, writes no half-close and ends with an empty result
+- `a_result_is_kept_until_it_is_accepted_and_its_credit_is_granted_again_after`: a result is sent once, the attempt stays listed by the heartbeat until the node accepts it, and then the freed credit is granted
+- `a_result_the_node_asks_for_again_is_sent_after_a_backoff_that_doubles_and_not_at_once`: ResultAck{retry} makes the responder wait for sdk-session-result-retry before it sends the result again, 100 ms and then 200 ms, and a result the node finally accepts is never sent again
+- `a_result_the_node_refuses_for_good_is_dropped_and_its_credit_granted_again`: ResultAck with accepted false and no retry ends the attempt: the credit is granted again and the heartbeat lists nothing
+- `a_resumed_session_names_what_runs_keeps_the_unary_handler_and_holds_no_credit_of_the_old_one`: after the connection drops the Hello resumes the previous Session with its registrations and in-flight attempts, the running unary handler keeps running and its result goes out on the new Session, and the grant counts no credit held
+- `a_second_welcome_is_a_violation`: a Welcome after the first ends the responder
+- `a_session_lists_drain_ack_progress_resume_and_streams`: the Session rpc and its Hello list the capabilities of a responder, and the rpc carries the token
+- `a_session_opens_with_hello_then_register_then_a_grant_of_the_capacity`: the first frame is Hello, a Register carries the group, ops and capacity, and Registered is answered with a grant of the capacity
+- `a_session_the_node_refuses_for_good_ends_the_responder_and_is_not_opened_again`: a status the node ends the Session with that no other attempt would change ends the responder, and no second Session is opened
+- `a_session_whose_first_frame_is_not_a_welcome_ends_the_responder`: anything but a Welcome as the first frame of the node ends the responder
+- `a_shutdown_drains_waits_for_drained_runs_what_arrives_before_it_and_grants_nothing`: shutdown writes Drain, an invocation that arrives before Drained still runs, no credit is granted, and Deregister follows Drained
+- `a_stream_request_handler_grants_credit_back_for_each_item_it_takes_and_answers_when_the_caller_half_closes`: a stream-request grants one item and its bytes back for each item the handler takes, and answers with its result after the half-close one past the last item
+- `a_stream_the_node_ends_stops_the_streaming_handler_and_is_answered_with_a_cancel_ack`: StreamEnd stops the handler reading the caller's items, with the outcome the node gave, and the attempt ends with a cancel ack
+- `a_streaming_handler_is_stopped_and_forgotten_when_the_session_is_lost`: when the connection drops, a streaming handler is stopped as session lost and its attempt is neither resumed nor reported
+- `a_token_the_client_renewed_is_pushed_to_the_session_with_reauth`: once the client token is renewed the next heartbeat tick sends ReAuth with it, and ReAuthOk is read
+- `a_traceparent_that_is_not_valid_starts_a_new_trace_and_the_attempt_still_runs`: an invocation whose traceparent is not a valid version 00 one is served, and the handler is in no trace
+- `a_welcome_that_lists_an_attempt_as_gone_stops_its_handler_and_never_sends_its_result`: an attempt Welcome.gone names is stopped as gone, its result is never sent and its credit is granted again
+- `a_welcome_that_marks_the_sdk_deprecated_still_registers_and_serves`: a Welcome with sdk_status DEPRECATED changes nothing the responder does
+- `an_error_the_op_does_not_declare_is_reported_with_the_fixed_text_and_never_the_handlers`: an undeclared failure and a panic are reported RESPONDER_FAILED with the runtime's own detail, and nothing the handler knew reaches a frame
+- `an_invocation_is_charged_to_the_registration_it_names`: one op served by two registrations: each is registered and granted its own capacity, and an attempt claimed through the second frees the credit of the second
+- `an_invocation_that_names_a_registration_the_responder_does_not_hold_fails_that_attempt_only`: an unknown reg_id fails that attempt RESPONDER_FAILED and the Session goes on serving what the node sends next
+- `an_invocation_the_node_sends_without_a_credit_ends_the_responder_with_a_violation`: an invocation beyond what the responder granted is a violation of the node and ends the responder
+- `an_item_beyond_the_most_items_the_op_allows_is_refused_before_it_is_written`: after max_items items the next one is not written: items 1 and 2 are sent, the third send fails and the attempt ends cancelled
+- `an_item_over_the_largest_the_op_allows_is_refused_before_it_is_written`: an item over max_item_bytes is not written: the handler's send fails and the attempt ends cancelled
+- `progress_is_not_written_to_a_node_that_does_not_list_it`: a node that lists no progress is sent none: the next frame of the attempt is its result
+- `the_credits_granted_are_the_capacity_less_what_runs_and_what_the_node_holds`: with a capacity of three and two attempts running the next grant is the one credit the capacity leaves, written when an attempt is accepted
+- `the_first_item_a_stream_request_carries_in_its_invocation_is_item_one`: a payload on the invocation of a stream-request is item 1, so the next item is 2 and the half-close is 3
+- `the_heartbeat_comes_every_interval_and_lists_what_runs`: a heartbeat is written each time the heartbeat interval passes on the clock and lists every attempt not yet accepted
+- `the_hello_and_the_header_of_a_session_name_the_same_sdk_and_version`: the ostrel-sdk header of the Session rpc and the Hello name the same SDK and the same version
+- `without_drain_ack_a_shutdown_deregisters_at_once`: a node that does not list drain_ack is never waited for: Drain, then Deregister when nothing runs
