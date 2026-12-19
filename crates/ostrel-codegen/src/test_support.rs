@@ -11,7 +11,7 @@ use protox::file::{
 use crate::contract::Contract;
 use crate::parameters::RustStubParameters;
 use crate::request::Request;
-use crate::rust::GeneratedFile;
+use crate::generated::GeneratedFile;
 
 pub(crate) const ORDERS_FILE: &str = "acme/orders/v1/orders.proto";
 pub(crate) const PARAMETER: &str = "lang=rust,rust_messages_path=crate::pb";

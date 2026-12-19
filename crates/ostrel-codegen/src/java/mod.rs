@@ -12,7 +12,7 @@ use crate::base64;
 use crate::contract::{
     Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service, Shape,
 };
-pub use crate::generated::GeneratedFile;
+use crate::generated::{GeneratedFile, REQUIRED_RUNTIME};
 use crate::keywords::{JAVA, JAVA_OBJECT_MEMBERS};
 use crate::naming::{NameError, Scope, check_variants};
 use crate::parameters::{JavaStubParameters, Language};
@@ -27,10 +27,6 @@ pub enum JavaStubError {
     #[error(transparent)]
     Name(#[from] NameError),
 }
-
-/// The versions of the runtime a stub is generated for: this release and every later one that cannot
-/// change the gateway protocol, which semver's caret already means.
-const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 
 /// The package of the runtime every stub imports from.
 const SDK_PACKAGE: &str = "io.github.naharoo.ostrel.sdk";

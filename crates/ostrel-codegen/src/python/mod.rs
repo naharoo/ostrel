@@ -11,7 +11,7 @@ use crate::base64;
 use crate::contract::{
     Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service, Shape,
 };
-pub use crate::generated::GeneratedFile;
+use crate::generated::{GeneratedFile, REQUIRED_RUNTIME};
 use crate::keywords::PYTHON;
 use crate::naming::{NameError, Scope, check_variants};
 use crate::parameters::{Language, PythonStubParameters};
@@ -22,10 +22,6 @@ pub enum PythonStubError {
     #[error(transparent)]
     Name(#[from] NameError),
 }
-
-/// The versions of the runtime a stub is generated for: this release and every later one that cannot
-/// change the gateway protocol, which semver's caret already means.
-const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 
 /// What a module of a stub declares besides what it generates per service, and the builtin the generated
 /// code names unqualified.

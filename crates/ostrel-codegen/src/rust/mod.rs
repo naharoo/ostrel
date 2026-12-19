@@ -13,7 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use crate::contract::{Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service};
 use crate::parameters::{MessagesPath, RustStubParameters};
 
-pub use crate::generated::GeneratedFile;
+use crate::generated::{GeneratedFile, REQUIRED_RUNTIME};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RustStubError {
@@ -40,10 +40,6 @@ pub enum RustStubError {
 
 /// The widest line the emitter writes before it wraps, as `rustfmt` counts it.
 const WIDTH: usize = 100;
-
-/// The versions of the runtime a stub is generated for: this release and every later one that cannot
-/// change the gateway protocol, which semver's caret already means.
-const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 
 /// The method of a handler trait that turns an implementor into the handlers `Client::serve` runs, which no
 /// op may be named like.

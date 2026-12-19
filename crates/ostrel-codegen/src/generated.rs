@@ -1,5 +1,9 @@
 //! One file of the plugin's response, whichever language it is written in.
 
+/// The versions of the runtime a stub is generated for: this release and every later one that cannot
+/// change the gateway protocol, which semver's caret already means.
+pub(crate) const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
+
 /// One file of the plugin's response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedFile {
