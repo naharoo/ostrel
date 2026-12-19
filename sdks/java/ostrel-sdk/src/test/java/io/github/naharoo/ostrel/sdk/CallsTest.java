@@ -270,6 +270,24 @@ class CallsTest {
   }
 
   @Test
+  void
+      aConnectionNoNodeAnsweredOnIsAbandonedOnceByTheAttemptAndNotAgainBeforeTheCallIsSubmittedAgain() {
+    Asking<Conversation> silent = ScriptedRpcs.held(1);
+    rpcs.willInvoke(silent).willInvoke(over(accepted(), 2));
+    CompletableFuture<Started> starting = starting(keyed());
+    rpcs.awaitInvokes(1);
+    silent.connected().complete(null);
+    clock.awaitPending(Gateway.RPC_ATTEMPT, at(Duration.ofSeconds(10)));
+    clock.advance(Duration.ofSeconds(10));
+    clock.awaitPending(BACKOFF, at(Duration.ofMillis(10_100)));
+    clock.advance(Duration.ofMillis(100));
+
+    assertInstanceOf(Started.Running.class, Background.await(starting));
+
+    assertEquals(List.of(Optional.of(new Generation(1))), rpcs.abandoned());
+  }
+
+  @Test
   void aKeyedCallIsSubmittedFourTimesInAllWithAGrowingWaitBetweenThem() {
     for (long generation = 1; generation <= 5; generation++) {
       rpcs.willInvoke(over(broken(), generation));
@@ -699,6 +717,35 @@ class CallsTest {
     assertInstanceOf(Completion.Response.class, Background.await(result));
   }
 
+  @Test
+  void aKeepaliveIntervalBelowASecondIsReadAsASecondSoTheSilenceBoundIsThreeSeconds() {
+    ScriptedConversation stream =
+        ScriptedConversation.open().push(Frames.acceptedEvery(Duration.ofMillis(100)));
+    Started.Running running = accept(stream);
+    CompletableFuture<Completion> result =
+        Background.run(() -> running.running().result(report -> {}));
+
+    clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(Duration.ofSeconds(3)));
+    clock.advance(Duration.ofMillis(2_999));
+
+    assertEquals(List.of(at(Duration.ofSeconds(3))), clock.pending(CallStream.KEEPALIVE_SILENCE));
+    assertFalse(result.isDone());
+    stream.end(CLOSED);
+  }
+
+  @Test
+  void aKeepaliveIntervalAboveAnHourIsReadAsAnHourSoTheSilenceBoundIsThreeHours() {
+    ScriptedConversation stream =
+        ScriptedConversation.open().push(Frames.acceptedEvery(Duration.ofHours(5)));
+    Started.Running running = accept(stream);
+    CompletableFuture<Completion> result =
+        Background.run(() -> running.running().result(report -> {}));
+
+    clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(Duration.ofHours(3)));
+    assertFalse(result.isDone());
+    stream.end(CLOSED);
+  }
+
   // ------------------------------------------------------------------ what the stream says
 
   @Test
@@ -774,6 +821,28 @@ class CallsTest {
     running.running().detach();
 
     assertEquals(1, stream.detaches());
+  }
+
+  @Test
+  void aDetachOfAStreamTheNodeDoesNotCloseReturnsOnceTheGraceHasPassedAndLetsGoOfTheStream() {
+    ScriptedConversation stream = new ScriptedConversation(false).push(Frames.accepted());
+    Started.Running running = accept(stream);
+
+    CompletableFuture<Void> detaching =
+        Background.run(() -> {
+          running.running().detach();
+          return null;
+        });
+    clock.awaitPending(CallStream.DETACH_GRACE, at(Duration.ofSeconds(5)));
+    clock.advance(Duration.ofMillis(4_999));
+
+    assertFalse(detaching.isDone());
+    assertEquals(List.of(at(Duration.ofSeconds(5))), clock.pending(CallStream.DETACH_GRACE));
+    assertEquals(0, stream.closes());
+    clock.advance(Duration.ofMillis(1));
+    Background.await(detaching);
+    assertEquals(1, stream.detaches());
+    assertEquals(1, stream.closes());
   }
 
   @Test
