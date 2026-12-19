@@ -1119,12 +1119,13 @@ const LINKED_BY_THE_NODE: [&str; 13] = [
 
 /// The crates the binary does not link: the HTTP edge the node does not serve yet, the client SDK, the benchmark harness and the
 /// test crates. They are scanned all the same, except the end-to-end harness and the testkit, which bind on purpose.
-const NOT_LINKED_BY_THE_NODE: [&str; 6] = [
+const NOT_LINKED_BY_THE_NODE: [&str; 7] = [
     "ostrel-bench",
     "ostrel-contract-fixtures",
     "ostrel-edge-http",
     "ostrel-e2e",
     "ostrel-sdk",
+    "ostrel-sdk-conformance",
     "ostrel-testkit",
 ];
 
@@ -1143,6 +1144,7 @@ fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
         if is_test_code(relative)
             || relative.starts_with("ostrel-e2e/")
             || relative.starts_with("ostrel-testkit/")
+            || relative.starts_with("ostrel-sdk-conformance/")
         {
             continue;
         }
@@ -1216,6 +1218,7 @@ fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
         file("ostrel-core/src/lib_test.rs", "TcpListener::bind(x)"),
         file("ostrel-e2e/src/proxy.rs", "TcpListener::bind(x)"),
         file("ostrel-testkit/src/collector.rs", "TcpListener::bind(x)"),
+        file("ostrel-sdk-conformance/src/node.rs", "TcpListener::bind(x)"),
     ];
 
     assert_eq!(

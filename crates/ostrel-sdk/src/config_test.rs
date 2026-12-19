@@ -717,6 +717,16 @@ fn an_auth_method_reads_back_the_name_it_was_named_by() -> Result<(), UnknownAut
 }
 
 #[test]
+fn an_unknown_auth_method_names_every_method_there_is() {
+    let error = "mtls".parse::<AuthMethod>().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "is `mtls`, which is no client authentication method; use `federation`, `client_secret` or `private_key_jwt`"
+    );
+}
+
+#[test]
 fn a_client_id_of_the_environment_that_is_no_client_id_is_rejected() {
     let environment = FakeEnvironment::default()
         .with("OSTREL_ENDPOINT", "http://ostrel.ostrel.svc:7700")

@@ -1,0 +1,27 @@
+name: reattach_of_a_call_the_node_no_longer_has_ends_rejected_not_found
+summary: "a re-attach of a call whose record is gone is answered by a Final REJECTED/NOT_FOUND, which ends the call as it says, and is not tried again"
+covers: [reattach]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: jitter, with: {draw: 0}}
+  - command: {cmd: start, as: st_h1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello, handle: h1}}
+  - accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create}}}
+  - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
+  - completes: {command: st_h1, result: {started: {call_id: c_01950000-0000-7000-8000-000000000001}}}
+  - command: {cmd: advance, with: {ms: 10000}}
+  - command: {cmd: result, as: r1, wait: false, with: {handle: h1}}
+  - finish: {stream: s1, status: UNAVAILABLE}
+  - accept: {rpc: Attach, as: a1}
+  - expect: {from: a1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$eq: 20s}}}}
+  - send: {to: a1, frame: {final: {outcome: {code: REJECTED, executed: 'NO', reject_reason: NOT_FOUND}}}}
+  - finish: {stream: a1}
+  - label: ended
+    completes: {command: r1, result: {completion: {failed: {code: REJECTED, executed: 'NO', reject_reason: NOT_FOUND}}}}

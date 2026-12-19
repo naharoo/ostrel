@@ -1,0 +1,12 @@
+name: a_token_response_without_expires_in_is_malformed
+summary: "a token response that does not say how long the token lives is refused"
+covers: [token, malformed]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer}}
+  - completes: {command: conn, error: {kind: connect}}
