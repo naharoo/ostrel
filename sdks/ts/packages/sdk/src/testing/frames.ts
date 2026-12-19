@@ -13,7 +13,10 @@ import {
 
 export const CALL_ID = 'c_01890a5d-ac96-774b-bcce-b302099a8057';
 
-export function encodeOf<T extends Message>(schema: GenMessage<T>, init: MessageInitShape<GenMessage<T>>): Uint8Array {
+export function encodeOf<T extends Message>(
+  schema: GenMessage<T>,
+  init: MessageInitShape<GenMessage<T>>,
+): Uint8Array {
   return toBinary(schema, create(schema, init));
 }
 
@@ -43,7 +46,12 @@ export function accepted(options: AcceptedOptions = {}): Uint8Array {
         attached: options.attached ?? false,
         ...(keepalive === undefined
           ? {}
-          : { keepaliveInterval: { seconds: BigInt(Math.floor(keepalive / 1000)), nanos: (keepalive % 1000) * 1_000_000 } }),
+          : {
+              keepaliveInterval: {
+                seconds: BigInt(Math.floor(keepalive / 1000)),
+                nanos: (keepalive % 1000) * 1_000_000,
+              },
+            }),
       },
     },
   });
@@ -61,12 +69,18 @@ export function completed(payload: Uint8Array): Uint8Array {
   return serverFrame({
     frame: {
       case: 'final',
-      value: { payload, outcome: create(OutcomeSchema, { code: OutcomeCode.OK, executed: Executed.YES }) },
+      value: {
+        payload,
+        outcome: create(OutcomeSchema, { code: OutcomeCode.OK, executed: Executed.YES }),
+      },
     },
   });
 }
 
-export function ended(code: OutcomeCode, outcome: MessageInitShape<typeof OutcomeSchema> = {}): Uint8Array {
+export function ended(
+  code: OutcomeCode,
+  outcome: MessageInitShape<typeof OutcomeSchema> = {},
+): Uint8Array {
   return serverFrame({
     frame: { case: 'final', value: { outcome: create(OutcomeSchema, { code, ...outcome }) } },
   });

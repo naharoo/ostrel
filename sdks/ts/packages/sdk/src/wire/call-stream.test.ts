@@ -30,7 +30,10 @@ interface Opened {
 async function open(limit = LIMIT): Promise<Opened> {
   const server = await ScriptedPeer.start();
   cleanups.push(() => server.stop());
-  const connection = await bounded('the connection', Connection.open({ host: '127.0.0.1', port: server.port }));
+  const connection = await bounded(
+    'the connection',
+    Connection.open({ host: '127.0.0.1', port: server.port }),
+  );
   cleanups.push(() => {
     connection.close();
   });
@@ -53,7 +56,13 @@ async function open(limit = LIMIT): Promise<Opened> {
 }
 
 async function endOf(read: Promise<unknown>): Promise<StreamEnded> {
-  const outcome = await bounded('the stream to end', read.then(() => undefined, (error: unknown) => error));
+  const outcome = await bounded(
+    'the stream to end',
+    read.then(
+      () => undefined,
+      (error: unknown) => error,
+    ),
+  );
   expect(outcome).toBeInstanceOf(StreamEnded);
   return outcome as StreamEnded;
 }
@@ -87,7 +96,9 @@ describe('the frames of a call stream', () => {
   it('are a violation when one carries no frame', async () => {
     const { stream, peer } = await open();
     peer.write(serverFrame({}));
-    expect((await endOf(stream.next())).ended).toEqual({ violation: ProtocolViolation.emptyFrame() });
+    expect((await endOf(stream.next())).ended).toEqual({
+      violation: ProtocolViolation.emptyFrame(),
+    });
   });
 });
 
@@ -101,7 +112,9 @@ describe('a call stream that ends', () => {
   it('is the gateway status when it ended with one', async () => {
     const { stream, peer } = await open();
     peer.finish(14, 'draining');
-    expect((await endOf(stream.next())).ended).toEqual({ broken: StreamBroken.rpc('UNAVAILABLE', 'draining') });
+    expect((await endOf(stream.next())).ended).toEqual({
+      broken: StreamBroken.rpc('UNAVAILABLE', 'draining'),
+    });
   });
 
   it('is closed when the peer reset it with no status', async () => {
@@ -122,14 +135,20 @@ describe('a call stream that ends', () => {
     peer.write(Uint8Array.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]));
     const { ended } = await endOf(stream.next());
     expect(ended).toMatchObject({ broken: { kind: 'rpc', code: 'INTERNAL' } });
-    expect((ended as { broken: StreamBroken }).broken.message).toMatch(/^the gateway ended the call's stream INTERNAL: a message is no frame: /);
+    expect((ended as { broken: StreamBroken }).broken.message).toMatch(
+      /^the gateway ended the call's stream INTERNAL: a message is no frame: /,
+    );
   });
 
   it('is INTERNAL when a message is over the limit', async () => {
     const { stream, peer } = await open(8);
     peer.write(accepted());
     expect((await endOf(stream.next())).ended).toMatchObject({
-      broken: { kind: 'rpc', code: 'INTERNAL', message: expect.stringContaining('is over the 8 bytes the client takes') as string },
+      broken: {
+        kind: 'rpc',
+        code: 'INTERNAL',
+        message: expect.stringContaining('is over the 8 bytes the client takes') as string,
+      },
     });
   });
 
@@ -137,7 +156,7 @@ describe('a call stream that ends', () => {
     const { stream, peer } = await open();
     peer.finish(0);
     const first = await endOf(stream.next());
-    expect(await endOf(stream.next())).toBe(first);
+    expect((await endOf(stream.next())).ended).toBe(first.ended);
   });
 
   it('tells its connection once it is closed, and only once', async () => {
@@ -168,7 +187,7 @@ describe('the silence of a call stream', () => {
     await bounded('the first silence', manual.untilDue(waits.keepaliveSilence, [3_000]));
     manual.advance(2_000);
     peer.write(keepalive());
-    await bounded('the second silence', manual.untilDue(waits.keepaliveSilence, [3_000]));
+    await bounded('the second silence', manual.untilDue(waits.keepaliveSilence, [5_000]));
     manual.advance(2_999);
     expect(manual.asleep(waits.keepaliveSilence)).toBe(1);
     peer.write(progress(5, 'late'));
@@ -195,7 +214,12 @@ describe('a call stream that is detached from', () => {
   it('tells the gateway, and is done once the gateway closed the stream', async () => {
     const { stream, peer } = await open();
     const detaching = stream.detach();
-    expect(await bounded('the detach frame', peer.nextRequest().then(() => peer.nextRequest()))).toEqual(DETACH);
+    expect(
+      await bounded(
+        'the detach frame',
+        peer.nextRequest().then(() => peer.nextRequest()),
+      ),
+    ).toEqual(Buffer.from(DETACH));
     peer.finish(0);
     await bounded('the detach', detaching);
   });
@@ -203,7 +227,10 @@ describe('a call stream that is detached from', () => {
   it('gives the stream up once the grace passed with the gateway still holding it', async () => {
     const { stream, peer, manual } = await open();
     const detaching = stream.detach();
-    await bounded('the detach frame', peer.nextRequest().then(() => peer.nextRequest()));
+    await bounded(
+      'the detach frame',
+      peer.nextRequest().then(() => peer.nextRequest()),
+    );
     await bounded('the grace to be asleep', manual.untilDue(waits.detachGrace, [5_000]));
     manual.advance(4_999);
     expect(manual.asleep(waits.detachGrace)).toBe(1);

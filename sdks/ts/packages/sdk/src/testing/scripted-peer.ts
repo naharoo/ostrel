@@ -57,7 +57,10 @@ export class PeerStream {
 
   /** Answers the headers of a response whose messages and status follow. */
   open(): void {
-    this.#raw.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+    this.#raw.respond(
+      { ':status': 200, 'content-type': 'application/grpc' },
+      { waitForTrailers: true },
+    );
   }
 
   write(message: Uint8Array): void {

@@ -27,6 +27,13 @@ export class ConnectionUnavailable extends Error {
   override readonly name = 'ConnectionUnavailable';
 }
 
+/** What a response says before its body: the status of a refusal that carries no body. */
+export interface ResponseHead {
+  readonly grpcStatus: number | undefined;
+  readonly grpcMessage: string | undefined;
+  readonly httpStatus: number | undefined;
+}
+
 export interface StreamClosure {
   /**
    * The request provably reached no node: its HEADERS frame never went to the connection, or the peer reset the
@@ -136,6 +143,8 @@ export class Connection {
 /** One request stream: its bytes go out as written, and what became of it is told once, when it closes. */
 export class WireStream {
   readonly closed: Promise<StreamClosure>;
+  /** The head of the response, or nothing when the stream closed before any. */
+  readonly responded: Promise<ResponseHead | undefined>;
   readonly #raw: http2.ClientHttp2Stream;
 
   constructor(raw: http2.ClientHttp2Stream, tap: FrameTap) {
@@ -159,6 +168,14 @@ export class WireStream {
     };
     raw.on('response', noteStatus);
     raw.on('trailers', noteStatus);
+    this.responded = new Promise((resolve) => {
+      raw.once('response', () => {
+        resolve({ grpcStatus, grpcMessage, httpStatus });
+      });
+      raw.once('close', () => {
+        resolve(undefined);
+      });
+    });
     raw.on('error', () => undefined);
     this.closed = new Promise((resolve) => {
       raw.once('close', () => {
@@ -182,6 +199,11 @@ export class WireStream {
 
   end(): void {
     this.#raw.end();
+  }
+
+  /** Gives the stream up: the peer is told it is cancelled, and nothing more is read of it. */
+  cancel(): void {
+    this.#raw.close(http2.constants.NGHTTP2_CANCEL);
   }
 
   /** The body of the response; read it to the end, since the stream does not close before. */
