@@ -1,14 +1,16 @@
 # Publishes a release when the maintainer pushes a tag `v<version>`: the two static binaries and their sums as a
 # GitHub release, the multi-arch image at ghcr.io/naharoo/ostrel:<version>, the crates ostrel-gateway-proto,
 # ostrel-codegen and ostrel-sdk on crates.io, the Java SDK on Maven Central, the TypeScript SDK on npm and the Python
-# SDK on PyPI, one version everywhere, in that order.
+# SDK on PyPI, one version everywhere: every release publishes every target, in ascending order of irreversibility
+# (image, PyPI, npm, crates.io, Maven Central), after a preflight of the credentials.
 #
 # A pull request, a push to master and a run by hand (workflow_dispatch) run every build, check and dry run up to the
 # publishing steps and send nothing anywhere: both binaries are built and checked, the image of each architecture is
 # started and probed and built as an OCI archive, each package is built, its contents checked against what the release
 # promises and installed into a clean consumer. A run by hand also asks each registry, read-only, what the tag would
-# do (`plan`). The jobs that publish run on the push of a tag only, hold the secrets of the protected environment
-# `release` and nothing else holds any; a secret reaches the one step that uses it. The workflow's test
+# do (`plan`). The jobs that publish run on the push of a tag only, hold the protected environment
+# `release`, which now holds only the four secrets of Maven Central: crates.io, npm and PyPI take the OIDC token of
+# the job. Nothing else holds a secret, and a secret reaches the one step that uses it. The workflow's test
 # (cargo xtask workflows, run by every `just test`) refuses a change that lets a job write to a registry without
 # that condition.
 name: release
@@ -40,6 +42,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: The tagged commit is on master
         if: github.ref_type == 'tag'
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/master
@@ -76,6 +79,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: dist
@@ -108,6 +113,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: dist
@@ -133,6 +140,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: scripts/release/build-crates.sh "$RUNNER_TEMP/crates"
@@ -149,6 +158,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -169,6 +180,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -189,6 +202,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -211,6 +226,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/artefacts
@@ -220,24 +237,93 @@ jobs:
       - run: scripts/release/publish-pypi.sh plan "$RUNNER_TEMP/artefacts/python"
       - run: scripts/release/publish-image.sh plan
 
-  image:
+  # The jobs that follow hold the environment `release`, each asks its reviewer for a click, and each needs the one
+  # before it: a release publishes in ascending order of irreversibility (an image and a PyPI release can be
+  # deleted, an npm package only within 72 hours, a crate only yanked, a Maven Central version never), so that a
+  # failure is met where it costs least. Third-party actions are pinned by commit, and no cache is read.
+
+  # Checks, writing nothing, that every credential works and every name is in order before a version number is
+  # spent: crates.io and npm accept this workflow's OIDC token, the packages exist, the Central Portal accepts its
+  # token and the signing key signs.
+  preflight:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [binaries, image-test, package-image, package-crates, package-maven, package-npm, package-python]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/release/preflight.sh check
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+          OSTREL_SIGNING_KEY: ${{ secrets.MAVEN_SIGNING_KEY }}
+          OSTREL_SIGNING_PASSWORD: ${{ secrets.MAVEN_SIGNING_PASSWORD }}
+
+  # The one job that signs: the artefacts are built with the release key and sent to Maven Central to be validated,
+  # not published. The signed files are kept for the last step, which publishes the validated deployment and holds
+  # no key.
+  maven-validate:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      deployment: ${{ steps.validate.outputs.deployment }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build the artefacts, signed with the release key
+        run: scripts/release/build-maven.sh "$RUNNER_TEMP/maven"
+        env:
+          OSTREL_SIGNING_KEY: ${{ secrets.MAVEN_SIGNING_KEY }}
+          OSTREL_SIGNING_PASSWORD: ${{ secrets.MAVEN_SIGNING_PASSWORD }}
+      - name: Have Maven Central validate them
+        id: validate
+        run: scripts/release/publish-maven.sh validate "$RUNNER_TEMP/maven"
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: maven-release
+          path: ${{ runner.temp }}/maven/
+          if-no-files-found: error
+
+  image:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [binaries, image-test, preflight, maven-validate]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment: release
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
       - run: cd dist && sha256sum --check SHA256SUMS
       - run: chmod +x dist/ostrel-*
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -245,78 +331,9 @@ jobs:
       - name: Build and push the multi-arch image
         run: scripts/release/publish-image.sh publish
 
-  crates-io:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: image
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/download-artifact@v8
-        with:
-          name: crates
-          path: ${{ runner.temp }}/crates
-      - name: Publish the crates
-        run: scripts/release/publish-crates.sh publish "$RUNNER_TEMP/crates"
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-  maven-central:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: crates-io
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-          cache: gradle
-      - name: Build the artefacts, signed with the release key
-        run: scripts/release/build-maven.sh "$RUNNER_TEMP/maven"
-        env:
-          OSTREL_SIGNING_KEY: ${{ secrets.MAVEN_SIGNING_KEY }}
-          OSTREL_SIGNING_PASSWORD: ${{ secrets.MAVEN_SIGNING_PASSWORD }}
-      - name: Publish them through the Central Portal
-        run: scripts/release/publish-maven.sh publish "$RUNNER_TEMP/maven"
-        env:
-          CENTRAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-
-  npm:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: maven-central
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - uses: actions/download-artifact@v8
-        with:
-          name: npm
-          path: ${{ runner.temp }}/npm
-      - name: Publish the packages
-        run: scripts/release/publish-npm.sh publish "$RUNNER_TEMP/npm"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
   pypi:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: npm
+    needs: image
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -325,6 +342,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: python
@@ -334,13 +353,92 @@ jobs:
         run: scripts/release/publish-pypi.sh publish "$RUNNER_TEMP/python"
       - name: Publish the distributions, by trusted publishing
         if: steps.decision.outputs.skip != 'true'
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: ${{ runner.temp }}/python
 
+  # Trusted publishing: the package's trusted publisher names this repository, this workflow file and the
+  # environment `release`, and npm exchanges the OIDC token of the job for a token of the package. There is no
+  # stored token, and the script refuses to publish beside one.
+  npm:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: pypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Take the npm CLI that has trusted publishing (the one Node 22 bundles has not)
+        run: npm install --global npm@^11.5.1
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm
+          path: ${{ runner.temp }}/npm
+      - name: Publish the packages
+        run: scripts/release/publish-npm.sh publish "$RUNNER_TEMP/npm"
+
+  # Trusted publishing too: the action exchanges the OIDC token for a token that lives until the job ends and is
+  # revoked then. No dependency's build script ever sees a stored token, and the crates are published as built.
+  crates-io:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: actions/download-artifact@v8
+        with:
+          name: crates
+          path: ${{ runner.temp }}/crates
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+        id: auth
+      - name: Publish the crates
+        run: scripts/release/publish-crates.sh publish "$RUNNER_TEMP/crates"
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  # The last step, the one that cannot be undone: it publishes the deployment Maven Central validated at the start.
+  maven-central:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [maven-validate, crates-io]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: maven-release
+          path: ${{ runner.temp }}/maven
+      - name: Publish the validated deployment through the Central Portal
+        run: scripts/release/publish-maven.sh publish "$RUNNER_TEMP/maven"
+        env:
+          OSTREL_DEPLOYMENT: ${{ needs.maven-validate.outputs.deployment }}
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [binaries, image, crates-io, maven-central, npm, pypi]
+    needs: [binaries, image, pypi, npm, crates-io, maven-central]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -374,6 +472,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: rustup toolchain install
       - uses: actions/setup-java@v6
         with:
