@@ -15,6 +15,7 @@ use crate::contract::Contract;
 use crate::generated::GeneratedFile;
 use crate::java;
 use crate::parameters::{ParameterError, StubParameters};
+use crate::python;
 use crate::request::{Request, RequestUndecodable};
 use crate::rust;
 use crate::ts;
@@ -111,10 +112,9 @@ fn files_of(
         StubParameters::TypeScript(ts_parameters) => {
             ts::generate(contract, ts_parameters).map_err(|error| error.to_string())
         }
-        StubParameters::Python(_) => Err(format!(
-            "protoc-gen-ostrel does not generate `{}` stubs yet",
-            parameters.language().as_str()
-        )),
+        StubParameters::Python(python_parameters) => {
+            python::generate(contract, python_parameters).map_err(|error| error.to_string())
+        }
     }
 }
 

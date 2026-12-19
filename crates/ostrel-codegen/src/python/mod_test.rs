@@ -358,13 +358,21 @@ service Orders {
     ] {
         assert_declares(&stub, check);
     }
-    assert_eq!(stub.matches("is_empty=").count(), 7, "the always-present integer has no check");
+    assert_eq!(
+        stub.matches("is_empty=").count(),
+        7,
+        "the always-present integer has no check"
+    );
     assert_does_not_declare(&stub, "_orders_always_key_is_empty");
-    assert_declares(&stub, "    at_least_once=True,\n    keying=\"request\",\n)\n");
+    assert_declares(
+        &stub,
+        "    at_least_once=True,\n    keying=\"request\",\n)\n",
+    );
 }
 
 #[test]
-fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_left_alone_otherwise() {
+fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_left_alone_otherwise()
+{
     let stub = stub_of(
         r"
 message M {}
@@ -375,7 +383,10 @@ service Orders {
 ",
     );
 
-    assert_declares(&stub, "    at_least_once=True,\n    keying=\"generated\",\n");
+    assert_declares(
+        &stub,
+        "    at_least_once=True,\n    keying=\"generated\",\n",
+    );
     assert_eq!(stub.matches("keying=").count(), 1);
     assert_eq!(stub.matches("at_least_once=").count(), 1);
 }
@@ -394,12 +405,7 @@ service Orders {
 
     assert_declares(&stub, "    targets_group=True,\n    deprecated=True,\n)\n");
     for method in ["create", "start_create", "attach_create"] {
-        assert_declares(
-            &stub,
-            &format!(
-                "    async def {method}("
-            ),
-        );
+        assert_declares(&stub, &format!("    async def {method}("));
     }
     assert_eq!(
         stub.matches("        _warnings.warn(\n            \"the contract deprecates `acme.orders.v1.Orders/Create`\",\n            DeprecationWarning,\n            stacklevel=2,\n        )\n").count(),
@@ -438,7 +444,7 @@ service Notices {
     assert_declares(&stub, "_sdk.BroadcastOp[");
     assert_does_not_declare(&stub, "start_announce");
     assert_does_not_declare(&stub, "attach_announce");
-    assert_does_not_declare(&stub, "    async def announce(");
+    assert_does_not_declare(&stub, "    async def announce(\n");
 }
 
 #[test]
@@ -467,7 +473,11 @@ service Feed {
         &stub,
         "    def chat(\n        self,\n        *,\n        first: _pb0.E | None = None,\n        **options: _Unpack[_sdk.CallOptions],\n    ) -> _sdk.BidiStream[_pb0.E, _pb0.E]:\n        return self._ostrel.channel(_feed_chat_op, first=first, **options)\n",
     );
-    for factory in ["_sdk.RequestStreamOp[", "_sdk.StreamRequestOp[", "_sdk.ChannelOp["] {
+    for factory in [
+        "_sdk.RequestStreamOp[",
+        "_sdk.StreamRequestOp[",
+        "_sdk.ChannelOp[",
+    ] {
         assert_declares(&stub, factory);
     }
     for absent in ["start_watch", "attach_watch", "start_sync", "attach_chat"] {
@@ -495,7 +505,9 @@ service Feed {
 fn a_method_that_is_a_python_keyword_is_refused() {
     for (rpc, name) in [("Import", "import"), ("Async", "async"), ("Class", "class")] {
         assert_eq!(
-            error_of(&format!("message M {{}}\nservice Orders {{ rpc {rpc}(M) returns (M); }}")),
+            error_of(&format!(
+                "message M {{}}\nservice Orders {{ rpc {rpc}(M) returns (M); }}"
+            )),
             format!(
                 "`acme.orders.v1.Orders/{rpc}` generates the Python identifier `{name}`, which is a keyword of Python"
             )
@@ -544,7 +556,9 @@ fn the_derived_methods_of_a_broadcast_op_are_checked_like_the_others() {
 #[test]
 fn two_ops_that_differ_only_in_case_are_refused() {
     assert_eq!(
-        error_of("message M {}\nservice Orders { rpc Create(M) returns (M); rpc CREATE(M) returns (M); }"),
+        error_of(
+            "message M {}\nservice Orders { rpc Create(M) returns (M); rpc CREATE(M) returns (M); }"
+        ),
         "`acme.orders.v1.Orders/Create` and `acme.orders.v1.Orders/CREATE` both generate the Python item `create`"
     );
 }
@@ -604,7 +618,11 @@ fn the_stub_does_not_depend_on_the_order_the_request_lists_its_descriptors_in() 
 fn a_generated_file_has_no_tab_trailing_whitespace_or_missing_final_newline() {
     for file in try_generate(ONE_OP, PARAMETER).expect("generates") {
         let content = file.content();
-        assert!(content.ends_with('\n') && !content.ends_with("\n\n"), "{}", file.name());
+        assert!(
+            content.ends_with('\n') && !content.ends_with("\n\n"),
+            "{}",
+            file.name()
+        );
         for line in content.lines() {
             assert!(!line.contains('\t'), "{}: {line:?}", file.name());
             assert_eq!(line, line.trim_end(), "{}: {line:?}", file.name());

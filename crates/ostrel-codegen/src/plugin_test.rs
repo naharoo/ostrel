@@ -245,9 +245,7 @@ fn a_python_request_is_answered_with_the_module_of_its_contract() {
     let names: Vec<&str> = response.file.iter().map(File::name).collect();
     assert_eq!(names, ["acme/orders/v1/orders_ostrel.py"]);
     assert!(
-        response.file[0]
-            .content()
-            .contains("class OrdersClient:"),
+        response.file[0].content().contains("class OrdersClient:"),
         "{}",
         response.file[0].content()
     );
