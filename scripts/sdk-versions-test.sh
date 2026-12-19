@@ -1,0 +1,99 @@
+#!/usr/bin/env sh
+# Tests scripts/sdk-versions.sh against fixture trees it builds itself: the script is run on a copy of the
+# layout of the repository whose versions the test chooses, and its exit status and output are compared with
+# exactly what it must say. Usage: scripts/sdk-versions-test.sh
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT INT TERM
+
+failures=0
+cases=0
+
+fail() {
+    echo "FAIL: $1" >&2
+    failures=$((failures + 1))
+}
+
+# A tree whose workspace and SDK manifests all declare the versions given: workspace, java, ts root, ts sdk,
+# ts testkit, python.
+fixture() {
+    root="$work/$1"
+    mkdir -p "$root/scripts" "$root/sdks/java" "$root/sdks/ts/packages/sdk" "$root/sdks/ts/packages/testkit" "$root/sdks/python"
+    cp "$here/workspace-version.sh" "$root/scripts/workspace-version.sh"
+    printf '[workspace.package]\nversion = "%s"\nedition = "2024"\n' "$2" > "$root/Cargo.toml"
+    printf 'group=io.github.naharoo\nversion=%s\n' "$3" > "$root/sdks/java/gradle.properties"
+    printf '{\n  "name": "ostrel-sdks",\n  "version": "%s",\n  "private": true\n}\n' "$4" > "$root/sdks/ts/package.json"
+    printf '{\n  "name": "@naharoo/ostrel-sdk",\n  "version": "%s"\n}\n' "$5" > "$root/sdks/ts/packages/sdk/package.json"
+    printf '{\n  "name": "@naharoo/ostrel-testkit",\n  "version": "%s"\n}\n' "$6" > "$root/sdks/ts/packages/testkit/package.json"
+    printf '[project]\nname = "ostrel"\nversion = "%s"\n' "$7" > "$root/sdks/python/pyproject.toml"
+}
+
+# Runs the script on the fixture $1 and checks its exit status ($2) and its whole output ($3, one line per
+# line, compared exactly).
+check() {
+    cases=$((cases + 1))
+    name=$1
+    expected_status=$2
+    expected_output=$3
+    status=0
+    output=$(sh "$here/sdk-versions.sh" "$work/$name" 2>&1) || status=$?
+    if [ "$status" != "$expected_status" ]; then
+        fail "$name: exit status $status, expected $expected_status; output: $output"
+    elif [ "$output" != "$expected_output" ]; then
+        fail "$name: output was
+$output
+expected
+$expected_output"
+    fi
+}
+
+fixture agreeing 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+check agreeing 0 "sdk-versions: every SDK manifest is at 0.1.0"
+
+fixture java_differs 0.1.0 0.2.0 0.1.0 0.1.0 0.1.0 0.1.0
+check java_differs 1 "sdk-versions: sdks/java/gradle.properties is 0.2.0, the workspace is 0.1.0"
+
+fixture ts_root_differs 0.1.0 0.1.0 0.2.0 0.1.0 0.1.0 0.1.0
+check ts_root_differs 1 "sdk-versions: sdks/ts/package.json is 0.2.0, the workspace is 0.1.0"
+
+fixture ts_sdk_differs 0.1.0 0.1.0 0.1.0 0.2.0 0.1.0 0.1.0
+check ts_sdk_differs 1 "sdk-versions: sdks/ts/packages/sdk/package.json is 0.2.0, the workspace is 0.1.0"
+
+fixture ts_testkit_differs 0.1.0 0.1.0 0.1.0 0.1.0 0.2.0 0.1.0
+check ts_testkit_differs 1 "sdk-versions: sdks/ts/packages/testkit/package.json is 0.2.0, the workspace is 0.1.0"
+
+fixture python_differs 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.2.0
+check python_differs 1 "sdk-versions: sdks/python/pyproject.toml is 0.2.0, the workspace is 0.1.0"
+
+fixture workspace_moved 0.3.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+check workspace_moved 1 "sdk-versions: sdks/java/gradle.properties is 0.1.0, the workspace is 0.3.0
+sdk-versions: sdks/ts/package.json is 0.1.0, the workspace is 0.3.0
+sdk-versions: sdks/ts/packages/sdk/package.json is 0.1.0, the workspace is 0.3.0
+sdk-versions: sdks/ts/packages/testkit/package.json is 0.1.0, the workspace is 0.3.0
+sdk-versions: sdks/python/pyproject.toml is 0.1.0, the workspace is 0.3.0"
+
+fixture prerelease_agrees 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1
+check prerelease_agrees 0 "sdk-versions: every SDK manifest is at 0.2.0-rc.1"
+
+fixture prerelease_differs 0.2.0-rc.1 0.2.0-rc.1 0.2.0 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1
+check prerelease_differs 1 "sdk-versions: sdks/ts/package.json is 0.2.0, the workspace is 0.2.0-rc.1"
+
+fixture missing_manifest 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+rm "$work/missing_manifest/sdks/python/pyproject.toml"
+check missing_manifest 1 "sdk-versions: sdks/python/pyproject.toml does not exist"
+
+fixture no_version 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+printf '[project]\nname = "ostrel"\n' > "$work/no_version/sdks/python/pyproject.toml"
+check no_version 1 "sdk-versions: sdks/python/pyproject.toml declares no version"
+
+fixture no_workspace_version 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+printf '[workspace.package]\nedition = "2024"\n' > "$work/no_workspace_version/Cargo.toml"
+check no_workspace_version 1 "sdk-versions: Cargo.toml declares no workspace version"
+
+if [ "$failures" != 0 ]; then
+    echo "sdk-versions-test: $failures of $cases cases failed" >&2
+    exit 1
+fi
+echo "sdk-versions-test: $cases cases passed"
