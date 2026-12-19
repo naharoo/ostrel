@@ -7,6 +7,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+
+from ostrel.assertion import PrivateKey
+from ostrel.config import (
+    ClientId,
+    ClientSecret,
+    ClientSecretCredentials,
+    Endpoint,
+    FederationCredentials,
+    PrivateKeyJwtCredentials,
+)
+from ostrel.timing import Time
 from ostrel.token import (
     AccessToken,
     AssertionEmptyError,
@@ -23,17 +34,6 @@ from ostrel.token import (
     TokenSource,
     UnexpectedStatusError,
 )
-
-from ostrel.assertion import PrivateKey
-from ostrel.config import (
-    ClientId,
-    ClientSecret,
-    ClientSecretCredentials,
-    Endpoint,
-    FederationCredentials,
-    PrivateKeyJwtCredentials,
-)
-from ostrel.timing import Time
 from support.aio import async_test
 from support.keys import as_text, ed25519_key, unb64
 from support.manual_time import ManualTime
