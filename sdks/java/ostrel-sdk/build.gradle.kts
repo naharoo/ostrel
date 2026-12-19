@@ -44,6 +44,10 @@ dependencies {
 }
 
 sourceSets {
+    create("conformance") {
+        compileClasspath += sourceSets.main.get().output + sourceSets.main.get().compileClasspath
+        runtimeClasspath += output + compileClasspath + sourceSets.main.get().runtimeClasspath
+    }
     main {
         proto {
             srcDir(files(layout.buildDirectory.dir("wire-protos")).builtBy(wireProtos))
@@ -92,4 +96,20 @@ val sdkVersion = project.version.toString()
 tasks.processResources {
     inputs.property("version", sdkVersion)
     filesMatching("**/sdk.properties") { expand("version" to sdkVersion) }
+}
+
+val conformanceDriver = tasks.register("conformanceDriver") {
+    group = "verification"
+    description = "Writes build/conformance/driver.sh, the driver of the protocol conformance harness, and builds what it runs."
+    val classes = sourceSets["conformance"].runtimeClasspath
+    val script = layout.buildDirectory.file("conformance/driver.sh")
+    dependsOn(tasks.named("conformanceClasses"))
+    inputs.files(classes)
+    outputs.file(script)
+    doLast {
+        val file = script.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText("#!/bin/sh\nexec java -cp '" + classes.asPath + "' io.github.naharoo.ostrel.sdk.ConformanceDriver\n")
+        file.setExecutable(true)
+    }
 }

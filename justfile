@@ -63,6 +63,9 @@ sdk-conformance lang *args:
     target="${CARGO_TARGET_DIR:-target}"
     case "{{lang}}" in
       rust) driver="$target/debug/ostrel-sdk-conformance-rust-driver" ;;
+      java)
+        (cd sdks/java && ./gradlew --quiet --warning-mode=fail :ostrel-sdk:conformanceDriver)
+        driver="$PWD/sdks/java/ostrel-sdk/build/conformance/driver.sh" ;;
       *) echo "there is no conformance driver for {{lang}} yet" >&2; exit 2 ;;
     esac
     cargo build --locked --package ostrel-sdk-conformance --bins

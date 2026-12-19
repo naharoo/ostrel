@@ -187,14 +187,9 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
       throw refused("the idempotency key field `" + keyFieldPath + "` of `" + id + "` is empty");
     }
     CallRequest call =
-        CallRequest.of(id, message.toByteArray())
+        CallRequest.of(id, message.toByteArray(), options)
             .requestType(requestTypeName)
             .compiledFrom(contentHash);
-    options.timeout().ifPresent(call::timeout);
-    options.onBehalfOf().ifPresent(call::onBehalfOf);
-    options.targetGroup().ifPresent(call::targetGroup);
-    options.idempotencyKey().ifPresent(call::idempotencyKey);
-    options.metadata().forEach(call::metadata);
     if (atLeastOnce && keyedByRequest) {
       call.keyedByRequest();
     }

@@ -104,7 +104,6 @@ final class GrpcRpcs implements Rpcs, AutoCloseable {
                       InvokeClientFrame.newBuilder()
                           .setDetach(Detach.getDefaultInstance())
                           .build());
-                  opened.call.halfClose();
                 },
                 () -> opened.call.cancel("the caller stopped reading the call", null),
                 lease.generation()));
@@ -128,7 +127,6 @@ final class GrpcRpcs implements Rpcs, AutoCloseable {
                       AttachClientFrame.newBuilder()
                           .setDetach(Detach.getDefaultInstance())
                           .build());
-                  opened.call.halfClose();
                 },
                 () -> opened.call.cancel("the caller stopped reading the call", null),
                 lease.generation()));

@@ -29,7 +29,11 @@ public final class Ostrel implements AutoCloseable {
    * @return the client
    */
   public static Ostrel connect(Config config) {
-    Time time = Time.runtime();
+    return connect(config, Time.runtime(), Backoff.uniform());
+  }
+
+  /** A client reading the time from {@code time}, which a conformance driver moves by hand. */
+  static Ostrel connect(Config config, Time time, Backoff backoff) {
     GrpcRpcs rpcs =
         GrpcRpcs.over(
             new ConnectionPool(() ->
@@ -40,8 +44,21 @@ public final class Ostrel implements AutoCloseable {
                 TokenSource.over(config.tokenEndpoint(), config.certificateAuthority(), time),
                 time)
             .withTokenEndpoint(config.tokenEndpoint());
-    Gateway gateway = new Gateway(rpcs, tokens, Backoff.uniform(), time, config.bounds());
+    Gateway gateway = new Gateway(rpcs, tokens, backoff, time, config.bounds());
     return new Ostrel(new Calls(gateway), rpcs::close);
+  }
+
+  /**
+   * Fetches the first token now, so that a client whose credentials are refused is known before the
+   * first call.
+   */
+  void holdToken() throws RpcFailed {
+    calls.gateway().holdToken();
+  }
+
+  /** The calls of this client, which a conformance driver follows by hand. */
+  Calls calls() {
+    return calls;
   }
 
   /**

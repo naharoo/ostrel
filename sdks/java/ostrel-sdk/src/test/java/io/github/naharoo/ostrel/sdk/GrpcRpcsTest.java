@@ -340,7 +340,8 @@ class GrpcRpcsTest {
   }
 
   @Test
-  void aDetachWritesTheDetachFrameAndEndsTheRequestStream() throws Exception {
+  void aDetachWritesTheDetachFrameAndLeavesTheStreamOpenForTheNodeToCloseOrTheClientToReset()
+      throws Exception {
     Scripted script = new Scripted();
     script.answerInvoke = false;
     try (FakeNode node = new FakeNode(script)) {
@@ -351,9 +352,8 @@ class GrpcRpcsTest {
       conversation.detach();
       assertEquals(
           InvokeClientFrame.FrameCase.DETACH, within(script.invokeFrameAfterHeader).getFrameCase());
-      assertTrue(within(script.invokeHalfClosed));
-      StreamEvent<InvokeServerFrame> end = within(conversation.next());
-      assertEquals(RpcCode.OK, ((StreamEvent.End<InvokeServerFrame>) end).status().code());
+      conversation.close();
+      assertFalse(within(script.invokeHalfClosed));
       rpcs.close();
     }
   }

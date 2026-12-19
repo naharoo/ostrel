@@ -19,4 +19,4 @@ The Rust SDK is the reference for what a caller may repeat. [0960](0960-the-java
 
 The sendings of one logical call are at most three per submission and twelve in all, as in Rust. The only place a call is repeated without the contract's say-so is the resend of a request that cannot have been written.
 
-One difference from Rust, kept on purpose: an op whose key is named in the header but not generated is submitted again when it is at least once and the key is not empty, because that is the contract's marking; Rust marks only a generated key.
+One difference from Rust, kept on purpose and **pending a ruling of the conformance harness**: an op whose key is named in the header but not generated is submitted again when it is at least once and the key is not empty, because that is the contract's marking; Rust marks only a generated key. A non-empty header key is what lets the node deduplicate a resubmission, so resubmitting is safe and refusing forfeits a delivery guarantee. If the ruling goes the other way the change is one rule: `CallRequest.isKeyed` ignores a named header key and `Op.prepare` no longer calls `deduplicatingOnItsHeaderKey`.

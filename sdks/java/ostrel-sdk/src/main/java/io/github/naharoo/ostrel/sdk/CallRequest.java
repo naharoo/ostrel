@@ -40,6 +40,17 @@ final class CallRequest {
         op, payload.clone(), Uuids.timeOrdered(System.currentTimeMillis()), new TreeMap<>());
   }
 
+  /** A call of {@code op} carrying {@code payload} with every option the caller set. */
+  static CallRequest of(String op, byte[] payload, CallOptions options) {
+    CallRequest call = of(op, payload);
+    options.timeout().ifPresent(call::timeout);
+    options.onBehalfOf().ifPresent(call::onBehalfOf);
+    options.targetGroup().ifPresent(call::targetGroup);
+    options.idempotencyKey().ifPresent(call::idempotencyKey);
+    options.metadata().forEach(call::metadata);
+    return call;
+  }
+
   String op() {
     return op;
   }
