@@ -1,6 +1,6 @@
 # 0081. Rust codegen: what `protoc-gen-ostrel` writes, and what it refuses
 
-- Status: Accepted. Amended by [0137](0137-the-detail-codes-live-in-ostrel-proto-and-an-op-id-or-content-hash-literal-is-checked-at-build-time.md), [0149](0149-a-generated-client-is-built-infallibly-from-checked-literals.md). Amended by [0916](0916-the-text-that-and-serve-and-the-streaming-and-broadcast-stubs-made-stale-is-marked-superseded-not-rewritten.md) in what decisions 6 and 9 say the generator refuses
+- Status: Accepted. Amended by [0137](0137-the-detail-codes-live-in-ostrel-proto-and-an-op-id-or-content-hash-literal-is-checked-at-build-time.md), [0149](0149-a-generated-client-is-built-infallibly-from-checked-literals.md). Amended by [0916](0916-the-text-that-and-serve-and-the-streaming-and-broadcast-stubs-made-stale-is-marked-superseded-not-rewritten.md) in what decisions 6 and 9 say the generator refuses. Amended by [0950](0950-the-plugin-generates-java-typescript-and-python-each-invocation-takes-the-parameters-of-its-own-language-and-the-ones-with-no-sane-default-are-required.md)
 - Date: 2026-12-04
 
 ## Context
