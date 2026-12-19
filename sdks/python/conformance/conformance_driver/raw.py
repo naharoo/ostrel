@@ -68,9 +68,8 @@ def milliseconds(command: Command, name: str) -> float | None:
     return value / 1000
 
 
-def call_of(command: Command, wall: float) -> tuple[Op[Any, Any, Any], Call]:
-    """The call a command describes, as a program that holds no stub assembles it."""
-    op_id = op_of(command)
+def options_of(command: Command) -> CallOptions:
+    """The options of a call the arguments of a command name."""
     options: CallOptions = {}
     timeout = milliseconds(command, "timeout_ms")
     if timeout is not None:
@@ -84,6 +83,13 @@ def call_of(command: Command, wall: float) -> tuple[Op[Any, Any, Any], Call]:
             name: value if isinstance(value, str) else ""
             for name, value in command["metadata"].items()
         }
+    return options
+
+
+def call_of(command: Command, wall: float) -> tuple[Op[Any, Any, Any], Call]:
+    """The call a command describes, as a program that holds no stub assembles it."""
+    op_id = op_of(command)
+    options = options_of(command)
     key = command["key"] if isinstance(command.get("key"), str) else ""
     keying = _keying(command.get("dedup"), key)
     payload = b"" if command.get("opening") is True else string_of_or(command, "payload").encode()
@@ -98,6 +104,11 @@ def call_of(command: Command, wall: float) -> tuple[Op[Any, Any, Any], Call]:
     except CallFailed as failed:
         raise refusal("argument", failed.detail) from failed
     return raw_op(op_id), call
+
+
+def text_of_payload(message: Any) -> str:  # noqa: ANN401
+    """The text a raw message carries."""
+    return str(message.data.decode("utf-8", errors="replace"))
 
 
 def string_of_or(command: Command, name: str) -> str:

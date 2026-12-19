@@ -11,6 +11,7 @@ from conformance_driver.calls import Calls
 from conformance_driver.clock import ManualClock
 from conformance_driver.raw import Command, milliseconds, string_of
 from conformance_driver.shapes import DriverError, Shape, refusal
+from conformance_driver.streams import Streams
 from ostrel import Ostrel
 from ostrel.backoff import ReconnectBackoff
 from ostrel.config import (
@@ -26,6 +27,37 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
 
+_CALL_COMMANDS = frozenset(
+    {
+        "call",
+        "start",
+        "attach",
+        "result",
+        "cancel",
+        "detach",
+        "cancel_call",
+        "cancel_by_key",
+        "status",
+        "start_broadcast",
+        "attach_broadcast",
+        "next_branch",
+        "collect_broadcast",
+    }
+)
+_CLOCK_COMMANDS = frozenset({"advance", "asleep", "waits", "jitter"})
+_STREAM_COMMANDS = frozenset(
+    {
+        "open_stream",
+        "send_item",
+        "close_sender",
+        "drop_sender",
+        "next_item",
+        "stream_response",
+        "cancel_stream",
+    }
+)
+
+
 class Driver:
     """What a scenario drives: one client on a manual clock, and what it started."""
 
@@ -35,6 +67,7 @@ class Driver:
         self._ostrel: Ostrel | None = None
         self._assertion: Path | None = None
         self._calls = Calls(self.clock)
+        self._streams = Streams()
 
     def close(self) -> None:
         if self._assertion is not None:
@@ -55,45 +88,34 @@ class Driver:
         return await run()
 
     async def _dispatch(self, name: str, command: Command) -> Shape:
-        match name:
-            case "connect":
-                return await self._connect(command)
-            case "advance":
-                by = milliseconds(command, "ms")
-                if by is None:
-                    raise refusal("argument", "`ms` is required")
-                await self.clock.advance(by)
-                return {"now_ms": self.clock.elapsed_ms()}
-            case "asleep":
-                wait = string_of(command, "wait")
-                count = command.get("count", 1)
-                await self.clock.settled(wait, count)
-                return {"asleep": self.clock.asleep(wait), "ended": self.clock.ended(wait)}
-            case "waits":
-                return self.clock.waits()
-            case "jitter":
-                draw = command.get("draw")
-                if isinstance(draw, bool) or not isinstance(draw, int | float) or not 0 <= draw < 1:
-                    raise refusal("argument", "`draw` is a number in [0, 1)")
-                self.draw = float(draw)
-                return {"draw": draw}
-            case (
-                "call"
-                | "start"
-                | "attach"
-                | "result"
-                | "cancel"
-                | "detach"
-                | "cancel_call"
-                | "cancel_by_key"
-                | "status"
-                | "start_broadcast"
-                | "attach_broadcast"
-                | "next_branch"
-                | "collect_broadcast"
-            ):
-                return await self._calls.run(self.ostrel(), name, command)
+        if name == "connect":
+            return await self._connect(command)
+        if name in _CLOCK_COMMANDS:
+            return await self._timing(name, command)
+        if name in _CALL_COMMANDS:
+            return await self._calls.run(self.ostrel(), name, command)
+        if name in _STREAM_COMMANDS:
+            return await self._streams.run(self.ostrel(), name, command)
         raise refusal("unknown_command", name)
+
+    async def _timing(self, name: str, command: Command) -> Shape:
+        if name == "advance":
+            by = milliseconds(command, "ms")
+            if by is None:
+                raise refusal("argument", "`ms` is required")
+            await self.clock.advance(by)
+            return {"now_ms": self.clock.elapsed_ms()}
+        if name == "asleep":
+            wait = string_of(command, "wait")
+            await self.clock.settled(wait, command.get("count", 1))
+            return {"asleep": self.clock.asleep(wait), "ended": self.clock.ended(wait)}
+        if name == "waits":
+            return self.clock.waits()
+        draw = command.get("draw")
+        if isinstance(draw, bool) or not isinstance(draw, int | float) or not 0 <= draw < 1:
+            raise refusal("argument", "`draw` is a number in [0, 1)")
+        self.draw = float(draw)
+        return {"draw": draw}
 
     async def _connect(self, command: Command) -> Shape:
         try:

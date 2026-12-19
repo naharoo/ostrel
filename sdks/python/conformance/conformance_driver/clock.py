@@ -70,7 +70,8 @@ class ManualClock:
             self._woken.add(sleeper.identity)
         self._changed()
         for sleeper in reached:
-            sleeper.woken.set_result(None)
+            if not sleeper.woken.done():
+                sleeper.woken.set_result(None)
         woken = {sleeper.identity for sleeper in reached}
         await self._until(lambda: not (woken & self._woken))
 
