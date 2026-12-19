@@ -137,7 +137,7 @@ class Call:
     """One call, ready to be submitted, as often as the SDK may submit it."""
 
     op: str
-    request: bytes
+    request: bytes | None
     request_type: str
     descriptor_hash: str
     client_request_id: str
@@ -233,13 +233,17 @@ def _metadata_name(name: str) -> str:
     _refuse(f"the metadata name of the call is not valid: {reason}")
 
 
-def prepare(op: Op[Any, Any, Any], request: Message, options: CallOptions, wall: float) -> Call:
+def prepare(
+    op: Op[Any, Any, Any], request: Message | None, options: CallOptions, wall: float
+) -> Call:
     """The call of `op` with `request` and `options`, or the failure of a call no one can make.
+
+    No `request` is the opening of a stream-request or a channel, whose header carries no payload.
 
     Every refusal is `REJECTED` with `INVALID_ARGUMENT` and executed `NO`, made before anything
     reaches the wire.
     """
-    if op.key_field is not None and op.key_field.is_empty(request):
+    if request is not None and op.key_field is not None and op.key_field.is_empty(request):
         _refuse(f"the idempotency key field `{op.key_field.path}` of `{op.id}` is empty")
     key = options.get("idempotency_key")
     if key is not None and op.keying not in ("header", "generated"):
@@ -265,7 +269,7 @@ def prepare(op: Op[Any, Any, Any], request: Message, options: CallOptions, wall:
             keyed = True
     return Call(
         op=op.id,
-        request=request.SerializeToString(),
+        request=None if request is None else request.SerializeToString(),
         request_type=op.request_type_name,
         descriptor_hash=op.content_hash,
         client_request_id=request_id(wall),

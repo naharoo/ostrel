@@ -37,6 +37,8 @@ MAX_PERCENT = 100
 _UNEXPECTED = {
     "item": ServerFrameKind.ITEM,
     "credits": ServerFrameKind.CREDITS,
+    "progress": ServerFrameKind.PROGRESS,
+    "branch": ServerFrameKind.BRANCH,
 }
 
 
@@ -92,6 +94,31 @@ class Decided:
 
 
 Read = Accepted | Progress | Branch | Completed | Decided
+
+
+@dataclass(frozen=True)
+class StreamItem:
+    """One item the responder sent on a streaming call."""
+
+    payload: bytes
+
+
+@dataclass(frozen=True)
+class StreamCredits:
+    """What the node added to the grant the caller sends items against."""
+
+    items: int
+    bytes: int
+
+
+@dataclass(frozen=True)
+class StreamFinal:
+    """How a streaming call ended: the last frame of its stream."""
+
+    completion: Completion
+
+
+StreamRead = Accepted | StreamItem | StreamCredits | StreamFinal
 
 
 def _keepalive_of(accepted: pb.Accepted) -> float:
@@ -227,6 +254,34 @@ class Conversation:
         if kind == "branch":
             return Branch(frame.branch)
         raise ProtocolBroken(ProtocolViolation(Violation.UNEXPECTED_FRAME, _UNEXPECTED[kind].value))
+
+    async def read_streaming(self) -> StreamRead:
+        """The next frame of a streaming call, with keepalives left out.
+
+        Raises `StreamBroke` where the stream broke, silent, moved or ended, and `ProtocolBroken`
+        where the gateway sent what a streaming call is never sent.
+        """
+        kind, frame = await self._next_frame()
+        if kind == "accepted":
+            call = accepted_call(frame.accepted)
+            self.keepalive_interval = call.keepalive_interval
+            return Accepted(call)
+        if kind == "item":
+            return StreamItem(frame.item.payload)
+        if kind == "credits":
+            return StreamCredits(frame.credits.items, frame.credits.bytes)
+        if kind == "final":
+            return StreamFinal(completion_of_final(frame.final))
+        if kind == "moved":
+            raise StreamBroke(StreamBreak.moved(frame.moved.reason))
+        raise ProtocolBroken(ProtocolViolation(Violation.UNEXPECTED_FRAME, _UNEXPECTED[kind].value))
+
+    async def write(self, frame: pb.InvokeClientFrame) -> None:
+        """Writes one frame of the caller to the stream, waiting for the gateway's window.
+
+        Raises `TransportError` where the stream cannot take it.
+        """
+        await self._stream.write(frame.SerializeToString())
 
     async def detach(self) -> None:
         """Tells the gateway the caller is leaving, and waits up to five seconds for it to close."""
