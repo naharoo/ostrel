@@ -108,4 +108,11 @@ On the benchmark machine (a laptop's Docker VM, 12 CPUs), the release image with
 
 - Run the scenarios against a real Keycloak, which CI does not run: `OSTREL_E2E_KEYCLOAK=1 just e2e -E 'test(/^m8_keycloak::/)'` (they start the issuer in a container).
 - The publishing steps of `release.yml` (the login to the GitHub Container Registry that holds `ghcr.io/naharoo/ostrel`, `require-free-image-tag.sh`, the multi-arch push, `gh release create`) run only on a tag; everything before them is run by every pull request, and by hand with `workflow_dispatch`, which also asks each registry read-only what the tag would do. The first tag is therefore the first run of those steps, and a fix that run asks for is a fix of the workflow.
-- The same workflow publishes the crates, the Java, TypeScript and Python SDKs after the image, in that order, from the protected `release` environment; the list of what to create first is in `docs/milestones/M9.md`. A release that fails after a registry took a package is repaired by a new version, not a retry: no registry lets a version be replaced.
+- The same workflow publishes the SDKs after the image, in the order image, PyPI, npm, crates.io, Maven Central, from the protected `release` environment, after a preflight of every credential and name. One version covers the whole repository and every release publishes every artefact, so a release always costs a version number; the list of what to create first is in `docs/milestones/M9.md`.
+
+### Repairing a failed release
+
+- **Re-run failed jobs** of the same workflow run. This is safe: each publishing job asks its registry first and skips what it already holds with identical content, so it completes the version; a registry that holds other content under the version fails the job and says so.
+- **Never use "Re-run all jobs"**: the image job refuses an image of a version that exists, and every job after it is then skipped.
+- **Bump the version, and tag again, only when the fix needs a commit**: the tag points at the commit that was released. A fix outside the repository (a registry setting, a secret, a trusted publisher, the environment) needs no new version. A failure before the image job (the preflight, the Maven validation) published nothing, so the tag can instead be deleted and pushed again on the fixed commit.
+- A Maven deployment that was validated and never published is dropped by hand in the Central Portal (re-running `maven-validate` itself uploads another).

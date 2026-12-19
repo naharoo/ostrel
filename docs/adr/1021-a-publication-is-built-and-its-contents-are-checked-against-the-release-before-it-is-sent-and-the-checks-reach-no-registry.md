@@ -9,15 +9,34 @@
 
 ## Decision
 
-Every pull request, push to master and run by hand builds each package as its registry would hold it (`cargo package`, `npm pack`, Gradle to a file repository, `python -m build` with `twine check --strict`, the image as an OCI archive) and `scripts/release/artefacts.py` checks name, version equal to the workspace version, licence metadata, the files a package carries and those it must not, and for Maven sources and javadoc jars, signatures, checksums and POM fields. Each artefact is then installed into a clean consumer. Maven artefacts are signed with a key made for the run; the real key never enters a dry run. A run by hand also asks each registry, read-only, whether the version is free, the same, or different (`plan`). The tag publishes in the order image, crates.io, Maven Central, npm, PyPI, each job needing the one before, from the artefacts built in the same run. A workflow test fails if a job outside a tag push holds an environment, a secret or a write, and the publish scripts refuse any run that is not the push of `v<workspace version>`.
+Every pull request, push to master and run by hand builds each package as its registry would hold it (`cargo package`, `npm pack`, Gradle to a file repository, `python -m build` with `twine check --strict`, the image as an OCI archive) and `scripts/release/artefacts.py` checks name, version equal to the workspace version, licence metadata, the files a package carries and those it must not, and for Maven sources and javadoc jars, signatures, checksums and POM fields. Each artefact is then installed into a clean consumer. Maven artefacts are signed with a key made for the run; the real key never enters a dry run. A run by hand also asks each registry, read-only, whether the version is free, the same, or different (`plan`). A workflow test fails if a job outside a tag push holds an environment, a secret or a write, if any workflow mints a token or names a secret it should not, and if a publication is out of order; the publish scripts refuse any run that is not the push of `v<workspace version>`.
+
+## A release publishes every target, always
+
+There is one version for the whole repository, and every release publishes every artefact: the image, the binaries, three crates, two npm packages, the Python package and two Maven artefacts. There is no per-package change detection, no skip-if-unchanged, no per-package version and no `workflow_dispatch` input. One pin across four languages, built and tested together, is the point: an SDK that is not rebuilt at a release would still be installable beside a newer gateway crate. A release therefore costs a version number across all five targets whatever changed. A target cannot fail for being unchanged: no trigger filters by path, a releasing job's only condition is the tag, the only skippable step is the one that skips a version a registry holds with the very same files, and the workflow test fails on each of these.
+
+## The order, and why
+
+The jobs run `preflight`, `maven-validate`, `image`, `pypi`, `npm`, `crates-io`, `maven-central`, then `release` and `published`, each needing the one before, in ascending order of irreversibility: Maven Central can never delete a version; crates.io can only yank one; npm can unpublish within 72 hours; PyPI and ghcr can delete. A failure is therefore met where it costs least.
+
+- `preflight` reads, writes nothing: each registry accepts this workflow's OIDC token (crates.io and npm), the crates and packages exist, the Central Portal accepts its token, and the signing key signs with its real passphrase.
+- `maven-validate` builds and signs the Maven artefacts with the release key and uploads them to Central as `USER_MANAGED`, which validates them without publishing; the signed files are kept.
+- `maven-central`, the very last step, publishes that validated deployment from the kept files; it holds no key.
+- Every job in this chain, the image included, runs in the environment `release` and so waits for its reviewer.
+
+## What is published is what was checked
+
+The image is built from the binaries the run checked; PyPI and npm publish the files the run built and checked; Maven publishes the deployment that was validated from the files that were kept. The crates are the exception: `cargo publish` packs again, so the publishing job compares what the registry then serves with the crate the run checked and fails if they differ. `cargo publish --locked --no-verify` skips the second compile, which the dry run already did, so no dependency's build script runs in a job that holds a registry token; with trusted publishing there is no stored token at all ([1024](1024-crates-io-npm-and-pypi-are-published-by-trusted-publishing-and-the-first-version-of-each-package-is-published-by-hand-at-0-0-1.md)).
 
 ## Consequences
 
-The dry run cannot prove a registry's acceptance: names, namespaces, credentials and policy are first tried by the tag. A failed release costs a version number.
+The dry run cannot prove a registry's acceptance: names, namespaces, credentials and policy are first tried by the tag, and the preflight tries them before any version is spent. Repairing a release is written once in [`docs/guide/operations.md`](../guide/operations.md#repairing-a-failed-release).
+
+**Maven Central is the least proven path.** Its Portal API calls (upload as `USER_MANAGED`, status, publish a validated deployment) are written from its documentation and have met only stand-ins; the bundle layout is checked offline against the documented requirements (the files, the checksums and signatures, the POM fields) and nothing more. The npm check after publishing installs and imports the packages' entry points only, which shows they load and not that they work. The image dry run and the post-publication check have never run on GitHub.
 
 ## Build tools fetched at release time
 
-[ADR 0027](0027-licensing-and-dependency-policy.md) lists the licences a dependency of the product may have. The packaging scripts also fetch tools that are never linked into a crate, package or image and never shipped to a user: they run on the release runner and in the dry run, and none holds a secret. Their declared licences, read from the registries' metadata for the versions the scripts resolve (`build` 1.6.1, `twine` 7.0.0, `hatchling` 1.33.0) and from the Gradle 9.9.4 distribution:
+[ADR 0027](0027-licensing-and-dependency-policy.md) lists the licences a dependency of the product may have. The packaging scripts also fetch tools that are never linked into a crate, package or image and never shipped to a user: they run on the release runner and in the dry run, and none of the dry runs holds a secret. The one step of a release that holds the signing key is the Gradle build in `maven-validate`; the key reaches Gradle's `signing` plugin and BouncyCastle there, so that job's third-party code is the Gradle distribution and its plugins. Their declared licences, read from the registries' metadata for the versions the scripts resolve (`build` 1.6.1, `twine` 7.0.0, `hatchling` 1.33.0) and from the Gradle 9.9.4 distribution:
 
 | Tool | Licence |
 |---|---|
