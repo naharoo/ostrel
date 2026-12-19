@@ -3090,6 +3090,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostrel-sdk-conformance"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "glob",
+ "h2",
+ "http",
+ "ostrel-proto",
+ "percent-encoding",
+ "prost",
+ "prost-reflect",
+ "prost-types",
+ "regex",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "ostrel-testkit"
 version = "0.1.0"
 dependencies = [

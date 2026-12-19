@@ -1,0 +1,39 @@
+[package]
+name = "ostrel-sdk-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+glob = { workspace = true }
+h2 = { workspace = true }
+http = { workspace = true }
+ostrel-proto = { path = "../ostrel-proto" }
+percent-encoding = { workspace = true }
+prost = { workspace = true }
+prost-reflect = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde-saphyr = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+uuid = { workspace = true }
+
+[dev-dependencies]
+prost-types = { workspace = true }
+
+[[bin]]
+name = "ostrel-sdk-conformance"
+path = "src/main.rs"
+
+[[bin]]
+name = "ostrel-sdk-conformance-selftest-driver"
+path = "src/bin/selftest_driver.rs"
+
+[lints]
+workspace = true
