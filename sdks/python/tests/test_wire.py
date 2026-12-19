@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from ostrel._wire import gateway_pb2
+from ostrel.gateway.v1 import gateway_pb2
 
 PROJECT = Path(__file__).resolve().parents[1]
 PROTO = PROJECT.parents[1] / "proto" / "ostrel" / "gateway" / "v1" / "gateway.proto"

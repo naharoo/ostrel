@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import ostrel
-from ostrel._wire import gateway_pb2
+from ostrel.gateway.v1 import gateway_pb2
 
 if TYPE_CHECKING:
     from ostrel.token import AccessToken

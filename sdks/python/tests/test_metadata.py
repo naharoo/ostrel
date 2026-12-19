@@ -6,6 +6,9 @@ import tomllib
 from pathlib import Path
 
 import pytest
+
+import ostrel
+from ostrel.gateway.v1 import gateway_pb2
 from ostrel.metadata import (
     BROADCAST_CAPABILITIES,
     CAPABILITIES,
@@ -17,9 +20,6 @@ from ostrel.metadata import (
     identified,
     responder_identified,
 )
-
-import ostrel
-from ostrel._wire import gateway_pb2
 from ostrel.token import AccessToken
 
 ROOT = Path(__file__).resolve().parents[3]
