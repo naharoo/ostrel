@@ -7,6 +7,7 @@ from ostrel.transport import Connection, Target
 from support.aio import async_test, bounded
 from support.manual_time import ManualTime
 from support.peer import ScriptedPeer
+from support.session_node import until_half_closed
 
 
 @async_test
@@ -21,7 +22,7 @@ async def test_ending_a_call_writes_no_more_messages_and_ends_the_request_side()
         assert await request.message() == b"first"
         ending = asyncio.ensure_future(stream.end())
         await bounded("the end", ending)
-        await request.half_closed()
+        await until_half_closed(request)
         request.respond()
         request.finish(0)
         assert await bounded("the end", stream.read()) is None

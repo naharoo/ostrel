@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.responder.handled import (
     CancelReported,
@@ -62,7 +63,11 @@ def test_an_undeclared_error_is_a_failure_that_says_nothing_of_the_error() -> No
             "the handler failed with an error the op does not declare",
             "UNDECLARED_ERROR",
         ),
-        (Failed.DRAIN_TIMEOUT, "the responder stopped before the handler finished", "DRAIN_TIMEOUT"),
+        (
+            Failed.DRAIN_TIMEOUT,
+            "the responder stopped before the handler finished",
+            "DRAIN_TIMEOUT",
+        ),
         (Failed.NO_HANDLER, "the responder serves no handler for the op", ""),
         (Failed.UNREADABLE_INVOCATION, "the responder cannot read the invocation", ""),
         (

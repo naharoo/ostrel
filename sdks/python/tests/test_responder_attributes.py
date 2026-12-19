@@ -15,7 +15,9 @@ def wire() -> dict[str, pb.AttributeValue]:
 
 def test_each_kind_the_node_sends_is_read_as_its_own_type() -> None:
     attributes = Attributes.of(wire())
-    region, vip, level, roles = (attributes.get(name) for name in ("region", "vip", "level", "roles"))
+    region, vip, level, roles = (
+        attributes.get(name) for name in ("region", "vip", "level", "roles")
+    )
     assert region is not None
     assert vip is not None
     assert level is not None
@@ -43,7 +45,9 @@ def test_a_value_reads_as_no_other_type_than_its_own() -> None:
 
 
 def test_a_value_without_a_kind_is_left_out_and_a_name_not_sent_is_absent() -> None:
-    attributes = Attributes.of({"kept": pb.AttributeValue(bool_value=False), "empty": pb.AttributeValue()})
+    attributes = Attributes.of(
+        {"kept": pb.AttributeValue(bool_value=False), "empty": pb.AttributeValue()}
+    )
     assert len(attributes) == 1
     assert attributes.get("empty") is None
     assert attributes.get("missing") is None
@@ -60,3 +64,9 @@ def test_an_attribute_value_is_equal_to_one_of_the_same_kind_and_value() -> None
     assert AttributeValue.string("a") == AttributeValue.string("a")
     assert AttributeValue.string("a") != AttributeValue.integer(1)
     assert AttributeValue.string_list(["a"]).as_string_list() == ("a",)
+    assert hash(AttributeValue.string("a")) == hash(AttributeValue.string("a"))
+    assert AttributeValue.string("a") != "a"
+    assert repr(AttributeValue.integer(3)) == "AttributeValue(int=3)"
+    assert repr(Attributes.of({"a": pb.AttributeValue(bool_value=True)})) == (
+        "Attributes({'a': AttributeValue(bool=True)})"
+    )

@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+
 from ostrel import waits
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.gateway_rpcs import RpcFailed
@@ -37,9 +38,10 @@ async def test_a_session_opens_with_the_hello_the_token_and_what_the_sdk_can_do(
         opened = await bounded("the session", opening)
         assert opened.generation is not None
         node.send(pb.SessionServerFrame(drained=pb.Drained()))
-        assert await bounded("a frame", opened.stream.read()) == pb.SessionServerFrame(
-            drained=pb.Drained()
-        ).SerializeToString()
+        assert (
+            await bounded("a frame", opened.stream.read())
+            == pb.SessionServerFrame(drained=pb.Drained()).SerializeToString()
+        )
 
 
 @async_test

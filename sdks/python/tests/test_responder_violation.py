@@ -1,21 +1,32 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
-from ostrel.gateway.v1 import gateway_pb2 as pb
+
 from ostrel.responder import frames
 from ostrel.responder.violation import SessionViolation, SessionViolationKind
 from support import session_frames as s
+
+if TYPE_CHECKING:
+    from ostrel.gateway.v1 import gateway_pb2 as pb
 
 
 @pytest.mark.parametrize(
     ("violation", "text"),
     [
-        (SessionViolation(SessionViolationKind.EMPTY_FRAME), "a server frame of the session carries no frame"),
+        (
+            SessionViolation(SessionViolationKind.EMPTY_FRAME),
+            "a server frame of the session carries no frame",
+        ),
         (
             SessionViolation(SessionViolationKind.FIRST_FRAME_NOT_WELCOME, frame="a Drained"),
             "the session's first frame is a Drained, not a Welcome",
         ),
-        (SessionViolation(SessionViolationKind.WELCOME_TWICE), "the node welcomed the session twice"),
+        (
+            SessionViolation(SessionViolationKind.WELCOME_TWICE),
+            "the node welcomed the session twice",
+        ),
         (
             SessionViolation(SessionViolationKind.WELCOME_WITHOUT_SESSION_ID),
             "the Welcome names no session id",
@@ -24,8 +35,14 @@ from support import session_frames as s
             SessionViolation(SessionViolationKind.WELCOME_HEARTBEAT_INTERVAL),
             "the Welcome names no positive heartbeat interval",
         ),
-        (SessionViolation(SessionViolationKind.WELCOME_LEASE_TTL), "the Welcome names no positive lease ttl"),
-        (SessionViolation(SessionViolationKind.NO_ATTEMPT), "a frame of the session names no attempt"),
+        (
+            SessionViolation(SessionViolationKind.WELCOME_LEASE_TTL),
+            "the Welcome names no positive lease ttl",
+        ),
+        (
+            SessionViolation(SessionViolationKind.NO_ATTEMPT),
+            "a frame of the session names no attempt",
+        ),
         (
             SessionViolation(SessionViolationKind.ATTEMPT_UNREADABLE, attempt="x//1"),
             "the session names `x//1`, which is no attempt",

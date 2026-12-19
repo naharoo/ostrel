@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+
 from ostrel import metadata
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.outcome import OutcomeCode, RejectReason
@@ -17,8 +18,8 @@ from ostrel.responder.frames import (
     InvocationFault,
     Invoked,
     ReAuthed,
-    RegisterFailed,
     Registered,
+    RegisterFailed,
     ResultAck,
     StreamCredits,
     StreamEnd,
@@ -86,13 +87,15 @@ def test_a_hello_of_a_resumed_session_carries_what_is_resumed() -> None:
     )
 
 
-def test_a_register_a_grant_a_drain_a_deregister_and_a_reauth_are_the_frames_of_their_names() -> None:
+def test_a_register_a_grant_a_drain_a_deregister_and_a_reauth_are_the_frames_of_their_names() -> (
+    None
+):
     register = pb.Register(reg_ref="registration", group="g")
     assert frames.register(register) == pb.SessionClientFrame(register=register)
     assert frames.grant(REG, 3) == pb.SessionClientFrame(grant=pb.GrantInvocations(reg_id=REG, n=3))
     assert frames.drain() == pb.SessionClientFrame(drain=pb.Drain())
     assert frames.deregister(REG) == pb.SessionClientFrame(deregister=pb.Deregister(reg_id=REG))
-    assert frames.reauth("tok-2") == pb.SessionClientFrame(reauth=pb.ReAuth(access_token="tok-2"))
+    assert frames.reauth("tok-2") == pb.SessionClientFrame(reauth=pb.ReAuth(access_token="tok-2"))  # noqa: S106
 
 
 def test_a_heartbeat_lists_the_attempts_in_flight_without_progress() -> None:
@@ -134,7 +137,9 @@ def test_an_item_and_the_credits_of_a_stream_are_written_with_their_attempt() ->
 # --- what a node writes: the session ---
 
 
-def test_a_welcome_tells_the_session_its_cadence_its_capabilities_and_the_attempts_that_ended() -> None:
+def test_a_welcome_tells_the_session_its_cadence_its_capabilities_and_the_attempts_that_ended() -> (
+    None
+):
     welcome = served_welcome(
         session_id="s_9",
         heartbeat=2.5,
@@ -146,7 +151,7 @@ def test_a_welcome_tells_the_session_its_cadence_its_capabilities_and_the_attemp
     assert (welcome.heartbeat_interval, welcome.lease_ttl) == (2.5, 7.0)
     assert welcome.lists("progress")
     assert not welcome.lists("streams")
-    assert welcome.gone == [AttemptRef(OTHER_CALL, "", 3)]
+    assert welcome.gone == (AttemptRef(OTHER_CALL, "", 3),)
     assert not welcome.deprecated
     assert served_welcome(deprecated=True).deprecated
 
@@ -209,7 +214,9 @@ def test_a_register_failed_tells_the_reason_and_the_violations() -> None:
     )
 
 
-def test_a_heartbeat_ack_tells_the_state_of_every_attempt_and_whether_each_registration_lives() -> None:
+def test_a_heartbeat_ack_tells_the_state_of_every_attempt_and_whether_each_registration_lives() -> (
+    None
+):
     ack = served_of(
         s.heartbeat_ack(
             registrations=[(REG, True), (s.OTHER_REG, False)],
@@ -235,11 +242,13 @@ def test_a_heartbeat_ack_with_an_attempt_in_no_state_is_a_violation() -> None:
     assert violation_of(frame).kind is SessionViolationKind.ATTEMPT_STATE_UNREADABLE
 
 
-def test_a_heartbeat_ack_that_names_no_attempt_no_registration_or_one_that_is_none_is_a_violation() -> None:
+def test_a_heartbeat_ack_naming_no_attempt_or_one_that_is_none_is_a_violation() -> None:
     nameless = pb.SessionServerFrame(heartbeat_ack=pb.HeartbeatAck())
     nameless.heartbeat_ack.attempts.add(state=pb.AttemptState.RUNNING)
     assert violation_of(nameless).kind is SessionViolationKind.NO_ATTEMPT
-    unreadable_attempt = s.heartbeat_ack(attempts=[(s.attempt("nope"), pb.AttemptState.RUNNING, "")])
+    unreadable_attempt = s.heartbeat_ack(
+        attempts=[(s.attempt("nope"), pb.AttemptState.RUNNING, "")]
+    )
     assert violation_of(unreadable_attempt).kind is SessionViolationKind.ATTEMPT_UNREADABLE
     unreadable_registration = s.heartbeat_ack(registrations=[("nope", True)])
     assert violation_of(unreadable_registration).kind is SessionViolationKind.REG_ID_UNREADABLE
@@ -258,9 +267,7 @@ def test_a_cancel_names_the_attempt_and_the_reason() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("wait", "expected"), [(None, None), (1.5, 1.5), (0.0, 0.0), (-2.0, None)]
-)
+@pytest.mark.parametrize(("wait", "expected"), [(None, None), (1.5, 1.5), (0.0, 0.0), (-2.0, None)])
 def test_a_go_away_names_the_wait_before_reconnecting_when_it_names_a_usable_one(
     wait: float | None, expected: float | None
 ) -> None:
@@ -336,7 +343,7 @@ def test_an_invocation_tells_the_handler_everything_the_node_knows_of_the_call()
     body.declared_errors.extend(["acme.A", "acme.B"])
     body.request_type, body.response_type = "acme.Req", "acme.Resp"
     body.tenant = "t1"
-    body.forwarded_token = "user-token"
+    body.forwarded_token = "user-token"  # noqa: S105
     s.set_time(body.attempt_deadline, s.DEADLINE + 5)
     s.set_duration(body.time_left, 12.5)
     body.client.labels["team"] = "billing"
@@ -346,7 +353,11 @@ def test_an_invocation_tells_the_handler_everything_the_node_knows_of_the_call()
 
     served = invoked(frame)
 
-    assert (served.reg_id, served.op, served.payload) == (REG, "acme.orders.v1.Orders/Create", b"hello")
+    assert (served.reg_id, served.op, served.payload) == (
+        REG,
+        "acme.orders.v1.Orders/Create",
+        b"hello",
+    )
     assert served.time_left == 12.5
     assert served.stream is None
     assert served.trace == body.trace
@@ -456,7 +467,9 @@ def test_an_invocation_names_the_registration_it_was_claimed_for_or_none() -> No
 
 def test_the_faults_of_an_invocation_say_what_was_wrong_with_it() -> None:
     assert str(InvocationFault.NO_DEADLINE) == "the invocation carries no deadline"
-    assert str(InvocationFault.NO_REQUEST) == "the invocation of a request-stream carries no request"
+    assert (
+        str(InvocationFault.NO_REQUEST) == "the invocation of a request-stream carries no request"
+    )
 
 
 # --- streaming invocations ---
@@ -478,7 +491,9 @@ def streaming(pattern: int, *, payload: bytes | None = b"first") -> pb.SessionSe
     ],
 )
 def test_an_invocation_of_each_streaming_pattern_tells_its_kind_its_grant_and_item_one(
-    pattern: int, kind: StreamKind, carries: bool
+    pattern: int,
+    kind: StreamKind,
+    carries: bool,  # noqa: FBT001
 ) -> None:
     served = invoked(streaming(pattern))
     assert served.stream == StreamStart(

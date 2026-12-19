@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+
 from ostrel.outcome import OutcomeCode
 from ostrel.responder.cancelled import (
     Cancelled,

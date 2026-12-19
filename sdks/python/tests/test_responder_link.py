@@ -4,9 +4,11 @@ import asyncio
 import contextlib
 
 import pytest
+
 from ostrel.gateway.v1 import gateway_pb2 as pb
-from ostrel.responder.ended import Closed, EndSession, Stalled
+from ostrel.responder.ended import Closed, EndedBroken, EndSession, Stalled
 from ostrel.responder.link import CAPACITY, RESERVED, Link
+from ostrel.responder.signal import Signal
 from ostrel.transport import StreamBroken
 from support.aio import async_test, bounded
 
@@ -50,6 +52,11 @@ class Sink:
         while self.calls < count:
             self.progress.clear()
             await bounded(f"{count} frames handed to the stream", self.progress.wait())
+
+
+def broken_of(error: EndSession) -> object:
+    assert isinstance(error.ended, EndedBroken)
+    return error.ended.broken
 
 
 def drain() -> pb.SessionClientFrame:
@@ -101,7 +108,7 @@ async def test_a_link_that_is_full_is_a_node_that_stopped_reading() -> None:
         link.send(drain())
     with pytest.raises(EndSession) as full:
         link.send(drain())
-    assert full.value.ended.broken == Stalled()
+    assert broken_of(full.value) == Stalled()
     sink.gate.set()
     await link.abort()
 
@@ -115,7 +122,7 @@ async def test_a_link_whose_stream_failed_is_closed_when_the_responder_next_writ
     await link.close()
     with pytest.raises(EndSession) as closed:
         link.send(drain())
-    assert closed.value.ended.broken == Closed()
+    assert broken_of(closed.value) == Closed()
     await link.abort()
 
 
@@ -126,7 +133,7 @@ async def test_a_link_that_was_closed_takes_no_more_frames() -> None:
     await link.close()
     with pytest.raises(EndSession) as closed:
         link.send(drain())
-    assert closed.value.ended.broken == Closed()
+    assert broken_of(closed.value) == Closed()
 
 
 @async_test
@@ -140,7 +147,7 @@ async def test_a_stream_that_failed_while_closing_still_ends_the_close() -> None
 
 
 @async_test
-async def test_streams_may_write_what_the_connection_has_not_taken_less_the_room_kept_for_the_rest() -> None:
+async def test_streams_write_what_the_connection_has_not_taken_less_the_room_kept() -> None:
     sink = Sink()
     sink.gate = asyncio.Event()
     link = Link(sink)
@@ -155,7 +162,9 @@ async def test_streams_may_write_what_the_connection_has_not_taken_less_the_room
 
 
 @async_test
-async def test_a_link_with_no_room_left_for_streams_says_so_with_none_and_never_a_negative() -> None:
+async def test_a_link_with_no_room_left_for_streams_says_so_with_none_and_never_a_negative() -> (
+    None
+):
     sink = Sink()
     sink.gate = asyncio.Event()
     link = Link(sink)
@@ -168,21 +177,40 @@ async def test_a_link_with_no_room_left_for_streams_says_so_with_none_and_never_
     await link.abort()
 
 
+class ProbedSignal(Signal):
+    """A signal that says when something has parked on it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parked = asyncio.Event()
+
+    async def wait(self) -> None:
+        self.parked.set()
+        await super().wait()
+
+
 @async_test
-async def test_more_room_completes_once_the_connection_took_enough_for_streams_to_write_again() -> None:
+async def test_more_room_waits_at_the_room_kept_and_completes_when_one_more_is_taken() -> None:
     sink = Sink()
     sink.gate = asyncio.Event()
     link = Link(sink)
+    probe = ProbedSignal()
+    link._taken = probe
     link.send(grant(0))
     await sink.until_called(1)
     while link.room() > RESERVED:
         link.send(drain())
     waiting = asyncio.ensure_future(link.more_room())
-    assert link.room() == RESERVED
+    await bounded("the wait for room to park", probe.parked.wait())
+    assert not waiting.done()
     sink.gate.set()
     await bounded("room for more", waiting)
     assert link.room() > RESERVED
     await link.abort()
+
+
+def test_the_link_holds_two_hundred_and_fifty_six_frames_and_keeps_a_eighth_of_them_back() -> None:
+    assert (CAPACITY, RESERVED) == (256, 32)
 
 
 @async_test

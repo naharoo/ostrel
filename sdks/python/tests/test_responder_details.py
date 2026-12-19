@@ -12,7 +12,7 @@ def test_the_token_a_call_forwards_is_exposed_on_request_and_never_printed() -> 
     assert repr(token) == "ForwardedToken(<redacted>)"
     assert token == ForwardedToken("eyJ.secret.value")
     assert token != ForwardedToken("other")
-    assert token != "eyJ.secret.value"
+    assert token != "eyJ.secret.value"  # noqa: S105
     assert hash(token) == hash(ForwardedToken("eyJ.secret.value"))
 
 

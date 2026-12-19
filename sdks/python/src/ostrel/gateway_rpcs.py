@@ -25,18 +25,27 @@ if TYPE_CHECKING:
     from ostrel.backoff import ReconnectBackoff
     from ostrel.bounds import Bounds
     from ostrel.pool import Pool
-    from ostrel.timing import Time
+    from ostrel.timing import Time, Wait
     from ostrel.token import AccessToken, ClientTokens
     from ostrel.transport import CallStream, Connection
 
 INVOKE = "/ostrel.gateway.v1.Gateway/Invoke"
 ATTACH = "/ostrel.gateway.v1.Gateway/Attach"
+SESSION = "/ostrel.gateway.v1.Gateway/Session"
 CANCEL = "/ostrel.gateway.v1.Gateway/Cancel"
 GET_CALL = "/ostrel.gateway.v1.Gateway/GetCall"
 READ_ASKINGS = 3
 """How many times a read rpc is asked when no node answers."""
 
 T = TypeVar("T")
+
+
+@dataclass
+class OpenedSession:
+    """A responder's Session the node accepted: its stream, and the connection it is on."""
+
+    stream: CallStream
+    generation: int | None
 
 
 class Following(enum.Enum):
@@ -193,6 +202,35 @@ class Gateway:
             raise failure.failed() from None
         return Conversation.of_attach(stream, self.time, generation=generation, owned=owned)
 
+    async def session(self, hello: pb.SessionClientFrame, bound: float) -> OpenedSession:
+        """Opens a responder's Session with its `Hello`, an attempt given up after `bound`."""
+        renewed = _Renewed()
+        capabilities = ",".join(metadata.RESPONDER_CAPABILITIES)
+        try:
+            stream, generation, _owned = await self._asked(
+                renewed,
+                lambda token: self._open(
+                    SESSION,
+                    hello,
+                    token,
+                    capabilities,
+                    fresh=False,
+                    bound=bound,
+                    wait=waits.SESSION_OPEN,
+                ),
+            )
+        except _Attempt as failure:
+            raise failure.failed() from None
+        return OpenedSession(stream, generation)
+
+    async def current_token(self) -> AccessToken:
+        """The access token the client holds now, fetched when the held one is past its renewal."""
+        return await self._tokens.token()
+
+    def renew_token(self) -> None:
+        """Drops the held token, so that the next rpc asks for another."""
+        self._tokens.renew()
+
     async def cancel(self, request: pb.CancelRequest) -> CallSnapshot:
         """Cancels a call and says how it stands."""
         answer = await self._read(CANCEL, request, pb.CancelResponse)
@@ -282,11 +320,12 @@ class Gateway:
         generation: int | None,
         owned: Connection | None,
         work: Awaitable[T],
+        wait: Wait = waits.RPC_ATTEMPT,
     ) -> T:
         try:
             if bound is None:
                 return await work
-            return await self.time.timeout(waits.RPC_ATTEMPT, bound, work)
+            return await self.time.timeout(wait, bound, work)
         except Elapsed:
             await self._give_up(generation, owned)
         except RpcError as error:
@@ -309,12 +348,13 @@ class Gateway:
         *,
         fresh: bool,
         bound: float | None,
+        wait: Wait = waits.RPC_ATTEMPT,
     ) -> tuple[CallStream, int | None, Connection | None]:
         meta = self._metadata(token, capabilities)
         connection, generation = await self._connect(fresh=fresh)
         owned = connection if fresh else None
         stream = await self._bounded(
-            bound, generation, owned, open_call(connection, path, first, meta)
+            bound, generation, owned, open_call(connection, path, first, meta), wait
         )
         return stream, generation, owned
 

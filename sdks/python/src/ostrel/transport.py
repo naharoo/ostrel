@@ -180,6 +180,10 @@ class CallStream:
         """
         await self._connection._send(self, _message_frame(message), last=last)
 
+    async def end(self) -> None:
+        """Ends this side of the call with no more messages."""
+        await self._connection._send(self, b"", last=True)
+
     async def read(self) -> bytes | None:
         """The next message, or None once the call ended with a status, which is then in `status`.
 

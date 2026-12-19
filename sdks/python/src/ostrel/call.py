@@ -42,7 +42,11 @@ class CallOptions(TypedDict, total=False):
     on_progress: Callable[[Any], None]
 
 
-class CallIdError(ValueError):
+class IdError(ValueError):
+    """Text that is no prefixed id."""
+
+
+class CallIdError(IdError):
     """Text that is no call id."""
 
 
@@ -50,23 +54,28 @@ class CancelReasonError(ValueError):
     """A cancel reason the gateway would not take."""
 
 
-def call_id(text: str) -> str:
-    """`text` if it is a call id: `c_` and a lowercase, hyphenated UUID of version 7."""
+def prefixed_id(text: str, prefix: str, error: type[IdError] = IdError) -> str:
+    """`text` if it is `prefix` and a lowercase, hyphenated UUID of version 7."""
     if not text:
         message = "identifier is empty"
     elif any(character.isspace() for character in text):
         message = "identifier contains whitespace"
-    elif not text.startswith("c_"):
-        message = "identifier must start with `c_`"
-    elif not _UUID.fullmatch(text[2:]):
+    elif not text.startswith(prefix):
+        message = f"identifier must start with `{prefix}`"
+    elif not _UUID.fullmatch(text[len(prefix) :]):
         message = "identifier must continue with a lowercase, hyphenated UUID"
-    elif text[16] != "7":
-        message = f"identifier must hold a version 7 UUID, found version {int(text[16], 16)}"
-    elif text[21] not in "89ab":
+    elif (version := text[len(prefix) + 14]) != "7":
+        message = f"identifier must hold a version 7 UUID, found version {int(version, 16)}"
+    elif text[len(prefix) + 19] not in "89ab":
         message = "identifier must hold an RFC 9562 variant UUID"
     else:
         return text
-    raise CallIdError(message)
+    raise error(message)
+
+
+def call_id(text: str) -> str:
+    """`text` if it is a call id: `c_` and a lowercase, hyphenated UUID of version 7."""
+    return prefixed_id(text, "c_", CallIdError)
 
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
@@ -194,13 +203,13 @@ def timeout_of(seconds: float) -> float:
 
 
 def _group(text: str) -> str:
-    reason = _group_fault(text)
+    reason = group_fault(text)
     if reason is not None:
         _refuse(f"the target group of the call is not valid: {reason}")
     return text
 
 
-def _group_fault(text: str) -> str | None:
+def group_fault(text: str) -> str | None:
     if not text:
         return "group name is empty"
     length = len(text.encode())

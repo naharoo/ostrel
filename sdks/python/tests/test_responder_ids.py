@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+
 from ostrel.call import CallIdError, IdError, call_id, prefixed_id
 from ostrel.responder.ids import (
     AttemptRef,
@@ -63,7 +64,11 @@ def test_an_attempt_names_its_call_its_branch_and_its_number() -> None:
 
 
 def test_attempts_order_by_call_branch_and_number() -> None:
-    first, second, third = AttemptRef(CALL, "", 2), AttemptRef(CALL, "a", 1), AttemptRef(CALL, "a", 2)
+    first, second, third = (
+        AttemptRef(CALL, "", 2),
+        AttemptRef(CALL, "a", 1),
+        AttemptRef(CALL, "a", 2),
+    )
     assert sorted([third, first, second], key=AttemptRef.order) == [first, second, third]
 
 

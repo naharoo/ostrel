@@ -69,9 +69,7 @@ def register_failed(
     return pb.SessionServerFrame(register_failed=failed)
 
 
-def identity(
-    identity_id: str = "billing", labels: Mapping[str, str] | None = None
-) -> pb.Identity:
+def identity(identity_id: str = "billing", labels: Mapping[str, str] | None = None) -> pb.Identity:
     return pb.Identity(id=identity_id, labels=dict(labels or {}))
 
 
@@ -141,8 +139,12 @@ def reauth_ok() -> pb.SessionServerFrame:
     return pb.SessionServerFrame(reauth_ok=pb.ReAuthOk())
 
 
-def item(ref: pb.AttemptRef | None = None, seq: int = 1, payload: bytes = b"x") -> pb.SessionServerFrame:
-    return pb.SessionServerFrame(item=pb.SessionItem(ref=ref or attempt(), seq=seq, payload=payload))
+def item(
+    ref: pb.AttemptRef | None = None, seq: int = 1, payload: bytes = b"x"
+) -> pb.SessionServerFrame:
+    return pb.SessionServerFrame(
+        item=pb.SessionItem(ref=ref or attempt(), seq=seq, payload=payload)
+    )
 
 
 def stream_credits(

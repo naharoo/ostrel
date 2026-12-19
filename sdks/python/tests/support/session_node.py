@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from ostrel.gateway.v1 import gateway_pb2 as pb
+from support.aio import bounded
 
 if TYPE_CHECKING:
     from support.peer import PeerConnection, PeerStream
 
 SESSION_PATH = "/ostrel.gateway.v1.Gateway/Session"
+
+
+async def until_half_closed(stream: PeerStream) -> None:
+    """Returns once the client ended its side of `stream`.
+
+    `PeerStream.half_closed` registers its wait a step after it reads the flag, so a half-close that
+    lands in that step is never seen; this registers first.
+    """
+    while not stream._ended:
+        woken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        stream._signal._waiters.append(woken)
+        await bounded("the client to end its side", woken)
 
 
 class SessionNode:
@@ -49,4 +63,4 @@ class SessionNode:
         self.stream.finish(status, message)
 
     async def half_closed(self) -> None:
-        await self.stream.half_closed()
+        await until_half_closed(self.stream)
