@@ -91,6 +91,18 @@ pub struct Counters {
     pub exchanges: u64,
 }
 
+impl Counters {
+    /// The counts by name, as a scenario's `counted` step matches them.
+    pub fn as_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "connections": self.connections,
+            "refused": self.refused,
+            "live": self.live,
+            "exchanges": self.exchanges,
+        })
+    }
+}
+
 #[derive(Debug)]
 struct HttpReply {
     status: u16,
@@ -380,6 +392,7 @@ struct State {
     counters: Counters,
     next_connection: u64,
     next_token_connection: u64,
+    gateway_closed: bool,
     control: HashMap<u64, mpsc::UnboundedSender<Control>>,
     pending: BTreeMap<Rpc, VecDeque<Arc<Exchange>>>,
     strays: Vec<String>,
@@ -462,6 +475,7 @@ impl Node {
                     },
                     next_connection: 0,
                     next_token_connection: 0,
+                    gateway_closed: false,
                     control: HashMap::new(),
                     pending: BTreeMap::new(),
                     strays: Vec::new(),
@@ -496,9 +510,17 @@ impl Node {
             .await
     }
 
-    /// Whether the node takes the connections it is offered from now on.
+    /// Whether the node takes the connections it is offered from now on. `Closed` stops listening, and
+    /// [`Node::until_gateway_closed`] says when it has.
     pub fn connections(&self, mode: ConnectionMode) {
         self.shared.update(|state| state.mode = mode);
+    }
+
+    /// Completes once the node no longer listens: from then on the operating system refuses a connection.
+    pub async fn until_gateway_closed(&self) {
+        self.shared
+            .wait(|state| state.gateway_closed.then_some(()))
+            .await;
     }
 
     pub fn counters(&self) -> Counters {
@@ -562,10 +584,21 @@ impl Node {
 }
 
 async fn accepting_gateway(shared: Arc<Shared>, listener: TcpListener) {
-    while let Ok((tcp, _peer)) = listener.accept().await {
+    loop {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            () = shared.wait(|state| matches!(state.mode, ConnectionMode::Closed).then_some(())) => {
+                drop(listener);
+                shared.update(|state| state.gateway_closed = true);
+                return;
+            }
+        };
+        let Ok((tcp, _peer)) = accepted else {
+            return;
+        };
         drop(tcp.set_nodelay(true));
         let admitted = shared.update(|state| match state.mode {
-            ConnectionMode::Refuse => {
+            ConnectionMode::Refuse | ConnectionMode::Closed => {
                 state.counters.refused += 1;
                 None
             }

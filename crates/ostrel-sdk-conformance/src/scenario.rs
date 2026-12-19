@@ -69,6 +69,7 @@ pub enum Action {
     Hangup(Hangup),
     Connections(ConnectionMode),
     Until(Until),
+    Counted(Counted),
     ExpectNone(ExpectNone),
 }
 
@@ -197,7 +198,10 @@ pub struct Hangup {
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionMode {
     Accept,
+    /// Takes the TCP connection and drops it at once, counting it as refused.
     Refuse,
+    /// Stops listening, for good: the operating system refuses every connection and the node counts none.
+    Closed,
 }
 
 /// A condition on what the node has seen, which a step waits for.
@@ -210,6 +214,36 @@ pub struct Until {
     pub refused: Option<u64>,
     #[serde(default)]
     pub exchanges: Option<u64>,
+}
+
+/// What the node must have counted by now, each count matched against a pattern, so that a scenario can bound a
+/// count from above where `until` can only wait for it from below.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Counted {
+    #[serde(default)]
+    pub connections: Option<Value>,
+    #[serde(default)]
+    pub refused: Option<Value>,
+    #[serde(default)]
+    pub live: Option<Value>,
+    #[serde(default)]
+    pub exchanges: Option<Value>,
+}
+
+impl Counted {
+    /// The patterns, by the name of the count each is matched against.
+    pub fn patterns(&self) -> Vec<(&'static str, &Value)> {
+        [
+            ("connections", &self.connections),
+            ("refused", &self.refused),
+            ("live", &self.live),
+            ("exchanges", &self.exchanges),
+        ]
+        .into_iter()
+        .filter_map(|(name, pattern)| pattern.as_ref().map(|pattern| (name, pattern)))
+        .collect()
+    }
 }
 
 /// A negative, read once an earlier step gave the opposite its chance.
@@ -389,6 +423,7 @@ struct Validation {
     exchanges: BTreeMap<String, Rpc>,
     commands: BTreeMap<String, bool>,
     labels: BTreeMap<String, bool>,
+    listener_closed: bool,
 }
 
 impl Validation {
@@ -450,8 +485,25 @@ impl Validation {
                 }
                 Ok(())
             }
+            Action::Counted(counted) => {
+                let patterns = counted.patterns();
+                if patterns.is_empty() {
+                    return Err(misplaced(step, "a `counted` names a count"));
+                }
+                parse_patterns(step, patterns.into_iter().map(|(_name, pattern)| Some(pattern)))
+            }
             Action::ExpectNone(none) => self.absence(step, none),
-            Action::GoAway(_) | Action::Hangup(_) | Action::Connections(_) => Ok(()),
+            Action::Connections(mode) => {
+                if self.listener_closed {
+                    return Err(misplaced(
+                        step,
+                        "the listener of the node was closed, and no connection mode follows `closed`",
+                    ));
+                }
+                self.listener_closed = *mode == ConnectionMode::Closed;
+                Ok(())
+            }
+            Action::GoAway(_) | Action::Hangup(_) => Ok(()),
         }
     }
 
@@ -623,6 +675,7 @@ fn shows_what_arrived(action: &Action) -> bool {
         | Action::GoAway(_)
         | Action::Hangup(_)
         | Action::Connections(_)
+        | Action::Counted(_)
         | Action::ExpectNone(_) => false,
     }
 }

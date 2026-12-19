@@ -13,7 +13,7 @@ use crate::frames::Messages;
 use crate::names::{grpc_code, reason_name, reason_named};
 use crate::node::{self, Exchange, GrpcStatus, Incoming, Node};
 use crate::pattern::{Captures, Pattern, substitute};
-use crate::scenario::{Action, EndKind, Scenario};
+use crate::scenario::{Action, ConnectionMode, Counted, EndKind, Scenario};
 
 /// How a scenario is run.
 #[derive(Debug, Clone)]
@@ -105,6 +105,7 @@ fn describe(action: &Action) -> String {
         Action::Hangup(_) => "hangup".to_owned(),
         Action::Connections(mode) => format!("connections {mode:?}").to_lowercase(),
         Action::Until(_) => "until".to_owned(),
+        Action::Counted(_) => "counted".to_owned(),
         Action::ExpectNone(none) => match (&none.rpc, &none.stream) {
             (Some(rpc), _) => format!("expect_none {rpc:?} after {}", none.after),
             (None, Some(stream)) => format!("expect_none {stream} after {}", none.after),
@@ -213,8 +214,12 @@ impl Play<'_> {
             }
             Action::Connections(mode) => {
                 self.node.connections(*mode);
+                if *mode == ConnectionMode::Closed {
+                    self.waited(self.node.until_gateway_closed()).await?;
+                }
                 Ok(())
             }
+            Action::Counted(counted) => self.counted(counted),
             Action::Until(until) => {
                 let (connections, refused, exchanges) =
                     (until.connections, until.refused, until.exchanges);
@@ -305,6 +310,17 @@ impl Play<'_> {
         self.node
             .go_away(connection, how)
             .map_err(|error| error.to_string())
+    }
+
+    fn counted(&mut self, counted: &Counted) -> Result<(), String> {
+        let seen = self.node.counters().as_json();
+        let wanted: serde_json::Map<String, Value> = counted
+            .patterns()
+            .into_iter()
+            .map(|(name, pattern)| (name.to_owned(), pattern.clone()))
+            .collect();
+        self.matched(&Value::Object(wanted), &seen)
+            .map_err(|reason| format!("the counters: {reason}"))
     }
 
     fn expect_none(&self, none: &crate::scenario::ExpectNone) -> Result<(), String> {
