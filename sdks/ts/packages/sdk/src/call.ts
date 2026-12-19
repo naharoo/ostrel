@@ -29,7 +29,7 @@ export function uuidV7(nowMs: number, random: Uint8Array): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-const DEFAULT_DEPS: CallDeps = {
+export const DEFAULT_DEPS: CallDeps = {
   generateKey: () => crypto.randomUUID(),
   generateRequestId: () => uuidV7(Date.now(), crypto.getRandomValues(new Uint8Array(10))),
 };

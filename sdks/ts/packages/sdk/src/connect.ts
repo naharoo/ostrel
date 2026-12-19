@@ -21,6 +21,7 @@ export interface Surroundings {
   readonly environment?: Environment;
   readonly time?: Time;
   readonly tokenSource?: TokenSource;
+  readonly backoff?: ReconnectBackoff;
 }
 
 function authorityOf(path: string | undefined, environment: Environment): string | undefined {
@@ -36,13 +37,10 @@ function authorityOf(path: string | undefined, environment: Environment): string
 }
 
 /**
- * The client these settings, completed by the environment, describe, with its first access token fetched, so that a
+ * The gateway these settings, completed by the environment, describe, with its first access token fetched, so that a
  * credential the token endpoint refuses is known before the first call.
  */
-export async function connect(
-  settings: Settings = {},
-  surroundings: Surroundings = {},
-): Promise<Ostrel> {
+export async function gatewayOf(settings: Settings, surroundings: Surroundings): Promise<Gateway> {
   const environment = surroundings.environment ?? PROCESS_ENVIRONMENT;
   const time = surroundings.time ?? RUNTIME_TIME;
   const config = resolve(settings, environment);
@@ -70,9 +68,20 @@ export async function connect(
     tokens,
     time,
     bounds: config.bounds,
-    backoff: ReconnectBackoff.uniform(),
+    backoff: surroundings.backoff ?? ReconnectBackoff.uniform(),
     sdk: `${SDK_NAME}/${SDK_VERSION}`,
   });
   await tokens.token();
-  return new Ostrel(gateway);
+  return gateway;
+}
+
+/**
+ * The client these settings, completed by the environment, describe, with its first access token fetched, so that a
+ * credential the token endpoint refuses is known before the first call.
+ */
+export async function connect(
+  settings: Settings = {},
+  surroundings: Surroundings = {},
+): Promise<Ostrel> {
+  return new Ostrel(await gatewayOf(settings, surroundings));
 }
