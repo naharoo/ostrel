@@ -10,8 +10,13 @@ use std::time::Duration;
 use ostrel_contract_fixtures::example_contract::{CONTENT_HASH, DESCRIPTOR_SET};
 use ostrel_sdk::backoff::ReconnectBackoff;
 use ostrel_sdk::identifiers::{CallId, GroupName, OpId};
+use opentelemetry::baggage::BaggageExt as _;
+use opentelemetry::trace::{
+    FutureExt as _, SpanContext, SpanId, TraceContextExt as _, TraceFlags, TraceId, TraceState,
+};
+use opentelemetry::{Context, KeyValue};
 use ostrel_sdk::{
-    Attachment, Call, CallHandle, CallSnapshot, CallTimeout, CancelReason, Client, Completion,
+    Attachment, BranchResult, BroadcastAttachment, Call, CallHandle, Collected, CallSnapshot, CallTimeout, CancelReason, Client, Completion,
     Config, Credentials, Endpoint, Failure, ItemSender, ItemStream, MetadataName, ResponseWait,
     StatusRead, StreamEnded, UserToken,
 };
@@ -30,6 +35,7 @@ struct Driver {
     draw: Arc<AtomicU64>,
     client: Mutex<Option<Client>>,
     handles: AsyncMutex<HashMap<String, CallHandle>>,
+    broadcasts: AsyncMutex<HashMap<String, BroadcastAttachment>>,
     senders: AsyncMutex<HashMap<String, ItemSender>>,
     streams: AsyncMutex<HashMap<String, ItemStream>>,
     responses: AsyncMutex<HashMap<String, ResponseWait>>,
@@ -281,6 +287,17 @@ fn describe_completion(completion: &Completion) -> Value {
     }
 }
 
+fn describe_branch(branch: &BranchResult) -> Value {
+    json!({"group": branch.group(), "completion": describe_completion(branch.completion())})
+}
+
+fn describe_collected(collected: &Collected) -> Value {
+    json!({"collected": {
+        "outcome": describe_completion(collected.outcome()),
+        "branches": collected.branches().iter().map(describe_branch).collect::<Vec<_>>(),
+    }})
+}
+
 fn describe_ended(ended: &StreamEnded) -> Value {
     match ended {
         StreamEnded::Declared(declared) => json!({"declared": {
@@ -397,6 +414,49 @@ fn call_id_of(command: &Value) -> Result<CallId, Value> {
         .map_err(|error| failure("argument", format!("call_id: {error}")))
 }
 
+/// The context a command runs in: the remote span and the baggage a scenario gives, as an application that
+/// received a request would hold them.
+fn context_of(trace: &Value) -> Result<Context, Value> {
+    let mut context = Context::new();
+    if let Some(traceparent) = trace.get("traceparent").and_then(Value::as_str) {
+        let fields: Vec<&str> = traceparent.split('-').collect();
+        let [_version, trace_id, span_id, flags] = fields.as_slice() else {
+            return Err(failure("argument", "traceparent has four fields"));
+        };
+        let invalid = |what: &str| failure("argument", format!("traceparent {what} is no hex"));
+        let flags = u8::from_str_radix(flags, 16).map_err(|_error| invalid("flags"))?;
+        let state = match trace.get("tracestate").and_then(Value::as_str) {
+            Some(state) => state
+                .parse::<TraceState>()
+                .map_err(|_error| failure("argument", "tracestate is not valid"))?,
+            None => TraceState::default(),
+        };
+        context = context.with_remote_span_context(SpanContext::new(
+            TraceId::from_hex(trace_id).map_err(|_error| invalid("trace id"))?,
+            SpanId::from_hex(span_id).map_err(|_error| invalid("span id"))?,
+            TraceFlags::new(flags),
+            true,
+            state,
+        ));
+    }
+    if let Some(baggage) = trace.get("baggage").and_then(Value::as_str) {
+        let members: Vec<KeyValue> = baggage
+            .split(',')
+            .filter_map(|member| member.split_once('='))
+            .map(|(key, value)| {
+                KeyValue::new(
+                    key.to_owned(),
+                    percent_encoding::percent_decode_str(value)
+                        .decode_utf8_lossy()
+                        .into_owned(),
+                )
+            })
+            .collect();
+        context = context.with_baggage(members);
+    }
+    Ok(context)
+}
+
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -409,6 +469,16 @@ impl Driver {
     }
 
     async fn run(&self, name: &str, command: &Value) -> Reply {
+        match command.get("trace") {
+            Some(trace) => {
+                let context = context_of(trace)?;
+                self.dispatch(name, command).with_context(context).await
+            }
+            None => self.dispatch(name, command).await,
+        }
+    }
+
+    async fn dispatch(&self, name: &str, command: &Value) -> Reply {
         match name {
             "connect" => self.connect(command).await,
             "advance" => {
@@ -444,6 +514,9 @@ impl Driver {
             }
             "call" | "start" | "attach" | "result" | "cancel" | "detach" | "cancel_call"
             | "cancel_by_key" | "status" => self.calls(name, command).await,
+            "start_broadcast" | "attach_broadcast" | "next_branch" | "collect_broadcast" => {
+                self.broadcasting(name, command).await
+            }
             "open_stream" | "send_item" | "close_sender" | "drop_sender" | "next_item"
             | "stream_response" => self.streams(name, command).await,
             "serve" | "ready" | "shutdown" | "release" | "reports" | "served" => {
@@ -534,6 +607,65 @@ impl Driver {
                 Ok(json!({"snapshot": describe_snapshot(&snapshot)}))
             }
             other => Err(failure("unknown_command", other)),
+        }
+    }
+
+    async fn broadcasting(&self, name: &str, command: &Value) -> Reply {
+        let handle = string_of(command, "handle");
+        match name {
+            "start_broadcast" => {
+                let started = self
+                    .client()?
+                    .start_broadcast(call_of(command)?)
+                    .await
+                    .map_err(|failed| describe_failure(&failed))?;
+                let call_id = started.call_id().to_string();
+                self.broadcasts.lock().await.insert(
+                    handle?.to_owned(),
+                    BroadcastAttachment::Running(Box::new(started)),
+                );
+                Ok(json!({"started": {"call_id": call_id}}))
+            }
+            "attach_broadcast" => {
+                let attached = self
+                    .client()?
+                    .attach_broadcast(call_id_of(command)?, None)
+                    .await
+                    .map_err(|failed| describe_failure(&failed))?;
+                let call_id = match &attached {
+                    BroadcastAttachment::Running(running) => Some(running.call_id().to_string()),
+                    BroadcastAttachment::Ended(_ended) => None,
+                };
+                self.broadcasts
+                    .lock()
+                    .await
+                    .insert(handle?.to_owned(), attached);
+                Ok(json!({"started": {"call_id": call_id}}))
+            }
+            "next_branch" => {
+                let mut broadcasts = self.broadcasts.lock().await;
+                let Some(BroadcastAttachment::Running(running)) = broadcasts.get_mut(handle?)
+                else {
+                    return Ok(json!({"branch": null}));
+                };
+                Ok(match running.next_branch().await {
+                    Some(branch) => json!({"branch": describe_branch(&branch)}),
+                    None => json!({"branch": null}),
+                })
+            }
+            _ => {
+                let attached = self
+                    .broadcasts
+                    .lock()
+                    .await
+                    .remove(handle?)
+                    .ok_or_else(|| failure("argument", "no such broadcast"))?;
+                let collected = match attached {
+                    BroadcastAttachment::Running(running) => running.collect().await,
+                    BroadcastAttachment::Ended(collected) => collected,
+                };
+                Ok(describe_collected(&collected))
+            }
         }
     }
 
@@ -847,6 +979,7 @@ async fn serve() -> ExitCode {
         draw: Arc::new(AtomicU64::new(0.0_f64.to_bits())),
         client: Mutex::new(None),
         handles: AsyncMutex::default(),
+        broadcasts: AsyncMutex::default(),
         senders: AsyncMutex::default(),
         streams: AsyncMutex::default(),
         responses: AsyncMutex::default(),
