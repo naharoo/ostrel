@@ -105,6 +105,10 @@ pub(crate) enum Broken {
     Closed,
     #[error("the node sent no frame for {}s, so it is gone", without_a_frame.as_secs())]
     Silent { without_a_frame: Duration },
+    /// A node that accepted the Session rpc and then said nothing. The heartbeat cannot find it, because the
+    /// interval it reads is the one the Welcome carries.
+    #[error("the node opened the session and sent no Welcome within {}s", within.as_secs())]
+    NoWelcome { within: Duration },
     #[error("the node stopped reading the session")]
     Stalled,
     #[error("the node no longer holds the registration")]
@@ -116,6 +120,10 @@ pub(crate) enum Broken {
 pub(crate) enum Ended {
     /// The responder shut down in order, and the node knows.
     Drained,
+    /// The responder was asked to stop before the node welcomed the Session, so this Session has nothing to
+    /// drain and nothing to tell the node. What is left to do, if an earlier Session left attempts in flight,
+    /// is the serve loop's to decide.
+    Stopped,
     /// The node asks the responder to continue elsewhere.
     GoAway {
         wait: Duration,
@@ -406,7 +414,8 @@ impl Responder {
         resuming: bool,
         shutdown: &mut Shutdown,
     ) -> Result<Infallible, Ended> {
-        let welcomed = frames::first_welcome(next_frame(incoming).await?).map_err(violated)?;
+        let welcomed =
+            frames::first_welcome(self.first_frame(incoming, shutdown).await?).map_err(violated)?;
         self.begin(&welcomed, resuming, &link)?;
         let mut live = Live {
             link,
@@ -419,6 +428,26 @@ impl Responder {
             settle(live, incoming, self.gateway.time()).await;
         }
         ended
+    }
+
+    /// The Welcome a node owes the Session it opened, within the bound an attempt to open one has. A node, or
+    /// a proxy in front of it, that accepts the stream and then sends nothing is the one silence no later wait
+    /// finds: the heartbeat's interval and the lease are what the Welcome carries. A stop is answered here
+    /// too, because this is the only frame a Session waits for before it has anything to drain.
+    async fn first_frame(
+        &self,
+        incoming: &mut SessionFrames,
+        shutdown: &mut Shutdown,
+    ) -> Result<wire::SessionServerFrame, Ended> {
+        let within = self.gateway.bounds().session_open_cap;
+        let time = self.gateway.time().clone();
+        tokio::select! {
+            biased;
+            frame = time.timeout(waits::SESSION_WELCOME, within, next_frame(incoming)) => {
+                frame.unwrap_or(Err(Ended::Broken(Broken::NoWelcome { within })))
+            }
+            () = shutdown.requested() => Err(Ended::Stopped),
+        }
     }
 
     /// What a welcomed Session starts with: the node's view of the attempts, no credits, and a registration
