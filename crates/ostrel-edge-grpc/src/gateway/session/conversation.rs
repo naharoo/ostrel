@@ -738,7 +738,11 @@ async fn book_done(
                 && !session.registrations.is_continuing(&reg_id)
                 && session.registrations.queue_watch_is_open(&reg_id)
             {
-                tracing::debug!(%reg_id, "a registration's claim ended with nothing more wanted for it and its queue watch open");
+                let unpromised = session
+                    .registrations
+                    .seat_credits(&reg_id)
+                    .map_or(0, |credits| credits.get());
+                tracing::debug!(%reg_id, unpromised, "a registration's claim ended with nothing more wanted for it and its queue watch open");
             }
             match booked {
                 Ok(invocations) => {
