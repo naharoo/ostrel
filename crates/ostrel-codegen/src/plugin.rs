@@ -17,6 +17,7 @@ use crate::java;
 use crate::parameters::{ParameterError, StubParameters};
 use crate::request::{Request, RequestUndecodable};
 use crate::rust;
+use crate::ts;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PluginError {
@@ -107,7 +108,10 @@ fn files_of(
         StubParameters::Java(java_parameters) => {
             java::generate(contract, java_parameters).map_err(|error| error.to_string())
         }
-        StubParameters::TypeScript(_) | StubParameters::Python(_) => Err(format!(
+        StubParameters::TypeScript(ts_parameters) => {
+            ts::generate(contract, ts_parameters).map_err(|error| error.to_string())
+        }
+        StubParameters::Python(_) => Err(format!(
             "protoc-gen-ostrel does not generate `{}` stubs yet",
             parameters.language().as_str()
         )),

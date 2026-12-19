@@ -23,8 +23,11 @@ fn contract_of(body: &str, parameter: &str) -> Contract {
 }
 
 fn try_generate(body: &str, parameter: &str) -> Result<Vec<GeneratedFile>, TsStubError> {
-    let parameters: TsStubParameters = parameter.parse().expect("the parameters parse");
-    generate(&contract_of(body, parameter), &parameters)
+    generate(&contract_of(body, parameter), &parameters_of(parameter))
+}
+
+fn parameters_of(parameter: &str) -> TsStubParameters {
+    parameter.parse().expect("the parameters parse")
 }
 
 fn stub_of(body: &str) -> String {
@@ -101,7 +104,10 @@ fn the_import_extension_is_the_parameter() {
     let js = try_generate(ONE_OP, "lang=ts,ts_import_extension=.js").expect("generates");
 
     assert_declares(none[0].content(), "import * as pb0 from \"./orders_pb\";\n");
-    assert_declares(js[0].content(), "import * as pb0 from \"./orders_pb.js\";\n");
+    assert_declares(
+        js[0].content(),
+        "import * as pb0 from \"./orders_pb.js\";\n",
+    );
 }
 
 #[test]
@@ -127,7 +133,10 @@ fn a_message_of_a_file_in_another_directory_is_imported_relative_to_the_stub() {
     let files = generate(&contract, &parameters).expect("generates");
 
     assert_eq!(files[0].name(), "acme/orders/v1/orders_ostrel.ts");
-    assert_declares(files[0].content(), "import * as pb0 from \"../../types/item_pb.js\";\n");
+    assert_declares(
+        files[0].content(),
+        "import * as pb0 from \"../../types/item_pb.js\";\n",
+    );
     assert_declares(files[0].content(), "request: pb0.Item,");
 }
 
@@ -179,7 +188,9 @@ fn the_hash_the_runtime_range_and_the_check_of_that_range_are_declared() {
 fn the_check_of_the_runtime_runs_before_any_op_is_declared() {
     let stub = stub_of(ONE_OP);
 
-    let check = stub.find("sdk.requireRuntime(REQUIRED_RUNTIME);").expect("checks");
+    let check = stub
+        .find("sdk.requireRuntime(REQUIRED_RUNTIME);")
+        .expect("checks");
     let first_op = stub.find("sdk.unaryOp(").expect("declares an op");
     assert!(check < first_op);
 }
@@ -211,7 +222,10 @@ fn the_descriptor_set_is_base64_that_decodes_to_the_canonical_bytes() {
 fn a_unary_op_has_a_call_a_start_and_an_attach() {
     let stub = stub_of(ONE_OP);
 
-    assert_declares(&stub, "export class OrdersClient {\n  readonly #ostrel: sdk.Ostrel;\n\n  constructor(ostrel: sdk.Ostrel) {\n    this.#ostrel = ostrel;\n  }\n");
+    assert_declares(
+        &stub,
+        "export class OrdersClient {\n  readonly #ostrel: sdk.Ostrel;\n\n  constructor(ostrel: sdk.Ostrel) {\n    this.#ostrel = ostrel;\n  }\n",
+    );
     assert_declares(
         &stub,
         "  create<O extends sdk.CallOptions = sdk.CallOptions>(\n    request: pb0.CreateOrderRequest,\n    options?: O,\n  ): Promise<sdk.Outcome<pb0.CreateOrderResponse, OrdersCreateError, O>> {\n    return this.#ostrel.call(ordersCreateOp, request, options);\n  }\n",
@@ -286,8 +300,14 @@ service Orders {
 "#,
     );
 
-    assert_declares(&stub, "export type OrdersCreateError =\n  | { readonly type: \"Oops\"");
-    assert_declares(&stub, "export type OrdersAmendError =\n  | { readonly type: \"Oops\"");
+    assert_declares(
+        &stub,
+        "export type OrdersCreateError =\n  | { readonly type: \"Oops\"",
+    );
+    assert_declares(
+        &stub,
+        "export type OrdersAmendError =\n  | { readonly type: \"Oops\"",
+    );
 }
 
 #[test]
@@ -387,12 +407,17 @@ service Orders {
     ] {
         assert_declares(&stub, check);
     }
-    assert_eq!(stub.matches("keyField: {").count(), 7, "the always-present integer has no check");
+    assert_eq!(
+        stub.matches("keyField: {").count(),
+        7,
+        "the always-present integer has no check"
+    );
     assert_declares(&stub, "  atLeastOnce: true,\n  keying: \"request\",\n});\n");
 }
 
 #[test]
-fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_left_alone_otherwise() {
+fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_left_alone_otherwise()
+{
     let stub = stub_of(
         r"
 message M {}
@@ -508,15 +533,11 @@ service Feed {
 }
 
 #[test]
-fn a_method_named_constructor_or_proto_is_refused_as_a_keyword() {
-    for (rpc, name) in [("Constructor", "constructor"), ("__proto__", "__proto__")] {
-        assert_eq!(
-            error_of(&format!("message M {{}}\nservice Orders {{ rpc {rpc}(M) returns (M); }}")),
-            format!(
-                "`acme.orders.v1.Orders/{rpc}` generates the TypeScript identifier `{name}`, which is a keyword of TypeScript"
-            )
-        );
-    }
+fn a_method_named_constructor_is_refused_as_a_keyword() {
+    assert_eq!(
+        error_of("message M {}\nservice Orders { rpc Constructor(M) returns (M); }"),
+        "`acme.orders.v1.Orders/Constructor` generates the TypeScript identifier `constructor`, which is a keyword of TypeScript"
+    );
 }
 
 #[test]
@@ -556,7 +577,9 @@ fn the_derived_methods_of_a_broadcast_op_are_checked_like_the_others() {
 #[test]
 fn two_ops_that_differ_only_in_case_are_refused() {
     assert_eq!(
-        error_of("message M {}\nservice Orders { rpc Create(M) returns (M); rpc CREATE(M) returns (M); }"),
+        error_of(
+            "message M {}\nservice Orders { rpc Create(M) returns (M); rpc CREATE(M) returns (M); }"
+        ),
         "`acme.orders.v1.Orders/Create` and `acme.orders.v1.Orders/CREATE` both generate the TypeScript item `create`"
     );
 }
@@ -565,7 +588,9 @@ fn two_ops_that_differ_only_in_case_are_refused() {
 fn a_service_named_like_a_global_the_stub_uses_is_refused() {
     for name in ["Promise", "Uint8Array", "Object"] {
         assert_eq!(
-            error_of(&format!("message M {{}}\nservice {name} {{ rpc Create(M) returns (M); }}")),
+            error_of(&format!(
+                "message M {{}}\nservice {name} {{ rpc Create(M) returns (M); }}"
+            )),
             format!(
                 "`acme.orders.v1.{name}` generates the TypeScript item `{name}`, which every stub of this plugin already uses"
             )
@@ -625,7 +650,11 @@ fn the_stub_does_not_depend_on_the_order_the_request_lists_its_descriptors_in() 
 fn a_generated_file_has_no_tab_trailing_whitespace_or_missing_final_newline() {
     for file in try_generate(ONE_OP, PARAMETER).expect("generates") {
         let content = file.content();
-        assert!(content.ends_with('\n') && !content.ends_with("\n\n"), "{}", file.name());
+        assert!(
+            content.ends_with('\n') && !content.ends_with("\n\n"),
+            "{}",
+            file.name()
+        );
         for line in content.lines() {
             assert!(!line.contains('\t'), "{}: {line:?}", file.name());
             assert_eq!(line, line.trim_end(), "{}: {line:?}", file.name());

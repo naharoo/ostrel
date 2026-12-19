@@ -17,6 +17,7 @@ pub mod plugin;
 pub mod request;
 pub mod rust;
 mod source;
+pub mod ts;
 
 #[cfg(test)]
 mod test_support;

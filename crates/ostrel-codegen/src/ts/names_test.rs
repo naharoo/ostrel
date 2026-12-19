@@ -22,7 +22,11 @@ fn the_stub_is_written_beside_the_first_file_and_named_for_it() {
 fn an_import_is_relative_to_the_directory_of_the_stub() {
     for (from, to, expected) in [
         ("acme/orders/v1", "acme/orders/v1/orders_pb", "./orders_pb"),
-        ("acme/orders/v1", "acme/types/item_pb", "../../types/item_pb"),
+        (
+            "acme/orders/v1",
+            "acme/types/item_pb",
+            "../../types/item_pb",
+        ),
         ("acme/orders/v1", "acme/orders/v1/sub/x_pb", "./sub/x_pb"),
         ("acme/orders/v1", "other/x_pb", "../../../other/x_pb"),
         ("", "orders_pb", "./orders_pb"),
@@ -35,7 +39,10 @@ fn an_import_is_relative_to_the_directory_of_the_stub() {
 
 #[test]
 fn a_nested_message_is_one_name_joined_by_underscores_as_protobuf_es_writes_it() {
-    assert_eq!(message_type(&["Quote".to_owned(), "Line".to_owned()]), "Quote_Line");
+    assert_eq!(
+        message_type(&["Quote".to_owned(), "Line".to_owned()]),
+        "Quote_Line"
+    );
     assert_eq!(message_type(&["Quote".to_owned()]), "Quote");
 }
 

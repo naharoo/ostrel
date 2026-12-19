@@ -88,3 +88,10 @@ pub(crate) fn is_java_keyword(word: &str) -> bool {
 pub(crate) fn is_python_keyword(word: &str) -> bool {
     PYTHON.contains(&word)
 }
+
+/// What a member of a TypeScript class may not be named: `constructor` is the class's own.
+pub(crate) const TYPESCRIPT_KEYWORDS: &[&str] = &["constructor"];
+
+/// The member name that would make a client a promise to whatever returns it from an async function,
+/// and the globals a stub's own names would shadow in its module.
+pub(crate) const TYPESCRIPT_MEMBERS: &[&str] = &["then"];
