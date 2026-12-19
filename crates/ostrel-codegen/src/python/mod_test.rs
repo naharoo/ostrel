@@ -180,6 +180,53 @@ fn a_file_under_a_directory_that_is_a_python_keyword_is_refused_because_its_modu
 }
 
 #[test]
+fn a_file_whose_directory_or_name_is_no_python_identifier_is_refused() {
+    let source = format!("{ORDERS_HEADER}{ONE_OP}");
+
+    for (path, name) in [
+        ("acme/1abc/v1/orders.proto", "1abc"),
+        ("acme/9/orders.proto", "9"),
+        ("acme/$x/orders.proto", "$x"),
+        ("acme/a b/orders.proto", "a b"),
+        ("acme/a.b/v1/orders.proto", "a.b"),
+        ("acme/orders/v1/1x.proto", "1x"),
+        ("acme/orders/v1/a.b.proto", "a.b"),
+    ] {
+        let contract =
+            Contract::of_request(&request_of(&[(path, &source)], PARAMETER)).expect("it reads");
+
+        assert_eq!(
+            generate(&contract, &parameters_of(PARAMETER))
+                .expect_err("the name is refused")
+                .to_string(),
+            format!(
+                "`{path}` generates the Python name `{name}`, which is no identifier of Python"
+            ),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_dashed_directory_or_file_name_is_an_identifier_once_the_generator_has_made_it_one() {
+    let source = format!("{ORDERS_HEADER}{ONE_OP}");
+
+    for path in [
+        "acme/my-dir/v1/orders.proto",
+        "acme/orders/v1/my-file.proto",
+        "acme/x-1/orders.proto",
+    ] {
+        let contract =
+            Contract::of_request(&request_of(&[(path, &source)], PARAMETER)).expect("it reads");
+
+        assert!(
+            generate(&contract, &parameters_of(PARAMETER)).is_ok(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn a_file_named_like_a_python_keyword_is_no_keyword_because_its_module_ends_in_pb2() {
     let source = format!("{ORDERS_HEADER}{ONE_OP}");
 

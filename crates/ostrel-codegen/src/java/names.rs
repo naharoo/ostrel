@@ -7,7 +7,7 @@
 
 use heck::{ToLowerCamelCase as _, ToShoutySnakeCase as _, ToUpperCamelCase as _};
 
-use crate::contract::{Contract, MessageType, SourceFile};
+use crate::contract::{Contract, FieldPlace, MessageType, SourceFile};
 
 /// The simple name of the outer class `protoc` writes for `source`.
 pub(super) fn outer_class_name(source: &SourceFile) -> String {
@@ -111,10 +111,19 @@ const CAMEL_NAMES_WITH_SUFFIXED_ACCESSORS: [&str; 9] = [
     "InitializationErrorString",
 ];
 
-/// The name protoc-java gives a field in its accessors: `get<Name>` and `has<Name>`.
-pub(super) fn accessor_name(proto_name: &str) -> String {
+/// The name protoc-java gives a field in its accessors: `get<Name>` and `has<Name>`. A singular field whose
+/// camel-cased name is a repeated sibling's with `List` or `Count` after it gets its field number after the name
+/// (`getFooCount2`), as the sibling does (`getFoo1Count`); a name that would collide with a method of the
+/// generated classes gets an underscore.
+pub(super) fn accessor_name(proto_name: &str, place: &FieldPlace) -> String {
     let mut name = underscores_to_camel(proto_name);
-    if CAMEL_NAMES_WITH_SUFFIXED_ACCESSORS.contains(&name.as_str()) {
+    let clashes_with_a_sibling = place.repeated_siblings().iter().any(|sibling| {
+        let camel = underscores_to_camel(sibling);
+        name == format!("{camel}List") || name == format!("{camel}Count")
+    });
+    if clashes_with_a_sibling {
+        name.push_str(&place.number().to_string());
+    } else if CAMEL_NAMES_WITH_SUFFIXED_ACCESSORS.contains(&name.as_str()) {
         name.push('_');
     }
     name

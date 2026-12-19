@@ -424,7 +424,7 @@ typed_parameters!(JavaStubParameters, Java, Language::Java);
 typed_parameters!(TsStubParameters, TypeScript, Language::TypeScript);
 typed_parameters!(PythonStubParameters, Python, Language::Python);
 
-fn is_identifier(segment: &str, extra: impl Fn(char) -> bool) -> bool {
+pub(crate) fn is_identifier(segment: &str, extra: impl Fn(char) -> bool) -> bool {
     let mut characters = segment.chars();
     characters
         .next()

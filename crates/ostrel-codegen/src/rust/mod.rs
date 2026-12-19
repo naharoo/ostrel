@@ -37,6 +37,10 @@ pub enum RustStubError {
         first: String,
         second: String,
     },
+    #[error(
+        "`{op}` takes its key through `{field}`, a member of a oneof, which prost writes as a field of an enum that the stub cannot read it from"
+    )]
+    KeyInOneof { op: OpId, field: String },
 }
 
 /// The widest line the emitter writes before it wraps, as `rustfmt` counts it.
@@ -213,6 +217,21 @@ fn check_names(contract: &Contract, messages: &MessagesPath) -> Result<(), RustS
         for op in service.ops() {
             let element = op.id().to_string();
             let method = method_of(op);
+            if let Some(key) = op.key_field() {
+                let in_oneof = key
+                    .messages()
+                    .iter()
+                    .zip(key.places())
+                    .map(|(message, place)| (message, place.oneof()))
+                    .chain([(&key.leaf().name().to_owned(), key.leaf().oneof())])
+                    .find_map(|(field, oneof)| oneof.map(|_| field.clone()));
+                if let Some(field) = in_oneof {
+                    return Err(RustStubError::KeyInOneof {
+                        op: op.id().clone(),
+                        field,
+                    });
+                }
+            }
             if is_reserved_method(&method) {
                 return Err(RustStubError::ReservedItem {
                     name: method,

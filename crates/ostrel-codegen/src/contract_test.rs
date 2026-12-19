@@ -579,6 +579,34 @@ service Orders {
 }
 
 #[test]
+fn a_key_field_says_where_each_field_of_its_path_sits_in_its_message() {
+    let contract = contract_of(
+        r#"
+message Leaf { string id = 1; repeated string ids = 2; string ids_count = 3; }
+message M { oneof via { Leaf leaf = 4; string other = 5; } Leaf plain = 6; repeated Leaf leaf_list = 7; }
+service Orders {
+  rpc ThroughOneof(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "leaf.id" } }; }
+  rpc ThroughPlain(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "plain.ids_count" } }; }
+  rpc Sibling(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "leaf.ids_count" } }; }
+}
+"#,
+    );
+
+    let ops = contract.services()[0].ops();
+    let through_oneof = ops[0].key_field().expect("a key field");
+    let through_plain = ops[1].key_field().expect("a key field");
+    assert_eq!(through_oneof.places().len(), 1);
+    assert_eq!(through_oneof.places()[0].number(), 4);
+    assert_eq!(through_oneof.places()[0].oneof(), Some("via"));
+    assert_eq!(through_oneof.places()[0].repeated_siblings(), ["leaf_list"]);
+    assert_eq!(through_oneof.leaf().place().number(), 1);
+    assert_eq!(through_oneof.leaf().place().oneof(), None);
+    assert_eq!(through_oneof.leaf().place().repeated_siblings(), ["ids"]);
+    assert_eq!(through_plain.places()[0].oneof(), None);
+    assert_eq!(through_plain.leaf().place().number(), 3);
+}
+
+#[test]
 fn a_key_field_of_every_allowed_kind_resolves() {
     for (declaration, kind, presence) in [
         ("string key = 1;", ScalarKind::Text, false),

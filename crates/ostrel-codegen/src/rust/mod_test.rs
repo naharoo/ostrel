@@ -2106,3 +2106,29 @@ fn a_contract_of_streams_alone_imports_what_its_cancels_name_and_nothing_of_the_
     assert_does_not_declare(&stub, "Attachment");
     assert_does_not_declare(&stub, "IntoFuture");
 }
+
+#[test]
+fn a_key_field_that_prost_writes_inside_an_enum_is_refused() {
+    for (body, field) in [
+        (
+            "message M { oneof choice { string order_id = 1; uint32 number = 2; } }\nservice Orders { rpc Create(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: \"order_id\"} }; } }",
+            "order_id",
+        ),
+        (
+            "message Leaf { string id = 1; }\nmessage M { oneof via { Leaf leaf = 1; string other = 2; } }\nservice Orders { rpc Create(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: \"leaf.id\"} }; } }",
+            "leaf",
+        ),
+    ] {
+        let contract = orders_contract(body);
+
+        assert_eq!(
+            generate(&contract, &rust_parameters())
+                .expect_err("the key is refused")
+                .to_string(),
+            format!(
+                "`acme.orders.v1.Orders/Create` takes its key through `{field}`, a member of a oneof, which prost writes as a field of an enum that the stub cannot read it from"
+            ),
+            "{field}"
+        );
+    }
+}

@@ -1,5 +1,5 @@
 use super::*;
-use crate::contract::{Contract, SourceFile};
+use crate::contract::{Contract, FieldPlace, SourceFile};
 use crate::test_support::{ORDERS_FILE, ORDERS_HEADER, request_of};
 
 fn contract_of(file: &str, source: &str) -> Contract {
@@ -153,6 +153,30 @@ fn an_accessor_is_named_as_protoc_java_names_it() {
         ("type", "Type"),
         ("parser", "Parser"),
     ] {
-        assert_eq!(accessor_name(field), accessor, "{field}");
+        assert_eq!(
+            accessor_name(field, &FieldPlace::beside(1, &[])),
+            accessor,
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn an_accessor_clashing_with_a_repeated_siblings_has_the_field_number_protoc_java_appends() {
+    for (field, siblings, accessor) in [
+        ("foo_count", &["foo"][..], "FooCount2"),
+        ("foo_list", &["foo"][..], "FooList2"),
+        ("foo_Count", &["foo"][..], "FooCount2"),
+        ("foo_bar_count", &["fooBar"][..], "FooBarCount2"),
+        ("foo_counts", &["foo"][..], "FooCounts"),
+        ("foo_map", &["foo"][..], "FooMap"),
+        ("bar_count", &["foo"][..], "BarCount"),
+        ("foo", &["foo_x"][..], "Foo"),
+    ] {
+        assert_eq!(
+            accessor_name(field, &FieldPlace::beside(2, siblings)),
+            accessor,
+            "{field}"
+        );
     }
 }

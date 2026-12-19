@@ -286,7 +286,7 @@ fn service_source(
         ops(contract, service, &class, &descriptor, body);
     });
     let body = body.finish();
-    check_packages_are_not_hidden(contract, service, &body)?;
+    check_packages_are_not_hidden(contract, service, package, &body)?;
     let mut source = Source::new("    ");
     for line in header(contract) {
         source.line(line);
@@ -324,13 +324,17 @@ const JAVA_LANG_TYPES: [&str; 14] = [
 /// (`X.parseFrom(payload)` in an error interface's `decode`).
 const PARAMETERS_BESIDE_MESSAGE_EXPRESSIONS: [&str; 2] = ["typeName", "payload"];
 
-/// Refuses a message whose package starts with a name that, where the stub names the message's class in
-/// an expression, stands for something else: a parameter of that method or a type in scope. Only a
-/// variable or a type obscures a package, and only in an expression; a message class in a type position,
-/// and every method, leave the package alone.
+/// Refuses a message whose package starts with a name that stands for something else where the stub writes
+/// the message's class. A type in scope hides a package wherever the name is ambiguous, in a signature as in
+/// an expression; a variable (a constant, a parameter) only in an expression. In scope in a service's file
+/// are the types and constants it declares, the parameters of its `decode`, every top-level class of the stub
+/// package (the contract's other services, the descriptor class, the classes `protoc` writes there), the
+/// runtime types it imports, and `java.lang`. `java.lang` is listed in part: a package starting with one of
+/// its other classes does not compile in `protoc-java`'s own output either, so the message never reaches a stub.
 fn check_packages_are_not_hidden(
     contract: &Contract,
     service: &Service,
+    package: &str,
     body: &str,
 ) -> Result<(), NameError> {
     let code = code_of(body);
@@ -341,6 +345,25 @@ fn check_packages_are_not_hidden(
         .collect();
     obscuring.extend(imports_used_by(body).into_iter().map(str::to_owned));
     obscuring.extend(types_declared_by(&code));
+    obscuring.extend(
+        contract
+            .services()
+            .iter()
+            .map(|other| names::type_name(other.name())),
+    );
+    obscuring.push(names::descriptor_class_name(contract));
+    obscuring.extend(
+        names::top_level_classes(contract)
+            .into_iter()
+            .filter(|(message_package, _)| message_package == package)
+            .map(|(_, class)| class),
+    );
+    obscuring.extend(
+        service
+            .ops()
+            .iter()
+            .map(|op| names::constant_name(op.method())),
+    );
     for op in service.ops() {
         for message in [op.request_type(), op.response_type()]
             .into_iter()
@@ -792,8 +815,8 @@ fn modifiers_of(op: &Op) -> Vec<String> {
 fn empty_key(key: &KeyField) -> Option<String> {
     let mut terms: Vec<String> = Vec::new();
     let mut holder = "request".to_owned();
-    for message in key.messages() {
-        let accessor = names::accessor_name(message);
+    for (message, place) in key.messages().iter().zip(key.places()) {
+        let accessor = names::accessor_name(message, place);
         terms.push(format!("!{holder}.has{accessor}()"));
         holder = format!("{holder}.get{accessor}()");
     }
@@ -804,7 +827,7 @@ fn empty_key(key: &KeyField) -> Option<String> {
 }
 
 fn empty_leaf(holder: &str, leaf: &KeyFieldLeaf) -> Option<String> {
-    let accessor = names::accessor_name(leaf.name());
+    let accessor = names::accessor_name(leaf.name(), leaf.place());
     match (leaf.kind(), leaf.has_explicit_presence()) {
         (ScalarKind::Text | ScalarKind::Bytes, _) => {
             Some(format!("{holder}.get{accessor}().isEmpty()"))
