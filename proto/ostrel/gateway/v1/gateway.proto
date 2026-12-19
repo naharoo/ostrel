@@ -273,7 +273,6 @@ message StreamLimits { uint32 window_items = 1; uint64 window_bytes = 2; uint64 
 message Identity {
   string id = 1;
   reserved 2;
-  reserved "attributes";
   map<string, string> labels = 3;
   map<string, AttributeValue> attributes = 4;   // a user's attributes, each keeping its type: a 64-bit integer stays exact
 }

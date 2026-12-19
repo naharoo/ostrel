@@ -2,6 +2,7 @@ use ostrel_proto::identifiers::OpId;
 
 use super::*;
 use crate::contract::Contract;
+use crate::parameters::RustStubParameters;
 use crate::request::Request;
 use crate::test_support::{
     ORDERS_FILE, PARAMETER, orders_contract, orders_descriptor_set, orders_stub, reversed,
@@ -823,6 +824,135 @@ service CallOptions {
         RustStubError::ReservedItem {
             name: "CallOptions".to_owned(),
             element: "acme.orders.v1.CallOptions".to_owned(),
+        }
+    );
+}
+
+fn this_module_parameters() -> RustStubParameters {
+    "lang=rust,rust_messages_path=self"
+        .parse()
+        .expect("the parameters parse")
+}
+
+const MESSAGE_NAMED_LIKE_A_STUB_ITEM: &str = r"
+message Call {}
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+}
+";
+
+#[test]
+fn a_message_named_like_an_item_of_the_stub_is_refused_where_the_messages_share_its_module() {
+    let contract = orders_contract(MESSAGE_NAMED_LIKE_A_STUB_ITEM);
+    let parameters = this_module_parameters();
+
+    assert_eq!(
+        generate(&contract, &parameters).expect_err("the clash is refused"),
+        RustStubError::ReservedItem {
+            name: "Call".to_owned(),
+            element: "acme.orders.v1.Call".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_message_named_like_an_item_of_the_stub_is_no_clash_where_the_messages_are_in_a_module_of_their_own()
+ {
+    let contract = orders_contract(MESSAGE_NAMED_LIKE_A_STUB_ITEM);
+
+    assert!(generate(&contract, &rust_parameters()).is_ok());
+}
+
+#[test]
+fn a_message_in_the_module_of_the_stub_is_named_without_a_path_that_says_nothing() {
+    let contract = orders_contract(
+        r"
+message Quote { message Line {} }
+message M {}
+service Orders {
+  rpc Create(M) returns (Quote.Line);
+}
+",
+    );
+    let parameters = this_module_parameters();
+    let files = generate(&contract, &parameters).expect("the contract generates");
+    let stub = files.first().expect("a stub").content();
+
+    assert!(!stub.contains("self::"), "{stub}");
+    assert_declares(
+        stub,
+        "pub fn create(&self, request: M) -> OrdersCreateCall {",
+    );
+    assert_declares(
+        stub,
+        "Output = Result<quote::Line, CallError<OrdersCreateError>>",
+    );
+}
+
+#[test]
+fn a_message_whose_nested_module_prost_writes_over_an_import_of_the_stub_is_refused_where_the_messages_share_its_module()
+ {
+    for (message, module) in [
+        ("message Fmt { enum K { A = 0; } }", "fmt"),
+        ("message Prost { message X {} }", "prost"),
+        ("message Std { oneof choice { string a = 1; } }", "std"),
+        ("message OstrelSdk { message X {} }", "ostrel_sdk"),
+    ] {
+        let contract = orders_contract(&format!(
+            "{message}\nmessage M {{}}\nservice Orders {{ rpc Create(M) returns (M); }}"
+        ));
+        let class = message
+            .trim_start_matches("message ")
+            .split(' ')
+            .next()
+            .expect("a name");
+
+        assert_eq!(
+            generate(&contract, &this_module_parameters())
+                .expect_err("the clash is refused")
+                .to_string(),
+            format!(
+                "`acme.orders.v1.{class}` generates the Rust item `{module}`, which every stub of this plugin already uses"
+            ),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_message_with_no_nested_module_or_a_nested_module_that_clashes_with_nothing_is_no_clash_under_self()
+ {
+    let contract = orders_contract(
+        r"
+message Fmt {}
+message Shape { oneof choice { string a = 1; } optional string b = 2; map<string, string> c = 3; }
+message M {}
+service Orders { rpc Create(M) returns (M); }
+",
+    );
+
+    assert!(generate(&contract, &this_module_parameters()).is_ok());
+}
+
+#[test]
+fn a_message_named_like_a_client_of_the_stub_is_refused_where_the_messages_share_its_module() {
+    let contract = orders_contract(
+        r"
+message OrdersClient {}
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+}
+",
+    );
+
+    assert_eq!(
+        generate(&contract, &this_module_parameters()).expect_err("the clash is refused"),
+        RustStubError::ClashingItems {
+            name: "OrdersClient".to_owned(),
+            first: "acme.orders.v1.OrdersClient".to_owned(),
+            second: "acme.orders.v1.Orders".to_owned(),
         }
     );
 }
@@ -1975,4 +2105,30 @@ fn a_contract_of_streams_alone_imports_what_its_cancels_name_and_nothing_of_the_
     assert_does_not_declare(&stub, "CallHandle");
     assert_does_not_declare(&stub, "Attachment");
     assert_does_not_declare(&stub, "IntoFuture");
+}
+
+#[test]
+fn a_key_field_that_prost_writes_inside_an_enum_is_refused() {
+    for (body, field) in [
+        (
+            "message M { oneof choice { string order_id = 1; uint32 number = 2; } }\nservice Orders { rpc Create(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: \"order_id\"} }; } }",
+            "order_id",
+        ),
+        (
+            "message Leaf { string id = 1; }\nmessage M { oneof via { Leaf leaf = 1; string other = 2; } }\nservice Orders { rpc Create(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: \"leaf.id\"} }; } }",
+            "leaf",
+        ),
+    ] {
+        let contract = orders_contract(body);
+
+        assert_eq!(
+            generate(&contract, &rust_parameters())
+                .expect_err("the key is refused")
+                .to_string(),
+            format!(
+                "`acme.orders.v1.Orders/Create` takes its key through `{field}`, a member of a oneof, which prost writes as a field of an enum that the stub cannot read it from"
+            ),
+            "{field}"
+        );
+    }
 }

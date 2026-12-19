@@ -9,9 +9,9 @@ use protox::file::{
 };
 
 use crate::contract::Contract;
+use crate::generated::GeneratedFile;
 use crate::parameters::RustStubParameters;
 use crate::request::Request;
-use crate::rust::GeneratedFile;
 
 pub(crate) const ORDERS_FILE: &str = "acme/orders/v1/orders.proto";
 pub(crate) const PARAMETER: &str = "lang=rust,rust_messages_path=crate::pb";
@@ -155,4 +155,13 @@ pub(crate) fn stub_of(files: &[GeneratedFile]) -> &str {
         .first()
         .map(GeneratedFile::content)
         .expect("a contract generates a stub")
+}
+
+/// The same request with its files in the opposite order, which no answer may depend on.
+pub(crate) fn reversed_request_of(files: &[(&str, &str)], parameter: &str) -> Request {
+    Request::of(
+        files.iter().map(|(name, _)| (*name).to_owned()).collect(),
+        parameter.to_owned(),
+        &reversed(&descriptor_set_of(files)),
+    )
 }

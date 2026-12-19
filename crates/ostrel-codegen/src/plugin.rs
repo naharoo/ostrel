@@ -12,11 +12,16 @@ use prost_types::compiler::CodeGeneratorResponse;
 use prost_types::compiler::code_generator_response::Feature;
 
 use crate::contract::Contract;
-use crate::parameters::{ParameterError, RustStubParameters};
+use crate::generated::GeneratedFile;
+use crate::java;
+use crate::parameters::{ParameterError, StubParameters};
+use crate::python;
 use crate::request::{Request, RequestUndecodable};
 use crate::rust;
+use crate::ts;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum PluginError {
     #[error(transparent)]
     Request(#[from] RequestUndecodable),
@@ -74,12 +79,12 @@ fn response_of(request: &Request) -> CodeGeneratorResponse {
 fn generated(
     request: &Request,
 ) -> Result<Vec<prost_types::compiler::code_generator_response::File>, String> {
-    let parameters: RustStubParameters = request
+    let parameters: StubParameters = request
         .parameter()
         .parse()
         .map_err(|error: ParameterError| error.to_string())?;
     let contract = Contract::of_request(request).map_err(|error| error.to_string())?;
-    let files = rust::generate(&contract, &parameters).map_err(|error| error.to_string())?;
+    let files = files_of(&contract, &parameters)?;
     Ok(files
         .iter()
         .map(
@@ -91,6 +96,27 @@ fn generated(
             },
         )
         .collect())
+}
+
+/// The files of `contract` in the language the invocation asks for.
+fn files_of(
+    contract: &Contract,
+    parameters: &StubParameters,
+) -> Result<Vec<GeneratedFile>, String> {
+    match parameters {
+        StubParameters::Rust(rust_parameters) => {
+            rust::generate(contract, rust_parameters).map_err(|error| error.to_string())
+        }
+        StubParameters::Java(java_parameters) => {
+            java::generate(contract, java_parameters).map_err(|error| error.to_string())
+        }
+        StubParameters::TypeScript(ts_parameters) => {
+            ts::generate(contract, ts_parameters).map_err(|error| error.to_string())
+        }
+        StubParameters::Python(python_parameters) => {
+            python::generate(contract, python_parameters).map_err(|error| error.to_string())
+        }
+    }
 }
 
 #[cfg(test)]

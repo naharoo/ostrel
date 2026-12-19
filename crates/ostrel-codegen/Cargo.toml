@@ -10,12 +10,19 @@ publish.workspace = true
 heck = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
 prost = { workspace = true }
+prost-build = { workspace = true, optional = true }
 prost-reflect = { workspace = true }
 prost-types = { workspace = true }
 thiserror = { workspace = true }
 
+[features]
+# The `prost_build` service generator; a build script that compiles its messages with `prost-build` enables
+# it, and the node binary and the plugin never link `prost-build`.
+prost-build = ["dep:prost-build"]
+
 [dev-dependencies]
 protox = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

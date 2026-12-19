@@ -560,6 +560,53 @@ service Orders {
 }
 
 #[test]
+fn a_key_field_in_a_oneof_names_the_oneof_and_a_proto3_optional_does_not() {
+    let contract = contract_of(
+        r#"
+message M { oneof choice { string order_id = 1; bytes token = 2; } optional string note = 3; }
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "order_id" } }; }
+  rpc Note(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "note" } }; }
+}
+"#,
+    );
+
+    let ops = contract.services()[0].ops();
+    let in_oneof = ops[0].key_field().expect("a key field").leaf();
+    let optional = ops[1].key_field().expect("a key field").leaf();
+    assert_eq!(in_oneof.oneof(), Some("choice"));
+    assert_eq!(optional.oneof(), None);
+}
+
+#[test]
+fn a_key_field_says_where_each_field_of_its_path_sits_in_its_message() {
+    let contract = contract_of(
+        r#"
+message Leaf { string id = 1; repeated string ids = 2; string ids_count = 3; }
+message M { oneof via { Leaf leaf = 4; string other = 5; } Leaf plain = 6; repeated Leaf leaf_list = 7; }
+service Orders {
+  rpc ThroughOneof(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "leaf.id" } }; }
+  rpc ThroughPlain(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "plain.ids_count" } }; }
+  rpc Sibling(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "leaf.ids_count" } }; }
+}
+"#,
+    );
+
+    let ops = contract.services()[0].ops();
+    let through_oneof = ops[0].key_field().expect("a key field");
+    let through_plain = ops[1].key_field().expect("a key field");
+    assert_eq!(through_oneof.places().len(), 1);
+    assert_eq!(through_oneof.places()[0].number(), 4);
+    assert_eq!(through_oneof.places()[0].oneof(), Some("via"));
+    assert_eq!(through_oneof.places()[0].repeated_siblings(), ["leaf_list"]);
+    assert_eq!(through_oneof.leaf().place().number(), 1);
+    assert_eq!(through_oneof.leaf().place().oneof(), None);
+    assert_eq!(through_oneof.leaf().place().repeated_siblings(), ["ids"]);
+    assert_eq!(through_plain.places()[0].oneof(), None);
+    assert_eq!(through_plain.leaf().place().number(), 3);
+}
+
+#[test]
 fn a_key_field_of_every_allowed_kind_resolves() {
     for (declaration, kind, presence) in [
         ("string key = 1;", ScalarKind::Text, false),
@@ -1254,5 +1301,125 @@ fn a_service_whose_name_is_no_protobuf_identifier_is_no_op() {
                 service: "Bad Name".to_owned()
             },
         })
+    );
+}
+
+#[test]
+fn a_contract_knows_the_file_that_declares_each_message_it_names() {
+    let contract = contract_of(ONE_OP);
+
+    let op = &contract.services()[0].ops()[0];
+    assert_eq!(op.request_type().file(), ORDERS_FILE);
+    assert_eq!(op.response_type().file(), ORDERS_FILE);
+}
+
+#[test]
+fn a_message_of_a_second_file_of_the_package_knows_its_own_file() {
+    let request = request_of(
+        &[
+            (
+                "acme/orders/v1/orders.proto",
+                &format!(
+                    "{ORDERS_HEADER}import \"acme/orders/v1/types.proto\";\n\
+                     service Orders {{ rpc Create(Item) returns (Item); }}"
+                ),
+            ),
+            (
+                "acme/orders/v1/types.proto",
+                "syntax = \"proto3\"; package acme.orders.v1; message Item {}",
+            ),
+        ],
+        PARAMETER,
+    );
+
+    let contract = Contract::of_request(&request).expect("the contract reads");
+
+    let op = &contract.services()[0].ops()[0];
+    assert_eq!(op.request_type().file(), "acme/orders/v1/types.proto");
+}
+
+#[test]
+fn a_source_file_carries_the_java_options_protoc_reads_to_place_its_messages() {
+    let contract = contract_of(
+        r#"
+option java_package = "io.acme.orders";
+option java_outer_classname = "OrdersProto";
+option java_multiple_files = true;
+message M {}
+enum Colour { COLOUR_UNSPECIFIED = 0; }
+service Orders { rpc Create(M) returns (M); }
+"#,
+    );
+
+    let source = &contract.sources()[0];
+    assert_eq!(source.name(), ORDERS_FILE);
+    assert_eq!(source.java_package(), Some("io.acme.orders"));
+    assert_eq!(source.java_outer_classname(), Some("OrdersProto"));
+    assert!(source.java_multiple_files());
+    assert_eq!(source.top_level_names(), ["M", "Colour", "Orders"]);
+}
+
+#[test]
+fn a_source_file_without_java_options_has_none() {
+    let contract = contract_of(ONE_OP);
+
+    let source = &contract.sources()[0];
+    assert_eq!(source.java_package(), None);
+    assert_eq!(source.java_outer_classname(), None);
+    assert!(!source.java_multiple_files());
+}
+
+#[test]
+fn an_empty_java_package_option_is_no_package() {
+    let contract = contract_of(
+        "option java_package = \"\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }",
+    );
+
+    assert_eq!(contract.sources()[0].java_package(), None);
+}
+
+#[test]
+fn only_the_files_of_the_contract_package_are_its_sources() {
+    let request = request_of(
+        &[(
+            ORDERS_FILE,
+            &format!(
+                "{ORDERS_HEADER}message M {{}}\nservice Orders {{ rpc Create(M) returns (M); }}"
+            ),
+        )],
+        PARAMETER,
+    );
+
+    let contract = Contract::of_request(&request).expect("the contract reads");
+
+    let names: Vec<&str> = contract.sources().iter().map(SourceFile::name).collect();
+    assert_eq!(names, [ORDERS_FILE]);
+}
+
+#[test]
+fn every_op_has_the_shape_its_pattern_and_dispatch_give_it() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+  rpc Announce(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+  rpc Watch(M) returns (stream M) { option (ostrel.op) = { retry: {max_attempts: 1} }; }
+  rpc Sync(stream M) returns (M) { option (ostrel.op) = { retry: {max_attempts: 1} }; }
+  rpc Chat(stream M) returns (stream M) { option (ostrel.op) = { retry: {max_attempts: 1} }; }
+}
+",
+    );
+
+    let shapes: Vec<Shape> = contract.services()[0].ops().iter().map(Op::shape).collect();
+    assert_eq!(
+        shapes,
+        [
+            Shape::Unary,
+            Shape::Broadcast,
+            Shape::RequestStream,
+            Shape::StreamRequest,
+            Shape::Channel
+        ]
     );
 }
