@@ -8,7 +8,7 @@ package ostrel;
 
 import "google/protobuf/descriptor.proto";
 
-option java_package = "io.ostrel.options";
+option java_package = "io.github.naharoo.ostrel.options";
 option go_package = "ostrel.io/gen/ostrel/options";
 
 extend google.protobuf.MethodOptions  { OpOptions op = 50100; }

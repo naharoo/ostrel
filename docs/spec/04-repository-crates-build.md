@@ -46,7 +46,7 @@ ostrel/
 ├── .openidea/                  # [SD] a `.gitignore` for the per-user state of an IDE
 ├── Dockerfile                  # [SD] the release image on the prebuilt binary (§4.3)
 ├── sdks/                       # created when M9 starts
-│   ├── java/                   # Gradle project: io.github.naharoo:ostrel-sdk (runtime), io.github.naharoo:ostrel-testkit (Java packages io.ostrel.*)
+│   ├── java/                   # Gradle project: io.github.naharoo:ostrel-sdk (runtime), io.github.naharoo:ostrel-testkit (Java packages io.github.naharoo.ostrel.*)
 │   ├── ts/                     # npm workspace: @naharoo/ostrel-sdk, @naharoo/ostrel-testkit
 │   └── python/                 # pyproject: ostrel (runtime; the test kit is the `testkit` extra)
 ├── proto/ostrel/               # canonical .proto sources (the gateway and options files are packaged inside ostrel-gateway-proto)

@@ -3,7 +3,7 @@
 ## 30.1 Architecture
 
 Each SDK has two layers:
-1. **Runtime** (`ostrel-sdk` crate, `io.github.naharoo:ostrel-sdk` on Maven Central, `@naharoo/ostrel-sdk` on npm, `ostrel` on PyPI; the Java packages stay `io.ostrel.*`, [ADR 0905](../adr/0905-the-packages-of-the-sdks-are-io-github-naharoo-ostrel-sdk-naharoo-ostrel-sdk-ostrel-and-the-crate-ostrel-sdk-and-the-java-packages-stay-io-ostrel.md)): connection management to a gRPC listener (one HTTP/2 connection pool; one `Invoke` stream per call; one `Session` per process when serving), client auth and token refresh, transparent re-attach, Session protocol (registrations, credits, heartbeats, resume, re-auth, drain), stream credit management, tracing propagation, capability negotiation.
+1. **Runtime** (`ostrel-sdk` crate, `io.github.naharoo:ostrel-sdk` on Maven Central, `@naharoo/ostrel-sdk` on npm, `ostrel` on PyPI; the Java packages are `io.github.naharoo.ostrel.*`, [ADR 0905](../adr/0905-the-packages-of-the-sdks-are-io-github-naharoo-ostrel-sdk-naharoo-ostrel-sdk-ostrel-and-the-crate-ostrel-sdk-and-the-java-packages-are-io-github-naharoo-ostrel.md)): connection management to a gRPC listener (one HTTP/2 connection pool; one `Invoke` stream per call; one `Session` per process when serving), client auth and token refresh, transparent re-attach, Session protocol (registrations, credits, heartbeats, resume, re-auth, drain), stream credit management, tracing propagation, capability negotiation.
 2. **Generated stubs** (from `protoc-gen-ostrel`): a typed **client** per service and a **handler interface** per service, typed declared-error unions per op, and the embedded canonical descriptor set.
 
 ## 30.2 Configuration (all SDKs)
