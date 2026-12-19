@@ -52,19 +52,20 @@ async fn run(args: ResponderFixtureArgs) -> Result<(), Box<dyn std::error::Error
     ))
     .await?;
     let mut terminated = signal(SignalKind::terminate())?;
+    // One Session holds one registration of a contract in a group, so the five ops of the three services
+    // of `acme.orders.v1` are served by one registration.
+    let handlers = OrdersHandler::handlers(Matrix)?
+        .and(NoticesHandler::handlers(Matrix)?)?
+        .and(FeedHandler::handlers(Matrix)?)?;
     let mut serving = client
-        .serve(OrdersHandler::handlers(Matrix)?)
-        .only(&[Orders::CREATE])
-        .group(&args.group)
-        .capacity(CAPACITY)
-        .drain_timeout(DRAIN_TIMEOUT)
-        .and_serve(NoticesHandler::handlers(Matrix)?)
-        .only(&[Notices::ANNOUNCE])
-        .group(&args.group)
-        .capacity(CAPACITY)
-        .drain_timeout(DRAIN_TIMEOUT)
-        .and_serve(FeedHandler::handlers(Matrix)?)
-        .only(&[Feed::WATCH, Feed::SYNC, Feed::CHAT])
+        .serve(handlers)
+        .only(&[
+            Orders::CREATE,
+            Notices::ANNOUNCE,
+            Feed::WATCH,
+            Feed::SYNC,
+            Feed::CHAT,
+        ])
         .group(&args.group)
         .capacity(CAPACITY)
         .drain_timeout(DRAIN_TIMEOUT);

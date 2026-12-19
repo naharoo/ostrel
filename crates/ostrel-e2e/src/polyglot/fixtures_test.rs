@@ -10,6 +10,8 @@ fn rust() -> RustFixtures {
     }
 }
 
+const ROOT: &str = "/repo";
+
 fn variables(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
     entries
         .iter()
@@ -29,6 +31,7 @@ fn a_variable_naming_a_file_locates_that_fixture() {
     let fixtures = Fixtures::named_in(
         &variables(&[("OSTREL_POLYGLOT_JAVA_CALLER", JAVA_CALLER)]),
         &rust(),
+        Path::new(ROOT),
         &only(&[JAVA_CALLER, BUILT_CALLER, BUILT_RESPONDER]),
     );
 
@@ -39,26 +42,20 @@ fn a_variable_naming_a_file_locates_that_fixture() {
 }
 
 #[test]
-fn a_variable_that_is_not_set_locates_no_fixture() {
-    let fixtures = Fixtures::named_in(
-        &variables(&[]),
-        &rust(),
-        &only(&[BUILT_CALLER, BUILT_RESPONDER]),
-    );
+fn a_variable_set_to_nothing_names_no_fixture_and_the_canonical_path_is_read_instead() {
+    const BUILT: &str = "/repo/sdks/python/fixtures/responder";
 
-    assert_eq!(fixtures.located(Language::Java, Role::Caller), None);
-    assert_eq!(fixtures.located(Language::Python, Role::Responder), None);
-}
-
-#[test]
-fn a_variable_set_to_nothing_locates_no_fixture() {
     let fixtures = Fixtures::named_in(
         &variables(&[("OSTREL_POLYGLOT_PYTHON_RESPONDER", "")]),
         &rust(),
-        &only(&[BUILT_CALLER, BUILT_RESPONDER]),
+        Path::new(ROOT),
+        &only(&[BUILT, BUILT_CALLER, BUILT_RESPONDER]),
     );
 
-    assert_eq!(fixtures.located(Language::Python, Role::Responder), None);
+    assert_eq!(
+        fixtures.located(Language::Python, Role::Responder),
+        Some(&Located::At(BUILT.into()))
+    );
 }
 
 #[test]
@@ -68,6 +65,7 @@ fn a_variable_naming_a_path_that_is_no_file_locates_that_path_as_no_file() {
     let fixtures = Fixtures::named_in(
         &variables(&[("OSTREL_POLYGLOT_TS_CALLER", GONE)]),
         &rust(),
+        Path::new(ROOT),
         &only(&[BUILT_CALLER, BUILT_RESPONDER]),
     );
 
@@ -82,6 +80,7 @@ fn the_rust_fixtures_are_the_ones_built_beside_the_suite() {
     let fixtures = Fixtures::named_in(
         &variables(&[]),
         &rust(),
+        Path::new(ROOT),
         &only(&[BUILT_CALLER, BUILT_RESPONDER]),
     );
 
@@ -97,7 +96,12 @@ fn the_rust_fixtures_are_the_ones_built_beside_the_suite() {
 
 #[test]
 fn a_rust_fixture_the_build_did_not_leave_behind_is_located_as_no_file() {
-    let fixtures = Fixtures::named_in(&variables(&[]), &rust(), &only(&[BUILT_RESPONDER]));
+    let fixtures = Fixtures::named_in(
+        &variables(&[]),
+        &rust(),
+        Path::new(ROOT),
+        &only(&[BUILT_RESPONDER]),
+    );
 
     assert_eq!(
         fixtures.located(Language::Rust, Role::Caller),
@@ -112,6 +116,7 @@ fn a_variable_replaces_the_rust_fixture_built_beside_the_suite() {
     let fixtures = Fixtures::named_in(
         &variables(&[("OSTREL_POLYGLOT_RUST_CALLER", STAMPED)]),
         &rust(),
+        Path::new(ROOT),
         &only(&[STAMPED, BUILT_CALLER, BUILT_RESPONDER]),
     );
 
@@ -156,4 +161,73 @@ fn a_variable_set_to_nothing_asks_for_nothing() {
 #[test]
 fn the_opt_in_is_the_variable_the_testing_guide_names() {
     assert_eq!(OPT_IN_VARIABLE, "OSTREL_E2E_POLYGLOT");
+}
+
+#[test]
+fn the_fixtures_of_a_port_are_looked_for_where_its_gate_builds_them() {
+    assert_eq!(
+        canonical_fixture_path(Path::new(ROOT), Language::Java, Role::Caller),
+        Some(PathBuf::from("/repo/sdks/java/fixtures/caller"))
+    );
+    assert_eq!(
+        canonical_fixture_path(Path::new(ROOT), Language::TypeScript, Role::Responder),
+        Some(PathBuf::from("/repo/sdks/ts/fixtures/responder"))
+    );
+    assert_eq!(
+        canonical_fixture_path(Path::new(ROOT), Language::Python, Role::Caller),
+        Some(PathBuf::from("/repo/sdks/python/fixtures/caller"))
+    );
+}
+
+#[test]
+fn rust_has_no_canonical_path_because_it_has_no_sdk_tree() {
+    for role in Role::ALL {
+        assert_eq!(
+            canonical_fixture_path(Path::new(ROOT), Language::Rust, role),
+            None
+        );
+    }
+}
+
+#[test]
+fn a_port_whose_gate_built_its_fixture_is_found_without_any_variable() {
+    const BUILT: &str = "/repo/sdks/python/fixtures/responder";
+
+    let fixtures = Fixtures::named_in(
+        &variables(&[]),
+        &rust(),
+        Path::new(ROOT),
+        &only(&[BUILT, BUILT_CALLER, BUILT_RESPONDER]),
+    );
+
+    assert_eq!(
+        fixtures.located(Language::Python, Role::Responder),
+        Some(&Located::At(BUILT.into()))
+    );
+}
+
+#[test]
+fn a_port_whose_gate_built_nothing_is_found_at_a_path_that_is_no_file() {
+    let fixtures = Fixtures::named_in(
+        &variables(&[]),
+        &rust(),
+        Path::new(ROOT),
+        &only(&[BUILT_CALLER, BUILT_RESPONDER]),
+    );
+
+    assert_eq!(
+        fixtures.located(Language::Java, Role::Caller),
+        Some(&Located::NotAFile("/repo/sdks/java/fixtures/caller".into()))
+    );
+}
+
+#[test]
+fn the_root_of_the_repository_is_the_one_this_crate_is_in() {
+    let root = repository_root();
+
+    assert!(
+        root.join("crates/ostrel-e2e/Cargo.toml").is_file(),
+        "{} is no root of this repository",
+        root.display()
+    );
 }

@@ -5,11 +5,38 @@ use std::path::{Path, PathBuf};
 
 use crate::polyglot::language::{Language, Role, fixture_variable};
 
+/// Where a port's gate builds its fixtures, under the root of the repository.
+const FIXTURES_OF_A_PORT: &str = "fixtures";
+
 /// The variable that asks for the matrix on a machine that runs no continuous integration.
 pub const OPT_IN_VARIABLE: &str = "OSTREL_E2E_POLYGLOT";
 
 /// The variable a continuous integration runner sets.
 pub const CI_VARIABLE: &str = "CI";
+
+/// Where the gate of `language` builds its `role` fixture, under `root`: a port's fixtures are found there
+/// whether or not a variable names them, so that a port that builds them cannot stay out of the matrix.
+/// Rust has no such tree: its fixtures are binaries the suite builds beside itself.
+pub fn canonical_fixture_path(root: &Path, language: Language, role: Role) -> Option<PathBuf> {
+    match language {
+        Language::Rust => None,
+        ported @ (Language::Java | Language::TypeScript | Language::Python) => Some(
+            root.join("sdks")
+                .join(ported.slug())
+                .join(FIXTURES_OF_A_PORT)
+                .join(role.slug()),
+        ),
+    }
+}
+
+/// The root of this repository, read from where this crate is.
+pub fn repository_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap_or(Path::new("."))
+        .to_path_buf()
+}
 
 /// Where a fixture was looked for, and what was there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,11 +92,13 @@ impl Fixtures {
         self.located.get(&(language, role))
     }
 
-    /// The fixtures `variables` name, with Rust's two taken from the build where no variable names them, each
-    /// classified by `is_a_file`. A variable set to nothing names no fixture.
+    /// Where every fixture is: what a variable names, else what Rust's build left behind or the canonical
+    /// path of a port's gate under `root`, each classified by `is_a_file`. A variable set to nothing names no
+    /// fixture.
     pub fn named_in(
         variables: &BTreeMap<String, String>,
         rust: &RustFixtures,
+        root: &Path,
         is_a_file: &dyn Fn(&Path) -> bool,
     ) -> Self {
         let mut located = BTreeMap::new();
@@ -82,7 +111,7 @@ impl Fixtures {
                 let built = match (language, role) {
                     (Language::Rust, Role::Caller) => Some(rust.caller.clone()),
                     (Language::Rust, Role::Responder) => Some(rust.responder.clone()),
-                    _elsewhere => None,
+                    (ported, role) => canonical_fixture_path(root, ported, role),
                 };
                 let Some(path) = named.or(built) else {
                     continue;
@@ -100,7 +129,12 @@ impl Fixtures {
 
     /// The fixtures this process's environment names, read from the file system.
     pub fn of_the_process(rust: &RustFixtures) -> Self {
-        Self::named_in(&std::env::vars().collect(), rust, &|path| path.is_file())
+        Self::named_in(
+            &std::env::vars().collect(),
+            rust,
+            &repository_root(),
+            &|path| path.is_file(),
+        )
     }
 }
 
