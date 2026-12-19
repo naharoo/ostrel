@@ -259,6 +259,15 @@ impl Driver {
             "attach" => self.attach(command).await,
             "result" => {
                 let handle = self.take_handle(command).await?;
+                if command.get("progress") == Some(&Value::Bool(true)) {
+                    let mut reports = Vec::new();
+                    let completion = handle
+                        .result_reporting(|report| {
+                            reports.push(json!({"percent": report.percent(), "message": report.message()}));
+                        })
+                        .await;
+                    return Ok(json!({"completion": describe_completion(&completion), "progress": reports}));
+                }
                 Ok(json!({"completion": describe_completion(&handle.result().await)}))
             }
             "cancel" => {

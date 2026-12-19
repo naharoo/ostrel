@@ -1,0 +1,15 @@
+name: a_token_endpoint_that_answers_nothing_is_given_up_after_the_bound_of_a_request
+summary: "an unanswered token request is bounded by its own wait and ends the connect with an error"
+covers: [token, bound]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials}}}
+  - command: {cmd: asleep, as: z_waiting, wait: false, with: {wait: sdk-token-request, count: 1}}
+  - label: waiting
+    completes: {command: z_waiting}
+  - command: {cmd: advance, with: {ms: 10000}}
+  - completes: {command: conn, error: {kind: connect}}
