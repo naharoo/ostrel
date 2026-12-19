@@ -602,6 +602,11 @@ async fn accepting_gateway(shared: Arc<Shared>, listener: TcpListener) {
                 state.counters.refused += 1;
                 None
             }
+            ConnectionMode::RefuseOnce => {
+                state.counters.refused += 1;
+                state.mode = ConnectionMode::Accept;
+                None
+            }
             ConnectionMode::Accept => {
                 state.next_connection += 1;
                 let id = state.next_connection;
