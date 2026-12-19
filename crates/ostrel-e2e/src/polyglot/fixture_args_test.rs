@@ -12,9 +12,8 @@ fn words(args: &[&str]) -> Vec<String> {
 
 #[test]
 fn a_responder_fixture_reads_the_command_line_the_matrix_writes() {
-    let parsed = ResponderFixtureArgs::parse(responder_arguments(
-        ENDPOINT, CLIENT, SECRET, "matrix-a",
-    ));
+    let parsed =
+        ResponderFixtureArgs::parse(responder_arguments(ENDPOINT, CLIENT, SECRET, "matrix-a"));
 
     assert_eq!(
         parsed,
@@ -129,7 +128,10 @@ fn a_fixture_refuses_an_argument_without_a_value() {
     let parsed = ResponderFixtureArgs::parse(words(&["--endpoint"]));
 
     assert_eq!(parsed, Err(ArgsError::NoValue("--endpoint".to_owned())));
-    assert_eq!(parsed.unwrap_err().to_string(), "`--endpoint` needs a value");
+    assert_eq!(
+        parsed.unwrap_err().to_string(),
+        "`--endpoint` needs a value"
+    );
 }
 
 #[test]

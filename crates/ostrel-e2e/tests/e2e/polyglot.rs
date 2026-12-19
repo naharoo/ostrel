@@ -80,7 +80,7 @@ fn the_matrix_has_a_test_for_every_pair_of_languages() {
 }
 
 async fn pair(caller: Language, responder: Language) -> Test {
-    let matrix = Matrix::of_the_process(RustFixtures {
+    let matrix = Matrix::of_the_process(&RustFixtures {
         caller: RUST_CALLER.into(),
         responder: RUST_RESPONDER.into(),
     });

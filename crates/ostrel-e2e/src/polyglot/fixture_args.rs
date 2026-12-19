@@ -44,7 +44,10 @@ struct Read {
 
 impl Read {
     /// Reads `args`, where `own` is the flag of the role: everything else is refused.
-    fn of(own_flag: &'static str, args: impl IntoIterator<Item = String>) -> Result<Self, ArgsError> {
+    fn of(
+        own_flag: &'static str,
+        args: impl IntoIterator<Item = String>,
+    ) -> Result<Self, ArgsError> {
         let mut read = Self {
             endpoint: None,
             client_id: None,

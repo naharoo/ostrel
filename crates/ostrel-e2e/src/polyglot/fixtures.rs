@@ -69,7 +69,7 @@ impl Fixtures {
     /// classified by `is_a_file`. A variable set to nothing names no fixture.
     pub fn named_in(
         variables: &BTreeMap<String, String>,
-        rust: RustFixtures,
+        rust: &RustFixtures,
         is_a_file: &dyn Fn(&Path) -> bool,
     ) -> Self {
         let mut located = BTreeMap::new();
@@ -99,7 +99,7 @@ impl Fixtures {
     }
 
     /// The fixtures this process's environment names, read from the file system.
-    pub fn of_the_process(rust: RustFixtures) -> Self {
+    pub fn of_the_process(rust: &RustFixtures) -> Self {
         Self::named_in(&std::env::vars().collect(), rust, &|path| path.is_file())
     }
 }

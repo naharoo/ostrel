@@ -28,7 +28,7 @@ fn a_variable_naming_a_file_locates_that_fixture() {
 
     let fixtures = Fixtures::named_in(
         &variables(&[("OSTREL_POLYGLOT_JAVA_CALLER", JAVA_CALLER)]),
-        rust(),
+        &rust(),
         &only(&[JAVA_CALLER, BUILT_CALLER, BUILT_RESPONDER]),
     );
 
@@ -42,7 +42,7 @@ fn a_variable_naming_a_file_locates_that_fixture() {
 fn a_variable_that_is_not_set_locates_no_fixture() {
     let fixtures = Fixtures::named_in(
         &variables(&[]),
-        rust(),
+        &rust(),
         &only(&[BUILT_CALLER, BUILT_RESPONDER]),
     );
 
@@ -54,7 +54,7 @@ fn a_variable_that_is_not_set_locates_no_fixture() {
 fn a_variable_set_to_nothing_locates_no_fixture() {
     let fixtures = Fixtures::named_in(
         &variables(&[("OSTREL_POLYGLOT_PYTHON_RESPONDER", "")]),
-        rust(),
+        &rust(),
         &only(&[BUILT_CALLER, BUILT_RESPONDER]),
     );
 
@@ -67,7 +67,7 @@ fn a_variable_naming_a_path_that_is_no_file_locates_that_path_as_no_file() {
 
     let fixtures = Fixtures::named_in(
         &variables(&[("OSTREL_POLYGLOT_TS_CALLER", GONE)]),
-        rust(),
+        &rust(),
         &only(&[BUILT_CALLER, BUILT_RESPONDER]),
     );
 
@@ -81,7 +81,7 @@ fn a_variable_naming_a_path_that_is_no_file_locates_that_path_as_no_file() {
 fn the_rust_fixtures_are_the_ones_built_beside_the_suite() {
     let fixtures = Fixtures::named_in(
         &variables(&[]),
-        rust(),
+        &rust(),
         &only(&[BUILT_CALLER, BUILT_RESPONDER]),
     );
 
@@ -97,7 +97,7 @@ fn the_rust_fixtures_are_the_ones_built_beside_the_suite() {
 
 #[test]
 fn a_rust_fixture_the_build_did_not_leave_behind_is_located_as_no_file() {
-    let fixtures = Fixtures::named_in(&variables(&[]), rust(), &only(&[BUILT_RESPONDER]));
+    let fixtures = Fixtures::named_in(&variables(&[]), &rust(), &only(&[BUILT_RESPONDER]));
 
     assert_eq!(
         fixtures.located(Language::Rust, Role::Caller),
@@ -111,7 +111,7 @@ fn a_variable_replaces_the_rust_fixture_built_beside_the_suite() {
 
     let fixtures = Fixtures::named_in(
         &variables(&[("OSTREL_POLYGLOT_RUST_CALLER", STAMPED)]),
-        rust(),
+        &rust(),
         &only(&[STAMPED, BUILT_CALLER, BUILT_RESPONDER]),
     );
 

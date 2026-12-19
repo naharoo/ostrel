@@ -4,14 +4,15 @@
 //! `--endpoint <url> --client-id <id> --secret <secret> --group <name>`. It prints `ready` once the node
 //! holds every registration, or `not ready: <reason>`, and nothing else; it drains and exits on `SIGTERM`.
 
+use std::future::{Future, ready};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ostrel_contract_fixtures::example_contract::{
-    Feed, FeedChatError, FeedHandler, FeedSyncError, FeedWatchError, Notices,
-    NoticesAnnounceError, NoticesConfirmError, NoticesHandler, Orders, OrdersAmendError,
-    OrdersCancelError, OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError,
-    OrdersRestockError, OrdersTrackError, pb,
+    Feed, FeedChatError, FeedHandler, FeedSyncError, FeedWatchError, Notices, NoticesAnnounceError,
+    NoticesConfirmError, NoticesHandler, Orders, OrdersAmendError, OrdersCancelError,
+    OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError,
+    OrdersTrackError, pb,
 };
 use ostrel_e2e::polyglot::fixture_args::ResponderFixtureArgs;
 use ostrel_e2e::responder_process::{NOT_READY_PREFIX, READY_LINE};
@@ -90,7 +91,9 @@ struct Matrix;
 
 /// An op the matrix does not script, which no registration of this fixture serves.
 #[derive(Debug, thiserror::Error)]
-#[error("the matrix fixture serves only Orders/Create, Feed/Watch, Feed/Sync, Feed/Chat and Notices/Announce")]
+#[error(
+    "the matrix fixture serves only Orders/Create, Feed/Watch, Feed/Sync, Feed/Chat and Notices/Announce"
+)]
 struct NotOfTheMatrix;
 
 fn unserved<E>() -> HandlerError<E> {
@@ -105,82 +108,89 @@ fn event(status: &str) -> pb::OrderEvent {
 }
 
 impl OrdersHandler for Matrix {
-    async fn create(
+    fn create(
         &self,
         _ctx: Ctx,
         request: pb::CreateOrderRequest,
-    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>> {
-        Ok(pb::CreateOrderResponse {
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send
+    {
+        ready(Ok(pb::CreateOrderResponse {
             order_id: format!("{}@{}", request.order_id, ostrel_sdk::SDK_NAME),
-        })
+        }))
     }
 
-    async fn amend(
+    fn amend(
         &self,
         _ctx: Ctx,
         _request: pb::CreateOrderRequest,
-    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersAmendError>> {
-        Err(unserved())
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersAmendError>>> + Send
+    {
+        ready(Err(unserved()))
     }
 
-    async fn restock(
+    fn restock(
         &self,
         _ctx: Ctx,
         _request: pb::CreateOrderRequest,
-    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersRestockError>> {
-        Err(unserved())
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersRestockError>>> + Send
+    {
+        ready(Err(unserved()))
     }
 
-    async fn cancel(
+    fn cancel(
         &self,
         _ctx: Ctx,
         _request: pb::CancelOrderRequest,
-    ) -> Result<pb::Acknowledgement, HandlerError<OrdersCancelError>> {
-        Err(unserved())
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersCancelError>>> + Send
+    {
+        ready(Err(unserved()))
     }
 
-    async fn reserve(
+    fn reserve(
         &self,
         _ctx: Ctx,
         _request: pb::ReserveRequest,
-    ) -> Result<pb::Acknowledgement, HandlerError<OrdersReserveError>> {
-        Err(unserved())
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send
+    {
+        ready(Err(unserved()))
     }
 
-    async fn track(
+    fn track(
         &self,
         _ctx: Ctx,
         _request: pb::TrackRequest,
-    ) -> Result<pb::Acknowledgement, HandlerError<OrdersTrackError>> {
-        Err(unserved())
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send
+    {
+        ready(Err(unserved()))
     }
 
-    async fn r#move(
+    fn r#move(
         &self,
         _ctx: Ctx,
         _request: pb::CancelOrderRequest,
-    ) -> Result<pb::Acknowledgement, HandlerError<OrdersMoveError>> {
-        Err(unserved())
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersMoveError>>> + Send
+    {
+        ready(Err(unserved()))
     }
 }
 
 impl NoticesHandler for Matrix {
-    async fn announce(
+    fn announce(
         &self,
         _ctx: Ctx,
         request: pb::Total,
-    ) -> Result<pb::Total, HandlerError<NoticesAnnounceError>> {
-        Ok(pb::Total {
+    ) -> impl Future<Output = Result<pb::Total, HandlerError<NoticesAnnounceError>>> + Send {
+        ready(Ok(pb::Total {
             value: request.value + 1,
-        })
+        }))
     }
 
-    async fn confirm(
+    fn confirm(
         &self,
         _ctx: Ctx,
         _request: pb::Total,
-    ) -> Result<pb::Total, HandlerError<NoticesConfirmError>> {
-        Err(unserved())
+    ) -> impl Future<Output = Result<pb::Total, HandlerError<NoticesConfirmError>>> + Send {
+        ready(Err(unserved()))
     }
 }
 
@@ -191,10 +201,7 @@ impl FeedHandler for Matrix {
         request: pb::CancelOrderRequest,
         out: Sender<pb::OrderEvent>,
     ) -> Result<(), HandlerError<FeedWatchError>> {
-        let count: u32 = request
-            .order_id
-            .parse()
-            .map_err(|_unparsable| unserved())?;
+        let count: u32 = request.order_id.parse().map_err(|_unparsable| unserved())?;
         for index in 0..count {
             out.send(event(&index.to_string())).await?;
         }

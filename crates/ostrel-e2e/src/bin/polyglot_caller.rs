@@ -129,9 +129,7 @@ async fn broadcast(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
         let value = match branch.result() {
             Ok(answer) => answer.value,
             Err(failure) => {
-                return Err(
-                    format!("the branch of {} failed: {failure:?}", branch.group()).into(),
-                );
+                return Err(format!("the branch of {} failed: {failure:?}", branch.group()).into());
             }
         };
         answered.push((branch.group().to_owned(), value));

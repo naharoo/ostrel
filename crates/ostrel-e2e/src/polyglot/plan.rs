@@ -26,7 +26,7 @@ impl Matrix {
 
     /// The matrix of this machine: what its environment asks for, the fixtures its environment names, and the
     /// register of this repository.
-    pub fn of_the_process(rust: RustFixtures) -> Self {
+    pub fn of_the_process(rust: &RustFixtures) -> Self {
         Self::new(
             Demand::of_the_process(),
             Fixtures::of_the_process(rust),
