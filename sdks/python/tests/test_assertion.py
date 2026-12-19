@@ -137,17 +137,17 @@ def test_a_curve_the_sdk_does_not_sign_with_is_refused() -> None:
 
 
 def test_members_that_do_not_make_a_key_are_refused() -> None:
-    ed, _key = ed25519_key()
-    other, _key = ed25519_key()
+    ed, _ed_key = ed25519_key()
+    other_ed, _other_ed_key = ed25519_key()
     with pytest.raises(KeyRejectedError):
-        PrivateKey.from_jwk(as_text(ed, x=other["x"]))
-    ec_jwk, _key = p256_key()
-    other_ec, _key = p256_key()
+        PrivateKey.from_jwk(as_text(ed, x=other_ed["x"]))
+    p256, _p256_key = p256_key()
+    other_p256, _other_p256_key = p256_key()
     with pytest.raises(KeyRejectedError):
-        PrivateKey.from_jwk(as_text(ec_jwk, d=other_ec["d"]))
+        PrivateKey.from_jwk(as_text(p256, d=other_p256["d"]))
     with pytest.raises(KeyRejectedError):
-        PrivateKey.from_jwk(as_text(ec_jwk, x=b64(b"short")))
-    rsa_jwk, _key = rsa_key()
+        PrivateKey.from_jwk(as_text(p256, x=b64(b"short")))
+    rsa_jwk, _rsa_key = rsa_key()
     with pytest.raises(KeyRejectedError):
         PrivateKey.from_jwk(as_text(rsa_jwk, p=rsa_jwk["q"]))
 
