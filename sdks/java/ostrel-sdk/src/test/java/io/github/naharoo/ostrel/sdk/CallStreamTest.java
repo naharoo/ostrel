@@ -184,8 +184,7 @@ class CallStreamTest {
   @Test
   void aStreamThatCarriesNothingForThreeDefaultKeepalivesIsSilentAndBrokenAtThatMoment() {
     CompletableFuture<Read> reading = Background.run(stream::read);
-    clock.awaitAsleep(CallStream.KEEPALIVE_SILENCE, 1);
-    assertEquals(List.of(at(90)), clock.pending(CallStream.KEEPALIVE_SILENCE));
+    clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(90));
 
     clock.advance(Duration.ofSeconds(89));
 
@@ -201,8 +200,7 @@ class CallStreamTest {
     script.push(Frames.acceptedEvery(Duration.ofSeconds(10)));
     assertInstanceOf(Read.Accepted.class, stream.read());
     CompletableFuture<Read> reading = Background.run(stream::read);
-    clock.awaitAsleep(CallStream.KEEPALIVE_SILENCE, 1);
-    assertEquals(List.of(at(30)), clock.pending(CallStream.KEEPALIVE_SILENCE));
+    clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(30));
 
     clock.advance(Duration.ofSeconds(30));
 
@@ -214,14 +212,12 @@ class CallStreamTest {
   @Test
   void aKeepaliveRestartsTheSilenceFromTheMomentItArrived() {
     CompletableFuture<Read> reading = Background.run(stream::read);
-    clock.awaitAsleep(CallStream.KEEPALIVE_SILENCE, 1);
+    clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(90));
     clock.advance(Duration.ofSeconds(60));
     assertEquals(List.of(at(90)), clock.pending(CallStream.KEEPALIVE_SILENCE));
 
     script.push(Frames.keepalive());
-    clock.awaitAsleep(CallStream.KEEPALIVE_SILENCE, 1);
-
-    assertEquals(List.of(at(150)), clock.pending(CallStream.KEEPALIVE_SILENCE));
+    clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(150));
     clock.advance(Duration.ofSeconds(89));
     assertFalse(reading.isDone());
     assertEquals(List.of(at(150)), clock.pending(CallStream.KEEPALIVE_SILENCE));
@@ -233,7 +229,7 @@ class CallStreamTest {
   @Test
   void aFrameThatArrivesBeforeTheSilenceEndsIsReadAndTheTimerIsDropped() {
     CompletableFuture<Read> reading = Background.run(stream::read);
-    clock.awaitAsleep(CallStream.KEEPALIVE_SILENCE, 1);
+    clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(90));
 
     script.push(Frames.progress(5, "p"));
 
@@ -258,8 +254,7 @@ class CallStreamTest {
           detaching.detach();
           return null;
         });
-    clock.awaitAsleep(CallStream.DETACH_GRACE, 1);
-    assertEquals(List.of(at(5)), clock.pending(CallStream.DETACH_GRACE));
+    clock.awaitPending(CallStream.DETACH_GRACE, at(5));
 
     clock.advance(Duration.ofSeconds(4));
 

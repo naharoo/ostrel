@@ -117,6 +117,29 @@ final class ManualTime implements Time.Source {
     return ended.getOrDefault(wait, 0);
   }
 
+  /**
+   * Returns once the waits named {@code wait} that are pending are exactly the ones set for {@code
+   * moments}; fails after the patience of real time. A test that moves the clock next knows both
+   * that the timer exists and which moment it is set for.
+   */
+  synchronized void awaitPending(Wait wait, Moment... moments) {
+    List<Moment> expected = List.of(moments);
+    long deadline = System.nanoTime() + PATIENCE.toNanos();
+    while (!pending(wait).equals(expected)) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        throw new AssertionError(
+            "expected %s pending on %s, last saw %s".formatted(expected, wait, pending(wait)));
+      }
+      try {
+        wait(remaining / 1_000_000, (int) (remaining % 1_000_000));
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError("interrupted while waiting for " + wait, interrupted);
+      }
+    }
+  }
+
   void awaitAsleep(Wait wait, int count) {
     awaitAsleep(wait, count, PATIENCE);
   }
