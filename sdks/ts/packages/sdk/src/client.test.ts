@@ -68,8 +68,8 @@ interface World extends Rig {
   readonly client: Client;
 }
 
-async function world(): Promise<World> {
-  const rigged = await rig();
+async function world(options: Parameters<typeof rig>[0] = {}): Promise<World> {
+  const rigged = await rig(options);
   return { ...rigged, client: new Client(rigged.gateway) };
 }
 
@@ -611,6 +611,27 @@ describe('a call that is waited on', () => {
       { percent: 10, message: 'a', atMs: undefined },
       { percent: 30, message: 'b', atMs: undefined },
     ]);
+  });
+
+  it('is accepted, and attached to again, where the head, the accepted frame and a failing status came in one write', async () => {
+    const w = await world({ relayed: true });
+    const starting = w.client.start(call());
+    const first = await stream(w.peer);
+    w.relay?.arm();
+    first.open();
+    first.write(accepted());
+    first.finish(14, 'gone');
+    const handle = runningOf(await bounded('the start', starting));
+    expect(w.relay?.releasedFrames.at(-1)).toBeGreaterThanOrEqual(3);
+    expect(handle.callId).toBe(CALL_ID);
+    const result = handle.result();
+    await afterWaiting(w.manual, waits.reattachBackoff, 100);
+    const second = await stream(w.peer);
+    expect(second.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Attach');
+    second.open();
+    second.write(accepted({ attached: true }));
+    second.write(completed(Uint8Array.from([5])));
+    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
   });
 
   it('is attached to again after the wait grows with every stream that broke', async () => {
