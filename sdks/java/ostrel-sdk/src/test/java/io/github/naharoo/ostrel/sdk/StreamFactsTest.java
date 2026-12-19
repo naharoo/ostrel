@@ -13,6 +13,7 @@ import io.grpc.StatusRuntimeException;
 import io.grpc.netty.NettyChannelBuilder;
 import io.grpc.stub.ClientCalls;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.concurrent.TimeUnit;
@@ -62,7 +63,7 @@ class StreamFactsTest {
   @Test
   void aConnectionThatCannotBeMadeProvesTheRequestWasNeverWritten() throws IOException {
     try (Socket held = new Socket()) {
-      held.bind(new InetSocketAddress("127.0.0.1", 0));
+      held.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), 0));
       ManagedChannel channel = channelTo(held.getLocalPort());
       try {
         Ended ended = cancelOn(channel);

@@ -20,6 +20,7 @@ import io.netty.handler.codec.http2.Http2FrameCodecBuilder;
 import io.netty.handler.codec.http2.Http2Headers;
 import io.netty.handler.codec.http2.Http2HeadersFrame;
 import io.netty.handler.codec.http2.Http2MultiplexHandler;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -29,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * can break a connection in ways a gRPC server never would. It counts the connections it accepted
  * and the streams it read the headers of.
  */
+@SuppressWarnings("FutureReturnValueIgnored")
 final class RawPeer implements AutoCloseable {
   /** What the peer does when it has read the headers of a stream. */
   @FunctionalInterface
@@ -68,7 +70,7 @@ final class RawPeer implements AutoCloseable {
                                   }));
                     }
                   })
-              .bind(new InetSocketAddress("127.0.0.1", 0))
+              .bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
               .sync()
               .channel();
     } catch (InterruptedException interrupted) {
