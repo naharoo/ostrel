@@ -26,25 +26,26 @@ public final class Runtime {
    * Refuses generated code that was built for another version of this runtime.
    *
    * @param range the caret range the generated code declares, such as {@code ^0.1.0}
-   * @throws RuntimeVersionException if the range is no caret range or does not admit this runtime
+   * @throws IncompatibleRuntimeException if the range is no caret range or does not admit this
+   *     runtime
    */
   public static void require(String range) {
     switch (RuntimeRange.admission(range, VERSION)) {
       case ADMITTED -> {}
       case OUTSIDE ->
-          throw new RuntimeVersionException(
+          throw new IncompatibleRuntimeException(
               "the generated code needs another version of ostrel-sdk than the one linked: it requires "
                   + range
                   + " and "
                   + VERSION
                   + " is linked");
       case MALFORMED_RANGE ->
-          throw new RuntimeVersionException(
+          throw new IncompatibleRuntimeException(
               "the generated code declares no runtime range of the form ^MAJOR.MINOR.PATCH[-PRE]: `"
                   + range
                   + "`");
       case MALFORMED_RUNTIME ->
-          throw new RuntimeVersionException("the linked ostrel-sdk has no version");
+          throw new IncompatibleRuntimeException("the linked ostrel-sdk has no version");
     }
   }
 

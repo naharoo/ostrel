@@ -1,6 +1,6 @@
 # 0963. The Java runtime surface a stub calls is pinned here, signature by signature
 
-- Status: Accepted
+- Status: Amended by [0964](0964-the-java-runtime-follows-the-codegen-contract-where-it-and-the-first-surface-differ-and-the-gateway-proto-is-copied-as-it-is.md)
 - Date: 2026-12-19
 
 ## Context

@@ -180,7 +180,7 @@ class RuntimeRangeTest {
   @Test
   void requireRefusesARuntimeOutsideTheRangeNamingBothVersions() {
     RuntimeException refused =
-        assertThrows(RuntimeVersionException.class, () -> Runtime.require("^99.0.0"));
+        assertThrows(IncompatibleRuntimeException.class, () -> Runtime.require("^99.0.0"));
 
     assertEquals(
         "the generated code needs another version of ostrel-sdk than the one linked: it requires ^99.0.0 and "
@@ -192,7 +192,7 @@ class RuntimeRangeTest {
   @Test
   void requireRefusesARangeThatIsNoCaretRange() {
     RuntimeException refused =
-        assertThrows(RuntimeVersionException.class, () -> Runtime.require(">=0.1.0"));
+        assertThrows(IncompatibleRuntimeException.class, () -> Runtime.require(">=0.1.0"));
 
     assertEquals(
         "the generated code declares no runtime range of the form ^MAJOR.MINOR.PATCH[-PRE]: `>=0.1.0`",

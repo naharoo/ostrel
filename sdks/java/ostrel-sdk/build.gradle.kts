@@ -13,20 +13,16 @@ val gatewayProto = rootProject.layout.projectDirectory.file("../../proto/ostrel/
 val wireProtos = tasks.register<Sync>("wireProtos") {
     description = "The gateway proto with the Java options of the wire package, which is internal to the SDK."
     from(gatewayProto) {
-        // protoc refuses `Identity` as written: it reserves the name `attributes` and declares a field of that
-        // name. A reserved name changes no byte on the wire, so the copy drops the reservation.
-        // TEMPORARY: remove the `reserved "attributes";` rewrite once the corrected gateway.proto lands.
         filter { line ->
-            when {
-                line.startsWith("package ") ->
-                    line + "\noption java_package = \"io.github.naharoo.ostrel.sdk.wire\";\noption java_multiple_files = true;"
-                line.trim() == "reserved \"attributes\";" -> ""
-                else -> line
+            if (line.startsWith("package ")) {
+                line + "\noption java_package = \"io.github.naharoo.ostrel.sdk.wire\";\noption java_multiple_files = true;"
+            } else {
+                line
             }
         }
     }
-    // The filters above are code Gradle cannot hash: name what they do, so a changed filter reruns the copy.
-    inputs.property("rewrites", "java_package, java_multiple_files, reserved-attributes-dropped")
+    // The filter above is code Gradle cannot hash: name what it does, so a changed filter reruns the copy.
+    inputs.property("rewrites", "java_package, java_multiple_files")
     into(layout.buildDirectory.dir("wire-protos/ostrel/gateway/v1"))
 }
 

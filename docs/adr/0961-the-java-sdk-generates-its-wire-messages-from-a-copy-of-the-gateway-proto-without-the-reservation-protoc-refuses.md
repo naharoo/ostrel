@@ -1,6 +1,6 @@
 # 0961. The Java SDK generates its wire messages from a copy of the gateway proto without the reservation protoc refuses
 
-- Status: Accepted
+- Status: Superseded by [0964](0964-the-java-runtime-follows-the-codegen-contract-where-it-and-the-first-surface-differ-and-the-gateway-proto-is-copied-as-it-is.md)
 - Date: 2026-12-19
 
 ## Context
