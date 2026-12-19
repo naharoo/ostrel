@@ -48,7 +48,10 @@ class CallOptionsTest {
     assertEquals(Optional.of("eu"), options.targetGroup());
     assertEquals(Optional.of("k-1"), options.idempotencyKey());
     assertEquals(Map.of("x-tenant", "acme"), options.metadata());
-    options.onProgress().orElseThrow().accept(new ProgressReport(Optional.empty(), "m", Optional.empty()));
+    options
+        .onProgress()
+        .orElseThrow()
+        .accept(new ProgressReport(Optional.empty(), "m", Optional.empty()));
     assertEquals(1, seen.size());
   }
 
@@ -79,8 +82,7 @@ class CallOptionsTest {
   void aUserTokenIsNotEmptyAndHasNoWhitespace() {
     assertEquals("a user token is empty", refusal(() -> CallOptions.builder().onBehalfOf("")));
     assertEquals(
-        "a user token contains whitespace",
-        refusal(() -> CallOptions.builder().onBehalfOf("a b")));
+        "a user token contains whitespace", refusal(() -> CallOptions.builder().onBehalfOf("a b")));
     assertEquals(
         "a user token contains whitespace",
         refusal(() -> CallOptions.builder().onBehalfOf("a\tb")));
@@ -88,9 +90,11 @@ class CallOptionsTest {
 
   @Test
   void aMetadataNameIsLowercaseOfTheAllowedCharactersAndNotReserved() {
-    assertEquals("a metadata name is empty", refusal(() -> CallOptions.builder().metadata("", "v")));
     assertEquals(
-        "a metadata name must be lowercase", refusal(() -> CallOptions.builder().metadata("X", "v")));
+        "a metadata name is empty", refusal(() -> CallOptions.builder().metadata("", "v")));
+    assertEquals(
+        "a metadata name must be lowercase",
+        refusal(() -> CallOptions.builder().metadata("X", "v")));
     assertEquals(
         "a metadata name must not contain `/`",
         refusal(() -> CallOptions.builder().metadata("a/b", "v")));

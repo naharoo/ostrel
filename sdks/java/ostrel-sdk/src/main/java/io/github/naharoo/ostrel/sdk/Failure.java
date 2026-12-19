@@ -71,6 +71,21 @@ final class Failure {
         Optional.empty());
   }
 
+  /** The failure of a call whose op answered with an error it declares. */
+  static Failure declared(DeclaredError error) {
+    return new Failure(
+        OutcomeCode.APP_ERROR,
+        error.executed(),
+        RejectReason.UNSPECIFIED,
+        error.message(),
+        "",
+        0,
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty());
+  }
+
   /**
    * The failure the SDK reports when no final frame of the gateway reached the caller, or when it
    * stands in for a call it never sent or a result it cannot read. The one home of what a caller

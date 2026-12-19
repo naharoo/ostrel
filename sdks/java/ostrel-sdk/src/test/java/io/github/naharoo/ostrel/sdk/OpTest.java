@@ -150,7 +150,8 @@ class OpTest {
         java.util.List.of(
             echo().keyField("value", r -> r.getValue().isEmpty()),
             echo().atLeastOnce().keyedByRequest().keyField("value", r -> r.getValue().isEmpty()))) {
-      CallException refused = assertThrows(CallException.class, () -> op.prepare(request(""), CallOptions.none()));
+      CallException refused =
+          assertThrows(CallException.class, () -> op.prepare(request(""), CallOptions.none()));
 
       assertInvalid(refused, "the idempotency key field `value` of `" + ID + "` is empty");
       op.prepare(request("set"), CallOptions.none());
@@ -162,12 +163,16 @@ class OpTest {
     StringValue set = request("set");
 
     assertTrue(
-        echo().atLeastOnce().keyedByRequest().keyField("value", r -> false)
+        echo()
+            .atLeastOnce()
+            .keyedByRequest()
+            .keyField("value", r -> false)
             .prepare(set, CallOptions.none())
             .isKeyed());
     assertFalse(echo().keyedByRequest().prepare(set, CallOptions.none()).isKeyed());
     assertFalse(echo().keyField("value", r -> false).prepare(set, CallOptions.none()).isKeyed());
-    assertTrue(echo().atLeastOnce().generatingMissingKey().prepare(set, CallOptions.none()).isKeyed());
+    assertTrue(
+        echo().atLeastOnce().generatingMissingKey().prepare(set, CallOptions.none()).isKeyed());
     assertTrue(
         echo()
             .atLeastOnce()
@@ -175,7 +180,11 @@ class OpTest {
             .prepare(set, CallOptions.builder().idempotencyKey("k").build())
             .isKeyed());
     assertFalse(echo().atLeastOnce().keyedByHeader().prepare(set, CallOptions.none()).isKeyed());
-    assertFalse(echo().keyedByHeader().prepare(set, CallOptions.builder().idempotencyKey("k").build()).isKeyed());
+    assertFalse(
+        echo()
+            .keyedByHeader()
+            .prepare(set, CallOptions.builder().idempotencyKey("k").build())
+            .isKeyed());
   }
 
   @Test
@@ -191,7 +200,8 @@ class OpTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
-                    Op.unary("", "h", "t", StringValue.parser(), StringValue.parser(), Oops::decode))
+                    Op.unary(
+                        "", "h", "t", StringValue.parser(), StringValue.parser(), Oops::decode))
             .getMessage());
     assertEquals(
         "a content hash is empty",

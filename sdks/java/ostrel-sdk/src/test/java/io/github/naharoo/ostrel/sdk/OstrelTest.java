@@ -51,11 +51,10 @@ class OstrelTest {
     return new String(StringValue.of(value).toByteArray(), StandardCharsets.UTF_8);
   }
 
-  private static Asking<Conversation> answering(io.github.naharoo.ostrel.sdk.wire.InvokeServerFrame last) {
+  private static Asking<Conversation> answering(
+      io.github.naharoo.ostrel.sdk.wire.InvokeServerFrame last) {
     return ScriptedRpcs.answered(
-        ScriptedConversation.open()
-            .push(Frames.accepted(), last)
-            .conversation(new Generation(1)),
+        ScriptedConversation.open().push(Frames.accepted(), last).conversation(new Generation(1)),
         1);
   }
 
@@ -81,7 +80,8 @@ class OstrelTest {
 
     CallException failed =
         assertThrows(
-            CallException.class, () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
+            CallException.class,
+            () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
 
     assertEquals(OutcomeCode.INTERNAL, failed.code());
     assertEquals(Executed.YES, failed.executed());
@@ -98,7 +98,8 @@ class OstrelTest {
 
     CallException failed =
         assertThrows(
-            CallException.class, () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
+            CallException.class,
+            () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
 
     assertEquals(OutcomeCode.APP_ERROR, failed.code());
     assertEquals(Executed.YES, failed.executed());
@@ -114,7 +115,8 @@ class OstrelTest {
 
     CallException failed =
         assertThrows(
-            CallException.class, () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
+            CallException.class,
+            () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
 
     assertEquals(OutcomeCode.RESPONDER_FAILED, failed.code());
     assertEquals("UNDECLARED_ERROR", failed.detailCode());
@@ -131,14 +133,17 @@ class OstrelTest {
 
     CallException failed =
         assertThrows(
-            CallException.class, () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
+            CallException.class,
+            () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
 
     assertEquals(OutcomeCode.INTERNAL, failed.code());
     assertEquals("INVALID_RESPONSE", failed.detailCode());
     Interruption.UnreadableResponse unreadable =
         assertInstanceOf(
             Interruption.UnreadableResponse.class, failed.failure().interruption().orElseThrow());
-    assertTrue(unreadable.reason().startsWith("the error `test.Oops` does not decode: "), unreadable.reason());
+    assertTrue(
+        unreadable.reason().startsWith("the error `test.Oops` does not decode: "),
+        unreadable.reason());
   }
 
   @Test
@@ -151,7 +156,8 @@ class OstrelTest {
 
     CallException failed =
         assertThrows(
-            CallException.class, () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
+            CallException.class,
+            () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
 
     assertEquals(OutcomeCode.THROTTLED, failed.code());
     assertEquals(Executed.NO, failed.executed());
@@ -170,7 +176,8 @@ class OstrelTest {
 
     CallException failed =
         assertThrows(
-            CallException.class, () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
+            CallException.class,
+            () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
 
     assertEquals(Optional.empty(), failed.callId());
     assertEquals(OutcomeCode.UNAVAILABLE, failed.code());
@@ -184,9 +191,7 @@ class OstrelTest {
             CallException.class,
             () ->
                 ostrel.call(
-                    echo(),
-                    StringValue.of("p"),
-                    CallOptions.builder().targetGroup("eu").build()));
+                    echo(), StringValue.of("p"), CallOptions.builder().targetGroup("eu").build()));
 
     assertEquals(OutcomeCode.REJECTED, failed.code());
     assertEquals(RejectReason.INVALID_ARGUMENT, failed.rejectReason());
@@ -210,7 +215,8 @@ class OstrelTest {
         ostrel.callAsync(echo(), StringValue.of("b"), CallOptions.none());
     ExecutionException failed = assertThrows(ExecutionException.class, bad::get);
 
-    assertEquals(OutcomeCode.OVERLOADED, assertInstanceOf(CallException.class, failed.getCause()).code());
+    assertEquals(
+        OutcomeCode.OVERLOADED, assertInstanceOf(CallException.class, failed.getCause()).code());
   }
 
   @Test
@@ -336,8 +342,7 @@ class OstrelTest {
 
     CallException failed =
         assertThrows(
-            CallException.class,
-            () -> ostrel.attach(echo(), CallId.parse(Frames.CALL)).result());
+            CallException.class, () -> ostrel.attach(echo(), CallId.parse(Frames.CALL)).result());
 
     assertEquals(OutcomeCode.REJECTED, failed.code());
   }
@@ -390,8 +395,10 @@ class OstrelTest {
   void aTimeoutTheCallerGaveIsHonouredByTheGatewayPath() {
     rpcs.willInvoke(answering(Frames.ok(text("pong"))));
 
-    ostrel.call(echo(), StringValue.of("p"), CallOptions.builder().timeout(Duration.ofSeconds(7)).build());
+    ostrel.call(
+        echo(), StringValue.of("p"), CallOptions.builder().timeout(Duration.ofSeconds(7)).build());
 
-    assertEquals(Frames.duration(Duration.ofSeconds(7)), rpcs.invokes().get(0).header().getTimeout());
+    assertEquals(
+        Frames.duration(Duration.ofSeconds(7)), rpcs.invokes().get(0).header().getTimeout());
   }
 }
