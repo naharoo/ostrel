@@ -109,6 +109,17 @@ function breakOf(failure: unknown): { kind: string; code: string | undefined } {
   return { kind: failure.interruption.cause.kind, code: failure.interruption.cause.code };
 }
 
+/** Which way the gateway broke the call protocol, as the failure holds it apart from the words it says it in. */
+function violationOf(failure: unknown): string {
+  if (
+    !(failure instanceof Failure) ||
+    !(failure.interruption?.cause instanceof ProtocolViolation)
+  ) {
+    throw new Error('the failure was to be a violation of the call protocol');
+  }
+  return failure.interruption.cause.kind;
+}
+
 function failureOf<T>(started: Started<T>): unknown {
   if (started.ok) {
     throw new Error('the call was started, though it was to fail');
@@ -171,6 +182,45 @@ describe('a call that is started', () => {
       detail: expect.stringContaining('completed the call before Ostrel accepted it') as string,
     });
   });
+
+  it.each([
+    ['an item', serverFrame({ frame: { case: 'item', value: {} } }), 'unexpected_frame'],
+    ['credits', serverFrame({ frame: { case: 'credits', value: {} } }), 'unexpected_frame'],
+    ['progress', progress(10, 'x'), 'before_accepted'],
+    [
+      'a branch',
+      serverFrame({ frame: { case: 'branch', value: { group: 'g' } } }),
+      'before_accepted',
+    ],
+    ['the final frame', completed(Uint8Array.from([1])), 'completed_before_accepted'],
+  ])(
+    'is the violation of its own kind where %s comes before the call is accepted',
+    async (_what, frame, kind) => {
+      const { client, peer } = await world();
+      const starting = client.start(call());
+      await accepting(peer, frame);
+      expect(violationOf(failureOf(await bounded('the start', starting)))).toBe(kind);
+    },
+  );
+
+  it.each([
+    ['an item', serverFrame({ frame: { case: 'item', value: {} } }), 'unexpected_frame'],
+    ['credits', serverFrame({ frame: { case: 'credits', value: {} } }), 'unexpected_frame'],
+    ['progress', progress(10, 'x'), 'before_accepted'],
+    [
+      'a branch',
+      serverFrame({ frame: { case: 'branch', value: { group: 'g' } } }),
+      'before_accepted',
+    ],
+  ])(
+    'is the violation of its own kind where %s comes before the attach is accepted',
+    async (_what, frame, kind) => {
+      const w = await world();
+      const attaching = w.client.attach(CALL_ID, {});
+      await accepting(w.peer, frame);
+      expect(violationOf(failureOf(await bounded('the attach', attaching)))).toBe(kind);
+    },
+  );
 
   it.each([
     ['progress', progress(10, 'x'), 'progress'],
