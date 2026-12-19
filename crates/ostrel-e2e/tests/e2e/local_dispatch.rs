@@ -5,7 +5,7 @@ use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::metrics;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_testkit::billing_contract::Invoices;
+use ostrel_contract_fixtures::billing_contract::Invoices;
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_contracts, invoice_of, issue_call,
