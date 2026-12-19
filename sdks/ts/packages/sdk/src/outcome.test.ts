@@ -148,6 +148,13 @@ describe('the failure of an interruption', () => {
   it.each([
     [Interruption.beforeAccepted(rpc), 'UNAVAILABLE', 'unknown', undefined, undefined],
     [Interruption.reattach(rpc), 'UNAVAILABLE', 'unknown', undefined, undefined],
+    [
+      Interruption.beforeAccepted(StreamBroken.neverWritten('refused')),
+      'UNAVAILABLE',
+      'no',
+      undefined,
+      undefined,
+    ],
     [Interruption.streamLost(rpc), 'STREAM_INTERRUPTED', 'unknown', undefined, undefined],
     [Interruption.deadlinePassed(), 'DEADLINE_EXCEEDED', 'unknown', undefined, undefined],
     [
@@ -204,6 +211,19 @@ describe('the failure of an interruption', () => {
     });
   });
 
+  it('stays unknown, with the same break, where an earlier submission may have been written', () => {
+    const never = Failure.interrupted(
+      Interruption.beforeAccepted(StreamBroken.neverWritten('refused')),
+    );
+    expect(never.withoutProofOfNothingWritten()).toMatchObject({
+      code: 'UNAVAILABLE',
+      executed: 'unknown',
+      detail: expect.stringContaining('UNAVAILABLE: refused') as string,
+    });
+    const other = Failure.interrupted(Interruption.beforeAccepted(rpc));
+    expect(other.withoutProofOfNothingWritten()).toBe(other);
+  });
+
   it('flattens the chain of causes into its detail', () => {
     const failure = Failure.interrupted(Interruption.beforeAccepted(rpc));
     expect(failure.detail).toBe(
@@ -215,6 +235,7 @@ describe('the failure of an interruption', () => {
 describe('the messages of what broke a stream', () => {
   it.each([
     [StreamBroken.noNodeAnswered(), 'no node answered within the time an attempt is given'],
+    [StreamBroken.neverWritten('refused'), 'no sending of the call reached a node: refused'],
     [StreamBroken.closed(), "the gateway closed the call's stream without a final frame"],
     [
       StreamBroken.silent(90_000),
