@@ -1,4 +1,5 @@
 import { generateKeyPairSync, verify, type JsonWebKey } from 'node:crypto';
+import { inspect } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
 
@@ -52,10 +53,8 @@ function refused(jwk: unknown): PrivateKeyError {
   throw new Error('the key was accepted');
 }
 
-const without = (jwk: JsonWebKey, member: string): JsonWebKey => {
-  const { [member]: _removed, ...rest } = jwk as Record<string, unknown>;
-  return rest as JsonWebKey;
-};
+const without = (jwk: JsonWebKey, member: string): JsonWebKey =>
+  Object.fromEntries(Object.entries(jwk).filter(([name]) => name !== member));
 
 describe('an assertion', () => {
   it('is signed by an Ed25519 key as EdDSA, and its public key verifies it', () => {
@@ -71,7 +70,12 @@ describe('an assertion', () => {
     expect(jws.header).toEqual({ alg: 'ES256', kid: 'ec-1' });
     expect(jws.signature).toHaveLength(64);
     expect(
-      verify('sha256', Buffer.from(jws.input), { key: publicKey, dsaEncoding: 'ieee-p1363' }, jws.signature),
+      verify(
+        'sha256',
+        Buffer.from(jws.input),
+        { key: publicKey, dsaEncoding: 'ieee-p1363' },
+        jws.signature,
+      ),
     ).toBe(true);
   });
 
@@ -100,11 +104,13 @@ describe('an assertion', () => {
 
   it('rounds the expiry down to a whole second', () => {
     const key = PrivateKey.fromJwk(JSON.stringify(ed25519().jwk));
-    expect(parts(key.assertion(CLIENT, TOKEN_ENDPOINT, NOW_MS + 999, 'j')).claims['exp']).toBe(NOW_MS / 1000 + 60);
+    expect(parts(key.assertion(CLIENT, TOKEN_ENDPOINT, NOW_MS + 999, 'j')).claims['exp']).toBe(
+      NOW_MS / 1000 + 60,
+    );
   });
 
   it('carries no kid when the key has none', () => {
-    const { kid: _kid, ...jwk } = ed25519().jwk;
+    const jwk = without(ed25519().jwk, 'kid');
     expect(signed(PrivateKey.fromJwk(JSON.stringify(jwk))).header).toEqual({ alg: 'EdDSA' });
   });
 
@@ -119,7 +125,12 @@ describe('a private key', () => {
   it('prints nothing of itself', () => {
     const { jwk } = ed25519();
     const key = PrivateKey.fromJwk(JSON.stringify(jwk));
-    for (const printed of [String(key), JSON.stringify(key), JSON.stringify({ key })]) {
+    for (const printed of [
+      String(key),
+      JSON.stringify(key),
+      JSON.stringify({ key }),
+      inspect(key),
+    ]) {
       expect(printed).not.toContain(String(jwk.d));
     }
     expect(String(key)).toBe('PrivateKey(<redacted>)');
@@ -129,8 +140,12 @@ describe('a private key', () => {
     const { jwk } = ed25519();
     const text = JSON.stringify(jwk);
     expect(PrivateKey.fromJwk(text).equals(PrivateKey.fromJwk(text))).toBe(true);
-    expect(PrivateKey.fromJwk(text).equals(PrivateKey.fromJwk(text).withKeyId('other'))).toBe(false);
-    expect(PrivateKey.fromJwk(text).equals(PrivateKey.fromJwk(JSON.stringify(ed25519().jwk)))).toBe(false);
+    expect(PrivateKey.fromJwk(text).equals(PrivateKey.fromJwk(text).withKeyId('other'))).toBe(
+      false,
+    );
+    expect(PrivateKey.fromJwk(text).equals(PrivateKey.fromJwk(JSON.stringify(ed25519().jwk)))).toBe(
+      false,
+    );
   });
 });
 
@@ -149,19 +164,25 @@ describe('a JWK that is no private key the sdk signs with', () => {
 
   it('is refused as a symmetric key', () => {
     expect(refused({ kty: 'oct', k: 'AAAA' })).toEqual(
-      new PrivateKeyError('its key type `oct` is not one the sdk signs with; use `OKP`, `EC` or `RSA`'),
+      new PrivateKeyError(
+        'its key type `oct` is not one the sdk signs with; use `OKP`, `EC` or `RSA`',
+      ),
     );
   });
 
   it('is refused for an OKP key of another curve', () => {
     expect(refused({ ...ed25519().jwk, crv: 'X25519' })).toEqual(
-      new PrivateKeyError('its curve `X25519` is not one the sdk signs with; use `Ed25519` or `P-256`'),
+      new PrivateKeyError(
+        'its curve `X25519` is not one the sdk signs with; use `Ed25519` or `P-256`',
+      ),
     );
   });
 
   it('is refused for an EC key of another curve', () => {
     expect(refused({ ...es256().jwk, crv: 'P-384' })).toEqual(
-      new PrivateKeyError('its curve `P-384` is not one the sdk signs with; use `Ed25519` or `P-256`'),
+      new PrivateKeyError(
+        'its curve `P-384` is not one the sdk signs with; use `Ed25519` or `P-256`',
+      ),
     );
   });
 
@@ -173,9 +194,14 @@ describe('a JWK that is no private key the sdk signs with', () => {
     expect(refused(without(es256().jwk, 'y'))).toEqual(new PrivateKeyError('it has no `y`'));
   });
 
-  it.each(['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi'])('is refused for an RSA key without `%s`', (member) => {
-    expect(refused(without(rsa().jwk, member))).toEqual(new PrivateKeyError(`it has no \`${member}\``));
-  });
+  it.each(['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi'])(
+    'is refused for an RSA key without `%s`',
+    (member) => {
+      expect(refused(without(rsa().jwk, member))).toEqual(
+        new PrivateKeyError(`it has no \`${member}\``),
+      );
+    },
+  );
 
   it('is refused when a member is no base64url text', () => {
     expect(refused({ ...ed25519().jwk, d: '***' })).toEqual(
@@ -184,7 +210,9 @@ describe('a JWK that is no private key the sdk signs with', () => {
   });
 
   it('is refused when a member is no string', () => {
-    expect(refused({ ...ed25519().jwk, d: 7 })).toEqual(new PrivateKeyError('its `d` is no base64url text'));
+    expect(refused({ ...ed25519().jwk, d: 7 })).toEqual(
+      new PrivateKeyError('its `d` is no base64url text'),
+    );
   });
 
   it('is refused when its Ed25519 private part does not belong to its public part', () => {

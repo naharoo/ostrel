@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
+import { inspect } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
 
@@ -64,7 +65,9 @@ function failure(run: () => unknown): ConfigError {
   throw new Error('nothing was refused');
 }
 
-const SIGNING_JWK = JSON.stringify(generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }));
+const SIGNING_JWK = JSON.stringify(
+  generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }),
+);
 const signingEnvironment = (): FakeEnvironment =>
   new FakeEnvironment()
     .with('OSTREL_ENDPOINT', 'http://ostrel.ostrel.svc:7700')
@@ -77,7 +80,9 @@ describe('the endpoint', () => {
   });
 
   it('is replaced by the one given in code', () => {
-    const config = withASecret().resolve({ endpoint: Endpoint.parse('https://chosen.acme.com:8443') });
+    const config = withASecret().resolve({
+      endpoint: Endpoint.parse('https://chosen.acme.com:8443'),
+    });
     expect(config.endpoint.href).toBe('https://chosen.acme.com:8443/');
   });
 
@@ -95,14 +100,24 @@ describe('the endpoint', () => {
   });
 
   it('is rejected without a scheme', () => {
-    expect(failure(() => withASecret().with('OSTREL_ENDPOINT', 'ostrel.ostrel.svc:7700').resolve())).toEqual(
-      new ConfigError('`OSTREL_ENDPOINT` is no endpoint: an endpoint must name the scheme `http` or `https`'),
+    expect(
+      failure(() => withASecret().with('OSTREL_ENDPOINT', 'ostrel.ostrel.svc:7700').resolve()),
+    ).toEqual(
+      new ConfigError(
+        '`OSTREL_ENDPOINT` is no endpoint: an endpoint must name the scheme `http` or `https`',
+      ),
     );
   });
 
   it('is rejected for a scheme that is not http', () => {
-    expect(failure(() => withASecret().with('OSTREL_ENDPOINT', 'grpc://ostrel.ostrel.svc:7700').resolve())).toEqual(
-      new ConfigError('`OSTREL_ENDPOINT` is no endpoint: `grpc` is no endpoint scheme; use `http` or `https`'),
+    expect(
+      failure(() =>
+        withASecret().with('OSTREL_ENDPOINT', 'grpc://ostrel.ostrel.svc:7700').resolve(),
+      ),
+    ).toEqual(
+      new ConfigError(
+        '`OSTREL_ENDPOINT` is no endpoint: `grpc` is no endpoint scheme; use `http` or `https`',
+      ),
     );
   });
 
@@ -113,7 +128,9 @@ describe('the endpoint', () => {
   });
 
   it('is rejected when it is no uri', () => {
-    expect(() => Endpoint.parse('http://ostrel ostrel.svc')).toThrow(new EndpointError('an endpoint is no uri'));
+    expect(() => Endpoint.parse('http://ostrel ostrel.svc')).toThrow(
+      new EndpointError('an endpoint is no uri'),
+    );
   });
 
   it('is rejected when it is nothing', () => {
@@ -143,16 +160,22 @@ describe('the endpoint', () => {
 
 describe('the token endpoint', () => {
   it('defaults to the endpoint serving it', () => {
-    expect(withASecret().resolve().tokenEndpoint.href).toBe('http://ostrel.ostrel.svc:7700/oauth2/token');
+    expect(withASecret().resolve().tokenEndpoint.href).toBe(
+      'http://ostrel.ostrel.svc:7700/oauth2/token',
+    );
   });
 
   it('keeps the path of an endpoint that has one', () => {
-    const config = withASecret().with('OSTREL_ENDPOINT', 'https://acme.example.com/ostrel/').resolve();
+    const config = withASecret()
+      .with('OSTREL_ENDPOINT', 'https://acme.example.com/ostrel/')
+      .resolve();
     expect(config.tokenEndpoint.href).toBe('https://acme.example.com/ostrel/oauth2/token');
   });
 
   it('is replaced by the one of the environment', () => {
-    const config = withASecret().with('OSTREL_TOKEN_ENDPOINT', 'https://tokens.acme.com/issue').resolve();
+    const config = withASecret()
+      .with('OSTREL_TOKEN_ENDPOINT', 'https://tokens.acme.com/issue')
+      .resolve();
     expect(config.tokenEndpoint.href).toBe('https://tokens.acme.com/issue');
   });
 
@@ -165,7 +188,9 @@ describe('the token endpoint', () => {
 
   it('is rejected when the environment gives one that is no endpoint', () => {
     expect(failure(() => withASecret().with('OSTREL_TOKEN_ENDPOINT', 'tokens').resolve())).toEqual(
-      new ConfigError('`OSTREL_TOKEN_ENDPOINT` is no endpoint: an endpoint must name the scheme `http` or `https`'),
+      new ConfigError(
+        '`OSTREL_TOKEN_ENDPOINT` is no endpoint: an endpoint must name the scheme `http` or `https`',
+      ),
     );
   });
 });
@@ -187,7 +212,9 @@ describe('federation', () => {
       .with('OSTREL_ENDPOINT', 'http://ostrel.ostrel.svc:7700')
       .with('OSTREL_CLIENT_ASSERTION_FILE', '/secrets/assertion')
       .holding('/secrets/assertion', 'jwt');
-    expect(environment.resolve().credentials).toMatchObject({ assertionFile: '/secrets/assertion' });
+    expect(environment.resolve().credentials).toMatchObject({
+      assertionFile: '/secrets/assertion',
+    });
   });
 
   it('needs no assertion yet when it is named', () => {
@@ -210,7 +237,10 @@ describe('federation', () => {
   });
 
   it('is refused for a client with neither a method nor a projected assertion', () => {
-    const environment = new FakeEnvironment().with('OSTREL_ENDPOINT', 'http://ostrel.ostrel.svc:7700');
+    const environment = new FakeEnvironment().with(
+      'OSTREL_ENDPOINT',
+      'http://ostrel.ostrel.svc:7700',
+    );
     expect(failure(() => environment.resolve())).toEqual(
       new ConfigError(
         'no client authentication method: set `OSTREL_AUTH`, or project a client assertion into `/var/run/secrets/ostrel/token`',
@@ -229,17 +259,21 @@ describe('federation', () => {
 describe('a client secret', () => {
   it('comes with the client id it belongs to', () => {
     const credentials = withASecret().resolve().credentials;
-    expect(credentials.method === 'client_secret' && [credentials.clientId.value, credentials.secret.expose()]).toEqual([
-      'billing',
-      's3cr3t',
-    ]);
+    expect(
+      credentials.method === 'client_secret' && [
+        credentials.clientId.value,
+        credentials.secret.expose(),
+      ],
+    ).toEqual(['billing', 's3cr3t']);
   });
 
   it('is refused without a client id', () => {
     const environment = withASecret();
     environment.vars.delete('OSTREL_CLIENT_ID');
     expect(failure(() => environment.resolve())).toEqual(
-      new ConfigError('`client_secret` needs the id of the client it belongs to, in `OSTREL_CLIENT_ID`'),
+      new ConfigError(
+        '`client_secret` needs the id of the client it belongs to, in `OSTREL_CLIENT_ID`',
+      ),
     );
   });
 
@@ -261,7 +295,9 @@ describe('a client secret', () => {
       },
       new FakeEnvironment(),
     );
-    expect(config.credentials.method === 'client_secret' && config.credentials.secret.expose()).toBe('code-secret');
+    expect(
+      config.credentials.method === 'client_secret' && config.credentials.secret.expose(),
+    ).toBe('code-secret');
   });
 
   it('is nothing to the client secret type', () => {
@@ -270,7 +306,12 @@ describe('a client secret', () => {
 
   it('never prints itself', () => {
     const secret = ClientSecret.of('s3cr3t');
-    for (const printed of [String(secret), JSON.stringify(secret), `${JSON.stringify({ secret })}`]) {
+    for (const printed of [
+      String(secret),
+      JSON.stringify(secret),
+      JSON.stringify({ secret }),
+      inspect(secret),
+    ]) {
       expect(printed).not.toContain('s3cr3t');
     }
     expect(String(secret)).toBe('ClientSecret(<redacted>)');
@@ -284,8 +325,13 @@ describe('a client secret', () => {
 
 describe('a private key client', () => {
   it('reads its key from an environment variable', () => {
-    const credentials = signingEnvironment().with('OSTREL_PRIVATE_KEY', SIGNING_JWK).resolve().credentials;
-    expect(credentials.method === 'private_key_jwt' && credentials.key.equals(PrivateKey.fromJwk(SIGNING_JWK))).toBe(true);
+    const credentials = signingEnvironment()
+      .with('OSTREL_PRIVATE_KEY', SIGNING_JWK)
+      .resolve().credentials;
+    expect(
+      credentials.method === 'private_key_jwt' &&
+        credentials.key.equals(PrivateKey.fromJwk(SIGNING_JWK)),
+    ).toBe(true);
   });
 
   it('reads its key from a file', () => {
@@ -293,7 +339,10 @@ describe('a private key client', () => {
       .with('OSTREL_PRIVATE_KEY_FILE', '/keys/signing.jwk')
       .holding('/keys/signing.jwk', SIGNING_JWK)
       .resolve().credentials;
-    expect(credentials.method === 'private_key_jwt' && credentials.key.equals(PrivateKey.fromJwk(SIGNING_JWK))).toBe(true);
+    expect(
+      credentials.method === 'private_key_jwt' &&
+        credentials.key.equals(PrivateKey.fromJwk(SIGNING_JWK)),
+    ).toBe(true);
   });
 
   it('takes a key given in code over the environment', () => {
@@ -301,7 +350,9 @@ describe('a private key client', () => {
     const credentials = signingEnvironment()
       .with('OSTREL_PRIVATE_KEY', SIGNING_JWK)
       .resolve({ privateKey: PrivateKey.fromJwk(own) }).credentials;
-    expect(credentials.method === 'private_key_jwt' && credentials.key.equals(PrivateKey.fromJwk(own))).toBe(true);
+    expect(
+      credentials.method === 'private_key_jwt' && credentials.key.equals(PrivateKey.fromJwk(own)),
+    ).toBe(true);
   });
 
   it('takes a key file given in code over the environment', () => {
@@ -310,7 +361,9 @@ describe('a private key client', () => {
       .with('OSTREL_PRIVATE_KEY', SIGNING_JWK)
       .holding('/code/key.jwk', own)
       .resolve({ privateKeyFile: '/code/key.jwk' }).credentials;
-    expect(credentials.method === 'private_key_jwt' && credentials.key.equals(PrivateKey.fromJwk(own))).toBe(true);
+    expect(
+      credentials.method === 'private_key_jwt' && credentials.key.equals(PrivateKey.fromJwk(own)),
+    ).toBe(true);
   });
 
   it('names the key in its assertions by OSTREL_KEY_ID', () => {
@@ -342,7 +395,9 @@ describe('a private key client', () => {
       .with('OSTREL_PRIVATE_KEY', SIGNING_JWK)
       .with('OSTREL_PRIVATE_KEY_FILE', '/keys/signing.jwk');
     expect(failure(() => environment.resolve())).toEqual(
-      new ConfigError('`OSTREL_PRIVATE_KEY` and `OSTREL_PRIVATE_KEY_FILE` are both set; set one of them'),
+      new ConfigError(
+        '`OSTREL_PRIVATE_KEY` and `OSTREL_PRIVATE_KEY_FILE` are both set; set one of them',
+      ),
     );
   });
 
@@ -354,7 +409,9 @@ describe('a private key client', () => {
   });
 
   it('reports a key in a variable that is no JWK with the variable', () => {
-    expect(failure(() => signingEnvironment().with('OSTREL_PRIVATE_KEY', 'nope').resolve())).toEqual(
+    expect(
+      failure(() => signingEnvironment().with('OSTREL_PRIVATE_KEY', 'nope').resolve()),
+    ).toEqual(
       new ConfigError('the private key in `OSTREL_PRIVATE_KEY` is unusable: it is no JSON object'),
     );
   });
@@ -387,13 +444,17 @@ describe('a private key client', () => {
     const environment = signingEnvironment().with('OSTREL_PRIVATE_KEY', SIGNING_JWK);
     environment.vars.delete('OSTREL_CLIENT_ID');
     expect(failure(() => environment.resolve())).toEqual(
-      new ConfigError('`private_key_jwt` needs the id of the client it belongs to, in `OSTREL_CLIENT_ID`'),
+      new ConfigError(
+        '`private_key_jwt` needs the id of the client it belongs to, in `OSTREL_CLIENT_ID`',
+      ),
     );
   });
 
   it('prints nothing of the key a configuration holds', () => {
     const config = signingEnvironment().with('OSTREL_PRIVATE_KEY', SIGNING_JWK).resolve();
-    const printed = JSON.stringify(config) + String(config.credentials.method === 'private_key_jwt' && config.credentials.key);
+    const printed =
+      JSON.stringify(config) +
+      String(config.credentials.method === 'private_key_jwt' && config.credentials.key);
     expect(printed).toContain('PrivateKey(<redacted>)');
     expect(printed).not.toContain((JSON.parse(SIGNING_JWK) as { d: string }).d);
   });
@@ -491,7 +552,10 @@ describe('every setting of the environment', () => {
     });
     expect(config.endpoint.href).toBe('https://chosen.acme.com:8443/');
     expect(config.tokenEndpoint.href).toBe('https://chosen.acme.com:8443/oauth2/token');
-    expect(config.credentials).toMatchObject({ method: 'federation', assertionFile: '/chosen/assertion' });
+    expect(config.credentials).toMatchObject({
+      method: 'federation',
+      assertionFile: '/chosen/assertion',
+    });
     expect(config.certificateAuthority).toBe('/chosen.pem');
   });
 });
