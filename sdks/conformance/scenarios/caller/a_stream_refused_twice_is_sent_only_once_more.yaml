@@ -1,0 +1,22 @@
+name: a_stream_refused_twice_is_sent_only_once_more
+summary: "a stream refused REFUSED_STREAM is sent once more and a second refusal of that submission ends the call UNAVAILABLE, with nothing sent a third time"
+covers: [resubmission, refused_stream]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello}}
+  - accept: {rpc: Invoke, as: s1, connection: 1}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create}}}
+  - reset: {stream: s1, code: REFUSED_STREAM}
+  - accept: {rpc: Invoke, as: s2, connection: 2}
+  - expect: {from: s2, frame: {header: {op: acme.orders.v1.Orders/Create}}}
+  - reset: {stream: s2, code: REFUSED_STREAM}
+  - label: ended
+    completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: {$one_of: ['NO', 'UNKNOWN']}}}}}
+  - expect_none: {after: ended, rpc: Invoke}

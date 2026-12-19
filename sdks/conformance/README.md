@@ -154,6 +154,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_call_carries_the_user_group_metadata_type_and_timeout_it_names_in_its_header`: the user token, target group, metadata, request type name and timeout a caller gives a call are the fields of its header, and a call that names none sends none of them
 - `a_call_made_outside_any_trace_sends_no_trace_context`: a call made where the application has no trace context and no baggage sends none
 - `a_cancel_reason_over_256_characters_is_refused_before_anything_is_sent`: a reason longer than the node keeps is refused by the SDK and nothing is written on the stream
+- `a_cancel_the_node_refuses_as_an_unsupported_sdk_fails_the_command_and_is_not_sent_again`: a Cancel the node answers FAILED_PRECONDITION, as it refuses an SDK below its window, fails the command with an rpc error and is not sent again
 - `a_channel_numbers_the_items_of_each_direction_from_one`: a channel sends its items from 1 and half-closes one past the last while the items it receives are granted back one by one
 - `a_generated_key_is_the_same_on_every_submission`: a key the SDK generates for a call that needs one is made once and reused on each submission
 - `a_goaway_proves_nothing_so_an_unkeyed_call_is_not_sent_again`: a GOAWAY that ends the connection does not prove the request was not read: an unkeyed call ends UNAVAILABLE, executed UNKNOWN
@@ -161,6 +162,8 @@ Every port passes all of them. `name`: what it pins.
 - `a_node_that_is_not_listening_ends_the_call_unavailable_with_nothing_executed`: a connection the operating system refuses ends the call UNAVAILABLE without ever telling the caller it ran, and the node, which was never reached, counted nothing
 - `a_re_attach_names_no_user_whatever_the_call_was_made_on_behalf_of`: a call made on behalf of a user that is re-attached after a break sends an Attach whose header names no user: the client that created the call may always attach
 - `a_refused_stream_is_sent_again_on_a_connection_of_its_own_whatever_the_call`: a stream the node refuses REFUSED_STREAM proves the request was never read, so any call is sent once more on a new connection
+- `a_stream_refused_twice_is_sent_only_once_more`: a stream refused REFUSED_STREAM is sent once more and a second refusal of that submission ends the call UNAVAILABLE, with nothing sent a third time
+- `a_refused_stream_resend_is_not_one_of_the_four_submissions`: a stream refused REFUSED_STREAM and sent again does not use up one of the four submissions of a keyed call: five Invoke streams are opened, then the call ends UNAVAILABLE
 - `a_request_stream_lists_only_streams_leaves_its_grant_to_the_policy_and_grants_credit_back_per_item_taken`: a request-stream lists only streams, leaves its initial grants at zero for the policy window, and grants one item and its bytes back when the consumer takes an item
 - `a_second_unauthenticated_reaches_the_caller`: an UNAUTHENTICATED answer after one renewal is not retried or renewed again: the call ends UNAVAILABLE with the execution unknown
 - `a_send_without_credit_writes_nothing_and_fails_when_the_call_ends`: an item beyond the grant of Accepted is not written, and the send fails once the call ends
