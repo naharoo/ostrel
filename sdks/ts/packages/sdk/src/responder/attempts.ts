@@ -8,7 +8,7 @@ import { reportedOf, type Failed, type Reported } from './reported.js';
 import type { Handled, Start } from './serving.js';
 import { Port, type Outbound } from './stream.js';
 import type { StreamKind } from './stream-start.js';
-import { handlingContext, runInTrace } from './trace.js';
+import { handling, type Handling } from './trace.js';
 import { waits, type Time } from '../time.js';
 
 /** The shortest time between two progress reports of one attempt. */
@@ -149,11 +149,12 @@ export class Attempts {
     }
     const ctx = new CtxImpl(details, entry.stop, entry.progress, this.#log);
     this.#running.set(key, { attempt, entry });
-    const trace = handlingContext(details.trace);
+    const running = handling(invoked.op, attempt.callId, details.trace, this.#log);
     void this.#run(
       key,
       entry,
-      () => runInTrace(trace, () => handler.run(ctx, start)),
+      running,
+      () => running.run(() => handler.run(ctx, start)),
       invoked.timeLeftMs,
     );
   }
@@ -166,6 +167,7 @@ export class Attempts {
   async #run(
     key: string,
     entry: Entry,
+    span: Handling,
     begin: () => Promise<Handled>,
     leftMs: number | undefined,
   ): Promise<void> {
@@ -176,6 +178,7 @@ export class Attempts {
     } catch (error) {
       outcome = { failed: error };
     }
+    span.finish(failureOf(outcome));
     this.#finished(key, entry, outcome);
   }
 
@@ -474,5 +477,24 @@ export class Attempts {
         : [],
     );
     return due.length === 0 ? undefined : Math.min(...due);
+  }
+}
+
+/** Why the span of a handler is an error, if it is one: a handler that answered with a response is not. */
+function failureOf(
+  outcome: { readonly handled: Handled } | { readonly failed: unknown },
+): string | undefined {
+  if (!('handled' in outcome)) {
+    return 'the handler did not finish';
+  }
+  switch (outcome.handled.kind) {
+    case 'response':
+      return undefined;
+    case 'declared':
+      return 'the handler answered with a declared error';
+    case 'undeclared':
+      return 'the handler failed with an error the op does not declare';
+    case 'cancelled':
+      return 'the handler stopped because its call was cancelled';
   }
 }
