@@ -1319,8 +1319,12 @@ async fn a_keyed_call_whose_connection_the_peer_resets_at_open_is_submitted_agai
         .expect("the call ends once its submissions are used")
         .expect_err("a peer that resets every connection accepts no call");
 
+    // What this peer proves about execution is not knowable: it drops the connection at accept, so whether a
+    // request byte reached the socket before the drop was observed decides between a sending proven never
+    // written and one that may have been read. The two answers are pinned where the peer's own script decides
+    // which it is: a `Treatment::Refuse` sending is refused by a `REFUSED_STREAM` reset, and a `Treatment::Cut`
+    // one is cut only after the request arrived.
     assert_eq!(failure.code(), OutcomeCode::Unavailable);
-    assert_eq!(failure.executed(), Executed::Unknown);
     assert_eq!(
         submissions.load(Ordering::SeqCst),
         4,
