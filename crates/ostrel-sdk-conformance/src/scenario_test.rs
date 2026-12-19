@@ -307,3 +307,46 @@ fn an_until_may_wait_for_the_node_to_have_seen_a_number_of_exchanges() {
         "{problem}"
     );
 }
+
+#[test]
+fn counted_matches_the_counters_of_the_node_with_patterns_and_names_at_least_one() {
+    let scenario = loaded("  - counted: {refused: {$le: 2}, connections: 0}\n").unwrap();
+    assert!(matches!(&scenario.steps[0].action, Action::Counted(_)));
+    assert!(matches!(
+        problem_of("  - counted: {}\n"),
+        Problem::Misplaced { step: 1, .. }
+    ));
+    assert!(matches!(
+        problem_of("  - counted: {refused: {$nonsense: 1}}\n"),
+        Problem::BadPattern { step: 1, .. }
+    ));
+    assert!(matches!(
+        problem_of("  - counted: {nothing_like_it: 1}\n"),
+        Problem::BadStep { step: 1, .. }
+    ));
+}
+
+#[test]
+fn a_counted_is_a_read_and_gives_no_absence_its_chance() {
+    let problem = problem_of(
+        "  - label: counted_it\n    counted: {refused: 1}\n  - expect_none: {after: counted_it, rpc: Invoke}\n",
+    );
+    assert!(
+        matches!(problem, Problem::AbsenceWithoutOpportunity { step: 2, .. }),
+        "{problem:?}"
+    );
+}
+
+#[test]
+fn a_node_whose_listener_is_closed_takes_no_connection_again() {
+    assert!(loaded("  - connections: closed\n").is_ok());
+    for mode in ["accept", "refuse", "closed"] {
+        let problem = problem_of(&format!(
+            "  - connections: closed\n  - connections: {mode}\n"
+        ));
+        assert!(
+            matches!(&problem, Problem::Misplaced { step: 2, reason } if reason.contains("closed")),
+            "{mode}: {problem:?}"
+        );
+    }
+}

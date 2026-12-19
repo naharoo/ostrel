@@ -1,0 +1,7 @@
+name: counted_beyond_its_bound
+summary: a node that refused one connection is not within a bound of none
+steps:
+  - connections: refuse
+  - command: {cmd: raw_connect, as: c1, wait: false}
+  - until: {refused: 1}
+  - counted: {refused: {$le: 0}}

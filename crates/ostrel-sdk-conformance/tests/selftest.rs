@@ -88,6 +88,7 @@ selftest!(
     selftest_connections,
     selftest_absence,
     selftest_driver_identity,
+    selftest_closed_listener,
 );
 
 #[test]
@@ -190,5 +191,13 @@ async fn a_driver_that_announces_no_sdk_is_refused_before_a_step_runs() {
     assert_eq!(
         failure.message,
         "the driver said it was ready without naming its SDK as `<name>/<version>`"
+    );
+}
+
+#[tokio::test]
+async fn a_counter_beyond_its_bound_fails_the_step_naming_the_bound_and_the_count() {
+    assert_eq!(
+        failure_of("counted_beyond_its_bound").await.unwrap(),
+        "step 4 (counted): the counters: at `refused`: expected a value <= 0, got 1"
     );
 }

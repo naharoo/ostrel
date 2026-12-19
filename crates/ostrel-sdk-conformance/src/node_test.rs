@@ -614,3 +614,53 @@ async fn a_reset_the_node_sent_is_not_recorded_as_a_reset_by_the_client() {
         vec![Incoming::Message(Bytes::from_static(b"hello"))]
     );
 }
+
+#[tokio::test]
+async fn a_node_that_closed_its_listener_is_refused_by_the_operating_system_and_counts_nothing() {
+    let node = Node::start().await.unwrap();
+    node.connections(ConnectionMode::Closed);
+    within("the listener to close", node.until_gateway_closed()).await;
+
+    let error = TcpStream::connect(node.grpc_address()).await.unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert_eq!(
+        node.counters(),
+        Counters {
+            connections: 0,
+            refused: 0,
+            live: 0,
+            exchanges: 0
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_connection_made_before_the_listener_closed_goes_on() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"first", false).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+
+    node.connections(ConnectionMode::Closed);
+    within("the listener to close", node.until_gateway_closed()).await;
+
+    assert_eq!(
+        within("the message", exchange.next()).await,
+        Incoming::Message(Bytes::from_static(b"first"))
+    );
+}
+
+#[test]
+fn the_counters_are_what_a_scenario_matches_a_bound_against() {
+    let counters = Counters {
+        connections: 3,
+        refused: 2,
+        live: 1,
+        exchanges: 5,
+    };
+    assert_eq!(
+        counters.as_json(),
+        serde_json::json!({"connections": 3, "refused": 2, "live": 1, "exchanges": 5})
+    );
+}
