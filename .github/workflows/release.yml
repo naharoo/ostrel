@@ -337,7 +337,6 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: ${{ runner.temp }}/python
-          skip-existing: true
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
