@@ -99,6 +99,10 @@ impl MessagesPath {
         Self("self".to_owned())
     }
 
+    pub fn is_this_module(&self) -> bool {
+        self.0 == "self"
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

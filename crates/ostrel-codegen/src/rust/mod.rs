@@ -146,7 +146,7 @@ pub fn generate(
     contract: &Contract,
     parameters: &RustStubParameters,
 ) -> Result<Vec<GeneratedFile>, RustStubError> {
-    check_names(contract)?;
+    check_names(contract, parameters.messages_path())?;
     Ok(vec![
         GeneratedFile::new(
             stub_file(contract),
@@ -162,7 +162,7 @@ pub fn generate_inline(
     contract: &Contract,
     messages: &MessagesPath,
 ) -> Result<String, RustStubError> {
-    check_names(contract)?;
+    check_names(contract, messages)?;
     Ok(stub_source_with(contract, messages, Placement::Inline))
 }
 
@@ -174,9 +174,18 @@ fn descriptor_file(contract: &Contract) -> String {
     format!("{}.ostrel.descriptor.rs", contract.package())
 }
 
-/// Refuses a contract whose names the Rust mapping cannot keep apart, before a line is written.
-fn check_names(contract: &Contract) -> Result<(), RustStubError> {
+/// Refuses a contract whose names the Rust mapping cannot keep apart, before a line is written. Where
+/// the messages are in the module of the stub, the types of the contract are among the items it holds.
+fn check_names(contract: &Contract, messages: &MessagesPath) -> Result<(), RustStubError> {
     let mut items: Vec<(String, String)> = Vec::new();
+    if messages.is_this_module() {
+        for source in contract.sources() {
+            for name in source.top_level_types() {
+                let element = format!("{}.{name}", contract.package());
+                claim(&mut items, names::upper_camel(name), element)?;
+            }
+        }
+    }
     for service in contract.services() {
         let element = format!("{}.{}", contract.package(), service.name());
         for name in [
