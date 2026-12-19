@@ -1101,8 +1101,7 @@ async fn a_keyed_call_one_submission_of_which_may_have_been_written_never_ends_n
     let fake = FakeGateway::answering(
         std::iter::once(Answer::Closing(Vec::new()))
             .chain(
-                (0..6)
-                    .map(|_sending| Answer::NeverWrittenSaying("the node could not be reached")),
+                (0..6).map(|_sending| Answer::NeverWrittenSaying("the node could not be reached")),
             )
             .collect(),
     );

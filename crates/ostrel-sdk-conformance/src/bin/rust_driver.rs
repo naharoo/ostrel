@@ -36,6 +36,7 @@ struct Driver {
     clock: ManualClock,
     draw: Arc<AtomicU64>,
     client: Mutex<Option<Client>>,
+    assertion_file: Mutex<Option<std::path::PathBuf>>,
     handles: AsyncMutex<HashMap<String, CallHandle>>,
     broadcasts: AsyncMutex<HashMap<String, BroadcastAttachment>>,
     senders: AsyncMutex<HashMap<String, ItemSender>>,
@@ -608,7 +609,7 @@ impl Driver {
                 self.broadcasting(name, command).await
             }
             "open_stream" | "send_item" | "close_sender" | "drop_sender" | "next_item"
-            | "stream_response" => self.streams(name, command).await,
+            | "stream_response" | "cancel_stream" => self.streams(name, command).await,
             "serve" | "ready" | "shutdown" | "release" | "reports" | "served" => {
                 self.responding(name, command).await
             }
@@ -805,6 +806,19 @@ impl Driver {
                     None => json!({"ended": null}),
                 })
             }
+            "cancel_stream" => {
+                let stream = string_of(command, "stream")?;
+                let reason = reason_of(command)?;
+                let cancelled = if let Some(items) = self.streams.lock().await.get(stream) {
+                    items.cancel(reason).await
+                } else if let Some(response) = self.responses.lock().await.get(stream) {
+                    response.cancel(reason).await
+                } else {
+                    return Err(failure("argument", "no such stream"));
+                };
+                let snapshot = cancelled.map_err(|error| failure("rpc", error))?;
+                Ok(json!({"snapshot": describe_snapshot(&snapshot)}))
+            }
             "stream_response" => {
                 let wait = self
                     .responses
@@ -965,6 +979,7 @@ impl Driver {
                 let file =
                     std::env::temp_dir().join(format!("ostrel-conformance-{}", std::process::id()));
                 std::fs::write(&file, assertion).map_err(|error| failure("connect", error))?;
+                *locked(&self.assertion_file) = Some(file.clone());
                 let endpoint: Endpoint = std::env::var("OSTREL_ENDPOINT")
                     .map_err(|error| failure("connect", error))?
                     .parse()
@@ -1095,6 +1110,7 @@ async fn serve() -> ExitCode {
         clock: ManualClock::new(),
         draw: Arc::new(AtomicU64::new(0.0_f64.to_bits())),
         client: Mutex::new(None),
+        assertion_file: Mutex::new(None),
         handles: AsyncMutex::default(),
         broadcasts: AsyncMutex::default(),
         senders: AsyncMutex::default(),
@@ -1133,6 +1149,9 @@ async fn serve() -> ExitCode {
             .unwrap_or("")
             .to_owned();
         if name == "quit" {
+            if let Some(file) = locked(&driver.assertion_file).take() {
+                drop(std::fs::remove_file(file));
+            }
             drop(lines.send(json!({"id": id, "ok": null}).to_string()));
             drop(lines);
             drop(writer.await);

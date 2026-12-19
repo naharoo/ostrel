@@ -359,7 +359,7 @@ impl Client {
     /// resubmission is open. Every bound is measured on the monotonic clock from the first submission.
     async fn start_keyed(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
         let mut may_have_been_written = false;
-        self.submit_keyed(call, following, &mut may_have_been_written)
+        Box::pin(self.submit_keyed(call, following, &mut may_have_been_written))
             .await
             .map_err(|failure| {
                 if may_have_been_written {

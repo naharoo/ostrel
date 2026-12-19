@@ -314,7 +314,19 @@ fn no_scenario_runs_a_stream_command_while_another_one_waits() {
                     }
                 }
                 Action::Completes(completes) => waiting.retain(|id| *id != completes.command),
-                _other => {}
+                Action::Accept(_)
+                | Action::Expect(_)
+                | Action::Send(_)
+                | Action::Reply(_)
+                | Action::Finish(_)
+                | Action::Reset(_)
+                | Action::GoAway(_)
+                | Action::Hangup(_)
+                | Action::Connections(_)
+                | Action::Until(_)
+                | Action::Counted(_)
+                | Action::ExpectNone(_)
+                | Action::Command(_) => {}
             }
         }
     }

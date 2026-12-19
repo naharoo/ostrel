@@ -166,9 +166,7 @@ impl RpcFailed {
             other @ (Self::Refused { .. }
             | Self::NoNodeAnswered
             | Self::Unwritten { .. }
-            | Self::Violated(_)) => {
-                other.before_accepted()
-            }
+            | Self::Violated(_)) => other.before_accepted(),
         }
     }
 }
@@ -540,7 +538,7 @@ impl Attempt {
             Self::Refused(status) if proves_never_written(&status) => RpcFailed::Unwritten {
                 message: status.message().to_owned(),
             },
-            other => other.failed(),
+            other @ (Self::NoToken(_) | Self::Refused(_) | Self::Silent) => other.failed(),
         }
     }
 
