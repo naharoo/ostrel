@@ -318,6 +318,26 @@ async def test_a_submission_is_given_up_when_the_window_of_resubmission_closes()
 
 
 @async_test
+async def test_a_submission_the_window_cut_after_its_header_was_written_may_have_run() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        wired.fail_dials.extend([ConnectionRefusedError("one"), ConnectionRefusedError("two")])
+        calling = asyncio.ensure_future(wired.ostrel().call(keyed_op(), REQUEST))
+        await wired.clock.until_asleep(waits.RESUBMISSION_BACKOFF)
+        wired.clock.advance(0.1)
+        await (await wired.node()).invoke()
+        await wired.clock.until_asleep(waits.RESUBMISSION_WINDOW)
+        wired.clock.advance(59.9)
+        with pytest.raises(CallFailed) as raised:
+            await bounded("the failure", calling)
+        assert (raised.value.code, raised.value.executed) == (
+            OutcomeCode.UNAVAILABLE,
+            Executed.UNKNOWN,
+        )
+        assert "no sending of the call reached a node" not in why(raised.value)
+
+
+@async_test
 async def test_a_submission_after_the_first_has_only_the_time_the_call_has_left() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
