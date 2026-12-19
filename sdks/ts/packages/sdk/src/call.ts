@@ -1,5 +1,6 @@
 import { create, toBinary, type Message } from '@bufbuild/protobuf';
 
+import { durationOfMs } from './duration.js';
 import { groupNameError, isMetadataNameError } from './ids.js';
 import type { Op, CallOptions, OpShape } from './ops.js';
 import { Interruption } from './outcome.js';
@@ -44,14 +45,6 @@ export interface PreparedCall {
 
 function refuse(detail: string): never {
   throw Interruption.invalidRequest(detail);
-}
-
-function durationOf(ms: number): { seconds: bigint; nanos: number } {
-  const whole = Math.floor(ms / 1000);
-  const nanos = Math.round((ms - whole * 1000) * 1_000_000);
-  return nanos >= 1_000_000_000
-    ? { seconds: BigInt(whole + 1), nanos: 0 }
-    : { seconds: BigInt(whole), nanos };
 }
 
 /**
@@ -132,7 +125,7 @@ export function prepareCall<Req extends Message, Res extends Message, E>(
       payload: toBinary(spec.request, request),
       onBehalfOf: user,
       idempotencyKey: key,
-      timeout: timeoutMs === undefined ? undefined : durationOf(timeoutMs),
+      timeout: timeoutMs === undefined ? undefined : durationOfMs(timeoutMs),
       targetGroup: group ?? '',
       metadata: { ...metadata },
       descriptorHash: spec.contentHash,

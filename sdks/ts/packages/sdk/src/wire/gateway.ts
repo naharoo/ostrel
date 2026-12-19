@@ -1,11 +1,12 @@
 import { create, fromBinary, toBinary, type Message } from '@bufbuild/protobuf';
 import type { GenMessage } from '@bufbuild/protobuf/codegenv2';
-import { DurationSchema } from '@bufbuild/protobuf/wkt';
 
 import type { Bounds } from '../bounds.js';
+import type { ReconnectBackoff } from '../backoff.js';
+import { durationOfMs, msOfDuration } from '../duration.js';
 import { Interruption, ProtocolViolation, StreamBroken } from '../outcome.js';
 import { snapshotOf, type CallSnapshot } from '../snapshot.js';
-import { Elapsed, waits, type Time } from '../time.js';
+import { Elapsed, waits, type Time, type Wait } from '../time.js';
 import type { AccessToken, TokenError } from '../token.js';
 import { CallStream } from './call-stream.js';
 import {
@@ -54,6 +55,8 @@ export interface GatewayOptions {
   readonly tokens: Tokens;
   readonly time: Time;
   readonly bounds: Bounds;
+  /** The waits between the streams a caller opens for one call after a failed one. */
+  readonly backoff: ReconnectBackoff;
   /** What every rpc names itself with in its `ostrel-sdk` metadata. */
   readonly sdk: string;
 }
@@ -170,29 +173,19 @@ export class RpcFailed extends Error {
   }
 }
 
-/** The header with the timeout cut to what is left of it after `spentMs`, or nothing once none is left. */
-export function withTimeLeft(header: CallHeader, spentMs: number): CallHeader | undefined {
-  if (header.timeout === undefined) {
-    return header;
-  }
-  const leftMs = Number(header.timeout.seconds) * 1000 + header.timeout.nanos / 1_000_000 - spentMs;
-  if (!(leftMs > 0)) {
-    return undefined;
-  }
-  const seconds = Math.floor(leftMs / 1000);
-  const nanos = Math.round((leftMs - seconds * 1000) * 1_000_000);
-  const wholeSeconds = nanos >= 1_000_000_000 ? seconds + 1 : seconds;
-  const wholeNanos = nanos >= 1_000_000_000 ? 0 : nanos;
-  return create(CallHeaderSchema, {
-    ...header,
-    timeout: create(DurationSchema, { seconds: BigInt(wholeSeconds), nanos: wholeNanos }),
-  });
+/** The header with `timeoutMs` as its timeout. */
+export function withTimeout(header: CallHeader, timeoutMs: number): CallHeader {
+  return create(CallHeaderSchema, { ...header, timeout: durationOfMs(timeoutMs) });
 }
 
-function timeoutMs(header: CallHeader): number | undefined {
-  return header.timeout === undefined
-    ? undefined
-    : Number(header.timeout.seconds) * 1000 + header.timeout.nanos / 1_000_000;
+/** The header with the timeout cut to what is left of it after `spentMs`, or nothing once none is left. */
+export function withTimeLeft(header: CallHeader, spentMs: number): CallHeader | undefined {
+  const timeout = msOfDuration(header.timeout);
+  if (timeout === undefined) {
+    return header;
+  }
+  const leftMs = timeout - spentMs;
+  return leftMs > 0 ? withTimeout(header, leftMs) : undefined;
 }
 
 function refusedBy(closure: StreamClosure): RpcFailed {
@@ -212,6 +205,8 @@ interface Sending {
   /** What `start` makes of the stream once the node answered. */
   readonly kind: 'stream' | 'unary';
   readonly detach: Uint8Array;
+  /** The timer that gives up on a node that does not answer. */
+  readonly wait: Wait;
 }
 
 /** One gateway listener as a client speaks to it: the rules every rpc on it follows. */
@@ -220,6 +215,7 @@ export class Gateway {
   readonly #tokens: Tokens;
   readonly #time: Time;
   readonly #bounds: Bounds;
+  readonly #backoff: ReconnectBackoff;
   readonly #sdk: string;
 
   constructor(options: GatewayOptions) {
@@ -227,7 +223,25 @@ export class Gateway {
     this.#tokens = options.tokens;
     this.#time = options.time;
     this.#bounds = options.bounds;
+    this.#backoff = options.backoff;
     this.#sdk = options.sdk;
+  }
+
+  get time(): Time {
+    return this.#time;
+  }
+
+  get bounds(): Bounds {
+    return this.#bounds;
+  }
+
+  get backoff(): ReconnectBackoff {
+    return this.#backoff;
+  }
+
+  /** The wall clock, in milliseconds, which the deadline of an accepted call is read against. */
+  wallMs(): number {
+    return this.#time.wallMs();
   }
 
   /**
@@ -256,7 +270,12 @@ export class Gateway {
   }
 
   /** Opens an `Attach` stream on the call; given up when no node answers within `boundMs`, if one is named. */
-  async attach(header: AttachHeader, following: Following, boundMs?: number): Promise<Opened> {
+  async attach(
+    header: AttachHeader,
+    following: Following,
+    boundMs?: number,
+    wait: Wait = waits.rpcAttempt,
+  ): Promise<Opened> {
     const first = toBinary(
       AttachClientFrameSchema,
       create(AttachClientFrameSchema, { frame: { case: 'header', value: header } }),
@@ -271,6 +290,7 @@ export class Gateway {
       first,
       detach,
       kind: 'stream',
+      wait,
     }) as Promise<Opened>;
   }
 
@@ -301,7 +321,7 @@ export class Gateway {
     renewed: { done: boolean },
   ): Promise<Opened> {
     await this.#token();
-    const call = timeoutMs(header);
+    const call = msOfDuration(header.timeout);
     const bound =
       call === undefined ? this.#bounds.attemptMs : Math.min(call, this.#bounds.attemptMs);
     return (await this.#asked(bound, link, renewed, {
@@ -316,6 +336,7 @@ export class Gateway {
         create(InvokeClientFrameSchema, { frame: { case: 'detach', value: {} } }),
       ),
       kind: 'stream',
+      wait: waits.rpcAttempt,
     })) as Opened;
   }
 
@@ -378,7 +399,7 @@ export class Gateway {
     try {
       return boundMs === undefined
         ? await open(new AbortController().signal)
-        : await this.#time.timeout(waits.rpcAttempt, boundMs, open);
+        : await this.#time.timeout(sending.wait, boundMs, open);
     } catch (error) {
       owned?.close();
       if (error instanceof Elapsed) {
@@ -481,6 +502,7 @@ export class Gateway {
           first: toBinary(schema, request),
           detach: new Uint8Array(),
           kind: 'unary',
+          wait: waits.rpcAttempt,
         })) as Uint8Array;
         return this.#snapshot(answer);
       } catch (error) {

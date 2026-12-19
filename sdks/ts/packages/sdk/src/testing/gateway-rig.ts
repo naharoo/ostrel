@@ -1,5 +1,6 @@
 import { afterEach } from 'vitest';
 
+import { ReconnectBackoff } from '../backoff.js';
 import { Bounds } from '../bounds.js';
 import { Connection } from '../wire/connection.js';
 import { Gateway, type Tokens } from '../wire/gateway.js';
@@ -81,7 +82,14 @@ export async function rig(
     bounds.connectMs,
   );
   return {
-    gateway: new Gateway({ pool, tokens, time: manual.time(), bounds, sdk: 'ostrel-ts/0.1.0' }),
+    gateway: new Gateway({
+      pool,
+      tokens,
+      time: manual.time(),
+      bounds,
+      backoff: new ReconnectBackoff((window) => window),
+      sdk: 'ostrel-ts/0.1.0',
+    }),
     peer,
     manual,
     tokens,

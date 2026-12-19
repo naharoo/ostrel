@@ -82,6 +82,21 @@ export const RPC_CODES = [
 
 export type RpcCode = (typeof RPC_CODES)[number];
 
+/** Whether an rpc a gateway refused with this status is worth another attempt. */
+export function isTransient(code: RpcCode): boolean {
+  return TRANSIENT.has(code);
+}
+
+const TRANSIENT: ReadonlySet<RpcCode> = new Set([
+  'CANCELLED',
+  'UNKNOWN',
+  'DEADLINE_EXCEEDED',
+  'RESOURCE_EXHAUSTED',
+  'ABORTED',
+  'INTERNAL',
+  'UNAVAILABLE',
+]);
+
 /** The status a wire value stands for; a value no status has is `UNKNOWN`. */
 export function rpcCodeFromWire(value: number): RpcCode {
   return RPC_CODES[value] ?? 'UNKNOWN';

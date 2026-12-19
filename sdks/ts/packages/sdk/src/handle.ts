@@ -1,0 +1,247 @@
+import { create } from '@bufbuild/protobuf';
+
+import { StreamEnded, type CallStream } from './wire/call-stream.js';
+import { readFrame, type AcceptedCall, type ProgressReport } from './conversation.js';
+import { durationOfMs } from './duration.js';
+import {
+  Failure,
+  Interruption,
+  ProtocolViolation,
+  StreamBroken,
+  type Completion,
+} from './outcome.js';
+import type { CallSnapshot } from './snapshot.js';
+import { Elapsed, waits } from './time.js';
+import { isTransient } from './wire/grpc.js';
+import {
+  AttachHeaderSchema,
+  CancelRequestSchema,
+} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import { RpcFailed, type Gateway, type Opened } from './wire/gateway.js';
+
+const MAX_REASON_CHARACTERS = 256;
+
+/** The reason of a cancel as the gateway keeps it, or a {@link RangeError} where it is too long to be kept. */
+export function cancelReasonOf(reason: string): string {
+  const characters = Array.from(reason).length;
+  if (characters > MAX_REASON_CHARACTERS) {
+    throw new RangeError(
+      `a cancel reason has ${String(characters)} characters, more than ${String(MAX_REASON_CHARACTERS)}`,
+    );
+  }
+  return reason;
+}
+
+/** Asks Ostrel to stop the call, for every party waiting on it, and answers where it stands afterwards. */
+export async function cancelCall(
+  gateway: Gateway,
+  selector: { readonly callId: string } | { readonly op: string; readonly key: string },
+  reason: string | undefined,
+): Promise<CallSnapshot> {
+  const kept = cancelReasonOf(reason ?? '');
+  return await gateway.cancel(
+    create(CancelRequestSchema, {
+      selector:
+        'callId' in selector
+          ? { case: 'callId', value: selector.callId }
+          : { case: 'key', value: { op: selector.op, idempotencyKey: selector.key } },
+      reason: kept,
+    }),
+  );
+}
+
+interface Attachment {
+  readonly stream: CallStream;
+  accepted: boolean;
+}
+
+function failed(interruption: Interruption): Completion {
+  return { kind: 'failed', failure: Failure.interrupted(interruption) };
+}
+
+/** The wall-clock time a call has left, in whole microseconds, or nothing once none is left. */
+export function leftMs(deadlineMs: number, nowMs: number): number | undefined {
+  const micros = Math.floor((deadlineMs - nowMs) * 1000);
+  return micros > 0 ? micros / 1000 : undefined;
+}
+
+type Retry =
+  { readonly again: true } | { readonly again: false; readonly interruption: Interruption };
+
+const AGAIN: Retry = { again: true };
+
+/** Whether a re-attach the gateway answered like this is worth another try, or ends the call as the interruption. */
+export function retryOf(failure: RpcFailed): Retry {
+  const { failure: why } = failure;
+  switch (why.kind) {
+    case 'no_node_answered':
+    case 'unwritten':
+      return AGAIN;
+    case 'refused':
+      return isTransient(why.code)
+        ? AGAIN
+        : {
+            again: false,
+            interruption: Interruption.reattach(StreamBroken.rpc(why.code, why.status)),
+          };
+    case 'no_token':
+      return { again: false, interruption: Interruption.attachUnauthenticated(why.cause) };
+    case 'violated':
+      return { again: false, interruption: Interruption.protocol(why.violation) };
+  }
+}
+
+/** A call Ostrel accepted: waiting for how it ends, re-attaching while its deadline leaves room, cancelling it and stopping to wait. */
+export class CallHandle {
+  readonly #gateway: Gateway;
+  readonly #call: AcceptedCall;
+  #open: Attachment | undefined;
+  #failures = 0;
+  #lastReported: ProgressReport | undefined;
+
+  constructor(gateway: Gateway, call: AcceptedCall, opened: Opened) {
+    this.#gateway = gateway;
+    this.#call = call;
+    this.#open = { stream: opened.stream, accepted: true };
+  }
+
+  get callId(): string {
+    return this.#call.callId;
+  }
+
+  get deadlineMs(): number {
+    return this.#call.deadlineMs;
+  }
+
+  get attached(): boolean {
+    return this.#call.attached;
+  }
+
+  get deprecated(): boolean {
+    return this.#call.deprecated;
+  }
+
+  /**
+   * How the call ends, re-attaching through whatever breaks the stream for as long as the call's deadline leaves
+   * room. `onProgress` is handed each report the responder makes, a repeat of the last one once.
+   */
+  async result(onProgress?: (report: ProgressReport) => void): Promise<Completion> {
+    for (;;) {
+      if (this.#open !== undefined) {
+        try {
+          return await this.#follow(this.#open, onProgress);
+        } catch (error) {
+          if (!(error instanceof StreamEnded)) {
+            throw error;
+          }
+          if ('violation' in error.ended) {
+            return failed(Interruption.protocol(error.ended.violation));
+          }
+          this.#open = undefined;
+        }
+      }
+      this.#failures += 1;
+      const ended = await this.#reAttach();
+      if (ended !== undefined) {
+        return ended;
+      }
+    }
+  }
+
+  /** Asks Ostrel to stop the call, and answers where it stands afterwards. */
+  cancel(reason?: string): Promise<CallSnapshot> {
+    return cancelCall(this.#gateway, { callId: this.#call.callId }, reason);
+  }
+
+  /** Tells the gateway this caller stops waiting, which leaves the call running. */
+  async detach(): Promise<void> {
+    if (this.#open !== undefined) {
+      await this.#open.stream.detach();
+    }
+  }
+
+  async #follow(
+    attachment: Attachment,
+    onProgress: ((report: ProgressReport) => void) | undefined,
+  ): Promise<Completion> {
+    for (;;) {
+      const read = await readFrame(attachment.stream);
+      switch (read.kind) {
+        case 'progress':
+          this.#deliver(read.report, onProgress);
+          break;
+        case 'accepted':
+          if (attachment.accepted) {
+            throw new StreamEnded({ violation: ProtocolViolation.acceptedTwice() });
+          }
+          if (read.call.callId !== this.#call.callId) {
+            throw new StreamEnded({
+              violation: ProtocolViolation.attachedAnotherCall(read.call.callId),
+            });
+          }
+          attachment.accepted = true;
+          break;
+        case 'branch':
+          throw new StreamEnded({
+            violation: ProtocolViolation.unexpectedFrame('a branch result'),
+          });
+        case 'completed':
+          return read.completion;
+      }
+    }
+  }
+
+  #deliver(
+    report: ProgressReport,
+    onProgress: ((report: ProgressReport) => void) | undefined,
+  ): void {
+    const last = this.#lastReported;
+    if (
+      last !== undefined &&
+      last.percent === report.percent &&
+      last.message === report.message &&
+      last.atMs === report.atMs
+    ) {
+      return;
+    }
+    this.#lastReported = report;
+    onProgress?.(report);
+  }
+
+  /** One attempt to attach again: how the call ended if that ends it, and nothing where the call is followed on. */
+  async #reAttach(): Promise<Completion | undefined> {
+    const gateway = this.#gateway;
+    const { time } = gateway;
+    const passed = failed(Interruption.deadlinePassed());
+    const first = leftMs(this.#call.deadlineMs, gateway.wallMs());
+    if (first === undefined) {
+      return passed;
+    }
+    await time.sleep(waits.reattachBackoff, Math.min(gateway.backoff.after(this.#failures), first));
+    const left = leftMs(this.#call.deadlineMs, gateway.wallMs());
+    if (left === undefined) {
+      return passed;
+    }
+    const header = create(AttachHeaderSchema, {
+      callId: this.#call.callId,
+      timeout: durationOfMs(left),
+    });
+    try {
+      const opened = await time.timeout(waits.reattachDeadline, left, async () => {
+        await gateway.holdToken();
+        return gateway.attach(header, 'result', gateway.bounds.attemptMs, waits.reattachAttempt);
+      });
+      this.#open = { stream: opened.stream, accepted: false };
+      return undefined;
+    } catch (error) {
+      if (error instanceof Elapsed) {
+        return passed;
+      }
+      if (!(error instanceof RpcFailed)) {
+        throw error;
+      }
+      const retry = retryOf(error);
+      return retry.again ? undefined : failed(retry.interruption);
+    }
+  }
+}

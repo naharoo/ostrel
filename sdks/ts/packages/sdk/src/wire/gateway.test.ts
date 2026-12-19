@@ -7,7 +7,7 @@ import { Interruption, ProtocolViolation, StreamBroken } from '../outcome.js';
 import { bounded } from '../testing/bounded.js';
 import { CALL_ID, accepted, decodeOf, encodeOf } from '../testing/frames.js';
 import { cleanAfterEach, rig } from '../testing/gateway-rig.js';
-import { ScriptedPeer, type PeerStream } from '../testing/scripted-peer.js';
+import { type PeerStream } from '../testing/scripted-peer.js';
 import { waits } from '../time.js';
 import { TokenError } from '../token.js';
 import { ConnectFailed } from './connection.js';
@@ -325,7 +325,12 @@ describe('an attach that names its own wait', () => {
   it('is given up on after the bound it names, on the wait it names', async () => {
     const { gateway, peer, manual } = await rig();
     const attaching = settled(
-      gateway.attach(create(AttachHeaderSchema, { callId: CALL_ID }), 'result', 2_000, waits.reattachAttempt),
+      gateway.attach(
+        create(AttachHeaderSchema, { callId: CALL_ID }),
+        'result',
+        2_000,
+        waits.reattachAttempt,
+      ),
     );
     await bounded('the stream', peer.nextStream());
     await bounded('the bound to be asleep', manual.untilDue(waits.reattachAttempt, [2_000]));
@@ -550,7 +555,10 @@ describe('the failure of an rpc', () => {
 
 describe('the header with the time a call has left', () => {
   it('is the header with that timeout, whatever it had', () => {
-    expect(withTimeout(header(10_000), 2_500.5).timeout).toMatchObject({ seconds: 2n, nanos: 500_000_000 });
+    expect(withTimeout(header(10_000), 2_500.5).timeout).toMatchObject({
+      seconds: 2n,
+      nanos: 500_500_000,
+    });
     expect(withTimeout(header(), 1_000).timeout).toMatchObject({ seconds: 1n, nanos: 0 });
     expect(withTimeout(header(), 1_999.9999999).timeout).toMatchObject({ seconds: 2n, nanos: 0 });
   });

@@ -5,6 +5,7 @@ import {
   MessageReader,
   RPC_CODES,
   encodeMessage,
+  isTransient,
   rpcCodeFromWire,
   statusOf,
   type RpcCode,
@@ -167,4 +168,28 @@ describe('a status code', () => {
       expect(RPC_CODES.indexOf(code)).toBe(wire);
     },
   );
+});
+
+describe('the statuses a try may pass', () => {
+  it.each([
+    ['CANCELLED', true],
+    ['UNKNOWN', true],
+    ['DEADLINE_EXCEEDED', true],
+    ['RESOURCE_EXHAUSTED', true],
+    ['ABORTED', true],
+    ['INTERNAL', true],
+    ['UNAVAILABLE', true],
+    ['OK', false],
+    ['INVALID_ARGUMENT', false],
+    ['NOT_FOUND', false],
+    ['ALREADY_EXISTS', false],
+    ['PERMISSION_DENIED', false],
+    ['FAILED_PRECONDITION', false],
+    ['OUT_OF_RANGE', false],
+    ['UNIMPLEMENTED', false],
+    ['DATA_LOSS', false],
+    ['UNAUTHENTICATED', false],
+  ] as const)('%s is transient: %s', (code, transient) => {
+    expect(isTransient(code)).toBe(transient);
+  });
 });
