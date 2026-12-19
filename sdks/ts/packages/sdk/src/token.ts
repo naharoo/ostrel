@@ -97,6 +97,11 @@ export class TokenError extends Error {
   }
 }
 
+/** Whether the error is a failure to get a token. */
+export function isTokenError(error: unknown): error is TokenError {
+  return error instanceof TokenError;
+}
+
 const MALFORMED = "the token endpoint's answer is no token response: ";
 
 function malformed(why: string): TokenError {

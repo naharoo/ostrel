@@ -1,10 +1,36 @@
+import { isMessage, type MessageShape } from '@bufbuild/protobuf';
+
 import { deferred } from '../deferred.js';
 import type { OpenedSession } from '../responder/serve.js';
-import type {
-  SessionClientFrame,
-  SessionServerFrame,
+import {
+  DeregisterSchema,
+  DrainSchema,
+  GrantInvocationsSchema,
+  HeartbeatSchema,
+  HelloSchema,
+  ReAuthSchema,
+  RegisterSchema,
+  ResultSchema,
+  SessionCreditsSchema,
+  SessionItemSchema,
+  type SessionClientFrame,
+  type SessionServerFrame,
 } from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { SessionEnd, type SessionBroken } from '../wire/session-stream.js';
+
+/** The message each frame kind of the responder carries, which `of` checks what it hands out against. */
+const SCHEMAS = {
+  hello: HelloSchema,
+  register: RegisterSchema,
+  deregister: DeregisterSchema,
+  grant: GrantInvocationsSchema,
+  heartbeat: HeartbeatSchema,
+  result: ResultSchema,
+  item: SessionItemSchema,
+  streamCredits: SessionCreditsSchema,
+  reauth: ReAuthSchema,
+  drain: DrainSchema,
+} as const;
 
 type Item = { readonly frame: SessionServerFrame } | { readonly ended: SessionBroken };
 
@@ -112,14 +138,17 @@ export class FakeSession implements OpenedSession {
   }
 
   /** The frames of one kind the responder wrote, in order. */
-  of<K extends NonNullable<SessionClientFrame['frame']['case']>>(
-    kind: K,
-  ): Extract<SessionClientFrame['frame'], { case: K }>['value'][] {
-    const found: Extract<SessionClientFrame['frame'], { case: K }>['value'][] = [];
+  of<K extends keyof typeof SCHEMAS>(kind: K): MessageShape<(typeof SCHEMAS)[K]>[] {
+    const schema = SCHEMAS[kind];
+    const found: MessageShape<(typeof SCHEMAS)[K]>[] = [];
     for (const { frame } of this.sent) {
-      if (frame.case === kind) {
-        found.push(frame.value as Extract<SessionClientFrame['frame'], { case: K }>['value']);
+      if (frame.case !== kind) {
+        continue;
       }
+      if (!isMessage(frame.value, schema)) {
+        throw new Error(`a frame of kind ${kind} carries no ${schema.typeName}`);
+      }
+      found.push(frame.value);
     }
     return found;
   }

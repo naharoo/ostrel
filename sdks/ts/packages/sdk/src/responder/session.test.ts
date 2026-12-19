@@ -2,7 +2,7 @@ import { create, fromBinary } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
 import { deferred } from '../deferred.js';
-import { bounded } from '../testing/bounded.js';
+import { GRACE_MS, bounded } from '../testing/bounded.js';
 import type { FakeSession } from '../testing/fake-session.js';
 import {
   CALL,
@@ -27,6 +27,7 @@ import { TokenError } from '../token.js';
 import {
   AttemptState_State,
   CallStatusSchema,
+  RejectReason,
   SdkStatus,
   type SessionClientFrame,
 } from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
@@ -40,13 +41,13 @@ async function registeredSession(
   fake: FakeSession,
   changes: Parameters<typeof welcome>[0] = {},
   resuming = false,
-): Promise<Promise<Ended>> {
+): Promise<{ ended: Promise<Ended> }> {
   const ended = rig.responder.serveSession(fake, resuming, rig.shutdown);
   fake.deliver(welcome(changes));
   await bounded('the registration', fake.untilSentOf('register'));
   fake.deliver(registered());
   await bounded('the grant', fake.untilSentOf('grant'));
-  return ended;
+  return { ended };
 }
 
 /** Makes the handler wait for the test, which sees the context it was given. */
@@ -64,6 +65,19 @@ function gate(rig: ResponderRig) {
 async function endOf(fake: FakeSession, ended: Promise<Ended>): Promise<Ended> {
   fake.end({ kind: 'closed' });
   return bounded('the session to end', ended);
+}
+
+/** Completes once `holds` is true, looking again after each turn of the event loop; for what no frame written tells. */
+async function until(holds: () => boolean): Promise<void> {
+  const limit = performance.now() + GRACE_MS;
+  while (!holds()) {
+    if (performance.now() > limit) {
+      throw new Error(`the condition did not hold within ${String(GRACE_MS)} ms`);
+    }
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
 }
 
 function resultOf(fake: FakeSession, at = 0) {
@@ -98,7 +112,7 @@ describe('a session of a responder, from its Welcome', () => {
   it('grants the credits of its capacity once the node holds the registration, and is then ready', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     expect(fake.of('grant')).toMatchObject([{ regId: REG, n: 2 }]);
     expect(rig.ready.succeeded.count).toBe(1);
     expect(rig.responder.wasRegistered()).toBe(true);
@@ -108,16 +122,16 @@ describe('a session of a responder, from its Welcome', () => {
   it('is ready once, however many sessions confirm the registration', async () => {
     const rig = responderRig();
     const first = rig.session();
-    await endOf(first, await registeredSession(rig, first));
+    await endOf(first, (await registeredSession(rig, first)).ended);
     const second = rig.session();
-    await endOf(second, await registeredSession(rig, second));
+    await endOf(second, (await registeredSession(rig, second)).ended);
     expect(rig.ready.succeeded.count).toBe(1);
   });
 
   it('is forgotten as registered when the next session begins', async () => {
     const rig = responderRig();
     const first = rig.session();
-    await endOf(first, await registeredSession(rig, first));
+    await endOf(first, (await registeredSession(rig, first)).ended);
     expect(rig.responder.wasRegistered()).toBe(true);
     const second = rig.session();
     const ended = rig.responder.serveSession(second, false, rig.shutdown);
@@ -153,7 +167,7 @@ describe('a session of a responder, from its Welcome', () => {
   it('ends with a violation where the node welcomes the session twice', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(welcome());
     const result = await bounded('the end', ended);
     expect((result as { error: Error }).error.message).toBe(
@@ -164,7 +178,7 @@ describe('a session of a responder, from its Welcome', () => {
   it('ends with a violation where a frame of the node breaks the protocol', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(server({ frame: { case: 'resultAck', value: { accepted: true } } }));
     const result = await bounded('the end', ended);
     expect((result as { error: Error }).error.message).toBe(
@@ -182,7 +196,7 @@ describe('a session of a responder, from its Welcome', () => {
       broken: { kind: 'rpc', code: 'UNAVAILABLE', message: 'restarting' },
     });
     const after = rig.session();
-    const ended = await registeredSession(rig, after);
+    const { ended: ended } = await registeredSession(rig, after);
     after.end({ kind: 'rpc', code: 'UNAUTHENTICATED', message: 'expired' });
     expect(await bounded('the end', ended)).toEqual({
       kind: 'broken',
@@ -193,13 +207,13 @@ describe('a session of a responder, from its Welcome', () => {
   it('says it is going away where the node asks the responder to continue elsewhere, after the wait the node names', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(
       server({ frame: { case: 'goAway', value: { reconnectAfter: { seconds: 2n, nanos: 0 } } } }),
     );
     expect(await bounded('the end', ended)).toEqual({ kind: 'go_away', waitMs: 2_000 });
     const other = rig.session();
-    const second = await registeredSession(rig, other);
+    const { ended: second } = await registeredSession(rig, other);
     other.deliver(server({ frame: { case: 'goAway', value: {} } }));
     expect(await bounded('the end', second)).toEqual({ kind: 'go_away', waitMs: 0 });
   });
@@ -208,11 +222,11 @@ describe('a session of a responder, from its Welcome', () => {
     const rig = responderRig();
     const fake = rig.session();
     const { seen } = gate(rig);
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded(
       'the handler',
-      fake.untilSent(() => seen.ctxs.length === 1),
+      until(() => seen.ctxs.length === 1),
     );
     await endOf(fake, ended);
     expect(seen.ctxs[0]?.cancellation).toBeUndefined();
@@ -237,7 +251,7 @@ describe('the invocations of a session', () => {
   it('run the handler and answer with its response, whose credit is granted again once the node accepted the result', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded('the result', fake.untilSentOf('result'));
     expect(resultOf(fake).ref).toMatchObject({ callId: CALL, attempt: 1 });
@@ -255,7 +269,7 @@ describe('the invocations of a session', () => {
     const rig = responderRig();
     const fake = rig.session();
     const { release } = gate(rig);
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded('the due beat', rig.manual.untilDue(waits.sessionHeartbeat, [10_000]));
     rig.manual.advance(10_000);
@@ -275,7 +289,7 @@ describe('the invocations of a session', () => {
   it('fail with the fixed text of an unknown registration where the invocation names one the responder does not hold', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ regId: REG_TWO }));
     await bounded('the result', fake.untilSentOf('result'));
     expect(resultOf(fake).result).toMatchObject({
@@ -292,7 +306,7 @@ describe('the invocations of a session', () => {
   it('fail with the fixed text of no handler where the registration serves no handler for the op', async () => {
     const rig = responderRig([{ only: [CREATE] }]);
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ op: CANCEL }));
     await bounded('the result', fake.untilSentOf('result'));
     expect(resultOf(fake).result).toMatchObject({
@@ -305,7 +319,7 @@ describe('the invocations of a session', () => {
   it('end the session as a violation where the node claims more than it was granted', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ callId: CALL }));
     fake.deliver(invocation({ callId: CALL_TWO }));
     fake.deliver(invocation({ callId: 'c_01890a5d-ac96-774b-bcce-b302099a805b' }));
@@ -319,7 +333,7 @@ describe('the invocations of a session', () => {
   it('fail as unreadable where the invocation names an attempt but no op id, and are dropped where it names none', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ op: 'Orders' }));
     await bounded('the result', fake.untilSentOf('result'));
     expect(resultOf(fake).result).toMatchObject({
@@ -352,7 +366,7 @@ describe('the invocations of a session', () => {
   it('fail as an unknown registration where an unreadable invocation names a registration that is not held', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ op: 'Orders', regId: REG_TWO }));
     await bounded('the result', fake.untilSentOf('result'));
     expect(resultOf(fake).result).toMatchObject({
@@ -366,7 +380,7 @@ describe('the invocations of a session', () => {
     const rig = responderRig();
     const fake = rig.session();
     gate(rig);
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     fake.deliver(invocation());
     await bounded(
@@ -412,12 +426,12 @@ describe('the cancellation and the deadline of an attempt', () => {
     const rig = responderRig();
     const fake = rig.session();
     const { seen } = gate(rig);
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     fake.deliver(invocation({ callId: CALL_TWO }));
     await bounded(
       'the handlers',
-      fake.untilSent(() => seen.ctxs.length === 2),
+      until(() => seen.ctxs.length === 2),
     );
     fake.deliver(cancelFrame(CALL, 'caller gave up'));
     expect(
@@ -455,11 +469,11 @@ describe('the cancellation and the deadline of an attempt', () => {
     const rig = responderRig();
     const fake = rig.session();
     const { seen } = gate(rig);
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded(
       'the handler',
-      fake.untilSent(() => seen.ctxs.length === 1),
+      until(() => seen.ctxs.length === 1),
     );
     fake.deliver(
       server({
@@ -489,11 +503,11 @@ describe('the cancellation and the deadline of an attempt', () => {
     const rig = responderRig();
     const first = rig.session();
     const { seen } = gate(rig);
-    const firstEnded = await registeredSession(rig, first);
+    const { ended: firstEnded } = await registeredSession(rig, first);
     first.deliver(invocation());
     await bounded(
       'the handler',
-      first.untilSent(() => seen.ctxs.length === 1),
+      until(() => seen.ctxs.length === 1),
     );
     await endOf(first, firstEnded);
     const second = rig.session();
@@ -510,7 +524,7 @@ describe('the cancellation and the deadline of an attempt', () => {
   it('end the session as a lost registration where a heartbeat ack says the node holds one the responder holds no more', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(
       server({
         frame: { case: 'heartbeatAck', value: { registrations: [{ regId: REG, live: false }] } },
@@ -525,7 +539,7 @@ describe('the cancellation and the deadline of an attempt', () => {
   it('leave the session alone where a heartbeat ack says a registration the responder does not hold is not live', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(
       server({
         frame: {
@@ -538,7 +552,7 @@ describe('the cancellation and the deadline of an attempt', () => {
       'the second frame to be read',
       (async () => {
         fake.deliver(resultAck('c_01890a5d-ac96-774b-bcce-b302099a805c'));
-        await fake.untilSent(() => rig.log.entries.some((entry) => entry.level === 'debug'));
+        await until(() => rig.log.entries.some((entry) => entry.level === 'debug'));
       })(),
     );
     await endOf(fake, ended);
@@ -552,7 +566,7 @@ describe('the cancellation and the deadline of an attempt', () => {
       throw ctx.cancelledError();
       return answered(request.callId);
     };
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ timeLeftMs: 5_000 }));
     await bounded('the deadline timer', rig.manual.untilDue(waits.handlerDeadline, [5_000]));
     rig.manual.advance(5_000);
@@ -572,7 +586,7 @@ describe('the heartbeat of a session', () => {
   it('is written every interval the node names, and the first one an interval after the Welcome', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake, { heartbeatMs: 10_000 });
+    const { ended: ended } = await registeredSession(rig, fake, { heartbeatMs: 10_000 });
     await bounded(
       'the first beat to be due',
       rig.manual.untilDue(waits.sessionHeartbeat, [10_000]),
@@ -592,7 +606,10 @@ describe('the heartbeat of a session', () => {
   it('ends the session where the node has sent no frame for the lease it granted', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake, { heartbeatMs: 10_000, leaseMs: 30_000 });
+    const { ended: ended } = await registeredSession(rig, fake, {
+      heartbeatMs: 10_000,
+      leaseMs: 30_000,
+    });
     for (const due of [10_000, 20_000]) {
       await bounded('the beat to be due', rig.manual.untilDue(waits.sessionHeartbeat, [due]));
       rig.manual.advance(10_000);
@@ -609,7 +626,10 @@ describe('the heartbeat of a session', () => {
   it('is written for as long as the node sends frames, each of which starts the lease again', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake, { heartbeatMs: 10_000, leaseMs: 30_000 });
+    const { ended: ended } = await registeredSession(rig, fake, {
+      heartbeatMs: 10_000,
+      leaseMs: 30_000,
+    });
     for (const due of [10_000, 20_000, 30_000, 40_000]) {
       await bounded('the beat to be due', rig.manual.untilDue(waits.sessionHeartbeat, [due]));
       rig.manual.advance(10_000);
@@ -617,7 +637,7 @@ describe('the heartbeat of a session', () => {
       fake.deliver(server({ frame: { case: 'reauthOk', value: {} } }));
       await bounded(
         'the frame to be read',
-        fake.untilSent(() =>
+        until(() =>
           rig.log.entries.some(
             (entry) => entry.message === "the node renewed the session's authentication",
           ),
@@ -631,7 +651,7 @@ describe('the heartbeat of a session', () => {
   it('is written as soon as the node holds every registration of a resumed session, which cannot wait an interval', async () => {
     const rig = responderRig();
     const first = rig.session();
-    await endOf(first, await registeredSession(rig, first));
+    await endOf(first, (await registeredSession(rig, first)).ended);
     const second = rig.session();
     const ended = rig.responder.serveSession(second, true, rig.shutdown);
     second.deliver(welcome({ sessionId: 's_2' }));
@@ -646,7 +666,7 @@ describe('the heartbeat of a session', () => {
   it('tells the node of a token the client renewed since the session was authenticated, and of no other', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended } = await registeredSession(rig, fake, { leaseMs: 120_000 });
     await bounded('the beat to be due', rig.manual.untilDue(waits.sessionHeartbeat, [10_000]));
     rig.manual.advance(10_000);
     await bounded('the beat', fake.untilSentOf('heartbeat'));
@@ -667,7 +687,7 @@ describe('the heartbeat of a session', () => {
   it('warns, and goes on, where the token for a renewal cannot be had', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     rig.tokens.failure = TokenError.unreachable('down');
     await bounded('the beat to be due', rig.manual.untilDue(waits.sessionHeartbeat, [10_000]));
     rig.manual.advance(10_000);
@@ -703,11 +723,11 @@ describe('the heartbeat of a session', () => {
       await release.promise;
       return answered(request.callId);
     };
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded(
       'the handler',
-      fake.untilSent(() => seen.ctx !== undefined),
+      until(() => seen.ctx !== undefined),
     );
     seen.ctx?.progress(40, 'half');
     await bounded('the progress', fake.untilSentOf('heartbeat'));
@@ -728,11 +748,11 @@ describe('the heartbeat of a session', () => {
       await release.promise;
       return answered(request.callId);
     };
-    const ended = await registeredSession(rig, fake, { capabilities: ['drain_ack'] });
+    const { ended: ended } = await registeredSession(rig, fake, { capabilities: ['drain_ack'] });
     fake.deliver(invocation());
     await bounded(
       'the handler',
-      fake.untilSent(() => seen.ctx !== undefined),
+      until(() => seen.ctx !== undefined),
     );
     seen.ctx?.progress(40, 'half');
     await bounded('the beat to be due', rig.manual.untilDue(waits.sessionHeartbeat, [10_000]));
@@ -755,11 +775,11 @@ describe('the heartbeat of a session', () => {
       await release.promise;
       return answered(request.callId);
     };
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded(
       'the handler',
-      fake.untilSent(() => seen.ctx !== undefined),
+      until(() => seen.ctx !== undefined),
     );
     await endOf(fake, ended);
     const second = rig.session();
@@ -779,7 +799,7 @@ describe('the result of an attempt that the node asks for again', () => {
   it('is sent again after 100 ms, doubling each time', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded('the result', fake.untilSentOf('result'));
     fake.deliver(resultAck(CALL, false, true));
@@ -797,7 +817,7 @@ describe('the result of an attempt that the node asks for again', () => {
   it('is sent again at once to a node the responder resumed with, which never saw it', async () => {
     const rig = responderRig();
     const first = rig.session();
-    const firstEnded = await registeredSession(rig, first);
+    const { ended: firstEnded } = await registeredSession(rig, first);
     first.deliver(invocation());
     await bounded('the result', first.untilSentOf('result'));
     await endOf(first, firstEnded);
@@ -813,7 +833,7 @@ describe('the result of an attempt that the node asks for again', () => {
   it('is acknowledged as refused, and logged, where the node refuses it for good', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded('the result', fake.untilSentOf('result'));
     fake.deliver(resultAck(CALL, false, false));
@@ -855,7 +875,11 @@ describe('the registrations a node refuses', () => {
       server({
         frame: {
           case: 'registerFailed',
-          value: { regRef: 'registration', reason: 1, violations: ['no such op'] },
+          value: {
+            regRef: 'registration',
+            reason: RejectReason.INCOMPATIBLE_CONTRACT,
+            violations: ['no such op'],
+          },
         },
       }),
     );
@@ -877,7 +901,11 @@ describe('the registrations a node refuses', () => {
       server({
         frame: {
           case: 'registerFailed',
-          value: { regRef: 'registration-1', reason: 1, violations: ['v'] },
+          value: {
+            regRef: 'registration-1',
+            reason: RejectReason.INCOMPATIBLE_CONTRACT,
+            violations: ['v'],
+          },
         },
       }),
     );
@@ -911,7 +939,7 @@ describe('the resumption of a session', () => {
     const rig = responderRig();
     expect(rig.responder.opening().resuming).toBe(false);
     const fake = rig.session();
-    await endOf(fake, await registeredSession(rig, fake, { capabilities: ['drain_ack'] }));
+    await endOf(fake, (await registeredSession(rig, fake, { capabilities: ['drain_ack'] })).ended);
     expect(rig.responder.opening().resuming).toBe(false);
     expect(rig.responder.opening().hello.frame).toMatchObject({
       case: 'hello',
@@ -923,11 +951,11 @@ describe('the resumption of a session', () => {
     const rig = responderRig();
     const fake = rig.session();
     const { seen } = gate(rig);
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded(
       'the handler',
-      fake.untilSent(() => seen.ctxs.length === 1),
+      until(() => seen.ctxs.length === 1),
     );
     await endOf(fake, ended);
     const opening = rig.responder.opening();
@@ -944,7 +972,7 @@ describe('the resumption of a session', () => {
   it('registers again, from nothing, where the node did not list the capability or the responder asked for none', async () => {
     const rig = responderRig();
     const first = rig.session();
-    await endOf(first, await registeredSession(rig, first));
+    await endOf(first, (await registeredSession(rig, first)).ended);
     const unasked = rig.session();
     const unaskedEnded = rig.responder.serveSession(unasked, false, rig.shutdown);
     unasked.deliver(welcome({ sessionId: 's_2' }));
@@ -956,7 +984,7 @@ describe('the resumption of a session', () => {
   it('registers only what the node does not re-bind where it resumed the session', async () => {
     const rig = responderRig();
     const first = rig.session();
-    await endOf(first, await registeredSession(rig, first));
+    await endOf(first, (await registeredSession(rig, first)).ended);
     const second = rig.session();
     const ended = rig.responder.serveSession(second, true, rig.shutdown);
     second.deliver(welcome({ sessionId: 's_2' }));
@@ -1022,11 +1050,11 @@ describe('the shutdown of a responder', () => {
 
   it('waits for the handlers that run, and writes their results before it gives the registration up', async () => {
     const { rig, fake, ended } = await drainingRig();
-    const { release } = gate(rig);
+    const { release, seen } = gate(rig);
     fake.deliver(invocation());
     await bounded(
       'the handler',
-      fake.untilSent(() => rig.log.entries.length >= 0),
+      until(() => seen.ctxs.length === 1),
     );
     rig.stop.abort();
     await bounded('the drain', fake.untilSentOf('drain'));
@@ -1046,7 +1074,7 @@ describe('the shutdown of a responder', () => {
     fake.deliver(invocation());
     await bounded(
       'the handler',
-      fake.untilSent(() => seen.ctxs.length === 1),
+      until(() => seen.ctxs.length === 1),
     );
     rig.manual.advance(1_000);
     rig.stop.abort();
@@ -1077,7 +1105,7 @@ describe('the shutdown of a responder', () => {
     fake.deliver(invocation());
     await bounded(
       'the handler',
-      fake.untilSent(() => seen.ctxs.length === 1),
+      until(() => seen.ctxs.length === 1),
     );
     rig.stop.abort();
     await bounded('the drain', fake.untilSentOf('drain'));
@@ -1097,7 +1125,7 @@ describe('the shutdown of a responder', () => {
   it('ends with a violation where the node says it drained a session nobody asked to drain', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(server({ frame: { case: 'drained', value: {} } }));
     const result = await bounded('the end', ended);
     expect((result as { error: Error }).error.message).toBe(
@@ -1120,7 +1148,7 @@ describe('a write the node does not take', () => {
   it('ends the session as stalled where the node stopped reading', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.failSendsWith = { kind: 'stalled' };
     fake.deliver(invocation());
     expect(await bounded('the end', ended)).toEqual({
@@ -1132,7 +1160,7 @@ describe('a write the node does not take', () => {
   it('ends the session as the node told it where the write found the stream closed', async () => {
     const rig = responderRig();
     const fake = rig.session();
-    const ended = await registeredSession(rig, fake);
+    const { ended: ended } = await registeredSession(rig, fake);
     fake.failSendsWith = { kind: 'closed' };
     fake.endedByAnswer = { kind: 'rpc', code: 'UNAVAILABLE', message: 'draining' };
     fake.deliver(invocation());
