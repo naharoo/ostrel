@@ -278,10 +278,7 @@ def test_a_member_added_to_baggage_that_had_properties_keeps_the_properties_of_t
 
 
 def test_a_member_whose_value_changed_loses_its_properties_and_the_others_keep_theirs() -> None:
-    assert (
-        forwarded("a=1;p=x,b=2;q", lambda ctx: baggage.set_baggage("a", "9", ctx))
-        == "a=9,b=2;q"
-    )
+    assert forwarded("a=1;p=x,b=2;q", lambda ctx: baggage.set_baggage("a", "9", ctx)) == "a=9,b=2;q"
 
 
 def test_a_member_that_was_removed_takes_its_properties_with_it() -> None:
@@ -313,9 +310,7 @@ def members(count: int, *, from_: int = 1) -> list[str]:
 
 
 def tracestate_sent_on(header: str) -> str:
-    ctx = handling(
-        OP, s.CALL, sent(traceparent=TRACEPARENT, tracestate=header), trace.NoOpTracer()
-    )
+    ctx = handling(OP, s.CALL, sent(traceparent=TRACEPARENT, tracestate=header), trace.NoOpTracer())
     sent_on = trace_of(ctx)
     assert sent_on is not None
     return sent_on.tracestate
@@ -328,7 +323,9 @@ def test_a_tracestate_with_any_member_that_is_no_member_is_empty_not_partial() -
     assert tracestate_sent_on("a=1, b=2 ,,c=3,") == "a=1,b=2,c=3"
 
 
-def test_a_tracestate_member_may_have_spaces_and_tabs_around_it_and_empty_ones_are_skipped() -> None:
+def test_a_tracestate_member_may_have_spaces_and_tabs_around_it_and_empty_ones_are_skipped() -> (
+    None
+):
     assert tracestate_sent_on(" a=1 ,\tb=2\t, ,") == "a=1,b=2"
 
 
@@ -507,9 +504,7 @@ def test_a_tracestate_key_the_rust_sdk_accepts_is_kept(key: str) -> None:
 def test_what_the_tracestate_object_of_python_cannot_hold_is_left_out_of_it_only(
     header: str, held: str
 ) -> None:
-    ctx = handling(
-        OP, s.CALL, sent(traceparent=TRACEPARENT, tracestate=header), trace.NoOpTracer()
-    )
+    ctx = handling(OP, s.CALL, sent(traceparent=TRACEPARENT, tracestate=header), trace.NoOpTracer())
     assert trace.get_current_span(ctx).get_span_context().trace_state.to_header() == held
 
 

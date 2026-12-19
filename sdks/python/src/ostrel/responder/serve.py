@@ -235,7 +235,9 @@ async def _opened(
     bound = session_open_bound(unanswered, gateway.bounds)
     try:
         return await gateway.time.timeout(
-            waits.SESSION_OPEN, bound, gateway.session(hello, bound)  # type: ignore[arg-type]
+            waits.SESSION_OPEN,
+            bound,
+            gateway.session(hello, bound),  # type: ignore[arg-type]
         )
     except Elapsed:
         return None

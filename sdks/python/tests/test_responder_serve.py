@@ -49,7 +49,9 @@ async def test_a_responder_without_a_group_is_refused_before_it_reaches_the_node
 
 
 @async_test
-async def test_a_second_registration_of_one_contract_in_one_group_is_refused_before_the_node() -> None:
+async def test_a_second_registration_of_one_contract_in_one_group_is_refused_before_the_node() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         serve = responder(wired).and_serve(serving()).group("orders").capacity(1)
@@ -151,7 +153,9 @@ async def test_the_ready_signal_fails_with_the_refusal_that_ends_the_responder()
 
 
 @async_test
-async def test_the_ready_signal_fails_with_the_build_refusal_of_a_responder_that_never_ran() -> None:
+async def test_the_ready_signal_fails_with_the_build_refusal_of_a_responder_that_never_ran() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         serve = Serve(wired.gateway, serving())
@@ -216,7 +220,9 @@ async def test_asking_for_the_signal_again_fails_the_one_given_before() -> None:
 
 
 @async_test
-async def test_the_ready_signal_waits_through_a_session_that_broke_and_completes_on_the_next() -> None:
+async def test_the_ready_signal_waits_through_a_session_that_broke_and_completes_on_the_next() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         serve = responder(wired)
@@ -300,7 +306,9 @@ async def test_a_node_that_is_silent_for_the_lease_is_left() -> None:
 
 
 @async_test
-async def test_a_result_nobody_accepted_before_the_session_broke_is_sent_again_on_the_next() -> None:
+async def test_a_result_nobody_accepted_before_the_session_broke_is_sent_again_on_the_next() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
@@ -322,7 +330,9 @@ async def test_a_result_nobody_accepted_before_the_session_broke_is_sent_again_o
 
 
 @async_test
-async def test_an_attempt_a_welcome_says_ended_while_the_session_was_down_is_never_answered() -> None:
+async def test_an_attempt_a_welcome_says_ended_while_the_session_was_down_is_never_answered() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
@@ -395,7 +405,9 @@ async def test_a_session_the_node_ended_unauthenticated_is_reopened_with_a_renew
 
 
 @async_test
-async def test_a_session_the_node_ended_unauthenticated_again_after_the_renewal_ends_the_responder() -> None:
+async def test_a_session_the_node_ended_unauthenticated_again_after_the_renewal_ends_the_responder() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
@@ -480,7 +492,10 @@ def test_only_what_a_later_attempt_may_pass_is_worth_opening_a_session_for_again
     transient(RpcFailed(token_error=TokenError("later")))
     with pytest.raises(ServeError) as refused:
         transient(RpcFailed(refusal=(RpcCode.PERMISSION_DENIED, "no")))
-    assert (refused.value.fault, refused.value.code) == (ServeFault.REFUSED, RpcCode.PERMISSION_DENIED)
+    assert (refused.value.fault, refused.value.code) == (
+        ServeFault.REFUSED,
+        RpcCode.PERMISSION_DENIED,
+    )
 
 
 def test_a_token_that_can_never_be_had_ends_the_responder() -> None:

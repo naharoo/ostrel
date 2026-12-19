@@ -416,7 +416,8 @@ class Responder:
             written = False
             failure = failed.ended
         waiting = any(
-            not self.registrations.owned_by(expired, attempt) for attempt in self.attempts.in_flight()
+            not self.registrations.owned_by(expired, attempt)
+            for attempt in self.attempts.in_flight()
         )
         if everyone_expired or (not waiting and live.node_done_sending()):
             return self._finish(live, written=written, failure=None if written else failure)
@@ -441,9 +442,7 @@ class Responder:
             if live.takes_progress():
                 live.link.send(frames.progress_heartbeat(attempt, progress))
 
-    def _finish(
-        self, live: _Live, *, written: bool, failure: Ended | None = None
-    ) -> Ended:
+    def _finish(self, live: _Live, *, written: bool, failure: Ended | None = None) -> Ended:
         """The end of a drain: every registration is given up and the Session closed, unless
         writing failed."""
         if not written:
@@ -519,7 +518,10 @@ class Responder:
             served.attempt, Ack(accepted=served.accepted, retry=served.retry)
         )
         if answer is Acknowledged.REFUSED:
-            _LOG.info("the node refused the result of an attempt for good (call %s)", served.attempt.call_id)
+            _LOG.info(
+                "the node refused the result of an attempt for good (call %s)",
+                served.attempt.call_id,
+            )
         elif answer is Acknowledged.UNKNOWN:
             _LOG.debug(
                 "the node answered a result this responder holds none of (call %s)",
@@ -606,7 +608,9 @@ class Responder:
             _LOG.warning("an invocation was ignored: %s", error)
 
     def _acked(self, acked: frames.HeartbeatAck) -> None:
-        if any(not live and self.registrations.holds(reg_id) for reg_id, live in acked.registrations):
+        if any(
+            not live and self.registrations.holds(reg_id) for reg_id, live in acked.registrations
+        ):
             raise EndSession(EndedBroken(RegistrationLost()))
         for attempt, status in acked.attempts:
             if isinstance(status, frames.AttemptCancelRequested):

@@ -222,9 +222,7 @@ def _encode_baggage(context: Context) -> str:
     came, and else its members, in key order with values percent-encoded, each with the properties
     it was received with if its value is the one it was received with. A key that is not a token
     is not sent."""
-    members = {
-        key: str(value) for key, value in baggage.get_all(context).items() if _is_token(key)
-    }
+    members = {key: str(value) for key, value in baggage.get_all(context).items() if _is_token(key)}
     received = otel_context.get_value(_RECEIVED, context)
     known: dict[str, _Member] = {}
     if isinstance(received, _Received):

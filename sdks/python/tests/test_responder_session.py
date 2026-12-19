@@ -59,7 +59,11 @@ async def test_a_responder_opens_its_session_with_a_hello_and_registers_once_wel
         node.send(s.welcome())
         register = (await node.next_of("register")).register
 
-        assert (register.reg_ref, register.group, register.capacity) == ("registration", "orders", 2)
+        assert (register.reg_ref, register.group, register.capacity) == (
+            "registration",
+            "orders",
+            2,
+        )
         await running.abandon()
 
 
@@ -82,7 +86,9 @@ async def test_the_responder_heartbeats_every_interval_and_lists_the_attempts_in
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         started, seen = asyncio.Event(), []
-        running, node = await registered(wired, responder(wired, serving(await holding(started, seen))))
+        running, node = await registered(
+            wired, responder(wired, serving(await holding(started, seen)))
+        )
         await wired.clock.until_asleep(waits.SESSION_HEARTBEAT)
 
         wired.clock.advance(10.0)
@@ -102,7 +108,9 @@ async def test_the_responder_heartbeats_every_interval_and_lists_the_attempts_in
 
 
 @async_test
-async def test_a_response_is_sent_as_the_result_and_the_credit_is_granted_again_once_acked() -> None:
+async def test_a_response_is_sent_as_the_result_and_the_credit_is_granted_again_once_acked() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, node = await registered(wired)
@@ -152,7 +160,9 @@ async def test_a_cancel_the_node_asks_for_reaches_the_handler_with_its_reason() 
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         started, seen = asyncio.Event(), []
-        running, node = await registered(wired, responder(wired, serving(await holding(started, seen))))
+        running, node = await registered(
+            wired, responder(wired, serving(await holding(started, seen)))
+        )
         node.send(s.invocation())
         await bounded("the handler", started.wait())
 
@@ -169,7 +179,9 @@ async def test_a_cancel_the_heartbeat_answer_asks_for_reaches_the_handler_with_i
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         started, seen = asyncio.Event(), []
-        running, node = await registered(wired, responder(wired, serving(await holding(started, seen))))
+        running, node = await registered(
+            wired, responder(wired, serving(await holding(started, seen)))
+        )
         node.send(s.invocation())
         await bounded("the handler", started.wait())
 
@@ -183,11 +195,15 @@ async def test_a_cancel_the_heartbeat_answer_asks_for_reaches_the_handler_with_i
 
 
 @async_test
-async def test_an_attempt_the_node_says_is_gone_reaches_the_handler_and_its_result_is_not_sent() -> None:
+async def test_an_attempt_the_node_says_is_gone_reaches_the_handler_and_its_result_is_not_sent() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         started, seen = asyncio.Event(), []
-        running, node = await registered(wired, responder(wired, serving(await holding(started, seen))))
+        running, node = await registered(
+            wired, responder(wired, serving(await holding(started, seen)))
+        )
         node.send(s.invocation())
         await bounded("the handler", started.wait())
 
@@ -255,7 +271,9 @@ async def test_progress_is_sent_at_once_and_after_that_once_a_second() -> None:
             await ctx.cancelled()
             return CancelReported()
 
-        running, node = await registered(wired, responder(wired, serving(Handler.unary(CREATE, reporting))))
+        running, node = await registered(
+            wired, responder(wired, serving(Handler.unary(CREATE, reporting)))
+        )
         node.send(s.invocation())
         await bounded("the first progress", reported.wait())
         first = await node.next_of("heartbeat")
@@ -268,7 +286,10 @@ async def test_progress_is_sent_at_once_and_after_that_once_a_second() -> None:
 
         progress = [first, second]
         assert [
-            (entry.heartbeat.in_flight[0].progress.percent, entry.heartbeat.in_flight[0].progress.message)
+            (
+                entry.heartbeat.in_flight[0].progress.percent,
+                entry.heartbeat.in_flight[0].progress.message,
+            )
             for entry in progress
         ] == [(10, "one"), (30, "three")]
         await running.abandon()
@@ -294,7 +315,9 @@ async def test_a_responder_that_shuts_down_with_nothing_in_flight_drains_and_giv
 
 
 @async_test
-async def test_a_responder_that_shuts_down_waits_for_the_handlers_and_their_acknowledgements() -> None:
+async def test_a_responder_that_shuts_down_waits_for_the_handlers_and_their_acknowledgements() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, node = await registered(wired)
@@ -317,7 +340,9 @@ async def test_a_responder_that_is_draining_grants_no_credit_for_the_attempts_it
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         started, seen = asyncio.Event(), []
-        running, node = await registered(wired, responder(wired, serving(await holding(started, seen))))
+        running, node = await registered(
+            wired, responder(wired, serving(await holding(started, seen)))
+        )
         node.send(s.invocation())
         await bounded("the handler", started.wait())
         running.shut_down()
@@ -334,7 +359,9 @@ async def test_a_responder_that_is_draining_grants_no_credit_for_the_attempts_it
 
 
 @async_test
-async def test_the_handlers_still_running_when_the_drain_timeout_passes_are_reported_failed() -> None:
+async def test_the_handlers_still_running_when_the_drain_timeout_passes_are_reported_failed() -> (
+    None
+):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         started, seen = asyncio.Event(), []
