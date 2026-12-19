@@ -40,9 +40,22 @@ final class CallRequest {
         op, payload.clone(), Uuids.timeOrdered(System.currentTimeMillis()), new TreeMap<>());
   }
 
+  /**
+   * A call of {@code op} that carries no payload in its header: the opening of a stream-request or
+   * a channel, whose items are sent afterwards.
+   */
+  static CallRequest opening(String op, CallOptions options) {
+    return withOptions(
+        new CallRequest(op, null, Uuids.timeOrdered(System.currentTimeMillis()), new TreeMap<>()),
+        options);
+  }
+
   /** A call of {@code op} carrying {@code payload} with every option the caller set. */
   static CallRequest of(String op, byte[] payload, CallOptions options) {
-    CallRequest call = of(op, payload);
+    return withOptions(of(op, payload), options);
+  }
+
+  private static CallRequest withOptions(CallRequest call, CallOptions options) {
     options.timeout().ifPresent(call::timeout);
     options.onBehalfOf().ifPresent(call::onBehalfOf);
     options.targetGroup().ifPresent(call::targetGroup);
@@ -152,7 +165,6 @@ final class CallRequest {
     CallHeader.Builder header =
         CallHeader.newBuilder()
             .setOp(op)
-            .setPayload(ByteString.copyFrom(payload))
             .setOnBehalfOf(onBehalfOf)
             .setIdempotencyKey(idempotencyKey == null ? "" : idempotencyKey)
             .setTargetGroup(targetGroup)
@@ -160,6 +172,9 @@ final class CallRequest {
             .setDescriptorHash(descriptorHash)
             .setClientRequestId(clientRequestId)
             .setTypeName(requestType);
+    if (payload != null) {
+      header.setPayload(ByteString.copyFrom(payload));
+    }
     if (timeout != null) {
       header.setTimeout(Durations.toProto(timeout));
     }

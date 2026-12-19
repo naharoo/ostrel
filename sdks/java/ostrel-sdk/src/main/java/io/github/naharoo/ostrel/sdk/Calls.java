@@ -1,11 +1,13 @@
 package io.github.naharoo.ostrel.sdk;
 
 import io.github.naharoo.ostrel.sdk.wire.AttachHeader;
+import io.github.naharoo.ostrel.sdk.wire.CallHeader;
 import io.github.naharoo.ostrel.sdk.wire.CancelRequest;
 import io.github.naharoo.ostrel.sdk.wire.GetCallRequest;
 import io.github.naharoo.ostrel.sdk.wire.KeySelector;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.function.Consumer;
 
 /**
@@ -81,6 +83,52 @@ final class Calls {
     } catch (StartFailed failed) {
       return finished(failed.failure);
     }
+  }
+
+  /**
+   * Opens a streaming call and answers once Ostrel accepted it, or with how it ended before that. A
+   * streaming call is sent once: it is never submitted again, whatever its contract says, and never
+   * attached to, because a second stream would carry items the first one already delivered. A
+   * stream that gave no accepted call is closed.
+   */
+  Either<StreamingCall.Opened, Failure> openStreaming(CallRequest call) {
+    CallHeader header = call.header();
+    OptionalLong firstItem =
+        header.hasPayload() ? OptionalLong.of(header.getPayload().size()) : OptionalLong.empty();
+    Conversation conversation;
+    try {
+      conversation = gateway.invokeStreaming(header);
+    } catch (RpcFailed failed) {
+      return Either.right(Failure.interrupted(failed.beforeAccepted()));
+    }
+    CallStream stream = new CallStream(conversation, gateway.time());
+    StreamRead first = stream.readStreaming();
+    if (first instanceof StreamRead.Accepted accepted) {
+      return Either.left(new StreamingCall.Opened(this, stream, accepted.call(), firstItem));
+    }
+    conversation.close();
+    return Either.right(failureBefore(first));
+  }
+
+  private static Failure failureBefore(StreamRead read) {
+    return switch (read) {
+      case StreamRead.Final ended ->
+          ended.completion() instanceof Completion.Failed failed
+              ? failed.failure()
+              : Failure.interrupted(
+                  new Interruption.Protocol(ProtocolViolation.completedBeforeAccepted()));
+      case StreamRead.Item item -> beforeAccepted(ProtocolViolation.FrameKind.ITEM);
+      case StreamRead.Credits credits -> beforeAccepted(ProtocolViolation.FrameKind.CREDITS);
+      case StreamRead.Broken broken ->
+          Failure.interrupted(new Interruption.BeforeAccepted(broken.broken()));
+      case StreamRead.Violated violated ->
+          Failure.interrupted(new Interruption.Protocol(violated.violation()));
+      case StreamRead.Accepted accepted -> throw new AssertionError("an accepted call opens");
+    };
+  }
+
+  private static Failure beforeAccepted(ProtocolViolation.FrameKind frame) {
+    return Failure.interrupted(new Interruption.Protocol(ProtocolViolation.beforeAccepted(frame)));
   }
 
   /** Submits the call and waits for how it ends. */

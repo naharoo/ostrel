@@ -3,6 +3,7 @@ package io.github.naharoo.ostrel.sdk;
 import io.github.naharoo.ostrel.sdk.wire.InvokeClientFrame;
 import io.github.naharoo.ostrel.sdk.wire.InvokeServerFrame;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -13,6 +14,7 @@ final class Conversation {
   private final Runnable close;
   private final Generation generation;
   private final Consumer<InvokeClientFrame> writer;
+  private final AtomicBoolean closed = new AtomicBoolean();
 
   Conversation(
       Supplier<CompletableFuture<StreamEvent<InvokeServerFrame>>> frames,
@@ -69,8 +71,10 @@ final class Conversation {
     detach.run();
   }
 
-  /** Drops the stream, which a node reads as the caller leaving. */
+  /** Drops the stream, which a node reads as the caller leaving. Dropping it again does nothing. */
   void close() {
-    close.run();
+    if (closed.compareAndSet(false, true)) {
+      close.run();
+    }
   }
 }
