@@ -142,4 +142,28 @@ class StreamFactsTest {
     assertTrue(ended.facts.headersWritten());
     assertTrue(ended.facts.answered());
   }
+
+  @Test
+  void theSignalOfWrittenHeadersCompletesWhenAConnectionTookTheStreamAndNeverWhenNoneDid()
+      throws IOException {
+    try (RawPeer peer = new RawPeer(RawPeer.answerEmpty())) {
+      ManagedChannel channel = channelTo(peer.port());
+      try {
+        Ended ended = cancelOn(channel);
+        assertTrue(ended.facts.headersWrittenSignal().isDone());
+      } finally {
+        channel.shutdownNow();
+      }
+    }
+    try (Socket held = new Socket()) {
+      held.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), 0));
+      ManagedChannel channel = channelTo(held.getLocalPort());
+      try {
+        Ended ended = cancelOn(channel);
+        assertFalse(ended.facts.headersWrittenSignal().isDone());
+      } finally {
+        channel.shutdownNow();
+      }
+    }
+  }
 }

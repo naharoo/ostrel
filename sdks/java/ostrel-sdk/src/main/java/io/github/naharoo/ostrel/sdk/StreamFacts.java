@@ -3,6 +3,7 @@ package io.github.naharoo.ostrel.sdk;
 import io.grpc.ClientStreamTracer;
 import io.grpc.Metadata;
 import io.grpc.Status;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class StreamFacts {
   private static final String REFUSED_STREAM = "REFUSED_STREAM";
 
+  private final CompletableFuture<Void> headersWrittenSignal = new CompletableFuture<>();
   private final AtomicBoolean headersWritten = new AtomicBoolean();
   private final AtomicBoolean answered = new AtomicBoolean();
   private final AtomicBoolean trailersRead = new AtomicBoolean();
@@ -35,6 +37,7 @@ final class StreamFacts {
           @Override
           public void outboundHeaders() {
             headersWritten.set(true);
+            headersWrittenSignal.complete(null);
           }
 
           @Override
@@ -65,6 +68,11 @@ final class StreamFacts {
   /** Whether the headers of the request were handed to a connection. */
   boolean headersWritten() {
     return headersWritten.get();
+  }
+
+  /** Completes when the headers of the request are handed to a connection, and never otherwise. */
+  CompletableFuture<Void> headersWrittenSignal() {
+    return headersWrittenSignal;
   }
 
   /** Whether the peer said anything on the stream: headers, a message or trailers. */
