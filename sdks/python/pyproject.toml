@@ -39,7 +39,7 @@ filterwarnings = ["error"]
 [tool.coverage.run]
 source = ["ostrel"]
 branch = true
-omit = ["src/ostrel/gateway/*"]
+omit = ["src/ostrel/gateway/*", "src/ostrel/options_pb2.py"]
 
 [tool.coverage.report]
 show_missing = true
@@ -53,14 +53,14 @@ warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 
 [[tool.mypy.overrides]]
-module = "ostrel.gateway.*"
+module = ["ostrel.gateway.*", "ostrel.options_pb2"]
 ignore_errors = true
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
-extend-exclude = ["src/ostrel/gateway"]
+extend-exclude = ["src/ostrel/gateway", "src/ostrel/options_pb2.py", "src/ostrel/options_pb2.pyi"]
 
 [tool.ruff.lint]
 select = [

@@ -28,7 +28,7 @@ def orders(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ModuleType]:
     root = tmp_path_factory.mktemp("generated")
     subprocess.run(  # noqa: S603
         [
-            "protoc",
+            shutil.which("protoc") or "protoc",
             f"-I{REPOSITORY / 'proto/examples'}",
             f"-I{REPOSITORY / 'proto'}",
             f"--python_out={root}",
@@ -65,32 +65,32 @@ def test_each_pattern_of_exchange_is_the_op_class_the_stub_declares(orders: Modu
 
 
 def test_the_policy_the_contract_gives_an_op_is_what_the_stub_declares(orders: ModuleType) -> None:
-    amend: Any = orders._orders_amend_op  # noqa: SLF001
+    amend: Any = orders._orders_amend_op
     assert (amend.at_least_once, amend.keying) == (True, "request")
     assert amend.key_field.path == "order_id"
-    post: Any = orders._ledger_post_op  # noqa: SLF001
+    post: Any = orders._ledger_post_op
     assert (post.at_least_once, post.keying, post.key_field) == (True, "generated", None)
-    assert orders._quotes_create_op.targets_group is True  # noqa: SLF001
+    assert orders._quotes_create_op.targets_group is True
 
 
 def test_a_declared_error_of_the_stub_carries_its_message_and_is_caught_by_its_op(
     orders: ModuleType,
 ) -> None:
-    error = orders.OrdersCreateInsufficientStock(
-        orders._pb0.InsufficientStock(sku="s", available=2),  # noqa: SLF001
+    error: Any = orders.OrdersCreateInsufficientStock(
+        orders._pb0.InsufficientStock(sku="s", available=2),
         message="out",
     )
+    assert (error.payload.sku, error.payload.available, str(error)) == ("s", 2, "out")
     assert isinstance(error, orders.OrdersCreateError)
     assert isinstance(error, ostrel.DeclaredError)
-    assert (error.payload.sku, error.payload.available, str(error)) == ("s", 2, "out")
 
 
 def test_a_key_that_is_empty_in_the_request_is_said_so_by_the_stub(orders: ModuleType) -> None:
-    pb = orders._pb0  # noqa: SLF001
-    key_is_empty = orders._orders_amend_op.key_field.is_empty  # noqa: SLF001
+    pb = orders._pb0
+    key_is_empty = orders._orders_amend_op.key_field.is_empty
     assert key_is_empty(pb.CreateOrderRequest()) is True
     assert key_is_empty(pb.CreateOrderRequest(order_id="o")) is False
-    nested = orders._ledger_close_op.key_field.is_empty  # noqa: SLF001
+    nested = orders._ledger_close_op.key_field.is_empty
     assert nested(pb.Batch()) is True
     assert nested(pb.Batch(entry=pb.Entry(counter=pb.Counter()))) is True
     assert nested(pb.Batch(entry=pb.Entry(counter=pb.Counter(sequence=0)))) is False

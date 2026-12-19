@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
-from ostrel.snapshot import snapshot_of, time_of
 
 from ostrel.call import is_op_id
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.outcome import CallState, ProtocolBroken, Response, Violation
+from ostrel.snapshot import snapshot_of, time_of
 from support.gateway import CALL
 
 OP = "acme.orders.v1.Orders/Create"

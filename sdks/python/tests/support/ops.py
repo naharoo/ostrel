@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ostrel.ops import Declared, DeclaredError, KeyField, UnaryOp
-
 from ostrel.gateway.v1 import gateway_pb2 as pb
+from ostrel.ops import Declared, DeclaredError, KeyField, UnaryOp
 
 OP = "acme.orders.v1.Orders/Create"
 HASH = "sha256:" + "ab" * 32
