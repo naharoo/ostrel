@@ -36,3 +36,13 @@ def async_test(test: Callable[P, Awaitable[None]]) -> Callable[P, None]:
         asyncio.run(scenario())
 
     return run
+
+
+async def eventually(what: str, condition: Callable[[], bool]) -> None:
+    """Lets the other tasks run until `condition` holds; fails the test with `what` if never."""
+
+    async def holds() -> None:
+        while not condition():  # noqa: ASYNC110
+            await asyncio.sleep(0)
+
+    await bounded(what, holds())
