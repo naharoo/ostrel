@@ -10,8 +10,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 
 mkdir -p "$work/ostrel/_wire"
-# protoc refuses a field that has the name of a reserved one, which the proto's `Identity` has; a reserved name has no
-# effect on the wire, so the generator reads the proto without that line.
+# TEMPORARY: remove this grep once the corrected proto has landed on the base branch. protoc refuses a field that has
+# the name of a reserved one, which the proto's `Identity` has; the proto is being fixed centrally, and until then the
+# generator reads it without the reserved-name line, which has no effect on the wire.
 grep -v '^  reserved "attributes";$' "$proto" > "$work/ostrel/_wire/gateway.proto"
 rm -f src/ostrel/_wire/gateway_pb2.py src/ostrel/_wire/gateway_pb2.pyi
 protoc -I"$work" --python_out=src --pyi_out=src ostrel/_wire/gateway.proto

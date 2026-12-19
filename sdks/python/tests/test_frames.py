@@ -1,7 +1,8 @@
 """A GOAWAY is taken off the byte stream before the HTTP/2 library sees it.
 
-The library closes its whole connection state on a GOAWAY and then rejects the response of every call
-still in flight, which would turn a polite request to move into a failure of calls that would succeed.
+The library closes its whole connection state on a GOAWAY and then rejects the response of every
+call still in flight, which would turn a polite request to move into a failure of calls that would
+succeed.
 """
 
 from __future__ import annotations
