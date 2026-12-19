@@ -176,6 +176,10 @@ fn descriptor_file(contract: &Contract) -> String {
     format!("{}.ostrel.descriptor.rs", contract.package())
 }
 
+/// The modules the stub names in its paths and imports, which a module `prost` writes beside the stub's items
+/// under the same name would hide or clash with.
+const MODULES_THE_STUB_IMPORTS: [&str; 5] = ["std", "fmt", "prost", "ostrel_sdk", "core"];
+
 /// Refuses a contract whose names the Rust mapping cannot keep apart, before a line is written. Where
 /// the messages are in the module of the stub, the types of the contract are among the items it holds.
 fn check_names(contract: &Contract, messages: &MessagesPath) -> Result<(), RustStubError> {
@@ -185,6 +189,15 @@ fn check_names(contract: &Contract, messages: &MessagesPath) -> Result<(), RustS
             for name in source.top_level_types() {
                 let element = format!("{}.{name}", contract.package());
                 claim(&mut items, names::upper_camel(name), element)?;
+            }
+            for name in source.messages_with_a_nested_module() {
+                let module = names::snake(name);
+                if MODULES_THE_STUB_IMPORTS.contains(&module.as_str()) {
+                    return Err(RustStubError::ReservedItem {
+                        name: module,
+                        element: format!("{}.{name}", contract.package()),
+                    });
+                }
             }
         }
     }

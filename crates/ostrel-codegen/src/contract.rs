@@ -41,6 +41,7 @@ pub struct SourceFile {
     java_outer_classname: Option<String>,
     java_multiple_files: bool,
     top_level_names: Vec<String>,
+    nested_module_owners: Vec<String>,
     type_count: usize,
 }
 
@@ -297,8 +298,15 @@ impl SourceFile {
             java_outer_classname: None,
             java_multiple_files: false,
             top_level_names: Vec::new(),
+            nested_module_owners: Vec::new(),
             type_count: 0,
         }
+    }
+
+    /// The names of the top-level messages for which `prost` writes a module beside the message: those with
+    /// a nested message or enum that is no map entry, or a `oneof` that is no proto3 `optional`.
+    pub(crate) fn messages_with_a_nested_module(&self) -> &[String] {
+        &self.nested_module_owners
     }
 
     /// The names of the file's messages then its enums: the types protoc writes a class for.
@@ -521,6 +529,12 @@ fn source_file_of(file: &FileDescriptor) -> SourceFile {
         .chain(proto.enum_type.iter().filter_map(|item| item.name.clone()))
         .collect();
     let type_count = types.len();
+    let nested_module_owners = proto
+        .message_type
+        .iter()
+        .filter(|message| has_a_nested_module(message))
+        .filter_map(|message| message.name.clone())
+        .collect();
     SourceFile {
         name: file.name().to_owned(),
         java_package: options.java_package.filter(|package| !package.is_empty()),
@@ -535,8 +549,25 @@ fn source_file_of(file: &FileDescriptor) -> SourceFile {
                     .filter_map(|service| service.name.clone()),
             )
             .collect(),
+        nested_module_owners,
         type_count,
     }
+}
+
+fn has_a_nested_module(message: &prost_types::DescriptorProto) -> bool {
+    let real_oneofs = message.oneof_decl.len()
+        - message
+            .field
+            .iter()
+            .filter(|field| field.proto3_optional())
+            .count();
+    message.nested_type.iter().any(|nested| {
+        !nested
+            .options
+            .as_ref()
+            .is_some_and(prost_types::MessageOptions::map_entry)
+    }) || !message.enum_type.is_empty()
+        || real_oneofs > 0
 }
 
 /// The descriptors of the files the request names to generate, in the order it names them.
