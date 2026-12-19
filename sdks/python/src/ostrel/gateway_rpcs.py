@@ -165,15 +165,17 @@ class Gateway:
             except _Attempt as second:
                 raise second.failed() from None
 
-    async def attach(self, header: pb.AttachHeader, following: Following) -> Conversation:
-        """Joins a call that is running or has ended."""
+    async def attach(
+        self, header: pb.AttachHeader, following: Following, *, bound: float | None = None
+    ) -> Conversation:
+        """Joins a call that is running or has ended, an attempt given up after `bound`."""
         renewed = _Renewed()
         first = pb.AttachClientFrame(header=header)
         try:
             stream, generation, owned = await self._asked(
                 renewed,
                 lambda token: self._open(
-                    ATTACH, first, token, following.value, fresh=False, bound=None
+                    ATTACH, first, token, following.value, fresh=False, bound=bound
                 ),
             )
         except _Attempt as failure:
@@ -282,12 +284,10 @@ class Gateway:
             raise _Attempt(error=error) from error
 
     async def _give_up(self, generation: int | None, owned: Connection | None) -> NoReturn:
-        try:
-            raise _Attempt
-        finally:
-            if owned is not None:
-                await owned.aclose()
-            await self._pool.abandon(generation)
+        if owned is not None:
+            await owned.aclose()
+        await self._pool.abandon(generation)
+        raise _Attempt
 
     async def _open(  # noqa: PLR0913
         self,

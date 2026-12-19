@@ -183,7 +183,7 @@ def _user_token(text: str) -> str:
     _refuse(f"the user token of the call is not valid: {reason}")
 
 
-def _timeout(seconds: float) -> float:
+def timeout_of(seconds: float) -> float:
     if not seconds > 0:
         reason = "a call timeout must be longer than no time at all"
     elif seconds > MAX_TIMEOUT:
@@ -245,7 +245,7 @@ def prepare(op: Op[Any, Any, Any], request: Message, options: CallOptions, wall:
     if key is not None and op.keying not in ("header", "generated"):
         _refuse(f"the op `{op.id}` takes no idempotency key in the header of a call")
     on_behalf_of = _user_token(options["on_behalf_of"]) if "on_behalf_of" in options else ""
-    timeout = _timeout(options["timeout"]) if "timeout" in options else None
+    timeout = timeout_of(options["timeout"]) if "timeout" in options else None
     group = ""
     if "target_group" in options:
         if not op.targets_group:

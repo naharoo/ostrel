@@ -15,6 +15,7 @@ from ostrel.outcome import CallFailed, CallState, Executed, OutcomeCode, RpcCode
 from support import gateway as g
 from support.aio import async_test, bounded
 from support.ops import OP, OutOfStockError, item_bytes, keyed_op, op_of
+from support.outcomes import why
 from support.peer import ScriptedPeer
 from support.wired import Wired
 
@@ -136,7 +137,7 @@ async def test_a_call_completed_before_it_was_accepted_is_a_broken_protocol() ->
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert "before Ostrel accepted it" in str(raised.value.interruption)
+        assert "before Ostrel accepted it" in why(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -161,7 +162,7 @@ async def test_a_frame_a_call_never_sends_before_it_is_accepted_is_a_violation(
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert named in str(raised.value.interruption)
+        assert named in why(raised.value)
 
 
 @async_test
@@ -306,3 +307,15 @@ async def test_a_status_asks_for_the_result_only_when_told_to(include: bool) -> 
         seen.send(pb.CallStatus(call_id=g.CALL, op=OP, state=pb.COMPLETED).SerializeToString())
         seen.finish(0)
         assert (await bounded("the snapshot", asking)).state is CallState.COMPLETED
+
+
+@async_test
+async def test_a_call_made_with_no_observer_reads_past_the_reports_of_its_responder() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        calling = asyncio.ensure_future(wired.ostrel().call(op_of(), REQUEST))
+        invocation = await (await wired.node()).invoke()
+        invocation.accept()
+        invocation.send(g.progress(10))
+        invocation.send(g.final(payload=item_bytes(seq=1)))
+        assert await bounded("the response", calling) == pb.Item(seq=1)

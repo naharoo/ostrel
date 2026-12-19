@@ -14,12 +14,14 @@ import h2.errors
 import pytest
 
 from ostrel import waits
+from ostrel.backoff import ReconnectBackoff
 from ostrel.bounds import Bounds
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.outcome import CallFailed, Executed, OutcomeCode
 from support import gateway as g
 from support.aio import async_test, bounded
 from support.ops import item_bytes, keyed_op, op_of
+from support.outcomes import why
 from support.peer import ScriptedPeer
 from support.wired import Wired
 
@@ -173,7 +175,7 @@ async def test_a_gateway_that_goes_silent_before_it_accepts_is_not_submitted_to_
         wired.clock.advance(90.0)
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
-        assert "carried no frame for 90s" in str(raised.value.interruption)
+        assert "carried no frame for 90s" in why(raised.value)
         assert (wired.dials, peer.connections_made()) == (1, 1)
         assert wired.clock.started(waits.RESUBMISSION_BACKOFF) == 0
 
@@ -207,7 +209,7 @@ async def test_a_stream_moved_before_accepting_is_not_submitted_again_otherwise(
         first.send(g.moved("draining"))
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
-        assert "moved it elsewhere" in str(raised.value.interruption)
+        assert "moved it elsewhere" in why(raised.value)
         assert wired.clock.started(waits.RESUBMISSION_BACKOFF) == 0
         assert (wired.dials, peer.connections_made()) == (1, 1)
 
@@ -249,6 +251,11 @@ async def test_a_break_closes_the_connection_the_call_was_written_on() -> None:
         await bounded("the response", calling)
 
 
+class Slow(ReconnectBackoff):
+    def after(self, failures: int) -> float:  # noqa: ARG002
+        return 120.0
+
+
 @async_test
 async def test_a_submission_is_given_up_when_the_window_of_resubmission_closes() -> None:
     async with ScriptedPeer.listen() as peer:
@@ -268,7 +275,7 @@ async def test_a_submission_is_given_up_when_the_window_of_resubmission_closes()
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
         assert raised.value.code is OutcomeCode.UNAVAILABLE
-        assert "may have admitted it already" in str(raised.value.interruption)
+        assert "may have admitted it already" in why(raised.value)
         assert wired.dials == 2
 
 
@@ -329,7 +336,7 @@ async def test_a_wait_between_submissions_ends_with_the_window_when_that_comes_f
         node = await wired.node()
         await node.invoke()
         node.node.abort()
-        wired.gateway.backoff = type(wired.gateway.backoff)(lambda _window: 120.0)
+        wired.gateway.backoff = Slow(lambda _window: 0.0)
         await wired.clock.until_asleep(waits.RESUBMISSION_BACKOFF)
         wired.clock.advance(60.0)
         with pytest.raises(CallFailed) as raised:
@@ -353,7 +360,7 @@ async def test_a_resubmission_with_no_token_ends_with_the_break_before_it() -> N
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
         assert raised.value.code is OutcomeCode.UNAVAILABLE
-        assert "may have admitted it already" in str(raised.value.interruption)
+        assert "may have admitted it already" in why(raised.value)
         assert peer.connections_made() == 1
 
 
@@ -380,3 +387,15 @@ async def test_a_recognisable_call_with_no_token_at_the_first_submission_is_neve
             await bounded("the failure", wired.ostrel().call(keyed_op(), REQUEST))
         assert raised.value.code is OutcomeCode.REJECTED
         assert (wired.dials, peer.connections_made()) == (0, 0)
+
+
+@async_test
+async def test_a_call_whose_timeout_is_less_than_a_microsecond_is_a_deadline_failure_unsent() -> (
+    None
+):
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        with pytest.raises(CallFailed) as raised:
+            await bounded("the failure", wired.ostrel().call(keyed_op(), REQUEST, timeout=4e-7))
+        assert raised.value.code is OutcomeCode.DEADLINE_EXCEEDED
+        assert wired.dials == 0

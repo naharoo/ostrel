@@ -239,10 +239,12 @@ class StreamBreak:
 
     kind: _Break
     arguments: tuple[object, ...] = ()
+    code: RpcCode | None = None
+    """The status of the rpc the stream ended with, when that is how it broke."""
 
     @classmethod
     def rpc(cls, code: RpcCode, message: str) -> StreamBreak:
-        return cls(_Break.RPC, (code.debug_name, message))
+        return cls(_Break.RPC, (code.debug_name, message), code)
 
     @classmethod
     def no_node_answered(cls) -> StreamBreak:
@@ -259,6 +261,14 @@ class StreamBreak:
     @classmethod
     def moved(cls, reason: str) -> StreamBreak:
         return cls(_Break.MOVED, (reason,))
+
+    @property
+    def is_silent(self) -> bool:
+        return self.kind is _Break.SILENT
+
+    @property
+    def is_no_node_answered(self) -> bool:
+        return self.kind is _Break.NO_NODE_ANSWERED
 
     @property
     def message(self) -> str:
@@ -334,6 +344,17 @@ class Interruption:
     @classmethod
     def undeclared_error(cls, type_name: str, executed: Executed) -> Interruption:
         return cls(_Why.UNDECLARED_ERROR, type_name, executed=executed)
+
+    @property
+    def is_unauthenticated(self) -> bool:
+        return self.why is _Why.UNAUTHENTICATED
+
+    @property
+    def break_before_accepted(self) -> StreamBreak | None:
+        """How the stream broke, for a call that ended because it broke before it was accepted."""
+        if self.why is _Why.BEFORE_ACCEPTED and isinstance(self.cause, StreamBreak):
+            return self.cause
+        return None
 
     @property
     def message(self) -> str:

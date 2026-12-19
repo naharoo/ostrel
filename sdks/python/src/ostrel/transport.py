@@ -402,8 +402,11 @@ class Connection:
                 self._flush()
             self._lose("the connection was closed here")
         self._task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await self._task
+        # `asyncio.wait`, not an await of the task with its CancelledError caught: that makes
+        # coverage.py lose the line the caller resumes at (coveragepy#2124).
+        await asyncio.wait({self._task})
+        if not self._task.cancelled():
+            self._task.exception()
         with contextlib.suppress(OSError):
             await self._writer.wait_closed()
 

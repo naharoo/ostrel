@@ -12,16 +12,26 @@ from ostrel import waits
 from ostrel.call import CallIdError
 from ostrel.conversation import Progress
 from ostrel.gateway.v1 import gateway_pb2 as pb
-from ostrel.outcome import CallFailed, Executed, OutcomeCode, Response, RpcCode
+from ostrel.gateway_rpcs import RpcFailed
+from ostrel.handle import _Again, retry_of
+from ostrel.outcome import (
+    CallFailed,
+    Executed,
+    OutcomeCode,
+    ProtocolViolation,
+    Response,
+    RpcCode,
+    Violation,
+)
 from support import gateway as g
 from support.aio import async_test, bounded
 from support.ops import OP, item_bytes, op_of
+from support.outcomes import why
 from support.peer import ScriptedPeer
 from support.wired import Wired
 
 if TYPE_CHECKING:
     from ostrel.handle import CallHandle
-
     from support.gateway import GatewayNode, Invocation
 
 REQUEST = pb.Item(payload=b"order")
@@ -184,8 +194,8 @@ async def test_a_re_attach_refused_for_good_ends_the_call_with_the_refusal(
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", waiting)
         assert raised.value.code is OutcomeCode.UNAVAILABLE
-        assert "could not re-attach" in str(raised.value.interruption)
-        assert code.debug_name in str(raised.value.interruption)
+        assert "could not re-attach" in why(raised.value)
+        assert code.debug_name in why(raised.value)
 
 
 @async_test
@@ -202,7 +212,7 @@ async def test_a_re_attach_with_no_token_ends_the_call_unauthenticated() -> None
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", waiting)
         assert raised.value.code is OutcomeCode.UNAVAILABLE
-        assert "no access token" in str(raised.value.interruption)
+        assert "no access token" in why(raised.value)
         assert node.node.unread_requests() == 0
 
 
@@ -246,7 +256,7 @@ async def test_a_stream_that_accepts_a_call_twice_or_another_call_is_never_read(
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", waiting)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert named in str(raised.value.interruption)
+        assert named in why(raised.value)
 
 
 @async_test
@@ -259,7 +269,7 @@ async def test_a_branch_on_a_call_that_answers_one_result_is_a_violation() -> No
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", waiting)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert "a branch result" in str(raised.value.interruption)
+        assert "a branch result" in why(raised.value)
 
 
 @async_test
@@ -348,11 +358,11 @@ async def test_attaching_to_a_failed_call_raises_it_when_the_result_is_read() ->
         attaching = asyncio.ensure_future(wired.ostrel().attach(op_of(), g.CALL))
         attach = await (await wired.node()).attach()
         attach.respond()
-        attach.send(g.final(pb.NOT_FOUND, executed=pb.NO))
+        attach.send(g.final(pb.REJECTED, executed=pb.NO))
         attachment = await bounded("the attachment", attaching)
         with pytest.raises(CallFailed) as raised:
             await attachment.result()
-        assert raised.value.code is OutcomeCode.NOT_FOUND
+        assert raised.value.code is OutcomeCode.REJECTED
 
 
 @async_test
@@ -365,7 +375,7 @@ async def test_an_attach_the_gateway_answers_with_another_call_is_a_violation() 
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", attaching)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert "another call" in str(raised.value.interruption)
+        assert "another call" in why(raised.value)
 
 
 @async_test
@@ -386,7 +396,7 @@ async def test_an_attach_that_has_no_token_fails_as_an_attach_that_could_not_be_
         wired.issued.failure = g.empty_assertion()
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", wired.ostrel().attach(op_of(), g.CALL))
-        assert "could not attach" in str(raised.value.interruption)
+        assert "could not attach" in why(raised.value)
 
 
 @async_test
@@ -448,3 +458,33 @@ async def test_a_re_attach_that_outlasts_the_deadline_is_a_deadline_failure() ->
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", waiting)
         assert raised.value.code is OutcomeCode.DEADLINE_EXCEEDED
+
+
+@pytest.mark.parametrize(
+    ("failed", "again"),
+    [
+        (RpcFailed(no_node_answered=True), True),
+        (RpcFailed(refusal=(RpcCode.UNAVAILABLE, "draining")), True),
+        (RpcFailed(refusal=(RpcCode.NOT_FOUND, "gone")), False),
+        (RpcFailed(token_error=g.empty_assertion()), False),
+        (RpcFailed(violation=ProtocolViolation(Violation.STATUS_STATE_UNREADABLE)), False),
+    ],
+)
+def test_only_a_re_attach_a_later_try_may_pass_is_tried_again(
+    failed: RpcFailed,
+    again: bool,  # noqa: FBT001
+) -> None:
+    assert isinstance(retry_of(failed), _Again) is again
+
+
+@async_test
+async def test_a_handle_whose_call_ended_for_good_has_nothing_left_to_detach() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        starting, invocation, node = await started(wired)
+        handle = await bounded("the handle", starting)
+        waiting = asyncio.ensure_future(handle.completion())
+        invocation.end(0)
+        (await reattached(wired, node)).end(RpcCode.NOT_FOUND.value, "gone")
+        await bounded("the end", waiting)
+        await bounded("the detach", handle.detach())

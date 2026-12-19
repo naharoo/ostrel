@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NewType, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, NewType, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -116,24 +116,24 @@ class Time:
         with it, and the wait is not started for an answer that needs no waiting.
         """
         task = asyncio.ensure_future(within)
-        sleeper: asyncio.Future[None] | None = None
+        parts: set[asyncio.Future[Any]] = {task}
         try:
             await asyncio.sleep(0)
             if not task.done():
-                sleeper = asyncio.ensure_future(self.sleep(wait, limit))
-                await asyncio.wait({task, sleeper}, return_when=asyncio.FIRST_COMPLETED)
-            if task.done():
-                return task.result()
-            raise Elapsed
-        finally:
-            unfinished = {part for part in (task, sleeper) if part is not None and not part.done()}
-            for part in unfinished:
-                part.cancel()
-            if unfinished:
-                # `asyncio.wait`, not an await of each part: awaiting a cancelled task with its
-                # CancelledError caught makes coverage.py lose the caller's next line
-                # (coveragepy#2124).
-                await asyncio.wait(unfinished)
+                parts.add(asyncio.ensure_future(self.sleep(wait, limit)))
+                await asyncio.wait(parts, return_when=asyncio.FIRST_COMPLETED)
+            answered = task.done()
+        except BaseException:
+            _cancelled(parts)
+            raise
+        # The parts are ended here, with no exception in flight: awaiting while one propagates makes
+        # coverage.py lose the lines of the callers that resume after it (coveragepy#2124).
+        unfinished = {part for part in parts if not part.done()}
+        if unfinished:
+            await asyncio.wait(_cancelled(unfinished))
+        if answered:
+            return task.result()
+        raise Elapsed
 
     def interval_at(self, wait: Wait, first: Moment, period: float) -> Interval:
         """A tick every `period`, the first at `first`, none made up for after a missed one."""
@@ -166,3 +166,9 @@ class Interval:
     def reset(self) -> None:
         """Makes the next tick a whole period from now."""
         self._next = Moment(self._time.now() + self._period)
+
+
+def _cancelled(parts: set[asyncio.Future[Any]]) -> set[asyncio.Future[Any]]:
+    for part in parts:
+        part.cancel()
+    return parts
