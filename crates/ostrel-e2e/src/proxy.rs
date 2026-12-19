@@ -99,7 +99,7 @@ impl Proxy {
     /// As [`Proxy::start`], on a link that keeps every chunk `delay` after it read it, in both directions, as a
     /// slow network does: a chunk is delayed by the time since it was read and not by the chunks ahead of it, so
     /// chunks sent together arrive together, and order and bytes are those of the connection. A connection that
-    /// ends or is cut is closed after the chunks it still holds were written.
+    /// ends is closed after the chunks it still holds were written; a cut loses them.
     pub async fn start_delayed(
         backends: Vec<SocketAddr>,
         delay: Duration,

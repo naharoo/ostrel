@@ -273,13 +273,13 @@ fn would_block(stream: &TcpStream) -> bool {
 }
 
 /// Whether the first thing `stream` reads is its end: the bytes a peer wrote before it closed come ahead of the
-/// close.
+/// close, which is a clean one because the relay's side of the connection has nothing unread.
 async fn ends_with_nothing_read(stream: &mut TcpStream) -> bool {
     let mut buffer = [0_u8; 8];
     let read = bounded("the close", GRACE, stream.read(&mut buffer))
         .await
         .expect("the connection ends");
-    matches!(read, Ok(0) | Err(_))
+    matches!(read, Ok(0))
 }
 
 #[tokio::test]

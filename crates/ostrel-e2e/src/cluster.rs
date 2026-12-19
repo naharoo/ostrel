@@ -84,7 +84,10 @@ impl ClusterOptions {
 
     /// The nodes claim for a registration only when something asks them to (a grant, a wake, an opened queue
     /// watch), never at a claim tick, and say at debug level when a registration's claims settled, which
-    /// [`Cluster::until_claims_settled`] waits for.
+    /// [`Cluster::until_claims_settled`] waits for. The poll interval this puts out of reach drives more than the
+    /// claim tick: a Session's reopen of a closed queue watch and its interrupt for gaps, the delay before a node
+    /// subscribes to the stop notices again, a waiting party's poll of its call and the HTTP edge's poll. A scenario
+    /// on these options relies on notifications alone, and stalls where one is lost.
     #[must_use]
     pub fn claiming_only_when_asked(mut self) -> Self {
         self.timing.poll_interval = CLAIM_TICKS_OUT_OF_REACH;
