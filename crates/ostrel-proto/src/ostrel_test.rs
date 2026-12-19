@@ -38,6 +38,19 @@ fn options_proto_compiles_into_package_ostrel() {
 }
 
 #[test]
+fn options_proto_puts_the_java_classes_of_its_options_in_the_namespace_of_the_maven_group() {
+    let options = file("ostrel/options.proto");
+
+    assert_eq!(
+        options
+            .options
+            .as_ref()
+            .and_then(|file_options| file_options.java_package.as_deref()),
+        Some("io.github.naharoo.ostrel.options")
+    );
+}
+
+#[test]
 fn gateway_proto_compiles_with_the_gateway_service_and_its_streaming_kinds() {
     let gateway = file("ostrel/gateway/v1/gateway.proto");
     let service = gateway
