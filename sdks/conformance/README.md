@@ -227,6 +227,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_drained_the_responder_never_asked_for_is_a_violation`: Drained on a Session that was not asked to drain ends the responder
 - `a_goaway_makes_the_responder_reconnect_after_the_wait_it_names_and_resume`: after GoAway{reconnect_after: 2s} the responder opens no Session until the clock reaches that wait, then resumes the Session it had
 - `a_node_that_says_nothing_for_the_lease_ttl_is_left_and_the_session_resumed`: a node that sends no frame for the lease ttl is left: the heartbeats go on until then, and the session is opened again with a resume
+- `a_session_nobody_answers_is_given_up_after_a_bound_that_doubles_and_is_opened_again_after_a_wait_that_doubles`: the opening of a session no node answers is given up after 2 s, then 4 s, then 8 s, then 10 s at most, and each is opened again after a wait within a window that doubles
 - `an_invocation_with_no_time_left_is_never_stopped_by_a_deadline`: an invocation that names no time left starts no deadline timer, and its handler runs on however far the clock goes until it answers
 - `a_half_close_that_is_not_one_past_the_last_item_is_refused_to_the_handler`: a half-close whose sequence is not the one after the last item the node sent stops the handler's reading with an error
 - `a_handler_sees_the_call_the_node_describes_and_a_64_bit_attribute_exactly`: the context of a handler carries the call id, key, types, declared errors, tenant, identities with typed attributes, metadata, forwarded token and the trace of the invocation
