@@ -298,11 +298,11 @@ class Connection:
     ) -> Connection:
         """Connects within `connect_timeout`; failing to is `ConnectFailed`, never written."""
         try:
-            sockets = time.timeout(waits.CONNECT, connect_timeout, opener(target))
-            return cls._started(*await sockets, target, max_message)
+            reader, writer = await time.timeout(waits.CONNECT, connect_timeout, opener(target))
         except (OSError, Elapsed) as error:
             message = f"no connection to {target.authority}: {error}"
             raise ConnectFailed(message) from error
+        return cls._started(reader, writer, target, max_message)
 
     @classmethod
     def _started(

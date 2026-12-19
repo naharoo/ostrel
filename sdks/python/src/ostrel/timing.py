@@ -10,7 +10,6 @@ a clock it owns moves every timer of a caller or a responder that was given it.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NewType, Protocol, TypeVar
@@ -127,11 +126,14 @@ class Time:
                 return task.result()
             raise Elapsed
         finally:
-            for pending in (task, sleeper):
-                if pending is not None and not pending.done():
-                    pending.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await pending
+            unfinished = {part for part in (task, sleeper) if part is not None and not part.done()}
+            for part in unfinished:
+                part.cancel()
+            if unfinished:
+                # `asyncio.wait`, not an await of each part: awaiting a cancelled task with its
+                # CancelledError caught makes coverage.py lose the caller's next line
+                # (coveragepy#2124).
+                await asyncio.wait(unfinished)
 
     def interval_at(self, wait: Wait, first: Moment, period: float) -> Interval:
         """A tick every `period`, the first at `first`, none made up for after a missed one."""
