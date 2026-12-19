@@ -960,6 +960,7 @@ _ledger_note_op = _sdk.UnaryOp[
     request=_pb0.Total,
     response=_pb0.Total,
     errors=(),
+    keying="header",
 )
 
 

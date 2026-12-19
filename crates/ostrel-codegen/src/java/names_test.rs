@@ -123,3 +123,21 @@ fn the_top_level_classes_protoc_writes_are_the_outer_class_and_with_multiple_fil
         ]
     );
 }
+
+#[test]
+fn an_accessor_is_named_as_protoc_java_names_it() {
+    for (field, accessor) in [
+        ("order_id", "OrderId"),
+        ("orderID", "OrderID"),
+        ("v2key", "V2Key"),
+        ("order_id_2x", "OrderId2X"),
+        ("a__b", "AB"),
+        ("sku", "Sku"),
+        ("class", "Class_"),
+        ("cached_size", "CachedSize_"),
+        ("serialized_size", "SerializedSize_"),
+        ("classes", "Classes"),
+    ] {
+        assert_eq!(accessor_name(field), accessor, "{field}");
+    }
+}

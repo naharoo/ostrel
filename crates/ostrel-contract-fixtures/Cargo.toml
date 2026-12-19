@@ -16,7 +16,7 @@ prost-types = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [build-dependencies]
-ostrel-codegen = { path = "../ostrel-codegen" }
+ostrel-codegen = { path = "../ostrel-codegen", features = ["prost-build"] }
 ostrel-proto = { path = "../ostrel-proto" }
 prost-build = { workspace = true }
 protox = { workspace = true }

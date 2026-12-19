@@ -1,6 +1,7 @@
 //! The words each language reserves, which no name a stub generates may be.
 
-/// The reserved words and literals of Java (JLS 3.9 and 3.10), and the underscore.
+/// The reserved words and literals of Java (JLS 3.9 and 3.10), the underscore, and `yield`, a restricted
+/// identifier that no method can be called by without a qualifier.
 pub(crate) const JAVA: &[&str] = &[
     "abstract",
     "assert",
@@ -55,6 +56,7 @@ pub(crate) const JAVA: &[&str] = &[
     "void",
     "volatile",
     "while",
+    "yield",
     "_",
 ];
 

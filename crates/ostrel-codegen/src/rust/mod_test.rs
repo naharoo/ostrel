@@ -2,6 +2,7 @@ use ostrel_proto::identifiers::OpId;
 
 use super::*;
 use crate::contract::Contract;
+use crate::parameters::RustStubParameters;
 use crate::request::Request;
 use crate::test_support::{
     ORDERS_FILE, PARAMETER, orders_contract, orders_descriptor_set, orders_stub, reversed,
@@ -823,6 +824,90 @@ service CallOptions {
         RustStubError::ReservedItem {
             name: "CallOptions".to_owned(),
             element: "acme.orders.v1.CallOptions".to_owned(),
+        }
+    );
+}
+
+fn this_module_parameters() -> RustStubParameters {
+    "lang=rust,rust_messages_path=self"
+        .parse()
+        .expect("the parameters parse")
+}
+
+const MESSAGE_NAMED_LIKE_A_STUB_ITEM: &str = r"
+message Call {}
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+}
+";
+
+#[test]
+fn a_message_named_like_an_item_of_the_stub_is_refused_where_the_messages_share_its_module() {
+    let contract = orders_contract(MESSAGE_NAMED_LIKE_A_STUB_ITEM);
+    let parameters = this_module_parameters();
+
+    assert_eq!(
+        generate(&contract, &parameters).expect_err("the clash is refused"),
+        RustStubError::ReservedItem {
+            name: "Call".to_owned(),
+            element: "acme.orders.v1.Call".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_message_named_like_an_item_of_the_stub_is_no_clash_where_the_messages_are_in_a_module_of_their_own()
+ {
+    let contract = orders_contract(MESSAGE_NAMED_LIKE_A_STUB_ITEM);
+
+    assert!(generate(&contract, &rust_parameters()).is_ok());
+}
+
+#[test]
+fn a_message_in_the_module_of_the_stub_is_named_without_a_path_that_says_nothing() {
+    let contract = orders_contract(
+        r"
+message Quote { message Line {} }
+message M {}
+service Orders {
+  rpc Create(M) returns (Quote.Line);
+}
+",
+    );
+    let parameters = this_module_parameters();
+    let files = generate(&contract, &parameters).expect("the contract generates");
+    let stub = files.first().expect("a stub").content();
+
+    assert!(!stub.contains("self::"), "{stub}");
+    assert_declares(
+        stub,
+        "pub fn create(&self, request: M) -> OrdersCreateCall {",
+    );
+    assert_declares(
+        stub,
+        "Output = Result<quote::Line, CallError<OrdersCreateError>>",
+    );
+}
+
+#[test]
+fn a_message_named_like_a_client_of_the_stub_is_refused_where_the_messages_share_its_module() {
+    let contract = orders_contract(
+        r"
+message OrdersClient {}
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+}
+",
+    );
+
+    assert_eq!(
+        generate(&contract, &this_module_parameters()).expect_err("the clash is refused"),
+        RustStubError::ClashingItems {
+            name: "OrdersClient".to_owned(),
+            first: "acme.orders.v1.OrdersClient".to_owned(),
+            second: "acme.orders.v1.Orders".to_owned(),
         }
     );
 }

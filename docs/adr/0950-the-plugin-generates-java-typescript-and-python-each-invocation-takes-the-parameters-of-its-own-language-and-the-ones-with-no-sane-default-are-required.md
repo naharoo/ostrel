@@ -15,7 +15,7 @@ The defaults follow decision 10 of ADR 0081: where no sane default exists the pa
 
 - **`java_package`**, the package of the stubs: the parameter when given; else the `java_package` option of the contract's first `.proto` file (by name); else **required**, and the refusal names that file. Where the stubs go is a choice a build makes, and a protobuf package such as `acme.orders.v1` is rarely the Java package its owner wants.
 - **`ts_import_extension`** is `.js` unless it is `none`: Node's ES modules and `tsc`'s `nodenext` resolution, which the TypeScript SDK targets (Node 22), need the extension; a bundler user says `none`. Any other value is refused.
-- **`python_package`**, the package the message modules (`<file>_pb2`) are imported from, is the contract's protobuf package unless given. It is right whenever the files are laid out as their package, which is what `protoc` and `buf` produce; a project that generates under another root names it.
+- **`python_package`**, an optional root prefix, is put before the module path of each message module (`<path of the file>_pb2`, `-` becoming `_`) and before the stub's path; the modules follow the paths of the proto files, which is what `protoc` and `buf` produce, and a project that generates under another root names it.
 
 A value is checked where it is read: a Java package is dotted Java identifiers none of which is a keyword, a Python package the same for Python, so a bad value is a refusal naming it and not a stub that does not compile.
 

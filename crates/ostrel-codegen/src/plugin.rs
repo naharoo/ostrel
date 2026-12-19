@@ -21,6 +21,7 @@ use crate::rust;
 use crate::ts;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum PluginError {
     #[error(transparent)]
     Request(#[from] RequestUndecodable),

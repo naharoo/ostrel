@@ -12,6 +12,7 @@ use crate::contract::MessageType;
 use crate::parameters::Language;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum NameError {
     #[error(
         "`{first}` and `{second}` both generate the {} item `{name}`",
@@ -38,6 +39,15 @@ pub enum NameError {
         language.display_name()
     )]
     Reserved {
+        language: Language,
+        name: String,
+        element: String,
+    },
+    #[error(
+        "`{element}` is reached through a package whose first segment `{name}` is also a name every {} stub declares, which would hide the package",
+        language.display_name()
+    )]
+    Obscured {
         language: Language,
         name: String,
         element: String,

@@ -355,6 +355,45 @@ service Orders {
 }
 
 #[test]
+fn a_key_field_is_read_through_the_accessor_protoc_java_writes_for_it() {
+    for (field, emptiness) in [
+        ("orderID", "request.getOrderID().isEmpty()"),
+        ("v2key", "request.getV2Key().isEmpty()"),
+        ("class", "request.getClass_().isEmpty()"),
+        ("serialized_size", "request.getSerializedSize_().isEmpty()"),
+    ] {
+        let stub = stub_of(&format!(
+            "message M {{ string {field} = 1; }}\nservice Orders {{\n  rpc Create(M) returns (M) {{\n    option (ostrel.op) = {{ idempotency: {{key_field: \"{field}\"}} }};\n  }}\n}}\n"
+        ));
+
+        assert_declares(
+            &stub,
+            &format!(".keyField(\"{field}\", request -> {emptiness});"),
+        );
+    }
+}
+
+#[test]
+fn a_key_field_inside_messages_is_read_through_the_accessors_protoc_java_writes_for_each() {
+    let stub = stub_of(
+        r#"
+message Line { string skuID = 1; }
+message M { Line orderLine = 1; }
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: {key_field: "orderLine.skuID"} };
+  }
+}
+"#,
+    );
+
+    assert_declares(
+        &stub,
+        "request -> !request.hasOrderLine() || request.getOrderLine().getSkuID().isEmpty()",
+    );
+}
+
+#[test]
 fn a_key_field_of_an_op_that_is_not_delivered_at_least_once_is_checked_and_marks_nothing() {
     let stub = stub_of(
         r#"
@@ -429,8 +468,8 @@ service Orders {
 }
 
 #[test]
-fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_left_alone_otherwise()
-{
+fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_marked_as_a_header_key_otherwise()
+ {
     let stub = stub_of(
         r"
 message M {}
@@ -447,6 +486,25 @@ service Orders {
     );
     assert_eq!(stub.matches(".generatingMissingKey()").count(), 1);
     assert_eq!(stub.matches(".atLeastOnce()").count(), 1);
+    assert_declares(&stub, "                    .keyedByHeader();");
+    assert_eq!(stub.matches(".keyedByHeader()").count(), 1);
+}
+
+#[test]
+fn an_op_that_takes_no_key_from_the_header_says_no_key_is_taken_from_it() {
+    let stub = stub_of(
+        r#"
+message M { string order_id = 1; }
+service Orders {
+  rpc Plain(M) returns (M);
+  rpc Fielded(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: "order_id"} }; }
+  rpc Repeated(M) returns (M) { option (ostrel.op) = { delivery: AT_LEAST_ONCE idempotency: {key_field: "order_id"} }; }
+}
+"#,
+    );
+
+    assert_does_not_declare(&stub, ".keyedByHeader()");
+    assert_does_not_declare(&stub, ".generatingMissingKey()");
 }
 
 #[test]
@@ -756,6 +814,57 @@ fn a_method_that_is_a_member_of_object_is_refused() {
         error_of("message M {}\nservice Orders { rpc Wait(M) returns (M); }"),
         "`acme.orders.v1.Orders/Wait` generates the Java item `wait`, which every stub of this plugin already uses"
     );
+}
+
+#[test]
+fn an_op_named_yield_is_refused_because_java_forbids_calling_it_without_a_qualifier() {
+    assert_eq!(
+        error_of("message M {}\nservice Orders { rpc Yield(M) returns (M); }"),
+        "`acme.orders.v1.Orders/Yield` generates the Java identifier `yield`, which is a keyword of Java"
+    );
+}
+
+#[test]
+fn a_service_named_like_a_class_nested_in_every_service_class_is_refused() {
+    for name in ["Ops", "Client", "Handler"] {
+        assert_eq!(
+            error_of(&format!(
+                "message M {{}}\nservice {name} {{ rpc Create(M) returns (M); }}"
+            )),
+            format!(
+                "`acme.orders.v1.{name}` generates the Java item `{name}`, which every stub of this plugin already uses"
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_service_named_like_the_error_interface_of_one_of_its_ops_is_refused() {
+    assert_eq!(
+        error_of("message M {}\nservice CreateError { rpc Create(M) returns (M); }"),
+        "`acme.orders.v1.CreateError` and `acme.orders.v1.CreateError/Create` both generate the Java item `CreateError`"
+    );
+}
+
+#[test]
+fn a_message_in_a_package_that_starts_with_a_name_the_stub_declares_is_refused() {
+    assert_eq!(
+        error_of(
+            "option java_package = \"ostrel.x.v1\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }"
+        ),
+        "`acme.orders.v1.M` is reached through a package whose first segment `ostrel` is also a name every Java stub declares, which would hide the package"
+    );
+}
+
+#[test]
+fn a_message_in_a_package_that_starts_with_a_name_the_stub_only_qualifies_is_not_refused() {
+    let files = try_generate(
+        "option java_package = \"java.x.v1\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }",
+        PARAMETER,
+    );
+
+    assert!(files.is_ok(), "{:?}", files.err());
 }
 
 #[test]

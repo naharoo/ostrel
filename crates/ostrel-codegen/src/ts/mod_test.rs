@@ -324,7 +324,7 @@ service Orders {
 
     assert_declares(
         &stub,
-        "export interface OrdersHandler {\n  create(ctx: sdk.Ctx, request: pb0.M): Promise<pb0.M>;\n  amend(ctx: sdk.Ctx, request: pb0.M): Promise<pb0.M>;\n}\n",
+        "export interface OrdersHandler {\n  create(ctx: sdk.Ctx, request: pb0.M): Promise<pb0.M | sdk.Declared<OrdersCreateError>>;\n  amend(ctx: sdk.Ctx, request: pb0.M): Promise<pb0.M | sdk.Declared<OrdersAmendError>>;\n}\n",
     );
     assert_declares(
         &stub,
@@ -349,6 +349,21 @@ service Orders {
         &stub,
         "  atLeastOnce: true,\n  keying: \"request\",\n  keyField: {\n    path: \"order_id\",\n    isEmpty: (request: pb0.M) => request.orderId === \"\",\n  },\n",
     );
+}
+
+#[test]
+fn a_key_field_is_read_through_the_property_protobuf_es_writes_for_it() {
+    for (field, emptiness) in [
+        ("orderID", "request.orderID === \"\""),
+        ("constructor", "request.constructor$ === \"\""),
+        ("foo_2bar", "request.foo2bar === \"\""),
+    ] {
+        let stub = stub_of(&format!(
+            "message M {{ string {field} = 1; }}\nservice Orders {{\n  rpc Create(M) returns (M) {{\n    option (ostrel.op) = {{ idempotency: {{key_field: \"{field}\"}} }};\n  }}\n}}\n"
+        ));
+
+        assert_declares(&stub, &format!("isEmpty: (request: pb0.M) => {emptiness},"));
+    }
 }
 
 #[test]
@@ -416,8 +431,8 @@ service Orders {
 }
 
 #[test]
-fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_left_alone_otherwise()
-{
+fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_marked_as_a_header_key_otherwise()
+ {
     let stub = stub_of(
         r"
 message M {}
@@ -429,8 +444,25 @@ service Orders {
     );
 
     assert_declares(&stub, "  atLeastOnce: true,\n  keying: \"generated\",\n");
-    assert_eq!(stub.matches("keying:").count(), 1);
+    assert_declares(&stub, "  keying: \"header\",\n");
+    assert_eq!(stub.matches("keying:").count(), 2);
     assert_eq!(stub.matches("atLeastOnce:").count(), 1);
+}
+
+#[test]
+fn an_op_that_takes_no_key_from_the_header_says_no_key_is_taken_from_it() {
+    let stub = stub_of(
+        r#"
+message M { string order_id = 1; }
+service Orders {
+  rpc Plain(M) returns (M);
+  rpc Fielded(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: "order_id"} }; }
+}
+"#,
+    );
+
+    assert_does_not_declare(&stub, "keying: \"header\"");
+    assert_does_not_declare(&stub, "keying: \"generated\"");
 }
 
 #[test]
@@ -524,7 +556,7 @@ service Feed {
     }
     assert_declares(
         &stub,
-        "  watch(ctx: sdk.Ctx, request: pb0.M, out: sdk.Sender<pb0.E>): Promise<void>;\n  sync(ctx: sdk.Ctx, items: sdk.Incoming<pb0.E>): Promise<pb0.M>;\n  chat(ctx: sdk.Ctx, items: sdk.Incoming<pb0.E>, out: sdk.Sender<pb0.E>): Promise<void>;\n",
+        "  watch(ctx: sdk.Ctx, request: pb0.M, out: sdk.Sender<pb0.E>): Promise<void | sdk.Declared<FeedWatchError>>;\n  sync(ctx: sdk.Ctx, items: sdk.Incoming<pb0.E>): Promise<pb0.M | sdk.Declared<FeedSyncError>>;\n  chat(ctx: sdk.Ctx, items: sdk.Incoming<pb0.E>, out: sdk.Sender<pb0.E>): Promise<void | sdk.Declared<FeedChatError>>;\n",
     );
     assert_declares(
         &stub,
