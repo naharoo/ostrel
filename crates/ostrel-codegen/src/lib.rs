@@ -22,5 +22,7 @@ pub mod service_generator;
 mod source;
 pub mod ts;
 
+pub use naming::NameError;
+
 #[cfg(test)]
 mod test_support;

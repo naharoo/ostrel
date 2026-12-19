@@ -16,6 +16,7 @@ use crate::parameters::{MessagesPath, RustStubParameters};
 use crate::generated::{GeneratedFile, REQUIRED_RUNTIME};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RustStubError {
     #[error("`{first}` and `{second}` both generate the Rust item `{name}`")]
     ClashingItems {
@@ -158,7 +159,8 @@ pub fn generate(
 
 /// The stub of `contract` with its canonical descriptor set in the same text, for a build script that
 /// appends it to the module `prost` wrote for the package's messages.
-pub fn generate_inline(
+#[cfg(feature = "prost-build")]
+pub(crate) fn generate_inline(
     contract: &Contract,
     messages: &MessagesPath,
 ) -> Result<String, RustStubError> {
@@ -310,12 +312,14 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Placement {
     OwnFile,
+    #[cfg(feature = "prost-build")]
     Inline,
 }
 
 fn stub_source_with(contract: &Contract, messages: &MessagesPath, placement: Placement) -> String {
     let descriptor = match placement {
         Placement::OwnFile => vec![format!("include!({:?});", descriptor_file(contract))],
+        #[cfg(feature = "prost-build")]
         Placement::Inline => descriptor_body(contract),
     };
     let mut blocks = vec![

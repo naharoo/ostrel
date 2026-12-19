@@ -1,6 +1,5 @@
 use std::fs;
 
-use prost::Message as _;
 use prost_build::{Comments, Service as ProstService};
 use prost_types::{FileDescriptorSet, ServiceOptions};
 
@@ -219,9 +218,12 @@ fn a_stub_is_the_same_text_whether_or_not_the_build_compiles_other_packages() {
 }
 
 #[test]
-fn a_message_named_like_an_item_of_the_stub_is_a_compile_error_where_the_messages_share_its_module() {
+fn a_message_named_like_an_item_of_the_stub_is_a_compile_error_where_the_messages_share_its_module()
+{
     let mut generator = generator_of(
-        orders_descriptor_set("message Call {}\nmessage M {}\nservice Orders {\n  rpc Create(M) returns (M);\n}\n"),
+        orders_descriptor_set(
+            "message Call {}\nmessage M {}\nservice Orders {\n  rpc Create(M) returns (M);\n}\n",
+        ),
         "self",
     );
 

@@ -18,6 +18,7 @@ use crate::parameters::{Language, PythonStubParameters};
 use crate::source::Source;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PythonStubError {
     #[error(transparent)]
     Name(#[from] NameError),

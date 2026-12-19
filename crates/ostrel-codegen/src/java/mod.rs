@@ -19,6 +19,7 @@ use crate::parameters::{JavaStubParameters, Language};
 use crate::source::Source;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum JavaStubError {
     #[error(
         "the file `{file}` sets no `java_package` option, so the parameter `java_package` is required"

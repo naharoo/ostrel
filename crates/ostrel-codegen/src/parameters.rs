@@ -84,6 +84,7 @@ fn languages() -> String {
 pub struct MessagesPath(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum MessagesPathError {
     #[error("it is empty")]
     Empty,
@@ -154,6 +155,7 @@ impl RustStubParameters {
 pub struct JavaPackage(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum JavaPackageError {
     #[error("it is empty")]
     Empty,
@@ -246,6 +248,7 @@ impl TsStubParameters {
 pub struct PythonPackage(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PythonPackageError {
     #[error("it is empty")]
     Empty,
@@ -323,6 +326,7 @@ impl StubParameters {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ParameterError {
     #[error("the parameter `{parameter}` is required")]
     Missing { parameter: &'static str },

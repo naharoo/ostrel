@@ -5,11 +5,10 @@
 //! files as the bytes `protoc` sent and is read through descriptors that preserve them.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 
 use prost::Message as _;
 
-use prost_reflect::{DescriptorPool, DynamicMessage, FileDescriptor, ReflectMessage as _, Value};
+use prost_reflect::{DynamicMessage, ReflectMessage as _, Value};
 use prost_types::compiler::CodeGeneratorRequest;
 
 /// The files one invocation generates stubs for: their names, the parameter of the invocation, and the
@@ -65,44 +64,6 @@ impl Request {
     pub fn descriptor_set(&self) -> &[u8] {
         &self.descriptor_set
     }
-}
-
-/// The encoded `FileDescriptorSet` of `files` and everything they import, in the pool `descriptor_set`
-/// was decoded into: what `protoc` puts in a request for those files, whatever else the build compiled.
-pub(crate) fn closure_of(
-    pool: &DescriptorPool,
-    descriptor_set: &[u8],
-    files: &[String],
-) -> Result<Vec<u8>, prost::DecodeError> {
-    let mut closure = BTreeSet::new();
-    let mut pending: Vec<FileDescriptor> = files
-        .iter()
-        .filter_map(|file| pool.get_file_by_name(file))
-        .collect();
-    while let Some(file) = pending.pop() {
-        if closure.insert(file.name().to_owned()) {
-            pending.extend(file.dependencies());
-        }
-    }
-    let all = DynamicMessage::decode(
-        prost_types::FileDescriptorSet::default().descriptor(),
-        descriptor_set,
-    )?;
-    let kept = all
-        .get_field_by_name("file")
-        .and_then(|files| files.as_list().map(<[Value]>::to_vec))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|file| {
-            file.as_message()
-                .and_then(|file| file.get_field_by_name("name"))
-                .and_then(|name| name.as_str().map(|name| closure.contains(name)))
-                .unwrap_or(false)
-        })
-        .collect();
-    let mut set = DynamicMessage::new(prost_types::FileDescriptorSet::default().descriptor());
-    set.set_field_by_name("file", Value::List(kept));
-    Ok(set.encode_to_vec())
 }
 
 /// The request's files as one encoded `FileDescriptorSet`, with the options a named decoding drops.

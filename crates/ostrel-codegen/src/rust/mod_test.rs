@@ -828,6 +828,12 @@ service CallOptions {
     );
 }
 
+fn this_module_parameters() -> RustStubParameters {
+    "lang=rust,rust_messages_path=self"
+        .parse()
+        .expect("the parameters parse")
+}
+
 const MESSAGE_NAMED_LIKE_A_STUB_ITEM: &str = r"
 message Call {}
 message M {}
@@ -839,9 +845,7 @@ service Orders {
 #[test]
 fn a_message_named_like_an_item_of_the_stub_is_refused_where_the_messages_share_its_module() {
     let contract = orders_contract(MESSAGE_NAMED_LIKE_A_STUB_ITEM);
-    let parameters: RustStubParameters = "lang=rust,rust_messages_path=self"
-        .parse()
-        .expect("the parameters parse");
+    let parameters = this_module_parameters();
 
     assert_eq!(
         generate(&contract, &parameters).expect_err("the clash is refused"),
@@ -853,7 +857,8 @@ fn a_message_named_like_an_item_of_the_stub_is_refused_where_the_messages_share_
 }
 
 #[test]
-fn a_message_named_like_an_item_of_the_stub_is_no_clash_where_the_messages_are_in_a_module_of_their_own() {
+fn a_message_named_like_an_item_of_the_stub_is_no_clash_where_the_messages_are_in_a_module_of_their_own()
+ {
     let contract = orders_contract(MESSAGE_NAMED_LIKE_A_STUB_ITEM);
 
     assert!(generate(&contract, &rust_parameters()).is_ok());
@@ -870,15 +875,19 @@ service Orders {
 }
 ",
     );
-    let parameters: RustStubParameters = "lang=rust,rust_messages_path=self"
-        .parse()
-        .expect("the parameters parse");
+    let parameters = this_module_parameters();
     let files = generate(&contract, &parameters).expect("the contract generates");
     let stub = files.first().expect("a stub").content();
 
     assert!(!stub.contains("self::"), "{stub}");
-    assert_declares(stub, "pub fn create(&self, request: M) -> OrdersCreateCall {");
-    assert_declares(stub, "Output = Result<quote::Line, CallError<OrdersCreateError>>");
+    assert_declares(
+        stub,
+        "pub fn create(&self, request: M) -> OrdersCreateCall {",
+    );
+    assert_declares(
+        stub,
+        "Output = Result<quote::Line, CallError<OrdersCreateError>>",
+    );
 }
 
 #[test]
@@ -894,8 +903,7 @@ service Orders {
     );
 
     assert_eq!(
-        generate_inline(&contract, &MessagesPath::this_module())
-            .expect_err("the clash is refused"),
+        generate(&contract, &this_module_parameters()).expect_err("the clash is refused"),
         RustStubError::ClashingItems {
             name: "OrdersClient".to_owned(),
             first: "acme.orders.v1.OrdersClient".to_owned(),

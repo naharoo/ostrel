@@ -20,6 +20,7 @@ use crate::parameters::{Language, TsImportExtension, TsStubParameters};
 use crate::source::Source;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum TsStubError {
     #[error(transparent)]
     Name(#[from] NameError),

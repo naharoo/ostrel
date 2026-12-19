@@ -12,6 +12,7 @@ use crate::contract::MessageType;
 use crate::parameters::Language;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum NameError {
     #[error(
         "`{first}` and `{second}` both generate the {} item `{name}`",
