@@ -1,6 +1,6 @@
 # 0652. A group whose registrations cannot take a backlog claims it again without end
 
-- Status: Accepted. Amended by [0703](0703-an-unfinished-claim-that-goes-on-from-the-wake-of-an-unfinished-claim-wakes-no-one.md)
+- Status: Accepted. Amended by [0703](0703-an-unfinished-claim-that-goes-on-from-the-wake-of-an-unfinished-claim-wakes-no-one.md) and [0821](0821-the-claim-herd-of-a-group-that-cannot-take-its-backlog-ends-and-the-structural-fix-the-row-asked-for-is-not-built.md)
 - Date: 2026-12-18
 
 ## Context

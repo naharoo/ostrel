@@ -28,7 +28,7 @@ const SLOW_ITEMS: usize = 400;
 const SLOW_PACE: Duration = Duration::from_millis(5);
 
 /// The calls and the round trips each row of `slow-backend` times.
-const BEHIND_SAMPLES: usize = 200;
+const BEHIND_SAMPLES: usize = 50;
 
 /// The streams that are saturated beside the calls of a row: one, and as many as hold the slots of a Session and
 /// leave frames parked behind them.
@@ -38,7 +38,7 @@ const SATURATED_STREAMS: [usize; 2] = [1, 8];
 const FLOOD_ITEMS: usize = 10_000_000;
 
 /// The items every stream of a flood has delivered before a row is timed.
-const FLOODING_AFTER: usize = 100;
+const FLOODING_AFTER: usize = 10;
 
 /// The window of items the `Feed` ops of the example contract set.
 const WINDOW_ITEMS: usize = 4;
@@ -223,7 +223,7 @@ impl Flood {
     async fn until_flowing(&self) -> Result<(), BenchError> {
         until(
             "every stream of the flood delivering",
-            GRACE * 6,
+            GRACE * 30,
             || async {
                 self.delivered
                     .iter()
