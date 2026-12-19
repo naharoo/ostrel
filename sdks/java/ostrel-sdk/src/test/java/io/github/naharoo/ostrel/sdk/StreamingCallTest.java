@@ -60,6 +60,38 @@ class StreamingCallTest {
     return assertThrows(SendException.class, () -> call.send(bytes(item)));
   }
 
+  /**
+   * The node grants {@code items} and {@code bytes}, and the call is read to have counted them
+   * before anything waits on them: a grant that never reached the call fails here, naming it, where
+   * a sender waiting for it would wait out its bound.
+   */
+  private static void grant(
+      ScriptedConversation script, StreamingCall call, int items, long bytes) {
+    StreamingCall.Granted before = call.granted();
+    script.push(Frames.credits(items, bytes));
+    script.awaitReaderWaiting();
+    StreamingCall.Granted after = call.granted();
+    assertEquals(
+        before.items() + items,
+        after.items(),
+        "the credit of " + items + " items the node granted never reached the call");
+    assertEquals(
+        before.bytes() + bytes,
+        after.bytes(),
+        "the credit of " + bytes + " bytes the node granted never reached the call");
+  }
+
+  @Test
+  void aGrantIsCountedOnTopOfTheOneAcceptedNamedAsSoonAsItIsRead() {
+    ScriptedConversation script = StreamingFixture.accepting(1, 10);
+    StreamingCall call = stream(Pattern.CHANNEL, script);
+    assertEquals(new StreamingCall.Granted(1, 10), call.granted());
+
+    grant(script, call, 2, 5);
+
+    assertEquals(new StreamingCall.Granted(3, 15), call.granted());
+  }
+
   private StreamingCall stream(Pattern pattern, ScriptedConversation script) {
     return fixture.open(pattern, script, StreamingFixture.opening());
   }
@@ -284,7 +316,7 @@ class StreamingCallTest {
     Background.awaitParked(third);
 
     assertEquals(List.of(item(1, "a"), item(2, "b")), script.written());
-    script.push(Frames.credits(1, 10));
+    grant(script, call, 1, 10);
     Background.await(third);
     assertEquals(List.of(item(1, "a"), item(2, "b"), item(3, "c")), script.written());
   }
@@ -299,7 +331,7 @@ class StreamingCallTest {
     Background.awaitParked(third);
 
     assertEquals(List.of(item(2, "d")), script.written());
-    script.push(Frames.credits(1, 1));
+    grant(script, call, 1, 1);
     Background.await(third);
     assertEquals(List.of(item(2, "d"), item(3, "e")), script.written());
   }
@@ -314,7 +346,7 @@ class StreamingCallTest {
     Background.awaitParked(second);
     assertEquals(List.of(item(1, "aaa")), script.written());
 
-    script.push(Frames.credits(0, 1));
+    grant(script, call, 0, 1);
     Background.await(second);
     assertEquals(List.of(item(1, "aaa"), item(2, "bbb")), script.written());
   }
@@ -329,7 +361,7 @@ class StreamingCallTest {
     Background.awaitParked(second);
     assertEquals(List.of(item(1, "a")), script.written());
 
-    script.push(Frames.credits(1, 0));
+    grant(script, call, 1, 0);
     Background.await(second);
     assertEquals(List.of(item(1, "a"), item(2, "b")), script.written());
   }
@@ -378,7 +410,7 @@ class StreamingCallTest {
     Background.awaitParked(sending);
 
     assertEquals(List.of(), script.written());
-    script.push(Frames.credits(0, 3));
+    grant(script, call, 0, 3);
     Background.await(sending);
     assertEquals(List.of(item(1, "abc")), script.written());
   }
@@ -640,7 +672,7 @@ class StreamingCallTest {
   void aGrantThatArrivesBeforeAnySenderWaitsIsKeptForTheNextOne() {
     ScriptedConversation script = StreamingFixture.accepting(0, 0);
     StreamingCall call = stream(Pattern.STREAM_REQUEST, script);
-    script.push(Frames.credits(1, 1));
+    grant(script, call, 1, 1);
     script.awaitReaderWaiting();
 
     call.send(bytes("a"));
