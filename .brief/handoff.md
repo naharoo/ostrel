@@ -73,8 +73,26 @@ Rust, declare and test the divergence.
   out why the control exits 1 before any sweep with it counts. The clean stage-4/stage-2 re-run has NOT been done.
   Only the old-harness run (64 and 66 entries, 0 survivors, no INDETERMINATE possible) exists, and it is not clean.
 
+## Green run of the responder tree (helper's gate, read from its raw shell output)
+On wp/m9f-responder with the green propagation.py and the stage-5 drafts: 17 failed, 1229 passed in 213 s. NOT green.
+- 1 propagation test still fails: test_the_thirty_two_are_pieces_and_empty_ones_count_before_they_are_skipped.
+- 10 in test_responder_serve.py and 6 in test_responder_session.py (stage-5 drafts, first time they ran).
+- ruff: 35 errors (unused noqa SLF001, E501, F401, S105, A001). mypy: 17 errors in 5 files. Coverage 98% total, but
+  session.py 83%, serve.py 89%, ready.py 93%, serve_error.py 96%; the gate needs 100% per file.
+- The job also ran `ruff format` in the tree, so the tree changed; all of it is committed as 2646b42f8 (wip, not green).
+- That helper log is tail/grep-filtered at capture. The unfiltered rerun is `T/opencode/m9f-prop-green-raw.log`
+  (started by me on the committed tree; it may have started while the helper's job was still rewriting files, so
+  read it knowing the first minutes may be a mixed tree). It was still running when this was written.
+
+## Why the park claim was wrong
+I checked with `ps aux | grep` and `docker ps` and both were empty at that moment. But the responder helper's SESSION
+was live and launched a new job after my check (ps cannot see an agent that is idle but able to start work). I also
+only killed the cargo-run.sh wrapper, not its container, so the container finished and wrote its log anyway. The
+helper is now told to stop and replied "stopped". Rule for next time: stop agents first, then kill the container
+(`docker kill`), then check ps/docker ps and quote them.
+
 ## Running state at park
-Nothing is running: no watcher, queued job or container of 9f or its helpers (checked with `ps` and `docker ps`).
-All five 9f worktrees are clean: m9f `7c6b4c1ed` plus this note, m9f-responder `e14968572` plus a wip commit of the green propagation.py (unrun; its gate job was killed at park), m9f-sweep4 `659296c36`
-(detached), m9f-streams `e55d49008`, m9f-testkit `bc45075e9`. Other packages' jobs were left alone.
-The responder helper session `ses_d7094fcafffelbAVk4vHEKJYwO` is idle; resume it, with this note, to continue.
+One job of 9f is running on purpose: my raw gate rerun (`cargo-run.sh m9f-responder 1500`, container
+`ostrel-build-m9f-responder-34404`). It only reads the tree. Everything else is stopped; the helper session is idle.
+Worktrees: m9f (this note's commit), m9f-responder `2646b42f8` (wip, not green), m9f-sweep4 `659296c36` (detached),
+m9f-streams `e55d49008`, m9f-testkit `bc45075e9`. Other packages' jobs were left alone.
