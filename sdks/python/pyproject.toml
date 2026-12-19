@@ -16,13 +16,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-testkit = ["testcontainers>=4.9"]
+testkit = ["testcontainers>=4.13,<5"]
 dev = [
     "coverage==7.18.0",
     "mypy==2.5.0",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
     "ruff==0.17.8",
+    "testcontainers==4.15.0",
     "types-protobuf>=5.28",
 ]
 
@@ -32,7 +33,8 @@ packages = ["src/ostrel"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-addopts = ["--strict-markers", "--strict-config", "-ra"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not example"]
+markers = ["example: an example test of a test kit, which runs against a real node"]
 xfail_strict = true
 filterwarnings = ["error"]
 
@@ -51,6 +53,10 @@ strict = true
 files = ["src", "tests", "conformance"]
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+
+[[tool.mypy.overrides]]
+module = ["docker", "docker.*"]
+ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = ["ostrel.gateway.*", "ostrel.options_pb2"]
