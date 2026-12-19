@@ -1,0 +1,355 @@
+"""`serve`: the builder of a responder, and the loop that keeps it connected."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import weakref
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from ostrel import waits
+from ostrel.gateway_rpcs import OpenedSession, RpcFailed
+from ostrel.outcome import RpcCode
+from ostrel.responder.ended import (
+    EndedBroken,
+    EndedDrained,
+    EndedFailed,
+    EndedGoAway,
+    Rpc,
+)
+from ostrel.responder.ready import Ready
+from ostrel.responder.registration import Draft, RegistrationError
+from ostrel.responder.registrations import Registrations
+from ostrel.responder.serve_error import ServeError
+from ostrel.responder.session import Responder, Shutdown
+from ostrel.timing import Elapsed, Moment
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Iterable
+
+    from ostrel.bounds import Bounds
+    from ostrel.gateway_rpcs import Gateway
+    from ostrel.responder.handlers import Handlers
+    from ostrel.responder.ready import ReadySender
+    from ostrel.timing import Time
+
+RENEWED_TOKEN_HELD = 60.0
+"""How long a Session that opened with a renewed token must stay open for the node to be taken to
+accept that token, in seconds: a Session that ends `UNAUTHENTICATED` sooner, after a renewal, ends
+the responder."""
+
+_LOG = logging.getLogger("ostrel.responder")
+
+
+def with_responder_labels(
+    responder: list[tuple[str, str]], own: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """The labels of one registration: those of the whole responder it does not name itself, then
+    its own."""
+    declared = {name for name, _value in own}
+    return [*[(name, value) for name, value in responder if name not in declared], *own]
+
+
+@dataclass
+class _Declared:
+    """One registration the program declared: the handlers it serves, and the settings that narrow
+    it."""
+
+    handlers: Handlers
+    draft: Draft = field(default_factory=Draft)
+
+
+class Serve:
+    """A responder that is built and not yet running: the handlers it serves, and the settings that
+    can only narrow what a node sends it. Nothing is checked until it runs, and nothing is sent
+    before it is.
+
+    A responder of several contracts declares one registration per contract with `and_serve`; they
+    are carried by one Session. The settings each narrow the registration declared last.
+    """
+
+    def __init__(self, gateway: Gateway, handlers: Handlers) -> None:
+        self._gateway = gateway
+        self._declared = [_Declared(handlers)]
+        self._responder_labels: list[tuple[str, str]] = []
+        self._ready: ReadySender | None = None
+        self._unrun: weakref.finalize[..., None] | None = None
+
+    def and_serve(self, handlers: Handlers) -> Serve:
+        """Declares one more registration, of the handlers of another contract, which the settings
+        that follow narrow instead of the one before. It needs a group and a capacity of its own,
+        and shares the one Session of the others."""
+        self._declared.append(_Declared(handlers))
+        return self
+
+    def _draft(self) -> Draft:
+        return self._declared[-1].draft
+
+    def group(self, group: str) -> Serve:
+        """The group the responder serves in."""
+        self._draft().group = group
+        return self
+
+    def only(self, ops: Iterable[str]) -> Serve:
+        """Serves only these ops of the handlers, instead of all of them."""
+        self._draft().only = list(ops)
+        return self
+
+    def capacity(self, capacity: int) -> Serve:
+        """How many invocations the responder takes on at once."""
+        self._draft().capacity = capacity
+        return self
+
+    def drain_timeout(self, seconds: float) -> Serve:
+        """How long a responder that shuts down waits for its handlers before it stops them."""
+        self._draft().drain_timeout = seconds
+        return self
+
+    def label(self, name: str, value: str) -> Serve:
+        """One label the registration declared last carries, such as its `zone`. It is in the
+        `Register` of that registration alone."""
+        self._draft().labels.append((name, value))
+        return self
+
+    def responder_label(self, name: str, value: str) -> Serve:
+        """One label every registration of the responder carries: a registration that declares the
+        same name itself keeps its own value."""
+        self._responder_labels.append((name, value))
+        return self
+
+    def ready(self) -> Ready:
+        """A signal that completes once the node accepted every registration of the responder,
+        which a program awaits before it relies on being served. It is the signal of the responder
+        that runs: asking again replaces the one given before, which then fails as a responder
+        that never ran does."""
+        if self._ready is not None:
+            self._ready.send(ServeError.stopped_before_ready())
+        if self._unrun is not None:
+            self._unrun.detach()
+        ready = Ready()
+        self._ready = ready.sender()
+        self._unrun = weakref.finalize(self, self._ready.send, ServeError.stopped_before_ready())
+        return ready
+
+    async def run(self) -> None:
+        """Serves until a failure no other node would answer differently ends the responder."""
+        await self.run_until(_never())
+
+    async def run_until(self, shutdown: Awaitable[None]) -> None:
+        """Serves until `shutdown` completes, then drains: the responder takes no more invocations,
+        waits up to its drain timeout for its handlers, gives up its registration and closes the
+        session.
+
+        A responder that lost its session keeps reconnecting, with the backoff of the sdk, and
+        resumes where it was.
+        """
+        if self._unrun is not None:
+            self._unrun.detach()
+        ready, self._ready = self._ready, None
+        try:
+            registrations = self._registrations()
+        except ServeError as error:
+            if ready is not None:
+                ready.send(error)
+            raise
+        gateway = self._gateway
+        stop = Shutdown(shutdown, registrations.longest_drain_timeout(), gateway.time)
+        responder = Responder(gateway, registrations, ready)
+        try:
+            await drive(gateway, responder, stop)
+        except ServeError as error:
+            responder.not_ready(error)
+            raise
+        finally:
+            stop.cancel()
+        responder.not_ready(None)
+
+    def _registrations(self) -> Registrations:
+        declared = []
+        for each in self._declared:
+            draft = Draft(
+                group=each.draft.group,
+                only=each.draft.only,
+                capacity=each.draft.capacity,
+                drain_timeout=each.draft.drain_timeout,
+                labels=with_responder_labels(self._responder_labels, each.draft.labels),
+            )
+            declared.append((draft, each.handlers))
+        try:
+            return Registrations.of(declared)
+        except RegistrationError as error:
+            raise ServeError.registration(error) from error
+
+
+async def _never() -> None:
+    await asyncio.get_running_loop().create_future()
+
+
+def session_open_bound(unanswered: int, bounds: Bounds) -> float:
+    """How long one attempt to open a session may take after `unanswered` attempts in a row that no
+    node answered.
+
+    A connection nobody answers never recovers by waiting, and a responder without a session
+    serves nothing, so the first attempt is given up early; each one after it waits twice as long,
+    up to the bound of an attempt on a call, so that a link that is only slow is eventually given
+    the time it needs.
+    """
+    return min(bounds.session_open_start * 2 ** min(unanswered, 64), bounds.session_open_cap)
+
+
+def drained_of_everything(shutdown: Shutdown, responder: Responder) -> bool:
+    """Whether a responder that shut down has no attempt left to wait for, so that nothing is
+    gained by waiting to reconnect."""
+    return shutdown.requested_at is not None and not responder.has_attempts()
+
+
+def transient(failed: RpcFailed) -> None:
+    """Passes a session that could not be opened that is worth opening again, which only what no
+    other attempt would change is not."""
+    if failed.refusal is not None:
+        code, message = failed.refusal
+        if not code.is_transient:
+            raise ServeError.refused(code, message)
+        _LOG.info("the node refused the session %s: %s", code.debug_name, message)
+    elif failed.token_error is not None:
+        if not failed.token_error.is_transient():
+            raise ServeError.no_token(failed.token_error)
+        _LOG.info("the responder has no access token yet: %s", failed.token_error)
+    elif failed.violation is not None:
+        raise ServeError.refused(RpcCode.INTERNAL, str(failed.violation))
+    elif failed.unwritten is not None:
+        _LOG.info("no node received the opening of the session: %s", failed.unwritten)
+    else:
+        _LOG.info("no node answered the opening of the session within the bound of an attempt")
+
+
+async def _opened(
+    gateway: Gateway, hello: object, unanswered: int
+) -> OpenedSession | RpcFailed | None:
+    """The session, why it could not be opened, or none for a node that never answered."""
+    try:
+        await gateway.hold_token()
+    except RpcFailed as failed:
+        return failed
+    bound = session_open_bound(unanswered, gateway.bounds)
+    try:
+        return await gateway.time.timeout(
+            waits.SESSION_OPEN, bound, gateway.session(hello, bound)  # type: ignore[arg-type]
+        )
+    except Elapsed:
+        return None
+    except RpcFailed as failed:
+        return failed
+
+
+async def _race_open(
+    gateway: Gateway, shutdown: Shutdown, hello: object, unanswered: int, deadline: Moment | None
+) -> tuple[OpenedSession | RpcFailed | None] | None:
+    """What opening the session came to, or none when a shutdown or the end of the time a
+    responder that shut down waits came first."""
+    time = gateway.time
+    opening = asyncio.ensure_future(_opened(gateway, hello, unanswered))
+    parts: list[asyncio.Future[object]] = [
+        opening,
+        asyncio.ensure_future(shutdown.requested()),
+    ]
+    if deadline is not None:
+        parts.append(asyncio.ensure_future(time.sleep_until(waits.RECONNECT_DEADLINE, deadline)))
+    try:
+        await asyncio.wait(parts, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        losers = [part for part in parts if not part.done()]
+        for loser in losers:
+            loser.cancel()
+        if losers:
+            await asyncio.wait(losers)
+    if opening.done() and not opening.cancelled():
+        return (opening.result(),)
+    return None
+
+
+async def drive(gateway: Gateway, responder: Responder, shutdown: Shutdown) -> None:
+    failures = 0
+    unanswered = 0
+    renewed = False
+    time = gateway.time
+    while True:
+        deadline = shutdown.deadline()
+        if deadline is not None and (not responder.has_attempts() or time.now() >= deadline):
+            return
+        opening = responder.opening()
+        raced = await _race_open(gateway, shutdown, opening.hello, unanswered, deadline)
+        if raced is None:
+            continue
+        (opened,) = raced
+        if opened is None:
+            _LOG.info(
+                "no node answered the session; the responder opens it again on a new connection"
+            )
+            unanswered += 1
+            await backoff(gateway, failures := failures + 1, shutdown)
+            continue
+        unanswered = 0
+        session_opened = time.now()
+        if isinstance(opened, RpcFailed):
+            transient(opened)
+            failures += 1
+            await backoff(gateway, failures, shutdown)
+            continue
+        ended = await responder.serve_session(
+            opened.stream, resuming=opening.resuming, shutdown=shutdown
+        )
+        if isinstance(ended, EndedDrained):
+            return
+        if isinstance(ended, EndedFailed):
+            raise ended.error
+        if isinstance(ended, EndedGoAway):
+            failures = 0
+            if not drained_of_everything(shutdown, responder):
+                await pause(time, ended.wait, shutdown)
+            continue
+        assert isinstance(ended, EndedBroken)  # noqa: S101
+        if responder.was_registered():
+            failures = 0
+        _LOG.info("the responder reconnects: %s", ended.broken)
+        if time.now() - session_opened >= RENEWED_TOKEN_HELD:
+            renewed = False
+        broken = ended.broken
+        if isinstance(broken, Rpc):
+            if broken.code is RpcCode.UNAUTHENTICATED:
+                if renewed:
+                    raise ServeError.refused(broken.code, broken.message)
+                renewed = True
+                gateway.renew_token()
+            elif not broken.code.is_transient:
+                raise ServeError.refused(broken.code, broken.message)
+        if not drained_of_everything(shutdown, responder):
+            failures += 1
+            await backoff(gateway, failures, shutdown)
+
+
+async def backoff(gateway: Gateway, failures: int, shutdown: Shutdown) -> None:
+    """Waits the window the backoff draws for one more consecutive failure."""
+    await pause(gateway.time, gateway.backoff.after(failures), shutdown)
+
+
+async def pause(time: Time, wait: float, shutdown: Shutdown) -> None:
+    """Waits, until a shutdown is requested if that comes first, and never past the moment a
+    responder that shut down stops waiting for its handlers."""
+    until = Moment(time.now() + wait)
+    deadline = shutdown.deadline()
+    if deadline is not None:
+        until = min(until, deadline)
+    parts: list[asyncio.Future[None]] = [
+        asyncio.ensure_future(time.sleep_until(waits.RECONNECT_BACKOFF, until)),
+        asyncio.ensure_future(shutdown.requested()),
+    ]
+    try:
+        await asyncio.wait(parts, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        losers = [part for part in parts if not part.done()]
+        for loser in losers:
+            loser.cancel()
+        if losers:
+            await asyncio.wait(losers)
