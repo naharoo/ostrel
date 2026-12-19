@@ -16,13 +16,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-testkit = ["testcontainers>=4.9"]
+testkit = ["testcontainers>=4.13,<5"]
 dev = [
     "coverage==7.18.0",
     "mypy==2.5.0",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
     "ruff==0.17.8",
+    "testcontainers==4.15.0",
     "types-protobuf>=5.28",
 ]
 
