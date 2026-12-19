@@ -10,12 +10,14 @@ publish.workspace = true
 heck = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
 prost = { workspace = true }
+prost-build = { workspace = true }
 prost-reflect = { workspace = true }
 prost-types = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 protox = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

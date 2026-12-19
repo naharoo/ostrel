@@ -94,6 +94,11 @@ pub enum MessagesPathError {
 }
 
 impl MessagesPath {
+    /// The module the stub is itself written into, as when `prost` generates the messages beside it.
+    pub fn this_module() -> Self {
+        Self("self".to_owned())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

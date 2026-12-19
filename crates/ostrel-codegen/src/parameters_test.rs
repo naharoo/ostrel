@@ -616,3 +616,12 @@ fn every_package_error_says_what_to_change() {
         "its segment `1a` is no Python identifier"
     );
 }
+
+#[test]
+fn the_module_a_stub_is_appended_to_reaches_its_messages_through_self() {
+    assert_eq!(MessagesPath::this_module().as_str(), "self");
+    assert_eq!(
+        "self".parse::<MessagesPath>().expect("self is a path"),
+        MessagesPath::this_module()
+    );
+}

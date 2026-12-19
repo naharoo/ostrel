@@ -2811,9 +2811,11 @@ dependencies = [
  "heck",
  "ostrel-proto",
  "prost",
+ "prost-build",
  "prost-reflect",
  "prost-types",
  "protox",
+ "tempfile",
  "thiserror",
 ]
 
