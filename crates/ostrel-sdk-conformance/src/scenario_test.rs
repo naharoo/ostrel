@@ -290,7 +290,20 @@ fn an_absence_names_an_rpc_or_a_stream_and_not_both_or_neither() {
 #[test]
 fn only_a_unary_rpc_or_a_token_request_is_accepted_with_a_request_to_match() {
     let problem = problem_of("  - accept: {rpc: Invoke, as: s1, request: {}}\n");
-    assert!(matches!(problem, Problem::Misplaced { step: 1, .. }), "{problem}");
+    assert!(
+        matches!(problem, Problem::Misplaced { step: 1, .. }),
+        "{problem}"
+    );
     loaded("  - accept: {rpc: Cancel, as: x1, request: {call_id: $id}}\n").unwrap();
     loaded("  - accept: {rpc: Token, as: t1, request: {form: {}}}\n").unwrap();
+}
+
+#[test]
+fn an_until_may_wait_for_the_node_to_have_seen_a_number_of_exchanges() {
+    loaded("  - until: {exchanges: 2}\n").unwrap();
+    let problem = problem_of("  - until: {}\n");
+    assert!(
+        matches!(problem, Problem::Misplaced { step: 1, .. }),
+        "{problem}"
+    );
 }

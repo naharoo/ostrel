@@ -82,6 +82,11 @@ impl RawClient {
         })
     }
 
+    /// Closes the connection at once, which streams still open on it see as the end of their connection.
+    pub fn close(self) {
+        self.driver.abort();
+    }
+
     /// Ends when the connection does, with why it ended.
     pub async fn closed(self) -> Result<(), h2::Error> {
         match self.driver.await {

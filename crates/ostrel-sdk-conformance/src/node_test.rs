@@ -442,3 +442,80 @@ async fn what_nobody_accepted_or_read_is_what_the_node_reports_as_unconsumed() {
     let unclaimed: Vec<_> = node.unclaimed().iter().map(|e| e.rpc()).collect();
     assert_eq!(unclaimed, vec![Rpc::GetCall]);
 }
+
+#[tokio::test]
+async fn what_a_client_ends_after_the_node_is_closing_is_not_recorded() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", false).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    assert_eq!(
+        within("the message", exchange.next()).await,
+        Incoming::Message(Bytes::from_static(b"hello"))
+    );
+    node.closing();
+
+    stream.reset(h2::Reason::CANCEL);
+    client.close();
+
+    within("the end of the run", node.until_quiet()).await;
+    assert_eq!(exchange.unread(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_frame_that_arrived_is_still_there_once_its_connection_is_gone_and_the_node_is_quiet() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"last words", false).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    within("the frame to arrive", exchange.until_unread(1)).await;
+    node.closing();
+
+    node.hang_up(exchange.connection()).unwrap();
+
+    within("the end of the run", node.until_quiet()).await;
+    assert_eq!(
+        exchange.unread(),
+        vec![Incoming::Message(Bytes::from_static(b"last words"))]
+    );
+}
+
+#[tokio::test]
+async fn an_exchange_answered_after_its_request_ended_does_not_keep_the_node_from_being_quiet() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Cancel, &[]).await.unwrap();
+    stream.send_message(b"request", true).unwrap();
+    let exchange = within("the cancel", node.accept(Rpc::Cancel)).await;
+    within("the request", exchange.next()).await;
+    exchange.send(b"answer").await.unwrap();
+    exchange.finish(&GrpcStatus::new(0, "")).unwrap();
+    node.closing();
+
+    client.close();
+
+    within("the end of the run", node.until_quiet()).await;
+    drop(stream);
+}
+
+#[tokio::test]
+async fn the_end_the_node_gives_a_connection_is_not_recorded_as_a_reset_by_the_client() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", false).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    within("the frame", exchange.until_unread(1)).await;
+
+    node.go_away(
+        exchange.connection(),
+        GoAway::Abrupt(h2::Reason::ENHANCE_YOUR_CALM),
+    )
+    .unwrap();
+    drop(within("the end of the connection", client.closed()).await);
+
+    within("the end of the run", node.until_quiet()).await;
+    assert_eq!(
+        exchange.unread(),
+        vec![Incoming::Message(Bytes::from_static(b"hello"))]
+    );
+    drop(stream);
+}

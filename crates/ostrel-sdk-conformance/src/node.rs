@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::{Future, poll_fn};
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
@@ -118,6 +119,8 @@ pub struct Exchange {
     outbound: Mutex<Outbound>,
     outbound_changed: Notify,
     finished: Mutex<bool>,
+    closing: Arc<AtomicBool>,
+    severed: Arc<AtomicBool>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -130,6 +133,8 @@ impl Exchange {
         connection: u64,
         headers: BTreeMap<String, String>,
         outbound: Outbound,
+        closing: Arc<AtomicBool>,
+        severed: Arc<AtomicBool>,
     ) -> Self {
         Self {
             rpc,
@@ -140,6 +145,8 @@ impl Exchange {
             outbound: Mutex::new(outbound),
             outbound_changed: Notify::new(),
             finished: Mutex::new(false),
+            closing,
+            severed,
         }
     }
 
@@ -165,6 +172,11 @@ impl Exchange {
     }
 
     fn push(&self, incoming: Incoming) {
+        let is_an_end = matches!(incoming, Incoming::Reset(_) | Incoming::HalfClose);
+        if is_an_end && (self.closing.load(Ordering::SeqCst) || self.severed.load(Ordering::SeqCst))
+        {
+            return;
+        }
         if matches!(incoming, Incoming::Reset(_)) && *locked(&self.finished) {
             return;
         }
@@ -348,9 +360,11 @@ struct State {
     control: HashMap<u64, mpsc::UnboundedSender<Control>>,
     pending: BTreeMap<Rpc, VecDeque<Arc<Exchange>>>,
     strays: Vec<String>,
+    readers: u64,
 }
 
 struct Shared {
+    closing: Arc<AtomicBool>,
     state: Mutex<State>,
     changed: Notify,
     tasks: Mutex<Vec<AbortHandle>>,
@@ -428,7 +442,9 @@ impl Node {
                     control: HashMap::new(),
                     pending: BTreeMap::new(),
                     strays: Vec::new(),
+                    readers: 0,
                 }),
+                closing: Arc::new(AtomicBool::new(false)),
                 changed: Notify::new(),
                 tasks: Mutex::new(Vec::new()),
             }),
@@ -504,6 +520,18 @@ impl Node {
             .collect()
     }
 
+    /// From now on a client's half-close or reset is not recorded: the run is over and its clients are closing.
+    pub fn closing(&self) {
+        self.shared.closing.store(true, Ordering::SeqCst);
+    }
+
+    /// Completes once every connection is closed and everything its clients wrote is in the exchanges.
+    pub async fn until_quiet(&self) {
+        self.shared
+            .wait(|state| (state.counters.live == 0 && state.readers == 0).then_some(()))
+            .await;
+    }
+
     /// The paths a client opened that the node does not serve.
     pub fn strays(&self) -> Vec<String> {
         locked(&self.shared.state).strays.clone()
@@ -545,19 +573,26 @@ async fn serving_connection(
     id: u64,
     mut control: mpsc::UnboundedReceiver<Control>,
 ) {
+    let severed = Arc::new(AtomicBool::new(false));
     let Ok(mut connection) = server::handshake(tcp).await else {
         return;
     };
     loop {
         tokio::select! {
             accepted = connection.accept() => match accepted {
-                Some(Ok((request, respond))) => open_exchange(shared, id, request, respond),
+                Some(Ok((request, respond))) => open_exchange(shared, id, &severed, request, respond),
                 Some(Err(_)) | None => return,
             },
             command = control.recv() => match command {
                 Some(Control::GoAway(GoAway::Graceful)) => connection.graceful_shutdown(),
-                Some(Control::GoAway(GoAway::Abrupt(reason))) => connection.abrupt_shutdown(reason),
-                Some(Control::HangUp) | None => return,
+                Some(Control::GoAway(GoAway::Abrupt(reason))) => {
+                    severed.store(true, Ordering::SeqCst);
+                    connection.abrupt_shutdown(reason);
+                }
+                Some(Control::HangUp) | None => {
+                    severed.store(true, Ordering::SeqCst);
+                    return;
+                }
             },
         }
     }
@@ -580,6 +615,7 @@ fn flatten(headers: &HeaderMap) -> BTreeMap<String, String> {
 fn open_exchange(
     shared: &Arc<Shared>,
     connection: u64,
+    severed: &Arc<AtomicBool>,
     request: Request<RecvStream>,
     mut respond: SendResponse<Bytes>,
 ) {
@@ -604,9 +640,16 @@ fn open_exchange(
             respond: Some(respond),
             stream: None,
         },
+        Arc::clone(&shared.closing),
+        Arc::clone(severed),
     ));
     shared.register(&exchange);
-    shared.spawn(reading_request(exchange, body));
+    shared.update(|state| state.readers += 1);
+    let reading = Arc::clone(shared);
+    shared.spawn(async move {
+        reading_request(exchange, body).await;
+        reading.update(|state| state.readers -= 1);
+    });
 }
 
 async fn reading_request(exchange: Arc<Exchange>, mut body: RecvStream) {
@@ -614,14 +657,22 @@ async fn reading_request(exchange: Arc<Exchange>, mut body: RecvStream) {
     let mut ended = false;
     let mut watching_reset = true;
     loop {
+        let outbound_changed = exchange.outbound_changed.notified();
+        tokio::pin!(outbound_changed);
+        outbound_changed.as_mut().enable();
+        if ended && *locked(&exchange.finished) {
+            return;
+        }
         tokio::select! {
             biased;
-            reset = poll_fn(|cx| exchange.poll_reset(cx)), if watching_reset => match reset {
-                Ok(reason) => {
-                    exchange.push(Incoming::Reset(Some(reason)));
+            reset = poll_fn(|cx| exchange.poll_reset(cx)), if watching_reset => if let Ok(reason) = reset {
+                exchange.push(Incoming::Reset(Some(reason)));
+                return;
+            } else {
+                watching_reset = false;
+                if ended {
                     return;
                 }
-                Err(_) => watching_reset = false,
             },
             data = body.data(), if !ended => match data {
                 Some(Ok(chunk)) => {
@@ -651,9 +702,12 @@ async fn reading_request(exchange: Arc<Exchange>, mut body: RecvStream) {
                     if exchange.rpc.is_streaming() {
                         exchange.push(Incoming::HalfClose);
                     }
+                    if !watching_reset {
+                        return;
+                    }
                 }
             },
-            () = exchange.outbound_changed.notified() => {}
+            () = &mut outbound_changed => {}
         }
     }
 }
@@ -683,6 +737,8 @@ async fn serving_tokens(shared: &Arc<Shared>, mut tcp: TcpStream, connection: u6
             connection,
             request.headers,
             Outbound::Http(Some(reply)),
+            Arc::clone(&shared.closing),
+            Arc::default(),
         ));
         exchange.push(Incoming::Message(Bytes::from(token_body(
             exchange.header("content-type"),

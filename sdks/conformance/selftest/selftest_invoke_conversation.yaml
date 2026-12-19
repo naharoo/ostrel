@@ -21,7 +21,7 @@ steps:
   - expect: {from: s1, frame: {header: {op: $op, timeout: {$le: 60s}}}}
   - expect: {from: s1, end: half_close}
   - send: {to: s1, frame: {accepted: {call_id: c-1, keepalive_interval: 5s}}}
-  - send: {to: s1, frame: {final: {outcome: {code: OK, executed: YES}, payload: {$utf8: done}}}}
+  - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
   - finish: {stream: s1}
   - completes:
       command: c1

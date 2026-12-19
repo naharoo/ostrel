@@ -41,20 +41,29 @@ const STATUSES: [&str; 17] = [
 
 /// The HTTP/2 error code `name` stands for.
 pub fn reason_named(name: &str) -> Option<Reason> {
-    let _ = (name, REASONS);
-    None
+    REASONS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, reason)| *reason)
 }
 
 /// The name of an HTTP/2 error code, or its number for one the RFC does not define.
 pub fn reason_name(reason: Reason) -> String {
-    let _ = reason;
-    String::new()
+    REASONS
+        .iter()
+        .find(|(_, known)| *known == reason)
+        .map_or_else(
+            || u32::from(reason).to_string(),
+            |(name, _)| (*name).to_owned(),
+        )
 }
 
 /// The code of the gRPC status `name`.
 pub fn grpc_code(name: &str) -> Option<u32> {
-    let _ = (name, STATUSES);
-    None
+    STATUSES
+        .iter()
+        .position(|known| *known == name)
+        .and_then(|code| u32::try_from(code).ok())
 }
 
 #[cfg(test)]

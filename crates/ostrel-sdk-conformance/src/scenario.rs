@@ -208,6 +208,8 @@ pub struct Until {
     pub connections: Option<u64>,
     #[serde(default)]
     pub refused: Option<u64>,
+    #[serde(default)]
+    pub exchanges: Option<u64>,
 }
 
 /// A negative, read once an earlier step gave the opposite its chance.
@@ -261,11 +263,39 @@ struct Raw {
 impl Scenario {
     /// Every `*.yaml` under `directory`, at any depth, as scenarios in the order of their names.
     pub fn load_directory(directory: &std::path::Path) -> Result<Vec<Self>, LoadError> {
-        let _ = directory;
-        Err(LoadError::Unreadable {
-            path: String::new(),
-            reason: "not implemented".to_owned(),
-        })
+        let mut files = Vec::new();
+        collect_yaml(directory, directory, &mut files)?;
+        files.sort();
+        let mut scenarios: Vec<(String, Self)> = Vec::new();
+        for relative in files {
+            let path = directory.join(&relative);
+            let yaml = std::fs::read_to_string(&path).map_err(|error| LoadError::Unreadable {
+                path: relative.clone(),
+                reason: error.to_string(),
+            })?;
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            let scenario = Self::from_yaml(stem, &yaml).map_err(LoadError::Scenario)?;
+            if let Some((first, _)) = scenarios
+                .iter()
+                .find(|(_, seen)| seen.name == scenario.name)
+            {
+                return Err(LoadError::Duplicate {
+                    name: scenario.name,
+                    first: first.clone(),
+                    second: relative,
+                });
+            }
+            scenarios.push((relative, scenario));
+        }
+        let mut scenarios: Vec<Self> = scenarios
+            .into_iter()
+            .map(|(_, scenario)| scenario)
+            .collect();
+        scenarios.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(scenarios)
     }
 
     /// Reads a scenario from its YAML and checks it, so that a mistake in the script is found before a driver
@@ -298,6 +328,30 @@ impl Scenario {
             steps,
         })
     }
+}
+
+fn collect_yaml(
+    root: &std::path::Path,
+    directory: &std::path::Path,
+    found: &mut Vec<String>,
+) -> Result<(), LoadError> {
+    let unreadable = |path: &std::path::Path, error: std::io::Error| LoadError::Unreadable {
+        path: path.display().to_string(),
+        reason: error.to_string(),
+    };
+    for entry in std::fs::read_dir(directory).map_err(|error| unreadable(directory, error))? {
+        let path = entry.map_err(|error| unreadable(directory, error))?.path();
+        if path.is_dir() {
+            collect_yaml(root, &path, found)?;
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "yaml")
+        {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            found.push(relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
 }
 
 fn is_scenario_name(name: &str) -> bool {
@@ -388,7 +442,10 @@ impl Validation {
             Action::Finish(finish) => self.ending(step, &finish.stream),
             Action::Reset(reset) => self.ending(step, &reset.stream),
             Action::Until(until) => {
-                if until.connections.is_none() && until.refused.is_none() {
+                if until.connections.is_none()
+                    && until.refused.is_none()
+                    && until.exchanges.is_none()
+                {
                     return Err(misplaced(step, "an `until` names a condition"));
                 }
                 Ok(())
@@ -448,6 +505,12 @@ impl Validation {
     }
 
     fn accept(&mut self, step: usize, accept: &Accept) -> Result<(), Problem> {
+        if accept.request.is_some() && accept.rpc.is_streaming() {
+            return Err(misplaced(
+                step,
+                "only a unary rpc or a token request has a request to match",
+            ));
+        }
         if self
             .exchanges
             .insert(accept.id.clone(), accept.rpc)

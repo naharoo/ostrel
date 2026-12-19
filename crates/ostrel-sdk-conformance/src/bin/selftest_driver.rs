@@ -1,6 +1,6 @@
 //! A driver with no SDK behind it, which proves the runner and the scripted node before a real SDK is put to
 //! them. It speaks the driver line protocol and does what a bare HTTP/2 client does when it is told to:
-//! `echo`, `fail`, `crash`, `quit`, `raw_invoke`, `raw_token` and `raw_connect`. With `--idle` it answers every
+//! `echo`, `fail`, `crash`, `quit`, `raw_invoke`, `raw_reset`, `raw_token` and `raw_connect`. With `--idle` it answers every
 //! command with a null result and does nothing, which every scenario must fail against.
 
 use std::process::ExitCode;
@@ -94,6 +94,7 @@ async fn run(name: &str, command: &Value, held: &Held) -> Result<Value, Value> {
         "raw_invoke" => raw_invoke(command, held)
             .await
             .map_err(|error| failure("raw_invoke", &error.to_string())),
+        "raw_reset" => raw_reset(command, held).await,
         "raw_token" => raw_token(command)
             .await
             .map_err(|error| failure("raw_token", &error.to_string())),
@@ -117,6 +118,17 @@ fn address(variable: &str) -> String {
         .to_owned()
 }
 
+async fn raw_reset(command: &Value, held: &Held) -> Result<Value, Value> {
+    let code = command.get("code").and_then(Value::as_str).unwrap_or("");
+    let reason = reason_named(code).ok_or_else(|| failure("raw_reset", "no such code"))?;
+    let mut streams = held.lock().await;
+    let (_client, stream) = streams
+        .last_mut()
+        .ok_or_else(|| failure("raw_reset", "no stream was opened"))?;
+    stream.reset(reason);
+    Ok(json!({"reset": code}))
+}
+
 async fn raw_token(command: &Value) -> Result<Value, RawError> {
     let form = command.get("form").and_then(Value::as_str).unwrap_or("");
     let (status, body) =
@@ -132,13 +144,12 @@ async fn raw_invoke(command: &Value, held: &Held) -> Result<Value, RawError> {
     let headers: Vec<(String, String)> = command
         .get("headers")
         .and_then(Value::as_object)
-        .map(|object| {
+        .map_or_else(Vec::new, |object| {
             object
                 .iter()
                 .map(|(name, value)| (name.clone(), value.as_str().unwrap_or("").to_owned()))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let headers: Vec<(&str, &str)> = headers
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -175,7 +186,18 @@ async fn raw_invoke(command: &Value, held: &Held) -> Result<Value, RawError> {
         held.lock().await.push((client, stream));
         return Ok(json!({"sent": frames.len()}));
     }
-    let outcome = read_answer(&mut stream, &messages, rpc, wanted).await;
+    let mut outcome = read_answer(&mut stream, &messages, rpc, wanted).await;
+    let without_reason = outcome
+        .get("failed")
+        .is_some_and(|failed| failed.get("reason").is_some_and(Value::is_null));
+    if without_reason {
+        if let Err(error) = client.closed().await
+            && let (Some(reason), Some(failed)) = (error.reason(), outcome.get_mut("failed"))
+        {
+            failed["reason"] = json!(reason_name(reason));
+        }
+        return Ok(outcome);
+    }
     held.lock().await.push((client, stream));
     Ok(outcome)
 }
@@ -198,7 +220,7 @@ async fn read_answer(stream: &mut RawStream, messages: &Messages, rpc: Rpc, want
     }
     let trailers = match stream.next_message().await {
         Ok(None) => stream.trailers().await.map_err(|error| failed(&error)),
-        Ok(Some(_)) => Ok(Default::default()),
+        Ok(Some(_)) => Ok(std::collections::BTreeMap::default()),
         Err(error) => Err(failed(&error)),
     };
     match trailers {

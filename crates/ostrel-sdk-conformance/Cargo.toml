@@ -9,7 +9,6 @@ publish.workspace = true
 [dependencies]
 base64 = { workspace = true }
 bytes = { workspace = true }
-glob = { workspace = true }
 h2 = { workspace = true }
 http = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }

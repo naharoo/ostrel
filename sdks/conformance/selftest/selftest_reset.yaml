@@ -10,12 +10,8 @@ steps:
   - expect: {from: s1, frame: {header: {op: a}}}
   - reset: {stream: s1, code: REFUSED_STREAM}
   - completes: {command: c1, result: {failed: {reason: REFUSED_STREAM}}}
-  - command:
-      cmd: raw_invoke
-      as: c2
-      wait: false
-      with: {rpc: Invoke, send: [{header: {op: b}}], reset_after_send: CANCEL}
+  - command: {cmd: raw_invoke, with: {rpc: Invoke, send: [{header: {op: b}}]}}
   - accept: {rpc: Invoke, as: s2}
   - expect: {from: s2, frame: {header: {op: b}}}
+  - command: {cmd: raw_reset, with: {code: CANCEL}}
   - expect: {from: s2, end: 'reset:CANCEL'}
-  - completes: {command: c2}

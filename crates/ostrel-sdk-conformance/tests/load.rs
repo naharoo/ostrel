@@ -82,5 +82,5 @@ fn the_selftest_scenarios_the_repository_ships_all_load() {
     let root =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdks/conformance/selftest");
     let shipped = Scenario::load_directory(&root).unwrap();
-    assert!(!shipped.is_empty());
+    assert_ne!(shipped.len(), 0);
 }
