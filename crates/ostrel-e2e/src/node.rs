@@ -241,8 +241,13 @@ impl Node {
         redis_url: &str,
         binds: Ports,
     ) -> Result<Self, StartError> {
-        let redis_relay = if launch.extra.redis_relay {
-            Some(relay_to(redis_url).await.map_err(StartError::Relay)?)
+        let redis_relay = if launch.extra.redis_relay || launch.extra.redis_latency.is_some() {
+            let latency = launch.extra.redis_latency.unwrap_or(Duration::ZERO);
+            Some(
+                relay_to(redis_url, latency)
+                    .await
+                    .map_err(StartError::Relay)?,
+            )
         } else {
             None
         };
@@ -503,7 +508,7 @@ impl Node {
 }
 
 /// A relay in front of the Redis at `url`.
-async fn relay_to(url: &str) -> std::io::Result<Proxy> {
+async fn relay_to(url: &str, latency: Duration) -> std::io::Result<Proxy> {
     let authority = url
         .strip_prefix("redis://")
         .ok_or_else(|| std::io::Error::other(format!("`{url}` is not a redis:// URL")))?;
@@ -511,7 +516,7 @@ async fn relay_to(url: &str) -> std::io::Result<Proxy> {
         .await?
         .next()
         .ok_or_else(|| std::io::Error::other(format!("`{authority}` names no address")))?;
-    Proxy::start(vec![address]).await
+    Proxy::start_delayed(vec![address], latency).await
 }
 
 #[cfg(test)]

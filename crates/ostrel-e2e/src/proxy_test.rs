@@ -274,7 +274,8 @@ fn would_block(stream: &TcpStream) -> bool {
 }
 
 #[tokio::test]
-async fn a_delayed_relay_forwards_each_chunk_no_sooner_than_the_delay_after_it_read_it_in_each_direction() {
+async fn a_delayed_relay_forwards_each_chunk_no_sooner_than_the_delay_after_it_read_it_in_each_direction()
+ {
     let delay = Duration::from_millis(150);
     let backend = TcpListener::bind("127.0.0.1:0")
         .await
@@ -295,10 +296,7 @@ async fn a_delayed_relay_forwards_each_chunk_no_sooner_than_the_delay_after_it_r
     );
 
     let answered = Instant::now();
-    server
-        .write_all(b"a")
-        .await
-        .expect("the relay takes bytes");
+    server.write_all(b"a").await.expect("the relay takes bytes");
     assert_eq!(read_exactly(&mut client, 1).await, b"a");
     assert!(
         answered.elapsed() >= delay,
@@ -354,7 +352,10 @@ async fn a_delayed_relay_delivers_every_byte_in_the_order_it_read_them_in_both_d
 
     let sending = async {
         for piece in message.chunks(61) {
-            writing.write_all(piece).await.expect("the relay takes bytes");
+            writing
+                .write_all(piece)
+                .await
+                .expect("the relay takes bytes");
         }
     };
     let receiving = async {

@@ -9,8 +9,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{RwLock, watch};
+use tokio::sync::{RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::h2_streams::StreamsOpened;
 use crate::wait::GRACE;
@@ -24,6 +25,8 @@ const STREAM_GATE_BOUND: Duration = GRACE;
 
 #[derive(Debug)]
 struct State {
+    /// How long each chunk is kept after it was read before it is written, in both directions.
+    delay: Duration,
     backends: Mutex<Vec<SocketAddr>>,
     next: AtomicUsize,
     swallowing: AtomicBool,
@@ -90,9 +93,21 @@ pub struct Proxy {
 impl Proxy {
     /// Relays every connection to the next backend that accepts it, in turn.
     pub async fn start(backends: Vec<SocketAddr>) -> std::io::Result<Self> {
+        Self::start_delayed(backends, Duration::ZERO).await
+    }
+
+    /// As [`Proxy::start`], on a link that keeps every chunk `delay` after it read it, in both directions, as a
+    /// slow network does: a chunk is delayed by the time since it was read and not by the chunks ahead of it, so
+    /// chunks sent together arrive together, and order and bytes are those of the connection. A connection that
+    /// ends or is cut is closed after the chunks it still holds were written.
+    pub async fn start_delayed(
+        backends: Vec<SocketAddr>,
+        delay: Duration,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let state = Arc::new(State {
+            delay,
             backends: Mutex::new(backends),
             next: AtomicUsize::new(0),
             swallowing: AtomicBool::new(false),
@@ -341,6 +356,11 @@ async fn relay(client: TcpStream, state: Arc<State>, gate: Option<Arc<StreamGate
     let Some(backend) = connect_to_a_backend(&state).await else {
         return;
     };
+    if !state.delay.is_zero()
+        && (client.set_nodelay(true).is_err() || backend.set_nodelay(true).is_err())
+    {
+        return;
+    }
     let (from_client, to_client) = client.into_split();
     let (from_backend, to_backend) = backend.into_split();
     let mut cut = state.cut.subscribe();
@@ -468,14 +488,48 @@ enum Toward {
     Client,
 }
 
+/// Where the chunks of one direction of a connection are written: at once, or after the link's delay.
+enum Output {
+    Direct(OwnedWriteHalf),
+    Delayed(mpsc::UnboundedSender<(Instant, Vec<u8>)>),
+}
+
+impl Output {
+    fn new(to: OwnedWriteHalf, delay: Duration) -> Self {
+        if delay.is_zero() {
+            return Self::Direct(to);
+        }
+        let (queue, mut waiting) = mpsc::unbounded_channel::<(Instant, Vec<u8>)>();
+        tokio::spawn(async move {
+            let mut to = to;
+            while let Some((due, chunk)) = waiting.recv().await {
+                tokio::time::sleep_until(due).await;
+                if to.write_all(&chunk).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Self::Delayed(queue)
+    }
+
+    /// Whether the chunk was written, or queued to be.
+    async fn write(&mut self, chunk: &[u8], delay: Duration) -> bool {
+        match self {
+            Self::Direct(to) => to.write_all(chunk).await.is_ok(),
+            Self::Delayed(queue) => queue.send((Instant::now() + delay, chunk.to_vec())).is_ok(),
+        }
+    }
+}
+
 async fn pump(
     mut from: OwnedReadHalf,
-    mut to: OwnedWriteHalf,
+    to: OwnedWriteHalf,
     toward: Toward,
     state: Arc<State>,
     gate: Option<Arc<StreamGate>>,
     born: u64,
 ) {
+    let mut to = Output::new(to, state.delay);
     let mut buffer = vec![0_u8; CHUNK];
     loop {
         let Ok(read) = from.read(&mut buffer).await else {
@@ -521,7 +575,7 @@ async fn pump(
         let Some(chunk) = buffer.get(..read) else {
             return;
         };
-        if to.write_all(chunk).await.is_err() {
+        if !to.write(chunk, state.delay).await {
             return;
         }
         drop(passing);
