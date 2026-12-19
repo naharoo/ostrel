@@ -10,7 +10,7 @@ set -eu
 . "$(dirname "$0")/lib.sh"
 
 mode=${1:-}
-require_mode "$mode"
+require_mode "$mode" plan publish
 version=$(release_version)
 image=${IMAGE:-ghcr.io/naharoo/ostrel}
 

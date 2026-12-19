@@ -4,8 +4,11 @@
 # build-npm.sh; the SDK goes first because the test kit depends on it. Every package is asked about first and
 # nothing is sent if one is published with other content.
 # Usage: scripts/release/publish-npm.sh <plan|publish> <directory of the .tgz files>
-# `publish` runs only on the push of the tag v<version>, and reads the token of NODE_AUTH_TOKEN, which it hands
-# to npm in a configuration file of its own that it removes afterwards (OSTREL_NPMRC names it).
+# `publish` runs only on the push of the tag v<version>, in a job with `id-token: write`, and holds no token: npm
+# (11.5.1 or later) exchanges the OIDC token of the job for one of the package, which exists only if the
+# package's trusted publisher names this repository, the workflow release.yml and the environment release, and
+# which npm records as provenance. The script refuses when a stored token is set beside it, so that no fallback
+# can work unseen, and when the job has no OIDC token or npm is too old to use it.
 set -eu
 
 # shellcheck source=lib.sh
@@ -13,13 +16,15 @@ set -eu
 
 mode=${1:-}
 directory=${2:-}
-require_mode "$mode"
+require_mode "$mode" plan publish
 version=$(release_version)
 packages="sdk testkit"
 
 if [ "$mode" = publish ]; then
     require_version_tag_push
-    require_secrets NODE_AUTH_TOKEN
+    forbid_stored_tokens NODE_AUTH_TOKEN NPM_TOKEN
+    require_oidc
+    require_npm_at_least 11.5.1
 fi
 
 pending=""
@@ -40,9 +45,6 @@ if [ "$mode" = plan ]; then
     exit 0
 fi
 
-npmrc=${OSTREL_NPMRC:-$(mktemp)}
-trap 'rm -f "$npmrc"' EXIT INT TERM
-(umask 077 && printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$npmrc")
 for package in $pending; do
-    npm publish "$directory/naharoo-ostrel-$package-$version.tgz" --access public --userconfig "$npmrc"
+    npm publish "$directory/naharoo-ostrel-$package-$version.tgz" --access public
 done

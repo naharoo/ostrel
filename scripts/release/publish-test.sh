@@ -23,18 +23,38 @@ fail() {
 # the file $STATES, one line `<package> <state>` per package (a package it has no line for is free), and fails
 # with status 2 for the state `unreadable`.
 mkdir -p "$work/bin"
-for tool in cargo npm docker sleep; do
+for tool in docker sleep; do
     cat > "$work/bin/$tool" <<'STANDIN'
 #!/usr/bin/env sh
 printf '%s %s\n' "$(basename "$0")" "$*" >> "$LOG"
 STANDIN
     chmod +x "$work/bin/$tool"
 done
+cat > "$work/bin/npm" <<'STANDIN'
+#!/usr/bin/env sh
+printf 'npm %s\n' "$*" >> "$LOG"
+case "$1" in
+    --version) echo "${NPM_VERSION:-11.5.1}" ;;
+esac
+STANDIN
+chmod +x "$work/bin/npm"
+cat > "$work/bin/cargo" <<'STANDIN'
+#!/usr/bin/env sh
+printf 'cargo %s\n' "$*" >> "$LOG"
+case "$1" in
+    publish)
+        for crate; do :; done
+        printf '%s %s\n' "$crate" "${PUBLISHED_AS:-same}" >> "$STATES"
+        ;;
+esac
+STANDIN
+chmod +x "$work/bin/cargo"
 cat > "$work/bin/curl" <<'STANDIN'
 #!/usr/bin/env sh
 printf 'curl %s\n' "$*" >> "$LOG"
 case "$*" in
     *publisher/upload*) echo "deployment-1" ;;
+    *publisher/deployment/*) ;;
     *publisher/status*)
         state=$(sed -n '1p' "$CURL_STATES")
         sed -i.bak '1d' "$CURL_STATES" && rm -f "$CURL_STATES.bak"
@@ -76,10 +96,13 @@ fixture() {
     : > "$root/curl-states"
 }
 
-# The push of the tag v0.1.0 by the maintainer, and every secret the publishing steps read.
+# The push of the tag v0.1.0 by the maintainer, and every credential the publishing steps read: the short-lived
+# token the crates.io action minted, the OIDC of the job (npm and PyPI trust it and hold no token), and the Maven
+# Central user token, the one secret of the release environment a script reads.
 as_the_tag() {
     export GITHUB_EVENT_NAME=push GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.1.0
-    export CARGO_REGISTRY_TOKEN=cargo-secret NODE_AUTH_TOKEN=npm-secret
+    export CARGO_REGISTRY_TOKEN=cargo-secret
+    export ACTIONS_ID_TOKEN_REQUEST_URL=https://oidc.invalid/token ACTIONS_ID_TOKEN_REQUEST_TOKEN=oidc-secret
     export CENTRAL_USERNAME=portal-user CENTRAL_PASSWORD=portal-secret
     export GITHUB_SHA=0123456789abcdef0123456789abcdef01234567
 }
@@ -131,14 +154,15 @@ $2"
 }
 
 no_tag_env() {
-    unset GITHUB_EVENT_NAME GITHUB_REF_TYPE GITHUB_REF_NAME CARGO_REGISTRY_TOKEN NODE_AUTH_TOKEN
+    unset GITHUB_EVENT_NAME GITHUB_REF_TYPE GITHUB_REF_NAME CARGO_REGISTRY_TOKEN NODE_AUTH_TOKEN NPM_TOKEN NPM_VERSION
+    unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
     unset CENTRAL_USERNAME CENTRAL_PASSWORD GITHUB_OUTPUT GITHUB_SHA
 }
 
 # --- every script refuses to publish unless the tag v<version> is pushed, and asks no registry before refusing
 
 for script in "publish-crates.sh publish dist" "publish-npm.sh publish dist" "publish-pypi.sh publish dist" \
-    "publish-maven.sh publish dist" "publish-image.sh publish"; do
+    "publish-maven.sh validate dist" "publish-maven.sh publish dist" "publish-image.sh publish" "preflight.sh check"; do
     key=$(echo "$script" | tr ' ' '_')
 
     no_tag_env
@@ -206,6 +230,11 @@ run maven_no_password publish-maven.sh publish dist
 check_status maven_no_password 3
 check_output maven_no_password "release: refusing to publish: CENTRAL_PASSWORD is not set"
 check_log maven_no_password maven_no_password ""
+fixture maven_validate_no_password
+run maven_validate_no_password publish-maven.sh validate dist
+check_status maven_validate_no_password 3
+check_output maven_validate_no_password "release: refusing to publish: CENTRAL_PASSWORD is not set"
+check_log maven_validate_no_password maven_validate_no_password ""
 
 # --- crates
 
@@ -217,9 +246,12 @@ check_status crates_free 0
 check_log crates_free crates_free "state crates ostrel-gateway-proto
 state crates ostrel-codegen
 state crates ostrel-sdk
-cargo publish --locked -p ostrel-gateway-proto
-cargo publish --locked -p ostrel-codegen
-cargo publish --locked -p ostrel-sdk"
+cargo publish --locked --no-verify -p ostrel-gateway-proto
+cargo publish --locked --no-verify -p ostrel-codegen
+cargo publish --locked --no-verify -p ostrel-sdk
+state crates ostrel-gateway-proto
+state crates ostrel-codegen
+state crates ostrel-sdk"
 check_output crates_free "plan: crates ostrel-gateway-proto 0.1.0 is free: it would be published
 plan: crates ostrel-codegen 0.1.0 is free: it would be published
 plan: crates ostrel-sdk 0.1.0 is free: it would be published"
@@ -233,8 +265,24 @@ check_status crates_half_done 0
 check_log crates_half_done crates_half_done "state crates ostrel-gateway-proto
 state crates ostrel-codegen
 state crates ostrel-sdk
-cargo publish --locked -p ostrel-codegen
-cargo publish --locked -p ostrel-sdk"
+cargo publish --locked --no-verify -p ostrel-codegen
+cargo publish --locked --no-verify -p ostrel-sdk
+state crates ostrel-codegen
+state crates ostrel-sdk"
+
+no_tag_env
+as_the_tag
+fixture crates_differ_after
+PUBLISHED_AS=different
+export PUBLISHED_AS
+run crates_differ_after publish-crates.sh publish dist
+unset PUBLISHED_AS
+check_status crates_differ_after 1
+cases=$((cases + 1))
+case "$output" in
+    *"publish-crates: ostrel-gateway-proto 0.1.0 is on the registry with other content than the crate the release checked"*) ;;
+    *) fail "crates_differ_after: the output was $output" ;;
+esac
 
 no_tag_env
 as_the_tag
@@ -284,24 +332,21 @@ printf 'ostrel-gateway-proto different\n' > "$work/crates_plan_changed/states"
 run crates_plan_changed publish-crates.sh plan dist
 check_status crates_plan_changed 1
 
-# --- npm
+# --- npm: trusted publishing only; a stored token would take its place, so one is refused
 
 no_tag_env
 as_the_tag
 fixture npm_free
 run npm_free publish-npm.sh publish dist
 check_status npm_free 0
-check_log npm_free npm_free "state npm @naharoo/ostrel-sdk
+check_log npm_free npm_free "npm --version
+state npm @naharoo/ostrel-sdk
 state npm @naharoo/ostrel-testkit
-npm publish dist/naharoo-ostrel-sdk-0.1.0.tgz --access public --userconfig $work/npm_free/npmrc
-npm publish dist/naharoo-ostrel-testkit-0.1.0.tgz --access public --userconfig $work/npm_free/npmrc"
+npm publish dist/naharoo-ostrel-sdk-0.1.0.tgz --access public
+npm publish dist/naharoo-ostrel-testkit-0.1.0.tgz --access public"
 cases=$((cases + 1))
-if [ -e "$work/npm_free/npmrc" ]; then
-    fail "npm_free: the configuration file with the token was left behind"
-fi
-cases=$((cases + 1))
-if grep -q "npm-secret" "$work/npm_free/log"; then
-    fail "npm_free: the token reached a command line"
+if grep -q "oidc-secret" "$work/npm_free/log"; then
+    fail "npm_free: the OIDC token reached a command line"
 fi
 
 no_tag_env
@@ -310,9 +355,10 @@ fixture npm_sdk_done
 printf '@naharoo/ostrel-sdk same\n' > "$work/npm_sdk_done/states"
 run npm_sdk_done publish-npm.sh publish dist
 check_status npm_sdk_done 0
-check_log npm_sdk_done npm_sdk_done "state npm @naharoo/ostrel-sdk
+check_log npm_sdk_done npm_sdk_done "npm --version
+state npm @naharoo/ostrel-sdk
 state npm @naharoo/ostrel-testkit
-npm publish dist/naharoo-ostrel-testkit-0.1.0.tgz --access public --userconfig $work/npm_sdk_done/npmrc"
+npm publish dist/naharoo-ostrel-testkit-0.1.0.tgz --access public"
 
 no_tag_env
 as_the_tag
@@ -320,16 +366,41 @@ fixture npm_changed
 printf '@naharoo/ostrel-testkit different\n' > "$work/npm_changed/states"
 run npm_changed publish-npm.sh publish dist
 check_status npm_changed 1
-check_log npm_changed npm_changed "state npm @naharoo/ostrel-sdk
+check_log npm_changed npm_changed "npm --version
+state npm @naharoo/ostrel-sdk
 state npm @naharoo/ostrel-testkit"
+
+for token in NODE_AUTH_TOKEN NPM_TOKEN; do
+    no_tag_env
+    as_the_tag
+    export "$token=a-stored-token"
+    fixture "npm_stored_$token"
+    run "npm_stored_$token" publish-npm.sh publish dist
+    unset "$token"
+    check_status "npm_stored_$token" 3
+    check_output "npm_stored_$token" "release: refusing to publish: $token is set, and this registry publishes by trusted publishing: a stored token would take its place"
+    check_log "npm_stored_$token" "npm_stored_$token" ""
+done
 
 no_tag_env
 as_the_tag
-unset NODE_AUTH_TOKEN
-fixture npm_no_token
-run npm_no_token publish-npm.sh publish dist
-check_status npm_no_token 3
-check_log npm_no_token npm_no_token ""
+unset ACTIONS_ID_TOKEN_REQUEST_URL
+fixture npm_no_oidc
+run npm_no_oidc publish-npm.sh publish dist
+check_status npm_no_oidc 3
+check_output npm_no_oidc "release: refusing to publish: the job has no OIDC token to exchange (ACTIONS_ID_TOKEN_REQUEST_URL is not set): trusted publishing needs id-token: write"
+check_log npm_no_oidc npm_no_oidc ""
+
+no_tag_env
+as_the_tag
+NPM_VERSION=10.9.2
+export NPM_VERSION
+fixture npm_too_old
+run npm_too_old publish-npm.sh publish dist
+unset NPM_VERSION
+check_status npm_too_old 3
+check_output npm_too_old "release: refusing to publish: npm 10.9.2 is older than 11.5.1, the first with trusted publishing"
+check_log npm_too_old npm_too_old "npm --version"
 
 no_tag_env
 fixture npm_plan
@@ -380,84 +451,208 @@ if [ -e "$work/pypi_changed/output" ]; then
     fail "pypi_changed: an output was written for a release that stops"
 fi
 
-# --- Maven Central: the bundle goes up once, and the script waits for the Portal's answer a bounded number of times
+# --- Maven Central: the bundle goes up once, early, to be validated and not published; the last step publishes
+# the validated deployment. Each waits for the Portal's answer a bounded number of times.
 
 stage_artefacts() {
     mkdir -p "$work/$1/staging/io/github/naharoo/ostrel-sdk/0.1.0"
     printf 'pom' > "$work/$1/staging/io/github/naharoo/ostrel-sdk/0.1.0/ostrel-sdk-0.1.0.pom"
 }
 
+# The line the log holds for a request to the Portal of the case $1: $2 is what comes after `--request POST`.
+portal() {
+    printf 'curl --fail-with-body --silent --show-error --config %s/%s/curl-config --request POST %s' "$work" "$1" "$2"
+}
+
 no_tag_env
 as_the_tag
-fixture maven_published
-stage_artefacts maven_published
-printf 'VALIDATING\nPUBLISHING\nPUBLISHED\n' > "$work/maven_published/curl-states"
-run maven_published publish-maven.sh publish staging
-check_status maven_published 0
-check_log maven_published maven_published "state maven ostrel-sdk
+fixture maven_validated
+stage_artefacts maven_validated
+printf 'VALIDATING\nVALIDATED\n' > "$work/maven_validated/curl-states"
+GITHUB_OUTPUT="$work/maven_validated/output"
+export GITHUB_OUTPUT
+run maven_validated publish-maven.sh validate staging
+check_status maven_validated 0
+check_log maven_validated maven_validated "state maven ostrel-sdk
 state maven ostrel-testkit
-curl --fail-with-body --silent --show-error --config $work/maven_published/curl-config --request POST --form bundle=@$work/maven_published/bundle.zip https://central.sonatype.com/api/v1/publisher/upload?name=ostrel-0.1.0&publishingType=AUTOMATIC
-curl --fail-with-body --silent --show-error --config $work/maven_published/curl-config --request POST https://central.sonatype.com/api/v1/publisher/status?id=deployment-1
+curl --fail-with-body --silent --show-error --config $work/maven_validated/curl-config --request POST --form bundle=@$work/maven_validated/bundle.zip https://central.sonatype.com/api/v1/publisher/upload?name=ostrel-0.1.0&publishingType=USER_MANAGED
+$(portal maven_validated 'https://central.sonatype.com/api/v1/publisher/status?id=deployment-1')
 sleep 0
-curl --fail-with-body --silent --show-error --config $work/maven_published/curl-config --request POST https://central.sonatype.com/api/v1/publisher/status?id=deployment-1
-sleep 0
-curl --fail-with-body --silent --show-error --config $work/maven_published/curl-config --request POST https://central.sonatype.com/api/v1/publisher/status?id=deployment-1"
+$(portal maven_validated 'https://central.sonatype.com/api/v1/publisher/status?id=deployment-1')"
 cases=$((cases + 1))
-if [ -e "$work/maven_published/curl-config" ]; then
-    fail "maven_published: the curl configuration with the token was left behind"
+if [ "$(cat "$work/maven_validated/output")" != "deployment=deployment-1" ]; then
+    fail "maven_validated: the output file says $(cat "$work/maven_validated/output")"
 fi
 cases=$((cases + 1))
-if grep -q "portal-secret" "$work/maven_published/log"; then
-    fail "maven_published: the token reached a command line"
+if [ -e "$work/maven_validated/curl-config" ]; then
+    fail "maven_validated: the curl configuration with the token was left behind"
 fi
 cases=$((cases + 1))
-if [ "$(unzip -Z1 "$work/maven_published/bundle.zip")" != "io/github/naharoo/ostrel-sdk/0.1.0/ostrel-sdk-0.1.0.pom" ]; then
-    fail "maven_published: the bundle does not hold the staged files"
+if grep -q "portal-secret" "$work/maven_validated/log"; then
+    fail "maven_validated: the token reached a command line"
 fi
+cases=$((cases + 1))
+if [ "$(unzip -Z1 "$work/maven_validated/bundle.zip")" != "io/github/naharoo/ostrel-sdk/0.1.0/ostrel-sdk-0.1.0.pom" ]; then
+    fail "maven_validated: the bundle does not hold the staged files"
+fi
+unset GITHUB_OUTPUT
 
 no_tag_env
 as_the_tag
-fixture maven_refused
-stage_artefacts maven_refused
-printf 'VALIDATING\nFAILED\n' > "$work/maven_refused/curl-states"
-run maven_refused publish-maven.sh publish staging
-check_status maven_refused 1
+fixture maven_validation_fails
+stage_artefacts maven_validation_fails
+printf 'VALIDATING\nFAILED\n' > "$work/maven_validation_fails/curl-states"
+run maven_validation_fails publish-maven.sh validate staging
+check_status maven_validation_fails 1
 
 no_tag_env
 as_the_tag
-fixture maven_never_done
-stage_artefacts maven_never_done
-printf 'PENDING\nPENDING\nPENDING\nPENDING\nPENDING\n' > "$work/maven_never_done/curl-states"
+fixture maven_never_validated
+stage_artefacts maven_never_validated
+printf 'PENDING\nPENDING\nPENDING\nPENDING\nPENDING\n' > "$work/maven_never_validated/curl-states"
 OSTREL_CENTRAL_POLLS=3
 export OSTREL_CENTRAL_POLLS
-run maven_never_done publish-maven.sh publish staging
+run maven_never_validated publish-maven.sh validate staging
 unset OSTREL_CENTRAL_POLLS
-check_status maven_never_done 1
+check_status maven_never_validated 1
 cases=$((cases + 1))
-polls=$(grep -c 'publisher/status' "$work/maven_never_done/log")
+polls=$(grep -c 'publisher/status' "$work/maven_never_validated/log")
 if [ "$polls" != 3 ]; then
-    fail "maven_never_done: the Portal was asked $polls times, expected 3"
+    fail "maven_never_validated: the Portal was asked $polls times, expected 3"
 fi
 
 no_tag_env
 as_the_tag
-fixture maven_done
-stage_artefacts maven_done
-printf 'ostrel-sdk same\nostrel-testkit same\n' > "$work/maven_done/states"
-run maven_done publish-maven.sh publish staging
-check_status maven_done 0
-check_log maven_done maven_done "state maven ostrel-sdk
+fixture maven_validate_done
+stage_artefacts maven_validate_done
+printf 'ostrel-sdk same\nostrel-testkit same\n' > "$work/maven_validate_done/states"
+GITHUB_OUTPUT="$work/maven_validate_done/output"
+export GITHUB_OUTPUT
+run maven_validate_done publish-maven.sh validate staging
+check_status maven_validate_done 0
+check_log maven_validate_done maven_validate_done "state maven ostrel-sdk
+state maven ostrel-testkit"
+cases=$((cases + 1))
+if [ "$(cat "$work/maven_validate_done/output")" != "deployment=" ]; then
+    fail "maven_validate_done: the output file says $(cat "$work/maven_validate_done/output")"
+fi
+unset GITHUB_OUTPUT
+
+no_tag_env
+as_the_tag
+fixture maven_validate_changed
+stage_artefacts maven_validate_changed
+printf 'ostrel-testkit different\n' > "$work/maven_validate_changed/states"
+run maven_validate_changed publish-maven.sh validate staging
+check_status maven_validate_changed 1
+check_log maven_validate_changed maven_validate_changed "state maven ostrel-sdk
 state maven ostrel-testkit"
 
 no_tag_env
 as_the_tag
-fixture maven_changed
-stage_artefacts maven_changed
-printf 'ostrel-testkit different\n' > "$work/maven_changed/states"
-run maven_changed publish-maven.sh publish staging
-check_status maven_changed 1
-check_log maven_changed maven_changed "state maven ostrel-sdk
+fixture maven_half_published
+stage_artefacts maven_half_published
+printf 'ostrel-sdk same\n' > "$work/maven_half_published/states"
+run maven_half_published publish-maven.sh validate staging
+check_status maven_half_published 1
+cases=$((cases + 1))
+case "$output" in
+    *"publish-maven: io.github.naharoo:ostrel-sdk is published and ostrel-testkit is not: a deployment is atomic, so a release cannot have done that"*) ;;
+    *) fail "maven_half_published: the output was $output" ;;
+esac
+check_log maven_half_published maven_half_published "state maven ostrel-sdk
 state maven ostrel-testkit"
+
+# the last step: the deployment the early step validated is published, and nothing else is ever sent
+
+no_tag_env
+as_the_tag
+OSTREL_DEPLOYMENT=deployment-1
+export OSTREL_DEPLOYMENT
+fixture maven_final
+stage_artefacts maven_final
+printf 'VALIDATED\nPUBLISHING\nPUBLISHED\n' > "$work/maven_final/curl-states"
+run maven_final publish-maven.sh publish staging
+check_status maven_final 0
+check_log maven_final maven_final "state maven ostrel-sdk
+state maven ostrel-testkit
+$(portal maven_final 'https://central.sonatype.com/api/v1/publisher/status?id=deployment-1')
+$(portal maven_final 'https://central.sonatype.com/api/v1/publisher/deployment/deployment-1')
+$(portal maven_final 'https://central.sonatype.com/api/v1/publisher/status?id=deployment-1')
+sleep 0
+$(portal maven_final 'https://central.sonatype.com/api/v1/publisher/status?id=deployment-1')"
+cases=$((cases + 1))
+if [ -e "$work/maven_final/curl-config" ]; then
+    fail "maven_final: the curl configuration with the token was left behind"
+fi
+
+fixture maven_final_not_validated
+stage_artefacts maven_final_not_validated
+printf 'FAILED\n' > "$work/maven_final_not_validated/curl-states"
+run maven_final_not_validated publish-maven.sh publish staging
+check_status maven_final_not_validated 1
+cases=$((cases + 1))
+if grep -q 'publisher/deployment/' "$work/maven_final_not_validated/log"; then
+    fail "maven_final_not_validated: a deployment that is not VALIDATED was published"
+fi
+
+fixture maven_final_already_published
+stage_artefacts maven_final_already_published
+printf 'PUBLISHED\n' > "$work/maven_final_already_published/curl-states"
+run maven_final_already_published publish-maven.sh publish staging
+check_status maven_final_already_published 0
+cases=$((cases + 1))
+if grep -q 'publisher/deployment/' "$work/maven_final_already_published/log"; then
+    fail "maven_final_already_published: a published deployment was published again"
+fi
+
+fixture maven_final_never_done
+stage_artefacts maven_final_never_done
+printf 'VALIDATED\nPUBLISHING\nPUBLISHING\nPUBLISHING\nPUBLISHING\n' > "$work/maven_final_never_done/curl-states"
+OSTREL_CENTRAL_POLLS=3
+export OSTREL_CENTRAL_POLLS
+run maven_final_never_done publish-maven.sh publish staging
+unset OSTREL_CENTRAL_POLLS
+check_status maven_final_never_done 1
+cases=$((cases + 1))
+polls=$(grep -c 'publisher/status' "$work/maven_final_never_done/log")
+if [ "$polls" != 4 ]; then
+    fail "maven_final_never_done: the Portal was asked $polls times, expected 4 (one before, three after)"
+fi
+
+unset OSTREL_DEPLOYMENT
+fixture maven_final_no_deployment
+stage_artefacts maven_final_no_deployment
+run maven_final_no_deployment publish-maven.sh publish staging
+check_status maven_final_no_deployment 1
+cases=$((cases + 1))
+case "$output" in
+    *"publish-maven: there is no validated deployment to publish"*) ;;
+    *) fail "maven_final_no_deployment: the output was $output" ;;
+esac
+cases=$((cases + 1))
+if grep -q curl "$work/maven_final_no_deployment/log"; then
+    fail "maven_final_no_deployment: the Portal was asked without a deployment"
+fi
+
+fixture maven_final_done
+stage_artefacts maven_final_done
+printf 'ostrel-sdk same\nostrel-testkit same\n' > "$work/maven_final_done/states"
+run maven_final_done publish-maven.sh publish staging
+check_status maven_final_done 0
+check_log maven_final_done maven_final_done "state maven ostrel-sdk
+state maven ostrel-testkit"
+
+no_tag_env
+as_the_tag
+fixture maven_final_changed
+stage_artefacts maven_final_changed
+printf 'ostrel-testkit different\n' > "$work/maven_final_changed/states"
+OSTREL_DEPLOYMENT=deployment-1
+export OSTREL_DEPLOYMENT
+run maven_final_changed publish-maven.sh publish staging
+unset OSTREL_DEPLOYMENT
+check_status maven_final_changed 1
 
 no_tag_env
 fixture maven_plan

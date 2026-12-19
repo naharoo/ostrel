@@ -35,6 +35,44 @@ require_secrets() {
     done
 }
 
+# Refuses, with exit status 3, when a variable the registry's trusted publishing makes unnecessary is set: a
+# stored token that works is how a credential quietly returns, so the script will not publish beside one.
+forbid_stored_tokens() {
+    for token in "$@"; do
+        eval "value=\${$token:-}"
+        if [ -n "$value" ]; then
+            echo "release: refusing to publish: $token is set, and this registry publishes by trusted publishing: a stored token would take its place" >&2
+            exit 3
+        fi
+    done
+}
+
+# Refuses, with exit status 3, unless the job can ask GitHub for an OIDC token, which only a job with
+# `id-token: write` can: the registries of trusted publishing take nothing else.
+require_oidc() {
+    for variable in ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+        eval "value=\${$variable:-}"
+        if [ -z "$value" ]; then
+            echo "release: refusing to publish: the job has no OIDC token to exchange ($variable is not set): trusted publishing needs id-token: write" >&2
+            exit 3
+        fi
+    done
+}
+
+# Refuses, with exit status 3, unless the npm on the PATH is $1 or later.
+require_npm_at_least() {
+    found=$(npm --version)
+    if ! python3 -I -c '
+import sys
+def numbers(text):
+    return tuple(int(part) for part in text.split("-")[0].split("."))
+sys.exit(0 if numbers(sys.argv[1]) >= numbers(sys.argv[2]) else 1)
+' "$found" "$1"; then
+        echo "release: refusing to publish: npm $found is older than $1, the first with trusted publishing" >&2
+        exit 3
+    fi
+}
+
 # Prints free, same or different for a version of a package in its registry (see registry_state.py), and
 # stops the script with status 2 when the registry cannot tell.
 registry_state() {
@@ -45,16 +83,20 @@ registry_state() {
     fi
 }
 
-# The modes of a publishing script. `plan` reads each registry and prints what `publish` would do, writing
-# nothing; `publish` does it, and only on the push of a version tag.
+# The modes of a publishing script, named after the mode: the modes a script has are the ones it is given to
+# check. `plan` reads each registry and prints what `publish` would do, writing nothing; every other mode does
+# something, and only on the push of a version tag.
 require_mode() {
-    case "$1" in
-        plan | publish) ;;
-        *)
-            echo "usage: $0 <plan|publish> ..." >&2
-            exit 64
-            ;;
-    esac
+    mode_given=$1
+    shift
+    for mode_allowed in "$@"; do
+        if [ "$mode_given" = "$mode_allowed" ]; then
+            return 0
+        fi
+    done
+    modes=$(printf '%s|' "$@")
+    echo "usage: $0 <${modes%|}> ..." >&2
+    exit 64
 }
 
 # Prints the line of the plan of one package: its registry, its name, its version and its state.

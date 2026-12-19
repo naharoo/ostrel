@@ -11,10 +11,13 @@ keys=$(mktemp -d)
 trap 'rm -rf "$keys"' EXIT INT TERM
 chmod 700 "$keys"
 
-gpg --homedir "$keys" --batch --quiet --passphrase '' \
+# The key has a passphrase, as the key of the release has, so that the dry run signs the way the release does.
+passphrase='a passphrase of the dry run'
+gpg --homedir "$keys" --batch --quiet --pinentry-mode loopback --passphrase "$passphrase" \
     --quick-generate-key 'Ostrel dry run <dry-run@ostrel.invalid>' rsa3072 sign never
-OSTREL_SIGNING_KEY=$(gpg --homedir "$keys" --batch --quiet --armor --export-secret-keys)
-OSTREL_SIGNING_PASSWORD=
+OSTREL_SIGNING_KEY=$(gpg --homedir "$keys" --batch --quiet --pinentry-mode loopback --passphrase "$passphrase" \
+    --armor --export-secret-keys)
+OSTREL_SIGNING_PASSWORD=$passphrase
 export OSTREL_SIGNING_KEY OSTREL_SIGNING_PASSWORD
 sh "$here/build-maven.sh" "$out"
 

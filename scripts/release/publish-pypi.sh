@@ -13,7 +13,7 @@ set -eu
 
 mode=${1:-}
 directory=${2:-}
-require_mode "$mode"
+require_mode "$mode" plan publish
 version=$(release_version)
 
 if [ "$mode" = publish ]; then
