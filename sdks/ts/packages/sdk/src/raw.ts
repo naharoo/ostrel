@@ -1,4 +1,5 @@
 import { Client, type Attachment } from './client.js';
+import { CallSpan } from './propagation.js';
 import { timeoutError } from './call.js';
 import type { CallState, Executed } from './codes.js';
 import { gatewayOf, type Surroundings } from './connect.js';
@@ -155,7 +156,13 @@ export class RawClient {
   }
 
   async start(call: RawCall): Promise<RawStarted> {
-    const started = await this.#client.start(preparedRawCall(call));
+    const span = CallSpan.begin(call.op);
+    let started;
+    try {
+      started = await this.#client.startIn(span, preparedRawCall(call));
+    } finally {
+      span.end();
+    }
     return started.ok
       ? { ok: true, handle: new RawCallHandle(started.value) }
       : { ok: false, failure: failureOfCompletion(started.failure) };

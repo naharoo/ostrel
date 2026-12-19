@@ -1,4 +1,4 @@
-import { create, fromBinary, type Message } from '@bufbuild/protobuf';
+import { fromBinary, type Message } from '@bufbuild/protobuf';
 
 import { timeoutError, prepareCall, type CallDeps } from './call.js';
 import { Client } from './client.js';
@@ -18,7 +18,6 @@ import type { Op, OpShape, CallOptions, OpSpec } from './ops.js';
 import type { CallFailure, Result } from './result.js';
 import type { CallSnapshot } from './snapshot.js';
 import type { BidiStream, Branches, ClientStream, Collected, ServerStream } from './streams.js';
-import { CallHeaderSchema } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import type { Gateway } from './wire/gateway.js';
 
 /**
@@ -318,15 +317,10 @@ export class Ostrel {
     } catch (error) {
       return failed(Failure.interrupted(must(error, isInterruption)));
     }
-    const started = await this.#client.start({
-      ...prepared,
-      header: create(CallHeaderSchema, { ...prepared.header, trace: span.trace() }),
-    });
+    const started = await this.#client.startIn(span, prepared);
     if (!started.ok) {
-      span.failedWith(started.failure.code);
       return failed(started.failure);
     }
-    span.accepted(started.value.callId);
     return { ok: true, value: new OpHandle(started.value, op.spec, options, span) };
   }
 

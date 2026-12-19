@@ -15,10 +15,11 @@ import {
 import type { CallSnapshot } from './snapshot.js';
 import { isElapsed, waits } from './time.js';
 import { must } from './must.js';
-import { currentTrace } from './propagation.js';
+import { currentTrace, type CallSpan } from './propagation.js';
 import { isStreamEnded } from './wire/call-stream.js';
 import {
   AttachHeaderSchema,
+  CallHeaderSchema,
   GetCallRequestSchema,
   type CallHeader,
   type TraceContext,
@@ -94,6 +95,20 @@ export class Client {
    */
   start(call: PreparedCall): Promise<Started<CallHandle>> {
     return call.keyed ? this.#startKeyed(call) : this.#submit(call.header);
+  }
+
+  /** {@link Client.start} in the span of the call: the header carries the trace of the span, and the span learns how the start ended. */
+  async startIn(span: CallSpan, call: PreparedCall): Promise<Started<CallHandle>> {
+    const started = await this.start({
+      ...call,
+      header: create(CallHeaderSchema, { ...call.header, trace: span.trace() }),
+    });
+    if (started.ok) {
+      span.accepted(started.value.callId);
+    } else {
+      span.failedWith(started.failure.code);
+    }
+    return started;
   }
 
   /** Joins a call another stream or another process started, which must be of `expectedOp` where that is named. */
