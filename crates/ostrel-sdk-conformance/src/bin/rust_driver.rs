@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use ostrel_contract_fixtures::example_contract::{CONTENT_HASH, DESCRIPTOR_SET};
 use ostrel_sdk::backoff::ReconnectBackoff;
 use ostrel_sdk::identifiers::{CallId, GroupName, OpId};
 use ostrel_sdk::{
@@ -14,10 +15,13 @@ use ostrel_sdk::{
     Config, Credentials, Endpoint, Failure, ItemSender, ItemStream, MetadataName, ResponseWait,
     StatusRead, StreamEnded, UserToken,
 };
+use ostrel_sdk::{
+    Ctx, DeclaredReply, Handled, Handler, HandlerFuture, Handlers, RawIncoming, RawSender, Ready,
+};
 use ostrel_sdk_conformance::manual_clock::ManualClock;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
 
 type Reply = Result<Value, Value>;
 
@@ -29,6 +33,203 @@ struct Driver {
     senders: AsyncMutex<HashMap<String, ItemSender>>,
     streams: AsyncMutex<HashMap<String, ItemStream>>,
     responses: AsyncMutex<HashMap<String, ResponseWait>>,
+    shared: Arc<Observed>,
+    serving: AsyncMutex<HashMap<String, Serving>>,
+}
+
+struct Serving {
+    ready: Option<Ready>,
+    shutdown: Option<oneshot::Sender<()>>,
+    ended: Option<tokio::task::JoinHandle<Result<(), ostrel_sdk::ServeError>>>,
+}
+
+/// What the handlers of the driver saw and the gates they wait at, which the scenarios read and release.
+#[derive(Default)]
+struct Observed {
+    reports: Mutex<Vec<Value>>,
+    changed: Notify,
+    released: Mutex<Vec<String>>,
+}
+
+impl Observed {
+    fn report(&self, report: Value) {
+        locked(&self.reports).push(report);
+        self.changed.notify_waiters();
+    }
+
+    fn release(&self, gate: &str) {
+        locked(&self.released).push(gate.to_owned());
+        self.changed.notify_waiters();
+    }
+
+    async fn passed(&self, gate: &str) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if locked(&self.released)
+                .iter()
+                .any(|released| released == gate)
+            {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    async fn until_reports(&self, count: usize) -> Vec<Value> {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let reports = locked(&self.reports);
+                if reports.len() >= count {
+                    return reports.clone();
+                }
+            }
+            changed.await;
+        }
+    }
+}
+
+#[expect(
+    clippy::panic,
+    reason = "a handler that panics is what a scenario provokes"
+)]
+async fn scripted(observed: Arc<Observed>, ctx: Ctx, request: Vec<u8>) -> Handled {
+    let text = String::from_utf8_lossy(&request).into_owned();
+    observed.report(json!({
+        "started": {
+            "call_id": ctx.call_id().to_string(),
+            "attempt": ctx.attempt().to_string(),
+            "key": ctx.idempotency_key(),
+            "request": text,
+            "request_type": ctx.request_type(),
+            "response_type": ctx.response_type(),
+            "declared_errors": ctx.declared_errors(),
+            "tenant": ctx.tenant(),
+            "client": ctx.client().id(),
+            "user": ctx.user().map(ostrel_sdk::Identity::id),
+            "metadata": ctx.metadata(),
+        }
+    }));
+    let mut parts = text.splitn(3, ':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("gate"), Some(name), _) => {
+            tokio::select! {
+                () = observed.passed(name) => Handled::Response(format!("released:{name}").into_bytes()),
+                cancelled = ctx.cancelled() => {
+                    observed.report(json!({"cancelled": {"call_id": ctx.call_id().to_string(), "how": named(&cancelled)}}));
+                    Handled::Cancelled
+                }
+            }
+        }
+        (Some("cancel"), _, _) => {
+            let cancelled = ctx.cancelled().await;
+            observed.report(json!({"cancelled": {"call_id": ctx.call_id().to_string(), "how": named(&cancelled)}}));
+            Handled::Cancelled
+        }
+        (Some("app_error"), Some(type_name), payload) => Handled::Declared(
+            DeclaredReply::new(type_name, payload.unwrap_or("").as_bytes().to_vec()).retryable(),
+        ),
+        (Some("fail"), _, _) => Handled::Undeclared {
+            description: "the secret the handler knew".to_owned(),
+        },
+        (Some("progress"), Some(percent), message) => {
+            ctx.progress(percent.parse().ok(), message.unwrap_or(""));
+            Handled::Response(b"progressed".to_vec())
+        }
+        (Some("panic"), _, _) => panic!("the secret the handler knew"),
+        _ => Handled::Response(text.into_bytes()),
+    }
+}
+
+fn handlers_of(observed: &Arc<Observed>, ops: &[String]) -> Result<Handlers, Value> {
+    let mut handlers = Vec::new();
+    for name in ops {
+        let op: OpId = name
+            .parse()
+            .map_err(|error| failure("argument", format!("op {name}: {error}")))?;
+        let observed = Arc::clone(observed);
+        let handler = match name.as_str() {
+            "acme.orders.v1.Feed/Watch" => {
+                Handler::for_request_stream(op, move |ctx, request, sender| {
+                    streaming_out(Arc::clone(&observed), ctx, request, sender)
+                })
+            }
+            "acme.orders.v1.Feed/Sync" => Handler::for_stream_request(op, move |ctx, incoming| {
+                streaming_in(Arc::clone(&observed), ctx, incoming)
+            }),
+            "acme.orders.v1.Feed/Chat" => Handler::for_channel(op, move |ctx, incoming, sender| {
+                streaming_both(Arc::clone(&observed), ctx, incoming, sender)
+            }),
+            _ => Handler::for_op(op, move |ctx, request| -> HandlerFuture {
+                Box::pin(scripted(Arc::clone(&observed), ctx, request))
+            }),
+        };
+        handlers.push(handler);
+    }
+    Handlers::new(DESCRIPTOR_SET, CONTENT_HASH, handlers)
+        .map_err(|error| failure("handlers", error))
+}
+
+fn streaming_out(
+    observed: Arc<Observed>,
+    ctx: Ctx,
+    request: Vec<u8>,
+    sender: RawSender,
+) -> HandlerFuture {
+    Box::pin(async move {
+        observed.report(
+            json!({"started": {"call_id": ctx.call_id().to_string(), "request": text(&request)}}),
+        );
+        for item in text(&request).split(',').filter(|item| !item.is_empty()) {
+            if let Err(error) = sender.send(item.as_bytes().to_vec()).await {
+                observed.report(json!({"send_failed": error.to_string()}));
+                return Handled::Cancelled;
+            }
+        }
+        Handled::Response(Vec::new())
+    })
+}
+
+fn streaming_in(observed: Arc<Observed>, ctx: Ctx, mut incoming: RawIncoming) -> HandlerFuture {
+    Box::pin(async move {
+        observed.report(json!({"started": {"call_id": ctx.call_id().to_string()}}));
+        let mut items = Vec::new();
+        while let Some(item) = incoming.next().await {
+            match item {
+                Ok(item) => items.push(text(&item)),
+                Err(error) => {
+                    observed.report(json!({"incoming_failed": error.to_string()}));
+                    return Handled::Cancelled;
+                }
+            }
+        }
+        observed.report(json!({"items": items}));
+        Handled::Response(items.join(",").into_bytes())
+    })
+}
+
+fn streaming_both(
+    observed: Arc<Observed>,
+    ctx: Ctx,
+    mut incoming: RawIncoming,
+    sender: RawSender,
+) -> HandlerFuture {
+    Box::pin(async move {
+        observed.report(json!({"started": {"call_id": ctx.call_id().to_string()}}));
+        while let Some(item) = incoming.next().await {
+            let Ok(item) = item else {
+                return Handled::Cancelled;
+            };
+            if sender.send(item).await.is_err() {
+                return Handled::Cancelled;
+            }
+        }
+        Handled::Response(Vec::new())
+    })
 }
 
 fn failure(kind: &str, message: impl std::fmt::Display) -> Value {
@@ -245,6 +446,9 @@ impl Driver {
             | "cancel_by_key" | "status" => self.calls(name, command).await,
             "open_stream" | "send_item" | "close_sender" | "drop_sender" | "next_item"
             | "stream_response" => self.streams(name, command).await,
+            "serve" | "ready" | "shutdown" | "release" | "reports" | "served" => {
+                self.responding(name, command).await
+            }
             other => Err(failure("unknown_command", other)),
         }
     }
@@ -263,10 +467,14 @@ impl Driver {
                     let mut reports = Vec::new();
                     let completion = handle
                         .result_reporting(|report| {
-                            reports.push(json!({"percent": report.percent(), "message": report.message()}));
+                            reports.push(
+                                json!({"percent": report.percent(), "message": report.message()}),
+                            );
                         })
                         .await;
-                    return Ok(json!({"completion": describe_completion(&completion), "progress": reports}));
+                    return Ok(
+                        json!({"completion": describe_completion(&completion), "progress": reports}),
+                    );
                 }
                 Ok(json!({"completion": describe_completion(&handle.result().await)}))
             }
@@ -379,6 +587,118 @@ impl Driver {
                 Ok(json!({"completion": describe_completion(&wait.await)}))
             }
             other => Err(failure("unknown_command", other)),
+        }
+    }
+
+    async fn serve(&self, command: &Value) -> Reply {
+        let ops: Vec<String> =
+            command
+                .get("ops")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |ops| {
+                    ops.iter()
+                        .filter_map(|op| op.as_str().map(str::to_owned))
+                        .collect()
+                });
+        let handlers = handlers_of(&self.shared, &ops)?;
+        let mut serve = self.client()?.serve(handlers);
+        if let Some(group) = command.get("group").and_then(Value::as_str) {
+            serve = serve.group(group);
+        }
+        if let Some(capacity) = command.get("capacity").and_then(Value::as_u64) {
+            serve = serve.capacity(u32::try_from(capacity).unwrap_or(u32::MAX));
+        }
+        if let Some(timeout) = milliseconds(command, "drain_timeout_ms")? {
+            serve = serve.drain_timeout(timeout);
+        }
+        if let Some(labels) = command.get("labels").and_then(Value::as_object) {
+            for (label, value) in labels {
+                serve = serve.label(label, value.as_str().unwrap_or(""));
+            }
+        }
+        let ready = serve.ready();
+        let (shutdown, stopped) = oneshot::channel::<()>();
+        let ended = tokio::task::spawn_local(async move {
+            serve
+                .run_until(async move {
+                    drop(stopped.await);
+                })
+                .await
+        });
+        self.serving.lock().await.insert(
+            string_of(command, "as")?.to_owned(),
+            Serving {
+                ready: Some(ready),
+                shutdown: Some(shutdown),
+                ended: Some(ended),
+            },
+        );
+        Ok(json!({"serving": true}))
+    }
+
+    async fn responding(&self, name: &str, command: &Value) -> Reply {
+        match name {
+            "serve" => self.serve(command).await,
+            "ready" => {
+                let ready = self
+                    .serving
+                    .lock()
+                    .await
+                    .get_mut(string_of(command, "serve")?)
+                    .and_then(|serving| serving.ready.take())
+                    .ok_or_else(|| {
+                        failure("argument", "no such responder, or ready was asked already")
+                    })?;
+                ready
+                    .wait()
+                    .await
+                    .map_err(|error| failure("serve", error))?;
+                Ok(json!({"ready": true}))
+            }
+            "shutdown" => {
+                let (shutdown, ended) = {
+                    let mut serving = self.serving.lock().await;
+                    let one = serving
+                        .get_mut(string_of(command, "serve")?)
+                        .ok_or_else(|| failure("argument", "no such responder"))?;
+                    (one.shutdown.take(), one.ended.take())
+                };
+                if let Some(shutdown) = shutdown {
+                    match shutdown.send(()) {
+                        Ok(()) | Err(()) => {}
+                    }
+                }
+                let ended = ended.ok_or_else(|| failure("argument", "shut down already"))?;
+                match ended.await {
+                    Ok(Ok(())) => Ok(json!({"ended": true})),
+                    Ok(Err(error)) => Err(failure("serve", error)),
+                    Err(error) => Err(failure("serve", error)),
+                }
+            }
+            "served" => {
+                let ended = self
+                    .serving
+                    .lock()
+                    .await
+                    .get_mut(string_of(command, "serve")?)
+                    .and_then(|serving| serving.ended.take())
+                    .ok_or_else(|| failure("argument", "no such responder"))?;
+                match ended.await {
+                    Ok(Ok(())) => Ok(json!({"ended": true})),
+                    Ok(Err(error)) => Err(failure("serve", error)),
+                    Err(error) => Err(failure("serve", error)),
+                }
+            }
+            "release" => {
+                self.shared.release(string_of(command, "gate")?);
+                Ok(json!({"released": true}))
+            }
+            _ => {
+                let count =
+                    usize::try_from(command.get("count").and_then(Value::as_u64).unwrap_or(1))
+                        .unwrap_or(usize::MAX);
+                Ok(json!({"reports": self.shared.until_reports(count).await}))
+            }
         }
     }
 
@@ -530,6 +850,8 @@ async fn serve() -> ExitCode {
         senders: AsyncMutex::default(),
         streams: AsyncMutex::default(),
         responses: AsyncMutex::default(),
+        shared: Arc::default(),
+        serving: AsyncMutex::default(),
     });
     let (lines, mut written) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {

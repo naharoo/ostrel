@@ -409,7 +409,7 @@ impl Matching<'_> {
             Node::Array(elements) => self.array(elements, actual, path),
             Node::Any | Node::Absent => Ok(()),
             Node::Uuid => Self::uuid(actual, path),
-            Node::Regex(expression) => Self::regex(expression, actual, path),
+            Node::Regex(expression) => self.regex(expression, actual, path),
             Node::Relation(relation, operand) => self.relation(*relation, operand, actual, path),
             Node::OneOf(values) => {
                 if values.contains(actual) {
@@ -541,22 +541,26 @@ impl Matching<'_> {
         }
     }
 
-    fn regex(expression: &Regex, actual: &Value, path: &str) -> Result<(), Mismatch> {
-        if actual
-            .as_str()
-            .is_some_and(|text| expression.is_match(text))
-        {
-            Ok(())
-        } else {
-            Err(mismatch(
+    fn regex(&mut self, expression: &Regex, actual: &Value, path: &str) -> Result<(), Mismatch> {
+        let found = actual.as_str().and_then(|text| expression.captures(text));
+        let Some(found) = found else {
+            return Err(mismatch(
                 path,
                 format!(
                     "expected a string matching /{}/, got {}",
                     expression.as_str(),
                     shown(actual)
                 ),
-            ))
+            ));
+        };
+        for name in expression.capture_names().flatten() {
+            let Some(group) = found.name(name) else {
+                continue;
+            };
+            let value = Value::String(group.as_str().to_owned());
+            self.capture(name, &value, path)?;
         }
+        Ok(())
     }
 
     fn relation(

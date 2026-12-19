@@ -444,3 +444,36 @@ fn substitute_turns_utf8_into_base64_and_unescapes_a_doubled_dollar() {
         json!({"payload": "aGVsbG8=", "text": "$x"})
     );
 }
+
+#[test]
+fn the_named_groups_of_a_regex_bind_captures_that_later_values_must_agree_with() {
+    let mut captures = Captures::new();
+    matched(
+        json!({"$regex": "^(?P<sdk>[a-z-]+)/(?P<version>[0-9.]+)$"}),
+        &json!("ostrel-rust/0.1.0"),
+        &mut captures,
+    );
+    assert_eq!(captures.get("sdk"), Some(&json!("ostrel-rust")));
+    assert_eq!(captures.get("version"), Some(&json!("0.1.0")));
+
+    matched(
+        json!({"sdk": "$sdk", "v": "$version"}),
+        &json!({"sdk": "ostrel-rust", "v": "0.1.0"}),
+        &mut captures,
+    );
+    assert!(
+        parsed(json!({"sdk": "$sdk"}))
+            .matches(&json!({"sdk": "ostrel-java"}), &mut captures)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_regex_whose_group_disagrees_with_a_bound_capture_does_not_match_and_binds_nothing() {
+    let mut captures = Captures::new();
+    matched(json!("$sdk"), &json!("ostrel-rust"), &mut captures);
+    let outcome = parsed(json!({"$regex": "^(?P<sdk>[a-z-]+)/(?P<version>[0-9.]+)$"}))
+        .matches(&json!("ostrel-java/1.0.0"), &mut captures);
+    assert!(outcome.is_err());
+    assert_eq!(captures.get("version"), None);
+}
