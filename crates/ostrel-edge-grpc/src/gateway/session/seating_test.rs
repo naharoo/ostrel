@@ -735,3 +735,44 @@ async fn a_credit_a_seat_took_for_a_call_it_did_not_claim_is_claimed_with_again(
 
     assert_eq!(claims_asked_for(&node), vec![1, 2]);
 }
+
+/// A reservation of the first registration outlives its deregister and a register that takes the same `reg_id`
+/// again: the invocation it delivers was claimed with a credit of the registration that is gone, so it spends one
+/// of the credits the responder granted the new one, and the Session holds and advertises one fewer.
+#[tokio::test(start_paused = true)]
+async fn an_invocation_a_seat_took_before_its_registration_was_taken_again_spends_a_credit_of_the_new_one()
+ {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
+    let seat = reserve_orders(&node).expect("the registration took a seat");
+    session
+        .send(session_frame(Client::Deregister(Deregister {
+            reg_id: reg_id().to_string(),
+        })))
+        .await;
+    node.will_register(Ok(registration()));
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    granted(&node, &session, grant(2)).await;
+
+    seat.deliver(claimed(attempt.clone()))
+        .expect("the Session still reads its deliveries");
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt))
+    );
+    after_every_frame_sent_so_far(&mut session).await;
+
+    assert_eq!(
+        node.asked().advertised.last(),
+        Some(&vec![(reg_id(), 1)]),
+        "of the two credits granted to the registration taken again, the invocation spent one"
+    );
+}
