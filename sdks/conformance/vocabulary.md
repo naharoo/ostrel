@@ -11,7 +11,7 @@ results are UTF-8; a port that cannot hold a payload as text does not belong to 
 - **Names.** `handle`, `stream`, `serve` and `gate` are names a scenario chooses; the driver keeps a table of them.
   Using a name before it was made, or after the command that consumes it, is `err` kind `argument`.
 - **Order.** A driver may run the commands on streams, senders and broadcasts (`open_stream` to `cancel_stream`,
-  `start_broadcast` to `collect_broadcast`) one at a time: no scenario starts one while another still waits.
+  `start_broadcast`, `attach_broadcast`, `next_branch` and `collect_broadcast`) one at a time: no scenario starts one while another still waits.
 - **Enum values** (`code`, `executed`, `reject_reason`, `state`) are the upper-snake names of the proto values without
   the enum's own prefix where the proto has one (`ostrel/gateway/v1/gateway.proto`): `UNAVAILABLE`, `RESPONDER_FAILED`,
   `YES`, `NO`, `UNKNOWN`, `RUNNING`. A failure that carries no reject reason names
@@ -46,6 +46,8 @@ results are UTF-8; a port that cannot hold a payload as text does not belong to 
 | identity | `{id, labels: {name: text}, attributes: {name: attribute}}`; `attributes` is `{}` when the identity has none |
 
 ## Connecting
+
+The driver announces its SDK on the ready line as `<name>/<version>`. The name and version must be exactly what the SDK writes in `Hello.sdk`, `Hello.sdk_version` and the `ostrel-sdk` header (`<name>/<version>`): the scenarios bind them from the ready line and compare.
 
 A driver connects once: it holds one client, and every other command uses it. A command that needs it before
 `connect` answered is `err` kind `not_connected`.
@@ -94,7 +96,7 @@ streaming commands share:
 | `call` | a call | `{"completion": completion}` after the call ends; never `err` for a call that ended (a failure is a completion) |
 | `start` | a call, `handle` | `{"started": {call_id, attached, deprecated}}` once Accepted was read, and keeps the handle; or `{"ended": completion}` when the call ended before it was running. `attached` says the handle came from an attach, `deprecated` is `Accepted.deprecated` |
 | `attach` | `call_id`, `handle`, `timeout_ms?`, `expecting?` | as `start`. `timeout_ms` is the timeout the Attach header carries (absent: the SDK's default); `expecting` is an op name the caller expects the call to be (absent: none is sent) |
-| `result` | `handle`, `progress?` | `{"completion": completion}`; with `progress: true` also `"progress": [{percent, message}]`, one per Progress frame in order (`percent` a number or `null`); consumes the handle |
+| `result` | `handle`, `progress?` | `{"completion": completion}`; with `progress: true` also `"progress": [{percent, message}]`, one per Progress frame in order (`percent` a number, or `null` when the Progress frame carried no percent); consumes the handle |
 | `cancel` | `handle`, `reason?` | `{"snapshot": snapshot}`; the handle stays. A reason over 256 characters is `err` kind `argument` and nothing is sent |
 | `detach` | `handle` | `{"detached": true}`; consumes the handle |
 | `cancel_call` | `call_id`, `reason?` | `{"snapshot": snapshot}` |
@@ -120,7 +122,7 @@ streaming commands share:
 | `open_stream` | a call, `pattern`, `stream` | `{"opened": {call_id}}` once the call was accepted |
 | `send_item` | `stream`, `item` | `{"sent": true}` once the item was accepted for sending: it waits for credit first. `err` kind `send` when the call ended or the item is over what the op allows |
 | `close_sender` | `stream` | `{"closed": true}`: the half-close |
-| `drop_sender` | `stream` | `{"dropped": true}`: the sender is dropped without closing |
+| `drop_sender` | `stream` | `{"dropped": true}`: the caller gives the sender up without closing it, so that the SDK ends the call as an abandoned sender. A language without deterministic destruction uses the explicit call its SDK has for abandoning a sender, and its port ADR says which; a driver must not wait for a garbage collector |
 | `next_item` | `stream` | `{"item": text}`; or `{"ended": {"declared": declared}}`, `{"ended": {"failed": failure}}`; or `{"ended": null}` for a clean end |
 | `stream_response` | `stream` | `{"completion": completion}`: the response of a `stream_request`; consumes it |
 | `cancel_stream` | `stream`, `reason?` | `{"snapshot": snapshot}`: asks the node to stop the call by its call id, as `cancel` does for a handle; the stream stays, and goes on to read how the call ended. A reason over 256 characters is `err` kind `argument` and nothing is sent; an rpc that fails is `err` kind `rpc` |
@@ -152,8 +154,8 @@ Every handler first makes a `started` report. The **request text** is the reques
 | `cancel` | waits until it is stopped, makes a `cancelled` report and returns the cancelled error |
 | `cancelled_now` | returns the cancelled error at once, with no `cancelled` report |
 | `app_error:<type>:<payload>` | returns the declared error `<type>`, retryable, with `<payload>` as its payload text (empty when the text has no second `:`) |
-| `fail` | returns an error the op does not declare, described by the text `the secret the handler knew` |
-| `panic` | panics (an uncaught exception) with the message `the secret the handler knew` |
+| `fail` | ends with the SDK's own *undeclared error*: whatever the port's API calls a handler failure that is not one of the op's declared errors (a returned or rejected error value of a type the op does not declare, not an exception the SDK has to catch). Its description is the text `the secret the handler knew` |
+| `panic` | throws an exception the handler does not catch (a panic, an uncaught exception) with the message `the secret the handler knew`. It is the SDK that catches it, and it reports it with its own text, not this one |
 | `progress:<percent>:<message>` | reports progress `<percent>` (a non-negative integer, which may be over 100, such as `101`: the SDK itself drops a report over 100; anything that is not an integer is no percent) with `<message>` (empty when absent), then answers the text `progressed` |
 | `reporting:<percent>:<gate>` | reports progress `<percent>` with the message `working`, then behaves as `gate:<gate>` |
 | anything else | answers with the request text |

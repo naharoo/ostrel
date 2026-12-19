@@ -172,7 +172,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_generated_key_is_the_same_on_every_submission`: a key the SDK generates for a call that needs one is made once and reused on each submission
 - `a_key_the_caller_names_on_an_op_that_requires_a_key_is_kept_and_the_call_is_submitted_again_with_it`: on an op that requires a key in the header, a key the caller names is sent as it is and the call is submitted again with it after a break before Accepted
 - `a_goaway_proves_nothing_so_an_unkeyed_call_is_not_sent_again`: a GOAWAY that ends the connection does not prove the request was not read: an unkeyed call ends UNAVAILABLE, executed UNKNOWN
-- `a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing`: when every connection the node is offered is dropped the call ends UNAVAILABLE and no frame of it reaches the node
+- `a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing`: when every connection the node is offered is dropped the call ends UNAVAILABLE, no frame of it reaches the node, and it was sent at most twice
 - `a_node_that_is_not_listening_ends_the_call_unavailable_with_nothing_executed`: a connection the operating system refuses ends the call UNAVAILABLE without ever telling the caller it ran, and the node, which was never reached, counted nothing
 - `a_connection_the_node_refuses_once_is_made_again_for_the_same_call`: a call whose first connection the node drops before any exchange is sent again on a new connection, whatever the call is, and is served there
 - `a_re_attach_names_no_user_whatever_the_call_was_made_on_behalf_of`: a call made on behalf of a user that is re-attached after a break sends an Attach whose header names no user: the client that created the call may always attach

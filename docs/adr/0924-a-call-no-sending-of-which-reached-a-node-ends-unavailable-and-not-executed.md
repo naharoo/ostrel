@@ -22,10 +22,21 @@ that must not repeat a non-idempotent op could not tell a call that never left t
 - The conformance scenarios pin the single answer `NO` for a node that is not listening and for a stream refused
   twice, and assert no `executed` where the node's own way of dropping a connection decides whether a sending was
   written (`a_node_that_drops_every_connection_...`).
-- The count of sendings to a node that accepts and drops every connection is not asserted: whether the first
-  sending is classified never written depends on whether the client wrote before the connection closed, which the
-  node cannot control. The bound of two sendings is proven where the node can see each sending, on the streams it
-  refuses with `REFUSED_STREAM`.
+- The sendings to a node that accepts and drops every connection are bounded from above, `counted: {refused:
+  {$one_of: [1, 2]}}`, and not counted exactly: whether the first sending counts as never written depends on whether a
+  byte escaped before the drop, which the node cannot control, so one or two is what a correct client does. The bound
+  is deterministic for a correct client (it never fails one) and only sometimes fails a client that sends four times
+  (measured: 5 of 15 runs). A probabilistic catch of a wrong port is accepted when the assertion cannot fail a correct
+  one; the reverse is not. The bound of two is also proven where the node sees each sending, on the streams it refuses
+  with `REFUSED_STREAM` (`a_stream_refused_twice_is_sent_only_once_more`).
+- That a request whose connection could not be made is sent again is not provable from the node's side (a closed
+  listener shows nothing, and a dropped connection races the client's classification), so each port proves it with
+  its own unit tests; only the `REFUSED_STREAM` resend is pinned by a scenario.
+- **`NO` needs the proof for every sending, and one sending without it makes the whole call `UNKNOWN`.** A sending
+  answered by a status (`UNAUTHENTICATED` included, which a proxy in front of a node may write), a stream that closed,
+  moved or stayed silent, a submission the 60 s window cut after its header was written, and a node that did not
+  answer each take the proof away, whatever the later sendings did. Only unary `Invoke` reports `NO`: a streaming
+  call that never reached a node still reports `UNKNOWN`.
 
 ## Consequences
 
