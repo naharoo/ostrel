@@ -121,7 +121,9 @@ describe('the status of an rpc', () => {
   });
 
   it('is none when the stream was reset before any response', () => {
-    expect(statusOf(closure({ httpStatus: undefined, remoteReset: true, resetCode: 2 }))).toBeUndefined();
+    expect(
+      statusOf(closure({ httpStatus: undefined, remoteReset: true, resetCode: 2 })),
+    ).toBeUndefined();
   });
 
   it.each<[number, RpcCode]>([
@@ -136,7 +138,10 @@ describe('the status of an rpc', () => {
     [500, 'UNKNOWN'],
     [418, 'UNKNOWN'],
   ])('is mapped from the HTTP status %i when no gRPC status came', (httpStatus, code) => {
-    expect(statusOf(closure({ httpStatus }))).toEqual({ code, message: `the node answered HTTP ${String(httpStatus)}` });
+    expect(statusOf(closure({ httpStatus }))).toEqual({
+      code,
+      message: `the node answered HTTP ${String(httpStatus)}`,
+    });
   });
 });
 
@@ -155,8 +160,11 @@ describe('a status code', () => {
     expect(rpcCodeFromWire(1.5)).toBe('UNKNOWN');
   });
 
-  it.each(RPC_CODES.map((code, wire) => [wire, code] as const))('maps %i both ways', (wire, code) => {
-    expect(rpcCodeFromWire(wire)).toBe(code);
-    expect(RPC_CODES.indexOf(code)).toBe(wire);
-  });
+  it.each(RPC_CODES.map((code, wire) => [wire, code] as const))(
+    'maps %i both ways',
+    (wire, code) => {
+      expect(rpcCodeFromWire(wire)).toBe(code);
+      expect(RPC_CODES.indexOf(code)).toBe(wire);
+    },
+  );
 });

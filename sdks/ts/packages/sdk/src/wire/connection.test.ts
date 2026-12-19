@@ -10,6 +10,7 @@ import {
   Connection,
   ConnectFailed,
   ConnectionUnavailable,
+  decodeGrpcMessage,
   type StreamClosure,
   type WireStream,
 } from './connection.js';
@@ -261,6 +262,8 @@ describe('a request the peer refused', () => {
       remoteReset: true,
       resetCode: REFUSED_STREAM,
       grpcStatus: undefined,
+      grpcMessage: undefined,
+      httpStatus: undefined,
     });
   });
 
@@ -276,6 +279,8 @@ describe('a request the peer refused', () => {
       remoteReset: true,
       resetCode: INTERNAL_ERROR,
       grpcStatus: undefined,
+      grpcMessage: undefined,
+      httpStatus: undefined,
     });
   });
 });
@@ -293,6 +298,8 @@ describe('a connection lost under a request', () => {
       remoteReset: false,
       resetCode: CANCEL,
       grpcStatus: undefined,
+      grpcMessage: undefined,
+      httpStatus: undefined,
     });
   });
 
@@ -310,6 +317,8 @@ describe('a connection lost under a request', () => {
       remoteReset: false,
       resetCode: CANCEL,
       grpcStatus: undefined,
+      grpcMessage: undefined,
+      httpStatus: undefined,
     });
   });
 
@@ -326,6 +335,8 @@ describe('a connection lost under a request', () => {
       remoteReset: false,
       resetCode: CANCEL,
       grpcStatus: undefined,
+      grpcMessage: undefined,
+      httpStatus: undefined,
     });
     expect((await closing(held)).neverWritten).toBe(false);
     expect(peer.streamsReceived).toBe(1);
@@ -355,8 +366,23 @@ describe('a connection the peer is leaving', () => {
       remoteReset: false,
       resetCode: 0,
       grpcStatus: 0,
+      grpcMessage: undefined,
+      httpStatus: 200,
     });
     expect(peer.sessionsOpened).toBe(1);
+  });
+
+  it('tells the status and the decoded message a node trailed', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = send(connection);
+    const arrived = await bounded('the stream to arrive', peer.nextStream());
+    arrived.respond(Buffer.alloc(0), { 'grpc-status': '14', 'grpc-message': 'draining%20now' });
+    expect(await closing(stream)).toMatchObject({
+      grpcStatus: 14,
+      grpcMessage: 'draining now',
+      httpStatus: 200,
+    });
   });
 
   it('refuses a request on a connection that was closed', async () => {
@@ -366,5 +392,15 @@ describe('a connection the peer is leaving', () => {
     expect(() => connection.request(PATH, {})).toThrow(
       new ConnectionUnavailable('the connection is closed'),
     );
+  });
+});
+
+describe('the message of a status', () => {
+  it('is percent-decoded', () => {
+    expect(decodeGrpcMessage('not%20found%3A%20caf%C3%A9')).toBe('not found: café');
+  });
+
+  it('is kept as sent when it is no percent-encoding', () => {
+    expect(decodeGrpcMessage('100%')).toBe('100%');
   });
 });

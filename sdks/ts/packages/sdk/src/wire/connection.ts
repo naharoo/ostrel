@@ -34,6 +34,9 @@ export interface StreamClosure {
   readonly remoteReset: boolean;
   readonly resetCode: number | undefined;
   readonly grpcStatus: number | undefined;
+  /** The `grpc-message` the node trailed, percent-decoded. */
+  readonly grpcMessage: string | undefined;
+  readonly httpStatus: number | undefined;
 }
 
 /** One HTTP/2 connection of the SDK, which it opened itself and never reopens or retries on. */
@@ -130,10 +133,20 @@ export class WireStream {
   constructor(raw: http2.ClientHttp2Stream, tap: FrameTap) {
     this.#raw = raw;
     let grpcStatus: number | undefined;
+    let grpcMessage: string | undefined;
+    let httpStatus: number | undefined;
     const noteStatus = (headers: http2.IncomingHttpHeaders): void => {
       const status = headers['grpc-status'];
       if (typeof status === 'string') {
         grpcStatus = Number(status);
+      }
+      const message = headers['grpc-message'];
+      if (typeof message === 'string') {
+        grpcMessage = decodeGrpcMessage(message);
+      }
+      const http = headers[':status'];
+      if (typeof http === 'number') {
+        httpStatus = http;
       }
     };
     raw.on('response', noteStatus);
@@ -148,6 +161,8 @@ export class WireStream {
           remoteReset: reset !== undefined,
           resetCode: raw.rstCode,
           grpcStatus,
+          grpcMessage,
+          httpStatus,
         });
       });
     });
@@ -166,6 +181,15 @@ export class WireStream {
     for await (const chunk of this.#raw as AsyncIterable<Buffer>) {
       yield chunk;
     }
+  }
+}
+
+/** The `grpc-message` as text; one that is no percent-encoding is kept as the node sent it. */
+export function decodeGrpcMessage(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
   }
 }
 

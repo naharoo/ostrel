@@ -32,13 +32,13 @@ export class PeerStream {
   }
 
   /** Answers with a message and a successful gRPC status. */
-  respond(message: Buffer): void {
+  respond(message: Buffer, trailers: Readonly<Record<string, string>> = {}): void {
     this.#raw.respond(
       { ':status': 200, 'content-type': 'application/grpc' },
       { waitForTrailers: true },
     );
     this.#raw.on('wantTrailers', () => {
-      this.#raw.sendTrailers({ 'grpc-status': '0' });
+      this.#raw.sendTrailers({ 'grpc-status': '0', ...trailers });
     });
     this.#raw.end(message);
   }
