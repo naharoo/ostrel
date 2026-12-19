@@ -12,8 +12,9 @@ results are UTF-8; a port that cannot hold a payload as text does not belong to 
   Using a name before it was made, or after the command that consumes it, is `err` kind `argument`.
 - **Order.** A driver may run the commands on streams, senders and broadcasts (`open_stream` to `cancel_stream`,
   `start_broadcast` to `collect_broadcast`) one at a time: no scenario starts one while another still waits.
-- **Enum values** (`code`, `executed`, `reject_reason`, `state`) are the upper-snake names of the proto values:
-  `UNAVAILABLE`, `RESPONDER_FAILED`, `YES`, `NO`, `UNKNOWN`, `RUNNING`. A failure that carries no reject reason names
+- **Enum values** (`code`, `executed`, `reject_reason`, `state`) are the upper-snake names of the proto values without
+  the enum's own prefix where the proto has one (`ostrel/gateway/v1/gateway.proto`): `UNAVAILABLE`, `RESPONDER_FAILED`,
+  `YES`, `NO`, `UNKNOWN`, `RUNNING`. A failure that carries no reject reason names
   it `UNSPECIFIED` (not the proto's `REJECT_REASON_UNSPECIFIED`).
 - **Durations** are whole milliseconds in `…_ms` arguments; the node's own durations are never read by a driver.
 - **Errors.** `err` is `{kind, message}`; `message` is for a person and is never compared. The kinds:
@@ -129,14 +130,13 @@ streaming commands share:
 `serve`, `ready`, `shutdown`, `served`, `release` and `reports` drive a responder. The contract a responder serves is
 the example contract `acme.orders.v1` (`crates/ostrel-codegen/contracts/acme/orders/v1/orders.proto`), with the ops
 `acme.orders.v1.Orders/Create` and the streaming ops `acme.orders.v1.Feed/Watch` (request-stream), `Feed/Sync`
-(stream-request) and `Feed/Chat` (channel). The driver builds the SDK's handlers for that contract the way a user of
-the SDK does, from the descriptors the SDK's own code generation writes for the contract (never by hand-writing
-the frames).
+(stream-request) and `Feed/Chat` (channel). A port serves it with the handlers its own code generation makes for that contract, the way a user of the
+SDK does, and never by writing the frames by hand. Every `serve` of every scenario names its `group` and `capacity`.
 
 | Command | Arguments | Answers |
 |---|---|---|
 | `serve` | `as`, `ops`, `group?`, `capacity?`, `drain_timeout_ms?`, `labels?`, `and?` | `{"serving": true}` at once, with the responder starting in the background. `as` names it; `ops` is a list of op names, each served by the handler below; `group` and `capacity` are what its Register carries (the SDK's defaults when absent); `drain_timeout_ms` its drain timeout; `labels` an object of text the first registration declares in its Register; `and` a list of `{ops, group?, capacity?}`, more registrations of the same responder, declared after the first, in order |
-| `ready` | `serve` | `{"ready": true}` once every registration was confirmed and its credit granted; `err` kind `serve` if the responder ends first |
+| `ready` | `serve` | `{"ready": true}` once every registration was confirmed and its credit granted (the `Grant` frame of the last registration was written); `err` kind `serve` if the responder ends first |
 | `shutdown` | `serve` | asks the responder to drain, and answers `{"ended": true}` when it ended, or `err` kind `serve` |
 | `served` | `serve` | answers when the responder ended on its own: `{"ended": true}`, or `err` kind `serve` |
 | `release` | `gate` | `{"released": true}`: opens the gate of that name. A gate stays open: a handler that reaches it later passes at once |
@@ -144,7 +144,7 @@ the frames).
 
 ### The handlers
 
-Every handler first makes a `started` report. Its behaviour is read from the request text:
+Every handler first makes a `started` report. The **request text** is the request payload read as UTF-8, and the text a handler answers with is written as UTF-8 payload. A handler's behaviour is read from the request text:
 
 | Request text | The handler, after its `started` report |
 |---|---|
@@ -154,7 +154,7 @@ Every handler first makes a `started` report. Its behaviour is read from the req
 | `app_error:<type>:<payload>` | returns the declared error `<type>`, retryable, with `<payload>` as its payload text (empty when the text has no second `:`) |
 | `fail` | returns an error the op does not declare, described by the text `the secret the handler knew` |
 | `panic` | panics (an uncaught exception) with the message `the secret the handler knew` |
-| `progress:<percent>:<message>` | reports progress `<percent>` (an integer 0 to 255; anything else is no percent) with `<message>` (empty when absent), then answers the text `progressed` |
+| `progress:<percent>:<message>` | reports progress `<percent>` (a non-negative integer, which may be over 100, such as `101`: the SDK itself drops a report over 100; anything that is not an integer is no percent) with `<message>` (empty when absent), then answers the text `progressed` |
 | `reporting:<percent>:<gate>` | reports progress `<percent>` with the message `working`, then behaves as `gate:<gate>` |
 | anything else | answers with the request text |
 
