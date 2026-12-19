@@ -18,16 +18,24 @@ the node with `ulimit -n 100000` and the listener's limit raised to the count as
 a latency):
 
 - the node before M8 (`4f1541cb`): 20 000 held, the last result 43.4 s after the release, 3 563 pub/sub channels;
-- the shipped code, two runs: 20 000 held, the last result 28.2 s after the release, 2 745 channels; and 19 397
-  held, the last result 23.0 s after the release, 2 584 channels, where the harness stopped opening because the next
-  frame of a stream did not arrive within its 10 s bound. Why that run stopped short was not examined.
+- the shipped code, three runs: 19 397 held, the last result 23.0 s after the release, 2 584 channels; 20 000 held,
+  28.2 s, 2 745 channels; 20 000 held, 25.6 s, 2 784 channels. Every call opened in each run delivered its result.
+
+The first run stopped opening in its 194th batch of 100 because one call got no frame within the harness's 10 s bound
+(`open_one` in `ostrel-bench` waits for `Accepted` after it writes the header). The node sends `Accepted` only once
+the call is admitted, and its first keepalive comes 30 s later, so that bound covers the new connection, the node's
+accept and the admission on Redis, with nothing in between to show which of them was slow. The run logged no
+warning or error from the node beyond the two at its start, and sampled neither the node's CPU nor the harness's at
+that moment, so the stall is not attributed: it may be the node under 19 000 open connections on 2 CPUs (about
+2.3 GiB resident by then), or the machine (the Docker VM holds the node, Redis with up to 3 GiB and the harness). It
+was not investigated further.
 
 ## Decision
 
 - The release of 20 000 held calls on Redis is measured at 23 to 28 s on the shipped code, not minutes, and nothing
   more is built for it: the poll of a held party and its call watch stay as they are.
-- The row of `DEFERRED.md` is deleted on that measurement. The repository does not claim that the shipped code holds
-  20 000 calls on every run: one run of two stopped at 19 397.
+- The row of `DEFERRED.md` is deleted on that measurement. The shipped code held 20 000 calls in two runs of three;
+  the repository does not claim it holds them on every run, and the stall of the third is unexplained.
 
 ## Consequences
 
