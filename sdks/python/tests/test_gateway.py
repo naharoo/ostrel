@@ -9,58 +9,18 @@ import h2.errors
 import pytest
 
 from ostrel import waits
-from ostrel.backoff import ReconnectBackoff
 from ostrel.bounds import Bounds
 from ostrel.gateway.v1 import gateway_pb2 as pb
-from ostrel.gateway_rpcs import Following, Gateway, RpcFailed
+from ostrel.gateway_rpcs import Following, RpcFailed
 from ostrel.outcome import CallFailed, OutcomeCode, RpcCode
-from ostrel.pool import Pool
-from ostrel.timing import Time
 from ostrel.token import AssertionEmptyError, TokenError
-from ostrel.transport import Target
 from support.aio import async_test, bounded
-from support.gateway import CALL, GatewayNode
-from support.manual_time import ManualTime
+from support.gateway import CALL
 from support.peer import PeerStream, ScriptedPeer
-from support.tokens import IssuedTokens
+from support.wired import Wired
 
 INVOKE = "/ostrel.gateway.v1.Gateway/Invoke"
 HEADER = pb.CallHeader(op="acme.orders.v1.Orders/Create", payload=b"p")
-
-
-class Wired:
-    """A gateway client over a scripted peer, with the clock and the tokens a test moves."""
-
-    def __init__(self, peer: ScriptedPeer, *, bounds: Bounds | None = None) -> None:
-        self.peer = peer
-        self.clock = ManualTime()
-        self.time = Time(self.clock)
-        self.issued = IssuedTokens()
-        self.dials = 0
-        self.started = asyncio.Event()
-        self.fail_dials: list[OSError] = []
-        self.hold_dial: asyncio.Event | None = None
-        target = Target(peer.listening.host, peer.listening.port)
-        self.pool = Pool(target, time=self.time, opener=self._open)
-        self.gateway = Gateway(
-            self.pool,
-            self.issued.tokens(self.time),
-            self.time,
-            bounds or Bounds(),
-            ReconnectBackoff(lambda window: window),
-        )
-
-    async def _open(self, target: Target) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-        self.dials += 1
-        self.started.set()
-        if self.hold_dial is not None:
-            await self.hold_dial.wait()
-        if self.fail_dials:
-            raise self.fail_dials.pop(0)
-        return await asyncio.open_connection(target.host, target.port)
-
-    async def node(self) -> GatewayNode:
-        return GatewayNode(await bounded("a connection", self.peer.connection()))
 
 
 @async_test

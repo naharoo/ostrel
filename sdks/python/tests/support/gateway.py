@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from ostrel.gateway.v1 import gateway_pb2 as pb
+from ostrel.token import AssertionEmptyError, TokenError
+from support.manual_time import WALL_START
 
 if TYPE_CHECKING:
     from support.peer import PeerConnection, PeerStream
 
 CALL = "c_0192e0a0-7b3c-7000-8000-000000000001"
 OTHER_CALL = "c_0192e0a0-7b3c-7000-8000-000000000002"
-WALL = 1_700_000_000.0
+WALL = WALL_START
 DEADLINE = WALL + 60.0
 
 
@@ -36,6 +39,10 @@ def accepted(
         body.keepalive_interval.seconds = int(keepalive)
         body.keepalive_interval.nanos = round((keepalive % 1) * 1e9)
     return frame
+
+
+def empty_assertion() -> TokenError:
+    return AssertionEmptyError(Path("/a"))
 
 
 def final(  # noqa: PLR0913
@@ -114,6 +121,11 @@ class Invocation:
 
     def end(self, status: int = 0, message: str = "") -> None:
         self.stream.finish(status, message)
+
+    def accept(self, call: str = CALL, **fields: Any) -> None:  # noqa: ANN401
+        """Answers the rpc and says the call is accepted."""
+        self.respond()
+        self.send(accepted(call, **fields))
 
 
 class GatewayNode:
