@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ostrel_config::{
     AuthzDefaults, BackendConfig, BackendKind, ClientAuthConfig, ClusterConfig, ConfigDuration,
-    HostPort, SecretRef,
+    HostPort, ListenerKind, SecretRef,
 };
 
 use crate::cli::DEFAULT_CONFIG_PATH;
@@ -97,6 +97,8 @@ pub enum DevRefused {
     Config(#[from] ConfigProblems),
     #[error("{0}")]
     NotLoopback(NonLoopbackBinds),
+    #[error("`--data-bind` needs exactly one gRPC Listener in the config, which has {0}")]
+    DataBindWithoutOneGrpcListener(usize),
 }
 
 /// What a dev node runs on: the config of its file, less the sections a dev node replaces, so that none of
@@ -109,6 +111,9 @@ pub struct DevSettings {
     /// The address `--control-bind` put the control port on, where that is not loopback. It opens the control
     /// port to the network only while it is the control bind itself.
     pub exposed_control: Option<HostPort>,
+    /// The address `--data-bind` put the gRPC Listener on, where that is not loopback. It opens that Listener
+    /// to the network only while it is the Listener's bind itself.
+    pub exposed_data: Option<HostPort>,
 }
 
 /// The `auth.client` section of a dev node. It exists so that the node sees client auth where it expects it;
@@ -141,18 +146,57 @@ impl DevSettings {
 
     /// The settings of the config file at `path`, or why a dev node will not run on it.
     pub fn from_file(path: &Path) -> Result<Self, DevRefused> {
-        Self::from_file_binding(path, None)
+        Self::from_file_binding(path, None, None)
     }
 
-    fn from_file_binding(path: &Path, control_bind: Option<HostPort>) -> Result<Self, DevRefused> {
+    fn from_file_binding(
+        path: &Path,
+        control_bind: Option<HostPort>,
+        data_bind: Option<HostPort>,
+    ) -> Result<Self, DevRefused> {
         let parsed = config_check::read(path)?;
         let settings = Self::replacing(parsed, ConfigSource::File(path.to_owned()));
-        let settings = match control_bind {
-            Some(bind) => settings.with_control_bind(bind),
-            None => settings,
-        };
+        let settings = settings.with_binds(control_bind, data_bind)?;
         settings.loopback_only()?;
         Ok(settings)
+    }
+
+    fn with_binds(
+        self,
+        control_bind: Option<HostPort>,
+        data_bind: Option<HostPort>,
+    ) -> Result<Self, DevRefused> {
+        let settings = match control_bind {
+            Some(bind) => self.with_control_bind(bind),
+            None => self,
+        };
+        match data_bind {
+            Some(bind) => settings.with_data_bind(bind),
+            None => Ok(settings),
+        }
+    }
+
+    /// The same settings with the one gRPC Listener on `bind` whatever the config says, or why there is not
+    /// one to move. A bind that is not loopback is the other exposure a dev node allows, and only because it
+    /// was asked for here.
+    pub fn with_data_bind(mut self, bind: HostPort) -> Result<Self, DevRefused> {
+        let mut grpc = self
+            .config
+            .listeners
+            .iter_mut()
+            .filter(|listener| listener.kind == ListenerKind::Grpc);
+        let (Some(listener), None) = (grpc.next(), grpc.next()) else {
+            let count = self
+                .config
+                .listeners
+                .iter()
+                .filter(|listener| listener.kind == ListenerKind::Grpc)
+                .count();
+            return Err(DevRefused::DataBindWithoutOneGrpcListener(count));
+        };
+        listener.bind = bind.clone();
+        self.exposed_data = (!bind.is_loopback()).then_some(bind);
+        Ok(self)
     }
 
     /// The same settings with the control port on `bind` whatever the config says. A bind that is not loopback
@@ -167,19 +211,17 @@ impl DevSettings {
     /// The settings the command line asks for: the built-in ones when it names no config file, which is to
     /// say when it leaves `path` at the default and nothing is mounted there. A path the user gave is read,
     /// and refused when it cannot be. `control_bind`, where given, is the control port's bind instead of the
-    /// config's.
+    /// config's, and `data_bind` the bind of its one gRPC Listener.
     pub fn load(
         path: &Path,
         exists: &dyn Fn(&Path) -> bool,
         control_bind: Option<HostPort>,
+        data_bind: Option<HostPort>,
     ) -> Result<Self, DevRefused> {
         if path == Path::new(DEFAULT_CONFIG_PATH) && !exists(path) {
-            return Ok(match control_bind {
-                Some(bind) => Self::built_in().with_control_bind(bind),
-                None => Self::built_in(),
-            });
+            return Self::built_in().with_binds(control_bind, data_bind);
         }
-        Self::from_file_binding(path, control_bind)
+        Self::from_file_binding(path, control_bind, data_bind)
     }
 
     /// The same settings with every port the node binds left to the operating system, so that nodes in one
@@ -194,6 +236,14 @@ impl DevSettings {
         config.ops.bind = config.ops.bind.on_port(0);
         if self.exposed_control.is_some() {
             self.exposed_control = Some(self.config.control.bind.clone());
+        }
+        if self.exposed_data.is_some() {
+            self.exposed_data = self
+                .config
+                .listeners
+                .iter()
+                .find(|listener| listener.kind == ListenerKind::Grpc)
+                .map(|listener| listener.bind.clone());
         }
         self
     }
@@ -214,6 +264,7 @@ impl DevSettings {
             source,
             ignored,
             exposed_control: None,
+            exposed_data: None,
         }
     }
 
@@ -225,6 +276,10 @@ impl DevSettings {
             .listeners
             .iter()
             .enumerate()
+            .filter(|(_index, listener)| {
+                listener.kind != ListenerKind::Grpc
+                    || self.exposed_data.as_ref() != Some(&listener.bind)
+            })
             .map(|(index, listener)| (format!("listeners[{index}].bind"), &listener.bind))
             .chain(control)
             .chain([("ops.bind".to_owned(), &config.ops.bind)]);

@@ -66,6 +66,11 @@ pub enum Command {
         /// dev node listens beyond loopback: anyone who reaches that address is an admin of the node.
         #[arg(long, value_name = "HOST:PORT")]
         control_bind: Option<HostPort>,
+        /// Bind the node's one gRPC Listener to this address instead of the config's. The other way a dev node
+        /// listens beyond loopback, for a test kit that reaches the node from outside its container: anyone who
+        /// reaches that address calls every op as any client.
+        #[arg(long, value_name = "HOST:PORT")]
+        data_bind: Option<HostPort>,
     },
     /// Initialise or upgrade the Backend's data layout.
     Migrate,

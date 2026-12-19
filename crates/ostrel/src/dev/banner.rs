@@ -1,6 +1,6 @@
 //! What a dev node prints before it listens, so that nobody mistakes it for a node that protects anything.
 
-use ostrel_config::HostPort;
+use ostrel_config::{HostPort, ListenerKind};
 
 use super::settings::{ConfigSource, DevSettings};
 
@@ -31,19 +31,37 @@ fn control_exposure(address: &HostPort) -> String {
     )
 }
 
+/// What a dev node says when its gRPC Listener `name` is not on loopback.
+fn data_exposure(name: &str, address: &HostPort) -> String {
+    format!(
+        "- THE DATA PORT IS OPEN TO THE NETWORK: `--data-bind` put the gRPC Listener `{name}` on\n  {address}, so whoever reaches that address can call every op as any\n  client, with no credentials.\n"
+    )
+}
+
 /// The banner of a dev node running on `settings`: what is open, where it listens, and which sections of
 /// its config file it did not read.
 pub fn text(settings: &DevSettings) -> String {
     let mut banner = format!("{RULE}{WARNING}{RULE}{WHAT_IS_OPEN}");
-    let listening = match &settings.exposed_control {
-        Some(address) => {
-            banner.push_str(&control_exposure(address));
-            "- Listening on loopback only, except the control port:\n"
-        }
-        None => "- Listening on loopback only:\n",
-    };
-    banner.push_str(listening);
     let config = &settings.config;
+    if let Some(address) = &settings.exposed_control {
+        banner.push_str(&control_exposure(address));
+    }
+    if let Some(address) = &settings.exposed_data {
+        let name = config
+            .listeners
+            .iter()
+            .find(|listener| listener.kind == ListenerKind::Grpc && &listener.bind == address)
+            .map_or("", |listener| listener.name.as_str());
+        banner.push_str(&data_exposure(name, address));
+    }
+    banner.push_str(match (&settings.exposed_control, &settings.exposed_data) {
+        (None, None) => "- Listening on loopback only:\n",
+        (Some(_), None) => "- Listening on loopback only, except the control port:\n",
+        (None, Some(_)) => "- Listening on loopback only, except the data port:\n",
+        (Some(_), Some(_)) => {
+            "- Listening on loopback only, except the control port and the data port:\n"
+        }
+    });
     let addresses: Vec<(String, String)> = config
         .listeners
         .iter()

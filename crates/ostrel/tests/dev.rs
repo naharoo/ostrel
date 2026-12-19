@@ -361,8 +361,15 @@ async fn a_dev_node_that_cannot_show_its_banner_binds_no_port() -> Ok {
     let logs = Captured::default();
 
     let aborted = Box::pin(
-        dev(&cli, None, None, &secrets, &mut Closed, std::future::pending())
-            .with_subscriber(logger_of(&logs)),
+        dev(
+            &cli,
+            None,
+            None,
+            &secrets,
+            &mut Closed,
+            std::future::pending(),
+        )
+        .with_subscriber(logger_of(&logs)),
     )
     .await;
 
@@ -391,8 +398,15 @@ async fn a_dev_node_refuses_a_bind_that_is_not_loopback_before_it_prints_or_bind
     let logs = Captured::default();
 
     let aborted = Box::pin(
-        dev(&cli, None, None, &secrets, &mut banner, std::future::pending())
-            .with_subscriber(logger_of(&logs)),
+        dev(
+            &cli,
+            None,
+            None,
+            &secrets,
+            &mut banner,
+            std::future::pending(),
+        )
+        .with_subscriber(logger_of(&logs)),
     )
     .await;
 
@@ -1501,7 +1515,8 @@ async fn a_dev_node_asked_for_a_control_bind_listens_there_and_names_the_exposur
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_dev_node_asked_for_a_data_bind_listens_there_and_names_the_exposure_in_its_banner() -> Ok {
+async fn a_dev_node_asked_for_a_data_bind_listens_there_and_names_the_exposure_in_its_banner() -> Ok
+{
     let path = config_file("data-bind", &production())?;
     let cli = dev_cli(&path)?;
     let secrets = recording!(Asked::new());
@@ -1530,18 +1545,25 @@ async fn a_dev_node_asked_for_a_data_bind_listens_there_and_names_the_exposure_i
         "the node bound the host the flag named and not the loopback: {data_address}"
     );
     assert!(served.is_ok(), "a node that drained exits zero");
-    assert!(data_accepts, "the data port answers on the loopback of an all-interfaces bind");
+    assert!(
+        data_accepts,
+        "the data port answers on the loopback of an all-interfaces bind"
+    );
     let shown = String::from_utf8(banner)?;
     assert_eq!(
         shown,
         banner::text(&DevSettings::from_file(&path)?.with_data_bind(asked)?)
     );
-    assert!(shown.contains("THE DATA PORT IS OPEN TO THE NETWORK: `--data-bind`"), "{shown}");
+    assert!(
+        shown.contains("THE DATA PORT IS OPEN TO THE NETWORK: `--data-bind`"),
+        "{shown}"
+    );
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_dev_node_asked_for_a_data_bind_it_cannot_apply_is_refused_before_it_binds_anything() -> Ok {
+async fn a_dev_node_asked_for_a_data_bind_it_cannot_apply_is_refused_before_it_binds_anything() -> Ok
+{
     let two = production().replacen(
         "listeners:\n",
         "listeners:\n  - name: extra\n    kind: grpc\n    bind: 127.0.0.1:0\n",

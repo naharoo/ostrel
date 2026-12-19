@@ -104,8 +104,8 @@ fn the_built_in_settings_serve_one_grpc_listener_the_control_port_and_the_ops_po
             .map(|listener| (listener.name.as_str(), listener.kind))
             .collect::<Vec<_>>(),
         [
-            ("dev", ostrel_config::ListenerKind::Grpc),
-            ("dev-http", ostrel_config::ListenerKind::Http)
+            ("dev", ListenerKind::Grpc),
+            ("dev-http", ListenerKind::Http)
         ]
     );
     assert_eq!(
@@ -603,8 +603,13 @@ ops:
     let fixture = file("open-control", yaml);
 
     let refused = DevSettings::load(fixture.path(), &|_| true, None, None).err();
-    let loaded = DevSettings::load(fixture.path(), &|_| true, Some(bind("127.0.0.1:7791")), None)
-        .expect("the flag names a loopback control bind");
+    let loaded = DevSettings::load(
+        fixture.path(),
+        &|_| true,
+        Some(bind("127.0.0.1:7791")),
+        None,
+    )
+    .expect("the flag names a loopback control bind");
 
     assert_eq!(
         refused.map(|refusal| refusal.to_string()),
@@ -618,8 +623,13 @@ ops:
 
 #[test]
 fn the_flag_opens_the_control_port_and_nothing_else_the_other_binds_are_still_refused() {
-    let refused =
-        DevSettings::load(fixture_open().path(), &|_| true, Some(bind("0.0.0.0:7791")), None).err();
+    let refused = DevSettings::load(
+        fixture_open().path(),
+        &|_| true,
+        Some(bind("0.0.0.0:7791")),
+        None,
+    )
+    .err();
 
     assert_eq!(
         refused.map(|refusal| refusal.to_string()),
@@ -727,7 +737,8 @@ fn loaded_with_data_bind(address: &str) -> DevSettings {
 }
 
 #[test]
-fn a_data_bind_that_is_not_loopback_replaces_the_bind_of_the_grpc_listener_and_is_named_as_exposed() {
+fn a_data_bind_that_is_not_loopback_replaces_the_bind_of_the_grpc_listener_and_is_named_as_exposed()
+{
     let settings = loaded_with_data_bind("0.0.0.0:7701");
 
     assert_eq!(
@@ -763,7 +774,8 @@ fn no_data_bind_exposes_nothing_and_leaves_the_binds_of_the_config() {
 fn a_data_bind_is_refused_when_the_config_has_no_grpc_listener() {
     let fixture = file("only-http", ONLY_HTTP);
 
-    let refused = DevSettings::load(fixture.path(), &|_| true, None, Some(bind("0.0.0.0:7701"))).err();
+    let refused =
+        DevSettings::load(fixture.path(), &|_| true, None, Some(bind("0.0.0.0:7701"))).err();
 
     assert_eq!(
         refused.map(|refusal| refusal.to_string()),
@@ -775,7 +787,8 @@ fn a_data_bind_is_refused_when_the_config_has_no_grpc_listener() {
 fn a_data_bind_is_refused_when_the_config_has_several_grpc_listeners() {
     let fixture = file("two-grpc", TWO_GRPC);
 
-    let refused = DevSettings::load(fixture.path(), &|_| true, None, Some(bind("0.0.0.0:7701"))).err();
+    let refused =
+        DevSettings::load(fixture.path(), &|_| true, None, Some(bind("0.0.0.0:7701"))).err();
 
     assert_eq!(
         refused.map(|refusal| refusal.to_string()),

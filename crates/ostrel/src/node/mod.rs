@@ -182,11 +182,12 @@ pub async fn serve_decorated(
 pub async fn dev(
     cli: &Cli,
     control_bind: Option<HostPort>,
+    data_bind: Option<HostPort>,
     secrets: &SecretSource<'_>,
     banner: &mut dyn Write,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
-    let settings = DevSettings::load(&cli.config, &|path| path.exists(), control_bind)?;
+    let settings = DevSettings::load(&cli.config, &|path| path.exists(), control_bind, data_bind)?;
     run(
         Start::Dev {
             settings: &settings,

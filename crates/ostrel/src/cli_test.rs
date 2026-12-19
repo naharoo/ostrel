@@ -37,10 +37,13 @@ fn every_log_level_names_its_filter() {
 fn dev_is_a_subcommand_of_its_own() {
     let cli = Cli::try_parse_from(["ostrel", "dev"]).expect("dev parses");
 
-    assert!(matches!(cli.command, Command::Dev {
+    assert!(matches!(
+        cli.command,
+        Command::Dev {
             control_bind: None,
             data_bind: None
-        }));
+        }
+    ));
 }
 
 #[test]
@@ -111,8 +114,8 @@ fn serve_takes_no_control_bind() {
 
 #[test]
 fn dev_takes_a_data_bind() {
-    let cli = Cli::try_parse_from(["ostrel", "dev", "--data-bind", "0.0.0.0:7701"])
-        .expect("dev parses");
+    let cli =
+        Cli::try_parse_from(["ostrel", "dev", "--data-bind", "0.0.0.0:7701"]).expect("dev parses");
 
     let Command::Dev { data_bind, .. } = cli.command else {
         panic!("a dev command");
