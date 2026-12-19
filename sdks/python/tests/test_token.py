@@ -305,3 +305,10 @@ def test_a_token_and_a_form_print_nothing_they_carry() -> None:
     form = TokenForm((("client_id", "billing"), ("client_secret", "s3cr3t")))
     assert "s3cr3t" not in repr(form)
     assert "client_secret" in repr(form)
+
+
+def test_tokens_are_equal_when_the_text_is_and_hash_alike() -> None:
+    assert AccessToken("a") == AccessToken("a")
+    assert AccessToken("a") != AccessToken("b")
+    assert AccessToken("a") != "a"
+    assert len({AccessToken("a"), AccessToken("a")}) == 1
