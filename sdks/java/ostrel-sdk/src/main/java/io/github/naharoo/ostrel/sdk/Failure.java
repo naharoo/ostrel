@@ -97,9 +97,10 @@ final class Failure {
     RejectReason reason = RejectReason.UNSPECIFIED;
     String detailCode = "";
     switch (interruption) {
-      case Interruption.BeforeAccepted ignored -> {
+      case Interruption.BeforeAccepted before -> {
         code = OutcomeCode.UNAVAILABLE;
-        executed = Executed.UNKNOWN;
+        executed =
+            before.broken() instanceof StreamBroken.NeverWritten ? Executed.NO : Executed.UNKNOWN;
       }
       case Interruption.Reattach ignored -> {
         code = OutcomeCode.UNAVAILABLE;

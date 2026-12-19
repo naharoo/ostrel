@@ -14,6 +14,20 @@ sealed interface StreamBroken {
     }
   }
 
+  /**
+   * No byte of the request could have reached a node, which is proved, not presumed: the call
+   * cannot have run.
+   *
+   * @param code what the rpc ended with
+   * @param detail what the transport said
+   */
+  record NeverWritten(RpcCode code, String detail) implements StreamBroken {
+    @Override
+    public String message() {
+      return "no byte of the request was written, the rpc ended " + code + ": " + detail;
+    }
+  }
+
   /** A node accepted the connection and answered nothing within the bound of an attempt. */
   record NoNodeAnswered() implements StreamBroken {
     @Override

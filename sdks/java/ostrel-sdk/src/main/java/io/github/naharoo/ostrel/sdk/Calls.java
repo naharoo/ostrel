@@ -330,7 +330,12 @@ final class Calls {
    * been admitted, and its break is what the caller is told.
    */
   private static boolean neverWritten(Failure failure) {
-    return failure.interruption().orElse(null) instanceof Interruption.Unauthenticated;
+    return switch (failure.interruption().orElse(null)) {
+      case Interruption.Unauthenticated unauthenticated -> true;
+      case Interruption.BeforeAccepted before ->
+          before.broken() instanceof StreamBroken.NeverWritten;
+      case null, default -> false;
+    };
   }
 
   /**
@@ -350,6 +355,7 @@ final class Calls {
       // would always be written past it.
       case StreamBroken.Silent silent -> false;
       case StreamBroken.Rpc rpc -> rpc.code() == RpcCode.UNAVAILABLE;
+      case StreamBroken.NeverWritten unwritten -> false;
     };
   }
 

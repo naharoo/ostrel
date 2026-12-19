@@ -24,7 +24,9 @@ sealed interface Interruption {
   record BeforeAccepted(StreamBroken broken) implements Interruption {
     @Override
     public String own() {
-      return "the call's stream broke before Ostrel accepted the call, which may have admitted it already";
+      return broken instanceof StreamBroken.NeverWritten
+          ? "the request never reached a node, so the call cannot have run"
+          : "the call's stream broke before Ostrel accepted the call, which may have admitted it already";
     }
 
     @Override

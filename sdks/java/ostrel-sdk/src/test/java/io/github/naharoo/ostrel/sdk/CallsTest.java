@@ -181,8 +181,8 @@ class CallsTest {
           failureOf(Background.await(Background.run(() -> local.start(call, Following.RESULT))));
 
       assertEquals(Optional.of(UNWRITTEN), failure.interruption());
-      assertEquals(OutcomeCode.UNAVAILABLE, failure.code());
-      assertEquals(Executed.NO, failure.executed());
+      assertEquals("UNAVAILABLE", failure.code().name());
+      assertEquals("NO", failure.executed().name());
       assertEquals(2, scripted.invokes().size());
     }
   }
@@ -194,7 +194,7 @@ class CallsTest {
 
     Failure failure = failureOf(Background.await(starting(unkeyed())));
 
-    assertEquals(Executed.UNKNOWN, failure.executed());
+    assertEquals("UNKNOWN", failure.executed().name());
   }
 
   @Test
@@ -212,7 +212,7 @@ class CallsTest {
     assertEquals(
         Optional.of(new Interruption.BeforeAccepted(new StreamBroken.Closed())),
         failure.interruption());
-    assertEquals(Executed.UNKNOWN, failure.executed());
+    assertEquals("UNKNOWN", failure.executed().name());
     assertEquals(3, rpcs.invokes().size());
   }
 

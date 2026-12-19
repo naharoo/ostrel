@@ -13,7 +13,9 @@ final class RpcFailed extends Exception {
     /** The caller has no access token. */
     NO_TOKEN,
     /** The gateway broke the call protocol. */
-    VIOLATED
+    VIOLATED,
+    /** Every sending of the request was proved never written. */
+    UNWRITTEN
   }
 
   private final Kind kind;
@@ -42,6 +44,11 @@ final class RpcFailed extends Exception {
   static RpcFailed refused(RpcStatus status) {
     return refused(
         status.writtenByGateway() ? status.code() : RpcCode.UNAVAILABLE, status.message());
+  }
+
+  /** Every sending of the request was proved never written, so no node can have run the call. */
+  static RpcFailed unwritten(RpcStatus status) {
+    return new RpcFailed(Kind.UNWRITTEN, RpcCode.UNAVAILABLE, status.message(), null, null);
   }
 
   static RpcFailed noNodeAnswered() {
@@ -80,6 +87,8 @@ final class RpcFailed extends Exception {
       case REFUSED -> new Interruption.BeforeAccepted(new StreamBroken.Rpc(code, getMessage()));
       case NO_NODE_ANSWERED -> new Interruption.BeforeAccepted(new StreamBroken.NoNodeAnswered());
       case VIOLATED -> new Interruption.Protocol(violation);
+      case UNWRITTEN ->
+          new Interruption.BeforeAccepted(new StreamBroken.NeverWritten(code, getMessage()));
     };
   }
 
@@ -88,6 +97,10 @@ final class RpcFailed extends Exception {
    * failed. A caller with no token to write it with knows nothing of whether the call ran.
    */
   Interruption onAttach() {
-    return kind == Kind.NO_TOKEN ? new Interruption.AttachUnauthenticated(token) : beforeAccepted();
+    return switch (kind) {
+      case NO_TOKEN -> new Interruption.AttachUnauthenticated(token);
+      case UNWRITTEN -> new Interruption.BeforeAccepted(new StreamBroken.Rpc(code, getMessage()));
+      case REFUSED, NO_NODE_ANSWERED, VIOLATED -> beforeAccepted();
+    };
   }
 }

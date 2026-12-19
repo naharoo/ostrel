@@ -96,12 +96,14 @@ final class Gateway {
       }
       Optional<CallHeader> left = withTimeLeft(header, time.now().since(started));
       if (left.isEmpty()) {
-        throw first.failed();
+        throw first.unwritten();
       }
       try {
         return invokeBounded(left.get(), following, Link.FRESH, renewed);
       } catch (AttemptFailed second) {
-        throw second.failed();
+        throw second.status != null && second.status.provesNeverWritten()
+            ? second.unwritten()
+            : second.failed();
       }
     }
   }
@@ -308,6 +310,11 @@ final class Gateway {
 
     static AttemptFailed noToken(RpcFailed noToken) {
       return new AttemptFailed(null, noToken, false);
+    }
+
+    /** The failure of a request every sending of which was proved never written. */
+    RpcFailed unwritten() {
+      return RpcFailed.unwritten(status);
     }
 
     RpcFailed failed() {

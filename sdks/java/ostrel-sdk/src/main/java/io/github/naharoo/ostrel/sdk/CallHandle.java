@@ -71,7 +71,7 @@ public final class CallHandle<Res extends MessageLite> {
     try {
       return running.cancel(reason);
     } catch (RpcFailed failed) {
-      throw new CallException(Failure.interrupted(failed.beforeAccepted()), Optional.of(callId()));
+      throw new CallException(Failure.interrupted(failed.onAttach()), Optional.of(callId()));
     }
   }
 

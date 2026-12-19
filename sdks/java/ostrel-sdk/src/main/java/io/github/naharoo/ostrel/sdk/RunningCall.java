@@ -212,7 +212,7 @@ final class RunningCall {
    */
   private static Next retryOf(RpcFailed failed) {
     return switch (failed.kind()) {
-      case NO_NODE_ANSWERED -> new Next.Again();
+      case NO_NODE_ANSWERED, UNWRITTEN -> new Next.Again();
       case REFUSED ->
           failed.code().isTransient()
               ? new Next.Again()

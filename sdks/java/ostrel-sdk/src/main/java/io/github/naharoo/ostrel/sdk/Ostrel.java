@@ -147,7 +147,7 @@ public final class Ostrel implements AutoCloseable {
     try {
       return calls.cancel(callId, reason);
     } catch (RpcFailed failed) {
-      throw new CallException(Failure.interrupted(failed.beforeAccepted()), Optional.of(callId));
+      throw new CallException(Failure.interrupted(failed.onAttach()), Optional.of(callId));
     }
   }
 
@@ -169,7 +169,7 @@ public final class Ostrel implements AutoCloseable {
     try {
       return calls.cancelByKey(op.id(), key, reason);
     } catch (RpcFailed failed) {
-      throw new CallException(Failure.interrupted(failed.beforeAccepted()), Optional.empty());
+      throw new CallException(Failure.interrupted(failed.onAttach()), Optional.empty());
     }
   }
 
@@ -184,7 +184,7 @@ public final class Ostrel implements AutoCloseable {
     try {
       return calls.status(callId, false);
     } catch (RpcFailed failed) {
-      throw new CallException(Failure.interrupted(failed.beforeAccepted()), Optional.of(callId));
+      throw new CallException(Failure.interrupted(failed.onAttach()), Optional.of(callId));
     }
   }
 
