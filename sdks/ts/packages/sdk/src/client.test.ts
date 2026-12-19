@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { Client, type Started } from './client.js';
 import { retryOf } from './handle.js';
-import { Interruption, ProtocolViolation } from './outcome.js';
+import { Failure, Interruption, ProtocolViolation, StreamBroken } from './outcome.js';
 import { RpcFailed } from './wire/gateway.js';
 import { prepareCall, type CallDeps, type PreparedCall } from './call.js';
 import type { Completion } from './outcome.js';
@@ -99,6 +99,14 @@ async function afterWaiting(manual: ManualTime, wait: Wait, ms: number): Promise
   await bounded('the wait to be asleep', manual.untilAsleep(wait, 1));
   expect(manual.due(wait)).toEqual([manual.now() + ms]);
   manual.advance(ms);
+}
+
+/** What the stream of a call broke with, as the failure holds it apart from the words it says it in. */
+function breakOf(failure: unknown): { kind: string; code: string | undefined } {
+  if (!(failure instanceof Failure) || !(failure.interruption?.cause instanceof StreamBroken)) {
+    throw new Error('the failure was to be a break of the stream of the call');
+  }
+  return { kind: failure.interruption.cause.kind, code: failure.interruption.cause.code };
 }
 
 function failureOf<T>(started: Started<T>): unknown {
@@ -468,7 +476,7 @@ describe('what a call that is keyed knows of whether it ran', () => {
     await refusedTwice(peer);
     const failure = failureOf(await bounded('the start', starting));
     expect(failure).toMatchObject({ code: 'UNAVAILABLE', executed: 'unknown' });
-    expect(failure).toMatchObject({ detail: expect.stringContaining('UNAVAILABLE') as string });
+    expect(breakOf(failure)).toEqual({ kind: 'rpc', code: 'UNAVAILABLE' });
     expect(peer.streamsReceived).toBe(7);
   });
 
@@ -700,9 +708,7 @@ describe('a call that is waited on', () => {
     (await stream(w.peer)).trailersOnly(5, 'no such call');
     const completion = await bounded('the result', result);
     expect(completionOf(completion)).toMatchObject({ code: 'UNAVAILABLE', executed: 'unknown' });
-    expect(completionOf(completion)).toMatchObject({
-      detail: expect.stringContaining('NOT_FOUND') as string,
-    });
+    expect(breakOf(completionOf(completion))).toEqual({ kind: 'rpc', code: 'NOT_FOUND' });
   });
 
   it('ends as rejected, unknown to have run, where the token is gone for a re-attach', async () => {
