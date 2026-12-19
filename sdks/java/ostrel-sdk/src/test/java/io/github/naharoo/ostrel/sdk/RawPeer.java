@@ -181,6 +181,30 @@ final class RawPeer implements AutoCloseable {
     };
   }
 
+  /**
+   * Answers with the response headers, every message and a failing status in a single write, so
+   * that the client gets all of them at once.
+   */
+  static Behaviour messagesAndStatusInOneWrite(int grpcStatus, String detail, byte[]... messages) {
+    return (stream, headers) -> {
+      stream.write(
+          new DefaultHttp2HeadersFrame(
+              new DefaultHttp2Headers().status("200").set("content-type", "application/grpc"),
+              false));
+      for (byte[] message : messages) {
+        byte[] framed = new byte[5 + message.length];
+        java.nio.ByteBuffer.wrap(framed).put((byte) 0).putInt(message.length).put(message);
+        stream.write(new DefaultHttp2DataFrame(Unpooled.wrappedBuffer(framed), false));
+      }
+      stream.writeAndFlush(
+          new DefaultHttp2HeadersFrame(
+              new DefaultHttp2Headers()
+                  .set("grpc-status", Integer.toString(grpcStatus))
+                  .set("grpc-message", detail),
+              true));
+    };
+  }
+
   /** Does nothing with the stream: it stays open until the client or the test ends it. */
   static Behaviour hold() {
     return (stream, headers) -> {};
