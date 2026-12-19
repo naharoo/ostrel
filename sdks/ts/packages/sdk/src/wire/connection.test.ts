@@ -2,8 +2,10 @@ import net from 'node:net';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { deferred } from '../deferred.js';
 import { bounded } from '../testing/bounded.js';
 import { ScriptedPeer } from '../testing/scripted-peer.js';
+import { FrameTap } from './frame-tap.js';
 import {
   Connection,
   ConnectFailed,
@@ -69,7 +71,9 @@ async function unusedPort(): Promise<number> {
 describe('a connection that could not be made', () => {
   it('fails as ConnectFailed when nothing listens at the address', async () => {
     const port = await unusedPort();
-    const failure = await Connection.open({ host: '127.0.0.1', port }).catch((error: unknown) => error);
+    const failure = await Connection.open({ host: '127.0.0.1', port }).catch(
+      (error: unknown) => error,
+    );
     expect(failure).toBeInstanceOf(ConnectFailed);
     expect((failure as ConnectFailed).message).toBe(
       `the node at 127.0.0.1:${String(port)} could not be reached`,
@@ -78,7 +82,7 @@ describe('a connection that could not be made', () => {
   });
 
   it('fails as ConnectFailed when the peer closes the socket before the HTTP/2 handshake', async () => {
-    const accepted = Promise.withResolvers<void>();
+    const accepted = deferred();
     const server = net.createServer((socket) => {
       socket.destroy();
       accepted.resolve();
@@ -90,7 +94,9 @@ describe('a connection that could not be made', () => {
       server.close();
     });
     const { port } = server.address() as net.AddressInfo;
-    const failure = await Connection.open({ host: '127.0.0.1', port }).catch((error: unknown) => error);
+    const failure = await Connection.open({ host: '127.0.0.1', port }).catch(
+      (error: unknown) => error,
+    );
     await bounded('the peer to have accepted', accepted.promise);
     expect(failure).toBeInstanceOf(ConnectFailed);
     expect((failure as ConnectFailed).message).toBe(
@@ -99,15 +105,19 @@ describe('a connection that could not be made', () => {
   });
 
   it('fails as ConnectFailed when the caller gives up on a peer that accepted and said nothing', async () => {
-    const accepted = Promise.withResolvers<void>();
-    const server = net.createServer(() => {
+    const accepted = deferred();
+    const held: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      held.push(socket);
       accepted.resolve();
     });
     await new Promise<void>((resolve) => {
       server.listen(0, '127.0.0.1', resolve);
     });
     cleanups.push(() => {
-      server.closeAllConnections();
+      for (const socket of held) {
+        socket.destroy();
+      }
       server.close();
     });
     const { port } = server.address() as net.AddressInfo;
@@ -122,6 +132,60 @@ describe('a connection that could not be made', () => {
     expect((failure as ConnectFailed).message).toBe(
       `the connection to 127.0.0.1:${String(port)} was given up`,
     );
+  });
+});
+
+describe('a connection that was given up or broken', () => {
+  it('fails as ConnectFailed without dialling when the caller had already given up', async () => {
+    const peer = await startPeer();
+    const failure = await Connection.open({
+      host: '127.0.0.1',
+      port: peer.port,
+      signal: AbortSignal.abort(),
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ConnectFailed);
+    expect((failure as ConnectFailed).message).toBe(
+      `the connection to 127.0.0.1:${String(peer.port)} was given up`,
+    );
+  });
+
+  it('proves nothing for a request in flight when the peer sends a frame that cannot be read', async () => {
+    const settings = Buffer.from([0, 0, 0, 4, 0, 0, 0, 0, 0]);
+    const reset = Buffer.from([0, 0, 2, 3, 0, 0, 0, 0, 1, 0, 0]);
+    const read = deferred();
+    const sockets: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      sockets.push(socket);
+      socket.on('error', () => undefined);
+      socket.write(settings);
+      const requests = new FrameTap();
+      socket.on('data', (chunk) => {
+        requests.feedOutbound(chunk);
+        if (requests.wroteHeaders(1)) {
+          read.resolve();
+        }
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    cleanups.push(() => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      server.close();
+    });
+    const { port } = server.address() as net.AddressInfo;
+    const connection = await bounded(
+      'the connection to open',
+      Connection.open({ host: '127.0.0.1', port }),
+    );
+    const stream = send(connection);
+    await bounded('the peer to read the request', read.promise);
+    sockets[0]?.write(reset);
+    const closure = await closing(stream);
+    expect(closure.neverWritten).toBe(false);
+    expect(closure.remoteReset).toBe(false);
   });
 });
 

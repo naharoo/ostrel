@@ -67,7 +67,9 @@ export class ScriptedPeer {
     });
   }
 
-  static async start(options: { readonly maxConcurrentStreams?: number } = {}): Promise<ScriptedPeer> {
+  static async start(
+    options: { readonly maxConcurrentStreams?: number } = {},
+  ): Promise<ScriptedPeer> {
     const server = http2.createServer({
       settings: { maxConcurrentStreams: options.maxConcurrentStreams ?? 100 },
     });
