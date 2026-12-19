@@ -17,16 +17,21 @@ fail() {
 }
 
 # A tree whose workspace and SDK manifests all declare the versions given: workspace, java, ts root, ts sdk,
-# ts testkit, python.
+# ts testkit, python. The dependencies of the published crates on ostrel-gateway-proto and of the npm test kit on
+# the npm SDK are at the version of the workspace; a case that moves one rewrites its line.
 fixture() {
     root="$work/$1"
-    mkdir -p "$root/scripts" "$root/sdks/java" "$root/sdks/ts/packages/sdk" "$root/sdks/ts/packages/testkit" "$root/sdks/python"
+    mkdir -p "$root/scripts" "$root/sdks/java" "$root/sdks/ts/packages/sdk" "$root/sdks/ts/packages/testkit" "$root/sdks/python" \
+        "$root/crates/ostrel-sdk" "$root/crates/ostrel-codegen"
     cp "$here/workspace-version.sh" "$root/scripts/workspace-version.sh"
     printf '[workspace.package]\nversion = "%s"\nedition = "2024"\n' "$2" > "$root/Cargo.toml"
     printf 'group=io.github.naharoo\nversion=%s\n' "$3" > "$root/sdks/java/gradle.properties"
     printf '{\n  "name": "ostrel-sdks",\n  "version": "%s",\n  "private": true\n}\n' "$4" > "$root/sdks/ts/package.json"
     printf '{\n  "name": "@naharoo/ostrel-sdk",\n  "version": "%s"\n}\n' "$5" > "$root/sdks/ts/packages/sdk/package.json"
-    printf '{\n  "name": "@naharoo/ostrel-testkit",\n  "version": "%s"\n}\n' "$6" > "$root/sdks/ts/packages/testkit/package.json"
+    printf '{\n  "name": "@naharoo/ostrel-testkit",\n  "version": "%s",\n  "dependencies": {\n    "@naharoo/ostrel-sdk": "%s"\n  }\n}\n' "$6" "$2" > "$root/sdks/ts/packages/testkit/package.json"
+    for crate in ostrel-sdk ostrel-codegen; do
+        printf '[package]\nname = "%s"\nversion.workspace = true\n\n[dependencies]\nostrel-gateway-proto = { version = "%s", path = "../ostrel-gateway-proto" }\n' "$crate" "$2" > "$root/crates/$crate/Cargo.toml"
+    done
     printf '[project]\nname = "ostrel"\nversion = "%s"\n' "$7" > "$root/sdks/python/pyproject.toml"
 }
 
@@ -91,6 +96,26 @@ check no_version 1 "sdk-versions: sdks/python/pyproject.toml declares no version
 fixture no_workspace_version 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
 printf '[workspace.package]\nedition = "2024"\n' > "$work/no_workspace_version/Cargo.toml"
 check no_workspace_version 1 "sdk-versions: Cargo.toml declares no workspace version"
+
+fixture sdk_crate_depends_on_another_gateway_proto 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+printf '[dependencies]\nostrel-gateway-proto = { version = "0.2.0", path = "../ostrel-gateway-proto" }\n' > "$work/sdk_crate_depends_on_another_gateway_proto/crates/ostrel-sdk/Cargo.toml"
+check sdk_crate_depends_on_another_gateway_proto 1 "sdk-versions: crates/ostrel-sdk/Cargo.toml depends on ostrel-gateway-proto 0.2.0, the workspace is 0.1.0"
+
+fixture codegen_crate_depends_on_another_gateway_proto 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+printf '[dependencies]\nostrel-gateway-proto = { version = "0.0.9", path = "../ostrel-gateway-proto" }\n' > "$work/codegen_crate_depends_on_another_gateway_proto/crates/ostrel-codegen/Cargo.toml"
+check codegen_crate_depends_on_another_gateway_proto 1 "sdk-versions: crates/ostrel-codegen/Cargo.toml depends on ostrel-gateway-proto 0.0.9, the workspace is 0.1.0"
+
+fixture crate_without_a_version_of_gateway_proto 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+printf '[dependencies]\nostrel-gateway-proto = { path = "../ostrel-gateway-proto" }\n' > "$work/crate_without_a_version_of_gateway_proto/crates/ostrel-sdk/Cargo.toml"
+check crate_without_a_version_of_gateway_proto 1 "sdk-versions: crates/ostrel-sdk/Cargo.toml declares no version of ostrel-gateway-proto"
+
+fixture testkit_depends_on_another_sdk 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+printf '{\n  "name": "@naharoo/ostrel-testkit",\n  "version": "0.1.0",\n  "dependencies": {\n    "@naharoo/ostrel-sdk": "*"\n  }\n}\n' > "$work/testkit_depends_on_another_sdk/sdks/ts/packages/testkit/package.json"
+check testkit_depends_on_another_sdk 1 "sdk-versions: sdks/ts/packages/testkit/package.json depends on @naharoo/ostrel-sdk *, the workspace is 0.1.0"
+
+fixture testkit_without_its_sdk 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+printf '{\n  "name": "@naharoo/ostrel-testkit",\n  "version": "0.1.0"\n}\n' > "$work/testkit_without_its_sdk/sdks/ts/packages/testkit/package.json"
+check testkit_without_its_sdk 1 "sdk-versions: sdks/ts/packages/testkit/package.json declares no dependency on @naharoo/ostrel-sdk"
 
 if [ "$failures" != 0 ]; then
     echo "sdk-versions-test: $failures of $cases cases failed" >&2

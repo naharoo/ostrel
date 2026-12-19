@@ -9,7 +9,24 @@ description = "The Python SDK of Ostrel, an RPC gateway."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["ostrel", "rpc", "grpc", "sdk"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/naharoo/ostrel"
+Source = "https://github.com/naharoo/ostrel/tree/master/sdks/python"
+Issues = "https://github.com/naharoo/ostrel/issues"
 
 [project.optional-dependencies]
 testkit = ["testcontainers>=4.9"]
@@ -23,6 +40,9 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ostrel"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/README.md", "/LICENSE", "/pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

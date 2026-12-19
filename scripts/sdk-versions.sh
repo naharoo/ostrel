@@ -1,6 +1,8 @@
 #!/usr/bin/env sh
 # Fails if the version of any SDK manifest differs from the version of the workspace, the one every crate, the
-# released binary and every SDK carry, and names each manifest that differs.
+# released binary and every SDK carry, and names each manifest that differs. The two dependencies a registry reads
+# as part of a package, that of each published crate on ostrel-gateway-proto and that of the npm test kit on the
+# npm SDK, are versions too, and must be the workspace's.
 # Usage: scripts/sdk-versions.sh [repository root]
 set -eu
 
@@ -43,6 +45,35 @@ for manifest in \
         failed=1
     fi
 done
+
+for crate in ostrel-sdk ostrel-codegen; do
+    manifest=crates/$crate/Cargo.toml
+    if [ ! -f "$manifest" ]; then
+        echo "sdk-versions: $manifest does not exist" >&2
+        failed=1
+        continue
+    fi
+    version=$(sed -n 's/^ostrel-gateway-proto = {.*version = "\([^"]*\)".*}$/\1/p' "$manifest" | head -n 1)
+    if [ -z "$version" ]; then
+        echo "sdk-versions: $manifest declares no version of ostrel-gateway-proto" >&2
+        failed=1
+    elif [ "$version" != "$workspace" ]; then
+        echo "sdk-versions: $manifest depends on ostrel-gateway-proto $version, the workspace is $workspace" >&2
+        failed=1
+    fi
+done
+
+testkit=sdks/ts/packages/testkit/package.json
+if [ -f "$testkit" ]; then
+    version=$(sed -n 's/^    "@naharoo\/ostrel-sdk": *"\([^"]*\)",\{0,1\}$/\1/p' "$testkit" | head -n 1)
+    if [ -z "$version" ]; then
+        echo "sdk-versions: $testkit declares no dependency on @naharoo/ostrel-sdk" >&2
+        failed=1
+    elif [ "$version" != "$workspace" ]; then
+        echo "sdk-versions: $testkit depends on @naharoo/ostrel-sdk $version, the workspace is $workspace" >&2
+        failed=1
+    fi
+fi
 
 if [ "$failed" != 0 ]; then
     exit 1
