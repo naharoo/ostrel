@@ -3481,10 +3481,10 @@ async fn a_registrations_own_value_of_a_label_wins_over_the_one_of_the_whole_res
 
 mod on_a_time_source {
     use super::*;
+    use crate::bounds::Bounds;
     use crate::manual_time::ManualTime;
     use crate::responder::test_support::serving_on;
     use crate::time::{Moment, waits};
-    use crate::bounds::Bounds;
 
     fn secs(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -4021,7 +4021,7 @@ mod on_a_time_source {
         )
         .await;
 
-        manual.advance(Bounds::DEFAULT_SESSION_OPEN_CAP - Duration::from_nanos(1));
+        manual.advance(Bounds::DEFAULT_SESSION_OPEN_CAP.saturating_sub(Duration::from_nanos(1)));
         session.send(server::Frame::Welcome(welcome())).await;
 
         let register = within_real_time("the register", session.register()).await;
@@ -4032,7 +4032,8 @@ mod on_a_time_source {
     /// A responder parked on that wait is also a responder nothing can stop: the wait was the only thing
     /// `carry` awaited, and the stop signal is read around the opening of a session, not inside one.
     #[tokio::test(start_paused = true)]
-    async fn a_responder_waiting_for_a_welcome_that_is_asked_to_stop_stops_without_waiting_out_the_bound() {
+    async fn a_responder_waiting_for_a_welcome_that_is_asked_to_stop_stops_without_waiting_out_the_bound()
+     {
         let manual = ManualTime::new();
         let node = FakeNode::new();
         let running = running(serving_on(
@@ -4500,5 +4501,4 @@ async fn more_room_for_streams_is_there_once_the_connection_took_enough_and_not_
     received.recv().await.expect("a frame");
 
     within_real_time("room", more).await;
-
 }
