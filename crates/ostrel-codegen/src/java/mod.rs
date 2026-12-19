@@ -302,53 +302,76 @@ fn service_source(
     Ok(text)
 }
 
-/// The qualifiers of the JDK classes a stub names in full.
-const JDK_QUALIFIERS: [&str; 2] = ["java.util.concurrent.", "java.util."];
+/// The classes of `java.lang`, which every compilation unit has in scope.
+const JAVA_LANG_TYPES: [&str; 14] = [
+    "Boolean",
+    "Byte",
+    "Character",
+    "Double",
+    "Exception",
+    "Float",
+    "Integer",
+    "Long",
+    "Math",
+    "Object",
+    "Override",
+    "Short",
+    "String",
+    "System",
+];
 
-/// Refuses a message whose package starts with a name the stub declares as a field, a parameter or a type:
-/// in an expression, such a name stands for the declaration and not for the package.
+/// The parameters of the stub's methods whose bodies name a message class in an expression
+/// (`X.parseFrom(payload)` in an error interface's `decode`).
+const PARAMETERS_BESIDE_MESSAGE_EXPRESSIONS: [&str; 2] = ["typeName", "payload"];
+
+/// Refuses a message whose package starts with a name that, where the stub names the message's class in
+/// an expression, stands for something else: a parameter of that method or a type in scope. Only a
+/// variable or a type obscures a package, and only in an expression; a message class in a type position,
+/// and every method, leave the package alone.
 fn check_packages_are_not_hidden(
     contract: &Contract,
     service: &Service,
     body: &str,
 ) -> Result<(), NameError> {
-    let messages: Vec<&MessageType> = service
-        .ops()
+    let code = code_of(body);
+    let mut obscuring: Vec<String> = PARAMETERS_BESIDE_MESSAGE_EXPRESSIONS
         .iter()
-        .flat_map(|op| {
-            [op.request_type(), op.response_type()]
-                .into_iter()
-                .chain(op.declared_errors())
-        })
+        .chain(&JAVA_LANG_TYPES)
+        .map(|name| (*name).to_owned())
         .collect();
-    let mut qualifiers: Vec<String> = messages
-        .iter()
-        .map(|message| class_of(contract, message))
-        .collect();
-    qualifiers.sort_by_key(|qualifier| std::cmp::Reverse(qualifier.len()));
-    let mut rest = code_of(body);
-    for qualifier in JDK_QUALIFIERS
-        .iter()
-        .copied()
-        .chain(qualifiers.iter().map(String::as_str))
-    {
-        rest = rest.replace(qualifier, "");
-    }
-    let names: Vec<&str> = rest
-        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .collect();
-    for message in messages {
-        let class = class_of(contract, message);
-        let first = class.split('.').next().unwrap_or_default();
-        if names.contains(&first) {
-            return Err(NameError::Obscured {
-                language: Language::Java,
-                name: first.to_owned(),
-                element: message.full_name().to_owned(),
-            });
+    obscuring.extend(imports_used_by(body).into_iter().map(str::to_owned));
+    obscuring.extend(types_declared_by(&code));
+    for op in service.ops() {
+        for message in [op.request_type(), op.response_type()]
+            .into_iter()
+            .chain(op.declared_errors())
+        {
+            let class = class_of(contract, message);
+            let first = class.split('.').next().unwrap_or_default();
+            if obscuring.iter().any(|name| name == first) {
+                return Err(NameError::Obscured {
+                    language: Language::Java,
+                    name: first.to_owned(),
+                    element: message.full_name().to_owned(),
+                });
+            }
         }
     }
     Ok(())
+}
+
+/// The names of the classes, interfaces, records and enums a body declares.
+fn types_declared_by(code: &str) -> Vec<String> {
+    let words: Vec<&str> = code
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words
+        .iter()
+        .zip(words.iter().skip(1))
+        .filter(|(keyword, _)| matches!(**keyword, "class" | "interface" | "record" | "enum"))
+        .map(|(_, name)| (*name).to_owned())
+        .collect()
 }
 
 /// The lines of a body without its string literals and its comments, which hold no name of the code.

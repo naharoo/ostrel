@@ -96,14 +96,25 @@ pub(super) fn type_name(proto_name: &str) -> String {
     proto_name.to_upper_camel_case()
 }
 
-/// The field names whose accessors protoc-java ends with an underscore, because the name would collide
-/// with a method of `Object` or of the generated message base class.
-const FIELDS_WITH_SUFFIXED_ACCESSORS: [&str; 3] = ["class", "cached_size", "serialized_size"];
+/// The upper-camel-case names protoc-java ends an accessor with an underscore for, because the accessor
+/// would collide with a method of `Object` or of the generated message base classes. `protoc` compares the
+/// camel-cased name, not the proto one, so `class_`, `Class` and `serializedSize` are caught too.
+const CAMEL_NAMES_WITH_SUFFIXED_ACCESSORS: [&str; 9] = [
+    "Class",
+    "CachedSize",
+    "SerializedSize",
+    "UnknownFields",
+    "AllFields",
+    "DescriptorForType",
+    "DefaultInstanceForType",
+    "ParserForType",
+    "InitializationErrorString",
+];
 
 /// The name protoc-java gives a field in its accessors: `get<Name>` and `has<Name>`.
 pub(super) fn accessor_name(proto_name: &str) -> String {
     let mut name = underscores_to_camel(proto_name);
-    if FIELDS_WITH_SUFFIXED_ACCESSORS.contains(&proto_name) {
+    if CAMEL_NAMES_WITH_SUFFIXED_ACCESSORS.contains(&name.as_str()) {
         name.push('_');
     }
     name

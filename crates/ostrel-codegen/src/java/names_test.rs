@@ -137,6 +137,21 @@ fn an_accessor_is_named_as_protoc_java_names_it() {
         ("cached_size", "CachedSize_"),
         ("serialized_size", "SerializedSize_"),
         ("classes", "Classes"),
+        ("class_", "Class_"),
+        ("Class", "Class_"),
+        ("CLASS", "CLASS"),
+        ("unknown_fields", "UnknownFields_"),
+        ("all_fields", "AllFields_"),
+        ("descriptor_for_type", "DescriptorForType_"),
+        ("default_instance_for_type", "DefaultInstanceForType_"),
+        ("parser_for_type", "ParserForType_"),
+        ("initialization_error_string", "InitializationErrorString_"),
+        ("serializedSize", "SerializedSize_"),
+        ("_order_id", "OrderId"),
+        ("hash_code", "HashCode"),
+        ("initialized", "Initialized"),
+        ("type", "Type"),
+        ("parser", "Parser"),
     ] {
         assert_eq!(accessor_name(field), accessor, "{field}");
     }

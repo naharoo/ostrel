@@ -15,9 +15,13 @@
 
 **Checks.** The stub calls `sdk.requireRuntime(REQUIRED_RUNTIME)` before it declares an op and assigns `true` to `sdk.RuntimeAdmits<typeof REQUIRED_RUNTIME>` ([ADR 0953](0953-a-stub-generated-for-another-runtime-fails-at-the-first-point-its-language-binds-it-to-the-runtime.md)). The key field's emptiness test is `isEmpty(request)`, which the runtime calls before it sends.
 
-**The surface** the stub calls, which the TypeScript SDK declares. The generated module was type-checked under `tsc` 5.9.3 with `strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess` and `verbatimModuleSyntax` against the real `@bufbuild/protobuf` 2.17.0 and the output of `protoc-gen-es` 2.12.0, and against a *declaration of this surface written for the check*, not against the SDK, which is not yet built: the surface is a contract the SDK implements, not a test of it. A message schema is `GenMessage<T>` from `@bufbuild/protobuf/codegenv2` (`DescMessage` in general); protobuf-es v2 has no `Schema` type. `ordersCreateErrors` and `ordersCreateOp` are module-private in the stub; only the `OrdersCreateError` union is exported.
+**The surface** the stub calls, which the TypeScript SDK declares. The generated module was type-checked under `tsc` 5.9.3 with `strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess` and `verbatimModuleSyntax` against the real `@bufbuild/protobuf` 2.17.0 and the output of `protoc-gen-es` 2.12.0, and against a *declaration of this surface written for the check*, not against the SDK, which is not yet built: the surface is a contract the SDK implements, not a test of it. The declaration and the check are committed (`crates/ostrel-codegen/tests/ts-check/`, run by `check.sh`, which needs node, npm, protoc and a network, so it is not in `just ready`): `usage_check.ts` implements a real `OrdersHandler`, returns a response and an `sdk.declared(...)`, calls the client with and without `throwOnError`, and carries `@ts-expect-error` lines that fail the check if they stop being errors. Package 9e starts from this declaration and keeps the check green against its own build. A message schema is `GenMessage<T>` from `@bufbuild/protobuf/codegenv2` (`DescMessage` in general); protobuf-es v2 has no `Schema` type. `ordersCreateErrors` and `ordersCreateOp` are module-private in the stub; only the `OrdersCreateError` union is exported.
 
 `RuntimeAdmits<R>` resolves to `true` when `R` is a caret range the SDK's own version satisfies and to `never` otherwise, so `const x: RuntimeAdmits<typeof REQUIRED_RUNTIME> = true` is a compile error for a stub generated for a runtime the SDK does not admit. `AdmittedRanges` is the SDK's list of the caret ranges it admits (here `"^0.1.0"`); a runtime that cannot compute it at build time declares `type RuntimeAdmits<R extends string> = true`, and the import-time `requireRuntime` check alone stands.
+
+**Failures and the refusals of a call.** `OstrelFailure` mirrors `ostrel-sdk`'s `Failure`: `code` is the outcome code (`REJECTED`, `RESPONDER_FAILED`, `INTERNAL`...), never a reject reason; `rejectReason` is set when the code is `REJECTED`; `detailCode`, `attempts` and `retryAfterMs` are carried as the Rust failure carries `detail_code`, `attempts` and `retry_after`. The result types of the block (`Result`, `Outcome`, the handles and the streams) are 9e's to implement, mirroring `ostrel-sdk`; the stub reads none of their members. The runtime refuses a `targetGroup` on an op not marked `targetsGroup`, and refuses an idempotency key unless `keying` is `header` or `generated`; the refusal is outcome `REJECTED`, reason `INVALID_ARGUMENT`, `executed` `NO` (`OstrelFailure` with `code: "REJECTED"` and `rejectReason: "INVALID_ARGUMENT"`, or `OstrelCallError` when `throwOnError` is set). A key on an op keyed by the request is refused too: the node ignores a caller's out-of-band key there and it would vanish without a word.
+
+**`throwOnError` and its type.** `Outcome` is the response where `throwOnError` is the literal `true`, the `Result` where it is the literal `false` or absent, and the union of both where it is only known to be a `boolean`, because the runtime then may throw. Options held in a variable keep the literal with `as const` (or a type `{ readonly throwOnError: true }`); a plain `const opts = { throwOnError: true }` widens to `boolean` and gives the union, which is honest and which the check pins. The runtime tells a `Declared<E>` a handler returns from a response by `$typeName`, which every protobuf-es message has and a `Declared` has not.
 
 A handler answers a declared error of its op by returning `sdk.declared(error, { message, retryable })`; the runtime encodes it through the op's `DeclaredErrors`. A handler of an op that declares no error has `never` there.
 
@@ -86,15 +90,34 @@ export interface DeclaredFailure<E> {
 }
 export interface OstrelFailure {
   readonly kind: "ostrel";
+  /** The outcome code the gateway or the runtime ended the call with: `REJECTED`, `RESPONDER_FAILED`, `INTERNAL`... */
   readonly code: string;
   readonly executed: Executed;
+  /** Set when `code` is `REJECTED`: `INVALID_ARGUMENT`, `UNAUTHENTICATED`... */
+  readonly rejectReason: string | undefined;
   readonly detail: string | undefined;
+  /** A machine-readable refinement of the failure, such as `FIELD_TOO_LARGE`. */
+  readonly detailCode: string | undefined;
+  readonly attempts: number;
+  readonly retryAfterMs: number | undefined;
 }
 export type CallFailure<E> = DeclaredFailure<E> | OstrelFailure;
 export type Result<T, E> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly failure: CallFailure<E> };
-export type Outcome<R, E, O extends CallOptions> = O extends { readonly throwOnError: true } ? R : Result<R, E>;
+/**
+ * `Yes` where `throwOnError` is the literal `true`, `No` where it is the literal `false` or absent, and either where it
+ * is only known to be a `boolean`, since the runtime then may throw. Options held in a variable must keep the literal
+ * (`as const`, or typed `{ readonly throwOnError: true }`).
+ */
+export type WhenThrowing<O extends CallOptions, Yes, No> = O extends { readonly throwOnError: true }
+  ? Yes
+  : O extends { readonly throwOnError: false }
+    ? No
+    : O extends { readonly throwOnError: boolean }
+      ? Yes | No
+      : No;
+export type Outcome<R, E, O extends CallOptions> = WhenThrowing<O, R, Result<R, E>>;
 
 export interface CallSnapshot { readonly state: string }
 export interface CallHandle<R, E, O extends CallOptions> {
@@ -106,12 +129,8 @@ export interface CallHandle<R, E, O extends CallOptions> {
 export type Attachment<R, E, O extends CallOptions> =
   | { readonly running: true; readonly handle: CallHandle<R, E, O> }
   | { readonly running: false; readonly outcome: Outcome<R, E, O> };
-export type StartOutcome<R, E, O extends CallOptions> = O extends { readonly throwOnError: true }
-  ? CallHandle<R, E, O>
-  : Result<CallHandle<R, E, O>, E>;
-export type AttachOutcome<R, E, O extends CallOptions> = O extends { readonly throwOnError: true }
-  ? Attachment<R, E, O>
-  : Result<Attachment<R, E, O>, E>;
+export type StartOutcome<R, E, O extends CallOptions> = WhenThrowing<O, CallHandle<R, E, O>, Result<CallHandle<R, E, O>, E>>;
+export type AttachOutcome<R, E, O extends CallOptions> = WhenThrowing<O, Attachment<R, E, O>, Result<Attachment<R, E, O>, E>>;
 
 export type BranchResult<R, E> =
   | { readonly responder: string; readonly ok: true; readonly value: R }

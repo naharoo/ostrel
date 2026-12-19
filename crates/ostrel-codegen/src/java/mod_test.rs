@@ -847,14 +847,47 @@ fn a_service_named_like_the_error_interface_of_one_of_its_ops_is_refused() {
     );
 }
 
+fn contract_in_package_with_an_error(package: &str) -> String {
+    format!(
+        "option java_package = \"{package}\";\nmessage M {{}}\nmessage Failed {{}}\nservice Orders {{ rpc Create(M) returns (M) {{ option (ostrel.op) = {{ errors: [\"acme.orders.v1.Failed\"] }}; }} }}"
+    )
+}
+
 #[test]
-fn a_message_in_a_package_that_starts_with_a_name_the_stub_declares_is_refused() {
-    assert_eq!(
-        error_of(
-            "option java_package = \"ostrel.x.v1\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }"
-        ),
-        "`acme.orders.v1.M` is reached through a package whose first segment `ostrel` is also a name every Java stub declares, which would hide the package"
-    );
+fn a_message_in_a_package_that_starts_with_a_name_an_expression_of_the_stub_declares_is_refused() {
+    for name in [
+        "payload", "typeName", "Ops", "Client", "Handler", "CallId", "Math",
+    ] {
+        assert_eq!(
+            error_of(&contract_in_package_with_an_error(&format!("{name}.x.v1"))),
+            format!(
+                "`acme.orders.v1.M` is reached through a package whose first segment `{name}` is also a name every Java stub declares, which would hide the package"
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_message_in_a_package_that_starts_with_a_name_no_expression_of_the_stub_declares_is_not_refused()
+ {
+    for package in [
+        "com.acme.orders.v1",
+        "google.x.v1",
+        "protobuf.x.v1",
+        "ostrel.x.v1",
+        "request.x.v1",
+        "options.x.v1",
+        "callId.x.v1",
+        "ctx.x.v1",
+        "none.x.v1",
+        "exception.x.v1",
+        "error.x.v1",
+        "io.x.v1",
+    ] {
+        let files = try_generate(&contract_in_package_with_an_error(package), PARAMETER);
+        assert!(files.is_ok(), "{package}: {:?}", files.err());
+    }
 }
 
 #[test]
