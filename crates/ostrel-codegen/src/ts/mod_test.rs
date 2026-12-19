@@ -431,7 +431,7 @@ service Orders {
 }
 
 #[test]
-fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_left_alone_otherwise()
+fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_marked_as_a_header_key_otherwise()
 {
     let stub = stub_of(
         r"
@@ -444,8 +444,25 @@ service Orders {
     );
 
     assert_declares(&stub, "  atLeastOnce: true,\n  keying: \"generated\",\n");
-    assert_eq!(stub.matches("keying:").count(), 1);
+    assert_declares(&stub, "  keying: \"header\",\n");
+    assert_eq!(stub.matches("keying:").count(), 2);
     assert_eq!(stub.matches("atLeastOnce:").count(), 1);
+}
+
+#[test]
+fn an_op_that_takes_no_key_from_the_header_says_no_key_is_taken_from_it() {
+    let stub = stub_of(
+        r#"
+message M { string order_id = 1; }
+service Orders {
+  rpc Plain(M) returns (M);
+  rpc Fielded(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: "order_id"} }; }
+}
+"#,
+    );
+
+    assert_does_not_declare(&stub, "keying: \"header\"");
+    assert_does_not_declare(&stub, "keying: \"generated\"");
 }
 
 #[test]
