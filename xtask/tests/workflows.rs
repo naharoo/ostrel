@@ -99,15 +99,19 @@ fn is_identifier_character(character: char) -> bool {
 }
 
 /// Whether the text names the `secrets` context in any way (`secrets.X`, `secrets['X']`, `toJSON(secrets)`, a
-/// `secrets:` key) other than the token of the workflow itself.
+/// `secrets:` key) other than the token of the workflow itself. GitHub reads context names without regard to
+/// case, so `SECRETS.X` is the same thing.
 fn names_a_secret(text: &str) -> bool {
-    text.match_indices("secrets").any(|(start, word)| {
-        let before = text.get(..start).and_then(|head| head.chars().next_back());
-        let rest = text.get(start + word.len()..).unwrap_or_default();
+    let lowered = text.to_ascii_lowercase();
+    lowered.match_indices("secrets").any(|(start, word)| {
+        let before = lowered
+            .get(..start)
+            .and_then(|head| head.chars().next_back());
+        let rest = lowered.get(start + word.len()..).unwrap_or_default();
         let is_a_word = !before.is_some_and(is_identifier_character)
             && !rest.chars().next().is_some_and(is_identifier_character);
         let is_the_token = rest
-            .strip_prefix(".GITHUB_TOKEN")
+            .strip_prefix(".github_token")
             .is_some_and(|after| !after.chars().next().is_some_and(is_identifier_character));
         is_a_word && !is_the_token
     })
@@ -168,6 +172,12 @@ fn violations_of_any_workflow_that_may_mint(
 ) -> Result<Vec<String>, Box<dyn Error>> {
     let (workflow, jobs) = jobs_of(yaml)?;
     let mut found = Vec::new();
+    if workflow.get("permissions").is_none() {
+        found.push(
+            "the workflow sets no top-level `permissions`, so its jobs get the repository's default token permissions"
+                .to_owned(),
+        );
+    }
     if grants_a_write(workflow.get("permissions")) {
         found.push("the workflow grants a write permission at its top".to_owned());
     }
@@ -221,14 +231,17 @@ fn needs_of(jobs: &Jobs, name: &str) -> String {
         .map_or_else(String::new, ToString::to_string)
 }
 
-/// The names after `secrets.` in the text, in order, the token of the workflow aside.
+/// The names after `secrets.` in the text, in capitals, in order, the token of the workflow aside.
 fn secrets_named(text: &str) -> Vec<String> {
-    text.split("secrets.")
+    let lowered = text.to_ascii_lowercase();
+    lowered
+        .split("secrets.")
         .skip(1)
         .map(|rest| {
             rest.chars()
                 .take_while(|character| is_identifier_character(*character))
                 .collect::<String>()
+                .to_ascii_uppercase()
         })
         .filter(|name| name != "GITHUB_TOKEN")
         .collect()
@@ -978,6 +991,71 @@ fn the_token_of_the_crates_action_is_not_a_secret_and_a_job_that_mints_without_t
         [
             "only [\"crates-io\", \"npm\", \"preflight\", \"pypi\"] may mint a token (id-token: write), and these do: [\"npm\", \"preflight\", \"pypi\"]"
         ]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_secrets_context_is_matched_whatever_the_case() -> Result<(), Box<dyn Error>> {
+    for reference in [
+        "${{ SECRETS.MAVEN_SIGNING_KEY }}",
+        "${{ Secrets['MAVEN_SIGNING_KEY'] }}",
+        "${{ toJSON(Secrets) }}",
+        "${{ toJSON(SECRETS) }}",
+    ] {
+        let yaml = in_the_dry_run_job(&format!("        env: {{ T: \"{reference}\" }}"));
+
+        assert_eq!(
+            violations(&yaml)?,
+            [UNGATED_JOB_HOLDS_A_PRIVILEGE],
+            "{reference}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_secret_of_a_registry_with_trusted_publishing_is_reported_whatever_the_case()
+-> Result<(), Box<dyn Error>> {
+    let yaml = GOOD.replace(
+        "      - run: scripts/release/publish-npm.sh publish dir",
+        "      - run: scripts/release/publish-npm.sh publish dir\n        env: { T: '${{ SECRETS.NPM_TOKEN }}' }",
+    );
+
+    assert_eq!(
+        violations(&yaml)?,
+        ["the workflow names the secret NPM_TOKEN, and a release holds only those of Maven Central"]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_token_of_the_workflow_is_not_a_secret_whatever_the_case() -> Result<(), Box<dyn Error>> {
+    let yaml = in_the_dry_run_job("        env: { T: '${{ Secrets.github_token }}' }");
+
+    assert_eq!(violations(&yaml)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn a_workflow_without_top_level_permissions_is_reported() -> Result<(), Box<dyn Error>> {
+    let yaml = "jobs:\n  a:\n    permissions: { contents: read }\n    steps:\n      - run: true\n";
+
+    assert_eq!(
+        violations_of_any_workflow(yaml)?,
+        ["the workflow sets no top-level `permissions`, so its jobs get the repository's default token permissions"]
+    );
+    let yaml = yaml.replace("jobs:", "permissions: read-all\njobs:");
+    assert_eq!(
+        violations_of_any_workflow(&yaml)?,
+        ["the workflow grants a write permission at its top"]
+    );
+    let yaml = GOOD.replacen("permissions: {}\n", "", 1);
+    assert!(
+        violations_of_any_workflow_that_may_mint(&yaml, &MINTING)?.contains(
+            &"the workflow sets no top-level `permissions`, so its jobs get the repository's default token permissions"
+                .to_owned()
+        )
     );
     Ok(())
 }
