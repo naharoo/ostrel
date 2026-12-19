@@ -7,6 +7,7 @@ import { CALL_ID, ended } from './testing/frames.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   acceptedStreaming,
+  containing,
   creditsFrame,
   endedOk,
   itemBytes,
@@ -105,7 +106,12 @@ describe('a channel', () => {
     const sending = channel.send(itemMessage('next')).then(() => {
       settled = true;
     });
-    expect(await Promise.race([node.nextRequest(), Promise.resolve('none' as const)])).toBe('none');
+    node.write(itemFrame(1, itemBytes('r')));
+    const iterator = channel[Symbol.asyncIterator]();
+    await bounded('the item', iterator.next());
+    expect((await nextClientFrame(node)).frame.case).toBe('credits');
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
     expect(settled).toBe(false);
 
     node.write(creditsFrame(1, 0));
@@ -192,7 +198,7 @@ describe('a channel', () => {
       failure: {
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: expect.stringContaining(detail),
+        detail: containing(detail),
       },
     });
     expect(w.peer.streamsReceived).toBe(0);

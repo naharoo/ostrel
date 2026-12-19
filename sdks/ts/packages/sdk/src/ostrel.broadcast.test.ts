@@ -6,7 +6,13 @@ import type { CallOptions } from './ops.js';
 import { bounded } from './testing/bounded.js';
 import { CALL_ID, accepted, decodeOf, ended, progress } from './testing/frames.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
-import { branchFrame, decisionFrame, itemMessage, responseBytes } from './testing/stream-frames.js';
+import {
+  branchFrame,
+  containing,
+  decisionFrame,
+  itemMessage,
+  responseBytes,
+} from './testing/stream-frames.js';
 import {
   ANNOUNCE,
   announceOp,
@@ -156,6 +162,7 @@ describe('the branches of a broadcast', () => {
     });
 
     node.finish(0);
+    const second = iterator.next();
     await bounded(
       'the sdk to wait to attach again',
       w.manual.untilAsleep(waits.reattachBackoff, 1),
@@ -179,7 +186,7 @@ describe('the branches of a broadcast', () => {
       ]),
     );
 
-    expect((await bounded('the second', iterator.next())).value).toMatchObject({
+    expect((await bounded('the second', second)).value).toMatchObject({
       responder: 'west',
     });
     expect((await bounded('the end', iterator.next())).done).toBe(true);
@@ -193,6 +200,7 @@ describe('the branches of a broadcast', () => {
     const branches = await bounded('the branches', starting);
     node.write(branchFrame('east', responseBytes('e')));
     node.finish(0);
+    const collecting = branches.collect();
     await bounded(
       'the sdk to wait to attach again',
       w.manual.untilAsleep(waits.reattachBackoff, 1),
@@ -201,7 +209,7 @@ describe('the branches of a broadcast', () => {
     const attach = await bounded('the attach', w.peer.nextStream());
     attach.trailersOnly(7, 'not yours');
 
-    const collected = await bounded('the collect', branches.collect());
+    const collected = await bounded('the collect', collecting);
 
     expect(collected.decided).toBe(false);
     expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
@@ -356,7 +364,7 @@ describe('the options of a broadcast', () => {
         code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: expect.stringContaining(detail),
+        detail: containing(detail),
       },
     });
     expect(w.peer.streamsReceived).toBe(0);

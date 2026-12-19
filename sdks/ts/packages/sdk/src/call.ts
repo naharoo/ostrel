@@ -1,4 +1,5 @@
 import { create, toBinary, type Message } from '@bufbuild/protobuf';
+import type { GenMessage } from '@bufbuild/protobuf/codegenv2';
 
 import { durationOfMs } from './duration.js';
 import { groupNameError, isMetadataNameError } from './ids.js';
@@ -12,6 +13,16 @@ const MAX_TIMEOUT_MS = 315_576_000_000_000;
 export interface CallDeps {
   readonly generateKey: () => string;
   readonly generateRequestId: () => string;
+  /**
+   * The bytes of a message. The node tells a repeated item from a new one by the bytes it received, so an item is
+   * serialised once and those bytes are what every sending of it carries; a test makes a second serialisation visible.
+   */
+  readonly serialize?: <T extends Message>(schema: GenMessage<T>, message: T) => Uint8Array;
+}
+
+/** The serialiser a call of `deps` uses. */
+export function serializerOf(deps: CallDeps | undefined): NonNullable<CallDeps['serialize']> {
+  return deps?.serialize ?? toBinary;
 }
 
 /** A UUID of version 7: the time in milliseconds, then random bits. */
@@ -58,18 +69,18 @@ function refuse(detail: string): never {
 }
 
 /**
- * The call of `op` for `request`, or the {@link Interruption} that refuses it before anything is sent: a key field that
+ * The call of `op` for `request` (a stream that opens with no first item has none), or the {@link Interruption} that refuses it before anything is sent: a key field that
  * is empty, a key named for an op that takes none from the header, a target group for an op that has none, and a user
  * token, a timeout or a metadata name that cannot be sent.
  */
 export function prepareCall<Req extends Message, Res extends Message, E>(
   op: Op<Req, Res, E, OpShape>,
-  request: Req,
+  request: Req | undefined,
   options: CallOptions | undefined,
   deps: CallDeps = DEFAULT_DEPS,
 ): PreparedCall {
   const { spec } = op;
-  if (spec.keyField?.isEmpty(request) === true) {
+  if (request !== undefined && spec.keyField?.isEmpty(request) === true) {
     refuse(`the idempotency key field \`${spec.keyField.path}\` of \`${spec.id}\` is empty`);
   }
   const takesHeaderKey = spec.keying === 'header' || spec.keying === 'generated';
@@ -126,7 +137,7 @@ export function prepareCall<Req extends Message, Res extends Message, E>(
     op: spec.id,
     header: create(CallHeaderSchema, {
       op: spec.id,
-      payload: toBinary(spec.request, request),
+      payload: request === undefined ? undefined : serializerOf(deps)(spec.request, request),
       onBehalfOf: user,
       idempotencyKey: key,
       timeout: timeoutMs === undefined ? undefined : durationOfMs(timeoutMs),

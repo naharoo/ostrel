@@ -8,6 +8,7 @@ import { CALL_ID, completed, ended } from './testing/frames.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   acceptedStreaming,
+  containing,
   creditsFrame,
   itemBytes,
   itemFrame,
@@ -50,9 +51,6 @@ async function sentItems(
   return items;
 }
 
-const nothingMore = async (node: Parameters<typeof nextClientFrame>[0]): Promise<boolean> =>
-  (await Promise.race([node.nextRequest(), Promise.resolve('none' as const)])) === 'none';
-
 describe('a stream-request that is opened', () => {
   it('lists the streams capability and carries no payload in its header where no first item is named', async () => {
     const w = await streamWorld();
@@ -76,7 +74,9 @@ describe('a stream-request that is opened', () => {
       acceptedStreaming({ upCredits: 2, upCreditBytes: itemBytes('first').length + 8 }),
     );
 
-    expect(toBinary(GetCallRequestSchema, first)).toEqual(served.header.payload);
+    expect(Array.from(toBinary(GetCallRequestSchema, first))).toEqual(
+      Array.from(served.header.payload ?? []),
+    );
     await bounded('the second item', stream.send(itemMessage('b')));
     let third = false;
     const sending = stream.send(itemMessage('c')).then(() => {
@@ -124,7 +124,8 @@ describe('the items of a stream-request', () => {
     });
     expect(await sentItems(node, 1)).toEqual([{ seq: 1n, name: 'a' }]);
     expect(settled).toBe(false);
-    expect(await nothingMore(node)).toBe(true);
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
 
     node.write(creditsFrame(1, 0));
     node.write(creditsFrame(0, 100));
@@ -393,7 +394,7 @@ describe('the options of a stream-request', () => {
         code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: expect.stringContaining(detail),
+        detail: containing(detail),
       },
     });
     expect(w.peer.streamsReceived).toBe(0);
@@ -421,7 +422,7 @@ describe('the options of a stream-request', () => {
       failure: {
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: expect.stringContaining('the idempotency key field `call_id` of'),
+        detail: containing('the idempotency key field `call_id` of'),
       },
     });
     const served = await serving(w.peer, acceptedStreaming());

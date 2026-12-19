@@ -10,6 +10,7 @@ import { cleanAfterEach } from './testing/gateway-rig.js';
 import type { PeerStream } from './testing/scripted-peer.js';
 import {
   acceptedStreaming,
+  containing,
   creditsFrame,
   endedOk,
   itemBytes,
@@ -250,7 +251,8 @@ describe('a consumer that stops reading a request stream', () => {
     expect(w.peer.streamsReceived).toBe(1);
     const grant = await nextClientFrame(node);
     expect(grant.frame.case).toBe('credits');
-    expect(await Promise.race([node.nextRequest(), Promise.resolve('none' as const)])).toBe('none');
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
     expect(await bounded('the result', stream.result())).toMatchObject({
       ok: false,
       failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
@@ -360,9 +362,24 @@ describe('a request stream that is broken', () => {
 
 describe('a request stream that is not accepted', () => {
   it.each<readonly [string, (node: PeerStream) => void]>([
-    ['the stream closing before it', (node) => node.finish(0)],
-    ['an item before it', (node) => node.write(itemFrame(1, itemBytes('a')))],
-    ['credits before it', (node) => node.write(creditsFrame(1, 1))],
+    [
+      'the stream closing before it',
+      (node) => {
+        node.finish(0);
+      },
+    ],
+    [
+      'an item before it',
+      (node) => {
+        node.write(itemFrame(1, itemBytes('a')));
+      },
+    ],
+    [
+      'credits before it',
+      (node) => {
+        node.write(creditsFrame(1, 1));
+      },
+    ],
   ])('is unavailable and sent once where the gateway answers %s', async (_what, answer) => {
     const w = await streamWorld();
     const stream = w.ostrel.requestStream(watchOp, itemMessage('r'));
@@ -389,7 +406,7 @@ describe('a request stream that is not accepted', () => {
       failure: {
         code: 'UNAVAILABLE',
         executed: 'unknown',
-        detail: expect.stringContaining('draining'),
+        detail: containing('draining'),
       },
     });
     expect(w.peer.streamsReceived).toBe(1);
@@ -474,7 +491,7 @@ describe('the options of a request stream', () => {
         code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: expect.stringContaining(detail),
+        detail: containing(detail),
       },
     });
     expect(w.peer.streamsReceived).toBe(0);

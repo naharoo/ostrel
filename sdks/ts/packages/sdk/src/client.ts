@@ -1,6 +1,13 @@
 import { create } from '@bufbuild/protobuf';
 
-import { Sendings, withTimeout, isRpcFailed, type Gateway, type Opened } from './wire/gateway.js';
+import {
+  Sendings,
+  withTimeout,
+  isRpcFailed,
+  type Following,
+  type Gateway,
+  type Opened,
+} from './wire/gateway.js';
 import type { PreparedCall } from './call.js';
 import { readFrame, type Read } from './conversation.js';
 import { cancelCall, CallHandle, leftMs } from './handle.js';
@@ -80,9 +87,16 @@ function isNoAnswer(failure: Failure): boolean {
 /** The client a caller reaches Ostrel through for request-response calls. */
 export class Client {
   readonly #gateway: Gateway;
+  readonly #following: Following;
 
-  constructor(gateway: Gateway) {
+  constructor(gateway: Gateway, following: Following = 'result') {
     this.#gateway = gateway;
+    this.#following = following;
+  }
+
+  /** This client, whose calls are followed as `following` says: for one result, or for the branches of a broadcast. */
+  following(following: Following): Client {
+    return new Client(this.#gateway, following);
   }
 
   /**
@@ -130,7 +144,7 @@ export class Client {
 
   async #open(header: CallHeader, sendings?: Sendings): Promise<Started<Opened>> {
     try {
-      return ok(await this.#gateway.invoke(header, 'result', sendings));
+      return ok(await this.#gateway.invoke(header, this.#following, sendings));
     } catch (error) {
       return fail(must(error, isRpcFailed).beforeAccepted());
     }
@@ -162,7 +176,7 @@ export class Client {
     const read = first.value;
     switch (read.kind) {
       case 'accepted':
-        return ok(new CallHandle(this.#gateway, read.call, opened));
+        return ok(new CallHandle(this.#gateway, read.call, opened, this.#following));
       case 'completed':
         return read.completion.kind === 'failed'
           ? { ok: false, failure: read.completion.failure }

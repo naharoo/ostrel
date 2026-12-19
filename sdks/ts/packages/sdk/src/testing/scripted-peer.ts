@@ -16,6 +16,7 @@ export class PeerStream {
   readonly closed: Promise<number>;
   readonly headers: http2.IncomingHttpHeaders;
   readonly #raw: http2.ServerHttp2Stream;
+  readonly #session: http2.Http2Session | undefined;
   readonly #arrived: Uint8Array[] = [];
   readonly #asking: ((message: Uint8Array) => void)[] = [];
   readonly #bodyWaiters: { readonly atLeast: number; readonly resolve: () => void }[] = [];
@@ -23,6 +24,7 @@ export class PeerStream {
 
   constructor(raw: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders = {}) {
     this.#raw = raw;
+    this.#session = raw.session;
     this.headers = headers;
     raw.on('error', () => undefined);
     const reader = new MessageReader(Number.MAX_SAFE_INTEGER);
@@ -59,6 +61,32 @@ export class PeerStream {
         }
       }
     });
+  }
+
+  /**
+   * Settles once the client answered a PING sent now. The client answers after it took every frame the peer sent before,
+   * and what the client wrote before it read the ping reaches the peer before the answer, so a message the client had to
+   * write by then has arrived: what is absent afterwards was not sent.
+   */
+  roundTrip(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (this.#session === undefined) {
+        reject(new Error('the session of the stream is gone'));
+        return;
+      }
+      this.#session.ping((error) => {
+        if (error === null) {
+          resolve();
+        } else {
+          reject(error);
+        }
+      });
+    });
+  }
+
+  /** How many messages of the request body arrived that the test has not taken; reading it takes none. */
+  unreadMessages(): number {
+    return this.#arrived.length;
   }
 
   /** The next message of the request body that the test has not taken. */

@@ -65,6 +65,7 @@ describe('a response whose HEADERS span CONTINUATION frames', () => {
     const wire = connection.request('/ostrel.gateway.v1.Gateway/Invoke', {});
     const arrived = await bounded('the stream', peer.nextStream());
 
+    wire.end();
     arrived.open({ 'x-padding': 'p'.repeat(OVERSIZED) });
     arrived.write(accepted());
     arrived.finish(0);
@@ -94,6 +95,7 @@ describe('the frames of a connection that arrive in one chunk', () => {
     const wire = connection.request('/ostrel.gateway.v1.Gateway/Invoke', {});
     const arrived = await bounded('the stream', peer.nextStream());
 
+    wire.end();
     arrived.answerAtOnce([accepted()], 14, 'draining');
     for await (const chunk of wire.chunks()) {
       expect(chunk.length).toBeGreaterThan(0);

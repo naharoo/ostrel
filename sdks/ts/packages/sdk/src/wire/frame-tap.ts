@@ -1,8 +1,15 @@
 const CLIENT_PREFACE = Buffer.from('PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n', 'latin1');
 const FRAME_HEADER_BYTES = 9;
+const DATA = 0;
 const HEADERS = 1;
 const RST_STREAM = 3;
 const GOAWAY = 7;
+const CONTINUATION = 9;
+
+/** The types of the HTTP/2 frames the tap tells apart. */
+export const FrameKind = { DATA, HEADERS, CONTINUATION } as const;
+
+type Direction = 'outbound' | 'inbound';
 const STREAM_ID_MASK = 0x7fffffff;
 
 export class FrameTapError extends Error {
@@ -18,6 +25,13 @@ export interface GoAway {
 export class FrameTap {
   readonly #written = new Set<number>();
   readonly #resets = new Map<number, number>();
+  readonly #frames: Record<Direction, Map<number, number[]>> = {
+    outbound: new Map(),
+    inbound: new Map(),
+  };
+  readonly #batches = new Map<number, (readonly number[])[]>();
+  readonly #dataBytes = new Map<number, number>();
+  readonly #dataWaiters: { streamId: number; atLeast: number; resolve: () => void }[] = [];
   #goAway: GoAway | undefined;
   #outbound: Buffer = Buffer.alloc(0);
   #inbound: Buffer = Buffer.alloc(0);
@@ -37,6 +51,31 @@ export class FrameTap {
     return this.#goAway;
   }
 
+  /** The types of the frames of the stream that passed in `direction`, in order. */
+  framesOf(streamId: number, direction: Direction): readonly number[] {
+    return this.#frames[direction].get(streamId) ?? [];
+  }
+
+  /** The types of the frames of the stream, one list for each chunk of the connection they arrived in. */
+  inboundBatches(streamId: number): readonly (readonly number[])[] {
+    return this.#batches.get(streamId) ?? [];
+  }
+
+  /** How many bytes of DATA frames of the stream were handed to the connection. */
+  dataBytesWritten(streamId: number): number {
+    return this.#dataBytes.get(streamId) ?? 0;
+  }
+
+  /** Resolves once at least `atLeast` bytes of DATA frames of the stream were handed to the connection. */
+  dataWritten(streamId: number, atLeast: number): Promise<void> {
+    if (this.dataBytesWritten(streamId) >= atLeast) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.#dataWaiters.push({ streamId, atLeast, resolve });
+    });
+  }
+
   feedOutbound(chunk: Uint8Array): void {
     this.#outbound = Buffer.concat([this.#outbound, chunk]);
     if (!this.#prefaceSeen) {
@@ -50,16 +89,29 @@ export class FrameTap {
       this.#outbound = this.#outbound.subarray(CLIENT_PREFACE.length);
       this.#prefaceSeen = true;
     }
-    this.#outbound = readFrames(this.#outbound, (type, streamId) => {
+    this.#outbound = readFrames(this.#outbound, (type, streamId, payload) => {
+      this.#frames.outbound.set(streamId, [...this.framesOf(streamId, 'outbound'), type]);
       if (type === HEADERS) {
         this.#written.add(streamId);
+      } else if (type === DATA) {
+        this.#dataBytes.set(streamId, this.dataBytesWritten(streamId) + payload.length);
+        for (const waiter of this.#dataWaiters.splice(0)) {
+          if (this.dataBytesWritten(waiter.streamId) >= waiter.atLeast) {
+            waiter.resolve();
+          } else {
+            this.#dataWaiters.push(waiter);
+          }
+        }
       }
     });
   }
 
   feedInbound(chunk: Uint8Array): void {
     this.#inbound = Buffer.concat([this.#inbound, chunk]);
+    const chunk_ = new Map<number, readonly number[]>();
     this.#inbound = readFrames(this.#inbound, (type, streamId, payload) => {
+      this.#frames.inbound.set(streamId, [...this.framesOf(streamId, 'inbound'), type]);
+      chunk_.set(streamId, [...(chunk_.get(streamId) ?? []), type]);
       if (type === RST_STREAM) {
         if (payload.length !== 4) {
           throw new FrameTapError(
@@ -81,6 +133,9 @@ export class FrameTap {
         };
       }
     });
+    for (const [streamId, types] of chunk_) {
+      this.#batches.set(streamId, [...this.inboundBatches(streamId), types]);
+    }
   }
 }
 

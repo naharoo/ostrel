@@ -2,6 +2,7 @@ import { create } from '@bufbuild/protobuf';
 
 import { StreamEnded, isStreamEnded, type CallStream } from './wire/call-stream.js';
 import { readFrame, type AcceptedCall, type ProgressReport } from './conversation.js';
+import { readBroadcastFrame } from './stream-read.js';
 import { durationOfMs } from './duration.js';
 import {
   Failure,
@@ -17,8 +18,15 @@ import { isTransient } from './wire/grpc.js';
 import {
   AttachHeaderSchema,
   CancelRequestSchema,
+  type BranchResult,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
-import { RpcFailed, isRpcFailed, type Gateway, type Opened } from './wire/gateway.js';
+import {
+  RpcFailed,
+  isRpcFailed,
+  type Following,
+  type Gateway,
+  type Opened,
+} from './wire/gateway.js';
 
 const MAX_REASON_CHARACTERS = 256;
 
@@ -92,17 +100,36 @@ export function retryOf(failure: RpcFailed): Retry {
   }
 }
 
+/** What following a broadcast came to next: a branch, the decision of the call, or the end the sdk gave it. */
+export type BroadcastStep =
+  | { readonly kind: 'branch'; readonly frame: BranchResult; readonly stream: number }
+  | {
+      readonly kind: 'decided';
+      readonly completion: Completion;
+      readonly listed: readonly BranchResult[];
+    }
+  | { readonly kind: 'ended'; readonly completion: Completion };
+
 /** A call Ostrel accepted: waiting for how it ends, re-attaching while its deadline leaves room, cancelling it and stopping to wait. */
 export class CallHandle {
   readonly #gateway: Gateway;
   readonly #call: AcceptedCall;
+  readonly #following: Following;
   #open: Attachment | undefined;
   #failures = 0;
+  /** How many streams the call was read on, the one it was accepted on included. */
+  #streams = 1;
   #lastReported: ProgressReport | undefined;
 
-  constructor(gateway: Gateway, call: AcceptedCall, opened: Opened) {
+  constructor(
+    gateway: Gateway,
+    call: AcceptedCall,
+    opened: Opened,
+    following: Following = 'result',
+  ) {
     this.#gateway = gateway;
     this.#call = call;
+    this.#following = following;
     this.#open = { stream: opened.stream, accepted: true };
   }
 
@@ -126,15 +153,36 @@ export class CallHandle {
    * How the call ends, re-attaching through whatever breaks the stream for as long as the call's deadline leaves
    * room. `onProgress` is handed each report the responder makes, a repeat of the last one once.
    */
-  async result(onProgress?: (report: ProgressReport) => void): Promise<Completion> {
+  result(onProgress?: (report: ProgressReport) => void): Promise<Completion> {
+    return this.#advance(
+      (attachment) => this.#follow(attachment, onProgress),
+      (completion) => completion,
+    );
+  }
+
+  /**
+   * The next branch of a broadcast, or how it was decided, or how the sdk ended it, re-attaching through whatever
+   * breaks the stream as {@link CallHandle.result} does.
+   */
+  nextBroadcastStep(onProgress?: (report: ProgressReport) => void): Promise<BroadcastStep> {
+    return this.#advance(
+      (attachment) => this.#followBranches(attachment, onProgress),
+      (completion) => ({ kind: 'ended', completion }),
+    );
+  }
+
+  async #advance<T>(
+    follow: (attachment: Attachment) => Promise<T>,
+    endedAs: (completion: Completion) => T,
+  ): Promise<T> {
     for (;;) {
       if (this.#open !== undefined) {
         try {
-          return await this.#follow(this.#open, onProgress);
+          return await follow(this.#open);
         } catch (error) {
           const { ended } = must(error, isStreamEnded);
           if ('violation' in ended) {
-            return failed(Interruption.protocol(ended.violation));
+            return endedAs(failed(Interruption.protocol(ended.violation)));
           }
           this.#open = undefined;
         }
@@ -142,7 +190,7 @@ export class CallHandle {
       this.#failures += 1;
       const ended = await this.#reAttach();
       if (ended !== undefined) {
-        return ended;
+        return endedAs(ended);
       }
     }
   }
@@ -170,15 +218,7 @@ export class CallHandle {
           this.#deliver(read.report, onProgress);
           break;
         case 'accepted':
-          if (attachment.accepted) {
-            throw new StreamEnded({ violation: ProtocolViolation.acceptedTwice() });
-          }
-          if (read.call.callId !== this.#call.callId) {
-            throw new StreamEnded({
-              violation: ProtocolViolation.attachedAnotherCall(read.call.callId),
-            });
-          }
-          attachment.accepted = true;
+          this.#accept(attachment, read.call.callId);
           break;
         case 'branch':
           throw new StreamEnded({
@@ -188,6 +228,38 @@ export class CallHandle {
           return read.completion;
       }
     }
+  }
+
+  async #followBranches(
+    attachment: Attachment,
+    onProgress: ((report: ProgressReport) => void) | undefined,
+  ): Promise<BroadcastStep> {
+    for (;;) {
+      const read = await readBroadcastFrame(attachment.stream);
+      switch (read.kind) {
+        case 'progress':
+          this.#deliver(read.report, onProgress);
+          break;
+        case 'accepted':
+          this.#accept(attachment, read.call.callId);
+          break;
+        case 'branch':
+          return { kind: 'branch', frame: read.frame, stream: this.#streams };
+        case 'decided':
+          return { kind: 'decided', completion: read.completion, listed: read.branches };
+      }
+    }
+  }
+
+  /** An `Attach` stream carries an `Accepted` of its own first; any other is the gateway breaking the protocol. */
+  #accept(attachment: Attachment, callId: string): void {
+    if (attachment.accepted) {
+      throw new StreamEnded({ violation: ProtocolViolation.acceptedTwice() });
+    }
+    if (callId !== this.#call.callId) {
+      throw new StreamEnded({ violation: ProtocolViolation.attachedAnotherCall(callId) });
+    }
+    attachment.accepted = true;
   }
 
   #deliver(
@@ -228,9 +300,15 @@ export class CallHandle {
     try {
       const opened = await time.timeout(waits.reattachDeadline, left, async () => {
         await gateway.holdToken();
-        return gateway.attach(header, 'result', gateway.bounds.attemptMs, waits.reattachAttempt);
+        return gateway.attach(
+          header,
+          this.#following,
+          gateway.bounds.attemptMs,
+          waits.reattachAttempt,
+        );
       });
       this.#open = { stream: opened.stream, accepted: false };
+      this.#streams += 1;
       return undefined;
     } catch (error) {
       if (isElapsed(error)) {

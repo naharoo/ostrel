@@ -44,6 +44,7 @@ export { connect } from './connect.js';
 export type { Surroundings } from './connect.js';
 
 export { OstrelCallError } from './outcome.js';
+export { StreamSendError } from './streams.js';
 export type { CallFailure, DeclaredFailure, OstrelFailure, QuotaLimit, Result } from './result.js';
 export type { Executed } from './codes.js';
 export type { ProgressReport } from './conversation.js';

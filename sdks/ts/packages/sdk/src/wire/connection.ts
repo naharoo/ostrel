@@ -103,6 +103,11 @@ export class Connection {
     return new Connection(session, tap);
   }
 
+  /** The frames of the connection, as they passed in both directions. */
+  get frames(): FrameTap {
+    return this.#tap;
+  }
+
   /** Whether a request can be made on the connection: it is neither closed nor being left by its peer. */
   get isUsable(): boolean {
     return !this.#isClosed && !this.#isGoingAway;
@@ -193,8 +198,25 @@ export class WireStream {
     });
   }
 
+  /** The id of the stream on its connection. */
+  get id(): number {
+    return this.#raw.id ?? 0;
+  }
+
   write(bytes: Uint8Array): void {
     this.#raw.write(bytes);
+  }
+
+  /**
+   * Writes bytes and settles once the connection took them, which is after the window of the stream let them go: a
+   * writer that waits for it is slowed to the pace its peer reads at. It settles where the stream closed under it.
+   */
+  send(bytes: Uint8Array): Promise<void> {
+    return new Promise((resolve) => {
+      this.#raw.write(bytes, () => {
+        resolve();
+      });
+    });
   }
 
   end(): void {

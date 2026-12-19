@@ -1,4 +1,5 @@
 import { create, toBinary } from '@bufbuild/protobuf';
+import { expect } from 'vitest';
 import { timestampFromMs } from '@bufbuild/protobuf/wkt';
 
 import {
@@ -122,4 +123,9 @@ export function clientFrame(bytes: Uint8Array): InvokeClientFrame {
 /** The next frame the caller wrote on the stream, decoded. */
 export async function nextClientFrame(stream: PeerStream): Promise<InvokeClientFrame> {
   return clientFrame(await stream.nextRequest());
+}
+
+/** A matcher for a text that contains `text`, typed as the text it matches. */
+export function containing(text: string): string {
+  return expect.stringContaining(text) as string;
 }

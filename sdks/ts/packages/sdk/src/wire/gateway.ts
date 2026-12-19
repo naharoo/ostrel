@@ -34,13 +34,15 @@ const SERVICE = '/ostrel.gateway.v1.Gateway';
 export const CAPABILITIES = 'attach,cancel_by_key,moved,progress';
 /** The features a caller lists when it follows a broadcast's branches. */
 export const BROADCAST_CAPABILITIES = 'attach,broadcast,cancel_by_key,moved,progress';
+/** The feature a caller lists when it opens a streaming call. */
+export const STREAM_CAPABILITIES = 'streams';
 /** How many times a cancel or a status read is asked of nodes that do not answer. */
 const READ_ASKINGS = 3;
 const HTTP_OK = 200;
 const HEADER_VALUE = /^[\x21-\x7e]+$/u;
 
 /** What the handle that reads a call's stream can follow, which the rpc that opened the stream lists as its features. */
-export type Following = 'result' | 'branches';
+export type Following = 'result' | 'branches' | 'streams';
 
 type Link = 'shared' | 'fresh';
 
@@ -329,6 +331,32 @@ export class Gateway {
     }) as Promise<Opened>;
   }
 
+  /**
+   * Opens the `Invoke` stream of a streaming call: one sending, never sent again on a connection of its own, since a
+   * streaming call is never submitted twice. Nothing it fails with proves the request never written.
+   */
+  async invokeStreaming(header: CallHeader): Promise<Opened> {
+    const call = msOfDuration(header.timeout);
+    const bound =
+      call === undefined ? this.#bounds.attemptMs : Math.min(call, this.#bounds.attemptMs);
+    return (await this.#asked(
+      bound,
+      'shared',
+      { done: false },
+      {
+        path: `${SERVICE}/Invoke`,
+        capabilities: capabilitiesOf('streams'),
+        first: toBinary(
+          InvokeClientFrameSchema,
+          create(InvokeClientFrameSchema, { frame: { case: 'header', value: header } }),
+        ),
+        detach: new Uint8Array(),
+        kind: 'stream',
+        wait: waits.rpcAttempt,
+      },
+    )) as Opened;
+  }
+
   /** Asks that the call the request selects stop, and answers where it stands afterwards. */
   async cancel(request: CancelRequest): Promise<CallSnapshot> {
     return this.#read('Cancel', CancelRequestSchema, request);
@@ -596,5 +624,12 @@ export class Gateway {
 }
 
 function capabilitiesOf(following: Following): string {
-  return following === 'result' ? CAPABILITIES : BROADCAST_CAPABILITIES;
+  switch (following) {
+    case 'result':
+      return CAPABILITIES;
+    case 'branches':
+      return BROADCAST_CAPABILITIES;
+    case 'streams':
+      return STREAM_CAPABILITIES;
+  }
 }
