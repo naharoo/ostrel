@@ -117,6 +117,94 @@ jobs:
         env:
           KIND_NODE_IMAGE: ${{ matrix.node_image }}
 
+  # The version line: every SDK manifest is at the workspace's version.
+  sdk-versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just sdk-versions
+
+  # The gate of each SDK language, at the floor its runtime declares.
+  ready-java:
+    name: ready-java (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [21]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: gradle
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just ready-java
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-java-${{ matrix.java }}
+          path: sdks/java/*/build/reports/jacoco/test/
+          if-no-files-found: ignore
+
+  ready-ts:
+    name: ready-ts (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: sdks/ts/package-lock.json
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just ready-ts
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-ts-${{ matrix.node }}
+          path: sdks/ts/coverage/
+          if-no-files-found: ignore
+
+  ready-python:
+    name: ready-python (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just ready-python
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-python-${{ matrix.python }}
+          path: sdks/python/coverage.xml
+          if-no-files-found: ignore
+
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 60

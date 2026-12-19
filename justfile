@@ -147,8 +147,31 @@ machete:
     command -v cargo-machete >/dev/null || cargo binstall -y cargo-machete@0.10.1 || cargo install cargo-machete --locked --version 0.10.1
     cargo machete
 
-# The done-gate: everything a change must pass
+# The done-gate of the Rust workspace: everything a change to it must pass
 ready: fmt-check lint arch test doc deny machete
+
+# The gate of the Java SDK in sdks/java (needs JDK 21): spotless, javac with every lint an error, Error Prone,
+# JUnit 5, JaCoCo, javadoc and the licences of what ships
+ready-java:
+    cd sdks/java && ./gradlew --warning-mode=fail ready
+
+# The gate of the TypeScript SDK in sdks/ts (needs Node 22): prettier, eslint, tsc --strict, vitest with coverage
+# and the licences of what ships
+ready-ts:
+    cd sdks/ts && npm ci --no-audit --no-fund && npm run ready
+
+# The gate of the Python SDK in sdks/python (needs Python 3.11): ruff, mypy --strict, pytest with coverage and the
+# licences of what ships, in a virtual environment of its own
+ready-python:
+    sdks/python/ready.sh
+
+# Every SDK manifest is at the version of the workspace, and the script that says so is itself tested
+sdk-versions:
+    scripts/sdk-versions-test.sh
+    scripts/sdk-versions.sh
+
+# Every gate: the Rust workspace's, each language's, and the version line of the SDKs
+ready-all: ready ready-java ready-ts ready-python sdk-versions
 
 # Everything CI runs
 ci: ready e2e demo

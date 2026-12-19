@@ -9,7 +9,7 @@
 
 ## Decision
 
-The floors are **Java 21** (the long-term-support release; virtual threads are final in it), **Node 22** and **Python 3.11**. §30.5, §30.9 and M9's scope in §31 say so. The continuous integration tests each floor itself (a job on JDK 21, on Node 22 and on Python 3.11), beside a newer version of each where one is supported, so that no floor is declared untested. This is a product decision the maintainer did not take and the orchestrator took on their behalf; it is flagged in the pull request.
+The floors are **Java 21** (the long-term-support release; virtual threads are final in it), **Node 22** and **Python 3.11**. §30.5, §30.9 and M9's scope in §31 say so. The continuous integration tests each floor itself (a job on JDK 21, on Node 22 and on Python 3.11); a newer version is added to a job's matrix once the port is shown to support it, so that no floor is declared untested. The development tooling of the TypeScript gate needs Node 22.12 or later of the 22 line, which the job's `22` always resolves to. This is a product decision the maintainer did not take and the orchestrator took on their behalf; it is flagged in the pull request.
 
 ## Consequences
 
