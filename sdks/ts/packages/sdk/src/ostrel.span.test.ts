@@ -82,22 +82,30 @@ describe('the span of a call', () => {
     expect(span?.ended).toBe(1);
   });
 
-  it('is marked as an error where the call ended in a failure, and ended once', async () => {
-    const before = spans.length;
-    const w = await world();
-    const calling = w.ostrel.call(op, request);
-    const arrived = await bounded('the stream', w.peer.nextStream());
-    arrived.open();
-    arrived.write(accepted());
-    arrived.write(ended(OutcomeCode.THROTTLED));
-    await bounded('the call', calling);
-    const span = spans[before];
-    expect(span?.status).toEqual({
-      code: SpanStatusCode.ERROR,
-      message: 'the call failed with THROTTLED',
-    });
-    expect(span?.ended).toBe(1);
-  });
+  it.each([
+    [OutcomeCode.THROTTLED, 'Throttled'],
+    [OutcomeCode.NO_RESPONDERS, 'NoResponders'],
+    [OutcomeCode.RESPONDER_FAILED, 'ResponderFailed'],
+    [OutcomeCode.DEADLINE_EXCEEDED, 'DeadlineExceeded'],
+  ])(
+    'is marked as an error naming the code as Rust writes it, %s as %s, and ended once',
+    async (code, name) => {
+      const before = spans.length;
+      const w = await world();
+      const calling = w.ostrel.call(op, request);
+      const arrived = await bounded('the stream', w.peer.nextStream());
+      arrived.open();
+      arrived.write(accepted());
+      arrived.write(ended(code));
+      await bounded('the call', calling);
+      const span = spans[before];
+      expect(span?.status).toEqual({
+        code: SpanStatusCode.ERROR,
+        message: `the call failed with ${name}`,
+      });
+      expect(span?.ended).toBe(1);
+    },
+  );
 
   it('is ended once the call was accepted where the call is only started, before its result is read', async () => {
     const before = spans.length;
