@@ -46,13 +46,19 @@ for manifest in \
     fi
 done
 
-for crate in ostrel-sdk ostrel-codegen; do
+# One version line: a published crate takes the version of the workspace and has none of its own.
+for crate in ostrel-gateway-proto ostrel-sdk ostrel-codegen; do
     manifest=crates/$crate/Cargo.toml
     if [ ! -f "$manifest" ]; then
         echo "sdk-versions: $manifest does not exist" >&2
         failed=1
         continue
     fi
+    if ! grep -q '^version\.workspace = true$' "$manifest"; then
+        echo "sdk-versions: $manifest does not take the version of the workspace (version.workspace = true)" >&2
+        failed=1
+    fi
+    [ "$crate" = ostrel-gateway-proto ] && continue
     version=$(sed -n 's/^ostrel-gateway-proto = {.*version = "\([^"]*\)".*}$/\1/p' "$manifest" | head -n 1)
     if [ -z "$version" ]; then
         echo "sdk-versions: $manifest declares no version of ostrel-gateway-proto" >&2

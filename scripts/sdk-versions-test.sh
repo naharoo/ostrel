@@ -22,7 +22,7 @@ fail() {
 fixture() {
     root="$work/$1"
     mkdir -p "$root/scripts" "$root/sdks/java" "$root/sdks/ts/packages/sdk" "$root/sdks/ts/packages/testkit" "$root/sdks/python" \
-        "$root/crates/ostrel-sdk" "$root/crates/ostrel-codegen"
+        "$root/crates/ostrel-sdk" "$root/crates/ostrel-codegen" "$root/crates/ostrel-gateway-proto"
     cp "$here/workspace-version.sh" "$root/scripts/workspace-version.sh"
     printf '[workspace.package]\nversion = "%s"\nedition = "2024"\n' "$2" > "$root/Cargo.toml"
     printf 'group=io.github.naharoo\nversion=%s\n' "$3" > "$root/sdks/java/gradle.properties"
@@ -32,6 +32,7 @@ fixture() {
     for crate in ostrel-sdk ostrel-codegen; do
         printf '[package]\nname = "%s"\nversion.workspace = true\n\n[dependencies]\nostrel-gateway-proto = { version = "%s", path = "../ostrel-gateway-proto" }\n' "$crate" "$2" > "$root/crates/$crate/Cargo.toml"
     done
+    printf '[package]\nname = "ostrel-gateway-proto"\nversion.workspace = true\n' > "$root/crates/ostrel-gateway-proto/Cargo.toml"
     printf '[project]\nname = "ostrel"\nversion = "%s"\n' "$7" > "$root/sdks/python/pyproject.toml"
 }
 
@@ -98,15 +99,15 @@ printf '[workspace.package]\nedition = "2024"\n' > "$work/no_workspace_version/C
 check no_workspace_version 1 "sdk-versions: Cargo.toml declares no workspace version"
 
 fixture sdk_crate_depends_on_another_gateway_proto 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
-printf '[dependencies]\nostrel-gateway-proto = { version = "0.2.0", path = "../ostrel-gateway-proto" }\n' > "$work/sdk_crate_depends_on_another_gateway_proto/crates/ostrel-sdk/Cargo.toml"
+printf 'version.workspace = true\n\n[dependencies]\nostrel-gateway-proto = { version = "0.2.0", path = "../ostrel-gateway-proto" }\n' > "$work/sdk_crate_depends_on_another_gateway_proto/crates/ostrel-sdk/Cargo.toml"
 check sdk_crate_depends_on_another_gateway_proto 1 "sdk-versions: crates/ostrel-sdk/Cargo.toml depends on ostrel-gateway-proto 0.2.0, the workspace is 0.1.0"
 
 fixture codegen_crate_depends_on_another_gateway_proto 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
-printf '[dependencies]\nostrel-gateway-proto = { version = "0.0.9", path = "../ostrel-gateway-proto" }\n' > "$work/codegen_crate_depends_on_another_gateway_proto/crates/ostrel-codegen/Cargo.toml"
+printf 'version.workspace = true\n\n[dependencies]\nostrel-gateway-proto = { version = "0.0.9", path = "../ostrel-gateway-proto" }\n' > "$work/codegen_crate_depends_on_another_gateway_proto/crates/ostrel-codegen/Cargo.toml"
 check codegen_crate_depends_on_another_gateway_proto 1 "sdk-versions: crates/ostrel-codegen/Cargo.toml depends on ostrel-gateway-proto 0.0.9, the workspace is 0.1.0"
 
 fixture crate_without_a_version_of_gateway_proto 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
-printf '[dependencies]\nostrel-gateway-proto = { path = "../ostrel-gateway-proto" }\n' > "$work/crate_without_a_version_of_gateway_proto/crates/ostrel-sdk/Cargo.toml"
+printf 'version.workspace = true\n\n[dependencies]\nostrel-gateway-proto = { path = "../ostrel-gateway-proto" }\n' > "$work/crate_without_a_version_of_gateway_proto/crates/ostrel-sdk/Cargo.toml"
 check crate_without_a_version_of_gateway_proto 1 "sdk-versions: crates/ostrel-sdk/Cargo.toml declares no version of ostrel-gateway-proto"
 
 fixture testkit_depends_on_another_sdk 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
@@ -116,6 +117,18 @@ check testkit_depends_on_another_sdk 1 "sdk-versions: sdks/ts/packages/testkit/p
 fixture testkit_without_its_sdk 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
 printf '{\n  "name": "@naharoo/ostrel-testkit",\n  "version": "0.1.0"\n}\n' > "$work/testkit_without_its_sdk/sdks/ts/packages/testkit/package.json"
 check testkit_without_its_sdk 1 "sdk-versions: sdks/ts/packages/testkit/package.json declares no dependency on @naharoo/ostrel-sdk"
+
+fixture crate_with_a_version_of_its_own 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+printf '[package]\nname = "ostrel-sdk"\nversion = "0.2.0"\n\n[dependencies]\nostrel-gateway-proto = { version = "0.1.0", path = "../ostrel-gateway-proto" }\n' > "$work/crate_with_a_version_of_its_own/crates/ostrel-sdk/Cargo.toml"
+check crate_with_a_version_of_its_own 1 "sdk-versions: crates/ostrel-sdk/Cargo.toml does not take the version of the workspace (version.workspace = true)"
+
+fixture gateway_proto_with_a_version_of_its_own 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+printf '[package]\nname = "ostrel-gateway-proto"\nversion = "0.1.0"\n' > "$work/gateway_proto_with_a_version_of_its_own/crates/ostrel-gateway-proto/Cargo.toml"
+check gateway_proto_with_a_version_of_its_own 1 "sdk-versions: crates/ostrel-gateway-proto/Cargo.toml does not take the version of the workspace (version.workspace = true)"
+
+fixture missing_gateway_proto 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+rm "$work/missing_gateway_proto/crates/ostrel-gateway-proto/Cargo.toml"
+check missing_gateway_proto 1 "sdk-versions: crates/ostrel-gateway-proto/Cargo.toml does not exist"
 
 if [ "$failures" != 0 ]; then
     echo "sdk-versions-test: $failures of $cases cases failed" >&2
