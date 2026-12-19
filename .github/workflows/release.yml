@@ -1,9 +1,16 @@
 # Publishes a release when the maintainer pushes a tag `v<version>`: the two static binaries and their sums as a
-# GitHub release, and the multi-arch image at ghcr.io/naharoo/ostrel:<version>. No secret beyond GITHUB_TOKEN is
-# used. A pull request and a push to master run the same steps up to the publishing ones: both binaries are built
-# and checked, and the image of each architecture is started and probed (the one of the other architecture than
-# the runner's under emulation), so a release that would fail is found before the tag. The jobs that publish run
-# on a tag only.
+# GitHub release, the multi-arch image at ghcr.io/naharoo/ostrel:<version>, the crates ostrel-gateway-proto,
+# ostrel-codegen and ostrel-sdk on crates.io, the Java SDK on Maven Central, the TypeScript SDK on npm and the Python
+# SDK on PyPI, one version everywhere, in that order.
+#
+# A pull request, a push to master and a run by hand (workflow_dispatch) run every build, check and dry run up to the
+# publishing steps and send nothing anywhere: both binaries are built and checked, the image of each architecture is
+# started and probed and built as an OCI archive, each package is built, its contents checked against what the release
+# promises and installed into a clean consumer. A run by hand also asks each registry, read-only, what the tag would
+# do (`plan`). The jobs that publish run on the push of a tag only, hold the secrets of the protected environment
+# `release` and nothing else holds any; a secret reaches the one step that uses it. The workflow's test
+# (cargo xtask workflows, run by every `just test`) refuses a change that lets a job write to a registry without
+# that condition.
 name: release
 
 on:
@@ -11,6 +18,7 @@ on:
     branches: [master]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -90,9 +98,131 @@ jobs:
           READY_WITHIN: "300"
         run: scripts/image.sh
 
+  # The multi-architecture build the tag would push, written to an OCI archive instead of a registry: the platforms,
+  # the labels and the user of the image are read back from the archive.
+  package-image:
+    needs: binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - run: cd dist && sha256sum --check SHA256SUMS
+      - run: chmod +x dist/ostrel-*
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v4
+      - run: scripts/release/build-image.sh "$RUNNER_TEMP/image"
+        env:
+          REVISION: ${{ github.sha }}
+
+  # Each package is built as the registry would hold it, and what is inside is checked against what the release
+  # promises (name, version, licence, the files it carries and the ones it must not), then installed into a clean
+  # consumer. Nothing is sent anywhere, and no job holds a secret: the Maven artefacts are signed with a key made for
+  # the run.
+  package-crates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/release/build-crates.sh "$RUNNER_TEMP/crates"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: crates
+          path: ${{ runner.temp }}/crates/
+          if-no-files-found: error
+
+  package-maven:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: scripts/release/package-maven.sh "$RUNNER_TEMP/maven"
+      - run: scripts/release/install-maven.sh "$RUNNER_TEMP/maven"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: maven-dry-run
+          path: ${{ runner.temp }}/maven/
+          if-no-files-found: error
+
+  package-npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdks/ts/package-lock.json
+      - run: scripts/release/build-npm.sh "$RUNNER_TEMP/npm"
+      - run: scripts/release/install-npm.sh "$RUNNER_TEMP/npm"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm
+          path: ${{ runner.temp }}/npm/
+          if-no-files-found: error
+
+  package-python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: scripts/release/build-python.sh "$RUNNER_TEMP/python"
+      - run: scripts/release/install-python.sh "$RUNNER_TEMP/python"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python
+          path: ${{ runner.temp }}/python/
+          if-no-files-found: error
+
+  # A run by hand only: what each registry would say to the tag of this version, asked read-only. A version already
+  # published with other content fails here, before the tag is pushed.
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [package-image, package-crates, package-maven, package-npm, package-python]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/artefacts
+      - run: scripts/release/publish-crates.sh plan "$RUNNER_TEMP/artefacts/crates"
+      - run: scripts/release/publish-maven.sh plan "$RUNNER_TEMP/artefacts/maven-dry-run"
+      - run: scripts/release/publish-npm.sh plan "$RUNNER_TEMP/artefacts/npm"
+      - run: scripts/release/publish-pypi.sh plan "$RUNNER_TEMP/artefacts/python"
+      - run: scripts/release/publish-image.sh plan
+
   image:
-    if: github.ref_type == 'tag'
-    needs: [binaries, image-test]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [binaries, image-test, package-image, package-crates, package-maven, package-npm, package-python]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -113,16 +243,105 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push the multi-arch image
-        run: |
-          version=$(scripts/workspace-version.sh)
-          scripts/require-free-image-tag.sh "$IMAGE:$version"
-          docker buildx build --platform linux/amd64,linux/arm64 --push \
-            --tag "$IMAGE:$version" \
-            --build-arg "VERSION=$version" --build-arg "REVISION=$GITHUB_SHA" .
+        run: scripts/release/publish-image.sh publish
+
+  crates-io:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: crates
+          path: ${{ runner.temp }}/crates
+      - name: Publish the crates
+        run: scripts/release/publish-crates.sh publish "$RUNNER_TEMP/crates"
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  maven-central:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: crates-io
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Build the artefacts, signed with the release key
+        run: scripts/release/build-maven.sh "$RUNNER_TEMP/maven"
+        env:
+          OSTREL_SIGNING_KEY: ${{ secrets.MAVEN_SIGNING_KEY }}
+          OSTREL_SIGNING_PASSWORD: ${{ secrets.MAVEN_SIGNING_PASSWORD }}
+      - name: Publish them through the Central Portal
+        run: scripts/release/publish-maven.sh publish "$RUNNER_TEMP/maven"
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+
+  npm:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: maven-central
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm
+          path: ${{ runner.temp }}/npm
+      - name: Publish the packages
+        run: scripts/release/publish-npm.sh publish "$RUNNER_TEMP/npm"
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  pypi:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: python
+          path: ${{ runner.temp }}/python
+      - name: Decide whether PyPI already holds this release
+        id: decision
+        run: scripts/release/publish-pypi.sh publish "$RUNNER_TEMP/python"
+      - name: Publish the distributions, by trusted publishing
+        if: steps.decision.outputs.skip != 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: ${{ runner.temp }}/python
+          skip-existing: true
 
   release:
-    if: github.ref_type == 'tag'
-    needs: [binaries, image]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [binaries, image, crates-io, maven-central, npm, pypi]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -143,3 +362,28 @@ jobs:
           esac
           gh release create "$GITHUB_REF_NAME" dist/ostrel-* dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag --generate-notes "$@"
+
+  # The first read of the real registries: each package of this version is installed from the registry it was
+  # published to and loaded. A registry may take minutes to serve a version it accepted, so each step waits a bounded
+  # number of times.
+  published:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: scripts/release/check-published.sh

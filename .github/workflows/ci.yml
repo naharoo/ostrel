@@ -128,6 +128,21 @@ jobs:
           tool: just
       - run: just sdk-versions
 
+  # The scripts that publish, tested against stand-ins for every registry, and shellcheck over them.
+  release-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: shellcheck -s sh -x scripts/release/*.sh scripts/sdk-versions.sh scripts/sdk-versions-test.sh
+      - run: just release-scripts
+
   # The gate of each SDK language, at the floor its runtime declares.
   ready-java:
     name: ready-java (JDK ${{ matrix.java }})
