@@ -168,6 +168,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_cancel_the_node_refuses_as_an_unsupported_sdk_fails_the_command_and_is_not_sent_again`: a Cancel the node answers FAILED_PRECONDITION, as it refuses an SDK below its window, fails the command with an rpc error and is not sent again
 - `a_channel_numbers_the_items_of_each_direction_from_one`: a channel sends its items from 1 and half-closes one past the last while the items it receives are granted back one by one
 - `a_generated_key_is_the_same_on_every_submission`: a key the SDK generates for a call that needs one is made once and reused on each submission
+- `a_key_the_caller_names_on_an_op_that_requires_a_key_is_kept_and_the_call_is_submitted_again_with_it`: on an op that requires a key in the header, a key the caller names is sent as it is and the call is submitted again with it after a break before Accepted
 - `a_goaway_proves_nothing_so_an_unkeyed_call_is_not_sent_again`: a GOAWAY that ends the connection does not prove the request was not read: an unkeyed call ends UNAVAILABLE, executed UNKNOWN
 - `a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing`: when every connection the node is offered is dropped the call ends UNAVAILABLE and no frame of it reaches the node
 - `a_node_that_is_not_listening_ends_the_call_unavailable_with_nothing_executed`: a connection the operating system refuses ends the call UNAVAILABLE without ever telling the caller it ran, and the node, which was never reached, counted nothing
@@ -214,6 +215,7 @@ Every port passes all of them. `name`: what it pins.
 - `resubmission_of_a_call_keyed_by_its_request_sends_no_key_header`: a call whose key is a field of the request is submitted again without a key in the header
 - `resubmission_of_a_call_with_a_key_the_contract_does_not_deduplicate_on_is_none`: naming a key does not make a call keyed: a break before Accepted ends it UNAVAILABLE, executed UNKNOWN
 - `resubmission_of_a_call_with_no_key_is_none`: a call without a key is never submitted again
+- `a_header_keyed_call_that_names_no_key_is_not_submitted_again`: a call of an op that deduplicates on the header key but names none is a call the node cannot recognise again when no generated key exists: it is not submitted again
 - `resubmission_of_a_keyed_call_after_a_break_before_accepted`: a call the contract marks as keyed is submitted again with the same key and client request id when its stream breaks before Accepted
 - `resubmission_stops_after_four_submissions`: a keyed call whose stream breaks before Accepted four times ends UNAVAILABLE with the execution UNKNOWN and is not submitted a fifth time
 - `a_keyed_call_reaches_the_node_at_most_twelve_times`: four submissions each refused UNAUTHENTICATED once, then refused REFUSED_STREAM once, then broken, are twelve sendings and four token renewals, and no thirteenth
