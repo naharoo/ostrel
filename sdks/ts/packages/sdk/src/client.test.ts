@@ -25,6 +25,7 @@ import { waits } from './time.js';
 import {
   AttachClientFrameSchema,
   CallStatusSchema,
+  CancelResponseSchema,
   CancelRequestSchema,
   GetCallRequestSchema,
   CallState,
@@ -882,7 +883,7 @@ describe('a call that is stopped waiting on or cancelled', () => {
       reason: 'no longer needed',
     });
     arrived.open();
-    arrived.write(statusOf(CallState.RUNNING));
+    arrived.write(cancelledOf(CallState.RUNNING));
     arrived.finish(0);
     expect(await bounded('the cancel', cancelling)).toMatchObject({
       callId: CALL_ID,
@@ -898,7 +899,7 @@ describe('a call that is stopped waiting on or cancelled', () => {
       decodeOf(CancelRequestSchema, await bounded('the request', arrived.nextRequest())).reason,
     ).toBe('');
     arrived.open();
-    arrived.write(statusOf(CallState.COMPLETED));
+    arrived.write(cancelledOf(CallState.COMPLETED));
     arrived.finish(0);
     await bounded('the cancel', cancelling);
   });
@@ -914,7 +915,7 @@ describe('a call that is stopped waiting on or cancelled', () => {
       reason: 'why',
     });
     arrived.open();
-    arrived.write(statusOf(CallState.QUEUED));
+    arrived.write(cancelledOf(CallState.QUEUED));
     arrived.finish(0);
     expect(await bounded('the cancel', cancelling)).toMatchObject({ state: 'QUEUED' });
   });
@@ -924,7 +925,7 @@ describe('a call that is stopped waiting on or cancelled', () => {
     const cancelling = w.client.cancel(CALL_ID, 'é'.repeat(length));
     const arrived = await stream(w.peer);
     arrived.open();
-    arrived.write(statusOf(CallState.RUNNING));
+    arrived.write(cancelledOf(CallState.RUNNING));
     arrived.finish(0);
     await bounded('the cancel', cancelling);
   });
@@ -1072,6 +1073,11 @@ describe('a call that is attached to', () => {
     });
   });
 });
+
+/** What Cancel answers: the status of the call, one level down in a CancelResponse. */
+function cancelledOf(state: CallState): Uint8Array {
+  return encodeOf(CancelResponseSchema, { status: { callId: CALL_ID, op: ID, state } });
+}
 
 function statusOf(state: CallState): Uint8Array {
   return encodeOf(CallStatusSchema, { callId: CALL_ID, op: ID, state });

@@ -21,6 +21,7 @@ import type { PeerStream } from './testing/scripted-peer.js';
 import {
   AttachClientFrameSchema,
   CallStatusSchema,
+  CancelResponseSchema,
   Executed,
   GetCallRequestSchema,
   InvokeClientFrameSchema,
@@ -67,6 +68,14 @@ function opOf(change: Partial<OpSpec<GetCallRequest, CallStatus, Declared>> = {}
 const request = create(GetCallRequestSchema, { callId: CALL_ID });
 const status = create(CallStatusSchema, { callId: CALL_ID, op: ID, state: CallState.RUNNING });
 const statusBytes = toBinary(CallStatusSchema, status);
+
+/** What Cancel answers: the status of the call, one level down in a CancelResponse. */
+function cancelAnswer(state: CallState): Uint8Array {
+  return toBinary(
+    CancelResponseSchema,
+    create(CancelResponseSchema, { status: { callId: CALL_ID, op: ID, state } }),
+  );
+}
 
 interface World extends Rig {
   readonly ostrel: Ostrel;
@@ -366,12 +375,7 @@ describe('a call that is started', () => {
     const cancelling = started.value.cancel('why');
     const arrived = await bounded('the cancel', w.peer.nextStream());
     arrived.open();
-    arrived.write(
-      toBinary(
-        CallStatusSchema,
-        create(CallStatusSchema, { callId: CALL_ID, op: ID, state: CallState.RUNNING }),
-      ),
-    );
+    arrived.write(cancelAnswer(CallState.RUNNING));
     arrived.finish(0);
     expect(await bounded('the snapshot', cancelling)).toMatchObject({ state: 'RUNNING' });
   });
@@ -452,12 +456,7 @@ describe('what is asked of Ostrel besides a call', () => {
     const cancelling = w.ostrel.cancel(CALL_ID, 'why');
     const first = await bounded('the cancel', w.peer.nextStream());
     first.open();
-    first.write(
-      toBinary(
-        CallStatusSchema,
-        create(CallStatusSchema, { callId: CALL_ID, op: ID, state: CallState.RUNNING }),
-      ),
-    );
+    first.write(cancelAnswer(CallState.RUNNING));
     first.finish(0);
     expect(await bounded('the snapshot', cancelling)).toMatchObject({ state: 'RUNNING' });
     const reading = w.ostrel.callStatus(CALL_ID);
