@@ -17,6 +17,10 @@ class Signal:
         if self._waiter is not None and not self._waiter.done():
             self._waiter.set_result(None)
 
+    def is_notified(self) -> bool:
+        """Whether a notification is kept for the next wait."""
+        return self._notified
+
     async def wait(self) -> None:
         """Returns once notified, which it consumes."""
         while not self._notified:

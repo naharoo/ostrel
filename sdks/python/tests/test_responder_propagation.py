@@ -4,13 +4,13 @@ import asyncio
 
 import pytest
 from opentelemetry import baggage, context, trace
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
-from ostrel.propagation import current_trace, handling, in_handling, trace_of
 
 from ostrel.gateway.v1 import gateway_pb2 as pb
+from ostrel.propagation import current_trace, handling, in_handling, trace_of
 from support import session_frames as s
 from support.aio import async_test
 
@@ -27,8 +27,8 @@ class Recorder:
         provider.add_span_processor(SimpleSpanProcessor(self.exporter))
         self.tracer = provider.get_tracer("test")
 
-    def spans(self) -> list[trace.Span]:
-        return list(self.exporter.get_finished_spans())  # type: ignore[arg-type]
+    def spans(self) -> list[ReadableSpan]:
+        return list(self.exporter.get_finished_spans())
 
 
 def sent(**fields: str) -> pb.TraceContext:
@@ -251,3 +251,8 @@ async def test_a_handler_that_is_cancelled_ends_its_span_as_one_that_did_not_fin
         await task
     [span] = recorder.spans()
     assert span.status.description == "the handler did not finish"
+
+
+def test_a_baggage_value_with_a_truncated_percent_escape_is_dropped() -> None:
+    ctx = handling(OP, s.CALL, sent(baggage="z=1,k=a%4"), trace.NoOpTracer())
+    assert baggage.get_all(ctx) == {"z": "1"}

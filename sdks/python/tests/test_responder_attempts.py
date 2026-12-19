@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import TYPE_CHECKING
 
 import pytest
 from opentelemetry import trace
+
+from ostrel.gateway.v1 import gateway_pb2 as pb
+from ostrel.outcome import OutcomeCode
 from ostrel.responder.attempts import (
     PROGRESS_GAP,
     Ack,
@@ -12,10 +16,6 @@ from ostrel.responder.attempts import (
     Attempts,
     AttemptsError,
 )
-from ostrel.responder.ctx import Ctx, Progress
-
-from ostrel.gateway.v1 import gateway_pb2 as pb
-from ostrel.outcome import OutcomeCode
 from ostrel.responder.cancelled import (
     DeadlinePassed,
     DrainTimeout,
@@ -23,7 +23,8 @@ from ostrel.responder.cancelled import (
     Requested,
     StreamEnded,
 )
-from ostrel.responder.handled import CancelReported, DeclaredReply, Response, Undeclared
+from ostrel.responder.ctx import Ctx, Progress
+from ostrel.responder.handled import CancelReported, DeclaredReply, Handled, Response, Undeclared
 from ostrel.responder.handlers import Handler
 from ostrel.responder.reported import Failed
 from ostrel.timing import Moment, Time
@@ -41,6 +42,9 @@ from support.attempt_kit import (
     returning,
 )
 from support.manual_time import ManualTime
+
+if TYPE_CHECKING:
+    from ostrel.responder.ids import AttemptRef
 
 
 def made() -> tuple[Attempts, ManualTime]:
@@ -94,7 +98,11 @@ async def test_an_attempt_the_responder_already_holds_is_refused_whether_running
 async def test_a_handler_that_answers_with_each_kind_of_answer_is_reported_as_it_is() -> None:
     attempts, _source = made()
     declared = DeclaredReply("acme.E", b"p", retryable=True, message="m")
-    answers = {FIRST: Response(b"r"), SECOND: declared, THIRD: CancelReported()}
+    answers: dict[AttemptRef, Handled] = {
+        FIRST: Response(b"r"),
+        SECOND: declared,
+        THIRD: CancelReported(),
+    }
     for attempt, answer in answers.items():
         attempts.start(invoked(call=attempt.call_id), returning(answer))
     for _ in answers:
@@ -553,3 +561,133 @@ async def test_progress_wakes_the_session_through_the_signal_the_attempts_hand_o
     gate.ctx.progress(1, "")
     assert wake.is_notified()
     assert attempts.progress_wake() is wake
+
+
+@async_test
+async def test_a_handler_that_finished_for_an_attempt_the_node_forgot_is_skipped() -> None:
+    attempts, _source = made()
+    attempts.start(invoked(), returning(Response(b"first")))
+    await ended(attempts)
+    attempts.stop_for_drain(lambda _attempt: False)
+    attempts.gone(FIRST)
+    attempts.start(invoked(call=SECOND.call_id), returning(Response(b"second")))
+    assert await finished(attempts) == SECOND
+
+
+@async_test
+async def test_a_handler_the_drain_timeout_cancelled_ends_with_nothing_to_report() -> None:
+    attempts, _source = made()
+    gate = Gate()
+    attempts.start(invoked(), gate.handler())
+    await bounded("start", gate.started.wait())
+    attempts.stop_for_drain(lambda _attempt: True)
+    await ended(attempts)
+    assert attempts.collect() == []
+    assert attempts.due_results() == [(FIRST, Failed.DRAIN_TIMEOUT)]
+
+
+async def stubborn_drain() -> tuple[Attempts, Gate]:
+    attempts, _source = made()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def run(_ctx: Ctx, _payload: bytes) -> Response:
+        started.set()
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+        return Response(b"too late")
+
+    gate = Gate()
+    gate.started, gate.open = started, release
+    attempts.start(invoked(), handler_of(run))
+    await bounded("start", started.wait())
+    attempts.stop_for_drain(lambda _attempt: True)
+    return attempts, gate
+
+
+@async_test
+async def test_an_answer_that_comes_after_the_drain_timeout_does_not_replace_the_failure() -> None:
+    attempts, gate = await stubborn_drain()
+    gate.open.set()
+    await ended(attempts)
+    assert attempts.collect() == []
+    assert attempts.due_results() == [(FIRST, Failed.DRAIN_TIMEOUT)]
+
+
+@async_test
+async def test_an_answer_that_comes_after_the_attempt_was_acknowledged_is_dropped() -> None:
+    attempts, gate = await stubborn_drain()
+    attempts.due_results()
+    assert attempts.acknowledged(FIRST, Ack(accepted=True, retry=False)) is Acknowledged.ACCEPTED
+    gate.open.set()
+    await ended(attempts)
+    assert attempts.collect() == []
+    assert attempts.in_flight() == []
+
+
+@async_test
+async def test_a_handler_of_a_forgotten_attempt_that_is_cancelled_ends_quietly() -> None:
+    attempts, _source = made()
+    gate = Gate()
+    attempts.start(invoked(), gate.handler())
+    await bounded("start", gate.started.wait())
+    attempts.gone(FIRST)
+    orphans = set(attempts._orphans)
+    assert len(orphans) == 1
+    for orphan in orphans:
+        orphan.cancel()
+    await bounded("the orphan to end", asyncio.wait(orphans))
+    assert attempts._orphans == set()
+
+
+@async_test
+async def test_a_running_attempt_that_reported_no_progress_has_none_due() -> None:
+    attempts, source = made()
+    gate = Gate()
+    attempts.start(invoked(), gate.handler())
+    await bounded("start", gate.started.wait())
+    assert attempts.due_progress(source.now()) == []
+
+
+@async_test
+async def test_a_cancellation_after_a_deadline_the_node_also_asked_for_is_reported() -> None:
+    attempts, source = made()
+
+    noticed, release = asyncio.Event(), asyncio.Event()
+
+    async def run(ctx: Ctx, _payload: bytes) -> CancelReported:
+        await ctx.cancelled()
+        noticed.set()
+        await release.wait()
+        return CancelReported()
+
+    attempts.start(invoked(time_left=1.0), handler_of(run))
+    await source.until_asleep(HANDLER_DEADLINE)
+    source.advance(1.0)
+    await bounded("the deadline to reach the handler", noticed.wait())
+    attempts.stop(FIRST, Requested("asked later"))
+    release.set()
+    await ended(attempts)
+    assert attempts.collect() == [FIRST]
+    assert attempts.due_results() == [(FIRST, CancelReported())]
+
+
+@async_test
+async def test_a_cancellation_nothing_asked_for_before_the_deadline_is_reported_at_once() -> None:
+    attempts, _source = made()
+    attempts.start(invoked(time_left=1.0), returning(CancelReported()))
+    await ended(attempts)
+    assert attempts.collect() == [FIRST]
+    assert attempts.due_results() == [(FIRST, CancelReported())]
+
+
+@async_test
+async def test_a_handler_that_finished_for_an_attempt_forgotten_before_it_is_collected() -> None:
+    attempts, _source = made()
+    attempts.start(invoked(), returning(Response(b"first")))
+    await ended(attempts)
+    attempts.stop_for_drain(lambda _attempt: False)
+    attempts.gone(FIRST)
+    assert attempts.collect() == []

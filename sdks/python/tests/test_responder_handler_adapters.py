@@ -3,11 +3,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from ostrel.responder.adapters import unary_handler
-from ostrel.responder.handler_error import HandlerCancelled, UndeclaredError
 
 from ostrel.gateway.v1 import gateway_pb2 as pb
+from ostrel.responder.adapters import unary_handler
 from ostrel.responder.handled import CancelReported, DeclaredReply, Response, Undeclared
+from ostrel.responder.handler_error import HandlerCancelled, UndeclaredError
 from support.aio import async_test
 from support.ctx_kit import made
 from support.ops import OP, OutOfStockError, op_of
@@ -134,3 +134,14 @@ async def test_any_other_exception_is_a_panic_which_the_attempt_reports() -> Non
 def test_the_cancelled_error_and_the_undeclared_error_are_two_exceptions() -> None:
     assert not issubclass(HandlerCancelled, UndeclaredError)
     assert not issubclass(UndeclaredError, HandlerCancelled)
+
+
+@async_test
+async def test_a_cause_with_no_message_is_named_by_its_type() -> None:
+    async def method(_ctx: Ctx, _request: pb.Item) -> pb.Item:
+        try:
+            raise ConnectionError  # noqa: TRY301
+        except ConnectionError as cause:
+            raise UndeclaredError(DATABASE_FAILED) from cause
+
+    assert await run(method) == Undeclared("the database failed: ConnectionError")
