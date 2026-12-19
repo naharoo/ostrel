@@ -59,6 +59,7 @@ id_kind!(
     "Identifies a registration: `r_` + UUID version 7, chosen by the node."
 );
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum IdError {
     #[error("identifier is empty")]
     Empty,

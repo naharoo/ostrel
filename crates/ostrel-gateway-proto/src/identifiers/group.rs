@@ -6,6 +6,7 @@ use std::str::FromStr;
 pub struct GroupName(String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum GroupNameError {
     #[error("group name is empty")]
     Empty,

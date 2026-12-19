@@ -11,6 +11,7 @@ use crate::literals::ContentHashLiteral;
 pub struct ContentHash(String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ContentHashError {
     #[error("content hash must start with `{ALGORITHM_PREFIX}`")]
     MissingAlgorithmPrefix,
