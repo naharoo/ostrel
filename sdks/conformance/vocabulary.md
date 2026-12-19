@@ -23,7 +23,7 @@ results are UTF-8; a port that cannot hold a payload as text does not belong to 
   | `not_connected` | a command that needs the client ran before `connect` |
   | `connect`, `config` | `connect` could not build or reach the client; `config` is the environment being unreadable |
   | `handlers` | the responder's handlers could not be built |
-  | `rpc` | a `cancel`, `cancel_call`, `cancel_by_key` or `status` was sent and failed |
+  | `rpc` | a `cancel`, `cancel_stream`, `cancel_call`, `cancel_by_key` or `status` was sent and failed |
   | `send` | an item could not be sent: the call ended, or the SDK refused the item (more items or bytes than the op allows) |
   | `serve` | a responder ended with an error, or never became ready |
 
@@ -120,6 +120,7 @@ streaming commands share:
 | `drop_sender` | `stream` | `{"dropped": true}`: the sender is dropped without closing |
 | `next_item` | `stream` | `{"item": text}`; or `{"ended": {"declared": declared}}`, `{"ended": {"failed": failure}}`; or `{"ended": null}` for a clean end |
 | `stream_response` | `stream` | `{"completion": completion}`: the response of a `stream_request`; consumes it |
+| `cancel_stream` | `stream`, `reason?` | `{"snapshot": snapshot}`: asks the node to stop the call by its call id, as `cancel` does for a handle; the stream stays, and goes on to read how the call ended. A reason over 256 characters is `err` kind `argument` and nothing is sent; an rpc that fails is `err` kind `rpc` |
 
 ## The responder
 
