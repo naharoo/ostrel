@@ -9,7 +9,7 @@
 # started and probed and built as an OCI archive, each package is built, its contents checked against what the release
 # promises and installed into a clean consumer. A run by hand also asks each registry, read-only, what the tag would
 # do (`plan`). The jobs that publish run on the push of a tag only, hold the protected environment
-# `release`, which now holds only the four secrets of Maven Central: crates.io, npm and PyPI take the OIDC token of
+# `release`, which holds only the four secrets of Maven Central: crates.io, npm and PyPI take the OIDC token of
 # the job. Nothing else holds a secret, and a secret reaches the one step that uses it. The workflow's test
 # (cargo xtask workflows, run by every `just test`) refuses a change that lets a job write to a registry without
 # that condition.
@@ -208,12 +208,14 @@ jobs:
         with:
           python-version: "3.11"
       - run: scripts/release/build-python.sh "$RUNNER_TEMP/python"
-      - run: scripts/release/install-python.sh "$RUNNER_TEMP/python"
+      # Sealed before any code nobody pinned runs: the install below upgrades pip and resolves the test kit's
+      # dependencies unpinned, and it must not be able to alter what PyPI will receive.
       - uses: actions/upload-artifact@v7
         with:
           name: python
           path: ${{ runner.temp }}/python/
           if-no-files-found: error
+      - run: scripts/release/install-python.sh "$RUNNER_TEMP/python"
 
   # A run by hand only: what each registry would say to the tag of this version, asked read-only. A version already
   # published with other content fails here, before the tag is pushed.
@@ -377,7 +379,7 @@ jobs:
         with:
           node-version: 22
       - name: Take the npm CLI that has trusted publishing (the one Node 22 bundles has not)
-        run: npm install --global npm@^11.5.1
+        run: npm install --global --ignore-scripts npm@11.21.3
       - uses: actions/download-artifact@v8
         with:
           name: npm

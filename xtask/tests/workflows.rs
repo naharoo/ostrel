@@ -1024,7 +1024,9 @@ fn a_secret_of_a_registry_with_trusted_publishing_is_reported_whatever_the_case(
 
     assert_eq!(
         violations(&yaml)?,
-        ["the workflow names the secret NPM_TOKEN, and a release holds only those of Maven Central"]
+        [
+            "the workflow names the secret NPM_TOKEN, and a release holds only those of Maven Central"
+        ]
     );
     Ok(())
 }
@@ -1043,7 +1045,9 @@ fn a_workflow_without_top_level_permissions_is_reported() -> Result<(), Box<dyn 
 
     assert_eq!(
         violations_of_any_workflow(yaml)?,
-        ["the workflow sets no top-level `permissions`, so its jobs get the repository's default token permissions"]
+        [
+            "the workflow sets no top-level `permissions`, so its jobs get the repository's default token permissions"
+        ]
     );
     let yaml = yaml.replace("jobs:", "permissions: read-all\njobs:");
     assert_eq!(
@@ -1057,5 +1061,73 @@ fn a_workflow_without_top_level_permissions_is_reported() -> Result<(), Box<dyn 
                 .to_owned()
         )
     );
+    Ok(())
+}
+
+/// Which step of a job, by position, first satisfies the predicate.
+fn position_of(job: &Value, wanted: impl Fn(&Value) -> bool) -> Option<usize> {
+    steps(job).position(wanted)
+}
+
+fn runs(step: &Value, command: &str) -> bool {
+    step.get("run")
+        .and_then(Value::as_str)
+        .is_some_and(|run| run.contains(command))
+}
+
+fn uploads(step: &Value) -> bool {
+    step.get("uses")
+        .and_then(Value::as_str)
+        .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
+}
+
+/// What a package job runs after the build that the hash-pinned tools made: it seals the files the registry will
+/// receive before any step that runs code nobody pinned.
+fn unsealed_package_job(yaml: &str, name: &str, unpinned: &str) -> Result<bool, Box<dyn Error>> {
+    let (_, jobs) = jobs_of(yaml)?;
+    let job = jobs.get(name).ok_or("no such job")?;
+    let upload = position_of(job, uploads).ok_or("the job uploads nothing")?;
+    let install =
+        position_of(job, |step| runs(step, unpinned)).ok_or("the job installs nothing")?;
+    Ok(install < upload)
+}
+
+#[test]
+fn the_files_pypi_receives_are_uploaded_before_any_unpinned_code_runs() -> Result<(), Box<dyn Error>>
+{
+    assert!(!unsealed_package_job(
+        RELEASE,
+        "package-python",
+        "install-python.sh"
+    )?);
+    Ok(())
+}
+
+#[test]
+fn a_package_job_that_installs_before_it_uploads_is_reported() -> Result<(), Box<dyn Error>> {
+    let yaml = "jobs:\n  p:\n    steps:\n      - run: scripts/release/install-python.sh d\n      - uses: actions/upload-artifact@v7\n";
+
+    assert!(unsealed_package_job(yaml, "p", "install-python.sh")?);
+    Ok(())
+}
+
+#[test]
+fn the_npm_cli_of_the_publishing_job_is_an_exact_version_installed_without_scripts()
+-> Result<(), Box<dyn Error>> {
+    let (_, jobs) = jobs_of(RELEASE)?;
+    let job = jobs.get("npm").ok_or("no npm job")?;
+    let install = steps(job)
+        .filter_map(|step| step.get("run").and_then(Value::as_str))
+        .find(|run| run.contains("npm install"))
+        .ok_or("no npm install")?;
+    let (_, spec) = install.split_once("npm@").ok_or("no npm@")?;
+    let version = spec.split_whitespace().next().unwrap_or_default();
+
+    assert!(
+        version.split('.').count() == 3
+            && version.split('.').all(|part| part.parse::<u32>().is_ok()),
+        "{install}"
+    );
+    assert!(install.contains("--ignore-scripts"), "{install}");
     Ok(())
 }
