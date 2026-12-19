@@ -167,3 +167,43 @@ fn flatten(headers: &http::HeaderMap) -> BTreeMap<String, String> {
     }
     flat
 }
+
+/// Posts `form` to `path` of the HTTP/1.1 endpoint at `address` (`host:port`) and reads the status and the
+/// body of the answer, which carries a `content-length`.
+pub async fn post_form(address: &str, path: &str, form: &str) -> Result<(u16, String), RawError> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let mut tcp = TcpStream::connect(address).await?;
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nhost: {address}\r\ncontent-type: application/x-www-form-urlencoded\r\ncontent-length: {}\r\n\r\n{form}",
+        form.len()
+    );
+    tcp.write_all(request.as_bytes()).await?;
+    let mut answer = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        let read = tcp.read(&mut chunk).await?;
+        if read == 0 {
+            return Err(RawError::Io(io::Error::other("the answer ended early")));
+        }
+        answer.extend_from_slice(chunk.get(..read).unwrap_or_default());
+        let text = String::from_utf8_lossy(&answer).into_owned();
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let length = head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if body.len() >= length {
+            let status = head
+                .split_whitespace()
+                .nth(1)
+                .and_then(|status| status.parse().ok())
+                .unwrap_or(0);
+            return Ok((status, body.to_owned()));
+        }
+    }
+}

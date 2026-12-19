@@ -1,0 +1,21 @@
+name: selftest_reset
+summary: the node resets a stream with the code the scenario names, and a client's reset is read with its code
+steps:
+  - command:
+      cmd: raw_invoke
+      as: c1
+      wait: false
+      with: {rpc: Invoke, send: [{header: {op: a}}], read_frames: 1}
+  - accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: a}}}
+  - reset: {stream: s1, code: REFUSED_STREAM}
+  - completes: {command: c1, result: {failed: {reason: REFUSED_STREAM}}}
+  - command:
+      cmd: raw_invoke
+      as: c2
+      wait: false
+      with: {rpc: Invoke, send: [{header: {op: b}}], reset_after_send: CANCEL}
+  - accept: {rpc: Invoke, as: s2}
+  - expect: {from: s2, frame: {header: {op: b}}}
+  - expect: {from: s2, end: 'reset:CANCEL'}
+  - completes: {command: c2}

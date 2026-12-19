@@ -1,0 +1,18 @@
+name: selftest_unary_reply
+summary: a unary rpc is accepted with its request and answered with one message
+steps:
+  - command:
+      cmd: raw_invoke
+      as: c1
+      wait: false
+      with:
+        rpc: Cancel
+        send: [{call_id: c-9, reason: because}]
+        half_close: true
+        read_frames: 1
+  - accept: {rpc: Cancel, as: x1, request: {call_id: $id, reason: because}}
+  - reply: {to: x1, message: {status: {call_id: $id, state: COMPLETED, cancel_requested: true}}}
+  - completes:
+      command: c1
+      result:
+        frames: [{status: {call_id: c-9, state: COMPLETED, cancel_requested: true}}]

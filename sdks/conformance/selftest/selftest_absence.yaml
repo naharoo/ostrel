@@ -1,0 +1,9 @@
+name: selftest_absence
+summary: an absence is read after a step that gave the opposite its chance
+steps:
+  - command: {cmd: raw_invoke, with: {rpc: Invoke, send: [{header: {op: a}}], read_frames: 0}}
+  - label: opened
+    accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: a}}}
+  - expect_none: {after: opened, rpc: Invoke}
+  - expect_none: {after: opened, stream: s1}

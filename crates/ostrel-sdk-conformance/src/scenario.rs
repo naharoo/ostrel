@@ -221,6 +221,21 @@ pub struct ExpectNone {
     pub stream: Option<String>,
 }
 
+/// A directory of scenarios that cannot be loaded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LoadError {
+    #[error("{path}: {reason}")]
+    Unreadable { path: String, reason: String },
+    #[error("{0}")]
+    Scenario(ScenarioError),
+    #[error("the scenario `{name}` is in both {first} and {second}")]
+    Duplicate {
+        name: String,
+        first: String,
+        second: String,
+    },
+}
+
 /// A loaded scenario.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scenario {
@@ -244,6 +259,15 @@ struct Raw {
 }
 
 impl Scenario {
+    /// Every `*.yaml` under `directory`, at any depth, as scenarios in the order of their names.
+    pub fn load_directory(directory: &std::path::Path) -> Result<Vec<Self>, LoadError> {
+        let _ = directory;
+        Err(LoadError::Unreadable {
+            path: String::new(),
+            reason: "not implemented".to_owned(),
+        })
+    }
+
     /// Reads a scenario from its YAML and checks it, so that a mistake in the script is found before a driver
     /// is started. `name` is the stem of the file, which the scenario must carry as its name.
     pub fn from_yaml(name: &str, yaml: &str) -> Result<Self, ScenarioError> {
