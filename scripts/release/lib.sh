@@ -47,6 +47,16 @@ forbid_stored_tokens() {
     done
 }
 
+# Refuses, with exit status 3, when npm would find a credential in its settings: any variable `npm_config_*` that
+# names auth or a token, in any case, which npm reads as configuration and would fall back to.
+forbid_npm_credential_settings() {
+    found=$(env | cut -d= -f1 | grep -iE '^npm_config_.*(auth|token)' | head -n 1 || true)
+    if [ -n "$found" ]; then
+        echo "release: refusing to publish: $found is set, and this registry publishes by trusted publishing: a stored token would take its place" >&2
+        exit 3
+    fi
+}
+
 # Refuses, with exit status 3, unless the job can ask GitHub for an OIDC token, which only a job with
 # `id-token: write` can: the registries of trusted publishing take nothing else.
 require_oidc() {

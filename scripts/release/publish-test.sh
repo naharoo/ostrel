@@ -370,7 +370,7 @@ check_log npm_changed npm_changed "npm --version
 state npm @naharoo/ostrel-sdk
 state npm @naharoo/ostrel-testkit"
 
-for token in NODE_AUTH_TOKEN NPM_TOKEN; do
+for token in NODE_AUTH_TOKEN NPM_TOKEN npm_config__authToken NPM_CONFIG__AUTH npm_config_always_auth; do
     no_tag_env
     as_the_tag
     export "$token=a-stored-token"

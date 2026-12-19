@@ -186,7 +186,10 @@ def check_central(base, username, password, group, artifact, version):
         return [f"maven central: the Portal refuses the token (status {status})"], []
     if status != 200:
         return [f"maven central: the Portal answered {status}"], []
-    published = body.strip().lower() == b"true"
+    answer = _json(body)
+    published = (
+        answer.get("published") is True if isinstance(answer, dict) else body.strip().lower() == b"true"
+    )
     return [], [
         f"maven central: the Portal accepts the token; {group}:{artifact} {version} is "
         + ("already published" if published else "not published")

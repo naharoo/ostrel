@@ -249,6 +249,18 @@ class CentralTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(notes, ["maven central: the Portal accepts the token; io.github.naharoo:ostrel-sdk 0.1.0 is not published"])
 
+    def test_a_published_answer_in_json_or_as_text_is_read_either_way(self):
+        path = "/api/v1/publisher/published?namespace=io.github.naharoo&name=ostrel-sdk&version=0.1.0"
+        for body, published in [
+            (b"true", True),
+            (b'{"published": true}', True),
+            (b'{"published": false}', False),
+            (b"false", False),
+        ]:
+            _, notes = self.check({path: (200, body)})
+
+            self.assertEqual(notes[0].endswith("already published"), published, body)
+
     def test_the_credentials_are_sent_as_a_bearer_of_user_and_password(self):
         self.check(central_routes())
 

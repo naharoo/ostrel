@@ -23,6 +23,7 @@ packages="sdk testkit"
 if [ "$mode" = publish ]; then
     require_version_tag_push
     forbid_stored_tokens NODE_AUTH_TOKEN NPM_TOKEN
+    forbid_npm_credential_settings
     require_oidc
     require_npm_at_least 11.5.1
 fi
