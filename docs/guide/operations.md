@@ -107,4 +107,4 @@ On the benchmark machine (a laptop's Docker VM, 12 CPUs), the release image with
 ## Before a release is tagged
 
 - Run the scenarios against a real Keycloak, which CI does not run: `OSTREL_E2E_KEYCLOAK=1 just e2e -E 'test(/^m8_keycloak::/)'` (they start the issuer in a container).
-- The publishing steps of `release.yml` (the login to `ghcr.io`, `require-free-image-tag.sh`, the multi-arch push, `gh release create`) run only on a tag; everything before them is run by every pull request. The first tag is therefore the first run of those steps, and a fix that run asks for is a fix of the workflow.
+- The publishing steps of `release.yml` (the login to the GitHub Container Registry that holds `ghcr.io/naharoo/ostrel`, `require-free-image-tag.sh`, the multi-arch push, `gh release create`) run only on a tag; everything before them is run by every pull request. The first tag is therefore the first run of those steps, and a fix that run asks for is a fix of the workflow.
