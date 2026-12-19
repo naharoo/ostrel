@@ -160,6 +160,10 @@ impl Rig {
                 if let Some(poll) = options.poll_ms {
                     cluster_options.timing.poll_interval = std::time::Duration::from_millis(poll);
                 }
+                if let Some(heartbeat) = options.heartbeat_ms {
+                    cluster_options.timing.heartbeat_interval =
+                        std::time::Duration::from_millis(heartbeat);
+                }
                 cluster_options.extra = Extra {
                     options: ConfigOptions {
                         retry: settings.retry,
