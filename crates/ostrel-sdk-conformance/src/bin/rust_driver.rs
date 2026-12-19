@@ -573,7 +573,7 @@ impl Driver {
             "advance" => {
                 let by = milliseconds(command, "ms")?
                     .ok_or_else(|| failure("argument", "`ms` is required"))?;
-                self.clock.advance(by);
+                self.clock.advance(by).ran().await;
                 Ok(
                     json!({"now_ms": u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX)}),
                 )

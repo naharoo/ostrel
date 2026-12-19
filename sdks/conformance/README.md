@@ -28,7 +28,7 @@ covers: ["§22.4 re-attach"]        # what it proves, for the coverage check
 driver_env: {SOME_SETTING: x}      # optional, added to the driver's environment
 steps:
   - command: {cmd: invoke, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create}}
-  - accept: {rpc: Invoke, as: s1, headers: {ostrel-sdk: {$regex: '^ostrel-[a-z]+/\d+\.\d+\.\d+$'}}}
+  - accept: {rpc: Invoke, as: s1, headers: {ostrel-sdk: $driver_sdk_header}}
   - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create, timeout: {$le: 60s}}}}
   - send: {to: s1, frame: {accepted: {call_id: c-1, keepalive_interval: 5s}}}
 ```
@@ -83,6 +83,11 @@ there), or one of these:
 
 Values bound by a capture are used in later steps as templates: `send: {frame: {accepted: {call_id: $id}}}`.
 
+The runner binds three captures before the first step, from the `sdk` of the driver's ready line
+(`<name>/<version>`): `$driver_sdk` (`<name>`, what Hello.sdk carries), `$driver_sdk_version` and
+`$driver_sdk_header` (`<name>/<version>`, the value of the `ostrel-sdk` header). A scenario names the identity of the
+SDK under test with them and never with a literal, so that every port passes it.
+
 ### What fails a scenario besides a step
 
 After the last step the node's run ends, the driver is told to quit, and everything the clients wrote is read.
@@ -122,9 +127,14 @@ with a manual clock:
 - The seam gives a monotonic reading, a wall reading and `sleep_until(name, moment)`. The sleep is lazy: nothing
   is registered before it is first polled.
 - The driver's manual clock stands still until the `advance` command moves it, and then wakes every timer it
-  reaches. It counts, per name, the waits that began, that are asleep and that ended.
-- `asleep` completes once a timer of that name began and is either asleep or over (a wait whose draw was zero is
-  never asleep), so a scenario orders its `advance` on a condition and never on a delay.
+  reaches and answers once each of them has ended or been dropped. It counts, per name, the waits that began, that
+  are asleep and that ended.
+- `asleep` completes once `count` timers of that name are asleep, however long ago each began, or `count` began
+  since the last `advance` and none is asleep (a wait whose draw was zero is never asleep), so a scenario orders
+  its `advance` on a condition and never on a delay.
+- What a scenario proves after an `advance` it proves from `waits`: the `ended` count of a timer that has not
+  fired is absent. A bound is proven from both sides: advance one millisecond short of it and read that the timer
+  has not ended, then advance the last millisecond and read what follows.
 - The jitter of a back-off is drawn from a fixed value the scenario sets with `jitter`, so the instant a back-off
   ends is a number the scenario can name.
 - Nothing else in the port may read a clock or sleep.

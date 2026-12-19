@@ -1,7 +1,7 @@
 //! The clock a driver fills the time seam of an SDK with: it stands still until it is advanced, says which timers
 //! are asleep, and counts, per timer name, the waits that began and ended.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,6 +37,7 @@ struct State {
     began: BTreeMap<String, u64>,
     ended: BTreeMap<String, u64>,
     began_since_advance: BTreeMap<String, u64>,
+    woken: BTreeSet<u64>,
 }
 
 struct Shared {
@@ -87,9 +88,10 @@ impl ManualClock {
         self.state().elapsed
     }
 
-    /// Moves the clock ahead by `by` and wakes every timer it reaches.
-    pub fn advance(&self, by: Duration) {
-        let due: Vec<Waker> = {
+    /// Moves the clock ahead by `by` and wakes every timer it reaches. What it returns says which timers were
+    /// woken, and [`Advanced::ran`] waits until each has ended or been dropped.
+    pub fn advance(&self, by: Duration) -> Advanced {
+        let (due, woken): (Vec<Waker>, BTreeSet<u64>) = {
             let mut state = self.state();
             state.elapsed = state.elapsed.saturating_add(by);
             state.began_since_advance.clear();
@@ -98,10 +100,19 @@ impl ManualClock {
                 .into_iter()
                 .partition(|sleeper| sleeper.until <= now);
             state.asleep = later;
-            reached.into_iter().map(|sleeper| sleeper.waker).collect()
+            let woken: BTreeSet<u64> = reached.iter().map(|sleeper| sleeper.id).collect();
+            state.woken.extend(&woken);
+            (
+                reached.into_iter().map(|sleeper| sleeper.waker).collect(),
+                woken,
+            )
         };
         self.shared.changed.notify_waiters();
         due.into_iter().for_each(Waker::wake);
+        Advanced {
+            clock: self.clone(),
+            woken,
+        }
     }
 
     pub fn waits(&self) -> Waits {
@@ -129,14 +140,44 @@ impl ManualClock {
         asleep >= wanted || (began >= wanted && asleep == 0)
     }
 
-    /// Completes once at least `count` timers named `wait` are asleep, or `count` began since the last advance and
-    /// none is asleep, which is what a wait of no time looks like.
+    /// Completes once at least `count` timers named `wait` are asleep, however long ago each began, or `count` began
+    /// since the last advance and none is asleep, which is what a wait of no time looks like.
     pub async fn settled(&self, wait: &str, count: u64) {
         loop {
             let changed = self.shared.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
             if self.is_settled(wait, count) {
+                return;
+            }
+            changed.await;
+        }
+    }
+}
+
+/// An advance of the clock, whose woken timers may not have run yet.
+#[derive(Debug)]
+pub struct Advanced {
+    clock: ManualClock,
+    woken: BTreeSet<u64>,
+}
+
+impl std::fmt::Debug for ManualClock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ManualClock")
+    }
+}
+
+impl Advanced {
+    /// Completes once every timer this advance woke has been polled to its end, and so counted as ended, or has
+    /// been dropped. What the SDK does after its timer ended is not waited for: a scenario orders it by reading
+    /// what the SDK writes.
+    pub async fn ran(self) {
+        loop {
+            let changed = self.clock.shared.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.clock.state().woken.is_disjoint(&self.woken) {
                 return;
             }
             changed.await;
@@ -183,6 +224,7 @@ impl Future for Sleeping {
         }
         if let Some(id) = self.id {
             state.asleep.retain(|sleeper| sleeper.id != id);
+            state.woken.remove(&id);
         }
         if Moment::after_start(state.elapsed) >= self.until {
             count(&mut state.ended, self.wait);
@@ -211,7 +253,10 @@ impl Future for Sleeping {
 impl Drop for Sleeping {
     fn drop(&mut self) {
         if let Some(id) = self.id {
-            self.clock.state().asleep.retain(|sleeper| sleeper.id != id);
+            let mut state = self.clock.state();
+            state.asleep.retain(|sleeper| sleeper.id != id);
+            state.woken.remove(&id);
+            drop(state);
             self.clock.shared.changed.notify_waiters();
         }
     }

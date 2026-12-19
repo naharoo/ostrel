@@ -16,9 +16,11 @@ port, and the runner has to be able to say "the timer is asleep, now move the cl
   sleep that carries the typed name of the timer, lazy until first polled. The names are the Rust SDK's
   (`sdk-keepalive-silence` and the others), so a scenario names a timer the same way in every language.
 - **The driver fills the seam with a manual clock** that stands still, counts per name the waits that began, are
-  asleep and ended, and is moved only by the `advance` command, which answers once the woken timers ran.
-- **`asleep` is a condition, not a delay**: it completes once a wait of that name began since the last `advance` and is
-  either asleep or over. A wait whose draw is zero is never asleep, so the command accepts "ended".
+  asleep and ended, and is moved only by the `advance` command, which answers once each timer it woke has ended (was
+  polled to its end and counted) or been dropped.
+- **`asleep` is a condition, not a delay**: it completes once `count` waits of that name are asleep, however long ago
+  each began, or once `count` began since the last `advance` and none is asleep. A wait whose draw is zero is never
+  asleep, so the command accepts "began and ended".
 - **The jitter of a back-off is a fixed draw** the scenario sets (`jitter`), so a back-off ends at a moment the
   scenario can name. The default draw is zero.
 - **The line protocol** is JSON lines, one command at a time identified by `id`, answered with `ok` or `err` in any
@@ -26,6 +28,18 @@ port, and the runner has to be able to say "the timer is asleep, now move the cl
   The runner never sleeps, and a step bound decides only how soon a failure is reported.
 - The commands that exercise the rpcs (start a call, serve, cancel, …) are the vocabulary a port implements; the time
   commands above are common to every port.
+
+## Amendment (M9 9b review)
+
+- The first text said `asleep` completes once a wait "began since the last `advance`". The clock never did that: it
+  counts a sleeper of any age, and two scenarios (the held cancellations, which read `sdk-session-heartbeat` after an
+  `advance`) depend on it. The documents were changed, not the clock: a sleeper that is still asleep is exactly what
+  a scenario wants to be told about, and "began since" would make the heartbeat unreachable for a clock written from
+  the text. `PROTOCOL.md` carries the exact rule.
+- `advance` used to wake the timers and answer; the Rust run held only because the woken tasks and the reply writer
+  shared one scheduler, which a Java or Node driver does not reproduce. It now answers once every timer it woke has
+  ended or been dropped, which a port in any language can count and wait for. Scenarios read an absence after an
+  `advance` from `waits` (the `ended` count), never from the absence of a frame.
 
 ## Consequences
 
