@@ -43,7 +43,7 @@ const IN_THE_ENVIRONMENT: [&str; 7] = [
     "maven-central",
 ];
 
-/// The jobs that mint a token: PyPI, npm and crates.io take the OIDC token of the job and nothing else, and the
+/// The jobs that mint a token: `PyPI`, npm and `crates.io` take the OIDC token of the job and nothing else, and the
 /// preflight offers it to the last two without publishing.
 const MINTING: [&str; 4] = ["crates-io", "npm", "preflight", "pypi"];
 
