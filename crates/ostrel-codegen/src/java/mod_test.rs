@@ -1051,3 +1051,28 @@ fn decode_base64(text: &str) -> Vec<u8> {
     }
     bytes
 }
+
+#[test]
+fn a_field_that_clashes_with_a_repeated_siblings_accessor_has_the_number_protoc_java_appends() {
+    let stub = stub_of(
+        r#"
+message Tag { string id = 1; }
+message M { repeated string foo = 1; string foo_count = 2; Tag foo_list = 3; Tag note = 4; repeated Tag foo_bar = 5; string foo_bar_count = 6; }
+service Orders {
+  rpc Count(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: "foo_count"} }; }
+  rpc List(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: "foo_list.id"} }; }
+  rpc Plain(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: "note.id"} }; }
+  rpc Camel(M) returns (M) { option (ostrel.op) = { idempotency: {key_field: "foo_bar_count"} }; }
+}
+"#,
+    );
+
+    for line in [
+        ".keyField(\"foo_count\", request -> request.getFooCount2().isEmpty())",
+        ".keyField(\"foo_list.id\", request -> !request.hasFooList3() || request.getFooList3().getId().isEmpty())",
+        ".keyField(\"note.id\", request -> !request.hasNote() || request.getNote().getId().isEmpty())",
+        ".keyField(\"foo_bar_count\", request -> request.getFooBarCount6().isEmpty())",
+    ] {
+        assert_declares(&stub, line);
+    }
+}

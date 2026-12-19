@@ -407,6 +407,28 @@ service Orders {
 }
 
 #[test]
+fn a_key_path_through_a_message_that_is_a_oneof_member_is_read_through_the_case_and_the_value() {
+    let stub = stub_of(
+        r#"
+message Leaf { string id = 1; }
+message ViaOneof { oneof via { Leaf leaf = 1; string other = 2; } }
+message Deep { oneof constructor { ViaOneof inner = 1; string other = 2; } }
+service Orders {
+  rpc Through(ViaOneof) returns (Leaf) { option (ostrel.op) = { idempotency: {key_field: "leaf.id"} }; }
+  rpc Deeper(Deep) returns (Leaf) { option (ostrel.op) = { idempotency: {key_field: "inner.leaf.id"} }; }
+}
+"#,
+    );
+
+    for check in [
+        "isEmpty: (request: pb0.ViaOneof) => request.via.case !== \"leaf\" || request.via.value.id === \"\",",
+        "isEmpty: (request: pb0.Deep) =>\n      request.constructor$.case !== \"inner\" ||\n      request.constructor$.value.via.case !== \"leaf\" ||\n      request.constructor$.value.via.value.id === \"\",",
+    ] {
+        assert_declares(&stub, check);
+    }
+}
+
+#[test]
 fn the_emptiness_of_a_key_field_is_read_the_way_its_kind_and_its_path_make_it_empty() {
     let stub = stub_of(
         r#"
