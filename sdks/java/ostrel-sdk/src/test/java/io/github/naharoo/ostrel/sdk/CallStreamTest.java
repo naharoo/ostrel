@@ -172,8 +172,16 @@ class CallStreamTest {
 
     assertEquals(
         List.of(Frames.wireBranch("east", "e"), Frames.wireBranch("west", "w")), decided.listed());
-    assertEquals("all", new String(((Completion.Response) decided.completion()).payload()));
-    assertEquals("alone", new String(((Completion.Response) alone.completion()).payload()));
+    assertEquals(
+        "all",
+        new String(
+            ((Completion.Response) decided.completion()).payload(),
+            java.nio.charset.StandardCharsets.UTF_8));
+    assertEquals(
+        "alone",
+        new String(
+            ((Completion.Response) alone.completion()).payload(),
+            java.nio.charset.StandardCharsets.UTF_8));
   }
 
   @Test

@@ -1,9 +1,11 @@
 package io.github.naharoo.ostrel.sdk;
 
 import io.github.naharoo.ostrel.sdk.wire.AttachHeader;
+import io.github.naharoo.ostrel.sdk.wire.BranchResult;
 import io.github.naharoo.ostrel.sdk.wire.CancelRequest;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
@@ -41,6 +43,7 @@ final class RunningCall {
   private CallStream open;
   private boolean accepted;
   private int failures;
+  private int streams = 1;
   private ProgressReport lastReported;
 
   /** A call accepted on {@code stream}, which has carried its {@code Accepted} already. */
@@ -56,6 +59,31 @@ final class RunningCall {
     return call;
   }
 
+  /** What following the call settled next. */
+  sealed interface Step {
+    /** One branch of a Broadcast ended. */
+    record Branch(BranchResult frame) implements Step {}
+
+    /** The call was decided, with the branches its final frame lists if it is a Broadcast. */
+    record Decided(Completion outcome, List<BranchResult> listed) implements Step {}
+
+    /** The call cannot be followed any further, and this is how it ended for the caller. */
+    record Over(Completion completion) implements Step {}
+  }
+
+  /** How many streams of the call were opened, which tells a frame read already from a repeat. */
+  int streams() {
+    return streams;
+  }
+
+  /** Stops following: the stream is closed and the call is left as it is. */
+  void close() {
+    if (open != null) {
+      open.conversation().close();
+      open = null;
+    }
+  }
+
   /**
    * How the call ended. A stream that breaks is re-attached to by call id with what is left of the
    * original deadline, after a wait that widens with every failure, until the call answers or its
@@ -64,30 +92,42 @@ final class RunningCall {
    */
   Completion result(Consumer<ProgressReport> observe) {
     try {
-      while (true) {
-        if (open != null) {
-          Optional<Completion> ended = follow(observe);
-          if (ended.isPresent()) {
-            return ended.get();
-          }
-          open.conversation().close();
-          open = null;
-        }
-        failures = Math.min(failures + 1, Integer.MAX_VALUE - 1);
-        switch (reAttach()) {
-          case Next.Stream next -> {
-            open = next.stream();
-            accepted = false;
-          }
-          case Next.Again again -> {}
-          case Next.Over over -> {
-            return over.completion();
-          }
-        }
-      }
+      return switch (next(observe)) {
+        case Step.Branch branch ->
+            violated(ProtocolViolation.unexpectedFrame(ProtocolViolation.FrameKind.BRANCH));
+        case Step.Decided decided -> decided.outcome();
+        case Step.Over over -> over.completion();
+      };
     } finally {
+      close();
+    }
+  }
+
+  /**
+   * The next branch or the decision of the call, re-attaching through whatever breaks as {@link
+   * #result} does. A call that cannot be followed any further ends as the completion that says why.
+   */
+  Step next(Consumer<ProgressReport> observe) {
+    while (true) {
       if (open != null) {
+        Optional<Step> step = follow(observe);
+        if (step.isPresent()) {
+          return step.get();
+        }
         open.conversation().close();
+        open = null;
+      }
+      failures = Math.min(failures + 1, Integer.MAX_VALUE - 1);
+      switch (reAttach()) {
+        case Next.Stream next -> {
+          open = next.stream();
+          accepted = false;
+          streams++;
+        }
+        case Next.Again again -> {}
+        case Next.Over over -> {
+          return new Step.Over(over.completion());
+        }
       }
     }
   }
@@ -125,8 +165,8 @@ final class RunningCall {
     return reason;
   }
 
-  /** Reads one stream of the call to its end, or nothing when the stream broke. */
-  private Optional<Completion> follow(Consumer<ProgressReport> observe) {
+  /** Reads one stream of the call up to the next branch or its end, or nothing when it broke. */
+  private Optional<Step> follow(Consumer<ProgressReport> observe) {
     while (true) {
       switch (open.read()) {
         case Read.Progress progress -> {
@@ -137,26 +177,36 @@ final class RunningCall {
         }
         case Read.Accepted acceptedFrame -> {
           if (accepted) {
-            return Optional.of(violated(ProtocolViolation.acceptedTwice()));
+            return over(violated(ProtocolViolation.acceptedTwice()));
           }
           if (!acceptedFrame.call().callId().equals(call.callId())) {
-            return Optional.of(
+            return over(
                 violated(
                     ProtocolViolation.attachedAnotherCall(acceptedFrame.call().callId().value())));
           }
           accepted = true;
         }
+        case Read.Branch branch -> {
+          return Optional.of(new Step.Branch(branch.frame()));
+        }
         case Read.Completed completed -> {
-          return Optional.of(completed.completion());
+          return Optional.of(new Step.Decided(completed.completion(), List.of()));
+        }
+        case Read.Decided decided -> {
+          return Optional.of(new Step.Decided(decided.completion(), decided.listed()));
         }
         case Read.Broken broken -> {
           return Optional.empty();
         }
         case Read.Violated violated -> {
-          return Optional.of(violated(violated.violation()));
+          return over(violated(violated.violation()));
         }
       }
     }
+  }
+
+  private static Optional<Step> over(Completion completion) {
+    return Optional.of(new Step.Over(completion));
   }
 
   /**

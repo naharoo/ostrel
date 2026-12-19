@@ -1,11 +1,14 @@
 package io.github.naharoo.ostrel.sdk;
 
 import io.github.naharoo.ostrel.sdk.wire.AttachHeader;
+import io.github.naharoo.ostrel.sdk.wire.BranchResult;
 import io.github.naharoo.ostrel.sdk.wire.CallHeader;
 import io.github.naharoo.ostrel.sdk.wire.CancelRequest;
 import io.github.naharoo.ostrel.sdk.wire.GetCallRequest;
 import io.github.naharoo.ostrel.sdk.wire.KeySelector;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.Consumer;
@@ -346,6 +349,18 @@ final class Calls {
           }
           throw protocol(ProtocolViolation.completedBeforeAccepted());
         }
+        case Read.Decided decided -> {
+          if (joining.isPresent()) {
+            yield new Started.Finished(decided.completion(), List.of(), decided.listed());
+          }
+          throw protocol(ProtocolViolation.completedBeforeAccepted());
+        }
+        case Read.Branch branch -> {
+          if (joining.isPresent() && following == Following.BRANCHES) {
+            yield finishedAfter(stream, branch.frame());
+          }
+          throw protocol(ProtocolViolation.beforeAccepted(ProtocolViolation.FrameKind.BRANCH));
+        }
         case Read.Progress progress ->
             throw protocol(ProtocolViolation.beforeAccepted(ProtocolViolation.FrameKind.PROGRESS));
         case Read.Broken broken ->
@@ -355,6 +370,37 @@ final class Calls {
     } catch (StartFailed | RuntimeException | Error failed) {
       stream.conversation().close();
       throw failed;
+    }
+  }
+
+  /**
+   * Reads the rest of the stream of a Broadcast that had ended when it was attached to, which began
+   * with a branch: the other branches it owes, then the final frame.
+   */
+  private static Started finishedAfter(CallStream stream, BranchResult first) throws StartFailed {
+    List<BranchResult> received = new ArrayList<>(List.of(first));
+    while (true) {
+      switch (stream.read()) {
+        case Read.Branch branch -> {
+          if (received.stream()
+              .anyMatch(seen -> seen.getGroup().equals(branch.frame().getGroup()))) {
+            throw protocol(ProtocolViolation.branchRepeated(branch.frame().getGroup()));
+          }
+          received.add(branch.frame());
+        }
+        case Read.Completed completed -> {
+          return new Started.Finished(completed.completion(), received, List.of());
+        }
+        case Read.Decided decided -> {
+          return new Started.Finished(decided.completion(), received, decided.listed());
+        }
+        case Read.Accepted accepted -> throw protocol(ProtocolViolation.acceptedAfterBranch());
+        case Read.Progress progress ->
+            throw protocol(ProtocolViolation.beforeAccepted(ProtocolViolation.FrameKind.PROGRESS));
+        case Read.Broken broken ->
+            throw StartFailed.of(new Interruption.BeforeAccepted(broken.broken()));
+        case Read.Violated violated -> throw protocol(violated.violation());
+      }
     }
   }
 

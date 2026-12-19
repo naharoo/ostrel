@@ -84,7 +84,7 @@ class BroadcastCallTest {
     BranchEnd second = next(call).orElseThrow();
 
     assertEquals(Following.BRANCHES, rpcs.invokes().get(0).following());
-    assertEquals(CallId.parse(Frames.CALL), call.callId());
+    assertEquals(Optional.of(CallId.parse(Frames.CALL)), call.callId());
     assertEquals("east", first.group());
     assertEquals("e", text(first.completion()));
     assertEquals("west", second.group());
@@ -155,13 +155,14 @@ class BroadcastCallTest {
         ScriptedConversation.open()
             .push(
                 Frames.accepted(),
-                Frames.branchFailed("east", io.github.naharoo.ostrel.sdk.wire.OutcomeCode.TIMEOUT));
+                Frames.branchFailed(
+                    "east", io.github.naharoo.ostrel.sdk.wire.OutcomeCode.DEADLINE_EXCEEDED));
     BroadcastCall call = broadcast(stream);
 
     BranchEnd branch = next(call).orElseThrow();
 
     assertEquals(
-        OutcomeCode.TIMEOUT,
+        OutcomeCode.DEADLINE_EXCEEDED,
         assertInstanceOf(Completion.Failed.class, branch.completion()).failure().code());
   }
 

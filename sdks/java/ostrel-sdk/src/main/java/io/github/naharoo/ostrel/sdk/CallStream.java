@@ -113,12 +113,17 @@ final class CallStream {
                       },
                       Read.Violated::new));
       case PROGRESS -> Optional.of(progress(frame.getProgress()));
-      case FINAL -> Optional.of(new Read.Completed(Completion.ofFinal(frame.getFinal())));
+      case FINAL ->
+          Optional.of(
+              frame.getFinal().getBranchesCount() == 0
+                  ? new Read.Completed(Completion.ofFinal(frame.getFinal()))
+                  : new Read.Decided(
+                      Completion.ofFinal(frame.getFinal()), frame.getFinal().getBranchesList()));
       case MOVED ->
           Optional.of(new Read.Broken(new StreamBroken.Moved(frame.getMoved().getReason())));
       case ITEM -> unexpected(ProtocolViolation.FrameKind.ITEM);
       case CREDITS -> unexpected(ProtocolViolation.FrameKind.CREDITS);
-      case BRANCH -> unexpected(ProtocolViolation.FrameKind.BRANCH);
+      case BRANCH -> Optional.of(new Read.Branch(frame.getBranch()));
       case FRAME_NOT_SET -> Optional.of(new Read.Violated(ProtocolViolation.emptyFrame()));
     };
   }

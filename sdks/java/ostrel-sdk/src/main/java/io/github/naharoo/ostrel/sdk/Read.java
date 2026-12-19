@@ -8,6 +8,14 @@ sealed interface Read {
   /** The latest report of the call's responder. */
   record Progress(ProgressReport report) implements Read {}
 
+  /** One branch of a Broadcast, as its frame says it ended. */
+  record Branch(io.github.naharoo.ostrel.sdk.wire.BranchResult frame) implements Read {}
+
+  /** How a Broadcast ended, with the branches its final frame lists. */
+  record Decided(
+      Completion completion, java.util.List<io.github.naharoo.ostrel.sdk.wire.BranchResult> listed)
+      implements Read {}
+
   /** How the call ended. */
   record Completed(Completion completion) implements Read {}
 

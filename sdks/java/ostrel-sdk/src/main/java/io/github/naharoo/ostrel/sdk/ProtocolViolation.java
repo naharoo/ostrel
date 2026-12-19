@@ -47,6 +47,37 @@ record ProtocolViolation(String message) {
         "the call reports progress of " + percent + " percent, which is more than a hundred");
   }
 
+  static ProtocolViolation branchWithoutOutcome(String group) {
+    return new ProtocolViolation("the branch `" + group + "` of the call carries no outcome");
+  }
+
+  static ProtocolViolation branchRepeated(String group) {
+    return new ProtocolViolation("one stream of the call carried the branch `" + group + "` twice");
+  }
+
+  static ProtocolViolation branchChanged(String group) {
+    return new ProtocolViolation(
+        "a stream of the call carried the branch `" + group + "` with another result than before");
+  }
+
+  static ProtocolViolation branchNotInFinal(String group) {
+    return new ProtocolViolation(
+        "the call's stream carried the branch `"
+            + group
+            + "`, which its final frame does not list");
+  }
+
+  static ProtocolViolation branchDiffersFromFinal(String group) {
+    return new ProtocolViolation(
+        "the call's final frame lists the branch `"
+            + group
+            + "` with another result than its frame");
+  }
+
+  static ProtocolViolation acceptedAfterBranch() {
+    return new ProtocolViolation("the gateway accepted the call after it sent a branch of it");
+  }
+
   static ProtocolViolation payloadOnAStreamEnd() {
     return new ProtocolViolation(
         "the final frame of a call that answers in items carries a payload");
