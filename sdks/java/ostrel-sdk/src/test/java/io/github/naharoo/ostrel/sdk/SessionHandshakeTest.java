@@ -36,7 +36,8 @@ class SessionHandshakeTest {
                 welcome()
                     .addCapabilities("drain_ack")
                     .addCapabilities("progress")
-                    .addGone(AttemptRef.newBuilder().setCallId("c_x").setBranch("b").setAttempt(2))));
+                    .addGone(
+                        AttemptRef.newBuilder().setCallId("c_x").setBranch("b").setAttempt(2))));
     assertEquals("s_1", welcomed.sessionId());
     assertEquals(java.time.Duration.ofSeconds(30), welcomed.leaseTtl());
     assertEquals(java.time.Duration.ofSeconds(10), welcomed.heartbeatInterval());
@@ -74,8 +75,7 @@ class SessionHandshakeTest {
 
   @Test
   void aDeprecatedSdkIsSurfacedAndAnUnspecifiedStatusIsNotDeprecated() throws SessionViolation {
-    assertTrue(
-        Welcomed.of(frameOf(welcome().setSdkStatus(SdkStatus.DEPRECATED))).deprecated());
+    assertTrue(Welcomed.of(frameOf(welcome().setSdkStatus(SdkStatus.DEPRECATED))).deprecated());
     assertFalse(
         Welcomed.of(frameOf(welcome().setSdkStatus(SdkStatus.SDK_STATUS_UNSPECIFIED)))
             .deprecated());
@@ -127,8 +127,7 @@ class SessionHandshakeTest {
   @Test
   void aWelcomeWithNoLeaseTtlOrANoTimeOneBreaksTheProtocol() {
     for (Welcome.Builder broken :
-        List.of(
-            welcome().clearLeaseTtl(), welcome().setLeaseTtl(Duration.getDefaultInstance()))) {
+        List.of(welcome().clearLeaseTtl(), welcome().setLeaseTtl(Duration.getDefaultInstance()))) {
       SessionViolation violation =
           assertThrows(SessionViolation.class, () -> Welcomed.of(frameOf(broken)));
       assertEquals(SessionViolation.Kind.WELCOME_LEASE_TTL, violation.kind());
