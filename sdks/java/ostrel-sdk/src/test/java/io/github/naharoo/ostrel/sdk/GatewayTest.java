@@ -166,6 +166,33 @@ class GatewayTest {
   }
 
   @Test
+  void aSendingTheGatewayAnsweredUnauthenticatedPoisonsTheProofOfEverySendingAfterIt() {
+    rpcs.willInvoke(ScriptedRpcs.failed(ScriptedRpcs.UNAUTHENTICATED, 1))
+        .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 1))
+        .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 2));
+
+    RpcFailed failed = invokeFails(header());
+
+    assertEquals(RpcFailed.Kind.REFUSED, failed.kind());
+    assertEquals(3, rpcs.invokes().size());
+    assertEquals(2, source.issued());
+  }
+
+  @Test
+  void aSendingAnsweredUnauthenticatedAndRenewedThenProvedUnwrittenWithNoTimeLeftIsNotUnwritten() {
+    Asking<Conversation> first = ScriptedRpcs.held(1);
+    held.add(first);
+    rpcs.willInvoke(ScriptedRpcs.failed(ScriptedRpcs.UNAUTHENTICATED, 1)).willInvoke(first);
+    CompletableFuture<RpcFailed> invoking = Background.run(() -> invokeFails(headerWithTimeout(4)));
+    rpcs.awaitInvokes(2);
+    clock.advance(Duration.ofSeconds(4));
+
+    failFirstInvoke(ScriptedRpcs.NEVER_WRITTEN);
+
+    assertEquals(RpcFailed.Kind.REFUSED, Background.await(invoking).kind());
+  }
+
+  @Test
   void aSendingProvedUnwrittenFollowedByOneThatMayHaveBeenWrittenIsRefusedNotUnwritten() {
     rpcs.willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 1))
         .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.MAY_BE_WRITTEN, 2));
