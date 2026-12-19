@@ -361,3 +361,43 @@ async def test_the_authority_file_of_the_filesystem_is_read_by_default(tmp_path:
     reloader = await AuthorityReloader.start(tmp_path / "ca.pem", Time(clock), trust=trusted.append)
     assert len(trusted) == 1
     await reloader.aclose()
+
+
+@async_test
+async def test_a_connection_given_up_is_closed_and_the_next_request_dials_another() -> None:
+    async with ScriptedPeer.listen() as peer:
+        dials = Dials(peer)
+        pool = pool_of(peer, dials)
+        first, generation = await bounded("the first", pool.connection())
+        await pool.abandon(generation)
+        await first.until_lost()
+        second, other = await bounded("the second", pool.connection())
+        assert second is not first
+        assert other != generation
+        assert len(dials.targets) == 2
+        await pool.aclose()
+
+
+@async_test
+async def test_giving_up_a_connection_no_longer_shared_leaves_the_shared_one() -> None:
+    async with ScriptedPeer.listen() as peer:
+        dials = Dials(peer)
+        pool = pool_of(peer, dials)
+        first, generation = await bounded("the first", pool.connection())
+        (await peer.connection()).close()
+        await first.until_lost()
+        second, _other = await bounded("the second", pool.connection())
+        await pool.abandon(generation)
+        await pool.abandon(None)
+        assert second.is_usable
+        again, _same = await bounded("the shared one", pool.connection())
+        assert again is second
+        await pool.aclose()
+
+
+@async_test
+async def test_giving_up_before_any_connection_was_made_is_no_error() -> None:
+    async with ScriptedPeer.listen() as peer:
+        pool = pool_of(peer, Dials(peer))
+        await pool.abandon(0)
+        await pool.aclose()

@@ -70,3 +70,17 @@ async def test_waits_of_other_names_are_not_counted_with_it() -> None:
     clock.advance(5.0)
     await bounded("the wait to end", sleeping)
     await clock.until_ended(other)
+
+
+@async_test
+async def test_a_wait_that_started_is_counted_even_when_the_clock_has_woken_it() -> None:
+    clock = ManualTime()
+    first = asyncio.ensure_future(clock.sleep_until(HEARTBEAT, Moment(1.0)))
+    await clock.until_started(HEARTBEAT)
+    clock.advance(1.0)
+    await bounded("the wait to end", first)
+    second = asyncio.ensure_future(clock.sleep_until(HEARTBEAT, Moment(5.0)))
+    await clock.until_started(HEARTBEAT, 2)
+    assert clock.started(HEARTBEAT) == 2
+    second.cancel()
+    await asyncio.wait({second})

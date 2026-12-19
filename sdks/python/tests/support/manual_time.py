@@ -75,6 +75,13 @@ class ManualTime:
             self._until(lambda: self.asleep(wait) >= count),
         )
 
+    async def until_started(self, wait: Wait, count: int = 1) -> None:
+        """Returns once `count` waits named `wait` were first polled."""
+        await bounded(
+            f"{count} wait(s) named {wait.name} to start",
+            self._until(lambda: self._started[wait.name] >= count),
+        )
+
     async def until_ended(self, wait: Wait, count: int = 1) -> None:
         """Returns once `count` waits named `wait` ran to their end."""
         await bounded(

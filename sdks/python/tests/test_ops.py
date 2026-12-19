@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 import pytest
+
+from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.ops import (
     BroadcastOp,
     ChannelOp,
     Declared,
     DeclaredError,
     KeyField,
+    Op,
     RequestStreamOp,
     StreamRequestOp,
     UnaryOp,
     result_of,
 )
-
-from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.outcome import (
     CallFailed,
     Executed,
@@ -40,14 +41,20 @@ def test_an_op_is_what_its_stub_says_of_it_and_nothing_it_leaves_out() -> None:
 
 def test_an_op_is_built_by_keywords_only() -> None:
     with pytest.raises(TypeError):
-        UnaryOp(OP, HASH)  # type: ignore[call-arg,misc]
+        UnaryOp(OP, HASH)  # type: ignore[call-arg]
 
 
 def test_every_pattern_of_exchange_has_its_own_op_class() -> None:
-    classes = {BroadcastOp, RequestStreamOp, StreamRequestOp, ChannelOp, UnaryOp}
-    assert len(classes) == 5
-    for kind in classes - {UnaryOp}:
-        op = kind[pb.Item, pb.Item, CreateError](
+    classes: tuple[type[Op[pb.Item, pb.Item, CreateError]], ...] = (
+        BroadcastOp,
+        RequestStreamOp,
+        StreamRequestOp,
+        ChannelOp,
+        UnaryOp,
+    )
+    assert len(set(classes)) == 5
+    for kind in classes:
+        op = kind(
             id=OP,
             content_hash=HASH,
             request_type_name="r",
@@ -55,11 +62,13 @@ def test_every_pattern_of_exchange_has_its_own_op_class() -> None:
             response=pb.Item,
             errors=(),
         )
-        assert op.id == OP
+        assert (type(op), op.id) == (kind, OP)
 
 
 def test_a_key_field_names_its_path_and_tells_whether_a_request_leaves_it_empty() -> None:
-    field = KeyField(path="payload", is_empty=lambda request: request.payload == b"")
+    field: KeyField[pb.Item] = KeyField(
+        path="payload", is_empty=lambda request: request.payload == b""
+    )
     assert field.path == "payload"
     assert field.is_empty(pb.Item()) is True
     assert field.is_empty(pb.Item(payload=b"k")) is False
