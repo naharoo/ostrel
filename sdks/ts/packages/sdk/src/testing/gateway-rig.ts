@@ -1,0 +1,90 @@
+import { afterEach } from 'vitest';
+
+import { Bounds } from '../bounds.js';
+import { Connection } from '../wire/connection.js';
+import { Gateway, type Tokens } from '../wire/gateway.js';
+import { Pool, type Dialer } from '../wire/pool.js';
+import { AccessToken } from '../token.js';
+import { ManualTime } from './manual-time.js';
+import { ScriptedPeer } from './scripted-peer.js';
+
+export const cleanups: (() => Promise<void> | void)[] = [];
+
+/** Runs what a test of this rig set up, once the test is over; call it where the test file begins. */
+export function cleanAfterEach(): void {
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) {
+      await cleanup();
+    }
+  });
+}
+
+export class FakeTokens implements Tokens {
+  renewals = 0;
+  held = 'token-1';
+  failure: Error | undefined;
+
+  token(): Promise<AccessToken> {
+    return this.failure === undefined
+      ? Promise.resolve(new AccessToken(this.held))
+      : Promise.reject(this.failure);
+  }
+
+  renew(): void {
+    this.renewals += 1;
+    this.held = `token-${String(this.renewals + 1)}`;
+  }
+}
+
+export interface Rig {
+  readonly gateway: Gateway;
+  readonly peer: ScriptedPeer;
+  readonly manual: ManualTime;
+  readonly tokens: FakeTokens;
+  readonly dialed: { count: number };
+}
+
+function dialerTo(
+  peer: ScriptedPeer,
+  dialed: { count: number },
+  gate?: Promise<void>,
+  closed = false,
+): Dialer {
+  return {
+    async dial(signal) {
+      dialed.count += 1;
+      await gate;
+      const connection = await Connection.open({ host: '127.0.0.1', port: peer.port, signal });
+      cleanups.push(() => {
+        connection.close();
+      });
+      if (closed) {
+        connection.close();
+      }
+      return connection;
+    },
+  };
+}
+
+export async function rig(
+  options: { gate?: Promise<void>; attemptMs?: number; closed?: boolean } = {},
+): Promise<Rig> {
+  const peer = await ScriptedPeer.start();
+  cleanups.push(() => peer.stop());
+  const manual = new ManualTime();
+  const tokens = new FakeTokens();
+  const dialed = { count: 0 };
+  const bounds = { ...Bounds.DEFAULT, attemptMs: options.attemptMs ?? Bounds.DEFAULT.attemptMs };
+  const pool = new Pool(
+    dialerTo(peer, dialed, options.gate, options.closed),
+    manual.time(),
+    bounds.connectMs,
+  );
+  return {
+    gateway: new Gateway({ pool, tokens, time: manual.time(), bounds, sdk: 'ostrel-ts/0.1.0' }),
+    peer,
+    manual,
+    tokens,
+    dialed,
+  };
+}

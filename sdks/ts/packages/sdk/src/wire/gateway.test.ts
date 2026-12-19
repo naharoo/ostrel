@@ -1,17 +1,16 @@
 import { create } from '@bufbuild/protobuf';
 import { timestampFromMs } from '@bufbuild/protobuf/wkt';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { deferred } from '../deferred.js';
 import { Interruption, ProtocolViolation, StreamBroken } from '../outcome.js';
 import { bounded } from '../testing/bounded.js';
 import { CALL_ID, accepted, decodeOf, encodeOf } from '../testing/frames.js';
-import { ManualTime } from '../testing/manual-time.js';
+import { cleanAfterEach, rig } from '../testing/gateway-rig.js';
 import { ScriptedPeer, type PeerStream } from '../testing/scripted-peer.js';
 import { waits } from '../time.js';
-import { AccessToken, TokenError } from '../token.js';
-import { Bounds } from '../bounds.js';
-import { ConnectFailed, Connection } from './connection.js';
+import { TokenError } from '../token.js';
+import { ConnectFailed } from './connection.js';
 import {
   AttachClientFrameSchema,
   AttachHeaderSchema,
@@ -23,85 +22,9 @@ import {
   InvokeClientFrameSchema,
   type CallHeader,
 } from './gen/ostrel/gateway/v1/gateway_pb.js';
-import { Gateway, RpcFailed, withTimeLeft, type Tokens } from './gateway.js';
-import { Pool, type Dialer } from './pool.js';
+import { RpcFailed, withTimeLeft } from './gateway.js';
 
-const cleanups: (() => Promise<void> | void)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    await cleanup();
-  }
-});
-
-class FakeTokens implements Tokens {
-  renewals = 0;
-  held = 'token-1';
-  failure: Error | undefined;
-
-  token(): Promise<AccessToken> {
-    return this.failure === undefined
-      ? Promise.resolve(new AccessToken(this.held))
-      : Promise.reject(this.failure);
-  }
-
-  renew(): void {
-    this.renewals += 1;
-    this.held = `token-${String(this.renewals + 1)}`;
-  }
-}
-
-interface Rig {
-  readonly gateway: Gateway;
-  readonly peer: ScriptedPeer;
-  readonly manual: ManualTime;
-  readonly tokens: FakeTokens;
-  readonly dialed: { count: number };
-}
-
-function dialerTo(
-  peer: ScriptedPeer,
-  dialed: { count: number },
-  gate?: Promise<void>,
-  closed = false,
-): Dialer {
-  return {
-    async dial(signal) {
-      dialed.count += 1;
-      await gate;
-      const connection = await Connection.open({ host: '127.0.0.1', port: peer.port, signal });
-      cleanups.push(() => {
-        connection.close();
-      });
-      if (closed) {
-        connection.close();
-      }
-      return connection;
-    },
-  };
-}
-
-async function rig(
-  options: { gate?: Promise<void>; attemptMs?: number; closed?: boolean } = {},
-): Promise<Rig> {
-  const peer = await ScriptedPeer.start();
-  cleanups.push(() => peer.stop());
-  const manual = new ManualTime();
-  const tokens = new FakeTokens();
-  const dialed = { count: 0 };
-  const bounds = { ...Bounds.DEFAULT, attemptMs: options.attemptMs ?? Bounds.DEFAULT.attemptMs };
-  const pool = new Pool(
-    dialerTo(peer, dialed, options.gate, options.closed),
-    manual.time(),
-    bounds.connectMs,
-  );
-  return {
-    gateway: new Gateway({ pool, tokens, time: manual.time(), bounds, sdk: 'ostrel-ts/0.1.0' }),
-    peer,
-    manual,
-    tokens,
-    dialed,
-  };
-}
+cleanAfterEach();
 
 const header = (timeoutMs?: number): CallHeader =>
   create(CallHeaderSchema, {
@@ -379,12 +302,13 @@ describe('the attachment to a call', () => {
 
   it('waits for the gateway as long as the caller gives it where it names no bound', async () => {
     const { gateway, peer, manual } = await rig();
-    const attaching = gateway.attach(attachHeader, 'result');
-    await bounded('the stream', peer.nextStream());
+    const attaching = settled(gateway.attach(attachHeader, 'result'));
+    const arrived = await bounded('the stream', peer.nextStream());
     expect(manual.started(waits.rpcAttempt)).toBe(0);
     manual.advance(3_600_000);
     expect(manual.asleep(waits.rpcAttempt)).toBe(0);
-    void attaching;
+    arrived.open();
+    await bounded('the stream', attaching);
   });
 
   it('is given up on after the bound it names', async () => {
