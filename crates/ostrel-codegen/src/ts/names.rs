@@ -59,9 +59,33 @@ pub(super) fn message_type(nesting: &[String]) -> String {
     nesting.join("_")
 }
 
-/// The name protobuf-es gives a field.
+/// The properties of every JavaScript object, which a field named like one gets a `$` after.
+const FIELDS_WITH_ESCAPED_PROPERTIES: [&str; 4] = ["constructor", "toString", "toJSON", "valueOf"];
+
+/// The property protobuf-es gives a field: `protoCamelCase` of its name, escaped where it is the name of a
+/// property every object has.
 pub(super) fn field_name(proto_name: &str) -> String {
-    proto_name.to_lower_camel_case()
+    let mut property = String::new();
+    let mut capitalise_next = false;
+    for character in proto_name.chars() {
+        if character == '_' {
+            capitalise_next = true;
+        } else if character.is_ascii_digit() {
+            property.push(character);
+            capitalise_next = false;
+        } else {
+            property.push(if capitalise_next {
+                character.to_ascii_uppercase()
+            } else {
+                character
+            });
+            capitalise_next = false;
+        }
+    }
+    if FIELDS_WITH_ESCAPED_PROPERTIES.contains(&property.as_str()) {
+        property.push('$');
+    }
+    property
 }
 
 /// The name of a type or a constant object the stub generates for a service or an op.

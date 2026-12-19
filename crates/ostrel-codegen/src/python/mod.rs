@@ -11,21 +11,18 @@ use crate::base64;
 use crate::contract::{
     Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service, Shape,
 };
-pub use crate::generated::GeneratedFile;
+use crate::generated::{GeneratedFile, REQUIRED_RUNTIME};
 use crate::keywords::PYTHON;
 use crate::naming::{NameError, Scope, check_variants};
 use crate::parameters::{Language, PythonStubParameters};
 use crate::source::Source;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PythonStubError {
     #[error(transparent)]
     Name(#[from] NameError),
 }
-
-/// The versions of the runtime a stub is generated for: this release and every later one that cannot
-/// change the gateway protocol, which semver's caret already means.
-const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 
 /// What a module of a stub declares besides what it generates per service, and the builtin the generated
 /// code names unqualified.
@@ -45,28 +42,27 @@ const LONGEST_LINE: usize = 88;
 /// The most terms of an emptiness test that stay on the line of `return`.
 const TERMS_ON_ONE_LINE: usize = 2;
 
-/// The module of `contract`, in the package its messages are imported from.
+/// The module of `contract`, beside the module of its first file.
 pub fn generate(
     contract: &Contract,
     parameters: &PythonStubParameters,
 ) -> Result<Vec<GeneratedFile>, PythonStubError> {
     check_names(contract)?;
-    let package = package_of(contract, parameters);
+    let prefix = prefix_of(parameters);
     let first = contract
         .sources()
         .first()
         .map_or_else(String::new, |source| source.name().to_owned());
     Ok(vec![GeneratedFile::new(
-        names::stub_path(&package, &first),
-        module_source(contract, &package),
+        names::stub_path(&prefix, &first),
+        module_source(contract, &prefix),
     )])
 }
 
-fn package_of(contract: &Contract, parameters: &PythonStubParameters) -> String {
-    parameters.package().map_or_else(
-        || contract.package().to_string(),
-        |package| package.as_str().to_owned(),
-    )
+fn prefix_of(parameters: &PythonStubParameters) -> String {
+    parameters
+        .package()
+        .map_or_else(String::new, |package| package.as_str().to_owned())
 }
 
 fn qualified(contract: &Contract, service: &Service) -> String {
@@ -207,7 +203,7 @@ fn two_blank_lines(source: &mut Source) {
     source.blank();
 }
 
-fn module_source(contract: &Contract, package: &str) -> String {
+fn module_source(contract: &Contract, prefix: &str) -> String {
     let messages = Messages {
         files: message_files(contract),
     };
@@ -217,7 +213,7 @@ fn module_source(contract: &Contract, package: &str) -> String {
         contract.package()
     ));
     source.blank();
-    imports(contract, package, &messages, &mut source);
+    imports(contract, prefix, &messages, &mut source);
     source.blank();
     runtime_requirement(contract, &mut source);
     for service in contract.services() {
@@ -241,7 +237,7 @@ fn module_source(contract: &Contract, package: &str) -> String {
     source.finish()
 }
 
-fn imports(contract: &Contract, package: &str, messages: &Messages, source: &mut Source) {
+fn imports(contract: &Contract, prefix: &str, messages: &Messages, source: &mut Source) {
     source.line("from __future__ import annotations");
     source.blank();
     source.line("import abc as _abc");
@@ -259,8 +255,12 @@ fn imports(contract: &Contract, package: &str, messages: &Messages, source: &mut
     source.blank();
     source.line("import ostrel as _sdk");
     for (position, file) in messages.files.iter().enumerate() {
-        let (parent, module) = names::message_import(package, file);
-        source.line(format!("from {parent} import {module} as _pb{position}"));
+        let (parent, module) = names::message_import(prefix, file);
+        if parent.is_empty() {
+            source.line(format!("import {module} as _pb{position}"));
+        } else {
+            source.line(format!("from {parent} import {module} as _pb{position}"));
+        }
     }
 }
 
@@ -389,6 +389,8 @@ fn op_declaration(service: &Service, op: &Op, messages: &Messages, source: &mut 
         } else if op.key_field().is_some() {
             source.line("keying=\"request\",");
         }
+    } else if op.takes_key_from_header() {
+        source.line("keying=\"header\",");
     }
     if let (Some(key), Some(_)) = (op.key_field(), &terms) {
         source.line(format!(

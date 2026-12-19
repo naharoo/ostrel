@@ -84,6 +84,7 @@ fn languages() -> String {
 pub struct MessagesPath(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum MessagesPathError {
     #[error("it is empty")]
     Empty,
@@ -97,6 +98,10 @@ impl MessagesPath {
     /// The module the stub is itself written into, as when `prost` generates the messages beside it.
     pub fn this_module() -> Self {
         Self("self".to_owned())
+    }
+
+    pub fn is_this_module(&self) -> bool {
+        self.0 == "self"
     }
 
     pub fn as_str(&self) -> &str {
@@ -150,6 +155,7 @@ impl RustStubParameters {
 pub struct JavaPackage(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum JavaPackageError {
     #[error("it is empty")]
     Empty,
@@ -237,11 +243,12 @@ impl TsStubParameters {
     }
 }
 
-/// A dotted Python package: where the message modules of the official generator can be imported from.
+/// A dotted Python package the message modules of the official generator are placed under, as a root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonPackage(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PythonPackageError {
     #[error("it is empty")]
     Empty,
@@ -285,8 +292,8 @@ impl FromStr for PythonPackage {
     }
 }
 
-/// What a `lang=python` invocation carries: the package the message modules are imported from, which is
-/// the contract's own package when the invocation names none.
+/// What a `lang=python` invocation carries: the package the message modules are placed under, if any. Without
+/// one, a module is imported by the path of its proto file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonStubParameters {
     package: Option<PythonPackage>,
@@ -319,6 +326,7 @@ impl StubParameters {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ParameterError {
     #[error("the parameter `{parameter}` is required")]
     Missing { parameter: &'static str },

@@ -276,7 +276,8 @@ public final class Ledger {
                         "acme.orders.v1.Total",
                         acme.orders.v1.OrdersOuterClass.Total.parser(),
                         acme.orders.v1.OrdersOuterClass.Total.parser(),
-                        NoteError::decode);
+                        NoteError::decode)
+                    .keyedByHeader();
 
         static final Op<acme.orders.v1.OrdersOuterClass.Tally, acme.orders.v1.OrdersOuterClass.Total, CountError> COUNT =
                 Op.unary(

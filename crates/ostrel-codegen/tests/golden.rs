@@ -6,11 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ostrel_codegen::contract::Contract;
+use ostrel_codegen::generated::GeneratedFile;
 use ostrel_codegen::parameters::{
     JavaStubParameters, PythonStubParameters, RustStubParameters, TsStubParameters,
 };
 use ostrel_codegen::request::Request;
-use ostrel_codegen::rust::{GeneratedFile, generate};
+use ostrel_codegen::rust::generate;
 use ostrel_codegen::{java, python, ts};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
 

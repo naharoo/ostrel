@@ -9,13 +9,13 @@
 
 ## Decision
 
-Every stub declares `REQUIRED_RUNTIME`, the caret range of the workspace version it was generated for (the same constant the Rust stub carries), and the runtime of each language owes `requireRuntime(range)`, implementing Cargo's caret and pre-release rules (shared vectors pin that: `sdks/conformance/vectors/runtime-range.json`). Where the check runs:
+Every stub declares `REQUIRED_RUNTIME`, the caret range of the workspace version it was generated for (the same constant the Rust stub carries), and the runtime of each language owes `requireRuntime(range)`, implementing Cargo's caret and pre-release rules (85 shared vectors pin that: `sdks/conformance/vectors/runtime-range.json`, which the Rust runtime's tests run and each other runtime's tests must run too). Where the check runs:
 
 - **Java**: when a `Client` is constructed and when `Handler.handlers()` builds the handlers a responder serves, by `AcmeOrdersV1Descriptor.requireRuntime()`, which throws the runtime's `IncompatibleRuntimeException` naming both versions. It is not a static initialiser, which would surface as `ExceptionInInitializerError` wrapping the cause and leave the class unusable; the constants of the descriptor class stay readable without the check, since a tool that reads the hash needs no runtime.
 - **Python**: when the stub module is imported, by a module-level call that raises the runtime's `IncompatibleRuntimeError`; Python modules fail on import, which is the idiom, and a stub that loaded would fail later at a point nobody expects.
 - **TypeScript**: when the stub module is imported, by the same module-level call, and at `tsc` time by a brand: the runtime exports `RuntimeAdmits<Range>`, resolving to `true` where the runtime's own version satisfies the range literal and to `never` otherwise, and the stub assigns `true` to `RuntimeAdmits<typeof REQUIRED_RUNTIME>`. The type must be cheap to write; if the runtime's version cannot be a literal type, the import check alone stands.
 
-Acceptance clause 4 of M9 is met by a test per runtime that loads a stub generated for `^99.0.0` and expects the typed error.
+Acceptance clause 4 of M9 is met by a test per runtime that loads a stub generated for `^99.0.0` and expects the typed error. The packages that write those tests (9d, 9e, 9f) have no generator to run for a range of their choosing, so each hand-edits the `REQUIRED_RUNTIME` of a golden to `^99.0.0` in the test, which is the only edit it makes. The range every emitter writes is the one constant of the plugin (`REQUIRED_RUNTIME`), so no emitter spells it on its own.
 
 ## Consequences
 

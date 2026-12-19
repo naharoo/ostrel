@@ -15,61 +15,175 @@
 
 **Checks.** The stub calls `sdk.requireRuntime(REQUIRED_RUNTIME)` before it declares an op and assigns `true` to `sdk.RuntimeAdmits<typeof REQUIRED_RUNTIME>` ([ADR 0953](0953-a-stub-generated-for-another-runtime-fails-at-the-first-point-its-language-binds-it-to-the-runtime.md)). The key field's emptiness test is `isEmpty(request)`, which the runtime calls before it sends.
 
-**The surface** the stub calls, which the TypeScript SDK declares (the generated module type-checks against these declarations under `tsc --strict`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`):
+**The surface** the stub calls, which the TypeScript SDK declares. The generated module was type-checked under `tsc` 5.9.3 with `strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess` and `verbatimModuleSyntax` against the real `@bufbuild/protobuf` 2.17.0 and the output of `protoc-gen-es` 2.12.0, and against a *declaration of this surface written for the check*, not against the SDK, which is not yet built: the surface is a contract the SDK implements, not a test of it. A message schema is `GenMessage<T>` from `@bufbuild/protobuf/codegenv2` (`DescMessage` in general); protobuf-es v2 has no `Schema` type. `ordersCreateErrors` and `ordersCreateOp` are module-private in the stub; only the `OrdersCreateError` union is exported.
+
+`RuntimeAdmits<R>` resolves to `true` when `R` is a caret range the SDK's own version satisfies and to `never` otherwise, so `const x: RuntimeAdmits<typeof REQUIRED_RUNTIME> = true` is a compile error for a stub generated for a runtime the SDK does not admit. `AdmittedRanges` is the SDK's list of the caret ranges it admits (here `"^0.1.0"`); a runtime that cannot compute it at build time declares `type RuntimeAdmits<R extends string> = true`, and the import-time `requireRuntime` check alone stands.
+
+A handler answers a declared error of its op by returning `sdk.declared(error, { message, retryable })`; the runtime encodes it through the op's `DeclaredErrors`. A handler of an op that declares no error has `never` there.
 
 ```ts
-import type { Schema } from "@bufbuild/protobuf";
-export interface CallOptions { onBehalfOf?: string; throwOnError?: boolean; timeoutMs?: number }
-export type RuntimeAdmits<R extends string> = R extends "^0.1.0" ? true : never;
+import type { Message } from "@bufbuild/protobuf";
+import type { GenMessage } from "@bufbuild/protobuf/codegenv2";
+
+export interface ProgressReport {
+  readonly percent: number | undefined;
+  readonly message: string;
+}
+export interface CallOptions {
+  readonly onBehalfOf?: string;
+  readonly timeoutMs?: number;
+  readonly metadata?: Readonly<Record<string, string>>;
+  readonly targetGroup?: string;
+  readonly idempotencyKey?: string;
+  readonly onProgress?: (report: ProgressReport) => void;
+  readonly throwOnError?: boolean;
+}
+
+export type AdmittedRanges = "^0.1.0";
+export type RuntimeAdmits<R extends string> = R extends AdmittedRanges ? true : never;
 export declare function requireRuntime(range: string): void;
 export declare function bytesFromBase64(text: string): Uint8Array;
+
 export interface DeclaredErrors<E> {
   decode(typeName: string, payload: Uint8Array): E | undefined;
-  encode(error: E): { typeName: string; payload: Uint8Array };
+  encode(error: E): { readonly typeName: string; readonly payload: Uint8Array };
 }
-export interface OpSpec<Req, Res, E> {
-  id: string; contentHash: string; requestType: string;
-  request: Schema<Req>; response: Schema<Res>; errors: DeclaredErrors<E>;
-  atLeastOnce?: boolean; keying?: "request" | "generated";
-  keyField?: { path: string; isEmpty: (request: Req) => boolean };
-  targetsGroup?: boolean; deprecated?: boolean;
+export interface KeyField<Req> {
+  readonly path: string;
+  readonly isEmpty: (request: Req) => boolean;
 }
-export interface Op<Req, Res, E, Shape extends string> { readonly spec: OpSpec<Req, Res, E>; readonly shape: Shape }
-export declare function unaryOp<Req, Res, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "unary">;
-export declare function broadcastOp<Req, Res, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "broadcast">;
-export declare function requestStreamOp<Req, Res, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "requestStream">;
-export declare function streamRequestOp<Req, Res, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "streamRequest">;
-export declare function channelOp<Req, Res, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "channel">;
-export type Outcome<R, E, O extends CallOptions> = O extends { throwOnError: true } ? R : { ok: true; value: R } | { ok: false; error: E };
-export type StartOutcome<R, E, O extends CallOptions> = Promise<Outcome<R, E, O>>;
-export type AttachOutcome<R, E, O extends CallOptions> = Outcome<R, E, O>;
-export interface Branches<R, E> { readonly r?: R; readonly e?: E }
-export interface Collected<R, E> { readonly r?: R; readonly e?: E }
-export interface ServerStream<R, E> extends AsyncIterable<R> { readonly e?: E }
-export interface ClientStream<I, R, E> { send(item: I): Promise<void>; readonly r?: R; readonly e?: E }
-export interface BidiStream<I, R, E> extends AsyncIterable<R> { send(item: I): Promise<void>; readonly e?: E }
+export interface OpSpec<Req extends Message, Res extends Message, E> {
+  readonly id: string;
+  readonly contentHash: string;
+  readonly requestType: string;
+  readonly request: GenMessage<Req>;
+  readonly response: GenMessage<Res>;
+  readonly errors: DeclaredErrors<E>;
+  readonly atLeastOnce?: boolean;
+  readonly keying?: "request" | "header" | "generated";
+  readonly keyField?: KeyField<Req>;
+  readonly targetsGroup?: boolean;
+  readonly deprecated?: boolean;
+}
+export type OpShape = "unary" | "broadcast" | "requestStream" | "streamRequest" | "channel";
+export interface Op<Req extends Message, Res extends Message, E, S extends OpShape> {
+  readonly spec: OpSpec<Req, Res, E>;
+  readonly shape: S;
+}
+export declare function unaryOp<Req extends Message, Res extends Message, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "unary">;
+export declare function broadcastOp<Req extends Message, Res extends Message, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "broadcast">;
+export declare function requestStreamOp<Req extends Message, Res extends Message, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "requestStream">;
+export declare function streamRequestOp<Req extends Message, Res extends Message, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "streamRequest">;
+export declare function channelOp<Req extends Message, Res extends Message, E>(spec: OpSpec<Req, Res, E>): Op<Req, Res, E, "channel">;
+
+export type Executed = "yes" | "no" | "unknown";
+export interface DeclaredFailure<E> {
+  readonly kind: "declared";
+  readonly error: E;
+  readonly message: string | undefined;
+  readonly retryable: boolean;
+  readonly executed: Executed;
+}
+export interface OstrelFailure {
+  readonly kind: "ostrel";
+  readonly code: string;
+  readonly executed: Executed;
+  readonly detail: string | undefined;
+}
+export type CallFailure<E> = DeclaredFailure<E> | OstrelFailure;
+export type Result<T, E> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly failure: CallFailure<E> };
+export type Outcome<R, E, O extends CallOptions> = O extends { readonly throwOnError: true } ? R : Result<R, E>;
+
+export interface CallSnapshot { readonly state: string }
+export interface CallHandle<R, E, O extends CallOptions> {
+  readonly callId: string;
+  result(): Promise<Outcome<R, E, O>>;
+  cancel(reason?: string): Promise<CallSnapshot>;
+  detach(): Promise<void>;
+}
+export type Attachment<R, E, O extends CallOptions> =
+  | { readonly running: true; readonly handle: CallHandle<R, E, O> }
+  | { readonly running: false; readonly outcome: Outcome<R, E, O> };
+export type StartOutcome<R, E, O extends CallOptions> = O extends { readonly throwOnError: true }
+  ? CallHandle<R, E, O>
+  : Result<CallHandle<R, E, O>, E>;
+export type AttachOutcome<R, E, O extends CallOptions> = O extends { readonly throwOnError: true }
+  ? Attachment<R, E, O>
+  : Result<Attachment<R, E, O>, E>;
+
+export type BranchResult<R, E> =
+  | { readonly responder: string; readonly ok: true; readonly value: R }
+  | { readonly responder: string; readonly ok: false; readonly failure: CallFailure<E> };
+export interface Branches<R, E> extends AsyncIterable<BranchResult<R, E>> {
+  readonly callId: string;
+}
+export interface Collected<R, E> {
+  readonly callId: string;
+  readonly branches: readonly BranchResult<R, E>[];
+  readonly decided: boolean;
+}
+export interface ServerStream<R, E> extends AsyncIterable<R> {
+  readonly callId: string;
+  cancel(reason?: string): Promise<void>;
+  result(): Promise<Result<void, E>>;
+}
+export interface ClientStream<I, R, E> {
+  readonly callId: string;
+  send(item: I): Promise<void>;
+  close(): Promise<void>;
+  cancel(reason?: string): Promise<void>;
+  result(): Promise<Result<R, E>>;
+}
+export interface BidiStream<I, R, E> extends AsyncIterable<R> {
+  readonly callId: string;
+  send(item: I): Promise<void>;
+  close(): Promise<void>;
+  cancel(reason?: string): Promise<void>;
+  result(): Promise<Result<void, E>>;
+}
+
 export declare class Ostrel {
-  call<Req, Res, E, O extends CallOptions>(op: Op<Req, Res, E, "unary">, request: Req, options?: O): Promise<Outcome<Res, E, O>>;
-  start<Req, Res, E, O extends CallOptions>(op: Op<Req, Res, E, "unary">, request: Req, options?: O): Promise<StartOutcome<Res, E, O>>;
-  attach<Req, Res, E, O extends CallOptions>(op: Op<Req, Res, E, "unary">, callId: string, options?: O): Promise<AttachOutcome<Res, E, O>>;
-  branches<Req, Res, E>(op: Op<Req, Res, E, "broadcast">, request: Req, options?: CallOptions): Promise<Branches<Res, E>>;
-  collect<Req, Res, E>(op: Op<Req, Res, E, "broadcast">, request: Req, options?: CallOptions): Promise<Collected<Res, E>>;
-  requestStream<Req, Res, E>(op: Op<Req, Res, E, "requestStream">, request: Req, options?: CallOptions): ServerStream<Res, E>;
-  streamRequest<Req, Res, E>(op: Op<Req, Res, E, "streamRequest">, options?: CallOptions, first?: Req): ClientStream<Req, Res, E>;
-  channel<Req, Res, E>(op: Op<Req, Res, E, "channel">, options?: CallOptions, first?: Req): BidiStream<Req, Res, E>;
+  call<Req extends Message, Res extends Message, E, O extends CallOptions = CallOptions>(op: Op<Req, Res, E, "unary">, request: Req, options?: O): Promise<Outcome<Res, E, O>>;
+  start<Req extends Message, Res extends Message, E, O extends CallOptions = CallOptions>(op: Op<Req, Res, E, "unary">, request: Req, options?: O): Promise<StartOutcome<Res, E, O>>;
+  attach<Req extends Message, Res extends Message, E, O extends CallOptions = CallOptions>(op: Op<Req, Res, E, "unary">, callId: string, options?: O): Promise<AttachOutcome<Res, E, O>>;
+  branches<Req extends Message, Res extends Message, E>(op: Op<Req, Res, E, "broadcast">, request: Req, options?: CallOptions): Promise<Branches<Res, E>>;
+  collect<Req extends Message, Res extends Message, E>(op: Op<Req, Res, E, "broadcast">, request: Req, options?: CallOptions): Promise<Collected<Res, E>>;
+  requestStream<Req extends Message, Res extends Message, E>(op: Op<Req, Res, E, "requestStream">, request: Req, options?: CallOptions): ServerStream<Res, E>;
+  streamRequest<Req extends Message, Res extends Message, E>(op: Op<Req, Res, E, "streamRequest">, options?: CallOptions, first?: Req): ClientStream<Req, Res, E>;
+  channel<Req extends Message, Res extends Message, E>(op: Op<Req, Res, E, "channel">, options?: CallOptions, first?: Req): BidiStream<Req, Res, E>;
 }
-export interface Ctx { readonly callId: string }
+
+export interface Ctx {
+  readonly callId: string;
+}
 export interface Incoming<T> extends AsyncIterable<T> {}
-export interface Sender<T> { send(item: T): Promise<void> }
-export interface Handlers { readonly h: true }
-export interface Handler<S extends string> { readonly s: S }
-export declare function handlers(contentHash: string, descriptorSet: Uint8Array, entries: readonly Handler<string>[]): Handlers;
-export declare function unaryHandler<Req, Res, E>(op: Op<Req, Res, E, "unary" | "broadcast">, run: (ctx: Ctx, request: Req) => Promise<Res>): Handler<"unary">;
-export declare function requestStreamHandler<Req, Res, E>(op: Op<Req, Res, E, "requestStream">, run: (ctx: Ctx, request: Req, out: Sender<Res>) => Promise<void>): Handler<"rs">;
-export declare function streamRequestHandler<Req, Res, E>(op: Op<Req, Res, E, "streamRequest">, run: (ctx: Ctx, items: Incoming<Req>) => Promise<Res>): Handler<"sr">;
-export declare function channelHandler<Req, Res, E>(op: Op<Req, Res, E, "channel">, run: (ctx: Ctx, items: Incoming<Req>, out: Sender<Res>) => Promise<void>): Handler<"ch">;
+export interface Sender<T> {
+  send(item: T): Promise<void>;
+}
+export interface Declared<E> {
+  readonly declared: E;
+  readonly message: string | undefined;
+  readonly retryable: boolean;
+}
+export declare function declared<E>(error: E, options?: { readonly message?: string; readonly retryable?: boolean }): Declared<E>;
+
+declare const handlersBrand: unique symbol;
+export interface Handlers {
+  readonly [handlersBrand]: true;
+}
+declare const entryBrand: unique symbol;
+export interface HandlerEntry<S extends OpShape> {
+  readonly [entryBrand]: S;
+}
+export declare function handlers(contentHash: string, descriptorSet: Uint8Array, entries: readonly HandlerEntry<OpShape>[]): Handlers;
+export declare function unaryHandler<Req extends Message, Res extends Message, E>(op: Op<Req, Res, E, "unary" | "broadcast">, run: (ctx: Ctx, request: Req) => Promise<Res | Declared<E>>): HandlerEntry<"unary">;
+export declare function requestStreamHandler<Req extends Message, Res extends Message, E>(op: Op<Req, Res, E, "requestStream">, run: (ctx: Ctx, request: Req, out: Sender<Res>) => Promise<void | Declared<E>>): HandlerEntry<"requestStream">;
+export declare function streamRequestHandler<Req extends Message, Res extends Message, E>(op: Op<Req, Res, E, "streamRequest">, run: (ctx: Ctx, items: Incoming<Req>) => Promise<Res | Declared<E>>): HandlerEntry<"streamRequest">;
+export declare function channelHandler<Req extends Message, Res extends Message, E>(op: Op<Req, Res, E, "channel">, run: (ctx: Ctx, items: Incoming<Req>, out: Sender<Res>) => Promise<void | Declared<E>>): HandlerEntry<"channel">;
 ```
 
 ## Consequences
 
-The runtime's types decide what a caller sees; the stub adds only the contract's types. `RuntimeAdmits` is cheap to implement for a runtime whose version is a literal type and costs the SDK a build step that writes it; if that proves unreasonable, the import-time check alone stands. The stub is not formatted by prettier and is excluded from the SDK's lint, as generated code.
+The runtime's types decide what a caller sees; the stub adds only the contract's types. `RuntimeAdmits` is cheap to implement for a runtime whose version is a literal type and costs the SDK a build step that writes it. The stub is not formatted by prettier and is excluded from the SDK's lint, as generated code.

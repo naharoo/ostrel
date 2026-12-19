@@ -52,3 +52,22 @@ fn a_field_is_named_in_lower_camel_case_as_protobuf_es_names_it() {
     assert_eq!(field_name("sku"), "sku");
     assert_eq!(field_name("entry"), "entry");
 }
+
+#[test]
+fn a_field_is_named_as_protobuf_es_names_its_property() {
+    for (field, property) in [
+        ("orderID", "orderID"),
+        ("v2key", "v2key"),
+        ("foo_2bar", "foo2bar"),
+        ("foo__bar", "fooBar"),
+        ("order_id", "orderId"),
+        ("constructor", "constructor$"),
+        ("toString", "toString$"),
+        ("toJSON", "toJSON$"),
+        ("valueOf", "valueOf$"),
+        ("to_json", "toJson"),
+        ("class", "class"),
+    ] {
+        assert_eq!(field_name(field), property, "{field}");
+    }
+}

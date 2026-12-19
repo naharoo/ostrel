@@ -5,20 +5,30 @@ use heck::{ToShoutySnakeCase as _, ToSnakeCase as _, ToUpperCamelCase as _};
 
 use crate::keywords::is_python_keyword;
 
-fn stem_of(proto_file: &str) -> &str {
-    let name = proto_file.rsplit('/').next().unwrap_or(proto_file);
-    name.strip_suffix(".proto").unwrap_or(name)
+/// The path of a proto file without its suffix, as the official generator makes a module name of it: a
+/// dash in a name becomes an underscore.
+fn module_path_of(proto_file: &str) -> String {
+    proto_file
+        .strip_suffix(".proto")
+        .unwrap_or(proto_file)
+        .replace('-', "_")
 }
 
-/// The dotted module the official generator writes for a proto file, under the package the stub imports
-/// the messages from.
-pub(super) fn message_module(package: &str, proto_file: &str) -> String {
-    format!("{package}.{}_pb2", stem_of(proto_file))
+/// The dotted module the official generator writes for a proto file: its path with `_pb2`, under `prefix`
+/// where the modules are imported from a package of their own.
+pub(super) fn message_module(prefix: &str, proto_file: &str) -> String {
+    let module = format!("{}_pb2", module_path_of(proto_file)).replace('/', ".");
+    if prefix.is_empty() {
+        module
+    } else {
+        format!("{prefix}.{module}")
+    }
 }
 
-/// The package and the module name of `message_module`, as `from <package> import <module>` takes them.
-pub(super) fn message_import(package: &str, proto_file: &str) -> (String, String) {
-    let module = message_module(package, proto_file);
+/// The package and the module name of `message_module`, as `from <package> import <module>` takes them; the
+/// package is empty for a module at the top level.
+pub(super) fn message_import(prefix: &str, proto_file: &str) -> (String, String) {
+    let module = message_module(prefix, proto_file);
     module
         .rsplit_once('.')
         .map_or((String::new(), module.clone()), |(parent, name)| {
@@ -26,13 +36,14 @@ pub(super) fn message_import(package: &str, proto_file: &str) -> (String, String
         })
 }
 
-/// Where the stub is written: in the directory of the message package, named for the first proto file.
-pub(super) fn stub_path(package: &str, proto_file: &str) -> String {
-    format!(
-        "{}/{}_ostrel.py",
-        package.replace('.', "/"),
-        stem_of(proto_file)
-    )
+/// Where the stub is written: beside the module of the first proto file, named for it.
+pub(super) fn stub_path(prefix: &str, proto_file: &str) -> String {
+    let path = format!("{}_ostrel.py", module_path_of(proto_file));
+    if prefix.is_empty() {
+        path
+    } else {
+        format!("{}/{path}", prefix.replace('.', "/"))
+    }
 }
 
 /// The name the official generator gives a nested message, reached through the messages around it.

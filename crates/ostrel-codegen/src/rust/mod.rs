@@ -13,9 +13,10 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use crate::contract::{Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service};
 use crate::parameters::{MessagesPath, RustStubParameters};
 
-pub use crate::generated::GeneratedFile;
+use crate::generated::{GeneratedFile, REQUIRED_RUNTIME};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RustStubError {
     #[error("`{first}` and `{second}` both generate the Rust item `{name}`")]
     ClashingItems {
@@ -40,10 +41,6 @@ pub enum RustStubError {
 
 /// The widest line the emitter writes before it wraps, as `rustfmt` counts it.
 const WIDTH: usize = 100;
-
-/// The versions of the runtime a stub is generated for: this release and every later one that cannot
-/// change the gateway protocol, which semver's caret already means.
-const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 
 /// The method of a handler trait that turns an implementor into the handlers `Client::serve` runs, which no
 /// op may be named like.
@@ -150,7 +147,7 @@ pub fn generate(
     contract: &Contract,
     parameters: &RustStubParameters,
 ) -> Result<Vec<GeneratedFile>, RustStubError> {
-    check_names(contract)?;
+    check_names(contract, parameters.messages_path())?;
     Ok(vec![
         GeneratedFile::new(
             stub_file(contract),
@@ -162,11 +159,12 @@ pub fn generate(
 
 /// The stub of `contract` with its canonical descriptor set in the same text, for a build script that
 /// appends it to the module `prost` wrote for the package's messages.
-pub fn generate_inline(
+#[cfg(feature = "prost-build")]
+pub(crate) fn generate_inline(
     contract: &Contract,
     messages: &MessagesPath,
 ) -> Result<String, RustStubError> {
-    check_names(contract)?;
+    check_names(contract, messages)?;
     Ok(stub_source_with(contract, messages, Placement::Inline))
 }
 
@@ -178,9 +176,18 @@ fn descriptor_file(contract: &Contract) -> String {
     format!("{}.ostrel.descriptor.rs", contract.package())
 }
 
-/// Refuses a contract whose names the Rust mapping cannot keep apart, before a line is written.
-fn check_names(contract: &Contract) -> Result<(), RustStubError> {
+/// Refuses a contract whose names the Rust mapping cannot keep apart, before a line is written. Where
+/// the messages are in the module of the stub, the types of the contract are among the items it holds.
+fn check_names(contract: &Contract, messages: &MessagesPath) -> Result<(), RustStubError> {
     let mut items: Vec<(String, String)> = Vec::new();
+    if messages.is_this_module() {
+        for source in contract.sources() {
+            for name in source.top_level_types() {
+                let element = format!("{}.{name}", contract.package());
+                claim(&mut items, names::upper_camel(name), element)?;
+            }
+        }
+    }
     for service in contract.services() {
         let element = format!("{}.{}", contract.package(), service.name());
         for name in [
@@ -305,17 +312,15 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Placement {
     OwnFile,
+    #[cfg(feature = "prost-build")]
     Inline,
 }
 
 fn stub_source_with(contract: &Contract, messages: &MessagesPath, placement: Placement) -> String {
     let descriptor = match placement {
         Placement::OwnFile => vec![format!("include!({:?});", descriptor_file(contract))],
-        Placement::Inline => descriptor_source(contract)
-            .lines()
-            .skip(DESCRIPTOR_COMMENT_LINES)
-            .map(str::to_owned)
-            .collect(),
+        #[cfg(feature = "prost-build")]
+        Placement::Inline => descriptor_body(contract),
     };
     let mut blocks = vec![
         header(contract, placement),
@@ -397,9 +402,6 @@ fn header(contract: &Contract, placement: Placement) -> Vec<String> {
     }
     lines
 }
-
-/// The lines a descriptor set's file opens with, which the stub's own header and hash already say.
-const DESCRIPTOR_COMMENT_LINES: usize = 3;
 
 fn imports(contract: &Contract) -> Vec<String> {
     let mut lines: Vec<String> = STD_IMPORTS
@@ -2244,6 +2246,16 @@ fn descriptor_source(contract: &Contract) -> String {
         ),
         format!("// {}", contract.descriptor_set().content_hash()),
         String::new(),
+    ];
+    lines.extend(descriptor_body(contract));
+    let mut source = lines.join("\n");
+    source.push('\n');
+    source
+}
+
+/// The declaration of the descriptor set, which the stub's own header and hash introduce when it holds it.
+fn descriptor_body(contract: &Contract) -> Vec<String> {
+    let mut lines = vec![
         format!(
             "/// The canonical descriptor set of the contract `{}` this stub was generated from, which",
             contract.package()
@@ -2261,9 +2273,7 @@ fn descriptor_source(contract: &Contract) -> String {
         };
         lines.push(format!("    {}{end}", Escaped(chunk)));
     }
-    let mut source = lines.join("\n");
-    source.push('\n');
-    source
+    lines
 }
 
 /// How many bytes of the descriptor set one line of the stub carries.
@@ -2405,12 +2415,18 @@ fn variant_of_name(full_name: &str) -> String {
     names::upper_camel(full_name.rsplit('.').next().unwrap_or(full_name))
 }
 
-/// The Rust path of a message type, through the modules `prost-build` nests it in.
+/// The Rust path of a message type, through the modules `prost-build` nests it in. In the module the
+/// messages are in, a path starts at the first of them.
 fn type_path(messages: &MessagesPath, message: &MessageType) -> String {
-    let mut path = messages.as_str().to_owned();
+    let mut path = String::new();
+    if !messages.is_this_module() {
+        path.push_str(messages.as_str());
+    }
     let innermost = message.nesting().len();
     for (position, part) in message.nesting().iter().enumerate() {
-        path.push_str("::");
+        if !path.is_empty() {
+            path.push_str("::");
+        }
         if position + 1 == innermost {
             path.push_str(&names::upper_camel(part));
         } else {

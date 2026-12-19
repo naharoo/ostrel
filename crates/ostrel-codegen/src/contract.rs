@@ -70,6 +70,7 @@ pub struct Op {
 
 /// The five shapes a stub gives an op: how its caller starts it and how its responder serves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Shape {
     /// One request, one response.
     Unary,
@@ -114,6 +115,7 @@ pub struct KeyFieldLeaf {
 
 /// The kinds of field an idempotency key may be held in, each empty in its own way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScalarKind {
     Text,
     Bytes,
@@ -121,6 +123,7 @@ pub enum ScalarKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ContractError {
     #[error("the request names no file to generate")]
     NothingToGenerate,
@@ -189,6 +192,7 @@ pub enum ContractError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum KeyFieldError {
     #[error("it is empty")]
     Empty,
@@ -267,20 +271,20 @@ impl SourceFile {
     }
 
     /// The `java_package` option, which is none where the file sets none or sets it empty.
-    pub fn java_package(&self) -> Option<&str> {
+    pub(crate) fn java_package(&self) -> Option<&str> {
         self.java_package.as_deref()
     }
 
-    pub fn java_outer_classname(&self) -> Option<&str> {
+    pub(crate) fn java_outer_classname(&self) -> Option<&str> {
         self.java_outer_classname.as_deref()
     }
 
-    pub fn java_multiple_files(&self) -> bool {
+    pub(crate) fn java_multiple_files(&self) -> bool {
         self.java_multiple_files
     }
 
     /// The names of the file's messages, enums and services, in that order.
-    pub fn top_level_names(&self) -> &[String] {
+    pub(crate) fn top_level_names(&self) -> &[String] {
         &self.top_level_names
     }
 
@@ -297,7 +301,7 @@ impl SourceFile {
     }
 
     /// The names of the file's messages then its enums: the types protoc writes a class for.
-    pub fn top_level_types(&self) -> &[String] {
+    pub(crate) fn top_level_types(&self) -> &[String] {
         self.top_level_names
             .get(..self.type_count)
             .unwrap_or_default()

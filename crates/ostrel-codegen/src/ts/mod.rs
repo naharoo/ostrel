@@ -13,21 +13,18 @@ use crate::base64;
 use crate::contract::{
     Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service, Shape,
 };
-pub use crate::generated::GeneratedFile;
+use crate::generated::{GeneratedFile, REQUIRED_RUNTIME};
 use crate::keywords::{TYPESCRIPT_KEYWORDS, TYPESCRIPT_MEMBERS};
 use crate::naming::{NameError, Scope, check_variants};
 use crate::parameters::{Language, TsImportExtension, TsStubParameters};
 use crate::source::Source;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum TsStubError {
     #[error(transparent)]
     Name(#[from] NameError),
 }
-
-/// The versions of the runtime a stub is generated for: this release and every later one that cannot
-/// change the gateway protocol, which semver's caret already means.
-const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 
 /// What a module of a stub declares besides what it generates per service, and the globals the generated
 /// code names unqualified, which a declaration of the same name would shadow.
@@ -431,6 +428,8 @@ fn op_declaration(service: &Service, op: &Op, messages: &Messages, source: &mut 
                 } else if op.key_field().is_some() {
                     source.line("keying: \"request\",");
                 }
+            } else if op.takes_key_from_header() {
+                source.line("keying: \"header\",");
             }
             if let Some((key, terms)) = op
                 .key_field()
@@ -688,18 +687,19 @@ fn handler(service: &Service, messages: &Messages, source: &mut Source) {
                 let request = messages.type_of(op.request_type());
                 let response = messages.type_of(op.response_type());
                 let name = names::method_name(op.method());
+                let declared = format!("sdk.Declared<{}>", error_of(service, op));
                 source.line(match op.shape() {
                     Shape::Unary | Shape::Broadcast => format!(
-                        "{name}(ctx: sdk.Ctx, request: {request}): Promise<{response}>;"
+                        "{name}(ctx: sdk.Ctx, request: {request}): Promise<{response} | {declared}>;"
                     ),
                     Shape::RequestStream => format!(
-                        "{name}(ctx: sdk.Ctx, request: {request}, out: sdk.Sender<{response}>): Promise<void>;"
+                        "{name}(ctx: sdk.Ctx, request: {request}, out: sdk.Sender<{response}>): Promise<void | {declared}>;"
                     ),
                     Shape::StreamRequest => format!(
-                        "{name}(ctx: sdk.Ctx, items: sdk.Incoming<{request}>): Promise<{response}>;"
+                        "{name}(ctx: sdk.Ctx, items: sdk.Incoming<{request}>): Promise<{response} | {declared}>;"
                     ),
                     Shape::Channel => format!(
-                        "{name}(ctx: sdk.Ctx, items: sdk.Incoming<{request}>, out: sdk.Sender<{response}>): Promise<void>;"
+                        "{name}(ctx: sdk.Ctx, items: sdk.Incoming<{request}>, out: sdk.Sender<{response}>): Promise<void | {declared}>;"
                     ),
                 });
             }

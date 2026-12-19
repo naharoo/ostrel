@@ -1,12 +1,10 @@
 use std::fs;
 
-use prost::Message as _;
 use prost_build::{Comments, Service as ProstService};
 use prost_types::{FileDescriptorSet, ServiceOptions};
 
 use super::*;
 use crate::contract::Contract;
-use crate::parameters::MessagesPath;
 use crate::request::Request;
 use crate::rust;
 use crate::test_support::{ORDERS_FILE, ORDERS_HEADER, descriptor_set_of, orders_descriptor_set};
@@ -38,15 +36,35 @@ fn appended(generator: &mut StubServiceGenerator, package: &str, buf: &str) -> S
     buf
 }
 
+/// What the plugin writes for the contract, with its `include!` of the descriptor set's file replaced by
+/// that file's declaration: the stub a build script appends to the module of the package.
 fn expected_stub(messages: &str) -> String {
     let request = Request::of(
         vec![ORDERS_FILE.to_owned()],
-        String::new(),
+        format!("lang=rust,rust_messages_path={messages}"),
         &orders_descriptor_set(ORDERS),
     );
     let contract = Contract::of_request(&request).expect("the contract reads");
-    let messages: MessagesPath = messages.parse().expect("a messages path");
-    rust::generate_inline(&contract, &messages).expect("the contract generates")
+    let parameters = format!("lang=rust,rust_messages_path={messages}")
+        .parse()
+        .expect("the parameters parse");
+    let files = rust::generate(&contract, &parameters).expect("the contract generates");
+    let [stub, descriptor] = files.as_slice() else {
+        panic!("the plugin writes a stub and a descriptor file");
+    };
+    let declaration: Vec<&str> = descriptor.content().lines().skip(3).collect();
+    let mut lines: Vec<String> = Vec::new();
+    for line in stub.content().lines() {
+        if line.starts_with("// Include it in a module of its own") {
+            continue;
+        }
+        if line.starts_with("include!(") {
+            lines.extend(declaration.iter().map(|line| (*line).to_owned()));
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    lines.join("\n") + "\n"
 }
 
 #[test]
@@ -145,6 +163,76 @@ fn a_package_without_an_op_is_left_alone() {
     assert_eq!(
         appended(&mut generator, "acme.types.v1", "// kept\n"),
         "// kept\n"
+    );
+}
+
+fn two_packages_in_one_build() -> Vec<u8> {
+    descriptor_set_of(&[
+        (ORDERS_FILE, &format!("{ORDERS_HEADER}{ORDERS}")),
+        (TYPES_FILE, TYPES),
+    ])
+}
+
+fn hash_declared_by(stub: &str) -> &str {
+    let line = stub
+        .lines()
+        .find(|line| line.starts_with("pub const CONTENT_HASH: &str = "))
+        .expect("the stub declares its content hash");
+    line.trim_start_matches("pub const CONTENT_HASH: &str = \"")
+        .trim_end_matches("\";")
+}
+
+#[test]
+fn the_content_hash_of_a_stub_is_the_one_the_plugin_and_the_registry_know_when_the_build_compiles_other_packages_too()
+ {
+    let plugin_shaped = Request::of(
+        vec![ORDERS_FILE.to_owned()],
+        String::new(),
+        &orders_descriptor_set(ORDERS),
+    );
+    let known = Contract::of_request(&plugin_shaped).expect("the contract reads");
+
+    let written = appended(
+        &mut generator_of(two_packages_in_one_build(), "self"),
+        PACKAGE,
+        "",
+    );
+
+    assert_eq!(
+        hash_declared_by(&written),
+        known.descriptor_set().content_hash().as_str()
+    );
+}
+
+#[test]
+fn a_stub_is_the_same_text_whether_or_not_the_build_compiles_other_packages() {
+    let alone = appended(&mut orders_generator("self"), PACKAGE, "");
+
+    let among_others = appended(
+        &mut generator_of(two_packages_in_one_build(), "self"),
+        PACKAGE,
+        "",
+    );
+
+    assert_eq!(among_others, alone);
+}
+
+#[test]
+fn a_message_named_like_an_item_of_the_stub_is_a_compile_error_where_the_messages_share_its_module()
+{
+    let mut generator = generator_of(
+        orders_descriptor_set(
+            "message Call {}\nmessage M {}\nservice Orders {\n  rpc Create(M) returns (M);\n}\n",
+        ),
+        "self",
+    );
+
+    let written = appended(&mut generator, PACKAGE, "");
+
+    assert_eq!(
+        written,
+        "compile_error!(\"`acme.orders.v1.Call` generates the Rust item `Call`, which every \
+         stub of this plugin already uses\");\n"
     );
 }
 
