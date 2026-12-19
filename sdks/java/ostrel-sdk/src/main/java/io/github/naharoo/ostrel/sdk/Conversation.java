@@ -2,16 +2,20 @@ package io.github.naharoo.ostrel.sdk;
 
 import io.github.naharoo.ostrel.sdk.wire.InvokeServerFrame;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 /** One {@code Invoke} or {@code Attach} stream as its caller reads it. */
 final class Conversation {
-  private final Inbound<InvokeServerFrame> frames;
+  private final Supplier<CompletableFuture<StreamEvent<InvokeServerFrame>>> frames;
   private final Runnable detach;
   private final Runnable close;
   private final Generation generation;
 
   Conversation(
-      Inbound<InvokeServerFrame> frames, Runnable detach, Runnable close, Generation generation) {
+      Supplier<CompletableFuture<StreamEvent<InvokeServerFrame>>> frames,
+      Runnable detach,
+      Runnable close,
+      Generation generation) {
     this.frames = frames;
     this.detach = detach;
     this.close = close;
@@ -20,7 +24,7 @@ final class Conversation {
 
   /** The next frame of the stream, or its end. */
   CompletableFuture<StreamEvent<InvokeServerFrame>> next() {
-    return frames.next();
+    return frames.get();
   }
 
   /** The connection the stream runs on. */

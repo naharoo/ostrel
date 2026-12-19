@@ -97,7 +97,7 @@ final class GrpcRpcs implements AutoCloseable {
         InvokeClientFrame.newBuilder().setHeader(header).build(),
         opened ->
             new Conversation(
-                opened.inbound,
+                opened.inbound::next,
                 () -> {
                   opened.call.sendMessage(
                       InvokeClientFrame.newBuilder()
@@ -120,7 +120,7 @@ final class GrpcRpcs implements AutoCloseable {
         AttachClientFrame.newBuilder().setHeader(header).build(),
         opened ->
             new Conversation(
-                opened.inbound,
+                opened.inbound::next,
                 () -> {
                   opened.call.sendMessage(
                       AttachClientFrame.newBuilder()

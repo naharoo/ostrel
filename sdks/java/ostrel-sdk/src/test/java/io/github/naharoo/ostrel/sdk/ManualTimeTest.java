@@ -161,4 +161,33 @@ class ManualTimeTest {
     sleeper.join(Duration.ofSeconds(30));
     assertEquals(1, clock.asleep(SLEEP));
   }
+
+  @Test
+  void aWaitThatHasNotBeenWokenIsPendingAtTheMomentItWasSetForAndNoWaitWokenIs() {
+    ManualTime clock = ManualTime.startingAt(WALL);
+    Moment tenSeconds = Moment.afterStart(Duration.ofSeconds(10));
+    Moment fourSeconds = Moment.afterStart(Duration.ofSeconds(4));
+
+    clock.sleepUntil(SLEEP, tenSeconds);
+    clock.sleepUntil(SLEEP, fourSeconds);
+    clock.sleepUntil(OTHER, tenSeconds);
+
+    assertEquals(java.util.List.of(fourSeconds, tenSeconds), clock.pending(SLEEP));
+    clock.advance(Duration.ofSeconds(4));
+    assertEquals(java.util.List.of(tenSeconds), clock.pending(SLEEP));
+    assertEquals(java.util.List.of(tenSeconds), clock.pending(OTHER));
+    clock.advance(Duration.ofSeconds(6));
+    assertEquals(java.util.List.of(), clock.pending(SLEEP));
+  }
+
+  @Test
+  void aWaitCancelledIsNoLongerPending() {
+    ManualTime clock = ManualTime.startingAt(WALL);
+    CompletableFuture<Void> sleep =
+        clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(10)));
+
+    sleep.cancel(false);
+
+    assertEquals(java.util.List.of(), clock.pending(SLEEP));
+  }
 }

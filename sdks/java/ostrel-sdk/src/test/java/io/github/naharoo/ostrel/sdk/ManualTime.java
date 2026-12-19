@@ -96,6 +96,19 @@ final class ManualTime implements Time.Source {
     return (int) sleepers.stream().filter(sleeper -> sleeper.named.equals(wait)).count();
   }
 
+  /**
+   * The moments the waits named {@code wait} that have not yet been woken are set for, earliest
+   * first. A test that asserts a timer has not fired reads this first, so that "not yet" is proved
+   * against the moment the timer was set for and not against a timer that was never set.
+   */
+  synchronized List<Moment> pending(Wait wait) {
+    return sleepers.stream()
+        .filter(sleeper -> sleeper.named.equals(wait))
+        .map(Sleeper::moment)
+        .sorted()
+        .toList();
+  }
+
   synchronized int started(Wait wait) {
     return started.getOrDefault(wait, 0);
   }
