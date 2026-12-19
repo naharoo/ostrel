@@ -290,10 +290,12 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// The seat of this node the call's attempt may be claimed for as it is dispatched to `group`, with room
-    /// for it: only a unicast call is, and only where a seat that serves its op in that group can take it.
+    /// for it: only a unicast call is, and only where a seat that serves its op in that group can take it. A
+    /// waiting call is not: the combined step claims only an admitted call, and would hold a seat's credit for a
+    /// step bound to degrade.
     fn local_step(&self, call: &DispatchableCall, group: &GroupName) -> Option<LocalStep> {
         let local = self.local?;
-        if !matches!(call.plan(), DispatchPlan::Unicast) {
+        if !matches!(call.plan(), DispatchPlan::Unicast) || call.is_waiting() {
             return None;
         }
         local.step_for(call.op(), group, self.node)

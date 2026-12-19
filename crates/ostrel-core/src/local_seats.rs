@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 
 use ostrel_backend::types::{Invocation, SessionId};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId};
@@ -34,6 +35,10 @@ struct CreditState {
     seated: u32,
     /// The responder takes no more invocations: a credit given back is not taken again.
     stopped: bool,
+    /// A seat gave a credit back since the registration last claimed for one: the combined step it was taken for
+    /// queued the call, or failed, and the wake of a queued call may have found the credit held meanwhile.
+    given_back: bool,
+    claimer: Option<Waker>,
 }
 
 impl UnpromisedCredits {
@@ -106,9 +111,25 @@ impl UnpromisedCredits {
     fn seat_gave_back(&self) {
         let mut state = self.state();
         state.seated = state.seated.saturating_sub(1);
-        if !state.stopped {
-            state.unpromised = state.unpromised.saturating_add(1);
+        if state.stopped {
+            return;
         }
+        state.unpromised = state.unpromised.saturating_add(1);
+        state.given_back = true;
+        if let Some(claimer) = state.claimer.take() {
+            claimer.wake();
+        }
+    }
+
+    /// Ready once a seat gave a credit back since the last time it was, which the registration answers with a
+    /// claim: the call the seat's step queued may otherwise wait for the claim tick.
+    pub fn poll_given_back(&self, context: &mut Context<'_>) -> Poll<()> {
+        let mut state = self.state();
+        if std::mem::take(&mut state.given_back) {
+            return Poll::Ready(());
+        }
+        state.claimer = Some(context.waker().clone());
+        Poll::Pending
     }
 
     fn state(&self) -> MutexGuard<'_, CreditState> {

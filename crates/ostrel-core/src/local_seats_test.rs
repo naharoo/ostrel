@@ -1,4 +1,5 @@
 use std::num::NonZeroU64;
+use std::task::{Context, Waker};
 
 use bytes::Bytes;
 use ostrel_backend::types::{Invocation, RevisionNumber, SessionId, SpanId, Ts};
@@ -405,4 +406,43 @@ async fn a_credit_given_back_once_the_credits_stopped_is_not_taken_again() {
 
     assert_eq!(credits.get(), 0);
     assert!(seats.reserve(&op(CREATE), &group("eu")).is_none());
+}
+
+fn given_back(credits: &UnpromisedCredits) -> bool {
+    let mut context = Context::from_waker(Waker::noop());
+    credits.poll_given_back(&mut context).is_ready()
+}
+
+#[tokio::test]
+async fn a_credit_a_reservation_gives_back_is_told_once_and_a_spent_one_never() {
+    let seats = LocalSeats::new();
+    let (sender, _deliveries) = mpsc::channel(4);
+    let credits = UnpromisedCredits::granted(2);
+    let _enrolment = seats.enrol(terms_granted(RegId::generate(), &credits), sender);
+    assert!(!given_back(&credits));
+
+    seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the seat has room and a credit")
+        .deliver(invocation(CallId::generate()))
+        .expect("the Session reads its deliveries");
+    assert!(!given_back(&credits), "a delivery spent its credit");
+
+    drop(seats.reserve(&op(CREATE), &group("eu")));
+    assert!(given_back(&credits));
+    assert!(!given_back(&credits), "told once");
+}
+
+#[tokio::test]
+async fn a_credit_given_back_once_the_credits_stopped_is_not_told() {
+    let seats = LocalSeats::new();
+    let (sender, _deliveries) = mpsc::channel(4);
+    let credits = UnpromisedCredits::granted(1);
+    let _enrolment = seats.enrol(terms_granted(RegId::generate(), &credits), sender);
+    let reserved = seats.reserve(&op(CREATE), &group("eu"));
+
+    credits.stop();
+    drop(reserved);
+
+    assert!(!given_back(&credits));
 }

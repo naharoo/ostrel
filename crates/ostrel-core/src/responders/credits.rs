@@ -270,9 +270,9 @@ impl SessionRegistrations {
             .is_some_and(QueueWatch::is_open)
     }
 
-    /// The registration a call was queued for, which then claims at once instead of at the poll interval. The
-    /// registrations are looked at in turn, starting after the one woken last. It stays pending while no call was
-    /// queued. Dropping it loses nothing: a call queued meanwhile is read by the next.
+    /// The registration a call was queued for, or whose seat gave a credit back, which then claims at once instead
+    /// of at the poll interval. The registrations are looked at in turn, starting after the one woken last. It
+    /// stays pending while neither happened. Dropping it loses nothing: what happened meanwhile is read by the next.
     pub async fn next_wake(&mut self) -> RegId {
         std::future::poll_fn(|context| {
             let last = self.last_woken;
@@ -719,15 +719,17 @@ impl HeldRegistration {
     }
 }
 
-/// The first of the registrations, in the order given, that has a call queued for it.
+/// The first of the registrations, in the order given, that has a call queued for it or a credit its seat gave back.
 fn first_woken<'a>(
     registrations: impl Iterator<Item = (&'a RegId, &'a mut HeldRegistration)>,
     context: &mut std::task::Context<'_>,
 ) -> Option<RegId> {
     for (reg_id, held) in registrations {
-        if let Some(queues) = held.queues.as_mut()
-            && queues.poll_enqueued(context).is_ready()
-        {
+        let enqueued = held
+            .queues
+            .as_mut()
+            .is_some_and(|queues| queues.poll_enqueued(context).is_ready());
+        if enqueued || held.credits.poll_given_back(context).is_ready() {
             return Some(*reg_id);
         }
     }
