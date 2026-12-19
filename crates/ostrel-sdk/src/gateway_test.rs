@@ -613,8 +613,7 @@ async fn a_request_never_written_twice_is_submitted_twice_and_fails_with_the_sec
 
     assert_eq!(
         failed,
-        Some(RpcFailed::Refused {
-            code: RpcCode::Unavailable,
+        Some(RpcFailed::Unwritten {
             message: "the fresh connection could not be made".to_owned()
         })
     );
@@ -622,6 +621,28 @@ async fn a_request_never_written_twice_is_submitted_twice_and_fails_with_the_sec
         fake.headers().len(),
         2,
         "a request is submitted again once, never twice"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_never_written_and_then_cut_on_its_fresh_connection_may_have_been_written() {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverWrittenSaying("the shared connection could not be made"),
+        Answer::Refused(Code::Unavailable, "the node answered this status"),
+    ]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&Arc::new(Mutex::new(0))));
+
+    let failed = gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await
+        .err();
+
+    assert_eq!(
+        failed,
+        Some(RpcFailed::Refused {
+            code: RpcCode::Unavailable,
+            message: "the node answered this status".to_owned()
+        })
     );
 }
 
