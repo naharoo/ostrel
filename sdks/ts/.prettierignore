@@ -2,3 +2,4 @@ node_modules
 dist
 coverage
 package-lock.json
+packages/sdk/src/wire/gen
