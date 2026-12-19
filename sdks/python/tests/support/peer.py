@@ -135,6 +135,21 @@ class PeerStream:
         self._connection._h2.send_headers(self._id, fields, end_stream=True)
         self._connection._flush()
 
+    def answer_in_one_write(self, payload: bytes, status: int, message: str = "") -> None:
+        """Sends the headers, one message and the trailers in a single write, so that a client
+        reads all three at once."""
+        self._responded = True
+        h2_connection = self._connection._h2
+        h2_connection.send_headers(
+            self._id, [(":status", "200"), ("content-type", "application/grpc")]
+        )
+        h2_connection.send_data(self._id, framed(payload))
+        fields = [("grpc-status", str(status))]
+        if message:
+            fields.append(("grpc-message", message))
+        h2_connection.send_headers(self._id, fields, end_stream=True)
+        self._connection._flush()
+
     def end_without_status(self) -> None:
         """Ends the response with no trailers at all."""
         self.respond()
