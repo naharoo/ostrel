@@ -51,6 +51,7 @@ export class FakeWire implements SessionWire {
 
   cancel(): void {
     this.cancelled = true;
+    this.close(closure({ remoteReset: false, resetCode: 8 }));
   }
 
   /** The node sends bytes. */

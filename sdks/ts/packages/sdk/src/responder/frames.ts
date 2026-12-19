@@ -193,6 +193,10 @@ export class SessionViolation extends Error {
     );
   }
 
+  static welcomeTwice(): SessionViolation {
+    return new SessionViolation('the node welcomed the session twice');
+  }
+
   static credits(error: CreditsError): SessionViolation {
     return new SessionViolation(error.message);
   }

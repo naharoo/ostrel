@@ -111,6 +111,11 @@ export class Registration {
       }
       throw error;
     }
+    if (!Number.isSafeInteger(draft.drainTimeoutMs) || draft.drainTimeoutMs < 0) {
+      throw new RegistrationError(
+        `the drain timeout is no whole number of milliseconds from zero: ${String(draft.drainTimeoutMs)}`,
+      );
+    }
     const ops = draft.only === undefined ? set.ops() : narrowed(draft.only, set);
     const [first] = ops;
     if (first === undefined) {
