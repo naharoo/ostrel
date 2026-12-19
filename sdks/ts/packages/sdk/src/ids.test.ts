@@ -27,12 +27,18 @@ describe('an op id', () => {
     expect(isOpId('p.v2beta1.S/M')).toBe(true);
   });
 
-  it.each(['', 'Orders/Create', 'acme.orders.Orders/Create', 'acme.orders.v1.Orders', 'acme.orders.v1.Orders/', '/Create', 'acme.orders.v1.Or ders/Create', 'a..v1.S/M'])(
-    'is not %j',
-    (text) => {
-      expect(isOpId(text)).toBe(false);
-    },
-  );
+  it.each([
+    '',
+    'Orders/Create',
+    'acme.orders.Orders/Create',
+    'acme.orders.v1.Orders',
+    'acme.orders.v1.Orders/',
+    '/Create',
+    'acme.orders.v1.Or ders/Create',
+    'a..v1.S/M',
+  ])('is not %j', (text) => {
+    expect(isOpId(text)).toBe(false);
+  });
 });
 
 describe('a group name', () => {
@@ -45,8 +51,14 @@ describe('a group name', () => {
     ['a'.repeat(64), 'group name is 64 bytes long, longer than 63'],
     ['-a', 'group name must start with a lowercase ASCII letter or digit, found "-"'],
     ['Abc', 'group name must start with a lowercase ASCII letter or digit, found "A"'],
-    ['ab c', 'group name may contain only lowercase ASCII letters, digits, `.`, `_` and `-`, found " " at byte 2'],
-    ['aB', 'group name may contain only lowercase ASCII letters, digits, `.`, `_` and `-`, found "B" at byte 1'],
+    [
+      'ab c',
+      'group name may contain only lowercase ASCII letters, digits, `.`, `_` and `-`, found " " at byte 2',
+    ],
+    [
+      'aB',
+      'group name may contain only lowercase ASCII letters, digits, `.`, `_` and `-`, found "B" at byte 1',
+    ],
   ])('is refused as %j: %s', (text, why) => {
     expect(groupNameError(text)).toBe(why);
   });

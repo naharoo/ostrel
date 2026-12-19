@@ -10,7 +10,7 @@ import {
   RejectReason as WireReason,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import {
-  CallFailed,
+  OstrelCallError,
   Failure,
   Interruption,
   ProtocolViolation,
@@ -22,7 +22,9 @@ import {
 
 const payload = Uint8Array.from([1, 2, 3]);
 
-function final(outcome: Parameters<typeof create<typeof OutcomeSchema>>[1]): ReturnType<typeof create<typeof FinalSchema>> {
+function final(
+  outcome: Parameters<typeof create<typeof OutcomeSchema>>[1],
+): ReturnType<typeof create<typeof FinalSchema>> {
   return create(FinalSchema, { outcome: create(OutcomeSchema, outcome), payload });
 }
 
@@ -49,7 +51,11 @@ describe('the completion a final frame carries', () => {
       retryable: true,
       message: 'no',
     });
-    expect(completionOfFinal(final({ code: WireCode.APP_ERROR, executed: WireExecuted.NO, appError: app }))).toEqual({
+    expect(
+      completionOfFinal(
+        final({ code: WireCode.APP_ERROR, executed: WireExecuted.NO, appError: app }),
+      ),
+    ).toEqual({
       kind: 'declared',
       error: { typeName: 'acme.Nope', payload, retryable: true, message: 'no', executed: 'no' },
     });
@@ -67,9 +73,11 @@ describe('the completion a final frame carries', () => {
   });
 
   it('is a protocol violation for an outcome code no sdk can read', () => {
-    const failure = failed(completionOfFinal(final({ code: 99 as WireCode })));
+    const failure = failed(completionOfFinal(final({ code: 99 as unknown as WireCode })));
     expect(failure.interruption?.cause).toEqual(ProtocolViolation.outcomeUnreadable());
-    expect(failed(completionOfFinal(final({ code: WireCode.OUTCOME_CODE_UNSPECIFIED }))).detail).toBe(
+    expect(
+      failed(completionOfFinal(final({ code: WireCode.OUTCOME_CODE_UNSPECIFIED }))).detail,
+    ).toBe(
       'the gateway broke the call protocol: its final frame reports an outcome this sdk cannot read',
     );
   });
@@ -104,7 +112,13 @@ describe('the completion a final frame carries', () => {
 
   it('carries the reject reason of a rejection', () => {
     const failure = failed(
-      completionOfFinal(final({ code: WireCode.REJECTED, executed: WireExecuted.NO, rejectReason: WireReason.PAYLOAD_TOO_LARGE })),
+      completionOfFinal(
+        final({
+          code: WireCode.REJECTED,
+          executed: WireExecuted.NO,
+          rejectReason: WireReason.PAYLOAD_TOO_LARGE,
+        }),
+      ),
     );
     expect(failure.rejectReason).toBe('PAYLOAD_TOO_LARGE');
   });
@@ -136,24 +150,58 @@ describe('the failure of an interruption', () => {
     [Interruption.reattach(rpc), 'UNAVAILABLE', 'unknown', undefined, undefined],
     [Interruption.streamLost(rpc), 'STREAM_INTERRUPTED', 'unknown', undefined, undefined],
     [Interruption.deadlinePassed(), 'DEADLINE_EXCEEDED', 'unknown', undefined, undefined],
-    [Interruption.protocol(ProtocolViolation.emptyFrame()), 'INTERNAL', 'unknown', undefined, undefined],
+    [
+      Interruption.protocol(ProtocolViolation.emptyFrame()),
+      'INTERNAL',
+      'unknown',
+      undefined,
+      undefined,
+    ],
     [Interruption.invalidRequest('bad'), 'REJECTED', 'no', 'INVALID_ARGUMENT', undefined],
     [Interruption.unreadableResponse('x', 'yes'), 'INTERNAL', 'yes', undefined, 'INVALID_RESPONSE'],
-    [Interruption.undeclaredError('p.E', 'no'), 'RESPONDER_FAILED', 'no', undefined, 'UNDECLARED_ERROR'],
+    [
+      Interruption.undeclaredError('p.E', 'no'),
+      'RESPONDER_FAILED',
+      'no',
+      undefined,
+      'UNDECLARED_ERROR',
+    ],
   ] as const)('says %#', (interruption, code, executed, rejectReason, detailCode) => {
     const failure = Failure.interrupted(interruption);
-    expect(failure).toMatchObject({ code, executed, rejectReason, attempts: 0, retryAfterMs: undefined, interruption });
+    expect(failure).toMatchObject({
+      code,
+      executed,
+      rejectReason,
+      attempts: 0,
+      retryAfterMs: undefined,
+      interruption,
+    });
     expect(failure.detailCode).toBe(detailCode ?? '');
   });
 
   it('says the caller has no token as a rejection that never ran', () => {
     const failure = Failure.interrupted(Interruption.unauthenticated('no assertion'));
-    expect(failure).toMatchObject({ code: 'REJECTED', executed: 'no', rejectReason: 'UNAUTHENTICATED' });
+    expect(failure).toMatchObject({
+      code: 'REJECTED',
+      executed: 'no',
+      rejectReason: 'UNAUTHENTICATED',
+    });
+  });
+
+  it('keeps the error that left the caller without a token as the cause', () => {
+    const cause = new Error('the endpoint refused');
+    expect(Failure.interrupted(Interruption.unauthenticated(cause)).interruption?.cause).toBe(
+      cause,
+    );
   });
 
   it('says a failed attach for want of a token as an unknown execution', () => {
     const failure = Failure.interrupted(Interruption.attachUnauthenticated('no assertion'));
-    expect(failure).toMatchObject({ code: 'UNAVAILABLE', executed: 'unknown', rejectReason: undefined });
+    expect(failure).toMatchObject({
+      code: 'UNAVAILABLE',
+      executed: 'unknown',
+      rejectReason: undefined,
+    });
   });
 
   it('flattens the chain of causes into its detail', () => {
@@ -168,7 +216,10 @@ describe('the messages of what broke a stream', () => {
   it.each([
     [StreamBroken.noNodeAnswered(), 'no node answered within the time an attempt is given'],
     [StreamBroken.closed(), "the gateway closed the call's stream without a final frame"],
-    [StreamBroken.silent(90_000), "the call's stream carried no frame for 90s, so the gateway serving it is gone"],
+    [
+      StreamBroken.silent(90_000),
+      "the call's stream carried no frame for 90s, so the gateway serving it is gone",
+    ],
     [StreamBroken.moved('draining'), 'the node serving the call moved it elsewhere: draining'],
     [StreamBroken.rpc('NOT_FOUND', 'x'), "the gateway ended the call's stream NOT_FOUND: x"],
   ])('says %#', (broken, message) => {
@@ -179,19 +230,55 @@ describe('the messages of what broke a stream', () => {
 describe('the messages of a protocol violation', () => {
   it.each([
     [ProtocolViolation.emptyFrame(), "a server frame of the call's stream carries no frame"],
-    [ProtocolViolation.unexpectedFrame('a branch result'), "the call's stream carried a branch result, which a call of its kind is never sent"],
-    [ProtocolViolation.beforeAccepted('progress'), "the call's stream carried progress before Ostrel accepted the call"],
-    [ProtocolViolation.progressOutOfRange(101), 'the call reports progress of 101 percent, which is more than a hundred'],
+    [
+      ProtocolViolation.unexpectedFrame('a branch result'),
+      "the call's stream carried a branch result, which a call of its kind is never sent",
+    ],
+    [
+      ProtocolViolation.beforeAccepted('progress'),
+      "the call's stream carried progress before Ostrel accepted the call",
+    ],
+    [
+      ProtocolViolation.progressOutOfRange(101),
+      'the call reports progress of 101 percent, which is more than a hundred',
+    ],
     [ProtocolViolation.acceptedTwice(), 'the gateway accepted the call twice'],
-    [ProtocolViolation.attachedAnotherCall('c_x'), 'the gateway attached the caller to `c_x`, which is another call'],
-    [ProtocolViolation.completedBeforeAccepted(), "the call's stream completed the call before Ostrel accepted it"],
-    [ProtocolViolation.acceptedNotACallId('zz'), 'the call `zz` the gateway accepted is no call id'],
-    [ProtocolViolation.acceptedWithoutDeadline(), 'the call the gateway accepted carries no deadline'],
-    [ProtocolViolation.acceptedDeadlineNotATime(), 'the deadline of the call the gateway accepted is no point in time'],
-    [ProtocolViolation.statusCallNotACallId('zz'), 'the gateway reports the status of a call whose id `zz` is no call id'],
-    [ProtocolViolation.statusOpNotAnOpId('zz'), 'the call `zz` the gateway reports the status of is of no op id'],
-    [ProtocolViolation.statusDeadlineNotATime(), 'the deadline of the call the gateway reports the status of is no point in time'],
-    [ProtocolViolation.statusStateUnreadable(), 'the gateway reports a call in a state this sdk cannot read'],
+    [
+      ProtocolViolation.attachedAnotherCall('c_x'),
+      'the gateway attached the caller to `c_x`, which is another call',
+    ],
+    [
+      ProtocolViolation.completedBeforeAccepted(),
+      "the call's stream completed the call before Ostrel accepted it",
+    ],
+    [
+      ProtocolViolation.acceptedNotACallId('zz'),
+      'the call `zz` the gateway accepted is no call id',
+    ],
+    [
+      ProtocolViolation.acceptedWithoutDeadline(),
+      'the call the gateway accepted carries no deadline',
+    ],
+    [
+      ProtocolViolation.acceptedDeadlineNotATime(),
+      'the deadline of the call the gateway accepted is no point in time',
+    ],
+    [
+      ProtocolViolation.statusCallNotACallId('zz'),
+      'the gateway reports the status of a call whose id `zz` is no call id',
+    ],
+    [
+      ProtocolViolation.statusOpNotAnOpId('zz'),
+      'the call `zz` the gateway reports the status of is of no op id',
+    ],
+    [
+      ProtocolViolation.statusDeadlineNotATime(),
+      'the deadline of the call the gateway reports the status of is no point in time',
+    ],
+    [
+      ProtocolViolation.statusStateUnreadable(),
+      'the gateway reports a call in a state this sdk cannot read',
+    ],
   ])('says %#', (violation, message) => {
     expect(violation.message).toBe(message);
   });
@@ -199,30 +286,69 @@ describe('the messages of a protocol violation', () => {
 
 describe('the error a thrown failure is', () => {
   it('says the code and the execution, and the detail the gateway gave', () => {
-    const failure = failed(completionOfFinal(final({ code: WireCode.RESPONDER_FAILED, executed: WireExecuted.UNKNOWN, detail: 'boom' })));
-    expect(new CallFailed(failureOfCompletion(failure)).message).toBe('the call ended RESPONDER_FAILED, executed UNKNOWN: boom');
+    const failure = failed(
+      completionOfFinal(
+        final({ code: WireCode.RESPONDER_FAILED, executed: WireExecuted.UNKNOWN, detail: 'boom' }),
+      ),
+    );
+    expect(new OstrelCallError(failureOfCompletion(failure)).message).toBe(
+      'the call ended RESPONDER_FAILED, executed UNKNOWN: boom',
+    );
   });
 
-  it('leaves out the detail of a failure the sdk stood in for', () => {
+  it('says the detail of a failure the sdk stood in for as well', () => {
     const failure = Failure.interrupted(Interruption.deadlinePassed());
-    expect(new CallFailed(failureOfCompletion(failure)).message).toBe('the call ended DEADLINE_EXCEEDED, executed UNKNOWN');
+    expect(new OstrelCallError(failureOfCompletion(failure)).message).toBe(
+      "the call ended DEADLINE_EXCEEDED, executed UNKNOWN: the call's deadline passed while the sdk was re-attaching to it",
+    );
   });
 
   it('says a declared error as the op reporting it', () => {
-    const error = new CallFailed({ kind: 'declared', error: { type: 'X' }, message: 'm', retryable: false, executed: 'no' });
+    const error = new OstrelCallError({
+      kind: 'declared',
+      error: { type: 'X' },
+      message: 'm',
+      retryable: false,
+      executed: 'no',
+    });
     expect(error.message).toBe('the op reported an error it declares: m');
     expect(error.failure.kind).toBe('declared');
   });
 
+  it('says a declared error with an empty message as one without', () => {
+    const error = new OstrelCallError({
+      kind: 'declared',
+      error: {},
+      message: '',
+      retryable: false,
+      executed: 'no',
+    });
+    expect(error.message).toBe('the op reported an error it declares');
+  });
+
   it('says a declared error without a message by its executed state', () => {
-    const error = new CallFailed({ kind: 'declared', error: { type: 'X' }, message: undefined, retryable: false, executed: 'yes' });
+    const error = new OstrelCallError({
+      kind: 'declared',
+      error: { type: 'X' },
+      message: undefined,
+      retryable: false,
+      executed: 'yes',
+    });
     expect(error.message).toBe('the op reported an error it declares');
   });
 });
 
 describe('the public failure of a failure', () => {
   it('has the code, the reason and the rest as the wire carried them, empty text as nothing', () => {
-    const failure = failed(completionOfFinal(final({ code: WireCode.REJECTED, executed: WireExecuted.NO, rejectReason: WireReason.INVALID_ARGUMENT })));
+    const failure = failed(
+      completionOfFinal(
+        final({
+          code: WireCode.REJECTED,
+          executed: WireExecuted.NO,
+          rejectReason: WireReason.INVALID_ARGUMENT,
+        }),
+      ),
+    );
     expect(failureOfCompletion(failure)).toEqual({
       kind: 'ostrel',
       code: 'REJECTED',

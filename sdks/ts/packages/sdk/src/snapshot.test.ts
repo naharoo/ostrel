@@ -15,13 +15,17 @@ import {
 const CALL = 'c_01890a5d-ac96-774b-bcce-b302099a8057';
 const OP = 'acme.orders.v1.Orders/Create';
 
-function status(change: Parameters<typeof create<typeof CallStatusSchema>>[1] = {}): ReturnType<typeof create<typeof CallStatusSchema>> {
+function status(
+  change: Parameters<typeof create<typeof CallStatusSchema>>[1] = {},
+): ReturnType<typeof create<typeof CallStatusSchema>> {
   return create(CallStatusSchema, { callId: CALL, op: OP, state: WireState.RUNNING, ...change });
 }
 
 describe('the snapshot of a call status', () => {
   it('says where the call stands', () => {
-    expect(snapshotOf(status({ cancelRequested: true, deadline: timestampFromMs(1_700_000_000_123) }))).toEqual({
+    expect(
+      snapshotOf(status({ cancelRequested: true, deadline: timestampFromMs(1_700_000_000_123) })),
+    ).toEqual({
       callId: CALL,
       op: OP,
       state: 'RUNNING',
@@ -54,10 +58,14 @@ describe('the snapshot of a call status', () => {
   });
 
   it('refuses a call id that is none', () => {
-    expect(() => snapshotOf(status({ callId: 'nope' }))).toThrow(ProtocolViolation.statusCallNotACallId('nope'));
+    expect(() => snapshotOf(status({ callId: 'nope' }))).toThrow(
+      ProtocolViolation.statusCallNotACallId('nope'),
+    );
   });
 
   it('refuses an op that is none', () => {
-    expect(() => snapshotOf(status({ op: 'nope' }))).toThrow(ProtocolViolation.statusOpNotAnOpId('nope'));
+    expect(() => snapshotOf(status({ op: 'nope' }))).toThrow(
+      ProtocolViolation.statusOpNotAnOpId('nope'),
+    );
   });
 });
