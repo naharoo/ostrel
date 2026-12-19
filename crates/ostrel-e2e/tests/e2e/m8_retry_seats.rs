@@ -1,6 +1,7 @@
-//! A retry the node's own timer dispatches is dispatched as a first attempt is: claimed for a seat of the node in
-//! the combined step when the Backend lets the Session that holds it take it, and queued, counted remote, when
-//! the Backend keeps it from the Session that failed the attempt.
+//! A retry the node's own timer dispatches takes the plain dispatch and is claimed by the claim path: the
+//! combined step claims only a call that is `ADMITTED`, and a call in backoff is not, so the timer asks the
+//! Backend for a `dispatch` and the steering counters, which count the admission, say nothing of it. A retry the
+//! Backend keeps from the Session that failed the attempt is taken by the registration of another.
 
 use std::error::Error;
 
@@ -69,7 +70,8 @@ fn options(prefer_different_responder: bool) -> ClusterOptions {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_the_nodes_timer_dispatches_is_claimed_for_the_seat_in_the_combined_step() -> Test {
+async fn a_retry_the_nodes_timer_dispatches_is_queued_by_the_plain_dispatch_and_claimed_by_the_registration()
+-> Test {
     let cluster = cluster_with(options(false)).await?;
     let responder = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
@@ -94,11 +96,19 @@ async fn a_retry_the_nodes_timer_dispatches_is_claimed_for_the_seat_in_the_combi
     );
     assert_eq!(
         counted(&cluster).await?,
-        (2.0, 0.0),
-        "the first attempt and the retry were each claimed in the combined step"
+        (1.0, 0.0),
+        "the retry is counted neither local nor remote: the counters are the admission's"
     );
-    assert_eq!(backend_requests(&cluster, "dispatch_and_claim").await?, 2.0);
-    assert_eq!(backend_requests(&cluster, "dispatch").await?, 0.0);
+    assert_eq!(
+        backend_requests(&cluster, "dispatch_and_claim").await?,
+        1.0,
+        "only the first attempt asked for the combined step"
+    );
+    assert_eq!(
+        backend_requests(&cluster, "dispatch").await?,
+        1.0,
+        "the timer dispatched the retry with the plain dispatch"
+    );
     let status = recorded(&cluster, 0, call_id).await?;
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
@@ -108,7 +118,7 @@ async fn a_retry_the_nodes_timer_dispatches_is_claimed_for_the_seat_in_the_combi
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_queued_alone_where_the_backend_keeps_it_from_the_session_that_failed_is_counted_remote_and_taken_by_another()
+async fn a_retry_queued_alone_where_the_backend_keeps_it_from_the_session_that_failed_is_taken_by_the_registration_of_another()
 -> Test {
     let cluster = cluster_with(options(true)).await?;
     let failing = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
@@ -133,19 +143,15 @@ async fn a_retry_queued_alone_where_the_backend_keeps_it_from_the_session_that_f
     assert_eq!(after_the_first, (1.0, 0.0));
     assert_eq!(
         after_the_retry,
-        (1.0, 1.0),
-        "the retry was queued: its combined step was kept from the Session that failed the attempt"
+        (1.0, 0.0),
+        "the retry was queued by the plain dispatch and is counted neither local nor remote"
     );
     assert!(
         matches!(completion, Completion::Response(_)),
         "{completion:?}"
     );
-    assert_eq!(
-        backend_requests(&cluster, "dispatch_and_claim").await?,
-        2.0,
-        "the retry asked for the combined step, and the Backend degraded it"
-    );
-    assert_eq!(backend_requests(&cluster, "dispatch").await?, 0.0);
+    assert_eq!(backend_requests(&cluster, "dispatch_and_claim").await?, 1.0);
+    assert_eq!(backend_requests(&cluster, "dispatch").await?, 1.0);
     let status = recorded(&cluster, 0, call_id).await?;
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));

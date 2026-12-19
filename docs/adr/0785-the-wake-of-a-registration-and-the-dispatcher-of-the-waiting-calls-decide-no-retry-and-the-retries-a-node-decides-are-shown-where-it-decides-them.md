@@ -13,7 +13,7 @@ Reading who decides what: a lost lease is ended by the reapers' attempt-lease ha
 
 - The retries decided on a lost lease and where the wait for a responder ends are shown through an embedded node with fixed draws: the retry is timed by the node's draw, and the node's retry timer dispatches it at its instant while the reaper of retries is an hour away. Four mutations (the reapers' lost-lease handler and `end_wait`, each given the uniform draw or the disconnected timers) each fail one of these tests.
 - The wake of a registration and the dispatcher of the waiting calls keep the draw and the timers they are given, as every dispatcher of the node is built alike, and a path that gives either of them a retry decision meets a dispatcher already wired. No test shows that wiring, because no input reaches it: the existing tests that a wake leaves the end of a wait to the `Wait` entry and that a waiting call is never ended by a wake are the premise.
-- A call the timer redispatches is claimed for a seat of the node as a first dispatch is; the combined step is shown for `redispatch` in `ostrel-core`. The same through a running node waits on the edge enrolling its seats.
+- A call the timer redispatches is in `BACKOFF`, and the combined step claims only a call that is `ADMITTED` (it answers `CallNotAdmitted` for any other state), so a retry takes the plain dispatch whether or not a seat serves it: the node's timer is wired with no seats and counts nothing, and the claim path serves the retry. The scenarios of `m8_retry_seats` show it through a running node (`dispatch` asked once for the retry, `dispatch_and_claim` once for the first attempt, the steering counters unmoved by the retry).
 
 ## Consequences
 
