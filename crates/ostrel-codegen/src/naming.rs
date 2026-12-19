@@ -43,6 +43,15 @@ pub enum NameError {
         name: String,
         element: String,
     },
+    #[error(
+        "`{element}` is reached through a package whose first segment `{name}` is also a name every {} stub declares, which would hide the package",
+        language.display_name()
+    )]
+    Obscured {
+        language: Language,
+        name: String,
+        element: String,
+    },
     #[error("`{op}` declares `{first}` and `{second}`, which both become the variant `{variant}`")]
     ClashingVariants {
         op: String,

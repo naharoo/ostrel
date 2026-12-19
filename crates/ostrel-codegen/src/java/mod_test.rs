@@ -798,6 +798,57 @@ fn a_method_that_is_a_member_of_object_is_refused() {
 }
 
 #[test]
+fn an_op_named_yield_is_refused_because_java_forbids_calling_it_without_a_qualifier() {
+    assert_eq!(
+        error_of("message M {}\nservice Orders { rpc Yield(M) returns (M); }"),
+        "`acme.orders.v1.Orders/Yield` generates the Java identifier `yield`, which is a keyword of Java"
+    );
+}
+
+#[test]
+fn a_service_named_like_a_class_nested_in_every_service_class_is_refused() {
+    for name in ["Ops", "Client", "Handler"] {
+        assert_eq!(
+            error_of(&format!(
+                "message M {{}}\nservice {name} {{ rpc Create(M) returns (M); }}"
+            )),
+            format!(
+                "`acme.orders.v1.{name}` generates the Java item `{name}`, which every stub of this plugin already uses"
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_service_named_like_the_error_interface_of_one_of_its_ops_is_refused() {
+    assert_eq!(
+        error_of("message M {}\nservice CreateError { rpc Create(M) returns (M); }"),
+        "`acme.orders.v1.CreateError` and `acme.orders.v1.CreateError/Create` both generate the Java item `CreateError`"
+    );
+}
+
+#[test]
+fn a_message_in_a_package_that_starts_with_a_name_the_stub_declares_is_refused() {
+    assert_eq!(
+        error_of(
+            "option java_package = \"ostrel.x.v1\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }"
+        ),
+        "`acme.orders.v1.M` is reached through a package whose first segment `ostrel` is also a name every Java stub declares, which would hide the package"
+    );
+}
+
+#[test]
+fn a_message_in_a_package_that_starts_with_a_name_the_stub_only_qualifies_is_not_refused() {
+    let files = try_generate(
+        "option java_package = \"java.x.v1\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }",
+        PARAMETER,
+    );
+
+    assert!(files.is_ok(), "{:?}", files.err());
+}
+
+#[test]
 fn an_op_whose_method_is_named_like_another_ops_derived_method_is_refused() {
     assert_eq!(
         error_of(
