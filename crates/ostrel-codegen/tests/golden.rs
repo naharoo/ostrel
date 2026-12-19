@@ -19,6 +19,8 @@ const JAVA_PARAMETER: &str = "lang=java,java_package=io.acme.orders";
 const JAVA_GOLDEN_DIRECTORY: &str = "tests/golden/java";
 const TS_PARAMETER: &str = "lang=ts";
 const TS_GOLDEN_DIRECTORY: &str = "tests/golden/ts";
+const PYTHON_PARAMETER: &str = "lang=python";
+const PYTHON_GOLDEN_DIRECTORY: &str = "tests/golden/python";
 const UPDATE: &str = "OSTREL_UPDATE_GOLDEN";
 
 #[test]
@@ -186,4 +188,15 @@ fn example_typescript_files() -> Result<Vec<GeneratedFile>, Box<dyn Error>> {
     let parameters: TsStubParameters = TS_PARAMETER.parse()?;
     let contract = Contract::of_request(&example_request_with(TS_PARAMETER)?)?;
     Ok(ts::generate(&contract, &parameters)?)
+}
+
+#[test]
+fn the_example_contract_generates_the_golden_python_stub() -> Result<(), Box<dyn Error>> {
+    assert_golden_directory(&example_python_files()?, PYTHON_GOLDEN_DIRECTORY)
+}
+
+fn example_python_files() -> Result<Vec<GeneratedFile>, Box<dyn Error>> {
+    let parameters: PythonStubParameters = PYTHON_PARAMETER.parse()?;
+    let contract = Contract::of_request(&example_request_with(PYTHON_PARAMETER)?)?;
+    Ok(python::generate(&contract, &parameters)?)
 }

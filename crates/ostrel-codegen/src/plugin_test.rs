@@ -238,6 +238,62 @@ service Orders {
 }
 
 #[test]
+fn a_python_request_is_answered_with_the_module_of_its_contract() {
+    let response = response_to(&request_with("lang=python"));
+
+    assert_eq!(response.error, None);
+    let names: Vec<&str> = response.file.iter().map(File::name).collect();
+    assert_eq!(names, ["acme/orders/v1/orders_ostrel.py"]);
+    assert!(
+        response.file[0]
+            .content()
+            .contains("class OrdersClient:"),
+        "{}",
+        response.file[0].content()
+    );
+}
+
+#[test]
+fn a_python_package_that_is_no_package_is_refused_in_the_response() {
+    let response = response_to(&request_with("lang=python,python_package=gen.class"));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "the parameter `python_package` is a Python package: its segment `class` is a Python keyword"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
+fn a_contract_the_plugin_cannot_write_in_python_is_reported_in_the_response() {
+    let response = response_to(&encoded_request_of(
+        &[ORDERS_FILE],
+        "lang=python",
+        &orders_descriptor_set(
+            r"
+message M {}
+service Orders {
+  rpc Import(M) returns (M);
+}
+",
+        ),
+    ));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "`acme.orders.v1.Orders/Import` generates the Python identifier `import`, which is a \
+             keyword of Python"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
 fn a_request_that_does_not_decode_is_no_response_at_all() {
     let error = respond(b"\xff\xff\xff\xff").expect_err("the request does not decode");
 
