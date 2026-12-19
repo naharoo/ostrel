@@ -60,6 +60,15 @@ final class StreamingCall {
    */
   record Opened(Calls calls, CallStream stream, AcceptedCall call, OptionalLong firstItemLength) {}
 
+  /**
+   * What the node granted the caller to send, items and bytes, since the call was accepted, used or
+   * not.
+   *
+   * @param items the items, an unsigned 32-bit number
+   * @param bytes the bytes, an unsigned 64-bit number
+   */
+  record Granted(long items, long bytes) {}
+
   /** What the consumer of the items of a call takes next. */
   sealed interface Taken {
     /** One item the responder sent. */
@@ -88,6 +97,7 @@ final class StreamingCall {
   private final Condition changed = lock.newCondition();
   private final StreamCredit credit;
   private boolean ended;
+  private Granted granted;
   private final ReentrantLock sending = new ReentrantLock();
   private long nextSeq;
   private final AtomicBoolean senderClosed = new AtomicBoolean();
@@ -102,6 +112,7 @@ final class StreamingCall {
     this.pattern = pattern;
     this.windowBytes = call.upCreditBytes();
     this.credit = StreamCredit.of(call.upCredits(), call.upCreditBytes());
+    this.granted = new Granted(Integer.toUnsignedLong(call.upCredits()), call.upCreditBytes());
     opened.firstItemLength().ifPresent(credit::tryTake);
     this.nextSeq = opened.firstItemLength().isPresent() ? 2 : 1;
   }
@@ -115,6 +126,16 @@ final class StreamingCall {
 
   AcceptedCall call() {
     return call;
+  }
+
+  /** Everything the node granted so far, which shows that a grant it sent was counted. */
+  Granted granted() {
+    lock.lock();
+    try {
+      return granted;
+    } finally {
+      lock.unlock();
+    }
   }
 
   CallId callId() {
@@ -293,13 +314,17 @@ final class StreamingCall {
       delivered.add(new Delivered.Item(item.item().getPayload()));
       return null;
     }
-    if (read instanceof StreamRead.Credits granted) {
+    if (read instanceof StreamRead.Credits grant) {
       if (!pattern.sendsItems()) {
         return unexpected(ProtocolViolation.FrameKind.CREDITS);
       }
       lock.lock();
       try {
-        credit.add(granted.credits().getItems(), granted.credits().getBytes());
+        credit.add(grant.credits().getItems(), grant.credits().getBytes());
+        this.granted =
+            new Granted(
+                this.granted.items() + Integer.toUnsignedLong(grant.credits().getItems()),
+                this.granted.bytes() + grant.credits().getBytes());
         changed.signalAll();
       } finally {
         lock.unlock();
