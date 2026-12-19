@@ -358,6 +358,24 @@ impl Client {
     /// Submits a call the node can recognise, again while it broke before acceptance and the window of
     /// resubmission is open. Every bound is measured on the monotonic clock from the first submission.
     async fn start_keyed(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
+        let mut may_have_been_written = false;
+        self.submit_keyed(call, following, &mut may_have_been_written)
+            .await
+            .map_err(|failure| {
+                if may_have_been_written {
+                    failure.without_proof_of_nothing_written()
+                } else {
+                    failure
+                }
+            })
+    }
+
+    async fn submit_keyed(
+        &self,
+        call: Call,
+        following: Following,
+        may_have_been_written: &mut bool,
+    ) -> Result<Attachment, Failure> {
         let time = self.gateway.time();
         let started = time.now();
         let deadline = call
@@ -403,6 +421,7 @@ impl Client {
             failures = failures.saturating_add(1);
             match answered {
                 Err(failure) if failures < SUBMISSIONS && broke_before_acceptance(&failure) => {
+                    *may_have_been_written |= !is_never_written_cause(&failure);
                     if !is_no_answer(&failure) {
                         self.gateway.abandon_connection(connection);
                     }
@@ -793,9 +812,10 @@ fn never_written(failure: &Failure) -> bool {
 fn broke_before_acceptance(failure: &Failure) -> bool {
     match failure.interruption() {
         Some(Interruption::BeforeAccepted { cause }) => match cause {
-            StreamBroken::Closed | StreamBroken::Moved { .. } | StreamBroken::NoNodeAnswered => {
-                true
-            }
+            StreamBroken::Closed
+            | StreamBroken::Moved { .. }
+            | StreamBroken::NoNodeAnswered
+            | StreamBroken::NeverWritten { .. } => true,
             // The silence that ends a stream outlasts the window of resubmission, so a resubmission would
             // always be written past it.
             StreamBroken::Silent { .. } => false,
@@ -803,6 +823,16 @@ fn broke_before_acceptance(failure: &Failure) -> bool {
         },
         _other => false,
     }
+}
+
+/// Whether the failure says no sending of the submission reached a node.
+fn is_never_written_cause(failure: &Failure) -> bool {
+    matches!(
+        failure.interruption(),
+        Some(Interruption::BeforeAccepted {
+            cause: StreamBroken::NeverWritten { .. }
+        })
+    )
 }
 
 /// Whether the failure is that no node answered within the attempt bound, which gave its connection up already.

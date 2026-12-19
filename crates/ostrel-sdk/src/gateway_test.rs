@@ -571,8 +571,7 @@ fn header_with_timeout(seconds: i64) -> CallHeader {
 }
 
 fn never_written_failure() -> RpcFailed {
-    RpcFailed::Refused {
-        code: RpcCode::Unavailable,
+    RpcFailed::Unwritten {
         message: "the connection could not be made".to_owned(),
     }
 }

@@ -719,6 +719,10 @@ pub(crate) fn retry_of(failed: RpcFailed) -> Retry {
             );
             Retry::Again
         }
+        RpcFailed::Unwritten { message } => {
+            tracing::debug!("a re-attach no node received is tried again: {message}");
+            Retry::Again
+        }
         RpcFailed::Refused { code, message } if code.is_transient() => {
             tracing::debug!("a re-attach the gateway refused {code:?} is tried again: {message}");
             Retry::Again
