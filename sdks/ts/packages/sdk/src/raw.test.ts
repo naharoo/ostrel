@@ -26,6 +26,7 @@ import {
   CallState,
   CallStatusSchema,
   CancelRequestSchema,
+  CancelResponseSchema,
   Executed,
   GetCallRequestSchema,
   InvokeClientFrameSchema,
@@ -63,8 +64,9 @@ function runningOf(started: RawStarted): RawCallHandle {
   return started.handle;
 }
 
-function statusOf(state: CallState): Uint8Array {
-  return encodeOf(CallStatusSchema, { callId: CALL_ID, op: OP, state });
+/** What Cancel answers: the status of the call, one level down in a CancelResponse. */
+function cancelledOf(state: CallState): Uint8Array {
+  return encodeOf(CancelResponseSchema, { status: { callId: CALL_ID, op: OP, state } });
 }
 
 async function resultOf(world_: Awaited<ReturnType<typeof world>>, frame: Uint8Array) {
@@ -195,7 +197,7 @@ describe('a raw call that is started', () => {
       decodeOf(CancelRequestSchema, await bounded('the request', arrived.nextRequest())),
     ).toMatchObject({ selector: { case: 'callId', value: CALL_ID }, reason: 'why' });
     arrived.open();
-    arrived.write(statusOf(CallState.RUNNING));
+    arrived.write(cancelledOf(CallState.RUNNING));
     arrived.finish(0);
     expect(await bounded('the cancel', cancelling)).toEqual({
       callId: CALL_ID,
@@ -298,7 +300,7 @@ describe('what a raw client asks of the gateway about a call', () => {
     const cancelling = w.client.cancel(CALL_ID);
     const arrived = await stream(w.peer);
     arrived.open();
-    arrived.write(statusOf(CallState.COMPLETED));
+    arrived.write(cancelledOf(CallState.COMPLETED));
     arrived.finish(0);
     expect(await bounded('the cancel', cancelling)).toMatchObject({ state: 'COMPLETED' });
   });
@@ -314,7 +316,7 @@ describe('what a raw client asks of the gateway about a call', () => {
       reason: 'why',
     });
     arrived.open();
-    arrived.write(statusOf(CallState.QUEUED));
+    arrived.write(cancelledOf(CallState.QUEUED));
     arrived.finish(0);
     expect(await bounded('the cancel', cancelling)).toMatchObject({ state: 'QUEUED' });
   });
