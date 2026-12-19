@@ -16,13 +16,18 @@ class MomentTest {
   @Test
   void aMomentIsLaterByWhatIsAddedToIt() {
     assertEquals(
-        Moment.afterStart(Duration.ofSeconds(5)), Moment.START.plus(Duration.ofSeconds(2)).plus(Duration.ofSeconds(3)));
+        Moment.afterStart(Duration.ofSeconds(5)),
+        Moment.START.plus(Duration.ofSeconds(2)).plus(Duration.ofSeconds(3)));
   }
 
   @Test
   void momentsAreOrderedByTheirDistanceFromTheStart() {
-    assertTrue(Moment.afterStart(Duration.ofMillis(1)).compareTo(Moment.afterStart(Duration.ofMillis(2))) < 0);
-    assertEquals(0, Moment.afterStart(Duration.ofMillis(2)).compareTo(Moment.afterStart(Duration.ofMillis(2))));
+    assertTrue(
+        Moment.afterStart(Duration.ofMillis(1)).compareTo(Moment.afterStart(Duration.ofMillis(2)))
+            < 0);
+    assertEquals(
+        0,
+        Moment.afterStart(Duration.ofMillis(2)).compareTo(Moment.afterStart(Duration.ofMillis(2))));
   }
 
   @Test
@@ -41,11 +46,13 @@ class MomentTest {
 
   @Test
   void theHorizonItselfIsAMoment() {
-    assertEquals(Optional.of(Moment.afterStart(Moment.HORIZON)), Moment.START.checkedPlus(Moment.HORIZON));
+    assertEquals(
+        Optional.of(Moment.afterStart(Moment.HORIZON)), Moment.START.checkedPlus(Moment.HORIZON));
   }
 
   @Test
   void addingBeyondTheHorizonStopsAtTheHorizon() {
-    assertEquals(Moment.afterStart(Moment.HORIZON), Moment.START.plus(Duration.ofSeconds(Long.MAX_VALUE)));
+    assertEquals(
+        Moment.afterStart(Moment.HORIZON), Moment.START.plus(Duration.ofSeconds(Long.MAX_VALUE)));
   }
 }

@@ -44,11 +44,10 @@ class TimeTest {
     AtomicReference<Moment> woke = new AtomicReference<>();
     Thread sleeper =
         Thread.ofVirtual()
-            .start(
-                () -> {
-                  clock.time().sleep(WAIT, Duration.ofSeconds(10));
-                  woke.set(clock.now());
-                });
+            .start(() -> {
+              clock.time().sleep(WAIT, Duration.ofSeconds(10));
+              woke.set(clock.now());
+            });
 
     clock.awaitAsleep(WAIT, 1);
     assertEquals(null, woke.get());
@@ -63,7 +62,8 @@ class TimeTest {
     ManualTime clock = ManualTime.startingAt(WALL);
     clock.advance(Duration.ofSeconds(4));
     Thread sleeper =
-        Thread.ofVirtual().start(() -> clock.time().sleepUntil(WAIT, Moment.afterStart(Duration.ofSeconds(9))));
+        Thread.ofVirtual()
+            .start(() -> clock.time().sleepUntil(WAIT, Moment.afterStart(Duration.ofSeconds(9))));
 
     clock.awaitAsleep(WAIT, 1);
     clock.advance(Duration.ofSeconds(5));
@@ -79,21 +79,21 @@ class TimeTest {
     AtomicReference<Boolean> flag = new AtomicReference<>();
     Thread sleeper =
         Thread.ofVirtual()
-            .start(
-                () -> {
-                  try {
-                    clock.time().sleep(WAIT, Duration.ofSeconds(10));
-                  } catch (Time.Interrupted interrupted) {
-                    thrown.set(interrupted);
-                    flag.set(Thread.currentThread().isInterrupted());
-                  }
-                });
+            .start(() -> {
+              try {
+                clock.time().sleep(WAIT, Duration.ofSeconds(10));
+              } catch (Time.Interrupted interrupted) {
+                thrown.set(interrupted);
+                flag.set(Thread.currentThread().isInterrupted());
+              }
+            });
 
     clock.awaitAsleep(WAIT, 1);
     sleeper.interrupt();
     sleeper.join(GRACE);
 
-    assertEquals("the thread was interrupted while it waited on test-wait", thrown.get().getMessage());
+    assertEquals(
+        "the thread was interrupted while it waited on test-wait", thrown.get().getMessage());
     assertEquals(true, flag.get());
     assertEquals(0, clock.asleep(WAIT));
   }
@@ -117,16 +117,15 @@ class TimeTest {
     AtomicReference<Throwable> thrown = new AtomicReference<>();
     Thread waiter =
         Thread.ofVirtual()
-            .start(
-                () -> {
-                  try {
-                    clock.time().within(WAIT, Duration.ofSeconds(5), answer);
-                  } catch (Time.Elapsed elapsed) {
-                    thrown.set(elapsed);
-                  } catch (java.util.concurrent.ExecutionException failed) {
-                    thrown.set(failed);
-                  }
-                });
+            .start(() -> {
+              try {
+                clock.time().within(WAIT, Duration.ofSeconds(5), answer);
+              } catch (Time.Elapsed elapsed) {
+                thrown.set(elapsed);
+              } catch (java.util.concurrent.ExecutionException failed) {
+                thrown.set(failed);
+              }
+            });
 
     clock.awaitAsleep(WAIT, 1);
     clock.advance(Duration.ofSeconds(5));
@@ -140,7 +139,8 @@ class TimeTest {
   @Test
   void aFutureThatFailsFailsTheWaitWithItsCause() {
     ManualTime clock = ManualTime.startingAt(WALL);
-    CompletableFuture<String> answer = CompletableFuture.failedFuture(new IllegalStateException("broke"));
+    CompletableFuture<String> answer =
+        CompletableFuture.failedFuture(new IllegalStateException("broke"));
 
     java.util.concurrent.ExecutionException failed =
         assertThrows(
@@ -157,14 +157,13 @@ class TimeTest {
     AtomicReference<String> value = new AtomicReference<>();
     Thread waiter =
         Thread.ofVirtual()
-            .start(
-                () -> {
-                  try {
-                    value.set(clock.time().within(WAIT, Duration.ofSeconds(5), answer));
-                  } catch (Exception unexpected) {
-                    value.set(unexpected.toString());
-                  }
-                });
+            .start(() -> {
+              try {
+                value.set(clock.time().within(WAIT, Duration.ofSeconds(5), answer));
+              } catch (Exception unexpected) {
+                value.set(unexpected.toString());
+              }
+            });
 
     clock.awaitAsleep(WAIT, 1);
     answer.complete("late but in time");

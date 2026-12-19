@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 
+@SuppressWarnings("FutureReturnValueIgnored")
 class ManualTimeTest {
   private static final Wait SLEEP = Wait.named("test-sleep");
   private static final Wait OTHER = Wait.named("test-other");
@@ -37,7 +38,8 @@ class ManualTimeTest {
   void aWaitIsAsleepUntilTheClockReachesItsMoment() {
     ManualTime clock = ManualTime.startingAt(WALL);
 
-    CompletableFuture<Void> sleep = clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(10)));
+    CompletableFuture<Void> sleep =
+        clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(10)));
 
     assertFalse(sleep.isDone());
     assertEquals(1, clock.asleep(SLEEP));
@@ -66,7 +68,8 @@ class ManualTimeTest {
     ManualTime clock = ManualTime.startingAt(WALL);
     clock.advance(Duration.ofSeconds(5));
 
-    CompletableFuture<Void> sleep = clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(5)));
+    CompletableFuture<Void> sleep =
+        clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(5)));
 
     assertTrue(sleep.isDone());
     assertEquals(0, clock.asleep(SLEEP));
@@ -77,7 +80,8 @@ class ManualTimeTest {
   @Test
   void aWaitThatWasCancelledIsNoLongerAsleepAndNeverEnded() {
     ManualTime clock = ManualTime.startingAt(WALL);
-    CompletableFuture<Void> sleep = clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(10)));
+    CompletableFuture<Void> sleep =
+        clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(10)));
 
     sleep.cancel(false);
     clock.advance(Duration.ofSeconds(10));
@@ -106,9 +110,15 @@ class ManualTimeTest {
   void aMoveCompletesEveryWaitItPassesInTheOrderOfTheirMoments() {
     ManualTime clock = ManualTime.startingAt(WALL);
     java.util.List<String> order = new java.util.ArrayList<>();
-    clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(3))).thenRun(() -> order.add("three"));
-    clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(1))).thenRun(() -> order.add("one"));
-    clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(2))).thenRun(() -> order.add("two"));
+    clock
+        .sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(3)))
+        .thenRun(() -> order.add("three"));
+    clock
+        .sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(1)))
+        .thenRun(() -> order.add("one"));
+    clock
+        .sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(2)))
+        .thenRun(() -> order.add("two"));
 
     clock.advance(Duration.ofSeconds(10));
 
@@ -132,16 +142,19 @@ class ManualTimeTest {
 
     clock.awaitAsleep(SLEEP, 1);
     AssertionError missing =
-        assertThrows(AssertionError.class, () -> clock.awaitAsleep(SLEEP, 2, Duration.ofMillis(50)));
+        assertThrows(
+            AssertionError.class, () -> clock.awaitAsleep(SLEEP, 2, Duration.ofMillis(50)));
 
-    assertEquals("expected 2 sleeping on test-sleep, last saw 1 (started 1, ended 0)", missing.getMessage());
+    assertEquals(
+        "expected 2 sleeping on test-sleep, last saw 1 (started 1, ended 0)", missing.getMessage());
   }
 
   @Test
   void awaitingAsleepWakesWhenAnotherThreadStartsTheWait() throws Exception {
     ManualTime clock = ManualTime.startingAt(WALL);
     Thread sleeper =
-        Thread.ofVirtual().start(() -> clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(1))));
+        Thread.ofVirtual()
+            .start(() -> clock.sleepUntil(SLEEP, Moment.afterStart(Duration.ofSeconds(1))));
 
     clock.awaitAsleep(SLEEP, 1);
 

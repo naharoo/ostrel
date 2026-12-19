@@ -89,7 +89,10 @@ class BackoffTest {
     for (int failures = 1; failures <= 12; failures++) {
       Duration wait = backoff.after(failures);
       Duration window = Backoff.window(failures);
-      assertEquals(true, wait.compareTo(window) <= 0 && !wait.isNegative(), "failure " + failures + " waited " + wait);
+      assertEquals(
+          true,
+          wait.compareTo(window) <= 0 && !wait.isNegative(),
+          "failure " + failures + " waited " + wait);
     }
   }
 }
