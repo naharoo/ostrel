@@ -19,6 +19,7 @@ import {
   progress,
 } from './testing/frames.js';
 import { cleanAfterEach, rig, type Rig } from './testing/gateway-rig.js';
+import { contextOf, inContext } from './testing/otel-context.js';
 import type { PeerStream } from './testing/scripted-peer.js';
 import { TokenError } from './token.js';
 import {
@@ -356,5 +357,50 @@ describe('what a raw client asks of the gateway about a call', () => {
       cancelRequested: true,
       completion: { kind: 'response', payload: text('r') },
     });
+  });
+});
+
+describe('a raw call made inside a trace', () => {
+  const IN = contextOf({
+    span: {
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      spanId: '00f067aa0ba902b7',
+      sampled: true,
+      traceState: 'vendor=a',
+    },
+    baggage: [
+      ['user', 'ana maria'],
+      ['tier', 'gold'],
+    ],
+  });
+
+  it('carries the trace and the baggage of its caller in its header', async () => {
+    const w = await world();
+    const starting = inContext(IN, () => w.client.start({ op: OP, payload: text('hello') }));
+    const arrived = await accepting(w.peer);
+    const frame = decodeOf(
+      InvokeClientFrameSchema,
+      await bounded('the header', arrived.nextRequest()),
+    );
+    expect((frame.frame.value as CallHeader).trace).toMatchObject({
+      tracestate: 'vendor=a',
+      baggage: 'tier=gold,user=ana%20maria',
+    });
+    expect((frame.frame.value as CallHeader).trace?.traceparent).toMatch(
+      /^00-4bf92f3577b34da6a3ce929d0e0e4736-[0-9a-f]{16}-01$/,
+    );
+    await bounded('the start', starting);
+  });
+
+  it('carries none where its caller is in none', async () => {
+    const w = await world();
+    const starting = w.client.start({ op: OP, payload: text('hello') });
+    const arrived = await accepting(w.peer);
+    const frame = decodeOf(
+      InvokeClientFrameSchema,
+      await bounded('the header', arrived.nextRequest()),
+    );
+    expect((frame.frame.value as CallHeader).trace).toBeUndefined();
+    await bounded('the start', starting);
   });
 });
