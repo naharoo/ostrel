@@ -675,6 +675,14 @@ async fn a_node_that_refuses_once_drops_the_next_connection_and_takes_the_one_af
     assert!(within("the connection", first.closed()).await.is_err());
     let _second = RawClient::connect(&node.grpc_address()).await.unwrap();
 
-    within("the connection", node.until(|counters| counters.connections == 1)).await;
-    assert_eq!(node.counters().refused, 1, "only the first connection was refused");
+    within(
+        "the connection",
+        node.until(|counters| counters.connections == 1),
+    )
+    .await;
+    assert_eq!(
+        node.counters().refused,
+        1,
+        "only the first connection was refused"
+    );
 }
