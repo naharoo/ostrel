@@ -111,6 +111,7 @@ pub struct KeyFieldLeaf {
     name: String,
     kind: ScalarKind,
     explicit_presence: bool,
+    oneof: Option<String>,
 }
 
 /// The kinds of field an idempotency key may be held in, each empty in its own way.
@@ -479,6 +480,12 @@ impl KeyFieldLeaf {
         self.kind
     }
 
+    /// The proto name of the `oneof` the field is a member of, none for a field that is in no `oneof` and
+    /// for a proto3 `optional`, which protobuf models as a `oneof` of its own that no language shows.
+    pub fn oneof(&self) -> Option<&str> {
+        self.oneof.as_deref()
+    }
+
     /// Whether the field tells an absent key from an empty one, as an `optional` field does.
     pub fn has_explicit_presence(&self) -> bool {
         self.explicit_presence
@@ -821,6 +828,10 @@ fn leaf_of(field: &FieldDescriptor) -> Result<KeyFieldLeaf, KeyFieldError> {
         name: field.name().to_owned(),
         kind,
         explicit_presence: field.supports_presence(),
+        oneof: field
+            .containing_oneof()
+            .filter(|oneof| !oneof.is_synthetic())
+            .map(|oneof| oneof.name().to_owned()),
     })
 }
 

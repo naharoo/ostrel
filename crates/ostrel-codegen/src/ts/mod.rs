@@ -484,6 +484,9 @@ fn empty_terms(key: &KeyField) -> Option<Vec<String>> {
 }
 
 fn empty_leaf(holder: &str, leaf: &KeyFieldLeaf) -> Option<Vec<String>> {
+    if let Some(oneof) = leaf.oneof() {
+        return Some(empty_oneof_member(holder, oneof, leaf));
+    }
     let field = format!("{holder}.{}", names::field_name(leaf.name()));
     let value = match leaf.kind() {
         ScalarKind::Text => format!("{field} === \"\""),
@@ -499,6 +502,22 @@ fn empty_leaf(holder: &str, leaf: &KeyFieldLeaf) -> Option<Vec<String>> {
     } else {
         vec![value]
     })
+}
+
+/// A member of a `oneof` is absent unless the `oneof`'s case is the member, and then its value is read
+/// as a field of its kind.
+fn empty_oneof_member(holder: &str, oneof: &str, leaf: &KeyFieldLeaf) -> Vec<String> {
+    let group = format!("{holder}.{}", names::field_name(oneof));
+    let mut terms = vec![format!(
+        "{group}.case !== \"{}\"",
+        names::oneof_case(leaf.name())
+    )];
+    match leaf.kind() {
+        ScalarKind::Text => terms.push(format!("{group}.value === \"\"")),
+        ScalarKind::Bytes => terms.push(format!("{group}.value.length === 0")),
+        ScalarKind::Integer => {}
+    }
+    terms
 }
 
 fn client(service: &Service, messages: &Messages, source: &mut Source) {
