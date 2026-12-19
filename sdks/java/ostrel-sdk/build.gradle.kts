@@ -77,3 +77,10 @@ tasks.jacocoTestReport {
         files(classDirectories.files.map { fileTree(it) { exclude("io/github/naharoo/ostrel/sdk/wire/**") } })
     )
 }
+
+val sdkVersion = project.version.toString()
+
+tasks.processResources {
+    inputs.property("version", sdkVersion)
+    filesMatching("**/sdk.properties") { expand("version" to sdkVersion) }
+}
