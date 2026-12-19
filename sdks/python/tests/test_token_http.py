@@ -9,12 +9,12 @@ from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl
 
 import pytest
-from ostrel.token_http import post_form, token_source
 
 from ostrel import waits
 from ostrel.config import ClientId, ClientSecret, ClientSecretCredentials, Endpoint
 from ostrel.timing import Time
 from ostrel.token import ClientTokens, EndpointUnreachableError, TokenForm
+from ostrel.token_http import post_form, token_source
 from support.aio import async_test, bounded
 from support.http1 import HttpPeer
 from support.manual_time import ManualTime
@@ -60,10 +60,10 @@ async def test_a_chunked_body_is_read_whole() -> None:
         asking = asyncio.ensure_future(post_form(endpoint(peer), FORM))
         raw = (
             b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"
-            b"4\r\nwxyz\r\n3;ext=1\r\nabc\r\n0\r\n\r\n"
+            b"a\r\n0123456789\r\n3;ext=1\r\nabc\r\n0\r\n\r\n"
         )
         (await peer.request()).reply(raw)
-        assert (await bounded("the answer", asking)).body == b"wxyzabc"
+        assert (await bounded("the answer", asking)).body == b"0123456789abc"
 
 
 @async_test
@@ -213,3 +213,14 @@ async def test_a_client_gets_its_token_from_an_endpoint_over_http() -> None:
         }
         request.answer(200, json.dumps({"access_token": "tok", "expires_in": 90}).encode())
         assert (await bounded("the token", getting)).expose() == "tok"
+
+
+@async_test
+async def test_a_tls_endpoint_is_verified_against_the_system_roots_when_none_is_named(
+    tmp_path: Path,
+) -> None:
+    server, _client = contexts(tmp_path)
+    async with HttpPeer.listen(tls=server) as peer:
+        target = Endpoint.parse(f"https://localhost:{peer.port}/oauth2/token")
+        with pytest.raises(EndpointUnreachableError, match="CERTIFICATE_VERIFY_FAILED"):
+            await bounded("the refusal", post_form(target, FORM))
