@@ -2,7 +2,7 @@ use crate::test_support::asking_node;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{Cursor, GroupInfo, Page};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};

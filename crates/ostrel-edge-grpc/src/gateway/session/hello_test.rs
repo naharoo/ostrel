@@ -1,8 +1,8 @@
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::responders::{RegistrationRequest, ResumeRequest};
 use ostrel_core::sdk_support::SdkSupport;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{Register, Resume, SessionClientFrame};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Register, Resume, SessionClientFrame};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use tonic::Code;
@@ -338,6 +338,6 @@ fn a_hello_lists_no_streams_when_no_capability_has_that_exact_name() {
 fn the_protocol_a_node_serves_is_the_package_of_its_service() {
     assert_eq!(
         format!("{PROTOCOL}.Gateway"),
-        ostrel_proto::ostrel::gateway::v1::gateway_server::SERVICE_NAME
+        ostrel_gateway_proto::ostrel::gateway::v1::gateway_server::SERVICE_NAME
     );
 }

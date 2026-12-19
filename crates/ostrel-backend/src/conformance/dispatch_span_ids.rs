@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, OpId};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_values::NodeId;
 
 use super::broadcast::{broadcast_call, broadcast_to};
 use super::retrying::{
@@ -50,11 +51,7 @@ fn responder_in(name: &str, lease_ttl: Duration, op: &OpId) -> Registration {
     }
 }
 
-fn unicast_to_group(
-    attempt: u32,
-    queue_expires_at: ostrel_proto::identifiers::Ts,
-    id: SpanId,
-) -> DispatchSpec {
+fn unicast_to_group(attempt: u32, queue_expires_at: ostrel_values::Ts, id: SpanId) -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
             branch: Branch::Unicast,

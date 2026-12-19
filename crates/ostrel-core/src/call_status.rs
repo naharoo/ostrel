@@ -1,8 +1,8 @@
 //! Where a call stands, as a listener tells the party that asked.
 
 use crate::attachments::{CallLookup, CallRefused, CallState, CancelAnswer, Finished, InProgress};
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, CallStatus, Outcome};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{CallState as WireState, CallStatus, Outcome};
 
 use crate::wire_time::timestamp;
 

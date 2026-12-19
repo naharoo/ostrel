@@ -1,21 +1,37 @@
 [package]
 name = "ostrel-codegen"
+description = "The Ostrel stub generator: a protoc plugin and a prost-build service generator that write the typed stubs of a contract in Rust, Java, TypeScript and Python"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["ostrel", "rpc", "protobuf", "codegen"]
+categories = ["development-tools", "network-programming"]
+publish = true
+include = ["/src", "/README.md", "/LICENSE"]
 
 [dependencies]
 heck = { workspace = true }
-ostrel-proto = { path = "../ostrel-proto" }
+ostrel-gateway-proto = { version = "=0.1.0", path = "../ostrel-gateway-proto" }
 prost = { workspace = true }
+prost-build = { workspace = true, optional = true }
 prost-reflect = { workspace = true }
 prost-types = { workspace = true }
 thiserror = { workspace = true }
 
+[features]
+# The `prost_build` service generator; a build script that compiles its messages with `prost-build` enables
+# it, and the node binary and the plugin never link `prost-build`.
+prost-build = ["dep:prost-build"]
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dev-dependencies]
 protox = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

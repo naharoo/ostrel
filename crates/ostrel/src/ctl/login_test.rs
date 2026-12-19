@@ -10,7 +10,7 @@ use std::time::Duration;
 use clap::Parser as _;
 use ostrel_backend::ManualClock;
 use ostrel_config::SecretSource;
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use crate::cli::{Cli, Command};
 use crate::credentials::{Credential, CredentialStore, RefreshToken};

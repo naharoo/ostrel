@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
 use ostrel_registry::schema_validation::PayloadSchema;
 
 use super::*;

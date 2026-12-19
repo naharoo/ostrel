@@ -4,7 +4,7 @@ use ostrel_auth::authz::{Denial, ServeRule};
 use ostrel_auth::cel::ClientIdentity;
 use ostrel_config::CelExpression;
 use ostrel_config::{CapsConfig, RespondersConfig};
-use ostrel_proto::ostrel::gateway::v1::RejectReason;
+use ostrel_gateway_proto::ostrel::gateway::v1::RejectReason;
 use ostrel_registry::breaking_changes::{BreakingRule, ResponderViolation};
 
 use super::*;

@@ -3,6 +3,20 @@
   "version": "0.1.0",
   "description": "The test kit of the TypeScript SDK of Ostrel: a node of the released image, started for a test.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/naharoo/ostrel.git",
+    "directory": "sdks/ts/packages/testkit"
+  },
+  "homepage": "https://github.com/naharoo/ostrel/tree/master/sdks/ts",
+  "bugs": {
+    "url": "https://github.com/naharoo/ostrel/issues"
+  },
+  "keywords": [
+    "ostrel",
+    "rpc",
+    "grpc"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -14,7 +28,10 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/**/*.map",
+    "!dist/**/*.tsbuildinfo"
   ],
   "dependencies": {
     "@naharoo/ostrel-sdk": "0.1.0"

@@ -1,7 +1,7 @@
 //! Contracts compiled from inline `.proto` sources, shared by the registry's unit tests.
 
-use ostrel_proto::identifiers::{ContractPackage, OpId};
-use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
+use ostrel_gateway_proto::ostrel::FILE_DESCRIPTOR_SET;
 use prost_reflect::DescriptorPool;
 use protox::Compiler;
 use protox::file::{

@@ -17,8 +17,8 @@ use ostrel_core::node_clock::NodeClock;
 use ostrel_edge_http::cors::Cors;
 use ostrel_edge_http::edge::{EdgeSettings, HttpEdge};
 use ostrel_edge_http::http_calls::{HttpCalls, HttpCallsSettings, ReadTelling, TellingOf};
-use ostrel_proto::identifiers::NodeId;
 use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_values::NodeId;
 
 use super::edge_waits::{body_read_wait, http_waits};
 use super::wall_clock::wall_clock;

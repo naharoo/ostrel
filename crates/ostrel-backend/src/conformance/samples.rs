@@ -4,13 +4,14 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_proto::canonical_descriptor_set::ContentHash;
-use ostrel_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, GroupName, NodeId, OpId, RegId, Ts,
+use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, GroupName, OpId, RegId,
 };
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
-use ostrel_proto::ostrel::{Delivery, Dispatch};
+use ostrel_values::{NodeId, Ts};
 use sha2::{Digest as _, Sha256};
 
 use super::conformance_start;
@@ -253,8 +254,8 @@ pub(crate) fn report_id(number: u64) -> ReportId {
 pub(crate) fn stamped(
     report: &ReportedProgress,
     at: Ts,
-) -> ostrel_proto::ostrel::gateway::v1::Progress {
-    ostrel_proto::ostrel::gateway::v1::Progress {
+) -> ostrel_gateway_proto::ostrel::gateway::v1::Progress {
+    ostrel_gateway_proto::ostrel::gateway::v1::Progress {
         at: Some(at.into()),
         ..report.progress.clone()
     }

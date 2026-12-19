@@ -1,7 +1,7 @@
 //! A write that changed nothing is recorded as that: the attempt was authorised and made, and had no effect.
 
 use axum::http::StatusCode;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use serde_json::json;
 
 use super::*;

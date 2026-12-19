@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 use crate::state::test_support::{attempt, create, group, op, ts};

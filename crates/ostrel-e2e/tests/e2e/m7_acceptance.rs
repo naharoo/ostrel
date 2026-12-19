@@ -23,7 +23,7 @@ use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, CallHeader, Executed, InvokeClientFrame, InvokeServerFrame, Item, OutcomeCode,
     Register, Result as WireResult, SessionClientFrame, SessionItem, TraceContext,
     invoke_client_frame, invoke_server_frame::Frame as InvokeFrame, result as wire_result,
@@ -127,7 +127,7 @@ struct Passport {
     subject_attribute: Vec<u8>,
     result_marker: &'static str,
     held: Vec<u8>,
-    done: ostrel_proto::ostrel::gateway::v1::Final,
+    done: ostrel_gateway_proto::ostrel::gateway::v1::Final,
     finished: Vec<u8>,
     delivered_token: String,
     delivered_request: Vec<u8>,
@@ -403,7 +403,7 @@ async fn a_result_a_declared_error_and_the_answers_a_duplicate_is_served_are_nev
     Ok(())
 }
 
-pub(crate) fn encrypted_window(options: &mut ostrel_proto::ostrel::OpOptions) {
+pub(crate) fn encrypted_window(options: &mut ostrel_gateway_proto::ostrel::OpOptions) {
     windowed(options);
     options.encrypt_payloads = Some(true);
 }
@@ -889,7 +889,7 @@ const KEY_UNAVAILABLE: &str = "KEY_UNAVAILABLE";
 
 /// What a call that ended without an answer from a Responder came to.
 fn ended_with(
-    done: &ostrel_proto::ostrel::gateway::v1::Final,
+    done: &ostrel_gateway_proto::ostrel::gateway::v1::Final,
 ) -> Result<(OutcomeCode, i32, String), Box<dyn std::error::Error>> {
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     Ok((
@@ -907,8 +907,8 @@ async fn serve_only_the_other_tenant(
     call: &mut kms_support::Sent,
 ) -> Result<
     (
-        ostrel_proto::ostrel::gateway::v1::Invocation,
-        ostrel_proto::ostrel::gateway::v1::Final,
+        ostrel_gateway_proto::ostrel::gateway::v1::Invocation,
+        ostrel_gateway_proto::ostrel::gateway::v1::Final,
     ),
     Box<dyn std::error::Error>,
 > {
@@ -1442,7 +1442,7 @@ fn invoice_item(number: &str) -> Vec<u8> {
 }
 
 fn item_frame(
-    attempt: &ostrel_proto::ostrel::gateway::v1::AttemptRef,
+    attempt: &ostrel_gateway_proto::ostrel::gateway::v1::AttemptRef,
     seq: u64,
     number: &str,
 ) -> SessionClientFrame {
@@ -1472,17 +1472,17 @@ async fn an_item_for_the_caller(
 struct EveryPattern {
     held: Vec<u8>,
     ids: Vec<String>,
-    vouch_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
-    vouch_done: ostrel_proto::ostrel::gateway::v1::Final,
-    book_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
-    book_done: ostrel_proto::ostrel::gateway::v1::Final,
-    watch_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
-    chat_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
+    vouch_invocation: ostrel_gateway_proto::ostrel::gateway::v1::Invocation,
+    vouch_done: ostrel_gateway_proto::ostrel::gateway::v1::Final,
+    book_invocation: ostrel_gateway_proto::ostrel::gateway::v1::Invocation,
+    book_done: ostrel_gateway_proto::ostrel::gateway::v1::Final,
+    watch_invocation: ostrel_gateway_proto::ostrel::gateway::v1::Invocation,
+    chat_invocation: ostrel_gateway_proto::ostrel::gateway::v1::Invocation,
     chat_up: (u64, Vec<u8>),
     chat_down: [(u64, Vec<u8>); 2],
-    chat_done: ostrel_proto::ostrel::gateway::v1::Final,
-    notice_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
-    notice_done: ostrel_proto::ostrel::gateway::v1::Final,
+    chat_done: ostrel_gateway_proto::ostrel::gateway::v1::Final,
+    notice_invocation: ostrel_gateway_proto::ostrel::gateway::v1::Invocation,
+    notice_done: ostrel_gateway_proto::ostrel::gateway::v1::Final,
 }
 
 /// The user tokens of the calls of every pattern.

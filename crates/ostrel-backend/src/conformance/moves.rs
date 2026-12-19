@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::retrying::{attempt_of_moved, call_of_moved, of_unclaimed};
 use super::samples::{later, new_call, op};

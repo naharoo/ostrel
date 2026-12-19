@@ -20,8 +20,8 @@ use ostrel_e2e::node_records::node_id_of;
 use ostrel_e2e::retry_wait::Wait;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_sdk::{CallHandle, Client, Executed, OutcomeCode};
 
 use crate::chaos_support::{

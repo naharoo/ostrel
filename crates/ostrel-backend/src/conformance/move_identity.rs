@@ -5,9 +5,10 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, GroupName, OpId};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_values::{NodeId, Ts};
 
 use super::broadcast::broadcast_to;
 use super::retrying::{by_id, cancel_request, number, of_attempt, of_call, queue_expired};
@@ -842,7 +843,10 @@ async fn a_deadline_names_the_group_of_each_branch_it_stops<F: BackendFactory>(
     Ok(())
 }
 
-pub(super) fn branch_attempt(call_id: ostrel_proto::identifiers::CallId, name: &str) -> AttemptRef {
+pub(super) fn branch_attempt(
+    call_id: ostrel_gateway_proto::identifiers::CallId,
+    name: &str,
+) -> AttemptRef {
     AttemptRef {
         call_id,
         branch: Branch::Group(group(name)),

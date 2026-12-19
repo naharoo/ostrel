@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use ostrel_core::call_listing::CallFilter;
 use ostrel_core::cancellation::CancelReason;
-use ostrel_proto::identifiers::{CallId, ContractPackage, RegId};
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::Outcome;
 use tokio::sync::Notify;
 
 /// What a write can fail with, as the Admin API reports it. A write that failed, other than an unconfirmed one,

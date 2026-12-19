@@ -1,7 +1,7 @@
 //! The trace a request belongs to, read from its `traceparent`, is the trace of the audit records it makes.
 
 use axum::http::{Method, StatusCode};
-use ostrel_proto::identifiers::RegId;
+use ostrel_gateway_proto::identifiers::RegId;
 
 use super::test_support::{
     CapturedLog, app_writing, forged_token, operator_token, scripted_write, send_raw,

@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::AttemptRef;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
 
 use super::broadcast::{broadcast_to, retry_branch};
 use super::move_identity::{

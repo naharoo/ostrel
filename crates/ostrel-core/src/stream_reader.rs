@@ -7,7 +7,7 @@ use std::time::Duration;
 pub use ostrel_backend::types::StreamItem;
 use ostrel_backend::types::{ResolveTarget, StreamDirection, StreamRef};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use crate::payload_seal::SealFailure;
 use crate::responders::{Undeliverable, end_undeliverable};

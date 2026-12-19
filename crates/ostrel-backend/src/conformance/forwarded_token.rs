@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_proto::identifiers::{AttemptRef, CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_values::Ts;
 
 use super::dedup::{attached, conflicting, idempotent, in_flight};
 use super::retrying::{
@@ -30,7 +31,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 const ATTEMPT_TIMEOUT_MS: u64 = 20_000;
 const PROGRESS_INTERVAL_MS: u64 = 10_000;
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> ostrel_gateway_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 

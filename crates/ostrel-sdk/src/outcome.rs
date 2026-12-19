@@ -4,8 +4,8 @@
 use std::fmt;
 use std::time::Duration;
 
-use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
-use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
+use ostrel_gateway_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
 
 use crate::rpc_code::RpcCode;
 use crate::token::TokenError;
@@ -215,6 +215,23 @@ impl Failure {
         self.interruption.as_ref()
     }
 
+    /// This failure when it claims that no sending of the call reached a node, as an earlier submission that
+    /// may have been written to one does not allow: the same break, with the execution unknown.
+    pub(crate) fn without_proof_of_nothing_written(self) -> Self {
+        if let Some(Interruption::BeforeAccepted {
+            cause: StreamBroken::NeverWritten { message },
+        }) = &self.interruption
+        {
+            return Self::interrupted(Interruption::BeforeAccepted {
+                cause: StreamBroken::Rpc {
+                    code: RpcCode::Unavailable,
+                    message: message.clone(),
+                },
+            });
+        }
+        self
+    }
+
     fn of_outcome(code: OutcomeCode, outcome: &Outcome) -> Self {
         Self {
             code,
@@ -235,6 +252,14 @@ impl Failure {
     /// may conclude from each interruption, the execution above all.
     pub fn interrupted(interruption: Interruption) -> Self {
         let (code, executed, reject_reason, detail_code) = match &interruption {
+            Interruption::BeforeAccepted {
+                cause: StreamBroken::NeverWritten { .. },
+            } => (
+                OutcomeCode::Unavailable,
+                Executed::No,
+                RejectReason::Unspecified,
+                "",
+            ),
             Interruption::BeforeAccepted { .. }
             | Interruption::Reattach { .. }
             | Interruption::AttachUnauthenticated { .. } => (
@@ -395,6 +420,10 @@ pub enum StreamBroken {
     Rpc { code: RpcCode, message: String },
     #[error("no node answered within the time an attempt is given")]
     NoNodeAnswered,
+    /// Every sending of the call was proven never written: the connection could not be made, was closed, or
+    /// the node reset the stream `REFUSED_STREAM`. No node can have run the call.
+    #[error("no sending of the call reached a node: {message}")]
+    NeverWritten { message: String },
     #[error("the gateway closed the call's stream without a final frame")]
     Closed,
     #[error(

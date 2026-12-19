@@ -3,7 +3,7 @@
 use ostrel_contract_fixtures::billing_contract::{self, Invoices, pb as billing};
 use ostrel_e2e::raw_client::{RawStream, call_header, hello};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, GrantInvocations, InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode,
     Register, Result as WireResult, SessionClientFrame, SessionServerFrame, invoke_client_frame,
     invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,

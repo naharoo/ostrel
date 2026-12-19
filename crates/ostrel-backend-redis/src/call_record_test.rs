@@ -6,8 +6,8 @@ use ostrel_backend::types::{
     AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, DispatchedAttempt,
     ScheduledRetry, SessionId, StoppingMark,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
@@ -325,7 +325,7 @@ fn a_branch_row_whose_queued_group_is_not_a_group_name_is_unexpected() {
 
     assert_unexpected(
         &error,
-        "ostrel_proto::identifiers::group::GroupName",
+        "ostrel_gateway_proto::identifiers::group::GroupName",
         "bulk-string(<11 bytes>)",
     );
 }

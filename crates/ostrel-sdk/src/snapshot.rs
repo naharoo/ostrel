@@ -2,8 +2,8 @@
 
 use std::time::SystemTime;
 
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{CallStatus, Final};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{CallStatus, Final};
 
 use crate::outcome::{Completion, ProtocolViolation};
 

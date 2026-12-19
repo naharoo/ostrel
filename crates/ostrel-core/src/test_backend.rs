@@ -46,7 +46,7 @@ use ostrel_backend::types::{
     WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
@@ -55,10 +55,10 @@ mod streams;
 #[cfg(test)]
 #[path = "test_backend_test.rs"]
 mod test_backend_test;
-use ostrel_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, GroupName, NodeId, OpId,
-    RegId, Ts,
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, GroupName, OpId, RegId,
 };
+use ostrel_values::{DekId, NodeId, Ts};
 
 /// How long an invocation that avoids a Session is kept from it.
 const AVOIDING: Duration = Duration::from_secs(1);
@@ -2085,7 +2085,7 @@ impl FakeBackend {
         }
         let broadcasts = state.admitted.get(&call_id).map(|stored| {
             stored.call.record.policy.as_ref().is_some_and(|policy| {
-                policy.dispatch == i32::from(ostrel_proto::ostrel::Dispatch::Broadcast)
+                policy.dispatch == i32::from(ostrel_gateway_proto::ostrel::Dispatch::Broadcast)
             })
         });
         if broadcasts == Some(false) {

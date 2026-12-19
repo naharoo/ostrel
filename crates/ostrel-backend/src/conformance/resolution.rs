@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::{NodeId, Ts};
 
 use super::events::{await_event, next_event};
 use super::retrying::of_unclaimed;
@@ -67,7 +68,7 @@ fn heartbeat(attempt: &AttemptRef, node_id: NodeId) -> AttemptProgress {
     }
 }
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> ostrel_gateway_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 

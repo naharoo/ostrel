@@ -5,7 +5,7 @@ use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream, hello, hello_listing};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptHeartbeat, AttemptRef, GrantInvocations, Heartbeat, Progress, Register, RegisterFailed,
     Registered, RejectReason as WireReason, Result as WireResult, Resume, SessionClientFrame,
     SessionServerFrame, Welcome, attempt_state, result as wire_result, session_client_frame,

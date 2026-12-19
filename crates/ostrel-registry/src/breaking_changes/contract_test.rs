@@ -1,8 +1,8 @@
 use ostrel_config::OpPolicyDefaults;
-use ostrel_proto::ostrel as proto;
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel as proto;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::FILE_DESCRIPTOR_SET;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::prost::DecodeError;
 use prost_reflect::prost_types::{
     DescriptorProto, FileDescriptorProto, FileDescriptorSet, MethodDescriptorProto,

@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::Ts;
 
 use super::broadcast::{broadcast_to, retry_branch};
 use super::move_identity::{
@@ -22,7 +23,7 @@ use super::scenarios::{ok_result, record_of};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::Backend;
 use crate::types::{CollectRule, DispatchSpec, DispatchedAttempt, Next, ResolveReason, Target};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::fixture::conformance_start;
 use super::retrying::of_call;
@@ -42,7 +43,7 @@ type Dispatched = Vec<(
 async fn dispatched_of<B: Backend>(
     backend: &FaultyBackend<B>,
     call_id: &CallId,
-    branch: &ostrel_proto::identifiers::Branch,
+    branch: &ostrel_gateway_proto::identifiers::Branch,
 ) -> Result<Dispatched, ConformanceError> {
     let record = record_of(backend, call_id).await?;
     Ok(record
@@ -111,7 +112,7 @@ async fn a_queue_expiry_that_retries_ends_the_attempt_and_the_retry_is_queued_la
             .dispatch(&call.call_id, dispatch_attempt(1, expires_at))
             .await?,
     )?;
-    let branch = ostrel_proto::identifiers::Branch::Unicast;
+    let branch = ostrel_gateway_proto::identifiers::Branch::Unicast;
     assert_eq!(
         dispatched_of(backend, &call.call_id, &branch).await?,
         vec![(number(1), queued_at, None)],
@@ -200,7 +201,7 @@ async fn a_queue_expiry_that_ends_the_call_ends_the_attempt<F: BackendFactory>(
         dispatched_of(
             backend,
             &call.call_id,
-            &ostrel_proto::identifiers::Branch::Unicast
+            &ostrel_gateway_proto::identifiers::Branch::Unicast
         )
         .await?,
         vec![(
@@ -245,7 +246,7 @@ async fn a_cancel_of_a_queued_call_ends_its_attempt<F: BackendFactory>(
         dispatched_of(
             backend,
             &call.call_id,
-            &ostrel_proto::identifiers::Branch::Unicast
+            &ostrel_gateway_proto::identifiers::Branch::Unicast
         )
         .await?,
         vec![(
@@ -283,7 +284,7 @@ async fn a_claimed_attempt_has_no_unclaimed_end<F: BackendFactory>(
     fixture.clock().set(claimed_at)?;
     claim_one(backend, &responder, "claim", ATTEMPT_LEASE_TTL).await?;
     let attempt = super::samples::unicast_attempt(call.call_id, 1);
-    let branch = ostrel_proto::identifiers::Branch::Unicast;
+    let branch = ostrel_gateway_proto::identifiers::Branch::Unicast;
     assert_eq!(
         dispatched_of(backend, &call.call_id, &branch).await?,
         vec![(number(1), queued_at, None)],
@@ -329,7 +330,7 @@ async fn a_cancel_that_stops_a_live_attempt_ends_the_retry_queued_behind_it<F: B
     let dispatched = dispatched_of(
         backend,
         &stopped.call_id(),
-        &ostrel_proto::identifiers::Branch::Unicast,
+        &ostrel_gateway_proto::identifiers::Branch::Unicast,
     )
     .await?;
     assert_eq!(
@@ -386,7 +387,7 @@ async fn a_cancel_of_a_broadcast_ends_the_queued_attempt_of_each_branch<F: Backe
             dispatched_of(
                 backend,
                 &call.call_id,
-                &ostrel_proto::identifiers::Branch::Group(group(name))
+                &ostrel_gateway_proto::identifiers::Branch::Group(group(name))
             )
             .await?,
             vec![(
@@ -441,7 +442,7 @@ async fn a_cancel_of_a_call_in_the_unassigned_queue_ends_its_attempt_for_no_grou
         dispatched_of(
             backend,
             &call.call_id,
-            &ostrel_proto::identifiers::Branch::Unicast
+            &ostrel_gateway_proto::identifiers::Branch::Unicast
         )
         .await?,
         vec![(
@@ -506,7 +507,7 @@ async fn a_result_that_wins_a_branch_ends_the_retry_waiting_unclaimed_behind_it_
     let dispatched = dispatched_of(
         backend,
         &call.call_id,
-        &ostrel_proto::identifiers::Branch::Group(group("us")),
+        &ostrel_gateway_proto::identifiers::Branch::Group(group("us")),
     )
     .await?;
     assert_eq!(
@@ -564,7 +565,7 @@ async fn the_deadline_of_a_queued_call_ends_its_attempt<F: BackendFactory>(
         dispatched_of(
             backend,
             &call.call_id,
-            &ostrel_proto::identifiers::Branch::Unicast
+            &ostrel_gateway_proto::identifiers::Branch::Unicast
         )
         .await?,
         vec![(
@@ -619,7 +620,7 @@ async fn a_collect_policy_that_is_satisfied_ends_the_branch_still_queued_as_canc
         dispatched_of(
             backend,
             &call.call_id,
-            &ostrel_proto::identifiers::Branch::Group(group("us"))
+            &ostrel_gateway_proto::identifiers::Branch::Group(group("us"))
         )
         .await?,
         vec![(
@@ -660,7 +661,7 @@ async fn a_reselection_keeps_the_time_the_invocation_was_queued_and_ends_nothing
         dispatched_of(
             backend,
             &call.call_id,
-            &ostrel_proto::identifiers::Branch::Unicast
+            &ostrel_gateway_proto::identifiers::Branch::Unicast
         )
         .await?,
         vec![(number(1), queued_at, None)],

@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted, AttachClientFrame, AttachHeader, BranchResult, CallHeader, CancelCall,
     CancelInvocation, Credits, Detach, Final, HalfClose, Hello, InvokeClientFrame,
     InvokeServerFrame, Item, Keepalive, Moved, Progress, ResultAck, SessionClientFrame,

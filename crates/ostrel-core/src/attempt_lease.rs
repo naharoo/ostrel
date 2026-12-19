@@ -5,9 +5,9 @@ use ostrel_backend::types::{
     Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::AttemptRef;
-use ostrel_proto::ostrel::Delivery;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::ostrel::Delivery;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use crate::attempt_end::{allows_retries, next_after};
 use crate::call_log::LogTrace;

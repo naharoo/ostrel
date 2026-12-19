@@ -17,13 +17,13 @@ use ostrel_e2e::config_options::RetrySpec;
 use ostrel_e2e::metrics;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::Completion;
 
-use ostrel_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_request};
+use ostrel_gateway_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_request};
 
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with,
@@ -58,7 +58,7 @@ fn one_attempt() -> RetrySpec {
 async fn until_completed(
     cluster: &Cluster,
     call_id: CallId,
-) -> Result<ostrel_proto::ostrel::gateway::v1::CallStatus, Box<dyn Error>> {
+) -> Result<ostrel_gateway_proto::ostrel::gateway::v1::CallStatus, Box<dyn Error>> {
     Ok(until("the call ending", GRACE, || async {
         let status = recorded(cluster, 0, call_id).await.ok()?;
         (status.state() == WireState::Completed).then_some(status)

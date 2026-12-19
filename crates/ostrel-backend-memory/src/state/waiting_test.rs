@@ -3,7 +3,7 @@ use ostrel_backend::types::{
     CallMove, CallSelector, CallState, CancelRequest, Channel, Event, ExpiryKind, ExpirySubject,
     LedTo, Made, Moved, Transition,
 };
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 use crate::state::test_support::{BEFORE_EXPIRY, create, dispatch_to, drain, due, new_call, ts};
@@ -16,7 +16,8 @@ fn waited(made: Made, left: CallState, entered: CallState) -> Transition {
             trace_id: None,
             led_to: LedTo::Nothing,
             op: create(),
-            exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+            exchange_pattern:
+                ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
             admitted_at: ts(0),
             left,
             entered,

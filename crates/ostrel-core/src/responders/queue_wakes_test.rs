@@ -4,7 +4,7 @@ use std::sync::Arc;
 use futures_util::{FutureExt as _, StreamExt as _};
 use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup, Seq};
 use ostrel_backend::{Backend as _, Clock, ManualClock};
-use ostrel_proto::identifiers::{GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
 
 use super::{ClaimOutcome, Enrollment, FeedTicket, QueueWakes};
 use crate::responders::queue_watch::QueueWatch;
@@ -73,7 +73,7 @@ impl Node {
         let enrollment = self.wakes.enroll(reg(id), &group(group_name), &ops);
         let subscriptions = Subscriptions::of_node(
             self.backend.capabilities(),
-            ostrel_proto::identifiers::NodeId::generate(),
+            ostrel_values::NodeId::generate(),
         );
         let channels: Vec<Channel> = ops
             .iter()
@@ -681,10 +681,8 @@ async fn the_watch_of_a_registration_reads_the_wake_the_node_gave_it() {
     let wakes = Arc::new(QueueWakes::new(Arc::clone(&clock) as Arc<dyn Clock>));
     let backend = FakeBackend::new(clock);
     backend.notifying();
-    let subscriptions = Subscriptions::of_node(
-        backend.capabilities(),
-        ostrel_proto::identifiers::NodeId::generate(),
-    );
+    let subscriptions =
+        Subscriptions::of_node(backend.capabilities(), ostrel_values::NodeId::generate());
     let mut watch =
         QueueWatch::of_registration(&subscriptions, reg(R1), &group("eu"), &[op(CREATE)]);
     watch.enroll_in(&wakes);

@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::admission::AdmittedCall;
@@ -426,7 +427,9 @@ async fn a_gap_in_the_channel_ends_the_call_interrupted_by_its_code_once_and_lea
     assert_eq!((first, second), (Drained::Incomplete, Drained::Incomplete));
     assert_eq!(
         wire.asked(),
-        vec![Asked::Interrupted(Some(ostrel_proto::detail_code::SEQ_GAP))],
+        vec![Asked::Interrupted(Some(
+            ostrel_gateway_proto::detail_code::SEQ_GAP
+        ))],
         "the Backend is asked once while it took the end"
     );
 }
@@ -451,8 +454,8 @@ async fn a_gap_the_backend_did_not_take_is_asked_again_at_the_next_pass() {
     assert_eq!(
         wire.asked(),
         vec![
-            Asked::Interrupted(Some(ostrel_proto::detail_code::SEQ_GAP)),
-            Asked::Interrupted(Some(ostrel_proto::detail_code::SEQ_GAP)),
+            Asked::Interrupted(Some(ostrel_gateway_proto::detail_code::SEQ_GAP)),
+            Asked::Interrupted(Some(ostrel_gateway_proto::detail_code::SEQ_GAP)),
         ]
     );
 }

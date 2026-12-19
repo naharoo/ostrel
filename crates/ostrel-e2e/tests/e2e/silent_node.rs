@@ -13,7 +13,7 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_sdk::backoff::ReconnectBackoff;
 use ostrel_sdk::time::waits;
 use ostrel_sdk::{

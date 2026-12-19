@@ -1,0 +1,15 @@
+name: the_hello_and_the_header_of_a_session_name_the_same_sdk_and_version
+summary: "the ostrel-sdk header of the Session rpc and the Hello name the same SDK and the same version"
+covers: [hello, sdk_identity]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: serve, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
+  - accept: {rpc: Session, as: ss, headers: {ostrel-sdk: $driver_sdk_header}}
+  - expect: {from: ss, frame: {hello: {sdk: $driver_sdk, sdk_version: $driver_sdk_version, protocol: ostrel.gateway.v1}}}

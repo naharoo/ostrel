@@ -3,10 +3,10 @@ use std::task::{Context, Waker};
 
 use bytes::Bytes;
 use ostrel_backend::types::{Invocation, RevisionNumber, SessionId, SpanId, Ts};
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, RegId,
 };
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use tokio::sync::mpsc;
 
 use super::*;

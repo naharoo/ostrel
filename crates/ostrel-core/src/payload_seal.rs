@@ -8,7 +8,7 @@ use ostrel_crypto::{
     DekError, DekManager, DekScope, Envelope, EnvelopeContext, EnvelopeError, Purpose, SealError,
     seal,
 };
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 /// Where a payload belongs: the call, op, tenant and purpose its envelope is bound to, and the stream item's
 /// sequence (0 for anything else).

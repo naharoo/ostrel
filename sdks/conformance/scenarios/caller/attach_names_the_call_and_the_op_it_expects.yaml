@@ -1,0 +1,21 @@
+name: attach_names_the_call_and_the_op_it_expects
+summary: "an attach by call id sends the call id and the op the caller expects, which a node refuses another op for"
+covers: [attach, expected_op]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: attach, as: a_h1, wait: false, with: {call_id: c_01950000-0000-7000-8000-000000000001, handle: h1, expecting: acme.orders.v1.Orders/Create}}
+  - accept: {rpc: Attach, as: s1}
+  - expect: {from: s1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, expected_op: acme.orders.v1.Orders/Create}}}
+  - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
+  - completes: {command: a_h1, result: {started: {call_id: c_01950000-0000-7000-8000-000000000001}}}
+  - command: {cmd: result, as: r1, wait: false, with: {handle: h1}}
+  - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
+  - finish: {stream: s1}
+  - completes: {command: r1, result: {completion: {response: done}}}

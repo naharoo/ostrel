@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ostrel_backend::types::{CallFilter, CallSelector, CancelRequest, Made, Page, StateFilter};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use crate::cancellation::{CancelReason, CancelResult};
 

@@ -18,7 +18,7 @@ use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::RetrySpec;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 
@@ -74,9 +74,9 @@ struct Unreplicated {
     responder: ostrel_e2e::responder_process::ResponderProcess,
     caller: ostrel_sdk::Client,
     told: ostrel_sdk::Completion,
-    on_the_primary: ostrel_proto::ostrel::gateway::v1::CallStatus,
-    as_the_replica_has_it: Vec<ostrel_proto::ostrel::gateway::v1::CallStatus>,
-    call_id: ostrel_proto::identifiers::CallId,
+    on_the_primary: ostrel_gateway_proto::ostrel::gateway::v1::CallStatus,
+    as_the_replica_has_it: Vec<ostrel_gateway_proto::ostrel::gateway::v1::CallStatus>,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
     order: String,
 }
 
@@ -140,7 +140,7 @@ async fn until_the_responder_registered(cluster: &Cluster, op: &str) -> Test {
     Ok(())
 }
 
-fn running_with_no_result(reads: &[ostrel_proto::ostrel::gateway::v1::CallStatus]) {
+fn running_with_no_result(reads: &[ostrel_gateway_proto::ostrel::gateway::v1::CallStatus]) {
     for read in reads {
         assert_eq!(
             (read.state(), read.outcome.clone(), read.payload.clone()),

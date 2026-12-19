@@ -17,7 +17,7 @@ cel = { workspace = true }
 chrono = { workspace = true }
 glob = { workspace = true }
 ostrel-config = { path = "../ostrel-config" }
-ostrel-proto = { path = "../ostrel-proto" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
 prost-reflect = { workspace = true }
 reqwest = { workspace = true }
 ring = { workspace = true }

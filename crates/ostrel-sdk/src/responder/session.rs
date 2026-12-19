@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use ostrel_proto::identifiers::RegId;
-use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::identifiers::RegId;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
 
@@ -809,7 +809,7 @@ impl Responder {
     fn acked(
         &mut self,
         registrations: &[(RegId, bool)],
-        attempts: Vec<(ostrel_proto::identifiers::AttemptRef, AttemptStatus)>,
+        attempts: Vec<(ostrel_gateway_proto::identifiers::AttemptRef, AttemptStatus)>,
     ) -> Result<(), Ended> {
         if registrations
             .iter()

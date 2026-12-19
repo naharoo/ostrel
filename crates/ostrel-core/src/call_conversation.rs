@@ -8,8 +8,8 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use ostrel_config::ListenerKind;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome, Progress};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Outcome, Progress};
 
 use crate::admission::caller::Caller;
 use crate::attachments::{

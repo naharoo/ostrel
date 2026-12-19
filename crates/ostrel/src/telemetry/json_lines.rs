@@ -8,7 +8,7 @@ use ostrel_core::call_log::{
     CUT_MARK, FIELDS, REDACTED, SPAN_NAME, TENANT, USER_ATTRIBUTES, cut_list, cut_text,
     is_never_logged,
 };
-use ostrel_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};

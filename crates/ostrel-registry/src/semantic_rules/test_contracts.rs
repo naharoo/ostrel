@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ostrel_auth::cel::{CelCompiler, CelLimits};
 use ostrel_config::{AuthzDefaults, CapsConfig, OpPolicyDefaults};
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use prost_reflect::{DescriptorPool, MethodDescriptor};
 
 use super::{SemanticRule, SemanticViolation};

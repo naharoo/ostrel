@@ -126,15 +126,203 @@ fn a_language_is_case_sensitive() {
 }
 
 #[test]
-fn a_language_without_a_generator_is_refused() {
-    for (value, language) in [
-        ("java", Language::Java),
-        ("ts", Language::TypeScript),
-        ("python", Language::Python),
+fn every_language_has_a_generator_and_its_parameters_are_the_ones_of_its_own() {
+    assert!(matches!(
+        "lang=rust,rust_messages_path=crate::pb".parse::<StubParameters>(),
+        Ok(StubParameters::Rust(_))
+    ));
+    assert!(matches!(
+        "lang=java,java_package=io.acme.orders".parse::<StubParameters>(),
+        Ok(StubParameters::Java(_))
+    ));
+    assert!(matches!(
+        "lang=ts".parse::<StubParameters>(),
+        Ok(StubParameters::TypeScript(_))
+    ));
+    assert!(matches!(
+        "lang=python".parse::<StubParameters>(),
+        Ok(StubParameters::Python(_))
+    ));
+}
+
+#[test]
+fn the_parameters_of_one_language_are_refused_by_the_parser_of_another() {
+    for (parameter, expected, given) in [
+        (
+            "lang=java,java_package=io.acme",
+            Language::Rust,
+            Language::Java,
+        ),
+        ("lang=ts", Language::Rust, Language::TypeScript),
+        ("lang=python", Language::Rust, Language::Python),
     ] {
         assert_eq!(
-            format!("lang={value}").parse::<RustStubParameters>(),
-            Err(ParameterError::Unsupported { language })
+            parameter.parse::<RustStubParameters>(),
+            Err(ParameterError::WrongLanguage { expected, given })
+        );
+    }
+    assert_eq!(
+        "lang=rust,rust_messages_path=crate::pb".parse::<JavaStubParameters>(),
+        Err(ParameterError::WrongLanguage {
+            expected: Language::Java,
+            given: Language::Rust
+        })
+    );
+    assert_eq!(
+        "lang=java".parse::<TsStubParameters>(),
+        Err(ParameterError::WrongLanguage {
+            expected: Language::TypeScript,
+            given: Language::Java
+        })
+    );
+    assert_eq!(
+        "lang=ts".parse::<PythonStubParameters>(),
+        Err(ParameterError::WrongLanguage {
+            expected: Language::Python,
+            given: Language::TypeScript
+        })
+    );
+}
+
+#[test]
+fn a_java_invocation_may_name_the_package_of_its_stubs_and_has_a_default_without_one() {
+    let named: JavaStubParameters = "lang=java,java_package=io.acme.orders"
+        .parse()
+        .expect("the parameters parse");
+    let unnamed: JavaStubParameters = "lang=java".parse().expect("the parameters parse");
+
+    assert_eq!(
+        named.package().map(JavaPackage::as_str),
+        Some("io.acme.orders")
+    );
+    assert_eq!(unnamed.package(), None);
+}
+
+#[test]
+fn a_java_package_is_dotted_java_identifiers_none_of_them_a_keyword() {
+    for (package, error) in [
+        ("", JavaPackageError::Empty),
+        ("io..acme", JavaPackageError::EmptySegment),
+        (".io", JavaPackageError::EmptySegment),
+        ("io.", JavaPackageError::EmptySegment),
+        (
+            "io.1acme",
+            JavaPackageError::NotAnIdentifier {
+                segment: "1acme".to_owned(),
+            },
+        ),
+        (
+            "io.ac-me",
+            JavaPackageError::NotAnIdentifier {
+                segment: "ac-me".to_owned(),
+            },
+        ),
+        (
+            "io.class",
+            JavaPackageError::Keyword {
+                segment: "class".to_owned(),
+            },
+        ),
+        (
+            "null.acme",
+            JavaPackageError::Keyword {
+                segment: "null".to_owned(),
+            },
+        ),
+    ] {
+        assert_eq!(
+            format!("lang=java,java_package={package}").parse::<JavaStubParameters>(),
+            Err(ParameterError::JavaPackage(error)),
+            "{package}"
+        );
+    }
+}
+
+#[test]
+fn a_java_package_may_hold_digits_underscores_and_dollars_after_its_first_character() {
+    for package in ["io", "io.acme_2.orders", "$io._x9", "Io.Acme"] {
+        let parameters: JavaStubParameters = format!("lang=java,java_package={package}")
+            .parse()
+            .expect("the parameters parse");
+
+        assert_eq!(parameters.package().map(JavaPackage::as_str), Some(package));
+    }
+}
+
+#[test]
+fn a_typescript_invocation_imports_with_js_unless_it_says_none() {
+    let default: TsStubParameters = "lang=ts".parse().expect("the parameters parse");
+    let js: TsStubParameters = "lang=ts,ts_import_extension=.js"
+        .parse()
+        .expect("the parameters parse");
+    let none: TsStubParameters = "lang=ts,ts_import_extension=none"
+        .parse()
+        .expect("the parameters parse");
+
+    assert_eq!(default.import_extension(), TsImportExtension::Js);
+    assert_eq!(js.import_extension(), TsImportExtension::Js);
+    assert_eq!(none.import_extension(), TsImportExtension::None);
+    assert_eq!(TsImportExtension::Js.suffix(), ".js");
+    assert_eq!(TsImportExtension::None.suffix(), "");
+}
+
+#[test]
+fn a_typescript_import_extension_other_than_js_or_none_is_refused() {
+    for value in [".mjs", "js", "", ".ts", "None"] {
+        assert_eq!(
+            format!("lang=ts,ts_import_extension={value}").parse::<TsStubParameters>(),
+            Err(ParameterError::TsImportExtension {
+                value: value.to_owned()
+            })
+        );
+    }
+}
+
+#[test]
+fn a_python_invocation_may_name_the_package_of_its_messages_and_has_a_default_without_one() {
+    let named: PythonStubParameters = "lang=python,python_package=gen.acme"
+        .parse()
+        .expect("the parameters parse");
+    let unnamed: PythonStubParameters = "lang=python".parse().expect("the parameters parse");
+
+    assert_eq!(named.package().map(PythonPackage::as_str), Some("gen.acme"));
+    assert_eq!(unnamed.package(), None);
+}
+
+#[test]
+fn a_python_package_is_dotted_python_identifiers_none_of_them_a_keyword() {
+    for (package, error) in [
+        ("", PythonPackageError::Empty),
+        ("gen..acme", PythonPackageError::EmptySegment),
+        (
+            "gen.1acme",
+            PythonPackageError::NotAnIdentifier {
+                segment: "1acme".to_owned(),
+            },
+        ),
+        (
+            "gen.ac-me",
+            PythonPackageError::NotAnIdentifier {
+                segment: "ac-me".to_owned(),
+            },
+        ),
+        (
+            "gen.class",
+            PythonPackageError::Keyword {
+                segment: "class".to_owned(),
+            },
+        ),
+        (
+            "None.acme",
+            PythonPackageError::Keyword {
+                segment: "None".to_owned(),
+            },
+        ),
+    ] {
+        assert_eq!(
+            format!("lang=python,python_package={package}").parse::<PythonStubParameters>(),
+            Err(ParameterError::PythonPackage(error)),
+            "{package}"
         );
     }
 }
@@ -165,13 +353,44 @@ fn a_parameter_of_another_language_contradicts_rust() {
 }
 
 #[test]
-fn an_unsupported_language_is_reported_before_its_own_parameters() {
-    assert_eq!(
-        "lang=java,java_package=io.acme.orders".parse::<RustStubParameters>(),
-        Err(ParameterError::Unsupported {
-            language: Language::Java
-        })
-    );
+fn a_parameter_of_another_language_contradicts_java_typescript_and_python() {
+    for (parameter, foreign, owner) in [
+        (
+            "lang=java,rust_messages_path=crate::pb",
+            RUST_MESSAGES_PATH,
+            Language::Rust,
+        ),
+        (
+            "lang=java,ts_import_extension=.js",
+            TS_IMPORT_EXTENSION,
+            Language::TypeScript,
+        ),
+        ("lang=ts,java_package=io.acme", JAVA_PACKAGE, Language::Java),
+        (
+            "lang=ts,python_package=acme",
+            PYTHON_PACKAGE,
+            Language::Python,
+        ),
+        (
+            "lang=python,java_package=io.acme",
+            JAVA_PACKAGE,
+            Language::Java,
+        ),
+        (
+            "lang=python,rust_messages_path=crate::pb",
+            RUST_MESSAGES_PATH,
+            Language::Rust,
+        ),
+    ] {
+        assert_eq!(
+            parameter.parse::<StubParameters>(),
+            Err(ParameterError::Foreign {
+                parameter: foreign,
+                language: owner
+            }),
+            "{parameter}"
+        );
+    }
 }
 
 #[test]
@@ -297,11 +516,30 @@ fn every_parameter_error_says_what_to_change() {
         "`klingon` is no language of protoc-gen-ostrel; expected one of `rust`, `java`, `ts`, `python`"
     );
     assert_eq!(
-        ParameterError::Unsupported {
-            language: Language::Java
+        ParameterError::WrongLanguage {
+            expected: Language::Rust,
+            given: Language::Java
         }
         .to_string(),
-        "this release of protoc-gen-ostrel generates no `java` stubs"
+        "the parameter `lang` is `java`, which is no `rust` invocation"
+    );
+    assert_eq!(
+        ParameterError::JavaPackage(JavaPackageError::Empty).to_string(),
+        "the parameter `java_package` is a Java package: it is empty"
+    );
+    assert_eq!(
+        ParameterError::PythonPackage(PythonPackageError::Keyword {
+            segment: "class".to_owned()
+        })
+        .to_string(),
+        "the parameter `python_package` is a Python package: its segment `class` is a Python keyword"
+    );
+    assert_eq!(
+        ParameterError::TsImportExtension {
+            value: ".mjs".to_owned()
+        }
+        .to_string(),
+        "the parameter `ts_import_extension` is `.mjs`; expected `.js` or `none`"
     );
     assert_eq!(
         ParameterError::Foreign {
@@ -341,5 +579,49 @@ fn an_unknown_language_lists_the_languages_it_is_not() {
         }
         .to_string(),
         "`klingon` is no language of protoc-gen-ostrel; expected one of `rust`, `java`, `ts`, `python`"
+    );
+}
+
+#[test]
+fn every_package_error_says_what_to_change() {
+    assert_eq!(JavaPackageError::Empty.to_string(), "it is empty");
+    assert_eq!(
+        JavaPackageError::EmptySegment.to_string(),
+        "it has an empty segment between two `.`"
+    );
+    assert_eq!(
+        JavaPackageError::NotAnIdentifier {
+            segment: "1a".to_owned()
+        }
+        .to_string(),
+        "its segment `1a` is no Java identifier"
+    );
+    assert_eq!(
+        JavaPackageError::Keyword {
+            segment: "int".to_owned()
+        }
+        .to_string(),
+        "its segment `int` is a Java keyword"
+    );
+    assert_eq!(PythonPackageError::Empty.to_string(), "it is empty");
+    assert_eq!(
+        PythonPackageError::EmptySegment.to_string(),
+        "it has an empty segment between two `.`"
+    );
+    assert_eq!(
+        PythonPackageError::NotAnIdentifier {
+            segment: "1a".to_owned()
+        }
+        .to_string(),
+        "its segment `1a` is no Python identifier"
+    );
+}
+
+#[test]
+fn the_module_a_stub_is_appended_to_reaches_its_messages_through_self() {
+    assert_eq!(MessagesPath::this_module().as_str(), "self");
+    assert_eq!(
+        "self".parse::<MessagesPath>().expect("self is a path"),
+        MessagesPath::this_module()
     );
 }

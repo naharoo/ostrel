@@ -3,9 +3,9 @@
 use ostrel_core::responders::{
     AttemptHeartbeat, ProgressReport, RegistrationRequest, ReportId, ReportedResult,
 };
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, RegId};
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::session_client_frame::Frame;
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_client_frame::Frame;
 use tonic::Status;
 
 use crate::gateway::session::hello::registration;

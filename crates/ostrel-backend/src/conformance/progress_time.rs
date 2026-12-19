@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::Progress;
+use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
+use ostrel_values::Ts;
 
 use super::progress::{attempt_records, claimed_on, heartbeat, report_numbered};
 use super::samples::{
@@ -16,7 +16,7 @@ use crate::types::{AttemptState, CallState, Channel, Event, ExpiryKind, ExpirySu
 
 const PROGRESS_INTERVAL_MS: u64 = 10_000;
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> ostrel_gateway_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 

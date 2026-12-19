@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::{Deregistration, Page, RegFilter, Registration};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::RegId;
+use ostrel_gateway_proto::identifiers::RegId;
 
 /// How many registrations one listing of a removal asks for.
 const PAGE_SIZE: NonZeroU32 = match NonZeroU32::new(500) {

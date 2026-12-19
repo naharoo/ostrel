@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::{Dispatch, collect};
+use ostrel_gateway_proto::ostrel::{Dispatch, collect};
 
 use super::*;
 use crate::op_policy::{SourceLayer, Sourced, builtin_policy};

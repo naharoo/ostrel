@@ -2,8 +2,8 @@
 
 use ostrel_core::attachments::{CallLookup, CallRefused, CancelAnswer};
 use ostrel_core::call_status::{self, CallStatusRefused};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::CallStatus;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::CallStatus;
 use tonic::Status;
 
 use crate::gateway::status::{INTERNAL_DETAIL, outcome_status};

@@ -7,7 +7,7 @@ use std::hash::Hash;
 use std::sync::{Mutex, PoisonError};
 
 use ostrel_backend::types::ClusterCounts;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use prometheus_client::encoding::{
     EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text, text,
 };

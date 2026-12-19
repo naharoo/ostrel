@@ -122,6 +122,176 @@ service Orders {
 }
 
 #[test]
+fn a_java_request_is_answered_with_the_java_files_of_its_contract() {
+    let response = response_to(&request_with("lang=java,java_package=io.acme.orders"));
+
+    assert_eq!(response.error, None);
+    let names: Vec<&str> = response.file.iter().map(File::name).collect();
+    assert_eq!(
+        names,
+        [
+            "io/acme/orders/Orders.java",
+            "io/acme/orders/AcmeOrdersV1Descriptor.java"
+        ]
+    );
+    assert!(
+        response.file[0]
+            .content()
+            .contains("public final class Orders {"),
+        "{}",
+        response.file[0].content()
+    );
+}
+
+#[test]
+fn a_java_request_that_names_no_package_is_reported_in_the_response() {
+    let response = response_to(&request_with("lang=java"));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "the file `acme/orders/v1/orders.proto` sets no `java_package` option, so the parameter \
+             `java_package` is required"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
+fn a_contract_the_plugin_cannot_write_in_java_is_reported_in_the_response() {
+    let response = response_to(&encoded_request_of(
+        &[ORDERS_FILE],
+        "lang=java,java_package=io.acme.orders",
+        &orders_descriptor_set(
+            r"
+message M {}
+service Orders {
+  rpc Default(M) returns (M);
+}
+",
+        ),
+    ));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "`acme.orders.v1.Orders/Default` generates the Java identifier `default`, which is a \
+             keyword of Java"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
+fn a_typescript_request_is_answered_with_the_module_of_its_contract() {
+    let response = response_to(&request_with("lang=ts"));
+
+    assert_eq!(response.error, None);
+    let names: Vec<&str> = response.file.iter().map(File::name).collect();
+    assert_eq!(names, ["acme/orders/v1/orders_ostrel.ts"]);
+    assert!(
+        response.file[0]
+            .content()
+            .contains("export class OrdersClient {"),
+        "{}",
+        response.file[0].content()
+    );
+}
+
+#[test]
+fn a_typescript_request_with_an_import_extension_that_is_none_is_refused_in_the_response() {
+    let response = response_to(&request_with("lang=ts,ts_import_extension=.mjs"));
+
+    assert_eq!(
+        response.error,
+        Some("the parameter `ts_import_extension` is `.mjs`; expected `.js` or `none`".to_owned())
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
+fn a_contract_the_plugin_cannot_write_in_typescript_is_reported_in_the_response() {
+    let response = response_to(&encoded_request_of(
+        &[ORDERS_FILE],
+        "lang=ts",
+        &orders_descriptor_set(
+            r"
+message M {}
+service Orders {
+  rpc Then(M) returns (M);
+}
+",
+        ),
+    ));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "`acme.orders.v1.Orders/Then` generates the TypeScript item `then`, which every stub \
+             of this plugin already uses"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
+fn a_python_request_is_answered_with_the_module_of_its_contract() {
+    let response = response_to(&request_with("lang=python"));
+
+    assert_eq!(response.error, None);
+    let names: Vec<&str> = response.file.iter().map(File::name).collect();
+    assert_eq!(names, ["acme/orders/v1/orders_ostrel.py"]);
+    assert!(
+        response.file[0].content().contains("class OrdersClient:"),
+        "{}",
+        response.file[0].content()
+    );
+}
+
+#[test]
+fn a_python_package_that_is_no_package_is_refused_in_the_response() {
+    let response = response_to(&request_with("lang=python,python_package=gen.class"));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "the parameter `python_package` is a Python package: its segment `class` is a Python keyword"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
+fn a_contract_the_plugin_cannot_write_in_python_is_reported_in_the_response() {
+    let response = response_to(&encoded_request_of(
+        &[ORDERS_FILE],
+        "lang=python",
+        &orders_descriptor_set(
+            r"
+message M {}
+service Orders {
+  rpc Import(M) returns (M);
+}
+",
+        ),
+    ));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "`acme.orders.v1.Orders/Import` generates the Python identifier `import`, which is a \
+             keyword of Python"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
 fn a_request_that_does_not_decode_is_no_response_at_all() {
     let error = respond(b"\xff\xff\xff\xff").expect_err("the request does not decode");
 

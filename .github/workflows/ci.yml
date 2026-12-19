@@ -41,6 +41,31 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
 
+  # The protocol conformance scenarios played against the driver of each SDK; a port adds its language here when its
+  # driver exists. `just ready` already plays them against the Rust SDK through cargo; this job is the command a
+  # port's own CI runs, and its JUnit report names each scenario.
+  sdk-conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [rust]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just sdk-conformance ${{ matrix.lang }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: junit-sdk-conformance-${{ matrix.lang }}
+          path: target/sdk-conformance-${{ matrix.lang }}.xml
+          if-no-files-found: ignore
+
   e2e:
     needs: ready
     runs-on: ubuntu-latest
@@ -127,6 +152,21 @@ jobs:
         with:
           tool: just
       - run: just sdk-versions
+
+  # The scripts that publish, tested against stand-ins for every registry, and shellcheck over them.
+  release-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: shellcheck -s sh -x -P SCRIPTDIR scripts/release/*.sh scripts/sdk-versions.sh scripts/sdk-versions-test.sh
+      - run: just release-scripts
 
   # The gate of each SDK language, at the floor its runtime declares.
   ready-java:

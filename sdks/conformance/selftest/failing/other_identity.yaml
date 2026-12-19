@@ -1,0 +1,5 @@
+name: other_identity
+summary: a header that names another SDK than the driver announced is not the driver's identity
+steps:
+  - command: {cmd: raw_invoke, with: {rpc: Invoke, headers: {ostrel-sdk: ostrel-other/9.9.9}, send: [{header: {op: a}}], read_frames: 0}}
+  - accept: {rpc: Invoke, as: s1, headers: {ostrel-sdk: $driver_sdk_header}}

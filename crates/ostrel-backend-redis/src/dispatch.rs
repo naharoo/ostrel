@@ -3,7 +3,8 @@ use ostrel_backend::types::{
     Target, Transition,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName};
+use ostrel_values::Ts;
 use redis::Value;
 
 use crate::moved::moved;

@@ -23,7 +23,7 @@ use ostrel_e2e::issuer::{Issuer, now_seconds};
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header, hello};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, GrantInvocations, InvokeClientFrame, InvokeServerFrame, Outcome, Register,
     Result as WireResult, SessionClientFrame, SessionServerFrame, invoke_client_frame,
     invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
@@ -266,7 +266,7 @@ async fn grant(session: &mut Session, reg_id: &str, n: u32) -> Result<(), Box<dy
 
 async fn invocation(
     session: &mut Session,
-) -> Result<ostrel_proto::ostrel::gateway::v1::Invocation, Box<dyn Error>> {
+) -> Result<ostrel_gateway_proto::ostrel::gateway::v1::Invocation, Box<dyn Error>> {
     loop {
         match session.next(GRACE).await?.and_then(|frame| frame.frame) {
             Some(session_server_frame::Frame::Invocation(invocation)) => return Ok(invocation),
@@ -278,7 +278,7 @@ async fn invocation(
 
 async fn answer(
     session: &mut Session,
-    invocation: &ostrel_proto::ostrel::gateway::v1::Invocation,
+    invocation: &ostrel_gateway_proto::ostrel::gateway::v1::Invocation,
 ) -> Result<(), Box<dyn Error>> {
     let pass = pb::Pass {
         visit_id: "done".to_owned(),

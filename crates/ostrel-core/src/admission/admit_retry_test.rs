@@ -2,10 +2,11 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::{Admission, DedupRecordState, Made, NewCall};
-use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::{Dispatch, Jitter, RetryOn};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
-use ostrel_proto::ostrel::{Dispatch, Jitter, RetryOn};
+use ostrel_values::Ts;
 use tokio::time::Instant;
 
 use super::*;

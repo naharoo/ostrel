@@ -1,7 +1,8 @@
 use ostrel_backend::types::{
     CallSelector, CancelMark, CancelReason, CancelReasonError, CancelRequest, CancelResult,
 };
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_values::Ts;
 
 use super::State;
 use super::dedup::RecordKey;

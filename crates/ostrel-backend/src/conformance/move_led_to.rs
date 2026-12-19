@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 
 use super::move_identity::{
     ATTEMPT_TIMEOUT, BILLING, Passing, RETRY_AFTER, accepted, admitted, applied, branch_attempt,

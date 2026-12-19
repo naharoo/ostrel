@@ -4,7 +4,7 @@ use ostrel_backend::types::{
     ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::identifiers::AttemptRef;
 
 /// What the stop grace of a stopping attempt did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

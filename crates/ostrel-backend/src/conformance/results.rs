@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::samples::{RESULT_RETENTION, later, new_call, op};
 use super::scenarios::{app_error, call_outcome, ok_result, record_of, run, with_declared_error};
@@ -9,7 +9,7 @@ use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_st
 use crate::Backend;
 use crate::types::{AttemptResult, CallSelector, CancelRequest, Next, StoredResult};
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> ostrel_gateway_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 

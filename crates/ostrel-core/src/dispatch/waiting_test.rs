@@ -7,9 +7,10 @@ use ostrel_backend::types::{
     ResolveTarget, Target,
 };
 use ostrel_backend::{Backend, ManualClock};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_values::Ts;
 
 use super::super::mod_test::{
     Fixture, dispatchable, dispatcher, first, fixture_with_clocks, group, housekeeping,
@@ -1246,7 +1247,7 @@ async fn a_call_that_prefers_labels_is_queued_for_any_group_with_its_preference(
 async fn a_waiting_call_takes_no_combined_step_though_a_seat_of_the_node_serves_its_group() {
     use crate::local_seats::{LocalSeats, SeatTerms, UnpromisedCredits};
     use ostrel_backend::types::SessionId;
-    use ostrel_proto::identifiers::RegId;
+    use ostrel_gateway_proto::identifiers::RegId;
 
     let (fixture, _) = patient(PATIENT).await;
     waiting(&fixture).await;

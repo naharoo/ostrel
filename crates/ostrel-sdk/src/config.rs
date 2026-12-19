@@ -371,7 +371,7 @@ pub enum AuthMethod {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "is `{value}`, which is no client authentication method; use `federation` or `client_secret`"
+    "is `{value}`, which is no client authentication method; use `federation`, `client_secret` or `private_key_jwt`"
 )]
 pub struct UnknownAuthMethod {
     pub value: String,

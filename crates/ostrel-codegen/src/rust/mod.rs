@@ -7,31 +7,16 @@
 
 mod names;
 
-use ostrel_proto::identifiers::OpId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use crate::contract::{Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service};
 use crate::parameters::{MessagesPath, RustStubParameters};
 
-/// One file of the plugin's response.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GeneratedFile {
-    name: String,
-    content: String,
-}
-
-impl GeneratedFile {
-    /// The path of the file, relative to the output directory `protoc` was given.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn content(&self) -> &str {
-        &self.content
-    }
-}
+use crate::generated::{GeneratedFile, REQUIRED_RUNTIME};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RustStubError {
     #[error("`{first}` and `{second}` both generate the Rust item `{name}`")]
     ClashingItems {
@@ -52,14 +37,14 @@ pub enum RustStubError {
         first: String,
         second: String,
     },
+    #[error(
+        "`{op}` takes its key through `{field}`, a member of a oneof, which prost writes as a field of an enum that the stub cannot read it from"
+    )]
+    KeyInOneof { op: OpId, field: String },
 }
 
 /// The widest line the emitter writes before it wraps, as `rustfmt` counts it.
 const WIDTH: usize = 100;
-
-/// The versions of the runtime a stub is generated for: this release and every later one that cannot
-/// change the gateway protocol, which semver's caret already means.
-const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 
 /// The method of a handler trait that turns an implementor into the handlers `Client::serve` runs, which no
 /// op may be named like.
@@ -166,17 +151,25 @@ pub fn generate(
     contract: &Contract,
     parameters: &RustStubParameters,
 ) -> Result<Vec<GeneratedFile>, RustStubError> {
-    check_names(contract)?;
+    check_names(contract, parameters.messages_path())?;
     Ok(vec![
-        GeneratedFile {
-            name: stub_file(contract),
-            content: stub_source(contract, parameters.messages_path()),
-        },
-        GeneratedFile {
-            name: descriptor_file(contract),
-            content: descriptor_source(contract),
-        },
+        GeneratedFile::new(
+            stub_file(contract),
+            stub_source(contract, parameters.messages_path()),
+        ),
+        GeneratedFile::new(descriptor_file(contract), descriptor_source(contract)),
     ])
+}
+
+/// The stub of `contract` with its canonical descriptor set in the same text, for a build script that
+/// appends it to the module `prost` wrote for the package's messages.
+#[cfg(feature = "prost-build")]
+pub(crate) fn generate_inline(
+    contract: &Contract,
+    messages: &MessagesPath,
+) -> Result<String, RustStubError> {
+    check_names(contract, messages)?;
+    Ok(stub_source_with(contract, messages, Placement::Inline))
 }
 
 fn stub_file(contract: &Contract) -> String {
@@ -187,9 +180,31 @@ fn descriptor_file(contract: &Contract) -> String {
     format!("{}.ostrel.descriptor.rs", contract.package())
 }
 
-/// Refuses a contract whose names the Rust mapping cannot keep apart, before a line is written.
-fn check_names(contract: &Contract) -> Result<(), RustStubError> {
+/// The modules the stub names in its paths and imports, which a module `prost` writes beside the stub's items
+/// under the same name would hide or clash with.
+const MODULES_THE_STUB_IMPORTS: [&str; 5] = ["std", "fmt", "prost", "ostrel_sdk", "core"];
+
+/// Refuses a contract whose names the Rust mapping cannot keep apart, before a line is written. Where
+/// the messages are in the module of the stub, the types of the contract are among the items it holds.
+fn check_names(contract: &Contract, messages: &MessagesPath) -> Result<(), RustStubError> {
     let mut items: Vec<(String, String)> = Vec::new();
+    if messages.is_this_module() {
+        for source in contract.sources() {
+            for name in source.top_level_types() {
+                let element = format!("{}.{name}", contract.package());
+                claim(&mut items, names::upper_camel(name), element)?;
+            }
+            for name in source.messages_with_a_nested_module() {
+                let module = names::snake(name);
+                if MODULES_THE_STUB_IMPORTS.contains(&module.as_str()) {
+                    return Err(RustStubError::ReservedItem {
+                        name: module,
+                        element: format!("{}.{name}", contract.package()),
+                    });
+                }
+            }
+        }
+    }
     for service in contract.services() {
         let element = format!("{}.{}", contract.package(), service.name());
         for name in [
@@ -202,6 +217,21 @@ fn check_names(contract: &Contract) -> Result<(), RustStubError> {
         for op in service.ops() {
             let element = op.id().to_string();
             let method = method_of(op);
+            if let Some(key) = op.key_field() {
+                let in_oneof = key
+                    .messages()
+                    .iter()
+                    .zip(key.places())
+                    .map(|(message, place)| (message, place.oneof()))
+                    .chain([(&key.leaf().name().to_owned(), key.leaf().oneof())])
+                    .find_map(|(field, oneof)| oneof.map(|_| field.clone()));
+                if let Some(field) = in_oneof {
+                    return Err(RustStubError::KeyInOneof {
+                        op: op.id().clone(),
+                        field,
+                    });
+                }
+            }
             if is_reserved_method(&method) {
                 return Err(RustStubError::ReservedItem {
                     name: method,
@@ -306,9 +336,27 @@ fn check_declared_errors(op: &Op) -> Result<(), RustStubError> {
 }
 
 fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
+    stub_source_with(contract, messages, Placement::OwnFile)
+}
+
+/// Whether the stub is a file of its own, which includes the descriptor set's file, or text appended to a
+/// module that holds the messages, which carries the set itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    OwnFile,
+    #[cfg(feature = "prost-build")]
+    Inline,
+}
+
+fn stub_source_with(contract: &Contract, messages: &MessagesPath, placement: Placement) -> String {
+    let descriptor = match placement {
+        Placement::OwnFile => vec![format!("include!({:?});", descriptor_file(contract))],
+        #[cfg(feature = "prost-build")]
+        Placement::Inline => descriptor_body(contract),
+    };
     let mut blocks = vec![
-        header(contract),
-        vec![format!("include!({:?});", descriptor_file(contract))],
+        header(contract, placement),
+        descriptor,
         imports(contract),
         content_hash(contract),
         required_runtime(),
@@ -372,18 +420,19 @@ fn joined(blocks: &[Vec<String>]) -> String {
     source
 }
 
-fn header(contract: &Contract) -> Vec<String> {
-    vec![
-        format!(
-            "// Generated by protoc-gen-ostrel from the contract `{}`. Do not edit.",
-            contract.package()
-        ),
-        format!(
+fn header(contract: &Contract, placement: Placement) -> Vec<String> {
+    let mut lines = vec![format!(
+        "// Generated by protoc-gen-ostrel from the contract `{}`. Do not edit.",
+        contract.package()
+    )];
+    if placement == Placement::OwnFile {
+        lines.push(format!(
             "// Include it in a module of its own: `mod {} {{ include!({:?}); }}`.",
             contract.package().as_str().replace('.', "_"),
             stub_file(contract)
-        ),
-    ]
+        ));
+    }
+    lines
 }
 
 fn imports(contract: &Contract) -> Vec<String> {
@@ -2229,6 +2278,16 @@ fn descriptor_source(contract: &Contract) -> String {
         ),
         format!("// {}", contract.descriptor_set().content_hash()),
         String::new(),
+    ];
+    lines.extend(descriptor_body(contract));
+    let mut source = lines.join("\n");
+    source.push('\n');
+    source
+}
+
+/// The declaration of the descriptor set, which the stub's own header and hash introduce when it holds it.
+fn descriptor_body(contract: &Contract) -> Vec<String> {
+    let mut lines = vec![
         format!(
             "/// The canonical descriptor set of the contract `{}` this stub was generated from, which",
             contract.package()
@@ -2246,9 +2305,7 @@ fn descriptor_source(contract: &Contract) -> String {
         };
         lines.push(format!("    {}{end}", Escaped(chunk)));
     }
-    let mut source = lines.join("\n");
-    source.push('\n');
-    source
+    lines
 }
 
 /// How many bytes of the descriptor set one line of the stub carries.
@@ -2390,12 +2447,18 @@ fn variant_of_name(full_name: &str) -> String {
     names::upper_camel(full_name.rsplit('.').next().unwrap_or(full_name))
 }
 
-/// The Rust path of a message type, through the modules `prost-build` nests it in.
+/// The Rust path of a message type, through the modules `prost-build` nests it in. In the module the
+/// messages are in, a path starts at the first of them.
 fn type_path(messages: &MessagesPath, message: &MessageType) -> String {
-    let mut path = messages.as_str().to_owned();
+    let mut path = String::new();
+    if !messages.is_this_module() {
+        path.push_str(messages.as_str());
+    }
     let innermost = message.nesting().len();
     for (position, part) in message.nesting().iter().enumerate() {
-        path.push_str("::");
+        if !path.is_empty() {
+            path.push_str("::");
+        }
         if position + 1 == innermost {
             path.push_str(&names::upper_camel(part));
         } else {

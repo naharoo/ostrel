@@ -5,13 +5,13 @@
 //! stub cannot express — a type of another package, a key on a stream — is
 //! refused here, so the emitter only ever writes code that compiles.
 
-use ostrel_proto::canonical_descriptor_set::{
+use ostrel_gateway_proto::canonical_descriptor_set::{
     CanonicalDescriptorSet, CanonicalizeError, canonicalize,
 };
-use ostrel_proto::identifiers::{ContractPackage, ContractPackageError, OpId, OpIdError};
-use ostrel_proto::op_options::{is_deprecated, read_op_options, read_service_defaults};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::{
+use ostrel_gateway_proto::identifiers::{ContractPackage, ContractPackageError, OpId, OpIdError};
+use ostrel_gateway_proto::op_options::{is_deprecated, read_op_options, read_service_defaults};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::{
     Delivery, Dispatch, Idempotency, OpOptions, group_selection, idempotency,
 };
 use prost_reflect::prost::DecodeError;
@@ -28,7 +28,21 @@ use crate::request::Request;
 pub struct Contract {
     package: ContractPackage,
     services: Vec<Service>,
+    sources: Vec<SourceFile>,
     descriptor_set: CanonicalDescriptorSet,
+}
+
+/// A `.proto` file of the contract's package, with what the generators of the message types read from it
+/// to place those types: where a stub finds the messages its ops name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    name: String,
+    java_package: Option<String>,
+    java_outer_classname: Option<String>,
+    java_multiple_files: bool,
+    top_level_names: Vec<String>,
+    nested_module_owners: Vec<String>,
+    type_count: usize,
 }
 
 /// One protobuf `service` of a contract.
@@ -55,6 +69,19 @@ pub struct Op {
     pattern: ExchangePattern,
 }
 
+/// The five shapes a stub gives an op: how its caller starts it and how its responder serves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Shape {
+    /// One request, one response.
+    Unary,
+    /// One request dispatched to every group, a response from each.
+    Broadcast,
+    RequestStream,
+    StreamRequest,
+    Channel,
+}
+
 /// Whether an op that reads its key from the call's header requires one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeaderKey {
@@ -68,6 +95,7 @@ enum HeaderKey {
 pub struct MessageType {
     full_name: String,
     nesting: Vec<String>,
+    source: SourceFile,
 }
 
 /// The idempotency key field of an op: the singular message fields that lead to the key, and the key.
@@ -75,7 +103,62 @@ pub struct MessageType {
 pub struct KeyField {
     path: String,
     messages: Vec<String>,
+    places: Vec<FieldPlace>,
     leaf: KeyFieldLeaf,
+}
+
+/// Where a field sits in its message, which the emitters read the accessors of the language's own generator by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldPlace {
+    number: i32,
+    oneof: Option<String>,
+    repeated_siblings: Vec<String>,
+}
+
+impl FieldPlace {
+    pub fn number(&self) -> i32 {
+        self.number
+    }
+
+    /// The proto name of the `oneof` the field is a member of, none for a field that is in no `oneof` and for
+    /// a proto3 `optional`, which protobuf models as a `oneof` of its own that no language shows.
+    pub fn oneof(&self) -> Option<&str> {
+        self.oneof.as_deref()
+    }
+
+    /// The proto names of the message's repeated fields and maps, whose accessors (`<name>List`,
+    /// `<name>Count`) a singular field of another name can clash with.
+    pub fn repeated_siblings(&self) -> &[String] {
+        &self.repeated_siblings
+    }
+
+    #[cfg(test)]
+    pub(crate) fn beside(number: i32, repeated_siblings: &[&str]) -> Self {
+        Self {
+            number,
+            oneof: None,
+            repeated_siblings: repeated_siblings
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        }
+    }
+
+    fn of(field: &FieldDescriptor) -> Self {
+        Self {
+            number: i32::try_from(field.number()).unwrap_or_default(),
+            oneof: field
+                .containing_oneof()
+                .filter(|oneof| !oneof.is_synthetic())
+                .map(|oneof| oneof.name().to_owned()),
+            repeated_siblings: field
+                .parent_message()
+                .fields()
+                .filter(|sibling| sibling.is_list() || sibling.is_map())
+                .map(|sibling| sibling.name().to_owned())
+                .collect(),
+        }
+    }
 }
 
 /// The field holding an idempotency key.
@@ -84,10 +167,12 @@ pub struct KeyFieldLeaf {
     name: String,
     kind: ScalarKind,
     explicit_presence: bool,
+    place: FieldPlace,
 }
 
 /// The kinds of field an idempotency key may be held in, each empty in its own way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScalarKind {
     Text,
     Bytes,
@@ -95,6 +180,7 @@ pub enum ScalarKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ContractError {
     #[error("the request names no file to generate")]
     NothingToGenerate,
@@ -163,6 +249,7 @@ pub enum ContractError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum KeyFieldError {
     #[error("it is empty")]
     Empty,
@@ -204,6 +291,7 @@ impl Contract {
             return Err(ContractError::NoOps { package });
         }
         Ok(Self {
+            sources: sources_of(&pool, &package),
             package,
             services: services
                 .into_iter()
@@ -224,6 +312,63 @@ impl Contract {
 
     pub fn descriptor_set(&self) -> &CanonicalDescriptorSet {
         &self.descriptor_set
+    }
+
+    /// Every file of the contract's package the request carries, whether or not it is generated: a message
+    /// an op names may be declared in any of them.
+    pub fn sources(&self) -> &[SourceFile] {
+        &self.sources
+    }
+}
+
+impl SourceFile {
+    /// The path of the file as the request names it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The `java_package` option, which is none where the file sets none or sets it empty.
+    pub(crate) fn java_package(&self) -> Option<&str> {
+        self.java_package.as_deref()
+    }
+
+    pub(crate) fn java_outer_classname(&self) -> Option<&str> {
+        self.java_outer_classname.as_deref()
+    }
+
+    pub(crate) fn java_multiple_files(&self) -> bool {
+        self.java_multiple_files
+    }
+
+    /// The names of the file's messages, enums and services, in that order.
+    pub(crate) fn top_level_names(&self) -> &[String] {
+        &self.top_level_names
+    }
+
+    #[cfg(test)]
+    fn bare(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            java_package: None,
+            java_outer_classname: None,
+            java_multiple_files: false,
+            top_level_names: Vec::new(),
+            nested_module_owners: Vec::new(),
+            type_count: 0,
+        }
+    }
+
+    /// The names of the top-level messages for which `prost` writes a module beside the message: those with
+    /// a nested message or enum that is no map entry, or a `oneof` that is no proto3 `optional`.
+    pub(crate) fn messages_with_a_nested_module(&self) -> &[String] {
+        &self.nested_module_owners
+    }
+
+    /// The names of the file's messages then its enums: the types protoc writes a class for.
+    pub(crate) fn top_level_types(&self) -> &[String] {
+        self.top_level_names
+            .get(..self.type_count)
+            .unwrap_or_default()
     }
 }
 
@@ -291,6 +436,19 @@ impl Op {
         self.pattern
     }
 
+    /// The shape the stub of the op takes.
+    pub fn shape(&self) -> Shape {
+        match self.exchange_pattern() {
+            ExchangePattern::RequestResponse | ExchangePattern::Unspecified if self.broadcast => {
+                Shape::Broadcast
+            }
+            ExchangePattern::RequestResponse | ExchangePattern::Unspecified => Shape::Unary,
+            ExchangePattern::RequestStream => Shape::RequestStream,
+            ExchangePattern::StreamRequest => Shape::StreamRequest,
+            ExchangePattern::Channel => Shape::Channel,
+        }
+    }
+
     /// Whether the op is one of the three streaming patterns.
     pub fn is_streaming(&self) -> bool {
         !matches!(self.exchange_pattern(), ExchangePattern::RequestResponse)
@@ -317,15 +475,38 @@ impl MessageType {
         &self.nesting
     }
 
+    /// The name of the `.proto` file that declares the type.
+    pub fn file(&self) -> &str {
+        self.source.name()
+    }
+
+    /// The file that declares the type, with the options its message generators read.
+    pub fn source(&self) -> &SourceFile {
+        &self.source
+    }
+
     /// The type as the stub of `package` names it, or nothing when it belongs to another package.
     fn of(message: &MessageDescriptor, package: &ContractPackage) -> Option<Self> {
-        let relative = message
-            .full_name()
-            .strip_prefix(package.as_str())?
-            .strip_prefix('.')?;
+        Self::in_file(
+            message.full_name(),
+            package.as_str(),
+            source_file_of(&message.parent_file()),
+        )
+    }
+
+    /// A type of `package` declared in a file that sets no option, for the tests of what names a type.
+    #[cfg(test)]
+    pub(crate) fn named(full_name: &str, package: &str, file: &str) -> Self {
+        Self::in_file(full_name, package, SourceFile::bare(file))
+            .unwrap_or_else(|| panic!("`{full_name}` is no type of the package `{package}`"))
+    }
+
+    fn in_file(full_name: &str, package: &str, source: SourceFile) -> Option<Self> {
+        let relative = full_name.strip_prefix(package)?.strip_prefix('.')?;
         Some(Self {
-            full_name: message.full_name().to_owned(),
+            full_name: full_name.to_owned(),
             nesting: relative.split('.').map(str::to_owned).collect(),
+            source,
         })
     }
 }
@@ -339,6 +520,11 @@ impl KeyField {
     /// The proto names of the singular message fields that lead to the key, outermost first.
     pub fn messages(&self) -> &[String] {
         &self.messages
+    }
+
+    /// Where each of `messages` sits in its message, in the same order.
+    pub fn places(&self) -> &[FieldPlace] {
+        &self.places
     }
 
     pub fn leaf(&self) -> &KeyFieldLeaf {
@@ -362,6 +548,15 @@ impl KeyFieldLeaf {
         self.kind
     }
 
+    pub fn place(&self) -> &FieldPlace {
+        &self.place
+    }
+
+    /// The proto name of the `oneof` the field is a member of, if any.
+    pub fn oneof(&self) -> Option<&str> {
+        self.place.oneof()
+    }
+
     /// Whether the field tells an absent key from an empty one, as an `optional` field does.
     pub fn has_explicit_presence(&self) -> bool {
         self.explicit_presence
@@ -373,6 +568,69 @@ impl KeyFieldLeaf {
             (ScalarKind::Integer, false)
         )
     }
+}
+
+/// The files of the pool that declare `package`, by name, so that no answer depends on the order the
+/// request lists its descriptors in.
+fn sources_of(pool: &DescriptorPool, package: &ContractPackage) -> Vec<SourceFile> {
+    let mut sources: Vec<SourceFile> = pool
+        .files()
+        .filter(|file| file.package_name() == package.as_str())
+        .map(|file| source_file_of(&file))
+        .collect();
+    sources.sort_by(|left, right| left.name.cmp(&right.name));
+    sources
+}
+
+fn source_file_of(file: &FileDescriptor) -> SourceFile {
+    let proto = file.file_descriptor_proto();
+    let options = proto.options.clone().unwrap_or_default();
+    let types: Vec<String> = proto
+        .message_type
+        .iter()
+        .filter_map(|message| message.name.clone())
+        .chain(proto.enum_type.iter().filter_map(|item| item.name.clone()))
+        .collect();
+    let type_count = types.len();
+    let nested_module_owners = proto
+        .message_type
+        .iter()
+        .filter(|message| has_a_nested_module(message))
+        .filter_map(|message| message.name.clone())
+        .collect();
+    SourceFile {
+        name: file.name().to_owned(),
+        java_package: options.java_package.filter(|package| !package.is_empty()),
+        java_outer_classname: options.java_outer_classname.filter(|name| !name.is_empty()),
+        java_multiple_files: options.java_multiple_files.unwrap_or(false),
+        top_level_names: types
+            .into_iter()
+            .chain(
+                proto
+                    .service
+                    .iter()
+                    .filter_map(|service| service.name.clone()),
+            )
+            .collect(),
+        nested_module_owners,
+        type_count,
+    }
+}
+
+fn has_a_nested_module(message: &prost_types::DescriptorProto) -> bool {
+    let real_oneofs = message.oneof_decl.len()
+        - message
+            .field
+            .iter()
+            .filter(|field| field.proto3_optional())
+            .count();
+    message.nested_type.iter().any(|nested| {
+        !nested
+            .options
+            .as_ref()
+            .is_some_and(prost_types::MessageOptions::map_entry)
+    }) || !message.enum_type.is_empty()
+        || real_oneofs > 0
 }
 
 /// The descriptors of the files the request names to generate, in the order it names them.
@@ -603,19 +861,23 @@ fn resolve_key_field(path: &str, request: &MessageDescriptor) -> Result<KeyField
     }
     let (through, leaf_name) = path.rsplit_once('.').unwrap_or(("", path));
     let mut messages = Vec::new();
+    let mut places = Vec::new();
     let mut holder = request.clone();
     for segment in through.split('.').filter(|segment| !segment.is_empty()) {
-        let Kind::Message(nested) = singular_field(&holder, segment)?.kind() else {
+        let field = singular_field(&holder, segment)?;
+        let Kind::Message(nested) = field.kind() else {
             return Err(KeyFieldError::NotAMessage {
                 field: segment.to_owned(),
             });
         };
         messages.push(segment.to_owned());
+        places.push(FieldPlace::of(&field));
         holder = nested;
     }
     Ok(KeyField {
         path: path.to_owned(),
         messages,
+        places,
         leaf: leaf_of(&singular_field(&holder, leaf_name)?)?,
     })
 }
@@ -664,6 +926,7 @@ fn leaf_of(field: &FieldDescriptor) -> Result<KeyFieldLeaf, KeyFieldError> {
         name: field.name().to_owned(),
         kind,
         explicit_presence: field.supports_presence(),
+        place: FieldPlace::of(field),
     })
 }
 

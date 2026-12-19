@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptRef, HeartbeatAck, Invocation, session_server_frame::Frame,
 };
 

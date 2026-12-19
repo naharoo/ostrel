@@ -10,7 +10,7 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 
@@ -35,7 +35,7 @@ async fn kill_the_responder_of(
 
 async fn until_branch_completed(
     cluster: &Cluster,
-    call_id: ostrel_proto::identifiers::CallId,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
     group: &str,
 ) -> Test {
     until("a branch completed", GRACE, || async {

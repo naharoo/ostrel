@@ -1,6 +1,6 @@
 //! The forwarded token of a streaming call is deleted when the stream's ending ends the call.
 
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::{IDLE_TIMEOUT, stream_end, streaming_call, too_large, violated};
 use crate::Backend;

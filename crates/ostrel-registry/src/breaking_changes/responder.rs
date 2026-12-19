@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use super::{BreakingChange, ContractDescriptors, check_breaking_changes};
 use crate::op_policy::NonEmpty;

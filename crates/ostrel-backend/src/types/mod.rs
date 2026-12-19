@@ -55,10 +55,10 @@ pub use moved::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
 pub use nodes::{NodeCounts, NodeInfo};
 pub use notifications::{Channel, Event, EventStream, INBOX_CAPACITY, QueueGroup};
 pub use opaque_id::{ClaimContinuation, ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
-pub use ostrel_proto::identifiers::{DekId, Ts};
 pub use ostrel_proto::ostrel::internal::v1::{
     AuditEvent, KeyProviderKind, StoredResult, WrappedDek, audit_event,
 };
+pub use ostrel_values::{DekId, Ts};
 pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_hash};
 pub use report_id::ReportId;
 pub use retention::Retention;

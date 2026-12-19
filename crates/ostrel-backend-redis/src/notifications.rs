@@ -13,7 +13,7 @@ use ostrel_backend::types::{
     StreamRef,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef};
 use redis::aio::MultiplexedConnection;
 use redis::{Msg, PushInfo, RedisResult};
 use tokio::sync::{Notify, mpsc};

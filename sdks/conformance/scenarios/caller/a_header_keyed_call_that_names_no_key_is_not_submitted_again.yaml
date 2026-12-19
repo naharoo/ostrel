@@ -1,0 +1,20 @@
+name: a_header_keyed_call_that_names_no_key_is_not_submitted_again
+summary: "a call of an op that deduplicates on the header key but names none is a call the node cannot recognise again when no generated key exists: it is not submitted again"
+covers: [resubmission, key]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: jitter, with: {draw: 0}}
+  - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello, dedup: header}}
+  - accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: ''}}}
+  - finish: {stream: s1, status: UNAVAILABLE}
+  - label: ended
+    completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: UNKNOWN}}}}
+  - expect_none: {after: ended, rpc: Invoke}

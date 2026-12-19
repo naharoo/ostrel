@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::GroupName;
+use ostrel_gateway_proto::identifiers::GroupName;
 use serde::Deserialize;
 
 use crate::Location;

@@ -1,0 +1,16 @@
+name: cancel_by_key_is_the_cancel_rpc_with_the_key_selector
+summary: "cancelling by op and key sends the Cancel rpc with the key selector"
+covers: [cancel, cancel_by_key]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: cancel_by_key, as: x1, wait: false, with: {op: acme.orders.v1.Orders/Create, key: k-1, reason: stop}}
+  - accept: {rpc: Cancel, as: r1, headers: {ostrel-capabilities: {$csv_set: [attach, cancel_by_key, moved, progress]}}, request: {key: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}, reason: stop}}
+  - reply: {to: r1, message: {status: {call_id: c_01950000-0000-7000-8000-000000000001, op: acme.orders.v1.Orders/Create, state: RUNNING}}}
+  - completes: {command: x1, result: {snapshot: {call_id: c_01950000-0000-7000-8000-000000000001}}}

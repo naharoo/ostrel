@@ -4,8 +4,9 @@ use std::time::Duration;
 use ostrel_backend::types::{
     CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall, ReportId, ReportedProgress,
 };
-use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::Progress;
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::state::test_support::{

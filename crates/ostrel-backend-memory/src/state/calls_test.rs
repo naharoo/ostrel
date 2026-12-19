@@ -6,13 +6,14 @@ use ostrel_backend::types::MAX_BACKEND_TIME_MICROS;
 use ostrel_backend::types::{
     BranchRecord, CallFilter, CancelMark, CollectRule, Cursor, Page, StateFilter,
 };
-use ostrel_proto::identifiers::{NodeId, RegId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::RegId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
+use ostrel_values::NodeId;
 
 use ostrel_backend::types::RevisionNumber;
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
 
-use ostrel_proto::identifiers::AttemptNumber;
+use ostrel_gateway_proto::identifiers::AttemptNumber;
 
 use super::*;
 use crate::state::test_support::{

@@ -2,8 +2,8 @@ use ostrel_backend::types::{
     AttemptMove, AttemptPhase, CallMove, CallState, Channel, Event, ExpiryKind, ExpirySubject,
     LedTo, Made, Moved, NewCall,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::*;
 use crate::state::outcomes::{DecidedOutcomeError, of_code};
@@ -238,7 +238,7 @@ fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
         target: ResolveTarget::Branch {
             call_id,
             branch: Branch::Group(group("default")),
-            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+            attempt: ostrel_gateway_proto::identifiers::AttemptNumber::FIRST,
         },
         next: Next::Final,
     };
@@ -763,7 +763,7 @@ fn a_lost_attempt_reports_the_attempt_and_call_it_ended() {
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:
-                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
                 admitted_at: ts(0),
                 left: CallState::Running,
                 entered: CallState::Completed,
@@ -824,7 +824,7 @@ fn a_wait_expiry_completes_the_waiting_call_no_responders_executed_no_and_remove
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:
-                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
                 admitted_at: ts(0),
                 left: CallState::Waiting,
                 entered: CallState::Completed,

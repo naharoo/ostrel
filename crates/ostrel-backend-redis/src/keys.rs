@@ -1,6 +1,6 @@
 use ostrel_backend::types::Channel;
 pub use ostrel_config::{KeyPrefix, KeyPrefixError};
-use ostrel_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 /// The names the adapter gives keys and notification channels outside its scripts, each under the key
 /// prefix. Scripts name their keys themselves, from the prefix they are built with.

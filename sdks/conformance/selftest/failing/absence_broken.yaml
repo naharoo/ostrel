@@ -1,0 +1,10 @@
+name: absence_broken
+summary: the driver opens two rpcs and the scenario says there is no second
+steps:
+  - command: {cmd: raw_invoke, with: {rpc: Invoke, send: [{header: {op: a}}], read_frames: 0}}
+  - command: {cmd: raw_invoke, with: {rpc: Invoke, send: [{header: {op: b}}], read_frames: 0}}
+  - until: {exchanges: 2}
+  - label: first
+    accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: a}}}
+  - expect_none: {after: first, rpc: Invoke}

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use opentelemetry::trace::TraceContextExt as _;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallStatus, Credits, KeySelector, cancel_request, invoke_server_frame::Frame,
 };
 use tokio::time::{Instant, sleep, timeout};
@@ -466,7 +466,7 @@ async fn attaching_expecting_no_op_names_none_in_the_header() -> Result<(), Fail
 #[tokio::test(start_paused = true)]
 async fn an_attach_the_node_refused_for_another_op_reaches_the_caller_as_that_failure()
 -> Result<(), Failure> {
-    use ostrel_proto::ostrel::gateway::v1::{Final, Outcome};
+    use ostrel_gateway_proto::ostrel::gateway::v1::{Final, Outcome};
     let refusal = Frame::Final(Final {
         outcome: Some(Outcome {
             code: OutcomeCode::IdempotencyConflict.into(),
@@ -1061,6 +1061,58 @@ async fn a_keyed_call_whose_rpc_the_gateway_refuses_transiently_is_submitted_aga
         })
     );
     assert_eq!(refused.headers().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unkeyed_call_no_node_ever_received_ends_unavailable_and_not_executed() {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverWrittenSaying("the node could not be reached"),
+        Answer::NeverWrittenSaying("the node could not be reached"),
+    ]);
+
+    let failure = client(&fake, issuing())
+        .start(create())
+        .await
+        .expect_err("no node was reached");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::No);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_every_sending_of_which_was_never_written_ends_not_executed() {
+    let fake = FakeGateway::answering(
+        (0..8)
+            .map(|_sending| Answer::NeverWrittenSaying("the node could not be reached"))
+            .collect(),
+    );
+
+    let failure = client(&fake, issuing())
+        .start(keyed())
+        .await
+        .expect_err("no node was reached");
+
+    assert_eq!(fake.headers().len(), 8, "four submissions of two sendings");
+    assert_eq!(failure.executed(), Executed::No);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_one_submission_of_which_may_have_been_written_never_ends_not_executed() {
+    let fake = FakeGateway::answering(
+        std::iter::once(Answer::Closing(Vec::new()))
+            .chain(
+                (0..6).map(|_sending| Answer::NeverWrittenSaying("the node could not be reached")),
+            )
+            .collect(),
+    );
+
+    let failure = client(&fake, issuing())
+        .start(keyed())
+        .await
+        .expect_err("the first submission broke and no other reached a node");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2179,8 +2231,8 @@ async fn attaching_to_a_finished_broadcast_that_failed_answers_its_branches_with
             "east",
             OutcomeCode::ResponderFailed,
         )),
-        Frame::Final(ostrel_proto::ostrel::gateway::v1::Final {
-            outcome: Some(ostrel_proto::ostrel::gateway::v1::Outcome {
+        Frame::Final(ostrel_gateway_proto::ostrel::gateway::v1::Final {
+            outcome: Some(ostrel_gateway_proto::ostrel::gateway::v1::Outcome {
                 code: OutcomeCode::ResponderFailed.into(),
                 executed: Executed::Yes.into(),
                 ..Default::default()
@@ -2475,7 +2527,7 @@ fn call_spans(
 
 /// What the header of the call a client sent says its context is: the ids of the one span of the call.
 fn names_the_span_of(
-    header: &ostrel_proto::ostrel::gateway::v1::CallHeader,
+    header: &ostrel_gateway_proto::ostrel::gateway::v1::CallHeader,
     span: &opentelemetry_sdk::trace::SpanData,
 ) {
     let trace = header.trace.as_ref().expect("the header carries a context");
@@ -2716,4 +2768,59 @@ async fn start_broadcast_marks_a_refused_broadcast_an_error() {
         spans[0].status,
         opentelemetry::trace::Status::Error { .. }
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_submission_the_window_cut_after_its_header_was_written_never_ends_not_executed() {
+    let nine = |answer| Answer::Delayed(Duration::from_secs(9), Box::new(answer));
+    let fake = FakeGateway::answering(vec![
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        Answer::NeverAnswers,
+    ]);
+
+    let failure = client(&fake, issuing())
+        .start(keyed())
+        .await
+        .expect_err("the window closed");
+
+    assert_eq!(
+        fake.headers().len(),
+        7,
+        "the seventh sending was written and never answered"
+    );
+    assert_eq!(failure.executed(), Executed::Unknown, "{failure:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_submission_cut_by_the_attempt_bound_ends_unknown() {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverWritten,
+        Answer::NeverWritten,
+        Answer::NeverAnswers,
+    ]);
+    let failure = client(&fake, issuing())
+        .start(keyed())
+        .await
+        .expect_err("broke");
+    assert_eq!(failure.executed(), Executed::Unknown, "{failure:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_a_sending_of_which_was_answered_unauthenticated_never_ends_not_executed() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unauthenticated, "the token expired"),
+        Answer::NeverWritten,
+        Answer::NeverWritten,
+    ]);
+    let failure = client(&fake, issuing())
+        .start(create())
+        .await
+        .expect_err("no node was reached after the renewal");
+    assert_eq!(fake.headers().len(), 3);
+    assert_eq!(failure.executed(), Executed::Unknown, "{failure:?}");
 }

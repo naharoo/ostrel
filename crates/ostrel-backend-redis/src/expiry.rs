@@ -4,7 +4,7 @@ use ostrel_backend::types::{
     ClaimId, Expired, ExpiryId, ExpiryKind, ExpirySubject, ExpirySubjectKind,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use redis::Value;
 
 use crate::error::RedisBackendError;

@@ -1,0 +1,80 @@
+name: a_session_nobody_answers_is_given_up_after_a_bound_that_doubles_and_is_opened_again_after_a_wait_that_doubles
+summary: "the opening of a session no node answers is given up after 2 s, then 4 s, then 8 s, then 10 s at most, and each is opened again after a wait within a window that doubles"
+covers: [session_open, reconnect_backoff]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: jitter, with: {draw: 0.5}}
+  - command: {cmd: serve, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
+  - accept: {rpc: Session, as: s1}
+  - expect: {from: s1, frame: {hello: {protocol: ostrel.gateway.v1}}}
+  - command: {cmd: asleep, as: zo1, wait: false, with: {wait: sdk-session-open, count: 1}}
+  - label: opening1
+    completes: {command: zo1}
+  - command: {cmd: advance, with: {ms: 1999}}
+  - command: {cmd: waits, result: {ended: {sdk-session-open: {$absent: true}}}}
+  - command: {cmd: asleep, as: zb1, wait: false, with: {wait: sdk-reconnect-backoff, count: 1}}
+  - command: {cmd: advance, with: {ms: 1}}
+  - expect: {from: s1, end: reset}
+  - label: waiting1
+    completes: {command: zb1}
+  - expect_none: {after: waiting1, rpc: Session}
+  - command: {cmd: advance, with: {ms: 49}}
+  - command: {cmd: waits, result: {ended: {sdk-reconnect-backoff: {$absent: true}}}}
+  - command: {cmd: advance, with: {ms: 1}}
+  - accept: {rpc: Session, as: s2}
+  - expect: {from: s2, frame: {hello: {protocol: ostrel.gateway.v1}}}
+  - command: {cmd: asleep, as: zo2, wait: false, with: {wait: sdk-session-open, count: 1}}
+  - label: opening2
+    completes: {command: zo2}
+  - command: {cmd: advance, with: {ms: 3999}}
+  - command: {cmd: waits, result: {ended: {sdk-session-open: {$eq: 1}}}}
+  - command: {cmd: asleep, as: zb2, wait: false, with: {wait: sdk-reconnect-backoff, count: 1}}
+  - command: {cmd: advance, with: {ms: 1}}
+  - expect: {from: s2, end: reset}
+  - label: waiting2
+    completes: {command: zb2}
+  - expect_none: {after: waiting2, rpc: Session}
+  - command: {cmd: advance, with: {ms: 99}}
+  - command: {cmd: waits, result: {ended: {sdk-reconnect-backoff: {$eq: 1}}}}
+  - command: {cmd: advance, with: {ms: 1}}
+  - accept: {rpc: Session, as: s3}
+  - expect: {from: s3, frame: {hello: {protocol: ostrel.gateway.v1}}}
+  - command: {cmd: asleep, as: zo3, wait: false, with: {wait: sdk-session-open, count: 1}}
+  - label: opening3
+    completes: {command: zo3}
+  - command: {cmd: advance, with: {ms: 7999}}
+  - command: {cmd: waits, result: {ended: {sdk-session-open: {$eq: 2}}}}
+  - command: {cmd: asleep, as: zb3, wait: false, with: {wait: sdk-reconnect-backoff, count: 1}}
+  - command: {cmd: advance, with: {ms: 1}}
+  - expect: {from: s3, end: reset}
+  - label: waiting3
+    completes: {command: zb3}
+  - expect_none: {after: waiting3, rpc: Session}
+  - command: {cmd: advance, with: {ms: 199}}
+  - command: {cmd: waits, result: {ended: {sdk-reconnect-backoff: {$eq: 2}}}}
+  - command: {cmd: advance, with: {ms: 1}}
+  - accept: {rpc: Session, as: s4}
+  - expect: {from: s4, frame: {hello: {protocol: ostrel.gateway.v1}}}
+  - command: {cmd: asleep, as: zo4, wait: false, with: {wait: sdk-session-open, count: 1}}
+  - label: opening4
+    completes: {command: zo4}
+  - command: {cmd: advance, with: {ms: 9999}}
+  - command: {cmd: waits, result: {ended: {sdk-session-open: {$eq: 3}}}}
+  - command: {cmd: asleep, as: zb4, wait: false, with: {wait: sdk-reconnect-backoff, count: 1}}
+  - command: {cmd: advance, with: {ms: 1}}
+  - expect: {from: s4, end: reset}
+  - label: waiting4
+    completes: {command: zb4}
+  - expect_none: {after: waiting4, rpc: Session}
+  - command: {cmd: advance, with: {ms: 399}}
+  - command: {cmd: waits, result: {ended: {sdk-reconnect-backoff: {$eq: 3}}}}
+  - command: {cmd: advance, with: {ms: 1}}
+  - accept: {rpc: Session, as: s5}
+  - expect: {from: s5, frame: {hello: {protocol: ostrel.gateway.v1}}}

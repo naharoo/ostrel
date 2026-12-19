@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use ostrel_backend::types::{
     CallMove, CallState, Event, ExpirySubject, LedTo, Made, Moved, QueueGroup,
 };
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 use crate::state::test_support::{
@@ -38,7 +38,7 @@ fn dispatching_enqueues_the_invocation_swaps_the_watchdog_for_a_queue_entry_and_
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:
-                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
                 admitted_at: ts(0),
                 left: CallState::Admitted,
                 entered: CallState::Queued,
@@ -151,7 +151,7 @@ fn dispatching_a_waiting_call_queues_it_and_removes_its_wait_entry() {
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:
-                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
                 admitted_at: ts(0),
                 left: CallState::Waiting,
                 entered: CallState::Queued,

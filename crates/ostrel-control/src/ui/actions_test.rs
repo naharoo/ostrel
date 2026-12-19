@@ -5,8 +5,8 @@ use axum::http::{Method, StatusCode};
 use ostrel_core::call_listing::{CallFilter, CallState};
 use ostrel_core::cancellation::CancelReason;
 use ostrel_core::inspection::{Inspected, InspectionRefused, PayloadPart};
-use ostrel_proto::identifiers::{CallId, ContractPackage, RegId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use serde_json::json;
 
 use super::test_support::*;

@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 
 use futures_util::task::noop_waker_ref;
 use ostrel_backend::types::{Event, EventStream, QueueGroup};
-use ostrel_proto::identifiers::{GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
 
 use super::QueueWatch;
 use crate::responders::HandFedWakes;

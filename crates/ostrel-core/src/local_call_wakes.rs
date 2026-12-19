@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use tokio::sync::Notify;
 
 /// The parties of this node that wait on a call, by call: each holds a wake for the call it waits on.

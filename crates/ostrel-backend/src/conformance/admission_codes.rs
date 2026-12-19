@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::dedup::{admitted, attached, conflicting, idempotent, in_flight, replayed};
 use super::quotas::{admit_under, rate, slots, throttled};

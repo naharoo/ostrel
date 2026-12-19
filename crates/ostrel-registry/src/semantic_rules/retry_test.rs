@@ -1,6 +1,6 @@
 use ostrel_config::ConfigDuration;
 
-use ostrel_proto::ostrel::{Delivery, RetryOn};
+use ostrel_gateway_proto::ostrel::{Delivery, RetryOn};
 
 use super::*;
 use crate::op_policy::{EffectiveOpPolicy, SourceLayer, Sourced, builtin_policy};

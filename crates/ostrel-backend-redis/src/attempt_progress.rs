@@ -1,6 +1,6 @@
 use ostrel_backend::types::{AttemptProgress, AttemptState};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::ostrel::gateway::v1::Progress;
+use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
 use redis::Value;
 
 use crate::reply::Fields;

@@ -1,7 +1,8 @@
 //! The notification channels one node holds, and the Backends on which holding one is worth anything.
 
 use ostrel_backend::types::{Capabilities, Channel, QueueGroup};
-use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId};
+use ostrel_values::NodeId;
 
 /// The channels one node subscribes to. A notification is a hint that makes a node prompt; every component
 /// that waits also polls, so a node whose Backend publishes nothing subscribes to nothing and converges
