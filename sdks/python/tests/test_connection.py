@@ -201,6 +201,8 @@ async def test_a_cancelled_stream_resets_with_cancel_and_fails_its_reader() -> N
 
 @async_test
 async def test_a_connection_that_cannot_be_made_is_a_request_never_written() -> None:
+    # A socket bound and never listened on refuses connections on Linux, where every test runs; other
+    # systems may accept them or leave the connect hanging.
     reserved = socket.socket()
     reserved.bind(("127.0.0.1", 0))
     try:
