@@ -3484,6 +3484,7 @@ mod on_a_time_source {
     use crate::manual_time::ManualTime;
     use crate::responder::test_support::serving_on;
     use crate::time::{Moment, waits};
+    use crate::bounds::Bounds;
 
     fn secs(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -3960,6 +3961,105 @@ mod on_a_time_source {
         assert_eq!(third, first);
         assert_eq!(session.grant().await.n, 1);
     }
+
+    /// The Welcome a node owes the session it opened. A node that accepts the stream and then says nothing
+    /// held the responder for ever: it neither served nor failed, and no heartbeat bounded it, because the
+    /// heartbeat interval is what the Welcome carries.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_opens_a_session_and_sends_no_welcome_ends_it_at_the_bound_and_the_responder_reconnects()
+     {
+        let (logs, _logging) = captured();
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let _running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut first = node.session().await;
+        first.hello().await;
+        within_real_time(
+            "the wait for the welcome asleep",
+            manual.until_asleep(waits::SESSION_WELCOME, 1),
+        )
+        .await;
+
+        manual.advance(Bounds::DEFAULT_SESSION_OPEN_CAP);
+
+        within_real_time(
+            "the reconnect wait asleep",
+            manual.until_asleep(waits::RECONNECT_BACKOFF, 1),
+        )
+        .await;
+        assert!(
+            logs.text()
+                .contains("the node opened the session and sent no Welcome within 10s"),
+            "{}",
+            logs.text()
+        );
+        assert!(first.closed_by_the_sdk().await);
+        manual.advance(Duration::from_millis(100));
+        let mut second = within_real_time("a new session", node.session()).await;
+        assert_eq!(second.hello().await.protocol, "ostrel.gateway.v1");
+    }
+
+    /// A nanosecond under the bound is still the node's to answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_welcomes_a_nanosecond_before_the_bound_keeps_its_session() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut session = node.session().await;
+        session.hello().await;
+        within_real_time(
+            "the wait for the welcome asleep",
+            manual.until_asleep(waits::SESSION_WELCOME, 1),
+        )
+        .await;
+
+        manual.advance(Bounds::DEFAULT_SESSION_OPEN_CAP - Duration::from_nanos(1));
+        session.send(server::Frame::Welcome(welcome())).await;
+
+        let register = within_real_time("the register", session.register()).await;
+        assert_eq!(register.ops.len(), 1);
+        assert!(running.is_serving());
+    }
+
+    /// A responder parked on that wait is also a responder nothing can stop: the wait was the only thing
+    /// `carry` awaited, and the stop signal is read around the opening of a session, not inside one.
+    #[tokio::test(start_paused = true)]
+    async fn a_responder_waiting_for_a_welcome_that_is_asked_to_stop_stops_without_waiting_out_the_bound() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut session = node.session().await;
+        session.hello().await;
+        within_real_time(
+            "the wait for the welcome asleep",
+            manual.until_asleep(waits::SESSION_WELCOME, 1),
+        )
+        .await;
+
+        running.shut_down();
+
+        assert_eq!(
+            within_real_time("the responder stops", running.ended()).await,
+            Ok(())
+        );
+        assert_eq!(
+            manual.asleep(waits::SESSION_WELCOME),
+            0,
+            "the wait was dropped by the stop; the clock never moved, so the bound never came"
+        );
+    }
 }
 
 // ---- streams
@@ -4400,4 +4500,5 @@ async fn more_room_for_streams_is_there_once_the_connection_took_enough_and_not_
     received.recv().await.expect("a frame");
 
     within_real_time("room", more).await;
+
 }
