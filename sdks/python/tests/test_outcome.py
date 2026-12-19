@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+
+from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.outcome import (
     CallFailed,
     CallState,
@@ -21,14 +23,22 @@ from ostrel.outcome import (
     Violation,
     completion_of_final,
 )
-
-from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.token import AssertionEmptyError
 
 
-def final(code: int, **fields: object) -> pb.Final:
-    outcome = pb.Outcome(code=code, **{k: v for k, v in fields.items() if k != "payload"})
-    return pb.Final(outcome=outcome, payload=fields.get("payload", b""))  # type: ignore[arg-type]
+def final(
+    code: int,
+    *,
+    executed: int = 0,
+    app_error: pb.AppError | None = None,
+    payload: bytes = b"",
+) -> pb.Final:
+    frame = pb.Final(payload=payload)
+    frame.outcome.code = code  # type: ignore[assignment]
+    frame.outcome.executed = executed  # type: ignore[assignment]
+    if app_error is not None:
+        frame.outcome.app_error.CopyFrom(app_error)
+    return frame
 
 
 @pytest.mark.parametrize(
@@ -141,16 +151,11 @@ def test_a_final_that_says_nothing_readable_is_a_broken_protocol(
     ],
 )
 def test_every_other_outcome_is_a_failure_with_what_the_gateway_said_of_it(code: int) -> None:
-    frame = pb.Final(
-        outcome=pb.Outcome(
-            code=code,
-            executed=pb.NO,
-            reject_reason=pb.PERMISSION_DENIED,
-            detail="why",
-            detail_code="WHY_CODE",
-            attempts=3,
-        )
-    )
+    frame = final(code, executed=pb.NO)
+    frame.outcome.reject_reason = pb.PERMISSION_DENIED
+    frame.outcome.detail = "why"
+    frame.outcome.detail_code = "WHY_CODE"
+    frame.outcome.attempts = 3
     frame.outcome.retry_after.seconds = 2
     frame.outcome.retry_after.nanos = 500_000_000
     failure = completion_of_final(frame)
@@ -212,7 +217,7 @@ VIOLATION = ProtocolViolation(Violation.ACCEPTED_TWICE)
             (OutcomeCode.UNAVAILABLE, Executed.UNKNOWN, RejectReason.UNSPECIFIED, ""),
             (
                 "the sdk could not attach to the accepted call: the caller has no access token: "
-                "the assertion file `/a` is empty"
+                "the client assertion in `/a` is empty"
             ),
         ),
         (
@@ -236,7 +241,7 @@ VIOLATION = ProtocolViolation(Violation.ACCEPTED_TWICE)
         (
             Interruption.unauthenticated(AssertionEmptyError(Path("/a"))),
             (OutcomeCode.REJECTED, Executed.NO, RejectReason.UNAUTHENTICATED, ""),
-            "the caller has no access token: the assertion file `/a` is empty",
+            "the caller has no access token: the client assertion in `/a` is empty",
         ),
         (
             Interruption.invalid_request("the key is empty"),
