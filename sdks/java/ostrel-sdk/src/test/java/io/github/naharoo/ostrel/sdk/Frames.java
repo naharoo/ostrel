@@ -94,6 +94,67 @@ final class Frames {
     return InvokeServerFrame.newBuilder().setBranch(BranchResult.getDefaultInstance()).build();
   }
 
+  static BranchResult wireBranch(String group, String payload) {
+    return BranchResult.newBuilder()
+        .setGroup(group)
+        .setOutcome(
+            Outcome.newBuilder()
+                .setCode(io.github.naharoo.ostrel.sdk.wire.OutcomeCode.OK)
+                .setExecuted(io.github.naharoo.ostrel.sdk.wire.Executed.YES))
+        .setPayload(ByteString.copyFromUtf8(payload))
+        .build();
+  }
+
+  static InvokeServerFrame branch(String group, String payload) {
+    return branchFrame(wireBranch(group, payload));
+  }
+
+  static InvokeServerFrame branchFailed(
+      String group, io.github.naharoo.ostrel.sdk.wire.OutcomeCode code) {
+    return branchFrame(
+        BranchResult.newBuilder()
+            .setGroup(group)
+            .setOutcome(
+                Outcome.newBuilder()
+                    .setCode(code)
+                    .setExecuted(io.github.naharoo.ostrel.sdk.wire.Executed.UNKNOWN))
+            .build());
+  }
+
+  static InvokeServerFrame branchFrame(BranchResult branch) {
+    return InvokeServerFrame.newBuilder().setBranch(branch).build();
+  }
+
+  /**
+   * The final frame of a Broadcast that decided ok with {@code payload}, listing {@code branches}.
+   */
+  static InvokeServerFrame decided(String payload, BranchResult... branches) {
+    return decided(
+        Outcome.newBuilder()
+            .setCode(io.github.naharoo.ostrel.sdk.wire.OutcomeCode.OK)
+            .setExecuted(io.github.naharoo.ostrel.sdk.wire.Executed.YES),
+        payload,
+        branches);
+  }
+
+  static InvokeServerFrame decided(
+      io.github.naharoo.ostrel.sdk.wire.OutcomeCode code,
+      io.github.naharoo.ostrel.sdk.wire.Executed executed,
+      BranchResult... branches) {
+    return decided(Outcome.newBuilder().setCode(code).setExecuted(executed), "", branches);
+  }
+
+  private static InvokeServerFrame decided(
+      Outcome.Builder outcome, String payload, BranchResult... branches) {
+    return InvokeServerFrame.newBuilder()
+        .setFinal(
+            Final.newBuilder()
+                .setOutcome(outcome)
+                .setPayload(ByteString.copyFromUtf8(payload))
+                .addAllBranches(java.util.Arrays.asList(branches)))
+        .build();
+  }
+
   static InvokeServerFrame empty() {
     return InvokeServerFrame.getDefaultInstance();
   }

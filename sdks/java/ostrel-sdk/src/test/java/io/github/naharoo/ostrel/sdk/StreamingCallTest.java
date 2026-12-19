@@ -350,6 +350,16 @@ class StreamingCallTest {
   }
 
   @Test
+  void aWindowOfMoreThanHalfTheUnsignedRangeIsReadAsTheLargeNumberItIs() {
+    ScriptedConversation script = StreamingFixture.accepting(1, -1L);
+    StreamingCall call = stream(Pattern.STREAM_REQUEST, script);
+
+    call.send(bytes("abc"));
+
+    assertEquals(List.of(item(1, "abc")), script.written());
+  }
+
+  @Test
   void anItemExactlyTheWindowIsNotLargerThanIt() {
     ScriptedConversation script = StreamingFixture.accepting(1, 5);
     StreamingCall call = stream(Pattern.STREAM_REQUEST, script);
