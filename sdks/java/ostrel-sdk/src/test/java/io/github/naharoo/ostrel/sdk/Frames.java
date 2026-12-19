@@ -144,6 +144,10 @@ final class Frames {
     return decided(Outcome.newBuilder().setCode(code).setExecuted(executed), "", branches);
   }
 
+  static InvokeServerFrame decided(Outcome.Builder outcome, BranchResult... branches) {
+    return decided(outcome, "", branches);
+  }
+
   private static InvokeServerFrame decided(
       Outcome.Builder outcome, String payload, BranchResult... branches) {
     return InvokeServerFrame.newBuilder()
