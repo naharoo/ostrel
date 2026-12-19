@@ -18,8 +18,9 @@ ostrel/
 ├── .dockerignore               # [SD] what the image build leaves out of its context
 ├── crates/
 │   ├── ostrel/                 # the binary: clap subcommands; the composition root (only place wiring concrete adapters)
-│   ├── ostrel-proto/           # ostrel/options.proto, ostrel/gateway/v1/*.proto, internal protos, generated Rust;
-│   │                           # descriptor canonicalisation and content hash (§9.2), shared by registry and codegen
+│   ├── ostrel-gateway-proto/   # [SD] ostrel/options.proto, ostrel/gateway/v1/*.proto, generated Rust; descriptor canonicalisation and
+│   │                           # content hash (§9.2), shared by registry, SDK and codegen; published, packages its protos inside itself
+│   ├── ostrel-proto/           # [SD] ostrel/internal/v1 records stored in the Backend, generated Rust (not published, not public API)
 │   ├── ostrel-config/          # cluster config schema, YAML loading, structural validation (§7)
 │   ├── ostrel-backend/         # Backend trait, types, capabilities, Clock, conformance test suite (as a lib)
 │   ├── ostrel-auth/            # authorization server, resource server, JWKS cache, CEL env, attributes
@@ -48,7 +49,7 @@ ostrel/
 │   ├── java/                   # Gradle project: io.github.naharoo:ostrel-sdk (runtime), io.github.naharoo:ostrel-testkit (Java packages io.ostrel.*)
 │   ├── ts/                     # npm workspace: @naharoo/ostrel-sdk, @naharoo/ostrel-testkit
 │   └── python/                 # pyproject: ostrel (runtime; the test kit is the `testkit` extra)
-├── proto/ostrel/               # canonical .proto sources (copied into ostrel-proto at build)
+├── proto/ostrel/               # canonical .proto sources (the gateway and options files are packaged inside ostrel-gateway-proto)
 ├── proto/examples/             # [SD] the example contracts every language's fixtures and goldens use
 ├── deploy/examples/            # example Kubernetes manifests (§6.1)
 ├── examples/                   # end-to-end demo scripts per milestone (§31)
@@ -89,4 +90,4 @@ Unit tests live next to the code they test, integration tests in each crate's `t
 - One statically linkable binary `ostrel` (Linux x86_64 and aarch64 musl targets [SD]); container image `ostrel:<version>` based on `gcr.io/distroless/static` [SD].
 - The image is published as `ghcr.io/naharoo/ostrel:<version>`, for linux/amd64 and linux/arm64, when the maintainer pushes the tag `v<version>`, and no `latest` is published; it runs as the numeric user 65532 with `serve` as its default command, has no shell, and carries the `org.opencontainers.image.*` labels. `ostrel version` reports which of `test-clock` and `profiling` the binary was built with, and a release is built only if both are off [SD].
 - The UI's static assets (htmx, CSS, icons) MUST be embedded in the binary.
-- Each SDK is published from `sdks/*` with the same version number as the binary ([§30.9](30-sdks-codegen.md)); Rust publishes `ostrel-proto`, `ostrel-sdk` and `ostrel-codegen` ([ADR 0908](../adr/0908-rust-publishes-ostrel-proto-ostrel-sdk-and-ostrel-codegen-and-the-rust-test-kit-stays-in-the-repository.md)).
+- Each SDK is published from `sdks/*` with the same version number as the binary ([§30.9](30-sdks-codegen.md)); Rust publishes `ostrel-gateway-proto`, `ostrel-sdk` and `ostrel-codegen` ([ADR 0908](../adr/0908-rust-publishes-ostrel-gateway-proto-ostrel-sdk-and-ostrel-codegen-the-internal-records-stay-in-an-unpublished-crate-and-the-rust-test-kit-stays-in-the-repository.md)).
