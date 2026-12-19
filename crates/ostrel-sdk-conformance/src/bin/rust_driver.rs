@@ -976,8 +976,7 @@ impl Driver {
     async fn connect(&self, command: &Value) -> Reply {
         let config = match command.get("assertion").and_then(Value::as_str) {
             Some(assertion) => {
-                let directory =
-                    tempfile::tempdir().map_err(|error| failure("connect", error))?;
+                let directory = tempfile::tempdir().map_err(|error| failure("connect", error))?;
                 let file = directory.path().join("assertion");
                 std::fs::write(&file, assertion).map_err(|error| failure("connect", error))?;
                 *locked(&self.assertions) = Some(directory);
