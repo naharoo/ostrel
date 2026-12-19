@@ -4,10 +4,17 @@
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use ostrel_bench::samples::{Row, summarize};
 use ostrel_contract_fixtures::example_contract::{FeedClient, pb};
-use ostrel_sdk::Stream;
+use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::warehouse::Behaviour;
+use ostrel_sdk::{Client, Stream};
+use tokio::task::JoinHandle;
 
+use crate::benches::{issue_call, timed};
 use crate::rig::{BenchError, Rig};
 
 /// The items of each pattern of the throughput rows.
@@ -19,6 +26,19 @@ const ROUND_TRIPS: usize = 500;
 /// The items of the slow consumer, and how long it takes for each.
 const SLOW_ITEMS: usize = 400;
 const SLOW_PACE: Duration = Duration::from_millis(5);
+
+/// The calls and the round trips each row of `slow-backend` times.
+const BEHIND_SAMPLES: usize = 200;
+
+/// The streams that are saturated beside the calls of a row: one, and as many as hold the slots of a Session and
+/// leave frames parked behind them.
+const SATURATED_STREAMS: [usize; 2] = [1, 8];
+
+/// The items a saturated stream asks for, more than any row reads before it ends the stream.
+const FLOOD_ITEMS: usize = 10_000_000;
+
+/// The items every stream of a flood has delivered before a row is timed.
+const FLOODING_AFTER: usize = 100;
 
 /// The window of items the `Feed` ops of the example contract set.
 const WINDOW_ITEMS: usize = 4;
@@ -170,4 +190,147 @@ pub(crate) async fn slow_consumer(rig: &Rig, backend: &str) -> Result<String, Be
     Ok(format!(
         "[{backend}] slow consumer, {SLOW_ITEMS} items one every {SLOW_PACE:?}: the Backend held {held}; the Responder's lead over the reader {ahead} (window {WINDOW_ITEMS}); node resident memory {before} bytes before, {after} after"
     ))
+}
+
+/// Streams of `Watch` whose reader never waits, so that their Responder writes as fast as the credit it is given allows
+/// and the Session's slots for stream steps are taken for as long as the flood lasts.
+struct Flood {
+    readers: Vec<JoinHandle<()>>,
+    delivered: Vec<Arc<AtomicUsize>>,
+}
+
+impl Flood {
+    async fn start(client: &Client, streams: usize) -> Result<Self, BenchError> {
+        let feed = FeedClient::new(client);
+        let mut readers = Vec::with_capacity(streams);
+        let mut delivered = Vec::with_capacity(streams);
+        for _stream in 0..streams {
+            let mut events = feed.watch(watch(FLOOD_ITEMS)).await?;
+            let count = Arc::new(AtomicUsize::new(0));
+            let counting = Arc::clone(&count);
+            readers.push(tokio::spawn(async move {
+                while let Some(Ok(_item)) = next(&mut events).await {
+                    counting.fetch_add(1, Ordering::SeqCst);
+                }
+            }));
+            delivered.push(count);
+        }
+        let flood = Self { readers, delivered };
+        flood.until_flowing().await?;
+        Ok(flood)
+    }
+
+    async fn until_flowing(&self) -> Result<(), BenchError> {
+        until(
+            "every stream of the flood delivering",
+            GRACE * 6,
+            || async {
+                self.delivered
+                    .iter()
+                    .all(|count| count.load(Ordering::SeqCst) >= FLOODING_AFTER)
+                    .then_some(())
+            },
+        )
+        .await
+        .map_err(|stalled| format!("{} within {:?}", stalled.what, stalled.within))?;
+        Ok(())
+    }
+
+    /// The items the streams delivered in all, so far.
+    fn items(&self) -> usize {
+        self.delivered
+            .iter()
+            .map(|count| count.load(Ordering::SeqCst))
+            .sum()
+    }
+
+    /// Ends the streams.
+    fn end(self) {
+        for reader in self.readers {
+            reader.abort();
+        }
+    }
+}
+
+async fn unary_calls(client: &Client, label: &str) -> Result<Vec<Duration>, BenchError> {
+    let mut took = Vec::with_capacity(BEHIND_SAMPLES);
+    for call in 0..BEHIND_SAMPLES {
+        let order = Behaviour::Answer.order_id(&format!("{label}-{call}"));
+        took.push(timed(client, issue_call(&order)?).await?);
+    }
+    Ok(took)
+}
+
+async fn round_trips(client: &Client) -> Result<Vec<Duration>, BenchError> {
+    let feed = FeedClient::new(client);
+    let (mut tx, mut answers) = feed.chat().open().await?;
+    let mut trips = Vec::with_capacity(BEHIND_SAMPLES);
+    for _trip in 0..BEHIND_SAMPLES {
+        let began = Instant::now();
+        tx.send(event("one")).await?;
+        next(&mut answers)
+            .await
+            .ok_or("the channel ended before it answered")??;
+        trips.push(began.elapsed());
+    }
+    tx.close()?;
+    while let Some(answer) = next(&mut answers).await {
+        answer?;
+    }
+    Ok(trips)
+}
+
+/// What a result and a channel's answer wait behind: a unary call and a one-item channel round trip at one in flight,
+/// timed with nothing beside them and then beside one and beside eight streams a Responder writes as fast as it is
+/// granted, on the Session the call's result and the channel's frames share. The rows differ from the first of each
+/// kind by what the saturated streams cost the frames behind them, which a slow Backend (`--backend-latency-ms`)
+/// stretches.
+pub(crate) async fn behind_saturated_streams(rig: &Rig) -> Result<Vec<Row>, BenchError> {
+    for call in 0..BEHIND_SAMPLES / 4 {
+        let order = Behaviour::Answer.order_id(&format!("warm-{call}"));
+        timed(&rig.client, issue_call(&order)?).await?;
+    }
+    let mut rows = vec![
+        summarize(
+            "unary call, no stream beside it",
+            &unary_calls(&rig.client, "quiet").await?,
+            None,
+        )?,
+        summarize(
+            "channel round trip, no stream beside it",
+            &round_trips(&rig.client).await?,
+            None,
+        )?,
+    ];
+    for streams in SATURATED_STREAMS {
+        let flood = Flood::start(&rig.client, streams).await?;
+        let items_before = flood.items();
+        let began = Instant::now();
+        let calls = unary_calls(&rig.client, "busy").await?;
+        let trips = round_trips(&rig.client).await?;
+        let delivered = flood.items() - items_before;
+        let flooding_for = began.elapsed();
+        flood.end();
+        writeln_flood(streams, delivered, flooding_for)?;
+        rows.push(summarize(
+            &format!("unary call, beside {streams} saturated stream(s)"),
+            &calls,
+            None,
+        )?);
+        rows.push(summarize(
+            &format!("channel round trip, beside {streams} saturated stream(s)"),
+            &trips,
+            None,
+        )?);
+    }
+    Ok(rows)
+}
+
+fn writeln_flood(streams: usize, delivered: usize, over: Duration) -> Result<(), BenchError> {
+    use std::io::Write as _;
+    writeln!(
+        std::io::stdout(),
+        "{streams} saturated stream(s) delivered {delivered} items in {over:?} while the rows beside them were timed"
+    )?;
+    Ok(())
 }

@@ -27,6 +27,10 @@ pub enum ArgsError {
     NoPoll,
     #[error("`--heartbeat-ms` is zero: a heartbeat interval must be positive")]
     NoHeartbeat,
+    #[error(
+        "`--backend-latency-ms` is zero: a Backend with no latency is the run without the flag"
+    )]
+    NoLatency,
     #[error("`--watch-connections` is zero: the parties of a watch need a connection")]
     NoConnections,
     #[error("`--runs` is zero: a benchmark needs at least one run")]
@@ -64,6 +68,9 @@ pub struct Options {
     /// The heartbeat interval of the nodes, in milliseconds, which is when a registration's credits reach the Backend
     /// again; unset leaves the harness's own, which no run of a benchmark reaches.
     pub heartbeat_ms: Option<u64>,
+    /// How long each chunk between a node and its Redis is kept, in each direction, in milliseconds: a Backend that
+    /// answers slowly; unset leaves the node on the Redis directly.
+    pub backend_latency_ms: Option<u64>,
     /// How many client connections the parties of the watch benchmark share.
     pub watch_connections: usize,
     /// How many times each benchmark runs, each on a rig of its own.
@@ -90,6 +97,7 @@ impl Options {
             calls: DEFAULT_CALLS,
             poll_ms: None,
             heartbeat_ms: None,
+            backend_latency_ms: None,
             watch_connections: DEFAULT_WATCH_CONNECTIONS,
             runs: DEFAULT_RUNS,
             connections: DEFAULT_CONNECTIONS,
@@ -109,6 +117,9 @@ impl Options {
                 "--calls" => options.calls = calls(&value)?,
                 "--poll-ms" => options.poll_ms = Some(poll_ms(&value)?),
                 "--heartbeat-ms" => options.heartbeat_ms = Some(heartbeat_ms(&value)?),
+                "--backend-latency-ms" => {
+                    options.backend_latency_ms = Some(backend_latency_ms(&value)?);
+                }
                 "--watch-connections" => options.watch_connections = connections(&value)?,
                 "--runs" => options.runs = runs(&value)?,
                 "--connections" => options.connections = connections_to_open(&value)?,
@@ -159,6 +170,17 @@ fn heartbeat_ms(value: &str) -> Result<u64, ArgsError> {
         Ok(heartbeat) => Ok(heartbeat),
         Err(_not_a_number) => Err(ArgsError::NotANumber {
             flag: "--heartbeat-ms",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn backend_latency_ms(value: &str) -> Result<u64, ArgsError> {
+    match value.parse::<u64>() {
+        Ok(0) => Err(ArgsError::NoLatency),
+        Ok(latency) => Ok(latency),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--backend-latency-ms",
             value: value.to_owned(),
         }),
     }

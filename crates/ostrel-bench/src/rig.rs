@@ -68,7 +68,13 @@ pub(crate) struct Settings {
     pub(crate) profile: Option<PathBuf>,
     /// A second Listener of the node, over HTTP, which takes client tokens. Only a node on Redis has one.
     pub(crate) http: bool,
+    /// How many connections the benchmark holds open on the node at most, so that the data listener takes them all
+    /// where the listener's default would stop at 10 000.
+    pub(crate) connections: Option<usize>,
 }
+
+/// The connections the data listener takes beyond the ones a benchmark holds: the Responders' and the harness's own.
+const CONNECTIONS_BEYOND_THE_HELD: usize = 1_000;
 
 /// How long a node is given to drain and write its profile.
 const STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(120);
@@ -165,6 +171,13 @@ impl Rig {
                         std::time::Duration::from_millis(heartbeat);
                 }
                 cluster_options.extra = Extra {
+                    listener_max_connections: settings.connections.map(|held| {
+                        u32::try_from(held.saturating_add(CONNECTIONS_BEYOND_THE_HELD))
+                            .unwrap_or(u32::MAX)
+                    }),
+                    redis_latency: options
+                        .backend_latency_ms
+                        .map(std::time::Duration::from_millis),
                     options: ConfigOptions {
                         retry: settings.retry,
                         op_timeout: settings.op_timeout,
@@ -197,6 +210,12 @@ impl Rig {
                 if settings.retry.is_some() {
                     return Err(
                         "a node on the memory Backend takes no retry policy of its own".into(),
+                    );
+                }
+                if options.backend_latency_ms.is_some() {
+                    return Err(
+                        "a node on the memory Backend has no link to Redis to put a latency on"
+                            .into(),
                     );
                 }
                 let dev = DevNode::start_profiled(
