@@ -150,6 +150,8 @@ Every port passes all of them. `name`: what it pins.
 
 - `a_broadcast_attach_lists_the_broadcast_capability_and_collects_every_branch`: attaching to a Broadcast opens an Attach that lists broadcast and ends with every branch of its Final
 - `a_broadcast_lists_the_broadcast_capability_and_yields_each_branch_as_it_ends`: a Broadcast opens an Invoke that also lists broadcast, yields a branch when its frame arrives, and collects every branch the Final lists
+- `a_broadcast_whose_final_was_too_large_ends_responder_failed_payload_too_large_with_every_branch`: the Final of a Broadcast the node could not carry whole is RESPONDER_FAILED with the detail code PAYLOAD_TOO_LARGE and the outcome of every branch, which the caller reads as such
+- `a_final_with_an_outcome_code_this_sdk_does_not_know_is_a_protocol_violation`: a Final whose outcome code is none this SDK knows ends the call INTERNAL with the execution unknown, and is never read as a success or a failure the node chose
 - `a_call_carries_the_trace_context_of_its_caller_in_its_header`: the trace id, trace state and baggage of the context the caller is in reach the call header, the baggage percent-encoded
 - `a_call_carries_the_user_group_metadata_type_and_timeout_it_names_in_its_header`: the user token, target group, metadata, request type name and timeout a caller gives a call are the fields of its header, and a call that names none sends none of them
 - `a_call_made_outside_any_trace_sends_no_trace_context`: a call made where the application has no trace context and no baggage sends none
