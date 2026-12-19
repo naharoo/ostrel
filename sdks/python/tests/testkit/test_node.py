@@ -13,6 +13,7 @@ import pytest
 from ostrel import SDK_VERSION
 from ostrel.config import ClientId, ClientIdError, ClientSecret, ClientSecretCredentials
 from ostrel.testkit import (
+    BinaryNotRunnableError,
     BinaryStarter,
     ContainerStarter,
     Endpoints,
@@ -32,6 +33,7 @@ from support.http1 import HttpPeer
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+SECRET = "ostrel-testkit-secret"  # noqa: S105
 ENDPOINTS = Endpoints("127.0.0.1", 7700, 7790)
 ORDERS = descriptor_set(file_of("acme/orders/v1/orders.proto", "acme.orders.v1", "Orders"))
 
@@ -138,6 +140,13 @@ def test_a_node_that_cannot_be_started_says_which_source_it_tried_and_why_and_tr
             container=other if by_binary else failing,
         )
 
+    assert raised.value.cause is failing.failure
+    assert raised.value.source.kind is (
+        SourceKind.BINARY
+        if by_binary
+        else (SourceKind.IMAGE if "OSTREL_IMAGE" in environment else SourceKind.RELEASED_IMAGE)
+    )
+
     assert str(raised.value) == (
         f"no ostrel node could be started from {tried}: Docker is not running\n"
         "the kit takes its node from `OSTREL_BIN`, else `OSTREL_IMAGE`, else the released "
@@ -163,7 +172,7 @@ def test_a_node_gives_the_client_the_config_that_reaches_its_data_port() -> None
     assert str(config.endpoint) == "http://172.17.0.1:55000/"
     assert str(config.token_endpoint) == "http://172.17.0.1:55000/oauth2/token"
     assert config.credentials == ClientSecretCredentials(
-        ClientId.parse("ostrel-testkit"), ClientSecret("ostrel-testkit")
+        ClientId.parse("ostrel-testkit"), ClientSecret(SECRET)
     )
 
 
@@ -243,7 +252,42 @@ def test_a_binary_that_does_not_exist_is_a_node_that_cannot_be_started_and_needs
     with pytest.raises(NodeUnavailableError) as raised:
         start_node({"OSTREL_BIN": "/nonexistent/ostrel"})
 
+    assert raised.value.source == NodeSource(SourceKind.BINARY, "/nonexistent/ostrel")
+    assert isinstance(raised.value.cause, BinaryNotRunnableError)
     assert str(raised.value).startswith(
         "no ostrel node could be started from `OSTREL_BIN` (`/nonexistent/ostrel`): "
         "the binary cannot be run: [Errno 2] No such file or directory: '/nonexistent/ostrel'\n"
     )
+
+
+def test_the_config_of_a_node_prints_no_secret_by_str_or_repr() -> None:
+    config = node_of({}).config("billing")
+
+    for printed in (
+        str(config),
+        repr(config),
+        f"{config!r}",
+        repr([config]),
+        repr(config.credentials),
+    ):
+        assert SECRET not in printed
+    assert "ClientSecret(<redacted>)" in repr(config)
+    assert str(ClientSecret(SECRET)) == "ClientSecret(<redacted>)"
+
+
+def test_a_start_failure_names_the_source_and_never_the_secrets_of_the_environment() -> None:
+    environment = {
+        "OSTREL_BIN": "/opt/ostrel",
+        "OSTREL_CLIENT_SECRET": "hunter2",
+        "OSTREL_PRIVATE_KEY": "kty-private-material",
+    }
+    failing = FakeStarter(failure=NodeStartError("it exited with status 1"))
+
+    with pytest.raises(NodeUnavailableError) as raised:
+        node_of(environment, binary=failing)
+
+    message = str(raised.value)
+    assert "hunter2" not in message
+    assert "kty-private-material" not in message
+    assert SECRET not in message
+    assert "hunter2" not in repr(raised.value)

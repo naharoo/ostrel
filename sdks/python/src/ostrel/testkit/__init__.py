@@ -42,7 +42,17 @@ from ostrel.testkit._source import (
     SourceKind,
     node_source,
 )
-from ostrel.testkit._starting import Endpoints, NodeStarter, NodeStartError, RunningNode
+from ostrel.testkit._starting import (
+    BinaryNotRunnableError,
+    ContainerStartError,
+    Endpoints,
+    ExitedBeforeReadyError,
+    NodeStarter,
+    NodeStartError,
+    NotReadyInTimeError,
+    PortsNotNamedError,
+    RunningNode,
+)
 
 
 def sdk_name() -> str:
@@ -56,7 +66,9 @@ __all__ = [
     "OSTREL_IMAGE",
     "RELEASED_IMAGE",
     "AmbiguousPackageError",
+    "BinaryNotRunnableError",
     "BinaryStarter",
+    "ContainerStartError",
     "ContainerStarter",
     "ControlError",
     "ControlPort",
@@ -64,6 +76,7 @@ __all__ = [
     "DescriptorSetError",
     "EmptySourceError",
     "Endpoints",
+    "ExitedBeforeReadyError",
     "HttpAnswer",
     "MalformedDescriptorSetError",
     "NoServiceError",
@@ -71,7 +84,9 @@ __all__ = [
     "NodeStartError",
     "NodeStarter",
     "NodeUnavailableError",
+    "NotReadyInTimeError",
     "OstrelNode",
+    "PortsNotNamedError",
     "PushRejectedError",
     "Pushed",
     "RunningBinary",

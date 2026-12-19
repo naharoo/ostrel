@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import sys
 import threading
@@ -13,10 +14,13 @@ from typing import TYPE_CHECKING
 import pytest
 
 from ostrel.testkit import (
+    BinaryNotRunnableError,
     BinaryStarter,
     Endpoints,
+    ExitedBeforeReadyError,
     NodeSource,
-    NodeStartError,
+    NotReadyInTimeError,
+    PortsNotNamedError,
     SourceKind,
     spawn_process,
 )
@@ -143,9 +147,13 @@ def test_the_binary_runs_dev_on_port_zero_with_a_config_it_wrote() -> None:
 def test_a_node_that_exits_before_it_is_ready_fails_with_its_status_and_all_its_output() -> None:
     process = FakeProcess(["error: unexpected argument '--data-bind' found\n", "usage\n"], status=2)
 
-    with pytest.raises(NodeStartError) as raised:
+    with pytest.raises(ExitedBeforeReadyError) as raised:
         starter(FakeSpawn(process)).start(BINARY)
 
+    assert (raised.value.status, raised.value.output) == (
+        2,
+        "error: unexpected argument '--data-bind' found\nusage",
+    )
     assert raised.value.reason == (
         "it exited with status 2 before it said it was ready; its output:\n"
         "error: unexpected argument '--data-bind' found\n"
@@ -156,9 +164,10 @@ def test_a_node_that_exits_before_it_is_ready_fails_with_its_status_and_all_its_
 def test_a_node_that_says_nothing_within_the_bound_is_killed_and_the_failure_says_so() -> None:
     process = FakeProcess(["banner\n"], held=True)
 
-    with pytest.raises(NodeStartError) as raised:
+    with pytest.raises(NotReadyInTimeError) as raised:
         starter(FakeSpawn(process), ready_within=0.05).start(BINARY)
 
+    assert (raised.value.within, raised.value.output) == (0.05, "banner")
     assert raised.value.reason == (
         "it did not say it was ready within 0.05 s; its output so far:\nbanner"
     )
@@ -168,9 +177,10 @@ def test_a_node_that_says_nothing_within_the_bound_is_killed_and_the_failure_say
 def test_a_node_that_is_ready_without_naming_both_ports_fails() -> None:
     process = FakeProcess([bound("control", "127.0.0.1:39487"), READY])
 
-    with pytest.raises(NodeStartError) as raised:
+    with pytest.raises(PortsNotNamedError) as raised:
         starter(FakeSpawn(process)).start(BINARY)
 
+    assert raised.value.output == bound("control", "127.0.0.1:39487") + READY.rstrip()
     assert raised.value.reason == (
         "it said it was ready without naming the ports it bound for the listener `dev` "
         "and the control port; its output:\n" + bound("control", "127.0.0.1:39487") + READY.rstrip()
@@ -180,9 +190,10 @@ def test_a_node_that_is_ready_without_naming_both_ports_fails() -> None:
 def test_a_binary_that_cannot_be_run_fails_with_the_operating_system_s_reason() -> None:
     spawn = FakeSpawn(refusal=FileNotFoundError(2, "No such file or directory", "/opt/ostrel"))
 
-    with pytest.raises(NodeStartError) as raised:
+    with pytest.raises(BinaryNotRunnableError) as raised:
         starter(spawn).start(BINARY)
 
+    assert isinstance(raised.value.cause, FileNotFoundError)
     assert raised.value.reason == (
         "the binary cannot be run: [Errno 2] No such file or directory: '/opt/ostrel'"
     )
@@ -190,7 +201,7 @@ def test_a_binary_that_cannot_be_run_fails_with_the_operating_system_s_reason() 
 
 def test_the_config_is_removed_when_the_node_fails_to_start_and_when_it_stops() -> None:
     failing = FakeSpawn(FakeProcess([], status=1))
-    with pytest.raises(NodeStartError):
+    with pytest.raises(ExitedBeforeReadyError):
         starter(failing).start(BINARY)
     assert not Path(failing.argv[failing.argv.index("--config") + 1]).exists()
 
@@ -235,13 +246,17 @@ def test_the_binary_of_another_source_is_refused() -> None:
 
 def test_a_real_process_gives_its_lines_and_its_status() -> None:
     process = spawn_process(
-        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"]
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('out', flush=True); print('err', file=sys.stderr, flush=True)",
+        ]
     )
 
-    lines = sorted(process.stdout)
+    lines = list(process.stdout)
     status = process.wait(30.0)
 
-    assert (lines, status) == (["err\n", "out\n"], 0)
+    assert (lines, status) == (["out\n", "err\n"], 0)
 
 
 def test_a_real_process_can_be_terminated_and_killed() -> None:
@@ -260,5 +275,5 @@ def test_a_real_process_can_be_terminated_and_killed() -> None:
     other.kill()
     assert list(other.stdout) == []
 
-    assert terminated != 0
-    assert other.wait(30.0) != 0
+    assert terminated == -signal.SIGTERM
+    assert other.wait(30.0) == -signal.SIGKILL

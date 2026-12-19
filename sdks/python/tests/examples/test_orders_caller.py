@@ -38,17 +38,22 @@ def test_a_node_takes_the_contract_of_a_stub_and_takes_it_again_unchanged(
     again = node.push(orders.DESCRIPTOR_SET)
 
     assert first.package == "acme.orders.v1"
-    assert json.loads(first.answer) | {"content_hash": None} == {
+    assert json.loads(first.answer) == {
         "ok": True,
         "revision": 1,
-        "content_hash": None,
+        "content_hash": orders.CONTENT_HASH,
         "errors": [],
         "warnings": [],
         "diff_summary": "first revision",
     }
-    assert json.loads(first.answer)["content_hash"] == orders.CONTENT_HASH
-    assert json.loads(again.answer)["revision"] == 1
-    assert json.loads(again.answer)["diff_summary"] == "compatible with revision 1"
+    assert json.loads(again.answer) == {
+        "ok": True,
+        "revision": 1,
+        "content_hash": orders.CONTENT_HASH,
+        "errors": [],
+        "warnings": [],
+        "diff_summary": "compatible with revision 1",
+    }
 
 
 @async_test

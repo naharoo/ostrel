@@ -174,5 +174,5 @@ def nobody_listens() -> Iterator[int]:
 
 
 def test_http_post_to_a_port_nobody_listens_on_raises_an_oserror(nobody_listens: int) -> None:
-    with pytest.raises(OSError, match=r"refused|Connection"):
+    with pytest.raises(ConnectionRefusedError):
         http_post("127.0.0.1", nobody_listens, "/x", b"{}")
