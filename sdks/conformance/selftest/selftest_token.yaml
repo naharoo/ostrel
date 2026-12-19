@@ -1,0 +1,15 @@
+name: selftest_token
+summary: a token request is accepted as its form and answered with an http status and a body
+steps:
+  - command:
+      cmd: raw_token
+      as: c1
+      wait: false
+      with: {form: 'grant_type=client_credentials&client_id=c1'}
+  - accept:
+      rpc: Token
+      as: t1
+      headers: {':method': POST, ':path': /oauth2/token}
+      request: {form: {grant_type: client_credentials, client_id: $client}}
+  - reply: {to: t1, http_status: 200, body: {access_token: t1, expires_in: 300}}
+  - completes: {command: c1, result: {status: 200, body: {access_token: t1, expires_in: 300}}}

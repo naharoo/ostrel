@@ -1,0 +1,22 @@
+name: a_stream_request_that_sent_no_item_half_closes_at_one
+summary: "a stream-request closed before any item half-closes at sequence 1"
+covers: [streams, half_close]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: open_stream, as: o1, wait: false, with: {stream: u1, pattern: stream_request, op: acme.orders.v1.Feed/Sync, opening: true}}
+  - accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Feed/Sync}}}
+  - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s, up_credits: 2, up_credit_bytes: "100"}}}
+  - completes: {command: o1, result: {opened: {call_id: c_01950000-0000-7000-8000-000000000001}}}
+  - command: {cmd: close_sender, with: {stream: u1}, result: {closed: true}}
+  - expect: {from: s1, frame: {half_close: {seq: "1"}}}
+  - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: none}}}}
+  - finish: {stream: s1}
+  - command: {cmd: stream_response, with: {stream: u1}, result: {completion: {response: none}}}

@@ -1,0 +1,5 @@
+name: unclaimed_rpc
+summary: the driver opens an rpc nobody accepts
+steps:
+  - command: {cmd: raw_invoke, with: {rpc: Invoke, send: [{header: {op: a}}], read_frames: 0}}
+  - command: {cmd: echo, with: {}}

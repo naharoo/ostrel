@@ -1,0 +1,52 @@
+name: a_node_that_says_nothing_for_the_lease_ttl_is_left_and_the_session_resumed
+summary: "a node that sends no frame for the lease ttl is left: the heartbeats go on until then, and the session is opened again with a resume"
+covers: [lease_ttl, resume, heartbeat]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: serve, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
+  - accept: {rpc: Session, as: ss}
+  - expect: {from: ss, frame: {hello: {protocol: ostrel.gateway.v1}}}
+  - send: {to: ss, frame: {welcome: {session_id: sess-1, node_id: n1, capabilities: [drain_ack, progress, resume], lease_ttl: 30s, heartbeat_interval: 5s, sdk_status: SUPPORTED}}}
+  - expect: {from: ss, frame: {register: {reg_ref: $ref, group: g1, ops: [acme.orders.v1.Orders/Create], capacity: 2}}}
+  - send: {to: ss, frame: {registered: {reg_ref: $ref, reg_id: r_01950000-0000-7000-8000-000000000001, lease_expires_at: '2030-01-01T00:00:30Z'}}}
+  - expect: {from: ss, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000001, n: 2}}}
+  - command: {cmd: ready, with: {serve: sv}, result: {ready: true}}
+  - command: {cmd: asleep, as: z1, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
+  - label: beat1
+    completes: {command: z1}
+  - command: {cmd: advance, with: {ms: 5000}}
+  - expect: {from: ss, frame: {heartbeat: {in_flight: []}}}
+  - command: {cmd: asleep, as: z2, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
+  - label: beat2
+    completes: {command: z2}
+  - command: {cmd: advance, with: {ms: 5000}}
+  - expect: {from: ss, frame: {heartbeat: {in_flight: []}}}
+  - command: {cmd: asleep, as: z3, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
+  - label: beat3
+    completes: {command: z3}
+  - command: {cmd: advance, with: {ms: 5000}}
+  - expect: {from: ss, frame: {heartbeat: {in_flight: []}}}
+  - command: {cmd: asleep, as: z4, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
+  - label: beat4
+    completes: {command: z4}
+  - command: {cmd: advance, with: {ms: 5000}}
+  - expect: {from: ss, frame: {heartbeat: {in_flight: []}}}
+  - command: {cmd: asleep, as: z5, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
+  - label: beat5
+    completes: {command: z5}
+  - command: {cmd: advance, with: {ms: 5000}}
+  - expect: {from: ss, frame: {heartbeat: {in_flight: []}}}
+  - command: {cmd: asleep, as: z6, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
+  - label: beat6
+    completes: {command: z6}
+  - command: {cmd: advance, with: {ms: 5000}}
+  - expect: {from: ss, end: reset}
+  - accept: {rpc: Session, as: s2}
+  - expect: {from: s2, frame: {hello: {resume: {previous_session_id: sess-1, registrations: [{reg_ref: $rr, reg_id: r_01950000-0000-7000-8000-000000000001, group: g1, ops: [acme.orders.v1.Orders/Create], capacity: 2}], in_flight: []}}}}

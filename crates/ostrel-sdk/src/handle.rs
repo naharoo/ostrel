@@ -713,7 +713,7 @@ pub(crate) enum Retry {
 /// pass is, and every other refusal reaches the caller as the interruption it is.
 pub(crate) fn retry_of(failed: RpcFailed) -> Retry {
     match failed {
-        RpcFailed::NoNodeAnswered => {
+        RpcFailed::NoNodeAnswered | RpcFailed::Unwritten { .. } => {
             tracing::debug!(
                 "a re-attach no node answered within the bound of an attempt is tried again"
             );

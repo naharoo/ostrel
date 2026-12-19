@@ -1,6 +1,6 @@
 # 0080. The Rust SDK's caller runtime: what it never resubmits, and the waits it makes
 
-- Status: Accepted. Amended by [0134](0134-the-wire-changes-of-the-reliability-milestone-are-made-once.md), [0151](0151-a-call-with-a-key-is-submitted-again-after-a-break-before-acceptance-at-most-four-times-within-the-callers-timeout.md)
+- Status: Accepted. Amended by [0134](0134-the-wire-changes-of-the-reliability-milestone-are-made-once.md), [0151](0151-a-call-with-a-key-is-submitted-again-after-a-break-before-acceptance-at-most-four-times-within-the-callers-timeout.md), [0924](0924-a-call-no-sending-of-which-reached-a-node-ends-unavailable-and-not-executed.md)
 - Date: 2026-12-04
 
 ## Context

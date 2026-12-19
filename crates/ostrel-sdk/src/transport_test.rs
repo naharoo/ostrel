@@ -1549,7 +1549,7 @@ async fn a_request_the_peer_refuses_twice_ends_unavailable_after_exactly_two_req
     let failure = started(&client, unkeyed_call()).await;
 
     assert_eq!(failure.code(), OutcomeCode::Unavailable);
-    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(failure.executed(), Executed::No);
     assert_eq!(peer.seen(), vec![0, 1]);
 }
 
@@ -1733,7 +1733,7 @@ async fn a_keyed_call_every_sending_of_which_the_peer_refuses_is_written_eight_t
     let failure = started(&client, keyed_call()).await;
 
     assert_eq!(failure.code(), OutcomeCode::Unavailable);
-    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(failure.executed(), Executed::No);
     assert_eq!(
         peer.seen().len(),
         8,
@@ -2626,7 +2626,7 @@ async fn a_dial_that_runs_out_its_own_bound_inside_the_bound_of_an_attempt_ends_
         .expect("the task ends");
 
     assert!(
-        matches!(&ended, Err(crate::gateway::RpcFailed::Refused { .. })),
+        matches!(&ended, Err(crate::gateway::RpcFailed::Unwritten { .. })),
         "the dial gave up on its own bound, which proves nothing was written, and no node was taken for silent: {ended:?}"
     );
     assert_eq!(

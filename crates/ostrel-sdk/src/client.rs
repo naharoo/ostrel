@@ -198,6 +198,16 @@ impl Client {
     /// made from it, the renewal of its tokens and the deadlines it measures read `time` instead of the
     /// runtime's clock.
     pub async fn connect_with_time(config: &Config, time: Time) -> Result<Self, ClientError> {
+        Self::connect_with_backoff(config, time, ReconnectBackoff::uniform()).await
+    }
+
+    /// [`Client::connect_with_time`] whose waits between submissions, re-attaches and Session reconnects are
+    /// drawn by `backoff`, so a test that fixes the draw knows the moment a wait ends.
+    pub async fn connect_with_backoff(
+        config: &Config,
+        time: Time,
+        backoff: ReconnectBackoff,
+    ) -> Result<Self, ClientError> {
         config.bounds.check()?;
         let connection = Connection::to_within(
             &config.endpoint,
@@ -206,7 +216,7 @@ impl Client {
             crate::channel::Runner::tokio(),
         )
         .await?;
-        Self::over_connection(config, time, connection).await
+        Self::over_connection(config, time, connection, backoff).await
     }
 
     /// [`Client::connect_with_time`] for a test that has to break a connection between its dial and the first
@@ -226,13 +236,14 @@ impl Client {
             hook,
         )
         .await?;
-        Self::over_connection(config, time, connection).await
+        Self::over_connection(config, time, connection, ReconnectBackoff::uniform()).await
     }
 
     async fn over_connection(
         config: &Config,
         time: Time,
         connection: Connection,
+        backoff: ReconnectBackoff,
     ) -> Result<Self, ClientError> {
         let credentials = config.credentials.clone();
         let source = crate::transport::token_source_trusting(
@@ -243,13 +254,7 @@ impl Client {
         let tokens = ClientTokens::new(credentials, source, &time)
             .with_token_endpoint(config.token_endpoint.clone());
         let client = Self::over(Arc::new(
-            Gateway::new(
-                connection.rpcs(&time),
-                tokens,
-                ReconnectBackoff::uniform(),
-                time,
-            )
-            .with_bounds(config.bounds),
+            Gateway::new(connection.rpcs(&time), tokens, backoff, time).with_bounds(config.bounds),
         ));
         client.gateway.authenticate().await?;
         Ok(client)
@@ -353,6 +358,24 @@ impl Client {
     /// Submits a call the node can recognise, again while it broke before acceptance and the window of
     /// resubmission is open. Every bound is measured on the monotonic clock from the first submission.
     async fn start_keyed(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
+        let mut may_have_been_written = false;
+        Box::pin(self.submit_keyed(call, following, &mut may_have_been_written))
+            .await
+            .map_err(|failure| {
+                if may_have_been_written {
+                    failure.without_proof_of_nothing_written()
+                } else {
+                    failure
+                }
+            })
+    }
+
+    async fn submit_keyed(
+        &self,
+        call: Call,
+        following: Following,
+        may_have_been_written: &mut bool,
+    ) -> Result<Attachment, Failure> {
         let time = self.gateway.time();
         let started = time.now();
         let deadline = call
@@ -391,6 +414,7 @@ impl Client {
                     .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
             };
             let Some((answered, connection)) = submitted else {
+                *may_have_been_written = true;
                 return Err(last_break
                     .take()
                     .unwrap_or_else(|| Failure::interrupted(Interruption::DeadlinePassed)));
@@ -398,6 +422,7 @@ impl Client {
             failures = failures.saturating_add(1);
             match answered {
                 Err(failure) if failures < SUBMISSIONS && broke_before_acceptance(&failure) => {
+                    *may_have_been_written |= !is_never_written_cause(&failure);
                     if !is_no_answer(&failure) {
                         self.gateway.abandon_connection(connection);
                     }
@@ -788,9 +813,10 @@ fn never_written(failure: &Failure) -> bool {
 fn broke_before_acceptance(failure: &Failure) -> bool {
     match failure.interruption() {
         Some(Interruption::BeforeAccepted { cause }) => match cause {
-            StreamBroken::Closed | StreamBroken::Moved { .. } | StreamBroken::NoNodeAnswered => {
-                true
-            }
+            StreamBroken::Closed
+            | StreamBroken::Moved { .. }
+            | StreamBroken::NoNodeAnswered
+            | StreamBroken::NeverWritten { .. } => true,
             // The silence that ends a stream outlasts the window of resubmission, so a resubmission would
             // always be written past it.
             StreamBroken::Silent { .. } => false,
@@ -798,6 +824,16 @@ fn broke_before_acceptance(failure: &Failure) -> bool {
         },
         _other => false,
     }
+}
+
+/// Whether the failure says no sending of the submission reached a node.
+fn is_never_written_cause(failure: &Failure) -> bool {
+    matches!(
+        failure.interruption(),
+        Some(Interruption::BeforeAccepted {
+            cause: StreamBroken::NeverWritten { .. }
+        })
+    )
 }
 
 /// Whether the failure is that no node answered within the attempt bound, which gave its connection up already.
