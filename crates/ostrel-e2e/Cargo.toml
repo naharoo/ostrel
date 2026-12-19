@@ -93,6 +93,10 @@ path = "../../examples/m6/demo.rs"
 name = "m7_demo"
 path = "../../examples/m7/demo.rs"
 
+[[example]]
+name = "m8_demo"
+path = "../../examples/m8/demo.rs"
+
 [[test]]
 name = "e2e"
 path = "tests/e2e/main.rs"
