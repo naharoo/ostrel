@@ -3482,7 +3482,8 @@ async fn a_registrations_own_value_of_a_label_wins_over_the_one_of_the_whole_res
 mod on_a_time_source {
     use super::*;
     use crate::bounds::Bounds;
-    use crate::manual_time::ManualTime;
+    use crate::manual_time::{ManualTime, poll_now};
+    use crate::responder::session::Shutdown;
     use crate::responder::test_support::serving_on;
     use crate::time::{Moment, waits};
 
@@ -4059,6 +4060,35 @@ mod on_a_time_source {
             manual.asleep(waits::SESSION_WELCOME),
             0,
             "the wait was dropped by the stop; the clock never moved, so the bound never came"
+        );
+    }
+
+    /// Every arm that reads the stop — the serve loop's open, the exchange's select, and the wait for the
+    /// Welcome — is correct only because this completes once. A stop that stayed ready, as a cancellation
+    /// token, a watch channel or a flag would be, is ready every time round a loop whose other arms wait on
+    /// a node, so the loop would take that arm again and again instead of waiting.
+    #[tokio::test]
+    async fn a_stop_is_delivered_once_and_every_later_read_of_it_waits_for_ever() {
+        let manual = ManualTime::new();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        stop.send(()).expect("the shutdown is asked for");
+        let mut shutdown = Shutdown::new(
+            async move {
+                let _asked = stopped.await;
+            },
+            Duration::from_secs(30),
+            manual.time(),
+        );
+
+        within_real_time("the stop", shutdown.requested()).await;
+        assert_eq!(shutdown.requested_at(), Some(Moment::START));
+
+        let mut again = std::pin::pin!(shutdown.requested());
+        assert!(poll_now(&mut again).is_pending());
+        manual.advance(Duration::MAX);
+        assert!(
+            poll_now(&mut again).is_pending(),
+            "a stop read a second time waits for ever, however far the clock moves"
         );
     }
 }
