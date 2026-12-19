@@ -169,7 +169,7 @@ class Gateway:
             return await self._invoke(header, following, renewed, fresh=False)
         except _Attempt as first:
             if first.error is None or not first.error.never_written:
-                raise first.failed_sending(proves=not renewed.done) from None
+                raise first.failed() from None
             remaining = _with_time_left(header, self.time.now() - started)
             if remaining is None:
                 raise first.failed_sending(proves=not renewed.done) from None
