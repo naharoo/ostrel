@@ -209,7 +209,7 @@ def test_a_never_written_failure_loses_its_proof_as_an_unknown_unavailable_break
     )
     unproven = proven.without_proof_of_nothing_written()
     assert (unproven.code, unproven.executed) == (OutcomeCode.UNAVAILABLE, Executed.UNKNOWN)
-    assert "UNAVAILABLE: nobody home" in why(unproven)
+    assert "stream Unavailable: nobody home" in why(unproven)
 
 
 def test_a_failure_that_claims_nothing_is_the_same_without_proof_of_nothing_written() -> None:

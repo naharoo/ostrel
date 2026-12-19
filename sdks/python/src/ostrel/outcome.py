@@ -231,6 +231,7 @@ class _Break(enum.Enum):
     CLOSED = "the gateway closed the call's stream without a final frame"
     SILENT = "the call's stream carried no frame for {}s, so the gateway serving it is gone"
     MOVED = "the node serving the call moved it elsewhere: {}"
+    NEVER_WRITTEN = "no sending of the call reached a node: {}"
 
 
 @dataclass(frozen=True)
@@ -261,6 +262,15 @@ class StreamBreak:
     @classmethod
     def moved(cls, reason: str) -> StreamBreak:
         return cls(_Break.MOVED, (reason,))
+
+    @classmethod
+    def never_written(cls, message: str) -> StreamBreak:
+        """Every sending of the call was proven never written, so no node can have run it."""
+        return cls(_Break.NEVER_WRITTEN, (message,))
+
+    @property
+    def is_never_written(self) -> bool:
+        return self.kind is _Break.NEVER_WRITTEN
 
     @property
     def is_silent(self) -> bool:
@@ -441,6 +451,9 @@ class CallFailed(Exception):  # noqa: N818
     def interrupted(cls, interruption: Interruption) -> CallFailed:
         """The failure of a call the SDK ended itself."""
         code, executed, reason, detail_code = _OF_INTERRUPTION[interruption.why]
+        cause = interruption.break_before_accepted
+        if cause is not None and cause.is_never_written:
+            executed = Executed.NO
         return cls(
             code,
             interruption.executed if interruption.why in _KEEPS_EXECUTED else executed,
@@ -448,6 +461,17 @@ class CallFailed(Exception):  # noqa: N818
             detail=interruption.message,
             detail_code=detail_code,
             interruption=interruption,
+        )
+
+    def without_proof_of_nothing_written(self) -> CallFailed:
+        """This failure when it claims that no sending of the call reached a node, as an earlier
+        submission that may have been written to one does not allow: the same break, unknown."""
+        cause = None if self.interruption is None else self.interruption.break_before_accepted
+        if cause is None or not cause.is_never_written:
+            return self
+        message = str(cause.arguments[0])
+        return CallFailed.interrupted(
+            Interruption.before_accepted(StreamBreak.rpc(RpcCode.UNAVAILABLE, message))
         )
 
     @classmethod

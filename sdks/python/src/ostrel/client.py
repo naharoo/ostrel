@@ -88,6 +88,16 @@ def _broke_before_acceptance(failure: CallFailed) -> bool:
     return cause.code is None or cause.code is RpcCode.UNAVAILABLE
 
 
+@dataclass
+class _MayHaveBeenWritten:
+    yes: bool = False
+
+
+def _is_never_written(failure: CallFailed) -> bool:
+    cause = None if failure.interruption is None else failure.interruption.break_before_accepted
+    return cause is not None and cause.is_never_written
+
+
 def _is_no_answer(failure: CallFailed) -> bool:
     cause = None if failure.interruption is None else failure.interruption.break_before_accepted
     return cause is not None and cause.is_no_node_answered
@@ -255,6 +265,20 @@ class Ostrel:
         """Submits a call the node can recognise again while it broke before acceptance and the
         window of resubmission is open. Every bound is measured on the monotonic clock from the
         first submission."""
+        written = _MayHaveBeenWritten()
+        try:
+            return await self._submit_keyed(op, call, following, observer, written)
+        except CallFailed as failure:
+            raise (failure.without_proof_of_nothing_written() if written.yes else failure) from None
+
+    async def _submit_keyed(
+        self,
+        op: Op[Any, Resp, Any],
+        call: Call,
+        following: Following,
+        observer: Callable[[Progress], None] | None,
+        written: _MayHaveBeenWritten,
+    ) -> CallHandle[Resp]:
         time = self._gateway.time
         started = time.now()
         deadline = None if call.timeout is None else started + call.timeout
@@ -277,6 +301,7 @@ class Ostrel:
                 if _never_written(answered):
                     raise last_break or answered
                 raise answered
+            written.yes = written.yes or not _is_never_written(answered)
             if not _is_no_answer(answered):
                 await self._gateway.abandon(generation)
             await self._wait_between(failures, deadline, window_closes)

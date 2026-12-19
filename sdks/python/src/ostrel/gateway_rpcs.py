@@ -56,8 +56,10 @@ class RpcFailed(Exception):  # noqa: N818
         token_error: TokenError | None = None,
         no_node_answered: bool = False,
         violation: ProtocolViolation | None = None,
+        unwritten: str | None = None,
     ) -> None:
-        super().__init__(refusal or token_error or violation or "no node answered")
+        super().__init__(refusal or token_error or violation or unwritten or "no node answered")
+        self.unwritten = unwritten
         self.refusal = refusal
         self.token_error = token_error
         self.no_node_answered = no_node_answered
@@ -71,6 +73,8 @@ class RpcFailed(Exception):  # noqa: N818
             return Interruption.before_accepted(StreamBreak.rpc(*self.refusal))
         if self.violation is not None:
             return Interruption.protocol(self.violation)
+        if self.unwritten is not None:
+            return Interruption.before_accepted(StreamBreak.never_written(self.unwritten))
         return Interruption.before_accepted(StreamBreak.no_node_answered())
 
     def on_attach(self) -> Interruption:
@@ -91,6 +95,13 @@ class _Attempt(Exception):  # noqa: N818
 
     token_error: TokenError | None = None
     error: RpcError | None = None
+
+    def failed_sending(self) -> RpcFailed:
+        """The failure of the last sending of an `Invoke`, every earlier one of which was proven
+        never written: when this one was too, no node can have run the call."""
+        if self.error is not None and self.error.never_written:
+            return RpcFailed(unwritten=self.error.message)
+        return self.failed()
 
     def failed(self) -> RpcFailed:
         if self.token_error is not None:
@@ -156,14 +167,14 @@ class Gateway:
             return await self._invoke(header, following, renewed, fresh=False)
         except _Attempt as first:
             if first.error is None or not first.error.never_written:
-                raise first.failed() from None
+                raise first.failed_sending() from None
             remaining = _with_time_left(header, self.time.now() - started)
             if remaining is None:
-                raise first.failed() from None
+                raise first.failed_sending() from None
             try:
                 return await self._invoke(remaining, following, renewed, fresh=True)
             except _Attempt as second:
-                raise second.failed() from None
+                raise second.failed_sending() from None
 
     async def attach(
         self, header: pb.AttachHeader, following: Following, *, bound: float | None = None

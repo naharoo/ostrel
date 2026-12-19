@@ -180,9 +180,7 @@ async def test_a_recognisable_call_never_written_is_sent_twice_in_each_of_its_su
 
 
 @async_test
-async def test_a_recognisable_call_one_submission_of_which_may_have_been_written_stays_unknown() -> (
-    None
-):
+async def test_a_keyed_call_with_one_submission_possibly_written_stays_unknown() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         calling = asyncio.ensure_future(wired.ostrel().call(keyed_op(), REQUEST))
