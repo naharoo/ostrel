@@ -776,3 +776,44 @@ async fn an_invocation_a_seat_took_before_its_registration_was_taken_again_spend
         "of the two credits granted to the registration taken again, the invocation spent one"
     );
 }
+
+/// As above, but the responder grants the registration taken again nothing: the invocation the old seat took has no
+/// credit to spend, and the Session sends it to no one. The heartbeat's ack, written after the delivery was read,
+/// is the first frame the responder gets.
+#[tokio::test(start_paused = true)]
+async fn an_invocation_a_seat_took_before_its_registration_was_taken_again_is_not_sent_where_the_new_one_has_no_credit()
+ {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
+    let seat = reserve_orders(&node).expect("the registration took a seat");
+    session
+        .send(session_frame(Client::Deregister(Deregister {
+            reg_id: reg_id().to_string(),
+        })))
+        .await;
+    node.will_register(Ok(registration()));
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+
+    seat.deliver(claimed(attempt))
+        .expect("the Session still reads its deliveries");
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+
+    let first = session.next_frame().await.frame;
+    assert!(
+        matches!(first, Some(Server::HeartbeatAck(_))),
+        "nothing was to be sent before the ack: {first:?}"
+    );
+    assert_eq!(node.asked().advertised.last(), Some(&vec![(reg_id(), 0)]));
+}
