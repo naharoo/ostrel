@@ -29,9 +29,7 @@ interface Received {
   readonly body: string;
 }
 
-async function listen(
-  server: http.Server | https.Server,
-): Promise<number> {
+async function listen(server: http.Server | https.Server): Promise<number> {
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', resolve);
   });
@@ -70,15 +68,27 @@ const FORM = new TokenForm([
   ['client_secret', 'a b&c=d'],
 ]);
 
-function sourceFor(url: string, authority?: string, manual = new ManualTime()): ReturnType<typeof httpTokenSource> {
+function sourceFor(
+  url: string,
+  authority?: string,
+  manual = new ManualTime(),
+): ReturnType<typeof httpTokenSource> {
   return httpTokenSource(Endpoint.parse(url), authority, manual.time());
 }
 
 describe('the token request over HTTP', () => {
   it('posts the form url-encoded in the order of its fields and answers the status and the body', async () => {
     const received: Received[] = [];
-    const port = await listen(http.createServer(answering(200, '{"access_token":"t","expires_in":60}', received)));
-    const answer = await bounded('the answer', sourceFor(`http://127.0.0.1:${String(port)}/oauth2/token`).ask(FORM, new AbortController().signal));
+    const port = await listen(
+      http.createServer(answering(200, '{"access_token":"t","expires_in":60}', received)),
+    );
+    const answer = await bounded(
+      'the answer',
+      sourceFor(`http://127.0.0.1:${String(port)}/oauth2/token`).ask(
+        FORM,
+        new AbortController().signal,
+      ),
+    );
     expect(answer.status).toBe(200);
     expect(new TextDecoder().decode(answer.body)).toBe('{"access_token":"t","expires_in":60}');
     expect(received).toEqual([
@@ -93,14 +103,17 @@ describe('the token request over HTTP', () => {
 
   it('answers the status of a refusal as well, which is for the token rules to read', async () => {
     const port = await listen(http.createServer(answering(401, '{"error":"invalid_client"}', [])));
-    const answer = await bounded('the answer', sourceFor(`http://127.0.0.1:${String(port)}/oauth2/token`).ask(FORM, new AbortController().signal));
+    const answer = await bounded(
+      'the answer',
+      sourceFor(`http://127.0.0.1:${String(port)}/oauth2/token`).ask(
+        FORM,
+        new AbortController().signal,
+      ),
+    );
     expect(answer.status).toBe(401);
   });
 
   it('is unreachable where nothing listens', async () => {
-    const port = await listen(http.createServer());
-    const closed = (): Promise<void> => new Promise((resolve) => void resolve());
-    await closed();
     const unused = http.createServer();
     const free = await listen(unused);
     await new Promise<void>((resolve) => {
@@ -108,7 +121,6 @@ describe('the token request over HTTP', () => {
         resolve();
       });
     });
-    expect(port).not.toBe(free);
     const failure = await bounded(
       'the failure',
       sourceFor(`http://127.0.0.1:${String(free)}/oauth2/token`)
@@ -130,13 +142,21 @@ describe('the token request over HTTP', () => {
     manual.advance(9_999);
     expect(manual.asleep(waits.tokenRequest)).toBe(1);
     manual.advance(1);
-    expect(await bounded('the failure', asking)).toEqual(TokenError.unreachable('the request was not answered in time'));
+    expect(await bounded('the failure', asking)).toEqual(
+      TokenError.unreachable('the request was not answered in time'),
+    );
   });
 
   it('puts the bound out once the answer came', async () => {
     const port = await listen(http.createServer(answering(200, '{}', [])));
     const manual = new ManualTime();
-    await bounded('the answer', sourceFor(`http://127.0.0.1:${String(port)}/oauth2/token`, undefined, manual).ask(FORM, new AbortController().signal));
+    await bounded(
+      'the answer',
+      sourceFor(`http://127.0.0.1:${String(port)}/oauth2/token`, undefined, manual).ask(
+        FORM,
+        new AbortController().signal,
+      ),
+    );
     expect(manual.asleep(waits.tokenRequest)).toBe(0);
   });
 });
@@ -145,7 +165,12 @@ describe('the token request over TLS', () => {
   const issued = issueFor('127.0.0.1');
 
   async function secure(): Promise<number> {
-    return listen(https.createServer({ key: issued.key, cert: issued.certificate }, answering(200, '{"ok":true}', [])));
+    return listen(
+      https.createServer(
+        { key: issued.key, cert: issued.certificate },
+        answering(200, '{"ok":true}', []),
+      ),
+    );
   }
 
   function authorityFile(pem: string): string {
@@ -162,7 +187,10 @@ describe('the token request over TLS', () => {
     const port = await secure();
     const answer = await bounded(
       'the answer',
-      sourceFor(`https://127.0.0.1:${String(port)}/oauth2/token`, authorityFile(issued.certificate)).ask(FORM, new AbortController().signal),
+      sourceFor(
+        `https://127.0.0.1:${String(port)}/oauth2/token`,
+        authorityFile(issued.certificate),
+      ).ask(FORM, new AbortController().signal),
     );
     expect(answer.status).toBe(200);
   });
@@ -171,7 +199,10 @@ describe('the token request over TLS', () => {
     const port = await secure();
     const failure = await bounded(
       'the failure',
-      sourceFor(`https://127.0.0.1:${String(port)}/oauth2/token`, authorityFile(issueFor('127.0.0.1').certificate))
+      sourceFor(
+        `https://127.0.0.1:${String(port)}/oauth2/token`,
+        authorityFile(issueFor('127.0.0.1').certificate),
+      )
         .ask(FORM, new AbortController().signal)
         .catch((error: unknown) => error),
     );
@@ -182,7 +213,9 @@ describe('the token request over TLS', () => {
     const port = await secure();
     const failure = await bounded(
       'the failure',
-      sourceFor(`https://127.0.0.1:${String(port)}/oauth2/token`).ask(FORM, new AbortController().signal).catch((error: unknown) => error),
+      sourceFor(`https://127.0.0.1:${String(port)}/oauth2/token`)
+        .ask(FORM, new AbortController().signal)
+        .catch((error: unknown) => error),
     );
     expect(failure).toMatchObject({ kind: 'endpoint_unreachable' });
   });
@@ -191,7 +224,10 @@ describe('the token request over TLS', () => {
     const port = await secure();
     const failure = await bounded(
       'the failure',
-      sourceFor(`https://127.0.0.1:${String(port)}/oauth2/token`, join(tmpdir(), 'ostrel-ts-no-such-authority.pem'))
+      sourceFor(
+        `https://127.0.0.1:${String(port)}/oauth2/token`,
+        join(tmpdir(), 'ostrel-ts-no-such-authority.pem'),
+      )
         .ask(FORM, new AbortController().signal)
         .catch((error: unknown) => error),
     );
