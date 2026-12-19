@@ -2,6 +2,14 @@ import type { Message } from '@bufbuild/protobuf';
 import type { GenMessage } from '@bufbuild/protobuf/codegenv2';
 
 import type { Executed } from './codes.js';
+import {
+  channelServing,
+  requestStreamServing,
+  streamRequestServing,
+  unaryServing,
+} from './responder/answer.js';
+import type { Ctx } from './responder/ctx.js';
+import { servingKey, type Serving } from './responder/serving.js';
 
 export interface ProgressReport {
   readonly percent: number | undefined;
@@ -78,26 +86,49 @@ export function declared<E>(
   return { declared: error, message: options.message, retryable: options.retryable ?? false };
 }
 
-export interface Ctx {
-  readonly callId: string;
-}
+export type { Ctx };
+/** The items of the caller of a streaming call. Taking an item grants the caller credit for one more; reading throws what ends them. */
 export type Incoming<T> = AsyncIterable<T>;
+/** Where a handler writes the items of its call. `send` waits for the credit the caller grants. */
 export interface Sender<T> {
   send(item: T): Promise<void>;
 }
 
 const handlersBrand: unique symbol = Symbol('ostrel.handlers');
+const partsKey: unique symbol = Symbol('ostrel.handlers-parts');
 const entryBrand: unique symbol = Symbol('ostrel.handler-entry');
 
 export interface HandlerEntry<S extends OpShape> {
   readonly [entryBrand]: S;
+  readonly [servingKey]: Serving;
+}
+
+interface Part {
+  readonly contentHash: string;
+  readonly descriptorSet: Uint8Array;
+  readonly entries: readonly HandlerEntry<OpShape>[];
 }
 
 export interface Handlers {
   readonly [handlersBrand]: true;
+  readonly [partsKey]: readonly [Part, ...Part[]];
   readonly contentHash: string;
   readonly descriptorSet: Uint8Array;
   readonly entries: readonly HandlerEntry<OpShape>[];
+  /** The handlers of this and of another service of the same contract, served together. */
+  and(other: Handlers): Handlers;
+}
+
+function handlersOf(parts: readonly [Part, ...Part[]]): Handlers {
+  const [first] = parts;
+  return {
+    [handlersBrand]: true,
+    [partsKey]: parts,
+    contentHash: first.contentHash,
+    descriptorSet: first.descriptorSet,
+    entries: parts.flatMap((part) => part.entries),
+    and: (other) => handlersOf([...parts, ...other[partsKey]]),
+  };
 }
 
 export function handlers(
@@ -105,7 +136,17 @@ export function handlers(
   descriptorSet: Uint8Array,
   entries: readonly HandlerEntry<OpShape>[],
 ): Handlers {
-  return { [handlersBrand]: true, contentHash, descriptorSet, entries };
+  return handlersOf([{ contentHash, descriptorSet, entries }]);
+}
+
+/** The contract-and-entries parts the handlers were made of, which the runtime checks and serves. */
+export function handlerParts(handled: Handlers): readonly [Part, ...Part[]] {
+  return handled[partsKey];
+}
+
+/** How the runtime runs the handler an entry holds. */
+export function entryServing(entry: HandlerEntry<OpShape>): Serving {
+  return entry[servingKey];
 }
 
 interface Entry<S extends OpShape, Op, Run> extends HandlerEntry<S> {
@@ -113,15 +154,20 @@ interface Entry<S extends OpShape, Op, Run> extends HandlerEntry<S> {
   readonly run: Run;
 }
 
-function entryOf<S extends OpShape, Op, Run>(shape: S, op: Op, run: Run): Entry<S, Op, Run> {
-  return { [entryBrand]: shape, op, run };
+function entryOf<S extends OpShape, Op, Run>(
+  shape: S,
+  op: Op,
+  run: Run,
+  serving: Serving,
+): Entry<S, Op, Run> {
+  return { [entryBrand]: shape, [servingKey]: serving, op, run };
 }
 
 export function unaryHandler<Req extends Message, Res extends Message, E>(
   op: Op<Req, Res, E, 'unary' | 'broadcast'>,
   run: (ctx: Ctx, request: Req) => Promise<Res | Declared<E>>,
 ): HandlerEntry<'unary'> {
-  return entryOf('unary', op, run);
+  return entryOf('unary', op, run, unaryServing(op.spec, run));
 }
 
 export function requestStreamHandler<Req extends Message, Res extends Message, E>(
@@ -129,14 +175,14 @@ export function requestStreamHandler<Req extends Message, Res extends Message, E
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- a stub's handler returns `void`, which `undefined` does not accept
   run: (ctx: Ctx, request: Req, out: Sender<Res>) => Promise<void | Declared<E>>,
 ): HandlerEntry<'requestStream'> {
-  return entryOf('requestStream', op, run);
+  return entryOf('requestStream', op, run, requestStreamServing(op.spec, run));
 }
 
 export function streamRequestHandler<Req extends Message, Res extends Message, E>(
   op: Op<Req, Res, E, 'streamRequest'>,
   run: (ctx: Ctx, items: Incoming<Req>) => Promise<Res | Declared<E>>,
 ): HandlerEntry<'streamRequest'> {
-  return entryOf('streamRequest', op, run);
+  return entryOf('streamRequest', op, run, streamRequestServing(op.spec, run));
 }
 
 export function channelHandler<Req extends Message, Res extends Message, E>(
@@ -144,7 +190,7 @@ export function channelHandler<Req extends Message, Res extends Message, E>(
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- a stub's handler returns `void`, which `undefined` does not accept
   run: (ctx: Ctx, items: Incoming<Req>, out: Sender<Res>) => Promise<void | Declared<E>>,
 ): HandlerEntry<'channel'> {
-  return entryOf('channel', op, run);
+  return entryOf('channel', op, run, channelServing(op.spec, run));
 }
 
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
