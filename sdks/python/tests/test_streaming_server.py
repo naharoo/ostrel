@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+
 import h2.errors
 import pytest
 
@@ -29,8 +30,8 @@ from support.ops import OP, OutOfStockError
 from support.peer import ScriptedPeer
 from support.streams import (
     REQUEST,
-    credits,
     declared,
+    granted,
     item,
     opened,
     raw_item,
@@ -41,6 +42,7 @@ from support.streams import (
     written,
 )
 from support.wired import Wired
+
 
 async def next_item(stream: ServerStream[pb.Item]) -> pb.Item:
     return await bounded("an item", anext(stream))
@@ -149,9 +151,7 @@ async def test_a_request_stream_yields_its_items_in_order_and_ends_when_the_call
 
 
 @async_test
-async def test_an_item_grants_one_item_and_its_bytes_when_the_consumer_takes_it_and_not_before() -> (
-    None
-):
+async def test_an_item_grants_one_item_and_its_bytes_when_taken_and_not_before() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         stream = wired.ostrel().request_stream(watch_op(), REQUEST)
@@ -221,9 +221,7 @@ async def test_an_ok_end_that_carries_a_payload_breaks_the_protocol() -> None:
 
 
 @async_test
-async def test_an_item_that_is_no_message_of_the_op_ends_the_stream_with_an_unreadable_response() -> (
-    None
-):
+async def test_an_item_that_is_no_message_of_the_op_ends_the_stream_unreadable() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         stream = wired.ostrel().request_stream(watch_op(), REQUEST)
@@ -264,7 +262,10 @@ async def test_a_stream_that_breaks_ends_interrupted_once_and_is_never_recovered
 
         failure = await ended_with(stream)
         assert isinstance(failure, CallFailed)
-        assert (failure.code, failure.executed) == (OutcomeCode.STREAM_INTERRUPTED, Executed.UNKNOWN)
+        assert (failure.code, failure.executed) == (
+            OutcomeCode.STREAM_INTERRUPTED,
+            Executed.UNKNOWN,
+        )
         assert failure.interruption == Interruption.stream_lost(BREAKS[how])
         await ended_clean(stream)
         assert wired.dials == 1
@@ -289,7 +290,7 @@ async def test_a_stream_that_falls_silent_ends_interrupted_after_three_missed_ke
 
 
 UNEXPECTED = {
-    "credits": (credits(1, 1), ServerFrameKind.CREDITS),
+    "credits": (granted(1, 1), ServerFrameKind.CREDITS),
     "progress": (g.progress(5), ServerFrameKind.PROGRESS),
     "branch": (g.branch_frame("blue"), ServerFrameKind.BRANCH),
 }
@@ -338,7 +339,8 @@ async def test_a_stream_that_closes_before_it_was_accepted_is_unavailable_and_se
         node = await wired.node()
         invocation = await node.invoke()
         assert invocation.header.idempotency_key == "k-1"
-        invocation.stream.end_without_status()
+        invocation.respond()
+        invocation.end(0)
 
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", opening)
@@ -430,7 +432,7 @@ async def test_a_node_that_rejects_the_call_at_admission_ends_it_with_its_outcom
 
 EARLY = {
     "item": (item(b"early"), ServerFrameKind.ITEM, Violation.BEFORE_ACCEPTED),
-    "credits": (credits(1, 1), ServerFrameKind.CREDITS, Violation.BEFORE_ACCEPTED),
+    "credits": (granted(1, 1), ServerFrameKind.CREDITS, Violation.BEFORE_ACCEPTED),
     "progress": (g.progress(1), ServerFrameKind.PROGRESS, Violation.UNEXPECTED_FRAME),
     "branch": (g.branch_frame("blue"), ServerFrameKind.BRANCH, Violation.UNEXPECTED_FRAME),
 }
@@ -628,6 +630,6 @@ async def test_an_op_that_is_no_request_stream_is_refused() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         with pytest.raises(TypeError) as raised:
-            wired.ostrel().request_stream(upload_op(), REQUEST)
+            wired.ostrel().request_stream(upload_op(), REQUEST)  # type: ignore[arg-type]
         assert str(raised.value) == "request_stream takes a RequestStreamOp, not a StreamRequestOp"
         assert wired.dials == 0

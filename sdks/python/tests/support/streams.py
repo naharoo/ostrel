@@ -1,4 +1,4 @@
-"""Streaming ops over the messages of the gateway protocol, and the frames a streaming call carries."""
+"""Streaming ops over the messages of the gateway protocol, and the frames of a streaming call."""
 
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ def raw_item(payload: bytes, seq: int = 1) -> pb.InvokeServerFrame:
     return pb.InvokeServerFrame(item=pb.Item(seq=seq, payload=payload))
 
 
-def credits(items: int = 0, nbytes: int = 0) -> pb.InvokeServerFrame:
+def granted(items: int = 0, nbytes: int = 0) -> pb.InvokeServerFrame:
     return pb.InvokeServerFrame(credits=pb.Credits(items=items, bytes=nbytes))
 
 
@@ -116,11 +116,16 @@ class Open:
 
 
 async def opened(
-    stream: _Opens, wired: Wired, accepting: pb.InvokeServerFrame | None = None
+    stream: _Opens,
+    wired: Wired,
+    accepting: pb.InvokeServerFrame | None = None,
+    *,
+    on: GatewayNode | None = None,
 ) -> Open:
-    """Opens `stream`, which the peer of `wired` accepts with `accepting`."""
+    """Opens `stream`, which the peer of `wired` accepts with `accepting`. A second stream of a
+    test is opened `on` the node of the first, which the client reuses."""
     opening = asyncio.ensure_future(stream.open())
-    node = await wired.node()
+    node = on or await wired.node()
     invocation = await node.invoke()
     invocation.respond()
     invocation.send(accepting or g.accepted())

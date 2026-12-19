@@ -15,8 +15,9 @@ def test_a_credit_covers_an_item_when_it_has_an_item_and_the_bytes_for_it() -> N
 def test_a_credit_that_does_not_cover_an_item_is_left_as_it_was() -> None:
     credit = Credit(3, 5)
     assert not credit.try_take(6)
+    assert (credit.items, credit.bytes) == (3, 5)
     assert credit.try_take(5)
-    assert not credit.try_take(0)
+    assert (credit.items, credit.bytes) == (2, 0)
 
 
 def test_an_empty_item_costs_one_item_and_no_bytes() -> None:
