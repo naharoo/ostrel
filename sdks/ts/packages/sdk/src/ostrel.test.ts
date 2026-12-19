@@ -17,6 +17,8 @@ import {
   serverFrame,
 } from './testing/frames.js';
 import { cleanAfterEach, rig, type Rig } from './testing/gateway-rig.js';
+import { contextOf, inContext, type RemoteTrace } from './testing/otel-context.js';
+import { waits } from './time.js';
 import type { PeerStream } from './testing/scripted-peer.js';
 import {
   AttachClientFrameSchema,
@@ -29,6 +31,7 @@ import {
   CallState,
   type CallStatus,
   type GetCallRequest,
+  type TraceContext,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 cleanAfterEach();
@@ -499,3 +502,129 @@ describe('the shapes of an op that this runtime does not call yet', () => {
 function spec(): OpSpec<GetCallRequest, CallStatus, Declared> {
   return opOf().spec;
 }
+
+const TRACED: RemoteTrace = {
+  span: {
+    traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    spanId: '00f067aa0ba902b7',
+    sampled: true,
+    traceState: 'vendor=a',
+  },
+  baggage: [
+    ['user', 'ana maria'],
+    ['tier', 'gold'],
+  ],
+};
+
+const TRACED_ON_THE_WIRE = {
+  traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+  tracestate: 'vendor=a',
+  baggage: 'tier=gold,user=ana%20maria',
+};
+
+/** The trace the header of the first message of a call stream carries, none where it carries none. */
+async function traceOfInvoke(arrived: PeerStream): Promise<TraceContext | undefined> {
+  const frame = decodeOf(
+    InvokeClientFrameSchema,
+    await bounded('the header', arrived.nextRequest()),
+  );
+  if (frame.frame.case !== 'header') {
+    throw new Error('the first message of a call was to be its header');
+  }
+  return frame.frame.value.trace;
+}
+
+describe('a call made inside a trace', () => {
+  it('carries the trace and the baggage of the caller in its header, the baggage in the order of its keys', async () => {
+    const w = await world();
+    const calling = inContext(contextOf(TRACED), () => w.ostrel.call(opOf(), request));
+    const arrived = await accepting(w.peer);
+    expect(await traceOfInvoke(arrived)).toMatchObject(TRACED_ON_THE_WIRE);
+    arrived.write(completed(statusBytes));
+    await bounded('the call', calling);
+  });
+
+  it('carries the baggage alone where the caller is in no span', async () => {
+    const w = await world();
+    const calling = inContext(contextOf({ baggage: [['tier', 'gold']] }), () =>
+      w.ostrel.call(opOf(), request),
+    );
+    const arrived = await accepting(w.peer);
+    expect(await traceOfInvoke(arrived)).toMatchObject({
+      traceparent: '',
+      tracestate: '',
+      baggage: 'tier=gold',
+    });
+    arrived.write(completed(statusBytes));
+    await bounded('the call', calling);
+  });
+
+  it('carries none where the caller is in none', async () => {
+    const w = await world();
+    const calling = w.ostrel.call(opOf(), request);
+    const arrived = await accepting(w.peer);
+    expect(await traceOfInvoke(arrived)).toBeUndefined();
+    arrived.write(completed(statusBytes));
+    await bounded('the call', calling);
+  });
+
+  it('is attached to again, after its stream broke, in the trace it was started in and not in the one the caller is in by then', async () => {
+    const w = await world();
+    const starting = inContext(contextOf(TRACED), () => w.ostrel.start(opOf(), request));
+    const first = await accepting(w.peer);
+    expect(await traceOfInvoke(first)).toMatchObject(TRACED_ON_THE_WIRE);
+    const started = (await bounded('the start', starting)) as {
+      ok: true;
+      value: CallHandle<CallStatus, Declared, CallOptions>;
+    };
+    const result = inContext(contextOf({ baggage: [['elsewhere', 'yes']] }), () =>
+      started.value.result(),
+    );
+    first.finish(14, 'draining');
+    await bounded('the wait to be asleep', w.manual.untilAsleep(waits.reattachBackoff, 1));
+    w.manual.advance(100);
+    const second = await bounded('the re-attach', w.peer.nextStream());
+    const attach = decodeOf(
+      AttachClientFrameSchema,
+      await bounded('the header', second.nextRequest()),
+    );
+    expect(attach.frame).toMatchObject({ case: 'header', value: { trace: TRACED_ON_THE_WIRE } });
+    second.open();
+    second.write(accepted({ attached: true }));
+    second.write(completed(statusBytes));
+    await bounded('the result', result);
+  });
+});
+
+describe('an attach made inside a trace', () => {
+  it('carries the trace of the caller in its header', async () => {
+    const w = await world();
+    const attaching = inContext(contextOf(TRACED), () => w.ostrel.attach(opOf(), CALL_ID));
+    const arrived = await bounded('the stream', w.peer.nextStream());
+    const frame = decodeOf(
+      AttachClientFrameSchema,
+      await bounded('the header', arrived.nextRequest()),
+    );
+    expect(frame.frame).toMatchObject({ case: 'header', value: { trace: TRACED_ON_THE_WIRE } });
+    arrived.open();
+    arrived.write(accepted({ attached: true }));
+    await bounded('the attach', attaching);
+  });
+
+  it('carries none where the caller is in none', async () => {
+    const w = await world();
+    const attaching = w.ostrel.attach(opOf(), CALL_ID);
+    const arrived = await bounded('the stream', w.peer.nextStream());
+    const frame = decodeOf(
+      AttachClientFrameSchema,
+      await bounded('the header', arrived.nextRequest()),
+    );
+    if (frame.frame.case !== 'header') {
+      throw new Error('the first message of an attach was to be its header');
+    }
+    expect(frame.frame.value.trace).toBeUndefined();
+    arrived.open();
+    arrived.write(accepted({ attached: true }));
+    await bounded('the attach', attaching);
+  });
+});
