@@ -135,6 +135,7 @@ fn client_methods(op: &Op) -> Vec<String> {
 
 /// Refuses a contract whose names Python cannot keep apart, before a line is written.
 fn check_names(contract: &Contract) -> Result<(), NameError> {
+    check_module_paths(contract)?;
     let mut module = Scope::new(Language::Python, PYTHON, &RESERVED_ITEMS);
     for service in contract.services() {
         let element = qualified(contract, service);
@@ -159,6 +160,36 @@ fn check_names(contract: &Contract) -> Result<(), NameError> {
             module.claim(op_of(service, op), &element)?;
             for declared in op.declared_errors() {
                 module.claim(error_class_of(service, op, declared), &element)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a proto file under a directory that is a Python keyword: the module of the official generator
+/// is named for its path, and `from acme.class.v1 import orders_pb2` is a syntax error. The file's own name
+/// is safe, its module ending in `_pb2`.
+fn check_module_paths(contract: &Contract) -> Result<(), NameError> {
+    let files = message_files(contract).into_iter().chain(
+        contract
+            .sources()
+            .first()
+            .map(|source| source.name().to_owned()),
+    );
+    for file in files {
+        let directories = file
+            .rsplit_once('/')
+            .map_or("", |(directories, _)| directories);
+        for segment in directories
+            .split('/')
+            .map(|segment| segment.replace('-', "_"))
+        {
+            if PYTHON.contains(&segment.as_str()) {
+                return Err(NameError::Keyword {
+                    language: Language::Python,
+                    name: segment,
+                    element: file,
+                });
             }
         }
     }

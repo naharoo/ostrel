@@ -155,7 +155,8 @@ fn a_file_at_the_root_is_imported_as_a_top_level_module() {
 }
 
 #[test]
-fn a_file_under_a_directory_that_is_a_python_keyword_is_refused_because_its_module_cannot_be_imported() {
+fn a_file_under_a_directory_that_is_a_python_keyword_is_refused_because_its_module_cannot_be_imported()
+ {
     let source = format!("{ORDERS_HEADER}{ONE_OP}");
 
     for (path, keyword) in [
@@ -182,8 +183,11 @@ fn a_file_under_a_directory_that_is_a_python_keyword_is_refused_because_its_modu
 fn a_file_named_like_a_python_keyword_is_no_keyword_because_its_module_ends_in_pb2() {
     let source = format!("{ORDERS_HEADER}{ONE_OP}");
 
-    let contract = Contract::of_request(&request_of(&[("acme/orders/v1/class.proto", &source)], PARAMETER))
-        .expect("it reads");
+    let contract = Contract::of_request(&request_of(
+        &[("acme/orders/v1/class.proto", &source)],
+        PARAMETER,
+    ))
+    .expect("it reads");
 
     assert!(generate(&contract, &parameters_of(PARAMETER)).is_ok());
 }
