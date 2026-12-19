@@ -91,6 +91,7 @@ class StreamCreditTest {
     assertEquals(U32_MAX, credit.items());
     credit.add(-1, 0);
     assertEquals(2 * U32_MAX, credit.items());
+    assertEquals(10, credit.bytes());
   }
 
   @Test
