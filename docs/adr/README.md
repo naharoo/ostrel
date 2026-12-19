@@ -58,7 +58,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0024](0024-solid-and-dry.md) | SOLID and DRY | Accepted |
 | [0025](0025-comment-policy.md) | Comment policy | Accepted |
 | [0026](0026-workspace-build-and-toolchain.md) | Workspace, build and toolchain | Accepted. Amended by [0133](0133-the-roadmap-after-m2-rescoped.md) |
-| [0027](0027-licensing-and-dependency-policy.md) | Licensing and dependency policy | Accepted |
+| [0027](0027-licensing-and-dependency-policy.md) | Licensing and dependency policy | Accepted. Amended by [0909](0909-each-sdk-language-has-its-own-quality-gate-and-just-ready-stays-the-rust-gate.md) |
 | [0028](0028-performance-targets.md) | Performance targets | Accepted |
 | [0029](0029-redis-cluster-and-multi-region.md) | Redis Cluster and multi-region | Accepted |
 | [0030](0030-protobuf-extension-numbers.md) | Protobuf extension numbers | Accepted |
@@ -749,7 +749,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0906](0906-the-runtime-floors-are-java-21-node-22-and-python-3-11-and-the-continuous-integration-tests-each-floor.md) | The runtime floors are Java 21, Node 22 and Python 3.11, and the continuous integration tests each floor | Accepted. Amends [0014](0014-sdk-design.md) |
 | [0907](0907-publishing-secrets-live-in-a-protected-release-environment-and-oidc-replaces-a-secret-wherever-a-registry-allows-it.md) | Publishing secrets live in a protected release environment, and OIDC replaces a secret wherever a registry allows it | Accepted. Amends [0534](0534-a-tag-v-version-publishes-the-image-and-the-two-binaries-nothing-publishes-latest.md) |
 | [0908](0908-rust-publishes-ostrel-gateway-proto-ostrel-sdk-and-ostrel-codegen-the-internal-records-stay-in-an-unpublished-crate-and-the-rust-test-kit-stays-in-the-repository.md) | Rust publishes ostrel-gateway-proto, ostrel-sdk and ostrel-codegen, the internal records stay in an unpublished crate, and the Rust test kit stays in the repository | Accepted |
-| [0909](0909-each-sdk-language-has-its-own-quality-gate-and-just-ready-stays-the-rust-gate.md) | Each SDK language has its own quality gate, and just ready stays the Rust gate | Accepted |
+| [0909](0909-each-sdk-language-has-its-own-quality-gate-and-just-ready-stays-the-rust-gate.md) | Each SDK language has its own quality gate, and just ready stays the Rust gate | Accepted. Amends [0027](0027-licensing-and-dependency-policy.md) |
 | [0910](0910-the-example-contracts-live-in-proto-examples-which-no-language-owns.md) | The example contracts live in proto/examples, which no language owns | Accepted |
 | [0911](0911-the-polyglot-end-to-end-module-fails-where-a-toolchain-is-missing-in-continuous-integration-and-is-opt-in-by-an-environment-variable-elsewhere.md) | The polyglot end-to-end module fails where a toolchain is missing in continuous integration and is opt-in by an environment variable elsewhere | Accepted |
 | [0912](0912-the-typescript-caller-returns-the-declared-error-union-by-default-and-throws-only-when-asked.md) | The TypeScript caller returns the declared-error union by default and throws only when asked | Accepted |
