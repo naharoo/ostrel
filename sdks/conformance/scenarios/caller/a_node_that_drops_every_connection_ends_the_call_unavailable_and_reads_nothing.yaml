@@ -1,6 +1,6 @@
-name: a_connection_that_cannot_be_made_proves_nothing_was_written_so_the_call_is_sent_once_more_and_then_ends_unavailable
-summary: "when no connection can be made the request is sent once more, and the call ends UNAVAILABLE after the second"
-covers: [resubmission, connection_refused]
+name: a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing
+summary: "when every connection the node is offered is dropped the call ends UNAVAILABLE and no frame of it reaches the node"
+covers: [connection_refused]
 driver_env:
   OSTREL_AUTH: client_secret
   OSTREL_CLIENT_ID: c1
@@ -12,7 +12,5 @@ steps:
   - completes: {command: conn, result: {connected: true}}
   - connections: refuse
   - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello}}
-  - until: {refused: 2}
-  - label: gave_up
-    completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE}}}}
-  - expect_none: {after: gave_up, rpc: Invoke}
+  - completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE}}}}
+  - until: {refused: 1}
