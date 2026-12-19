@@ -860,6 +860,28 @@ fn a_message_named_like_an_item_of_the_stub_is_no_clash_where_the_messages_are_i
 }
 
 #[test]
+fn a_message_in_the_module_of_the_stub_is_named_without_a_path_that_says_nothing() {
+    let contract = orders_contract(
+        r"
+message Quote { message Line {} }
+message M {}
+service Orders {
+  rpc Create(M) returns (Quote.Line);
+}
+",
+    );
+    let parameters: RustStubParameters = "lang=rust,rust_messages_path=self"
+        .parse()
+        .expect("the parameters parse");
+    let files = generate(&contract, &parameters).expect("the contract generates");
+    let stub = files.first().expect("a stub").content();
+
+    assert!(!stub.contains("self::"), "{stub}");
+    assert_declares(stub, "pub fn create(&self, request: M) -> OrdersCreateCall {");
+    assert_declares(stub, "Output = Result<quote::Line, CallError<OrdersCreateError>>");
+}
+
+#[test]
 fn a_message_named_like_a_client_of_the_stub_is_refused_where_the_messages_share_its_module() {
     let contract = orders_contract(
         r"
