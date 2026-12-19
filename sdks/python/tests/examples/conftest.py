@@ -25,6 +25,13 @@ GOLDEN = REPOSITORY / "crates/ostrel-codegen/tests/golden/python/acme/orders/v1/
 CONTRACT = REPOSITORY / "proto/examples/acme/orders/v1/orders.proto"
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Marks every example test: the gate deselects them and the example script selects them."""
+    for item in items:
+        if Path(str(item.fspath)).parent == Path(__file__).parent:
+            item.add_marker(pytest.mark.example)
+
+
 @pytest.fixture
 def node() -> Iterator[OstrelNode]:
     """A node no other test touches. Where `CI` is set a node that cannot be started fails the

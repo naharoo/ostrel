@@ -27,4 +27,4 @@ echo "example-tests: node from the image $OSTREL_IMAGE" >&2
 
 cd "$here"
 [ -x .venv/bin/pytest ] || { echo "example-tests: no .venv here; run ./ready.sh once" >&2; exit 1; }
-exec .venv/bin/pytest --no-cov tests/examples "$@"
+exec .venv/bin/pytest --no-cov -m example tests/examples "$@"

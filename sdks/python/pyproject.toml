@@ -33,7 +33,8 @@ packages = ["src/ostrel"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-addopts = ["--strict-markers", "--strict-config", "-ra"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not example"]
+markers = ["example: an example test of a test kit, which runs against a real node"]
 xfail_strict = true
 filterwarnings = ["error"]
 
