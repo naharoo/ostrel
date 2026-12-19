@@ -247,7 +247,14 @@ async def test_an_endpoint_that_refuses_the_credentials_says_why() -> None:
 
 @async_test
 async def test_a_refusal_that_is_no_error_response_is_an_unexpected_status() -> None:
-    for body in (b"", b"not json", b'{"error": 7}', b"{}", b"[]"):
+    for body in (
+        b"",
+        b"not json",
+        b'{"error": 7}',
+        b'{"error": "invalid_client", "error_description": 5}',
+        b"{}",
+        b"[]",
+    ):
         with pytest.raises(UnexpectedStatusError) as raised:
             await secret_tokens(Endpoints([EndpointAnswer(401, body)])).token()
         assert raised.value.status == 401
@@ -278,9 +285,15 @@ async def test_only_a_server_error_or_an_unreachable_endpoint_is_transient() -> 
         (b'{"access_token": ""}', "empty"),
         (b'{"access_token": "t"}', "how long"),
         (b'{"access_token": "t", "expires_in": 0}', "no time at all"),
-        (b'{"access_token": "t", "expires_in": -5}', "no time at all"),
-        (b'{"access_token": "t", "expires_in": "soon"}', "how long"),
-        (b'{"access_token": 7, "expires_in": 5}', "names no access token"),
+        (b'{"access_token": "t", "expires_in": null}', "how long"),
+        (b'{"access_token": null, "expires_in": 5}', "names no access token"),
+        (b'{"access_token": "t", "expires_in": -5}', "cannot be read"),
+        (b'{"access_token": "t", "expires_in": 3.5}', "cannot be read"),
+        (b'{"access_token": "t", "expires_in": 90.0}', "cannot be read"),
+        (b'{"access_token": "t", "expires_in": true}', "cannot be read"),
+        (b'{"access_token": "t", "expires_in": "soon"}', "cannot be read"),
+        (b'{"access_token": "t", "expires_in": 18446744073709551616}', "cannot be read"),
+        (b'{"access_token": 7, "expires_in": 5}', "cannot be read"),
     ],
 )
 @async_test
@@ -291,13 +304,6 @@ async def test_a_response_that_is_no_token_response_says_what_is_wrong_with_it(
         await secret_tokens(Endpoints([EndpointAnswer(200, body)])).token()
     assert reason in str(raised.value)
     assert not raised.value.is_transient()
-
-
-@async_test
-async def test_a_lifetime_may_be_given_as_a_whole_number_of_seconds_only() -> None:
-    answer = EndpointAnswer(200, b'{"access_token": "t", "expires_in": 3.5}')
-    with pytest.raises(MalformedTokenResponseError):
-        await secret_tokens(Endpoints([answer])).token()
 
 
 def test_a_token_and_a_form_print_nothing_they_carry() -> None:
