@@ -1,7 +1,10 @@
+import { SpanStatusCode } from '@opentelemetry/api';
 import { describe, expect, it } from 'vitest';
 
 import { deferred } from '../deferred.js';
 import { bounded } from '../testing/bounded.js';
+import { installContextManager } from '../testing/otel-context.js';
+import { recordSpans } from '../testing/recording-tracer.js';
 import { details } from '../testing/ctx.js';
 import { ManualTime } from '../testing/manual-time.js';
 import { recordingLog } from '../testing/recording-log.js';
@@ -12,7 +15,10 @@ import type { Invoked } from './frames.js';
 import type { Handler } from './handlers.js';
 import type { Handled, Start } from './serving.js';
 import type { StreamStart } from './stream-start.js';
-import { currentTrace } from './trace.js';
+import { traceReport } from './trace.js';
+
+installContextManager();
+const spans = recordSpans();
 
 const REG = 'r_01890a5d-ac96-774b-bcce-b302099a8058';
 const CALL = 'c_01890a5d-ac96-774b-bcce-b302099a8057';
@@ -212,21 +218,61 @@ describe('the attempts a responder holds', () => {
     ]);
   });
 
-  it('run the handler in the trace context the node named', async () => {
+  it('run the handler in the trace the node named, with its baggage, before its first await', async () => {
     const { attempts } = made();
     const seen: unknown[] = [];
-    const trace = { traceparent: PARENT, tracestate: 'a=b', baggage: '' };
+    const trace = { traceparent: PARENT, tracestate: 'a=b', baggage: 'k=v%2Fw' };
+    const before = spans.length;
     attempts.start(
       invoked({ trace }),
-      handler(async () => {
-        await Promise.resolve();
-        seen.push(currentTrace());
-        return response();
+      handler(() => {
+        seen.push(traceReport());
+        return Promise.resolve(response());
       }),
     );
     await attempts.finishedWake.wait();
-    expect(seen).toEqual([trace]);
+    expect(seen).toEqual([{ trace_id: '0af7651916cd43dd8448eb211c80319c', baggage: { k: 'v/w' } }]);
+    expect(spans[before]?.name).toBe('ostrel.handle acme.v1.Orders/Create');
+    expect(spans[before]?.options?.attributes).toMatchObject({ 'ostrel.call_id': CALL });
+    expect(spans[before]?.status).toBeUndefined();
+    expect(spans[before]?.ended).toBe(1);
   });
+
+  it.each<[string, () => Promise<Handled>, string]>([
+    [
+      'a declared error',
+      () =>
+        Promise.resolve({
+          kind: 'declared',
+          typeName: 't',
+          payload: bytes(1),
+          retryable: false,
+          message: 'm',
+        }),
+      'the handler answered with a declared error',
+    ],
+    [
+      'an error the op does not declare',
+      () => Promise.resolve({ kind: 'undeclared', description: 'x' }),
+      'the handler failed with an error the op does not declare',
+    ],
+    [
+      'a cancel',
+      () => Promise.resolve({ kind: 'cancelled' }),
+      'the handler stopped because its call was cancelled',
+    ],
+    ['a throw', () => Promise.reject(new Error('boom')), 'the handler did not finish'],
+  ])(
+    'mark the span of a handler that ended with %s as an error that says so, and end it',
+    async (_name, run, why) => {
+      const { attempts } = made();
+      const before = spans.length;
+      attempts.start(invoked(), handler(run));
+      await attempts.finishedWake.wait();
+      expect(spans[before]?.status).toEqual({ code: SpanStatusCode.ERROR, message: why });
+      expect(spans[before]?.ended).toBe(1);
+    },
+  );
 });
 
 describe('the result an attempt owes, sent again', () => {
