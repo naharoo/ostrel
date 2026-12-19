@@ -21,7 +21,9 @@ steps:
   - command: {cmd: asleep, as: z_beat_wait, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
   - label: beat_wait
     completes: {command: z_beat_wait}
-  - command: {cmd: advance, with: {ms: 300000}}
+  - command: {cmd: advance, with: {ms: 299999}}
+  - command: {cmd: waits, result: {ended: {sdk-session-heartbeat: {$absent: true}}}}
+  - command: {cmd: advance, with: {ms: 1}}
   - expect: {from: ss, frame: {heartbeat: {in_flight: []}}}
   - accept: {rpc: Token, as: t2, request: {form: {grant_type: client_credentials}}}
   - reply: {to: t2, http_status: 200, body: {access_token: tok-2, token_type: Bearer, expires_in: 300}}

@@ -21,20 +21,20 @@ steps:
     completes: {command: z_first}
   - expect_none: {after: first, rpc: Attach}
   - command: {cmd: advance, with: {ms: 49}}
-  - expect_none: {after: first, rpc: Attach}
+  - command: {cmd: waits, result: {ended: {sdk-reattach-backoff: {$absent: true}}}}
   - command: {cmd: advance, with: {ms: 1}}
   - accept: {rpc: Attach, as: a1}
-  - expect: {from: a1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$le: 30s}}}}
+  - expect: {from: a1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$eq: 29.95s}}}}
   - send: {to: a1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - finish: {stream: a1, status: UNAVAILABLE}
   - command: {cmd: asleep, as: z_second, wait: false, with: {wait: sdk-reattach-backoff, count: 1}}
   - label: second
     completes: {command: z_second}
   - command: {cmd: advance, with: {ms: 99}}
-  - expect_none: {after: second, rpc: Attach}
+  - command: {cmd: waits, result: {ended: {sdk-reattach-backoff: 1}}}
   - command: {cmd: advance, with: {ms: 1}}
   - accept: {rpc: Attach, as: a2}
-  - expect: {from: a2, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$le: 30s}}}}
+  - expect: {from: a2, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$eq: 29.85s}}}}
   - send: {to: a2, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - send: {to: a2, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
   - finish: {stream: a2}

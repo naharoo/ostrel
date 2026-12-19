@@ -17,7 +17,9 @@ steps:
   - command: {cmd: asleep, as: z_silent, wait: false, with: {wait: sdk-keepalive-silence}}
   - label: silent
     completes: {command: z_silent}
-  - command: {cmd: advance, with: {ms: 90000}}
+  - command: {cmd: advance, with: {ms: 89999}}
+  - command: {cmd: waits, result: {ended: {sdk-keepalive-silence: {$absent: true}}}}
+  - command: {cmd: advance, with: {ms: 1}}
   - expect: {from: s1, end: 'reset:CANCEL'}
   - label: ended
     completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: UNKNOWN}}}}

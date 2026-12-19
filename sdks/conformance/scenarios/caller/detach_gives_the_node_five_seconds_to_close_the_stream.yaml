@@ -20,6 +20,8 @@ steps:
   - command: {cmd: asleep, as: z_waiting, wait: false, with: {wait: sdk-detach-grace, count: 1}}
   - label: waiting
     completes: {command: z_waiting}
-  - command: {cmd: advance, with: {ms: 5000}}
+  - command: {cmd: advance, with: {ms: 4999}}
+  - command: {cmd: waits, result: {ended: {sdk-detach-grace: {$absent: true}}}}
+  - command: {cmd: advance, with: {ms: 1}}
   - expect: {from: s1, end: 'reset:CANCEL'}
   - completes: {command: d1, result: {detached: true}}

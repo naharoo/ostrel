@@ -23,10 +23,14 @@ steps:
   - command: {cmd: asleep, as: z_first_beat, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
   - label: first_beat
     completes: {command: z_first_beat}
-  - command: {cmd: advance, with: {ms: 5000}}
+  - command: {cmd: advance, with: {ms: 4999}}
+  - command: {cmd: waits, result: {ended: {sdk-session-heartbeat: {$absent: true}}}}
+  - command: {cmd: advance, with: {ms: 1}}
   - expect: {from: ss, frame: {heartbeat: {in_flight: [{ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}}]}}}
   - command: {cmd: asleep, as: z_second_beat, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
   - label: second_beat
     completes: {command: z_second_beat}
-  - command: {cmd: advance, with: {ms: 5000}}
+  - command: {cmd: advance, with: {ms: 4999}}
+  - command: {cmd: waits, result: {ended: {sdk-session-heartbeat: 1}}}
+  - command: {cmd: advance, with: {ms: 1}}
   - expect: {from: ss, frame: {heartbeat: {in_flight: [{ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}}]}}}

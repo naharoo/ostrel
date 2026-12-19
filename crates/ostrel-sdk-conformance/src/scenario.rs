@@ -42,6 +42,10 @@ pub enum Problem {
         after: String,
         reason: String,
     },
+    #[error(
+        "step {step} reads an absence after `{after}`, but an `advance` came after `{after}`: read it from `waits`, or label a step that follows the advance"
+    )]
+    AbsenceAcrossAnAdvance { step: usize, after: String },
     #[error("step {step}: {reason}")]
     BadPattern { step: usize, reason: String },
 }
@@ -422,7 +426,8 @@ fn read_step(number: usize, step: Value) -> Result<Step, Problem> {
 struct Validation {
     exchanges: BTreeMap<String, Rpc>,
     commands: BTreeMap<String, bool>,
-    labels: BTreeMap<String, bool>,
+    labels: BTreeMap<String, (bool, usize)>,
+    advances: usize,
     listener_closed: bool,
 }
 
@@ -435,7 +440,7 @@ impl Validation {
                 let shows_the_opposite = shows_what_arrived(&step.action);
                 if self
                     .labels
-                    .insert(label.clone(), shows_the_opposite)
+                    .insert(label.clone(), (shows_the_opposite, self.advances))
                     .is_some()
                 {
                     return Err(Problem::DuplicateLabel(label.clone()));
@@ -508,6 +513,9 @@ impl Validation {
     }
 
     fn command(&mut self, step: usize, command: &Command) -> Result<(), Problem> {
+        if command.cmd == "advance" {
+            self.advances += 1;
+        }
         if command.result.is_some() && command.error.is_some() {
             return Err(misplaced(
                 step,
@@ -629,7 +637,7 @@ impl Validation {
     }
 
     fn absence(&self, step: usize, none: &ExpectNone) -> Result<(), Problem> {
-        let Some(shows) = self.labels.get(&none.after) else {
+        let Some(&(shows, advances)) = self.labels.get(&none.after) else {
             return Err(Problem::Unknown {
                 step,
                 name: none.after.clone(),
@@ -644,7 +652,12 @@ impl Validation {
                 return Err(misplaced(step, "an `expect_none` names an rpc or a stream"));
             }
         }
-        if *shows {
+        if advances != self.advances {
+            Err(Problem::AbsenceAcrossAnAdvance {
+                step,
+                after: none.after.clone(),
+            })
+        } else if shows {
             Ok(())
         } else {
             Err(Problem::AbsenceWithoutOpportunity {

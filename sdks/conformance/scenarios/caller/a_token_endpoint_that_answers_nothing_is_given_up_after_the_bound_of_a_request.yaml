@@ -11,5 +11,7 @@ steps:
   - command: {cmd: asleep, as: z_waiting, wait: false, with: {wait: sdk-token-request, count: 1}}
   - label: waiting
     completes: {command: z_waiting}
-  - command: {cmd: advance, with: {ms: 10000}}
+  - command: {cmd: advance, with: {ms: 9999}}
+  - command: {cmd: waits, result: {ended: {sdk-token-request: {$absent: true}}}}
+  - command: {cmd: advance, with: {ms: 1}}
   - completes: {command: conn, error: {kind: connect}}

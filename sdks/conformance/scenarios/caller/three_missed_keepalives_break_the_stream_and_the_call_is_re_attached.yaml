@@ -20,10 +20,12 @@ steps:
   - command: {cmd: asleep, as: z_silent, wait: false, with: {wait: sdk-keepalive-silence, count: 1}}
   - label: silent
     completes: {command: z_silent}
-  - command: {cmd: advance, with: {ms: 15000}}
+  - command: {cmd: advance, with: {ms: 14999}}
+  - command: {cmd: waits, result: {ended: {sdk-keepalive-silence: {$absent: true}}}}
+  - command: {cmd: advance, with: {ms: 1}}
   - expect: {from: s1, end: 'reset:CANCEL'}
   - accept: {rpc: Attach, as: a1}
-  - expect: {from: a1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$le: 30s}}}}
+  - expect: {from: a1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$eq: 15s}}}}
   - send: {to: a1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - send: {to: a1, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
   - finish: {stream: a1}
