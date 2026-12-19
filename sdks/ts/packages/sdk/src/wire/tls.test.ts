@@ -28,7 +28,11 @@ describe('a connection over TLS', () => {
     const peer = await tlsPeer();
     const connection = await bounded(
       'the connection',
-      Connection.open({ host: '127.0.0.1', port: peer.port, tls: { authority: issued.certificate } }),
+      Connection.open({
+        host: '127.0.0.1',
+        port: peer.port,
+        tls: { authority: issued.certificate },
+      }),
     );
     cleanups.push(() => {
       connection.close();
@@ -66,7 +70,7 @@ describe('a connection over TLS', () => {
   it('is refused when the node does not speak h2', async () => {
     let server: Server | undefined;
     await new Promise<void>((resolve) => {
-      server = createServer({ key: issued.key, cert: issued.certificate, ALPNProtocols: ['http/1.1'] }, (socket) => {
+      server = createServer({ key: issued.key, cert: issued.certificate }, (socket) => {
         socket.on('error', () => undefined);
       });
       server.on('tlsClientError', () => undefined);
@@ -82,7 +86,9 @@ describe('a connection over TLS', () => {
         (error: unknown) => error,
       ),
     );
-    expect(failure).toEqual(new ConnectFailed('the node at 127.0.0.1:' + String(port) + ' does not speak h2'));
+    expect(failure).toEqual(
+      new ConnectFailed('the node at 127.0.0.1:' + String(port) + ' does not speak h2'),
+    );
   });
 
   it('is refused by a node that speaks no TLS, as a failed connection', async () => {
@@ -90,9 +96,11 @@ describe('a connection over TLS', () => {
     cleanups.push(() => plain.stop());
     const failure = await bounded(
       'the refusal',
-      Connection.open({ host: '127.0.0.1', port: plain.port, tls: { authority: issued.certificate } }).catch(
-        (error: unknown) => error,
-      ),
+      Connection.open({
+        host: '127.0.0.1',
+        port: plain.port,
+        tls: { authority: issued.certificate },
+      }).catch((error: unknown) => error),
     );
     expect(failure).toBeInstanceOf(ConnectFailed);
   });

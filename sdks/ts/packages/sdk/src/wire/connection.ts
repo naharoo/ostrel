@@ -1,5 +1,6 @@
 import http2 from 'node:http2';
 import net from 'node:net';
+import tls from 'node:tls';
 import { Duplex } from 'node:stream';
 
 import { deferred } from '../deferred.js';
@@ -10,6 +11,8 @@ const REFUSED_STREAM = http2.constants.NGHTTP2_REFUSED_STREAM;
 export interface Target {
   readonly host: string;
   readonly port: number;
+  /** Present when the node is spoken to over TLS; the authority is a PEM that replaces the system roots. */
+  readonly tls?: { readonly authority?: string };
   /** Gives up the opening of the connection, which then fails as {@link ConnectFailed}. */
   readonly signal?: AbortSignal;
 }
@@ -67,7 +70,7 @@ export class Connection {
       new ConnectFailed(`the connection to ${address} was given up`);
     const socket = await dial(target, address, givenUp);
     const tap = new FrameTap();
-    const session = http2.connect(`http://${address}`, {
+    const session = http2.connect(`${target.tls === undefined ? 'http' : 'https'}://${address}`, {
       createConnection: () => tapped(socket, tap),
     });
     await new Promise<void>((resolve, reject) => {
@@ -200,15 +203,28 @@ export function decodeGrpcMessage(raw: string): string {
 
 function dial(target: Target, address: string, givenUp: () => ConnectFailed): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
-    const socket = net.connect({ host: target.host, port: target.port });
+    const socket =
+      target.tls === undefined
+        ? net.connect({ host: target.host, port: target.port })
+        : tls.connect({
+            host: target.host,
+            port: target.port,
+            ALPNProtocols: ['h2'],
+            ...(target.tls.authority === undefined ? {} : { ca: target.tls.authority }),
+          });
     socket.setNoDelay(true);
     const abandon = (): void => {
       socket.destroy();
       reject(givenUp());
     };
     target.signal?.addEventListener('abort', abandon, { once: true });
-    socket.once('connect', () => {
+    socket.once(target.tls === undefined ? 'connect' : 'secureConnect', () => {
       target.signal?.removeEventListener('abort', abandon);
+      if (socket instanceof tls.TLSSocket && socket.alpnProtocol !== 'h2') {
+        socket.destroy();
+        reject(new ConnectFailed(`the node at ${address} does not speak h2`));
+        return;
+      }
       resolve(socket);
     });
     socket.once('error', (cause) => {
