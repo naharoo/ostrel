@@ -250,6 +250,7 @@ class GatewayTest {
     rpcs.willInvoke(silent);
     CompletableFuture<RpcFailed> invoking = Background.run(() -> invokeFails(header()));
     rpcs.awaitInvokes(1);
+    Background.awaitParked(invoking);
     assertEquals(List.of(), clock.pending(RPC_ATTEMPT));
 
     silent.connected().complete(null);

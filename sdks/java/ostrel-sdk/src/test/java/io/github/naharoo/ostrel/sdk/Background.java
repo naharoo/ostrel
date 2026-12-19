@@ -13,8 +13,31 @@ final class Background {
 
   private Background() {}
 
+  /** A future that knows the thread computing it. */
+  private static final class Running<T> extends CompletableFuture<T> {
+    private volatile Thread thread;
+  }
+
+  /**
+   * Returns once the thread running {@code work} has parked, which is the moment everything it was
+   * going to schedule before it blocked is scheduled: a test reads "no timer is pending" only after
+   * it, so that the assertion cannot pass merely because the code had not got that far.
+   */
+  static void awaitParked(CompletableFuture<?> running) {
+    Thread thread = ((Running<?>) running).thread;
+    long deadline =
+        System.nanoTime() + java.time.Duration.ofSeconds(FAILURE_BOUND_SECONDS).toNanos();
+    while (thread.getState() != Thread.State.WAITING
+        && thread.getState() != Thread.State.TIMED_WAITING) {
+      if (running.isDone() || System.nanoTime() > deadline) {
+        throw new AssertionError("the thread did not park: it is " + thread.getState());
+      }
+      Thread.onSpinWait();
+    }
+  }
+
   static <T> CompletableFuture<T> run(Supplier<T> work) {
-    CompletableFuture<T> done = new CompletableFuture<>();
+    Running<T> done = new Running<>();
     Thread thread =
         new Thread(
             () -> {
@@ -26,6 +49,7 @@ final class Background {
             },
             "test-background");
     thread.setDaemon(true);
+    done.thread = thread;
     thread.start();
     return done;
   }
