@@ -198,6 +198,16 @@ impl Client {
     /// made from it, the renewal of its tokens and the deadlines it measures read `time` instead of the
     /// runtime's clock.
     pub async fn connect_with_time(config: &Config, time: Time) -> Result<Self, ClientError> {
+        Self::connect_with_backoff(config, time, ReconnectBackoff::uniform()).await
+    }
+
+    /// [`Client::connect_with_time`] whose waits between submissions, re-attaches and Session reconnects are
+    /// drawn by `backoff`, so a test that fixes the draw knows the moment a wait ends.
+    pub async fn connect_with_backoff(
+        config: &Config,
+        time: Time,
+        backoff: ReconnectBackoff,
+    ) -> Result<Self, ClientError> {
         config.bounds.check()?;
         let connection = Connection::to_within(
             &config.endpoint,
@@ -206,7 +216,7 @@ impl Client {
             crate::channel::Runner::tokio(),
         )
         .await?;
-        Self::over_connection(config, time, connection).await
+        Self::over_connection(config, time, connection, backoff).await
     }
 
     /// [`Client::connect_with_time`] for a test that has to break a connection between its dial and the first
@@ -226,13 +236,14 @@ impl Client {
             hook,
         )
         .await?;
-        Self::over_connection(config, time, connection).await
+        Self::over_connection(config, time, connection, ReconnectBackoff::uniform()).await
     }
 
     async fn over_connection(
         config: &Config,
         time: Time,
         connection: Connection,
+        backoff: ReconnectBackoff,
     ) -> Result<Self, ClientError> {
         let credentials = config.credentials.clone();
         let source = crate::transport::token_source_trusting(
@@ -243,13 +254,7 @@ impl Client {
         let tokens = ClientTokens::new(credentials, source, &time)
             .with_token_endpoint(config.token_endpoint.clone());
         let client = Self::over(Arc::new(
-            Gateway::new(
-                connection.rpcs(&time),
-                tokens,
-                ReconnectBackoff::uniform(),
-                time,
-            )
-            .with_bounds(config.bounds),
+            Gateway::new(connection.rpcs(&time), tokens, backoff, time).with_bounds(config.bounds),
         ));
         client.gateway.authenticate().await?;
         Ok(client)

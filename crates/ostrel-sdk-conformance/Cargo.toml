@@ -33,6 +33,10 @@ name = "ostrel-sdk-conformance"
 path = "src/main.rs"
 
 [[bin]]
+name = "ostrel-sdk-conformance-rust-driver"
+path = "src/bin/rust_driver.rs"
+
+[[bin]]
 name = "ostrel-sdk-conformance-selftest-driver"
 path = "src/bin/selftest_driver.rs"
 

@@ -19,6 +19,9 @@ pub struct Waits {
     pub ended: BTreeMap<String, u64>,
 }
 
+/// The wall time a clock starts at, 2030-01-01T00:00:00Z, so a scenario names the deadlines it sends.
+const WALL_START: Duration = Duration::from_secs(1_893_456_000);
+
 struct Sleeper {
     id: u64,
     until: Moment,
@@ -39,7 +42,6 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     changed: Notify,
-    started_at: SystemTime,
 }
 
 /// A manual clock.
@@ -64,7 +66,6 @@ impl ManualClock {
             shared: Arc::new(Shared {
                 state: Mutex::new(State::default()),
                 changed: Notify::new(),
-                started_at: SystemTime::now(),
             }),
         }
     }
@@ -149,7 +150,7 @@ impl TimeSource for ManualClock {
     }
 
     fn wall(&self) -> SystemTime {
-        self.shared.started_at + self.elapsed()
+        SystemTime::UNIX_EPOCH + WALL_START + self.elapsed()
     }
 
     fn sleep_until(&self, wait: Wait, until: Moment) -> Sleep {
