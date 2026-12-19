@@ -1,0 +1,247 @@
+import net from 'node:net';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { bounded } from '../testing/bounded.js';
+import { ScriptedPeer } from '../testing/scripted-peer.js';
+import {
+  Connection,
+  ConnectFailed,
+  ConnectionUnavailable,
+  type StreamClosure,
+  type WireStream,
+} from './connection.js';
+
+const PATH = '/ostrel.gateway.v1.Gateway/Invoke';
+const REFUSED_STREAM = 7;
+const INTERNAL_ERROR = 2;
+const CANCEL = 8;
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
+});
+
+async function startPeer(options: { maxConcurrentStreams?: number } = {}): Promise<ScriptedPeer> {
+  const peer = await ScriptedPeer.start(options);
+  cleanups.push(() => peer.stop());
+  return peer;
+}
+
+async function openTo(peer: ScriptedPeer): Promise<Connection> {
+  const connection = await bounded(
+    'the connection to open',
+    Connection.open({ host: '127.0.0.1', port: peer.port }),
+  );
+  cleanups.push(() => {
+    connection.close();
+  });
+  return connection;
+}
+
+function send(connection: Connection): WireStream {
+  const stream = connection.request(PATH, { 'ostrel-sdk': 'ostrel-ts/0.1.0' });
+  stream.write(Buffer.from('request'));
+  stream.end();
+  return stream;
+}
+
+function closing(stream: WireStream): Promise<StreamClosure> {
+  return bounded('the stream to close', stream.closed);
+}
+
+async function unusedPort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = server.address() as net.AddressInfo;
+  await new Promise<void>((resolve) => {
+    server.close(() => {
+      resolve();
+    });
+  });
+  return port;
+}
+
+describe('a connection that could not be made', () => {
+  it('fails as ConnectFailed when nothing listens at the address', async () => {
+    const port = await unusedPort();
+    const failure = await Connection.open({ host: '127.0.0.1', port }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ConnectFailed);
+    expect((failure as ConnectFailed).message).toBe(
+      `the node at 127.0.0.1:${String(port)} could not be reached`,
+    );
+    expect(((failure as ConnectFailed).cause as NodeJS.ErrnoException).code).toBe('ECONNREFUSED');
+  });
+
+  it('fails as ConnectFailed when the peer closes the socket before the HTTP/2 handshake', async () => {
+    const accepted = Promise.withResolvers<void>();
+    const server = net.createServer((socket) => {
+      socket.destroy();
+      accepted.resolve();
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    cleanups.push(() => {
+      server.close();
+    });
+    const { port } = server.address() as net.AddressInfo;
+    const failure = await Connection.open({ host: '127.0.0.1', port }).catch((error: unknown) => error);
+    await bounded('the peer to have accepted', accepted.promise);
+    expect(failure).toBeInstanceOf(ConnectFailed);
+    expect((failure as ConnectFailed).message).toBe(
+      `the HTTP/2 handshake with 127.0.0.1:${String(port)} failed`,
+    );
+  });
+
+  it('fails as ConnectFailed when the caller gives up on a peer that accepted and said nothing', async () => {
+    const accepted = Promise.withResolvers<void>();
+    const server = net.createServer(() => {
+      accepted.resolve();
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    cleanups.push(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const { port } = server.address() as net.AddressInfo;
+    const giveUp = new AbortController();
+    const opening = Connection.open({ host: '127.0.0.1', port, signal: giveUp.signal }).catch(
+      (error: unknown) => error,
+    );
+    await bounded('the peer to have accepted', accepted.promise);
+    giveUp.abort();
+    const failure = await bounded('the open to fail', opening);
+    expect(failure).toBeInstanceOf(ConnectFailed);
+    expect((failure as ConnectFailed).message).toBe(
+      `the connection to 127.0.0.1:${String(port)} was given up`,
+    );
+  });
+});
+
+describe('a request the peer refused', () => {
+  it('is never written when the peer reset the stream REFUSED_STREAM after it read the request', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = send(connection);
+    const arrived = await bounded('the stream to arrive', peer.nextStream());
+    await bounded('the peer to read the request', arrived.requestRead);
+    arrived.refuse();
+    expect(await closing(stream)).toEqual({
+      neverWritten: true,
+      remoteReset: true,
+      resetCode: REFUSED_STREAM,
+      grpcStatus: undefined,
+    });
+  });
+
+  it('proves nothing when the peer reset the stream for any other reason after it read the request', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = send(connection);
+    const arrived = await bounded('the stream to arrive', peer.nextStream());
+    await bounded('the peer to read the request', arrived.requestRead);
+    arrived.reset(INTERNAL_ERROR);
+    expect(await closing(stream)).toEqual({
+      neverWritten: false,
+      remoteReset: true,
+      resetCode: INTERNAL_ERROR,
+      grpcStatus: undefined,
+    });
+  });
+});
+
+describe('a connection lost under a request', () => {
+  it('proves nothing when the peer read the request and then dropped the connection', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = send(connection);
+    const arrived = await bounded('the stream to arrive', peer.nextStream());
+    await bounded('the peer to read the request', arrived.requestRead);
+    peer.dropConnection();
+    expect(await closing(stream)).toEqual({
+      neverWritten: false,
+      remoteReset: false,
+      resetCode: CANCEL,
+      grpcStatus: undefined,
+    });
+  });
+
+  it('proves nothing when a GOAWAY that processed no stream came before the connection was dropped', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = send(connection);
+    const arrived = await bounded('the stream to arrive', peer.nextStream());
+    await bounded('the peer to read the request', arrived.requestRead);
+    peer.goAway(0);
+    await bounded('the GOAWAY to arrive', connection.whenGoingAway());
+    peer.dropConnection();
+    expect(await closing(stream)).toEqual({
+      neverWritten: false,
+      remoteReset: false,
+      resetCode: CANCEL,
+      grpcStatus: undefined,
+    });
+  });
+
+  it('is never written for a request still waiting for a stream slot when the connection is lost', async () => {
+    const peer = await startPeer({ maxConcurrentStreams: 1 });
+    const connection = await openTo(peer);
+    const held = send(connection);
+    const heldAtPeer = await bounded('the first stream to arrive', peer.nextStream());
+    await bounded('the peer to read the first request', heldAtPeer.requestRead);
+    const waiting = send(connection);
+    peer.dropConnection();
+    expect(await closing(waiting)).toEqual({
+      neverWritten: true,
+      remoteReset: false,
+      resetCode: CANCEL,
+      grpcStatus: undefined,
+    });
+    expect((await closing(held)).neverWritten).toBe(false);
+    expect(peer.streamsReceived).toBe(1);
+  });
+});
+
+describe('a connection the peer is leaving', () => {
+  it('lets a request in flight finish, opens no second connection and refuses the next request unwritten', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = send(connection);
+    const arrived = await bounded('the stream to arrive', peer.nextStream());
+    await bounded('the peer to read the request', arrived.requestRead);
+    peer.goAway(arrived.id);
+    await bounded('the GOAWAY to arrive', connection.whenGoingAway());
+    expect(() => connection.request(PATH, {})).toThrow(
+      new ConnectionUnavailable('the connection is going away'),
+    );
+    arrived.respond(Buffer.from('answer'));
+    const received: Buffer[] = [];
+    for await (const chunk of stream.chunks()) {
+      received.push(chunk);
+    }
+    expect(Buffer.concat(received).toString()).toBe('answer');
+    expect(await closing(stream)).toEqual({
+      neverWritten: false,
+      remoteReset: false,
+      resetCode: 0,
+      grpcStatus: 0,
+    });
+    expect(peer.sessionsOpened).toBe(1);
+  });
+
+  it('refuses a request on a connection that was closed', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    connection.close();
+    expect(() => connection.request(PATH, {})).toThrow(
+      new ConnectionUnavailable('the connection is closed'),
+    );
+  });
+});
