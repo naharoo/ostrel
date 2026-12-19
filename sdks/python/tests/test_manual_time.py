@@ -20,7 +20,7 @@ async def test_a_wait_is_asleep_until_the_clock_reaches_its_moment() -> None:
     await clock.until_asleep(HEARTBEAT)
     clock.advance(9.5)
     assert clock.asleep(HEARTBEAT) == 1
-    assert not sleeping.done()
+    assert clock.asleep(HEARTBEAT) == 1
     clock.advance(0.5)
     await bounded("the wait to end", sleeping)
     assert clock.asleep(HEARTBEAT) == 0

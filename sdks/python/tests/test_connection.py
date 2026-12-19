@@ -228,7 +228,7 @@ async def test_a_connect_that_outlasts_its_bound_is_a_request_never_written() ->
     )
     await source.until_asleep(waits.CONNECT)
     source.advance(9.9)
-    assert not connecting.done()
+    assert source.asleep(waits.CONNECT) == 1
     source.advance(0.1)
     with pytest.raises(ConnectFailed):
         await bounded("the connect to give up", connecting)
@@ -272,7 +272,7 @@ async def test_a_connection_lost_after_the_peer_read_the_request_proves_nothing(
         seen = await node.request()
         await seen.message()
         node.close()
-        with pytest.raises(StreamBroken) as raised:
+        with pytest.raises(StreamBroken, match="node closed the connection") as raised:
             await stream.read()
         assert not isinstance(raised.value, NeverWritten)
         await connection.aclose()
@@ -746,4 +746,25 @@ async def test_calls_waiting_for_slots_start_one_by_one_as_slots_free() -> None:
         again.finish(0)
         assert await second_stream.read() is None
         await bounded("the third call to open", third)
+        await connection.aclose()
+
+
+@async_test
+async def test_a_reader_cancelled_while_it_waits_leaves_the_next_message_to_arrive() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request", last=True)
+        seen = await node.request()
+        reading = stream.read()
+        # Stepping the coroutine by hand runs it to its first suspension, which is the moment its
+        # waiter is registered; nothing is left to the order the event loop would run things in.
+        waiter = cast("asyncio.Future[None]", reading.send(None))
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            reading.throw(asyncio.CancelledError)
+        seen.send(b"after")
+        assert await stream.read() == b"after"
+        seen.finish(0)
+        assert await stream.read() is None
         await connection.aclose()

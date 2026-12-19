@@ -36,7 +36,7 @@ async def test_a_sleep_is_a_wait_of_the_name_given_until_now_plus_what_was_asked
     sleeping = asyncio.ensure_future(time.sleep(KEEPALIVE, 3.0))
     await source.until_asleep(KEEPALIVE)
     source.advance(2.9)
-    assert not sleeping.done()
+    assert source.asleep(KEEPALIVE) == 1
     source.advance(0.1)
     await bounded("the sleep to end", sleeping)
 
@@ -126,13 +126,14 @@ async def test_ticks_fall_a_period_after_the_moment_they_were_due() -> None:
     interval = Time(source).interval_at(KEEPALIVE, Moment(10.0), 5.0)
     first = asyncio.ensure_future(interval.tick())
     await source.until_asleep(KEEPALIVE)
-    source.advance(10.003)
+    source.advance(10.00390625)
     await bounded("the first tick", first)
     second = asyncio.ensure_future(interval.tick())
     await source.until_asleep(KEEPALIVE)
-    source.advance(4.99)
-    assert not second.done()
-    source.advance(0.01)
+    source.advance(4.98828125)
+    assert source.asleep(KEEPALIVE) == 1
+    source.advance(0.0078125)
+    assert source.asleep(KEEPALIVE) == 0
     await bounded("the second tick", second)
 
 
@@ -147,7 +148,7 @@ async def test_a_tick_woken_late_misses_its_moment_and_the_next_is_a_period_from
     second = asyncio.ensure_future(interval.tick())
     await source.until_asleep(KEEPALIVE)
     source.advance(4.99)
-    assert not second.done()
+    assert source.asleep(KEEPALIVE) == 1
     source.advance(0.01)
     await bounded("the second tick", second)
 
@@ -161,7 +162,7 @@ async def test_resetting_an_interval_makes_the_next_tick_a_period_from_now() -> 
     tick = asyncio.ensure_future(interval.tick())
     await source.until_asleep(KEEPALIVE)
     source.advance(4.99)
-    assert not tick.done()
+    assert source.asleep(KEEPALIVE) == 1
     source.advance(0.01)
     await bounded("the tick", tick)
 

@@ -53,8 +53,12 @@ class ManualTime:
                 sleeper.woken.set_result(None)
 
     def asleep(self, wait: Wait) -> int:
-        """How many waits named `wait` are asleep now."""
-        return sum(1 for sleeper in self._sleepers if sleeper.wait == wait.name)
+        """How many waits named `wait` are asleep now: not yet woken by the clock reaching them."""
+        return sum(
+            1
+            for sleeper in self._sleepers
+            if sleeper.wait == wait.name and not sleeper.woken.done()
+        )
 
     def started(self, wait: Wait) -> int:
         """How many waits named `wait` were first polled."""
