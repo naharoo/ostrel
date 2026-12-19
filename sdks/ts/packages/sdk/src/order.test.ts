@@ -40,9 +40,12 @@ describe('the order of strings as Rust orders them, which is by the bytes of the
 
 describe('the order of op ids as Rust orders them, by package, then service, then method', () => {
   it('orders a service below one it is a prefix of, and a method likewise', () => {
-    expect(
-      sortedOps(['a.b.v1.Svc2/M', 'a.b.v1.Svc/N', 'a.b.v1.Svc/M', 'a.b.v1.Svc/MM']),
-    ).toEqual(['a.b.v1.Svc/M', 'a.b.v1.Svc/MM', 'a.b.v1.Svc/N', 'a.b.v1.Svc2/M']);
+    expect(sortedOps(['a.b.v1.Svc2/M', 'a.b.v1.Svc/N', 'a.b.v1.Svc/M', 'a.b.v1.Svc/MM'])).toEqual([
+      'a.b.v1.Svc/M',
+      'a.b.v1.Svc/MM',
+      'a.b.v1.Svc/N',
+      'a.b.v1.Svc2/M',
+    ]);
   });
 
   it('orders by the whole package before the service, which the text of the op id does not', () => {
@@ -57,9 +60,12 @@ describe('the order of op ids as Rust orders them, by package, then service, the
   });
 
   it('orders packages where one is a prefix of another by the shorter first', () => {
-    expect(
-      sortedOps(['a.bc.v1.S/M', 'a.b.v1.S/M', 'a.b.v1.T/M', 'a.b0.v1.S/M']),
-    ).toEqual(['a.b.v1.S/M', 'a.b.v1.T/M', 'a.b0.v1.S/M', 'a.bc.v1.S/M']);
+    expect(sortedOps(['a.bc.v1.S/M', 'a.b.v1.S/M', 'a.b.v1.T/M', 'a.b0.v1.S/M'])).toEqual([
+      'a.b.v1.S/M',
+      'a.b.v1.T/M',
+      'a.b0.v1.S/M',
+      'a.bc.v1.S/M',
+    ]);
   });
 
   it('orders three ops that are neither sorted nor reversed, exactly', () => {
@@ -84,7 +90,10 @@ describe('the order of op ids as Rust orders them, by package, then service, the
   it.each([
     ['', 'OpId is empty'],
     ['a.v1.S', 'OpId must separate the service from the method with `/`'],
-    ['a.b.S/M', 'OpId package is invalid: contract package must end with a major version segment such as `v1` or `v2beta1`, found `b`'],
+    [
+      'a.b.S/M',
+      'OpId package is invalid: contract package must end with a major version segment such as `v1` or `v2beta1`, found `b`',
+    ],
     ['a.v1.S/M/N', 'OpId method `M/N` is not a protobuf identifier'],
   ])('refuses `%s` as no op id, with what Rust says of it', (text, why) => {
     const refused = new RangeError(`\`${text}\` is no op id: ${why}`);

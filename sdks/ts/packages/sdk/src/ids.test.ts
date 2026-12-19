@@ -34,12 +34,21 @@ describe('an op id', () => {
     },
   );
 
-  it.each(['v0', 'v01', 'v10x', 'v1alpha', 'v1alpha0', 'v1beta01', 'v1gamma1', 'V1', 'v', '1', 'v-1'])(
-    'is not an op id where the version is %s, which Rust refuses',
-    (version) => {
-      expect(isOpId(`a.${version}.S/M`)).toBe(false);
-    },
-  );
+  it.each([
+    'v0',
+    'v01',
+    'v10x',
+    'v1alpha',
+    'v1alpha0',
+    'v1beta01',
+    'v1gamma1',
+    'V1',
+    'v',
+    '1',
+    'v-1',
+  ])('is not an op id where the version is %s, which Rust refuses', (version) => {
+    expect(isOpId(`a.${version}.S/M`)).toBe(false);
+  });
 
   it('reads the parts as Rust splits them: at the first slash, then at the last dot before it', () => {
     expect(readOpId('acme.orders.v1.Orders/Create')).toEqual({
