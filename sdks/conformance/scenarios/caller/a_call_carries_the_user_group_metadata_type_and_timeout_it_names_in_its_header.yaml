@@ -1,0 +1,26 @@
+name: a_call_carries_the_user_group_metadata_type_and_timeout_it_names_in_its_header
+summary: "the user token, target group, metadata, request type name and timeout a caller gives a call are the fields of its header, and a call that names none sends none of them"
+covers: [call_header, on_behalf_of, target_group, metadata, type_name, timeout]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello, user_token: user-token-1, target_group: east, metadata: {region: eu, tier: gold}, request_type: acme.orders.v1.CreateOrderRequest, timeout_ms: 45000}}
+  - accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create, on_behalf_of: user-token-1, target_group: east, metadata: {$exact: {region: eu, tier: gold}}, type_name: acme.orders.v1.CreateOrderRequest, timeout: {$eq: 45s}, payload: {$utf8: hello}}}}
+  - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
+  - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
+  - finish: {stream: s1}
+  - completes: {command: c1, result: {completion: {response: done}}}
+  - command: {cmd: call, as: c2, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello}}
+  - accept: {rpc: Invoke, as: s2}
+  - expect: {from: s2, frame: {header: {op: acme.orders.v1.Orders/Create, on_behalf_of: '', target_group: '', metadata: {$exact: {}}, type_name: ''}}}
+  - send: {to: s2, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000002, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
+  - send: {to: s2, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
+  - finish: {stream: s2}
+  - completes: {command: c2, result: {completion: {response: done}}}

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_sdk_conformance::runner::{Options, run};
-use ostrel_sdk_conformance::scenario::Scenario;
+use ostrel_sdk_conformance::scenario::{Action, Scenario};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -133,5 +133,131 @@ async fn no_shipped_scenario_passes_against_a_driver_that_does_nothing() {
     assert!(
         vacuous.is_empty(),
         "these scenarios did not fail at a step against a driver that does nothing: {vacuous:?}"
+    );
+}
+
+/// The commands the vocabulary and the line protocol document, each with the arguments its row lists (the
+/// arguments of "a call" included for the commands that take one).
+fn documented_commands() -> std::collections::BTreeMap<String, BTreeSet<String>> {
+    let vocabulary = std::fs::read_to_string(conformance_directory().join("vocabulary.md")).unwrap();
+    let protocol = std::fs::read_to_string(conformance_directory().join("PROTOCOL.md")).unwrap();
+    let identifier = |cell: &str| -> Option<String> {
+        let inner = cell.trim().strip_prefix('`')?.strip_suffix('`')?;
+        let inner = inner.strip_suffix('?').unwrap_or(inner);
+        inner
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c == '_')
+            .then(|| inner.to_owned())
+    };
+    let backticked = |cell: &str| -> BTreeSet<String> {
+        cell.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|word| word.trim_end_matches('?').to_owned())
+            .filter(|word| {
+                !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            })
+            .collect()
+    };
+    let mut call_arguments = BTreeSet::new();
+    let mut in_arguments = false;
+    for line in vocabulary.lines() {
+        let cells: Vec<&str> = line.trim().trim_matches('|').split('|').collect();
+        if cells.first().is_some_and(|cell| cell.trim() == "Argument") {
+            in_arguments = true;
+        } else if in_arguments && cells.first().is_some_and(|cell| cell.trim().starts_with("---")) {
+        } else if in_arguments {
+            match cells.first().and_then(|cell| identifier(cell)) {
+                Some(name) if line.starts_with('|') => {
+                    call_arguments.insert(name);
+                }
+                _ => in_arguments = false,
+            }
+        }
+    }
+    let mut commands = std::collections::BTreeMap::new();
+    for text in [&vocabulary, &protocol] {
+        let mut in_commands = false;
+        for line in text.lines() {
+            let cells: Vec<&str> = line.trim().trim_matches('|').split('|').collect();
+            if cells.first().is_some_and(|cell| cell.trim() == "Command") {
+                in_commands = true;
+                continue;
+            }
+            if !line.starts_with('|') {
+                in_commands = false;
+                continue;
+            }
+            if !in_commands || cells.len() < 3 {
+                continue;
+            }
+            if let Some(name) = cells.first().and_then(|cell| identifier(cell)) {
+                let mut arguments = cells.get(1).map(|cell| backticked(cell)).unwrap_or_default();
+                if cells.get(1).is_some_and(|cell| cell.contains("a call")) {
+                    arguments.extend(call_arguments.iter().cloned());
+                }
+                commands.insert(name, arguments);
+            }
+        }
+    }
+    commands
+}
+
+#[test]
+fn the_vocabulary_documents_what_the_scenarios_use_and_the_scenarios_use_what_it_documents() {
+    let documented = documented_commands();
+    let mut used: std::collections::BTreeMap<String, BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let mut undocumented = Vec::new();
+    for scenario in shipped() {
+        for step in &scenario.steps {
+            let Action::Command(command) = &step.action else {
+                continue;
+            };
+            let arguments = used.entry(command.cmd.clone()).or_default();
+            let Some(allowed) = documented.get(&command.cmd) else {
+                undocumented.push(format!("{}: the command `{}`", scenario.name, command.cmd));
+                continue;
+            };
+            let keys = command
+                .with
+                .as_ref()
+                .and_then(|with| with.as_object())
+                .map(|with| with.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
+            for key in keys {
+                if key != "trace" && !allowed.contains(&key) {
+                    undocumented.push(format!(
+                        "{}: the argument `{key}` of `{}`",
+                        scenario.name, command.cmd
+                    ));
+                }
+                arguments.insert(key);
+            }
+        }
+    }
+    assert!(undocumented.is_empty(), "not in the vocabulary: {undocumented:#?}");
+
+    let mut untested = Vec::new();
+    for (command, arguments) in &documented {
+        let Some(seen) = used.get(command) else {
+            untested.push(format!("the command `{command}`"));
+            continue;
+        };
+        for argument in arguments {
+            let by_any_call_command = ["call", "start", "open_stream", "start_broadcast"]
+                .iter()
+                .any(|name| used.get(*name).is_some_and(|keys| keys.contains(argument)));
+            let is_call_argument = documented
+                .get("call")
+                .is_some_and(|keys| keys.contains(argument));
+            if !seen.contains(argument) && !(is_call_argument && by_any_call_command) {
+                untested.push(format!("the argument `{argument}` of `{command}`"));
+            }
+        }
+    }
+    assert!(
+        untested.is_empty(),
+        "documented and played by no scenario: {untested:#?}"
     );
 }

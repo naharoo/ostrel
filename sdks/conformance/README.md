@@ -151,6 +151,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_broadcast_attach_lists_the_broadcast_capability_and_collects_every_branch`: attaching to a Broadcast opens an Attach that lists broadcast and ends with every branch of its Final
 - `a_broadcast_lists_the_broadcast_capability_and_yields_each_branch_as_it_ends`: a Broadcast opens an Invoke that also lists broadcast, yields a branch when its frame arrives, and collects every branch the Final lists
 - `a_call_carries_the_trace_context_of_its_caller_in_its_header`: the trace id, trace state and baggage of the context the caller is in reach the call header, the baggage percent-encoded
+- `a_call_carries_the_user_group_metadata_type_and_timeout_it_names_in_its_header`: the user token, target group, metadata, request type name and timeout a caller gives a call are the fields of its header, and a call that names none sends none of them
 - `a_call_made_outside_any_trace_sends_no_trace_context`: a call made where the application has no trace context and no baggage sends none
 - `a_cancel_reason_over_256_characters_is_refused_before_anything_is_sent`: a reason longer than the node keeps is refused by the SDK and nothing is written on the stream
 - `a_channel_numbers_the_items_of_each_direction_from_one`: a channel sends its items from 1 and half-closes one past the last while the items it receives are granted back one by one
@@ -158,6 +159,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_goaway_proves_nothing_so_an_unkeyed_call_is_not_sent_again`: a GOAWAY that ends the connection does not prove the request was not read: an unkeyed call ends UNAVAILABLE, executed UNKNOWN
 - `a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing`: when every connection the node is offered is dropped the call ends UNAVAILABLE, no frame of it reaches the node, and it was sent at most twice: the first time and once more on a new connection
 - `a_node_that_is_not_listening_ends_the_call_unavailable_with_nothing_executed`: a connection the operating system refuses ends the call UNAVAILABLE without ever telling the caller it ran, and the node, which was never reached, counted nothing
+- `a_re_attach_names_no_user_whatever_the_call_was_made_on_behalf_of`: a call made on behalf of a user that is re-attached after a break sends an Attach whose header names no user: the client that created the call may always attach
 - `a_refused_stream_is_sent_again_on_a_connection_of_its_own_whatever_the_call`: a stream the node refuses REFUSED_STREAM proves the request was never read, so any call is sent once more on a new connection
 - `a_request_stream_lists_only_streams_leaves_its_grant_to_the_policy_and_grants_credit_back_per_item_taken`: a request-stream lists only streams, leaves its initial grants at zero for the policy window, and grants one item and its bytes back when the consumer takes an item
 - `a_second_unauthenticated_reaches_the_caller`: an UNAUTHENTICATED answer after a renewal is not retried: the caller gets a rejection
@@ -175,7 +177,7 @@ Every port passes all of them. `name`: what it pins.
 - `an_sdk_the_node_does_not_support_ends_rejected_sdk_unsupported_and_is_not_sent_again`: a call the node refuses REJECTED/SDK_UNSUPPORTED ends so, executed NO, and is not submitted again
 - `attach_names_the_call_and_the_op_it_expects`: an attach by call id sends the call id and the op the caller expects, which a node refuses another op for
 - `attach_refused_for_another_op_surfaces_the_conflict`: a node that refuses an attach naming another op says IDEMPOTENCY_CONFLICT with ATTACH_OP_MISMATCH, executed NO, and the caller reads it as it is
-- `attach_without_an_op_names_none`: an attach that expects no op sends no expected op
+- `attach_without_an_op_names_none`: an attach that expects no op sends no expected op, and carries the timeout it was given
 - `call_is_accepted_and_answered`: a request-response call opens an Invoke with the SDK identity, the token and the capabilities of a caller, and ends with the response of the Final frame
 - `cancel_by_call_id_is_the_cancel_rpc_with_the_reason`: cancelling a call by its id sends the Cancel rpc with the call id and the reason, and returns the status it answers
 - `cancel_by_key_is_the_cancel_rpc_with_the_key_selector`: cancelling by op and key sends the Cancel rpc with the key selector
@@ -229,7 +231,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_resumed_session_names_what_runs_keeps_the_unary_handler_and_holds_no_credit_of_the_old_one`: after the connection drops the Hello resumes the previous Session with its registrations and in-flight attempts, the running unary handler keeps running and its result goes out on the new Session, and the grant counts no credit held
 - `a_second_welcome_is_a_violation`: a Welcome after the first ends the responder
 - `a_session_lists_drain_ack_progress_resume_and_streams`: the Session rpc and its Hello list the capabilities of a responder, and the rpc carries the token
-- `a_session_opens_with_hello_then_register_then_a_grant_of_the_capacity`: the first frame is Hello, a Register carries the group, ops and capacity, and Registered is answered with a grant of the capacity
+- `a_session_opens_with_hello_then_register_then_a_grant_of_the_capacity`: the first frame is Hello, a Register carries the group, ops, capacity and labels, and Registered is answered with a grant of the capacity
 - `a_session_the_node_refuses_for_good_ends_the_responder_and_is_not_opened_again`: a status the node ends the Session with that no other attempt would change ends the responder, and no second Session is opened
 - `a_session_whose_first_frame_is_not_a_welcome_ends_the_responder`: anything but a Welcome as the first frame of the node ends the responder
 - `a_shutdown_drains_waits_for_drained_runs_what_arrives_before_it_and_grants_nothing`: shutdown writes Drain, an invocation that arrives before Drained still runs, no credit is granted, and Deregister follows Drained

@@ -1,5 +1,5 @@
 name: attach_without_an_op_names_none
-summary: "an attach that expects no op sends no expected op"
+summary: "an attach that expects no op sends no expected op, and carries the timeout it was given"
 covers: [attach]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -10,9 +10,9 @@ steps:
   - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
   - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
   - completes: {command: conn, result: {connected: true}}
-  - command: {cmd: attach, as: a_h1, wait: false, with: {call_id: c_01950000-0000-7000-8000-000000000001, handle: h1}}
+  - command: {cmd: attach, as: a_h1, wait: false, with: {call_id: c_01950000-0000-7000-8000-000000000001, handle: h1, timeout_ms: 7000}}
   - accept: {rpc: Attach, as: s1, headers: {ostrel-capabilities: {$csv_set: [attach, cancel_by_key, moved, progress]}}}
-  - expect: {from: s1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, expected_op: ''}}}
+  - expect: {from: s1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, expected_op: '', timeout: {$eq: 7s}}}}
   - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
   - finish: {stream: s1}
   - completes: {command: a_h1, result: {ended: {response: done}}}
