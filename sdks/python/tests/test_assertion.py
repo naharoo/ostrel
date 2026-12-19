@@ -126,14 +126,14 @@ def test_a_key_type_the_sdk_does_not_sign_with_is_refused() -> None:
 
 
 def test_a_curve_the_sdk_does_not_sign_with_is_refused() -> None:
-    jwk, _key = ed25519_key()
+    ed, _ed_key = ed25519_key()
     with pytest.raises(UnsupportedCurveError) as raised:
-        PrivateKey.from_jwk(as_text(jwk, crv="X25519"))
+        PrivateKey.from_jwk(as_text(ed, crv="X25519"))
     assert raised.value.crv == "X25519"
-    jwk, _key = p256_key()
-    with pytest.raises(UnsupportedCurveError) as raised:
-        PrivateKey.from_jwk(as_text(jwk, crv="P-384"))
-    assert raised.value.crv == "P-384"
+    p256, _p256_key = p256_key()
+    with pytest.raises(UnsupportedCurveError) as other:
+        PrivateKey.from_jwk(as_text(p256, crv="P-384"))
+    assert other.value.crv == "P-384"
 
 
 def test_members_that_do_not_make_a_key_are_refused() -> None:

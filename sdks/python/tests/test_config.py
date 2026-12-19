@@ -1,10 +1,12 @@
-"""What a caller needs to reach Ostrel: resolved from code and the environment, illegal cases refused."""
+"""What a caller needs to reach Ostrel, resolved from code and the environment."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
+
+from ostrel.assertion import PrivateKey
 from ostrel.bounds import Bounds
 from ostrel.config import (
     AuthMethod,
@@ -39,8 +41,6 @@ from ostrel.config import (
     UnknownAuthMethodError,
 )
 from ostrel.config import ClientSecretCredentials as SecretCredentials
-
-from ostrel.assertion import PrivateKey
 from support.environment import FakeEnvironment
 from support.keys import as_text, ed25519_key
 
