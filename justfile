@@ -211,8 +211,9 @@ release-dry-run:
 release-dry-run-image:
     scripts/release/build-image.sh "${CARGO_TARGET_DIR:-target}/release-dry-run/image"
 
-# Every gate: the Rust workspace's, each language's, the version line of the SDKs and the publishing scripts
-ready-all: ready ready-java ready-ts ready-python sdk-versions release-scripts
+# Every gate: the Rust workspace's, each language's, the version line of the SDKs, the publishing scripts and the
+# conformance suite played through the command a port's own gate runs
+ready-all: ready ready-java ready-ts ready-python sdk-versions release-scripts (sdk-conformance "rust")
 
 # Everything CI runs
 ci: ready e2e demo

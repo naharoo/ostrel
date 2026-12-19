@@ -137,7 +137,7 @@ All through `just` (the same recipes run in CI):
 | `just ready-ts` | The gate of the TypeScript SDK in `sdks/ts` (Node 22.13 or later): prettier, eslint, `tsc --strict`, vitest with coverage and the licences of what ships |
 | `just ready-python` | The gate of the Python SDK in `sdks/python` (Python 3.11): ruff, `mypy --strict`, pytest with coverage and the licences of what ships and of the `testkit` extra |
 | `just sdk-versions` | Every SDK manifest, and every dependency between packages of the workspace, is at the workspace version; the script that says so is itself tested |
-| `just ready-all` | `ready`, the three language gates and `sdk-versions` |
+| `just ready-all` | `ready`, the three language gates, `sdk-versions`, `release-scripts` and `sdk-conformance rust` |
 
 `just test`, `just conformance` and `just ready` start Redis and Valkey containers, so they need a reachable Docker daemon, as `just e2e` does. When the recipes themselves run in a container, mount the daemon's socket into it; testcontainers then reaches the servers it starts through the Docker bridge gateway:
 
