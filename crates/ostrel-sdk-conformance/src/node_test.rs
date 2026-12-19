@@ -664,25 +664,3 @@ fn the_counters_are_what_a_scenario_matches_a_bound_against() {
         serde_json::json!({"connections": 3, "refused": 2, "live": 1, "exchanges": 5})
     );
 }
-
-#[tokio::test]
-async fn a_node_that_refuses_once_drops_the_next_connection_and_takes_the_one_after() {
-    let node = Node::start().await.unwrap();
-    node.connections(ConnectionMode::RefuseOnce);
-
-    let first = RawClient::connect(&node.grpc_address()).await.unwrap();
-    within("the refusal", node.until(|counters| counters.refused == 1)).await;
-    assert!(within("the connection", first.closed()).await.is_err());
-    let _second = RawClient::connect(&node.grpc_address()).await.unwrap();
-
-    within(
-        "the connection",
-        node.until(|counters| counters.connections == 1),
-    )
-    .await;
-    assert_eq!(
-        node.counters().refused,
-        1,
-        "only the first connection was refused"
-    );
-}

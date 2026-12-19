@@ -36,7 +36,7 @@ struct Driver {
     clock: ManualClock,
     draw: Arc<AtomicU64>,
     client: Mutex<Option<Client>>,
-    assertion_file: Mutex<Option<std::path::PathBuf>>,
+    assertions: Mutex<Option<tempfile::TempDir>>,
     handles: AsyncMutex<HashMap<String, CallHandle>>,
     broadcasts: AsyncMutex<HashMap<String, BroadcastAttachment>>,
     senders: AsyncMutex<HashMap<String, ItemSender>>,
@@ -976,10 +976,11 @@ impl Driver {
     async fn connect(&self, command: &Value) -> Reply {
         let config = match command.get("assertion").and_then(Value::as_str) {
             Some(assertion) => {
-                let file =
-                    std::env::temp_dir().join(format!("ostrel-conformance-{}", std::process::id()));
+                let directory =
+                    tempfile::tempdir().map_err(|error| failure("connect", error))?;
+                let file = directory.path().join("assertion");
                 std::fs::write(&file, assertion).map_err(|error| failure("connect", error))?;
-                *locked(&self.assertion_file) = Some(file.clone());
+                *locked(&self.assertions) = Some(directory);
                 let endpoint: Endpoint = std::env::var("OSTREL_ENDPOINT")
                     .map_err(|error| failure("connect", error))?
                     .parse()
@@ -1110,7 +1111,7 @@ async fn serve() -> ExitCode {
         clock: ManualClock::new(),
         draw: Arc::new(AtomicU64::new(0.0_f64.to_bits())),
         client: Mutex::new(None),
-        assertion_file: Mutex::new(None),
+        assertions: Mutex::new(None),
         handles: AsyncMutex::default(),
         broadcasts: AsyncMutex::default(),
         senders: AsyncMutex::default(),
@@ -1149,9 +1150,7 @@ async fn serve() -> ExitCode {
             .unwrap_or("")
             .to_owned();
         if name == "quit" {
-            if let Some(file) = locked(&driver.assertion_file).take() {
-                drop(std::fs::remove_file(file));
-            }
+            drop(locked(&driver.assertions).take());
             drop(lines.send(json!({"id": id, "ok": null}).to_string()));
             drop(lines);
             drop(writer.await);

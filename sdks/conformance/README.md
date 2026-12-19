@@ -60,7 +60,7 @@ introduced, a pattern that does not compile or a step in the wrong place fails t
 | `reset: {stream, code}` | `RST_STREAM` with an HTTP/2 error code by name. |
 | `go_away: {connection, graceful?, code?}` | `GOAWAY`: graceful by default; with `code` it is abrupt with that code. |
 | `hangup: {connection}` | Drops the connection without a word. |
-| `connections: accept \| refuse \| refuse_once \| closed` | Whether the node takes the connections it is offered: `refuse` takes each TCP connection and drops it, `refuse_once` does that to the next one only, `closed` stops listening for good (the operating system refuses). No shipped scenario uses `refuse_once`: whether a client that was dropped mid-handshake counts its request as never written is the client's own call and races the drop, so a scenario on it would fail a correct port some runs (see "What the reference does not show"). |
+| `connections: accept \| refuse \| closed` | Whether the node takes the connections it is offered: `refuse` takes each TCP connection and drops it, `closed` stops listening for good (the operating system refuses). |
 | `counted: {connections?, refused?, exchanges?}` | Patterns matched against the counts the node has at that moment. |
 | `until: {connections?, refused?, exchanges?}` | Waits until the node has counted at least that many. |
 | `expect_none: {after, rpc \| stream}` | An absence: no rpc of that kind is waiting unaccepted, or nothing is unread on that stream. |
