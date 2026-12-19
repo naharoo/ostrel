@@ -891,6 +891,51 @@ service Orders {
 }
 
 #[test]
+fn a_message_whose_nested_module_prost_writes_over_an_import_of_the_stub_is_refused_where_the_messages_share_its_module()
+ {
+    for (message, module) in [
+        ("message Fmt { enum K { A = 0; } }", "fmt"),
+        ("message Prost { message X {} }", "prost"),
+        ("message Std { oneof choice { string a = 1; } }", "std"),
+        ("message OstrelSdk { message X {} }", "ostrel_sdk"),
+    ] {
+        let contract = orders_contract(&format!(
+            "{message}\nmessage M {{}}\nservice Orders {{ rpc Create(M) returns (M); }}"
+        ));
+        let class = message
+            .trim_start_matches("message ")
+            .split(' ')
+            .next()
+            .expect("a name");
+
+        assert_eq!(
+            generate(&contract, &this_module_parameters())
+                .expect_err("the clash is refused")
+                .to_string(),
+            format!(
+                "`acme.orders.v1.{class}` generates the Rust item `{module}`, which every stub of this plugin already uses"
+            ),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_message_with_no_nested_module_or_a_nested_module_that_clashes_with_nothing_is_no_clash_under_self()
+ {
+    let contract = orders_contract(
+        r"
+message Fmt {}
+message Shape { oneof choice { string a = 1; } optional string b = 2; map<string, string> c = 3; }
+message M {}
+service Orders { rpc Create(M) returns (M); }
+",
+    );
+
+    assert!(generate(&contract, &this_module_parameters()).is_ok());
+}
+
+#[test]
 fn a_message_named_like_a_client_of_the_stub_is_refused_where_the_messages_share_its_module() {
     let contract = orders_contract(
         r"
