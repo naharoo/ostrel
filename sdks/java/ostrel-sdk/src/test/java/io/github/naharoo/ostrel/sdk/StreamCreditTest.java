@@ -122,4 +122,27 @@ class StreamCreditTest {
     credit.add(0, 1);
     assertEquals(U64_MAX, credit.bytes());
   }
+
+  @Test
+  void everythingGrantedIsCountedWhetherOrNotItWasUsed() {
+    StreamCredit credit = StreamCredit.of(2, 10);
+    assertTrue(credit.tryTake(4));
+
+    credit.add(3, 5);
+
+    assertEquals(5, credit.grantedItems());
+    assertEquals(15, credit.grantedBytes());
+    assertEquals(4, credit.items());
+    assertEquals(11, credit.bytes());
+  }
+
+  @Test
+  void theBytesGrantedSaturateAsTheCreditDoes() {
+    StreamCredit credit = StreamCredit.of(-1, U64_MAX - 1);
+
+    credit.add(1, 5);
+
+    assertEquals(U32_MAX + 1, credit.grantedItems());
+    assertEquals(U64_MAX, credit.grantedBytes());
+  }
 }
