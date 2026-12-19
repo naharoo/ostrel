@@ -9,7 +9,7 @@ The core's own `caller_stream_test.rs` drives the type through a closure double 
 
 ## Decision
 
-- They stay. Every one runs and fails if its rule is deleted; the only thing the location costs is that a rule of the core type is shown through its one listener, and the type has no second listener. A move would rewrite fifty tests against a double for no change in what they show.
+- They stay. Every one runs in the gate; the only thing the location costs is that a rule of the core type is shown through its one listener, and the type has no second listener. A move would rewrite fifty tests against a double for no change in what they show.
 - A rule added to `CallerStream` is tested in the core against the double; the gRPC-crate tests are not extended with new core rules. The row is deleted.
 
 ## Consequences

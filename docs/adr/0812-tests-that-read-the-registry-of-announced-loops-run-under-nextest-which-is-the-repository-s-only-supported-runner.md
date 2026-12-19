@@ -9,7 +9,7 @@ The loops that the harness moves a manual clock for announce under one slot for 
 
 ## Decision
 
-- Nextest is the only supported runner of this repository's tests. Every recipe of the `justfile` runs nextest (`just test`, `just test-crate`, `just conformance`, `just e2e`, `just ready`), CI runs the same recipes, and `docs/TESTING.md` says so. A test that is exact only in a process of its own is exact where the repository runs it.
+- Nextest is the only supported runner of this repository's tests. Every recipe of the `justfile` that runs tests runs nextest (`just test`, `just test-crate`, `just conformance`, `just e2e`, `just ready`), apart from the doc tests (`cargo test --doc`), which read no registry of loops; CI runs the same recipes, and `docs/TESTING.md` says so. A test that is exact only in a process of its own is exact where the repository runs it.
 - Per-node sets of announced loops are not built: the change touches every announcing site and the harness's reads of them (`Cluster::until_asleep` and its kin) to make a runner work that nobody is asked to use.
 - `docs/TESTING.md` says that the wait registry assumes a process per test and that `cargo test` is not a supported runner of those tests. The row is deleted.
 

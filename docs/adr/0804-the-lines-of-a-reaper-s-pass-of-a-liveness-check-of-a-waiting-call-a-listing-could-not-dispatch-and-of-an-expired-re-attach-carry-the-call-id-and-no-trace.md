@@ -5,7 +5,7 @@
 
 ## Context
 
-Lines written from a value that holds ids and no trace cannot carry one: the due entry of the expiry index (a reaper's pass), the reference of an attempt (a liveness check), the summary of a listing (a waiting call that was not dispatched) and the refusal of a re-attach for an expired result. A trace on the due entry would be a trace member on the expiry entry of both adapters (a layout change), or a read of the record for a log field, which [§19](../spec/19-backend-abstraction.md) does not allow of a reaper.
+Lines written from a value that holds ids and no trace cannot carry one: the due entry of the expiry index (a reaper's pass), the reference of an attempt (a liveness check), the summary of a listing (a waiting call that was not dispatched) and the refusal of a re-attach for an expired result. A trace on the due entry would be a trace member on the expiry entry of both adapters (a layout change), or a read of the call's record for a log field, which [§28.2](../spec/28-observability.md) says the spec does not allow ([ADR 0649](0649-the-lines-of-a-reaper-a-claim-a-lease-loss-and-a-retry-timer-keep-no-trace-for-now.md)).
 
 ## Decision
 

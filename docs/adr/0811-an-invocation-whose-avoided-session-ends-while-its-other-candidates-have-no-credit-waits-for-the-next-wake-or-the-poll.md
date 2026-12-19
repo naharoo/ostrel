@@ -9,10 +9,10 @@ The wake is chained, held for `WAKE_HOLD`, subscribed per channel and reopened b
 
 ## Decision
 
-- The case is accepted. The avoiding of a Session lasts a second ([§11](../spec/11-call-lifecycle.md)) and the poll is the guarantee of rule R3: the invocation is claimed at the next claim tick (the poll interval, 250 ms by default) at the latest. Nothing is lost, and no call waits past a tick it would not wait past in any other interleaving.
+- The case is accepted. The avoiding of a Session lasts a second (`avoid_session`, [§19](../spec/19-backend-abstraction.md)) and the poll is the guarantee of rule R3 ([§3](../spec/03-architecture.md)): the invocation is claimed at the next claim tick (`housekeeping.poll_interval`, 1 s by default, [§7](../spec/07-configuration.md)) at the latest. Nothing is lost, and no call waits past a tick it would not wait past in any other interleaving.
 - A wake at the end of an avoiding would need a timer per avoided invocation or an index of them; it is not built because the poll already bounds the wait.
 - The row is deleted.
 
 ## Consequences
 
-A queued call may wait one claim tick in that interleaving. No guarantee is weakened: the call is still claimed, by the poll.
+A queued call may wait one claim tick (a second by default) in that interleaving. No guarantee is weakened: the call is still claimed, by the poll.
