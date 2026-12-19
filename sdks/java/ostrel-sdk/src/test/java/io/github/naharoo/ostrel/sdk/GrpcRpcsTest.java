@@ -522,6 +522,7 @@ class GrpcRpcsTest {
   void aStreamingInvokeListsOnlyStreamsAndWritesTheHeaderFirstAndThenWhateverTheCallerWrites()
       throws Exception {
     Scripted script = new Scripted();
+    script.answerInvoke = false;
     try (FakeNode node = new FakeNode(script)) {
       GrpcRpcs rpcs = rpcsTo(node);
       Conversation conversation = within(rpcs.invokeStreaming(header(), TOKEN).answer());
@@ -549,6 +550,7 @@ class GrpcRpcsTest {
   @Test
   void aFrameWrittenToAStreamTheCallerAlreadyClosedIsDroppedAndNeverFails() throws Exception {
     Scripted script = new Scripted();
+    script.answerInvoke = false;
     try (FakeNode node = new FakeNode(script)) {
       GrpcRpcs rpcs = rpcsTo(node);
       Conversation conversation = within(rpcs.invokeStreaming(header(), TOKEN).answer());

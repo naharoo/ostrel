@@ -109,6 +109,36 @@ final class GrpcRpcs implements Rpcs, AutoCloseable {
                 lease.generation()));
   }
 
+  /** Opens the {@code Invoke} stream of a streaming call with its header. */
+  @Override
+  public Asking<Conversation> invokeStreaming(CallHeader header, AccessToken token) {
+    ConnectionPool.Lease lease = pool.shared();
+    return stream(
+        GatewayGrpc.getInvokeMethod(),
+        lease,
+        token,
+        Capabilities.STREAMING_CALL,
+        InvokeClientFrame.newBuilder().setHeader(header).build(),
+        opened ->
+            new Conversation(
+                opened.inbound::next,
+                () -> {
+                  throw new UnsupportedOperationException(
+                      "a streaming call is ended, never detached from");
+                },
+                () -> opened.call.cancel("the caller stopped reading the call", null),
+                lease.generation(),
+                frame -> {
+                  synchronized (opened.call) {
+                    try {
+                      opened.call.sendMessage(frame);
+                    } catch (IllegalStateException cancelled) {
+                      // The call was cancelled, so the frame has no stream to go to.
+                    }
+                  }
+                }));
+  }
+
   /** Opens the {@code Attach} stream of a call with its header. */
   @Override
   public Asking<Conversation> attach(AttachHeader header, AccessToken token, Following following) {

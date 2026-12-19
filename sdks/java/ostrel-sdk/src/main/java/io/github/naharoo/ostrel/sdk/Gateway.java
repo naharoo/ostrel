@@ -110,6 +110,24 @@ final class Gateway {
     }
   }
 
+  /**
+   * Opens the {@code Invoke} stream of a streaming call. It is sent once: a streaming call is never
+   * submitted again, so a request proved never written is not sent a second time and is not
+   * reported as one that never ran.
+   */
+  Conversation invokeStreaming(CallHeader header) throws RpcFailed {
+    try {
+      token();
+      return askedWithin(
+          RPC_ATTEMPT,
+          boundBy(header),
+          token -> rpcs.invokeStreaming(header, token),
+          new Renewal());
+    } catch (AttemptFailed failed) {
+      throw failed.failed();
+    }
+  }
+
   /** Opens an {@code Attach} stream on the call the header names. */
   Conversation attach(AttachHeader header, Following following) throws RpcFailed {
     return attach(header, following, RPC_ATTEMPT);

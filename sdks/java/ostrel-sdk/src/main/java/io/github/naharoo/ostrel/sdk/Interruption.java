@@ -48,6 +48,22 @@ sealed interface Interruption {
     }
   }
 
+  /**
+   * The stream of a streaming call broke after Ostrel accepted it. A stream is never re-attached or
+   * submitted again, so the call is over and what the handler did stays unknown.
+   */
+  record StreamLost(StreamBroken broken) implements Interruption {
+    @Override
+    public String own() {
+      return "the call's stream broke, and a streaming call is never recovered";
+    }
+
+    @Override
+    public Optional<String> cause() {
+      return Optional.of(broken.message());
+    }
+  }
+
   /** The deadline passed while the SDK was re-attaching. */
   record DeadlinePassed() implements Interruption {
     @Override

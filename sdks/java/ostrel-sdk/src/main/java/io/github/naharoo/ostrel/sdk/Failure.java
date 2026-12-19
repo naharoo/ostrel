@@ -106,6 +106,10 @@ final class Failure {
         code = OutcomeCode.UNAVAILABLE;
         executed = Executed.UNKNOWN;
       }
+      case Interruption.StreamLost ignored -> {
+        code = OutcomeCode.STREAM_INTERRUPTED;
+        executed = Executed.UNKNOWN;
+      }
       case Interruption.AttachUnauthenticated ignored -> {
         code = OutcomeCode.UNAVAILABLE;
         executed = Executed.UNKNOWN;

@@ -47,6 +47,11 @@ record ProtocolViolation(String message) {
         "the call reports progress of " + percent + " percent, which is more than a hundred");
   }
 
+  static ProtocolViolation payloadOnAStreamEnd() {
+    return new ProtocolViolation(
+        "the final frame of a call that answers in items carries a payload");
+  }
+
   static ProtocolViolation acceptedTwice() {
     return new ProtocolViolation("the gateway accepted the call twice");
   }

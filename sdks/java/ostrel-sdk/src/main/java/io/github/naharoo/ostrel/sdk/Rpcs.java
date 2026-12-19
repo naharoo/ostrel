@@ -12,6 +12,12 @@ interface Rpcs {
   /** Opens the {@code Invoke} stream of a call with its header, on the connection {@code link}. */
   Asking<Conversation> invoke(CallHeader header, AccessToken token, Following following, Link link);
 
+  /**
+   * Opens the {@code Invoke} stream of a streaming call with its header, on the shared connection.
+   * The stream is written to as well as read.
+   */
+  Asking<Conversation> invokeStreaming(CallHeader header, AccessToken token);
+
   /** Opens an {@code Attach} stream on the call the header names. */
   Asking<Conversation> attach(AttachHeader header, AccessToken token, Following following);
 

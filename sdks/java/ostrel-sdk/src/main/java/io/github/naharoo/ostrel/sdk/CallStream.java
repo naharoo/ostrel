@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 /**
  * One {@code Invoke} or {@code Attach} stream as a request-response caller reads it: the frames it
@@ -36,6 +37,19 @@ final class CallStream {
 
   /** The next frame a caller acts on. A stream silent for three intervals is broken. */
   Read read() {
+    return pull(this::act, Read.Broken::new);
+  }
+
+  /**
+   * The next frame the caller of a streaming call acts on, with the keepalives dropped as {@link
+   * #read} drops them.
+   */
+  StreamRead readStreaming() {
+    return pull(this::actStreaming, StreamRead.Broken::new);
+  }
+
+  private <T> T pull(
+      Function<InvokeServerFrame, Optional<T>> act, Function<StreamBroken, T> broken) {
     while (true) {
       Duration silence = keepaliveInterval.multipliedBy(MISSED_KEEPALIVES);
       StreamEvent<InvokeServerFrame> event;
@@ -43,16 +57,16 @@ final class CallStream {
         event = time.within(KEEPALIVE_SILENCE, silence, conversation.next());
       } catch (Time.Elapsed elapsed) {
         conversation.close();
-        return new Read.Broken(new StreamBroken.Silent(silence));
+        return broken.apply(new StreamBroken.Silent(silence));
       } catch (java.util.concurrent.ExecutionException neverFails) {
         throw new IllegalStateException(neverFails.getCause());
       }
       switch (event) {
         case StreamEvent.End<InvokeServerFrame> end -> {
-          return new Read.Broken(brokenBy(end.status()));
+          return broken.apply(brokenBy(end.status()));
         }
         case StreamEvent.Frame<InvokeServerFrame> frame -> {
-          Optional<Read> read = act(frame.frame());
+          Optional<T> read = act.apply(frame.frame());
           if (read.isPresent()) {
             return read.get();
           }
@@ -106,6 +120,35 @@ final class CallStream {
       case CREDITS -> unexpected(ProtocolViolation.FrameKind.CREDITS);
       case BRANCH -> unexpected(ProtocolViolation.FrameKind.BRANCH);
       case FRAME_NOT_SET -> Optional.of(new Read.Violated(ProtocolViolation.emptyFrame()));
+    };
+  }
+
+  private Optional<StreamRead> actStreaming(InvokeServerFrame frame) {
+    return switch (frame.getFrameCase()) {
+      case KEEPALIVE -> Optional.empty();
+      case ACCEPTED ->
+          Optional.of(
+              AcceptedCall.of(frame.getAccepted())
+                  .fold(
+                      call -> {
+                        keepaliveInterval = call.keepaliveInterval();
+                        return new StreamRead.Accepted(call);
+                      },
+                      StreamRead.Violated::new));
+      case ITEM -> Optional.of(new StreamRead.Item(frame.getItem()));
+      case CREDITS -> Optional.of(new StreamRead.Credits(frame.getCredits()));
+      case FINAL -> Optional.of(new StreamRead.Final(Completion.ofFinal(frame.getFinal())));
+      case MOVED ->
+          Optional.of(new StreamRead.Broken(new StreamBroken.Moved(frame.getMoved().getReason())));
+      case PROGRESS ->
+          Optional.of(
+              new StreamRead.Violated(
+                  ProtocolViolation.unexpectedFrame(ProtocolViolation.FrameKind.PROGRESS)));
+      case BRANCH ->
+          Optional.of(
+              new StreamRead.Violated(
+                  ProtocolViolation.unexpectedFrame(ProtocolViolation.FrameKind.BRANCH)));
+      case FRAME_NOT_SET -> Optional.of(new StreamRead.Violated(ProtocolViolation.emptyFrame()));
     };
   }
 

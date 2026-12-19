@@ -13,13 +13,18 @@ import java.time.Instant;
  * @param deprecated whether the contract marks the op deprecated
  * @param keepaliveInterval how often the node serving the call sends a keepalive, kept between the
  *     shortest and the longest interval a caller believes, and the default when the node named none
+ * @param upCredits the grant of the channel up in items, an unsigned 32-bit number; 0 where the
+ *     call has no up
+ * @param upCreditBytes the same grant in bytes, an unsigned 64-bit number
  */
 record AcceptedCall(
     CallId callId,
     Instant deadline,
     boolean attached,
     boolean deprecated,
-    Duration keepaliveInterval) {
+    Duration keepaliveInterval,
+    int upCredits,
+    long upCreditBytes) {
   static final Duration DEFAULT_KEEPALIVE_INTERVAL = Duration.ofSeconds(30);
   private static final Duration SHORTEST_KEEPALIVE_INTERVAL = Duration.ofSeconds(1);
   private static final Duration LONGEST_KEEPALIVE_INTERVAL = Duration.ofHours(1);
@@ -50,7 +55,9 @@ record AcceptedCall(
             Instant.ofEpochSecond(at.getSeconds(), at.getNanos()),
             frame.getAttached(),
             frame.getDeprecated(),
-            keepalive(frame)));
+            keepalive(frame),
+            frame.getUpCredits(),
+            frame.getUpCreditBytes()));
   }
 
   private static Duration keepalive(Accepted frame) {

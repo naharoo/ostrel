@@ -269,11 +269,15 @@ class CallStreamTest {
   // ------------------------------------------------------------------ the stream of a streaming
   // call
 
+  private StreamRead streamed() {
+    return Background.await(Background.run(stream::readStreaming));
+  }
+
   @Test
   void aStreamingCallReadsTheGrantOfUpThatAcceptedNames() {
     script.push(Frames.accepted(Frames.acceptedBody().setUpCredits(7).setUpCreditBytes(900)));
 
-    StreamRead.Accepted read = assertInstanceOf(StreamRead.Accepted.class, stream.readStreaming());
+    StreamRead.Accepted read = assertInstanceOf(StreamRead.Accepted.class, streamed());
 
     assertEquals(CallId.parse(Frames.CALL), read.call().callId());
     assertEquals(7, read.call().upCredits());
@@ -284,7 +288,7 @@ class CallStreamTest {
   void anAcceptedThatNamesNoGrantOfUpGrantsNothing() {
     script.push(Frames.accepted());
 
-    StreamRead.Accepted read = assertInstanceOf(StreamRead.Accepted.class, stream.readStreaming());
+    StreamRead.Accepted read = assertInstanceOf(StreamRead.Accepted.class, streamed());
 
     assertEquals(0, read.call().upCredits());
     assertEquals(0, read.call().upCreditBytes());
@@ -299,9 +303,9 @@ class CallStreamTest {
         Frames.credits(2, 30),
         Frames.ok("done"));
 
-    StreamRead.Item item = assertInstanceOf(StreamRead.Item.class, stream.readStreaming());
-    StreamRead.Credits credits = assertInstanceOf(StreamRead.Credits.class, stream.readStreaming());
-    StreamRead.Final ended = assertInstanceOf(StreamRead.Final.class, stream.readStreaming());
+    StreamRead.Item item = assertInstanceOf(StreamRead.Item.class, streamed());
+    StreamRead.Credits credits = assertInstanceOf(StreamRead.Credits.class, streamed());
+    StreamRead.Final ended = assertInstanceOf(StreamRead.Final.class, streamed());
 
     assertEquals("a", item.item().getPayload().toStringUtf8());
     assertEquals(1, item.item().getSeq());
@@ -321,30 +325,29 @@ class CallStreamTest {
     assertEquals(
         new StreamRead.Violated(
             ProtocolViolation.unexpectedFrame(ProtocolViolation.FrameKind.PROGRESS)),
-        stream.readStreaming());
+        streamed());
     assertEquals(
         new StreamRead.Violated(
             ProtocolViolation.unexpectedFrame(ProtocolViolation.FrameKind.BRANCH)),
-        stream.readStreaming());
-    assertEquals(new StreamRead.Violated(ProtocolViolation.emptyFrame()), stream.readStreaming());
+        streamed());
+    assertEquals(new StreamRead.Violated(ProtocolViolation.emptyFrame()), streamed());
   }
 
   @Test
   void aStreamingCallThatTheNodeMovedOrEndedWithAStatusIsBroken() {
     script.push(Frames.moved("draining"));
-    assertEquals(new StreamRead.Broken(new StreamBroken.Moved("draining")), stream.readStreaming());
+    assertEquals(new StreamRead.Broken(new StreamBroken.Moved("draining")), streamed());
 
     script.end(gatewayStatus(RpcCode.UNAVAILABLE, "gone"));
     assertEquals(
-        new StreamRead.Broken(new StreamBroken.Rpc(RpcCode.UNAVAILABLE, "gone")),
-        stream.readStreaming());
+        new StreamRead.Broken(new StreamBroken.Rpc(RpcCode.UNAVAILABLE, "gone")), streamed());
   }
 
   @Test
   void aStreamingCallThatClosedWithNoFinalFrameIsBrokenClosed() {
     script.end(gatewayStatus(RpcCode.OK, ""));
 
-    assertEquals(new StreamRead.Broken(new StreamBroken.Closed()), stream.readStreaming());
+    assertEquals(new StreamRead.Broken(new StreamBroken.Closed()), streamed());
   }
 
   @Test
@@ -362,7 +365,7 @@ class CallStreamTest {
   @Test
   void aStreamingCallThatIsNamedAKeepaliveBreaksAfterThreeOfThose() {
     script.push(Frames.acceptedEvery(Duration.ofSeconds(10)));
-    assertInstanceOf(StreamRead.Accepted.class, stream.readStreaming());
+    assertInstanceOf(StreamRead.Accepted.class, streamed());
     CompletableFuture<StreamRead> reading = Background.run(stream::readStreaming);
     clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(30));
 

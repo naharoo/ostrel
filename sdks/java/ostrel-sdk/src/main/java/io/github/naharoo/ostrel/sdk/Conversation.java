@@ -1,7 +1,9 @@
 package io.github.naharoo.ostrel.sdk;
 
+import io.github.naharoo.ostrel.sdk.wire.InvokeClientFrame;
 import io.github.naharoo.ostrel.sdk.wire.InvokeServerFrame;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** One {@code Invoke} or {@code Attach} stream as its caller reads it. */
@@ -10,16 +12,43 @@ final class Conversation {
   private final Runnable detach;
   private final Runnable close;
   private final Generation generation;
+  private final Consumer<InvokeClientFrame> writer;
+
+  Conversation(
+      Supplier<CompletableFuture<StreamEvent<InvokeServerFrame>>> frames,
+      Runnable detach,
+      Runnable close,
+      Generation generation,
+      Consumer<InvokeClientFrame> writer) {
+    this.frames = frames;
+    this.detach = detach;
+    this.close = close;
+    this.generation = generation;
+    this.writer = writer;
+  }
 
   Conversation(
       Supplier<CompletableFuture<StreamEvent<InvokeServerFrame>>> frames,
       Runnable detach,
       Runnable close,
       Generation generation) {
-    this.frames = frames;
-    this.detach = detach;
-    this.close = close;
-    this.generation = generation;
+    this(
+        frames,
+        detach,
+        close,
+        generation,
+        frame -> {
+          throw new UnsupportedOperationException("a request-response call writes only its header");
+        });
+  }
+
+  /**
+   * Writes a frame to the stream, after the header: the items, grants, half-close and cancel of a
+   * streaming call. A frame written to a stream already closed is dropped, as the call it belonged
+   * to is over.
+   */
+  void write(InvokeClientFrame frame) {
+    writer.accept(frame);
   }
 
   /** The next frame of the stream, or its end. */
