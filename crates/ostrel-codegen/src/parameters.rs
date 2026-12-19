@@ -243,7 +243,7 @@ impl TsStubParameters {
     }
 }
 
-/// A dotted Python package: where the message modules of the official generator can be imported from.
+/// A dotted Python package the message modules of the official generator are placed under, as a root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonPackage(String);
 
@@ -292,8 +292,8 @@ impl FromStr for PythonPackage {
     }
 }
 
-/// What a `lang=python` invocation carries: the package the message modules are imported from, which is
-/// the contract's own package when the invocation names none.
+/// What a `lang=python` invocation carries: the package the message modules are placed under, if any. Without
+/// one, a module is imported by the path of its proto file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonStubParameters {
     package: Option<PythonPackage>,

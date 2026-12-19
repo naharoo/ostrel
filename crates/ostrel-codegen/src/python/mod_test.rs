@@ -91,11 +91,17 @@ fn a_package_spread_over_directories_imports_each_module_from_the_directory_of_i
     let item = format!("{ITEM_HEADER}message Item {{}}\n");
 
     let files = stub_of_files(
-        &[(ORDERS_FILE, &orders), ("acme/orders/v1/types/item.proto", &item)],
+        &[
+            (ORDERS_FILE, &orders),
+            ("acme/orders/v1/types/item.proto", &item),
+        ],
         PARAMETER,
     );
 
-    assert_declares(files[0].content(), "from acme.orders.v1 import orders_pb2 as _pb");
+    assert_declares(
+        files[0].content(),
+        "from acme.orders.v1 import orders_pb2 as _pb",
+    );
     assert_declares(
         files[0].content(),
         "from acme.orders.v1.types import item_pb2 as _pb",
@@ -110,11 +116,17 @@ fn two_files_of_one_stem_in_two_directories_are_two_modules() {
     let legacy = format!("{ITEM_HEADER}message Item {{}}\n");
 
     let files = stub_of_files(
-        &[(ORDERS_FILE, &orders), ("acme/orders/v1/legacy/orders.proto", &legacy)],
+        &[
+            (ORDERS_FILE, &orders),
+            ("acme/orders/v1/legacy/orders.proto", &legacy),
+        ],
         PARAMETER,
     );
 
-    assert_declares(files[0].content(), "from acme.orders.v1 import orders_pb2 as _pb");
+    assert_declares(
+        files[0].content(),
+        "from acme.orders.v1 import orders_pb2 as _pb",
+    );
     assert_declares(
         files[0].content(),
         "from acme.orders.v1.legacy import orders_pb2 as _pb",
