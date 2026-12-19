@@ -200,6 +200,22 @@ fn a_stub_is_the_same_text_whether_or_not_the_build_compiles_other_packages() {
 }
 
 #[test]
+fn a_message_named_like_an_item_of_the_stub_is_a_compile_error_where_the_messages_share_its_module() {
+    let mut generator = generator_of(
+        orders_descriptor_set("message Call {}\nmessage M {}\nservice Orders {\n  rpc Create(M) returns (M);\n}\n"),
+        "self",
+    );
+
+    let written = appended(&mut generator, PACKAGE, "");
+
+    assert_eq!(
+        written,
+        "compile_error!(\"`acme.orders.v1.Call` generates the Rust item `Call`, which every \
+         stub of this plugin already uses\");\n"
+    );
+}
+
+#[test]
 fn a_descriptor_set_that_does_not_decode_is_a_compile_error() {
     let written = appended(&mut generator_of(vec![0xff, 0xff], "self"), PACKAGE, "");
 
