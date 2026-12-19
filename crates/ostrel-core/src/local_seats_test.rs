@@ -10,6 +10,9 @@ use tokio::sync::mpsc;
 
 use super::*;
 
+/// The credits a seat of these tests claims with, which no test spends.
+const MORE_THAN_ANY_TEST_CLAIMS: u32 = 1_000;
+
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const CANCEL: &str = "acme.orders.v1.Orders/Cancel";
 
@@ -27,6 +30,7 @@ fn terms(reg_id: RegId, session: &str, group_name: &str, ops: &[&str]) -> SeatTe
         session_id: SessionId::try_from(session).expect("the test session id is not empty"),
         group: group(group_name),
         ops: ops.iter().map(|name| op(name)).collect(),
+        credits: UnpromisedCredits::granted(MORE_THAN_ANY_TEST_CLAIMS),
     }
 }
 
@@ -297,4 +301,108 @@ async fn a_seat_with_no_room_is_not_reserved_until_the_session_has_read_and_a_dr
         Some(first)
     );
     assert_eq!(picked(&seats, CREATE, "eu"), Some(reg_id));
+}
+
+fn terms_granted(reg_id: RegId, credits: &Arc<UnpromisedCredits>) -> SeatTerms {
+    SeatTerms {
+        credits: Arc::clone(credits),
+        ..terms(reg_id, "s-1", "eu", &[CREATE])
+    }
+}
+
+#[tokio::test]
+async fn a_seat_whose_registration_has_no_credit_is_passed_over() {
+    let seats = LocalSeats::new();
+    let (sender, _deliveries) = mpsc::channel(4);
+    let [spent, credited, _] = three_ids_in_order();
+    let _spent = seats.enrol(
+        terms_granted(spent, &UnpromisedCredits::granted(0)),
+        sender.clone(),
+    );
+    let _credited = seats.enrol(
+        terms_granted(credited, &UnpromisedCredits::granted(1)),
+        sender,
+    );
+
+    assert_eq!(picked(&seats, CREATE, "eu"), Some(credited));
+    assert_eq!(
+        picked(&seats, CREATE, "eu"),
+        Some(credited),
+        "the seat with no credit is passed over again, and the credit dropped back"
+    );
+}
+
+#[tokio::test]
+async fn a_reserved_seat_holds_its_registrations_credit_until_it_drops_unused() {
+    let seats = LocalSeats::new();
+    let (sender, _deliveries) = mpsc::channel(4);
+    let credits = UnpromisedCredits::granted(1);
+    let _enrolment = seats.enrol(terms_granted(RegId::generate(), &credits), sender);
+
+    let reserved = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the seat has room and a credit");
+    assert_eq!(credits.get(), 0);
+    assert!(
+        seats.reserve(&op(CREATE), &group("eu")).is_none(),
+        "the one credit is held for the invocation the reservation is for"
+    );
+
+    drop(reserved);
+    assert_eq!(credits.get(), 1);
+}
+
+#[tokio::test]
+async fn a_seat_that_delivered_spent_its_credit() {
+    let seats = LocalSeats::new();
+    let (sender, mut deliveries) = mpsc::channel(4);
+    let credits = UnpromisedCredits::granted(1);
+    let _enrolment = seats.enrol(terms_granted(RegId::generate(), &credits), sender);
+    let call_id = CallId::generate();
+
+    seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the seat has room and a credit")
+        .deliver(invocation(call_id))
+        .expect("the Session reads its deliveries");
+
+    assert_eq!(
+        deliveries
+            .recv()
+            .await
+            .map(|delivery| delivery.invocation.attempt_ref.call_id),
+        Some(call_id)
+    );
+    assert_eq!(credits.get(), 0);
+}
+
+#[tokio::test]
+async fn a_seat_without_room_keeps_its_credit() {
+    let seats = LocalSeats::new();
+    let (sender, _deliveries) = mpsc::channel(1);
+    let credits = UnpromisedCredits::granted(2);
+    let _enrolment = seats.enrol(terms_granted(RegId::generate(), &credits), sender);
+    let _first = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the seat has room and a credit");
+
+    assert!(seats.reserve(&op(CREATE), &group("eu")).is_none());
+    assert_eq!(credits.get(), 1);
+}
+
+#[tokio::test]
+async fn a_credit_given_back_once_the_credits_stopped_is_not_taken_again() {
+    let seats = LocalSeats::new();
+    let (sender, _deliveries) = mpsc::channel(4);
+    let credits = UnpromisedCredits::granted(1);
+    let _enrolment = seats.enrol(terms_granted(RegId::generate(), &credits), sender);
+    let reserved = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the seat has room and a credit");
+
+    credits.stop();
+    drop(reserved);
+
+    assert_eq!(credits.get(), 0);
+    assert!(seats.reserve(&op(CREATE), &group("eu")).is_none());
 }

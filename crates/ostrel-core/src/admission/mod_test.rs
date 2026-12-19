@@ -526,7 +526,7 @@ async fn an_admitted_call_is_dispatched_and_claimed_for_a_seat_of_the_node_that_
     use ostrel_backend::types::{Registration, SessionId};
     use tokio::sync::mpsc;
 
-    use crate::local_seats::{LocalSeats, SeatTerms};
+    use crate::local_seats::{LocalSeats, SeatTerms, UnpromisedCredits};
 
     let fixture = fixture().await;
     let node = fixture.request.node_id;
@@ -564,6 +564,7 @@ async fn an_admitted_call_is_dispatched_and_claimed_for_a_seat_of_the_node_that_
             session_id,
             group: "eu".parse().unwrap(),
             ops: vec![op(CREATE)],
+            credits: UnpromisedCredits::granted(1),
         },
         sender,
     );

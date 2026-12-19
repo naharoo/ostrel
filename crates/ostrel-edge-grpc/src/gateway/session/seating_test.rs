@@ -12,7 +12,7 @@ use crate::gateway::session::frames::{drained, go_away, wire_attempt};
 use crate::gateway::test_support::{
     FakeNode, ResponderSession, attempt_of, hello, hello_listing, hello_resuming,
     invocation as claimed, open_session, reg_id, register, registered as registration,
-    responder_instance, session_frame, spent_token,
+    registered_with_room_for, responder_instance, session_frame, spent_token,
 };
 
 const ORDERS_OP: &str = "acme.orders.v1.Orders/Create";
@@ -91,6 +91,14 @@ async fn after_every_frame_sent_so_far(session: &mut ResponderSession) -> wire::
     ack
 }
 
+/// Grants the registration `credits` and waits for the claim the grant makes to be booked, after which what the
+/// registration holds is the seat's to take.
+async fn granted(node: &FakeNode, session: &ResponderSession, frame: wire::SessionClientFrame) {
+    let booked = node.asked().booked_claims;
+    session.send(frame).await;
+    node.until_claims_booked(booked + 1).await;
+}
+
 fn reserve_orders(node: &FakeNode) -> Option<ReservedSeat> {
     node.seats().reserve(&orders_op(), &orders())
 }
@@ -106,6 +114,7 @@ fn invocation_of(frame: wire::SessionServerFrame) -> wire::Invocation {
 async fn a_registration_a_session_holds_has_a_seat_in_the_nodes_hub() {
     let node = FakeNode::new();
     let session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
 
     let seat = reserve_orders(&node).expect("the registration took a seat");
 
@@ -117,7 +126,8 @@ async fn a_registration_a_session_holds_has_a_seat_in_the_nodes_hub() {
 #[tokio::test(start_paused = true)]
 async fn a_seat_serves_the_group_and_the_ops_of_its_registration_and_no_others() {
     let node = FakeNode::new();
-    let _session = registered_session(&node).await;
+    let session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
 
     assert!(
         reserve_orders(&node).is_some(),
@@ -162,6 +172,7 @@ async fn an_invocation_the_node_claimed_for_a_seat_is_sent_to_the_responder_with
     let node = FakeNode::new();
     let attempt = attempt_of(CallId::generate());
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     let seat = reserve_orders(&node).expect("the registration took a seat");
 
     seat.deliver(claimed(attempt.clone()))
@@ -175,12 +186,10 @@ async fn an_invocation_the_node_claimed_for_a_seat_is_sent_to_the_responder_with
         vec![attempt.call_id],
         "it is opened as any claimed invocation is"
     );
-    assert!(
-        node.asked()
-            .claims
-            .iter()
-            .all(|(_reg_id, pending)| pending.is_none()),
-        "the Session made no claim of its own"
+    assert_eq!(
+        claims_asked_for(&node),
+        vec![1],
+        "the Session made no claim of its own beside the one of the grant"
     );
 }
 
@@ -188,7 +197,7 @@ async fn an_invocation_the_node_claimed_for_a_seat_is_sent_to_the_responder_with
 async fn an_invocation_a_seat_took_spends_a_credit_of_its_registration() {
     let node = FakeNode::new();
     let mut session = registered_session(&node).await;
-    session.send(grant(2)).await;
+    granted(&node, &session, grant(2)).await;
     let seat = reserve_orders(&node).expect("the registration took a seat");
 
     seat.deliver(claimed(attempt_of(CallId::generate())))
@@ -208,6 +217,7 @@ async fn an_attempt_a_seat_took_is_one_the_session_holds_and_its_heartbeat_repor
     let node = FakeNode::new();
     let attempt = attempt_of(CallId::generate());
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     reserve_orders(&node)
         .expect("the registration took a seat")
         .deliver(claimed(attempt.clone()))
@@ -244,6 +254,16 @@ async fn each_registration_of_a_session_has_its_own_seat() {
         .await;
     session.next_frame().await;
     session.next_frame().await;
+    granted(&node, &session, grant(1)).await;
+    granted(
+        &node,
+        &session,
+        session_frame(Client::Grant(GrantInvocations {
+            reg_id: billing_reg_id().to_string(),
+            n: 1,
+        })),
+    )
+    .await;
     let attempt = attempt_of(CallId::generate());
 
     let seat = node
@@ -284,6 +304,7 @@ async fn a_registration_a_resume_re_bound_takes_a_seat() {
         session.next_frame().await.frame,
         Some(Server::Registered(_))
     ));
+    granted(&node, &session, grant(1)).await;
 
     let seat = reserve_orders(&node).expect("the re-bound registration took a seat");
 
@@ -294,6 +315,7 @@ async fn a_registration_a_resume_re_bound_takes_a_seat() {
 async fn a_registration_a_responder_gave_up_leaves_its_seat_while_the_session_goes_on() {
     let node = FakeNode::new();
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     assert!(
         reserve_orders(&node).is_some(),
         "the seat is there before the registration is given up"
@@ -318,6 +340,7 @@ async fn a_registration_a_responder_gave_up_leaves_its_seat_though_the_node_coul
         },
     )));
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     assert!(
         reserve_orders(&node).is_some(),
         "the seat is there before the registration is given up"
@@ -341,6 +364,7 @@ async fn a_registration_whose_lease_the_backend_lost_leaves_its_seat() {
     let node = FakeNode::new();
     node.will_renew(Ok(vec![(reg_id(), LeaseState::Gone)]));
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     assert!(
         reserve_orders(&node).is_some(),
         "the seat is there before the lease is lost"
@@ -355,6 +379,7 @@ async fn a_registration_whose_lease_the_backend_lost_leaves_its_seat() {
 async fn a_responder_that_drains_leaves_its_seats_so_that_nothing_is_claimed_for_it_any_more() {
     let node = FakeNode::new();
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     assert!(
         reserve_orders(&node).is_some(),
         "the seat is there before the responder drains"
@@ -371,6 +396,7 @@ async fn a_responder_that_drains_leaves_its_seats_so_that_nothing_is_claimed_for
 async fn the_seats_of_a_session_that_ended_are_gone() {
     let node = FakeNode::new();
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     assert!(
         reserve_orders(&node).is_some(),
         "the seat is there while the session is open"
@@ -384,7 +410,18 @@ async fn the_seats_of_a_session_that_ended_are_gone() {
 #[tokio::test(start_paused = true)]
 async fn a_seat_takes_no_more_claims_than_its_session_has_room_to_read() {
     let node = FakeNode::new();
-    let _session = registered_session(&node).await;
+    let credits = u32::try_from(LOCAL_DELIVERIES_PARKED + 1).expect("a few credits");
+    node.will_register(Ok(registered_with_room_for(credits)));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    granted(&node, &session, grant(credits)).await;
     let mut held = Vec::new();
     for _ in 0..LOCAL_DELIVERIES_PARKED {
         held.push(reserve_orders(&node).expect("the channel has room"));
@@ -406,6 +443,7 @@ async fn a_slot_reserved_before_the_registration_was_given_up_still_delivers_its
     let node = FakeNode::new();
     let attempt = attempt_of(CallId::generate());
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     let seat = reserve_orders(&node).expect("the registration took a seat");
     session
         .send(session_frame(Client::Deregister(Deregister {
@@ -445,6 +483,7 @@ async fn a_slot_reserved_before_the_responder_drained_delivers_its_invocation_be
     let node = FakeNode::new();
     let attempt = attempt_of(CallId::generate());
     let mut session = acknowledging_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     let seat = reserve_orders(&node).expect("the registration took a seat");
     session
         .send(session_frame(Client::Drain(wire::Drain {})))
@@ -477,6 +516,7 @@ async fn a_slot_reserved_before_the_responder_stopped_sending_delivers_its_invoc
     let node = FakeNode::new();
     let attempt = attempt_of(CallId::generate());
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     let seat = reserve_orders(&node).expect("the registration took a seat");
     session.hang_up();
     until_the_session_waits().await;
@@ -497,6 +537,7 @@ async fn a_slot_reserved_before_the_node_drained_delivers_its_invocation_before_
     let node = FakeNode::new();
     let attempt = attempt_of(CallId::generate());
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     let seat = reserve_orders(&node).expect("the registration took a seat");
     node.drain();
     until_the_session_waits().await;
@@ -518,6 +559,7 @@ async fn a_session_whose_token_ran_out_gives_up_its_seats_while_it_waits_for_a_s
     let attempt = attempt_of(CallId::generate());
     node.will_renew_token(Ok(spent_token()));
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     let seat = reserve_orders(&node).expect("the registration took a seat");
     session
         .send(session_frame(Client::Reauth(wire::ReAuth {
@@ -554,6 +596,7 @@ async fn a_session_whose_token_ran_out_gives_up_its_seats_while_it_waits_for_a_s
 async fn a_slot_given_back_unused_lets_a_session_that_stopped_sending_end() {
     let node = FakeNode::new();
     let mut session = registered_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     let seat = reserve_orders(&node).expect("the registration took a seat");
     session.hang_up();
     until_the_session_waits().await;
@@ -572,6 +615,7 @@ async fn a_slot_given_back_unused_lets_a_session_that_stopped_sending_end() {
 async fn a_slot_given_back_unused_lets_a_responder_that_drained_be_told_drained() {
     let node = FakeNode::new();
     let mut session = acknowledging_session(&node).await;
+    granted(&node, &session, grant(1)).await;
     let seat = reserve_orders(&node).expect("the registration took a seat");
     session
         .send(session_frame(Client::Drain(wire::Drain {})))
@@ -592,7 +636,8 @@ async fn a_session_whose_token_ran_out_takes_no_more_claims_while_a_step_is_stil
     let claims = node.will_hold_the_claims();
     let mut session = registered_session(&node).await;
     session.send(grant(1)).await;
-    node.until_claims(1).await;
+    node.until_claims_asking(1).await;
+    session.send(grant(1)).await;
     session
         .send(session_frame(Client::Reauth(wire::ReAuth {
             access_token: "a-token-that-is-spent".to_owned(),
@@ -640,7 +685,7 @@ async fn a_seat_of_a_registration_the_responder_granted_no_credit_takes_no_claim
 async fn a_seat_takes_no_credit_that_a_claim_in_flight_asked_for() {
     let node = FakeNode::new();
     let _claims = node.will_hold_the_claims();
-    let mut session = registered_session(&node).await;
+    let session = registered_session(&node).await;
     session.send(grant(2)).await;
     node.until_claims_asking(1).await;
     assert_eq!(claims_asked_for(&node), vec![2]);

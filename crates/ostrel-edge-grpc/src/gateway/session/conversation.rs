@@ -57,7 +57,7 @@ pub(crate) async fn converse(
     let session_id = session.instance.session_id.to_string();
     for (_reg_ref, rebound) in &registrations {
         if let Ok(registered) = rebound {
-            session.seating.enrol(registered);
+            session.seating.enrol(registered, &session.registrations);
         }
     }
     let opening = std::iter::once(welcome(
@@ -1038,7 +1038,7 @@ async fn register(
     let (mut session, registration) = (service.responders.register)(session, request).await;
     let answered = match registration {
         Ok(registration) => {
-            session.seating.enrol(&registration);
+            session.seating.enrol(&registration, &session.registrations);
             Ok(registration)
         }
         Err(RegisterError::Refused(refused)) => Err(refused),

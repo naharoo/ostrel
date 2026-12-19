@@ -35,14 +35,20 @@ impl Seating {
         }
     }
 
-    /// Takes a seat for a registration the node accepted, in place of the one it held before, if any.
-    pub(crate) fn enrol(&mut self, registered: &Registered) {
+    /// Takes a seat for a registration the node accepted, in place of the one it held before, if any. The seat
+    /// claims with the credits the Session holds for the registration, and a registration it does not hold
+    /// takes none.
+    pub(crate) fn enrol(&mut self, registered: &Registered, held: &SessionRegistrations) {
+        let Some(credits) = held.seat_credits(&registered.reg_id) else {
+            return;
+        };
         let enrolment = self.seats.enrol(
             SeatTerms {
                 reg_id: registered.reg_id,
                 session_id: self.session_id.clone(),
                 group: registered.group.clone(),
                 ops: registered.ops.clone(),
+                credits,
             },
             self.deliveries.clone(),
         );

@@ -700,6 +700,8 @@ pub(crate) struct Asked {
     /// The claim each of those was, as the Session's registrations numbered it: none while the registration had
     /// no credit and no unanswered claim to make.
     pub(crate) claims: Vec<(RegId, Option<PendingClaim>)>,
+    /// How many claims the Session booked the answer of, whatever it was.
+    pub(crate) booked_claims: usize,
     /// The op and revision of each invocation the node was asked the types of, in order.
     pub(crate) typed: Vec<(OpId, RevisionNumber)>,
     /// The call of each invocation the node was asked the streams of, in order.
@@ -1115,6 +1117,28 @@ impl FakeNode {
             panic!(
                 "the Session made {count} claims that asked for invocations, but only {asked:?}"
             );
+        }
+    }
+
+    /// Resolves once the Session has booked the answers of `count` claims in all.
+    pub(crate) async fn until_claims_booked(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().booked_claims >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            let booked = self.asked().booked_claims;
+            panic!("the Session booked {count} claims, but only {booked}");
         }
     }
 
@@ -1922,10 +1946,15 @@ impl FakeNode {
     fn finishing_claims(&self) -> FinishClaim {
         let node = self.clone();
         Arc::new(move |session, begun, answered| {
-            if let Some(unknown) = node.programmed().refused_claims.pop_front() {
-                return Err(RegistrationError::UnknownRegistration(unknown));
-            }
-            ResponderSessions::finish_claim(&mut session.registrations, begun, answered)
+            let booked = match node.programmed().refused_claims.pop_front() {
+                Some(unknown) => Err(RegistrationError::UnknownRegistration(unknown)),
+                None => {
+                    ResponderSessions::finish_claim(&mut session.registrations, begun, answered)
+                }
+            };
+            node.asked().booked_claims += 1;
+            node.asked_something.notify_waiters();
+            booked
         })
     }
 

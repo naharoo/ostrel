@@ -202,10 +202,11 @@ async fn until_every_registration_is_idle(cluster: &Cluster, node: usize) -> Tes
     Ok(())
 }
 
-/// The registration that was to claim the older call has its claim held for good, so the combined step of the
-/// later call meets the older call in the queue and degrades; a second responder's registration then claims the
+/// The serving node is not told that the older call was queued, so its registration stays idle with its credit
+/// free and its seat can take the later call: the combined step of the later call meets the older call in the
+/// queue and degrades, and the notification of that plain dispatch wakes the registration, which claims the
 /// queue and takes the older call first. With the precondition gone, the later call is claimed in the step and
-/// the first responder starts it.
+/// the responder starts it first.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_later_call_of_a_node_with_a_free_seat_does_not_jump_an_older_call_waiting_in_the_queue()
 -> Test {
@@ -215,45 +216,40 @@ async fn a_later_call_of_a_node_with_a_free_seat_does_not_jump_an_older_call_wai
     let cluster = cluster_with(manual).await?;
     let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
     let launch = cluster.node(SERVING).launch_token().to_owned();
-    let first_responder = cluster.responder(SERVING, "warehouse", 1)?;
+    let mut responder = cluster.responder(SERVING, "warehouse", 1)?;
     let admitting = cluster.client(ADMITTING).await?;
     let serving = cluster.client(SERVING).await?;
-    first_responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     cluster.until_credits_advertised(Invoices::ISSUE, 1).await?;
     until_every_registration_is_idle(&cluster, SERVING).await?;
-    let held_claim = interventions.hold_next(&launch, "claim_invocations")?;
+    interventions.drop_notifications(&launch, "Enqueued")?;
     let older = Behaviour::Gate("older".to_owned()).order_id("o-older");
     let later = Behaviour::Gate("later".to_owned()).order_id("o-later");
 
     let first = accepted(&admitting, issue_call(&older, LONG_CALL)?).await?;
     interventions
-        .until_acknowledged(&launch, &held_claim)
+        .until_acknowledged_times(&launch, "dropped Enqueued", 1)
         .await?;
+    interventions.disarm(&launch)?;
     let second = accepted(&serving, issue_call(&later, LONG_CALL)?).await?;
     let counted = until_dispatched(&cluster, SERVING, Invoices::ISSUE, 1.0).await?;
-    let mut second_responder = cluster.responder(SERVING, "warehouse", 1)?;
-    second_responder
+    responder
         .event(
             "the older call starting",
             &format!("started {older}"),
             GRACE,
         )
         .await?;
-    first_responder
-        .exactly(&format!("started {later}"), 0)
-        .await?;
-    second_responder
-        .exactly(&format!("started {later}"), 0)
-        .await?;
-    second_responder.release("older").await?;
-    second_responder
+    responder.exactly(&format!("started {later}"), 0).await?;
+    responder.release("older").await?;
+    responder
         .event(
             "the later call starting",
             &format!("started {later}"),
             GRACE,
         )
         .await?;
-    second_responder.release("later").await?;
+    responder.release("later").await?;
     let older_done = bounded("the older call ending", GRACE, first.result()).await?;
     let later_done = bounded("the later call ending", GRACE, second.result()).await?;
 
@@ -269,9 +265,6 @@ async fn a_later_call_of_a_node_with_a_free_seat_does_not_jump_an_older_call_wai
     assert_eq!(backend_requests(&cluster, SERVING, "dispatch").await?, 0.0);
     assert_eq!(invoice_of(older_done)?, invoice_number(&older));
     assert_eq!(invoice_of(later_done)?, invoice_number(&later));
-    first_responder
-        .exactly(&format!("started {older}"), 0)
-        .await?;
     Ok(())
 }
 

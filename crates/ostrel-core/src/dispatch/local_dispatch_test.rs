@@ -13,7 +13,10 @@ use tokio::sync::mpsc;
 
 use super::super::mod_test::{Fixture, dispatchable, dispatcher, first, fixture, group};
 use crate::dispatch::{DispatchError, Dispatched, Dispatcher, PreClaimOutcome};
-use crate::local_seats::{Enrolment, LocalDelivery, LocalSeats, SeatTerms};
+use crate::local_seats::{Enrolment, LocalDelivery, LocalSeats, SeatTerms, UnpromisedCredits};
+
+/// The credits a seat of these tests claims with, which no test spends.
+const MORE_THAN_ANY_TEST_CLAIMS: u32 = 1_000;
 use crate::metrics::{BuildInfo, Metrics};
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{CALL_TRACE_ID, asking_node, logging};
@@ -84,6 +87,7 @@ async fn seated_with_room(
             session_id,
             group: named(group_name),
             ops: vec![op.parse().expect("the test op is valid")],
+            credits: UnpromisedCredits::granted(MORE_THAN_ANY_TEST_CLAIMS),
         },
         sender.clone(),
     );
@@ -697,6 +701,7 @@ async fn a_seat_that_cannot_take_the_call_is_passed_over_for_the_next_seat_in_tu
         session_id: SessionId::try_from(SESSION).expect("the test session id is not empty"),
         group: named("eu"),
         ops: vec![CREATE.parse().expect("the test op is valid")],
+        credits: UnpromisedCredits::granted(MORE_THAN_ANY_TEST_CLAIMS),
     };
     let _full = seats.enrol(terms(full.reg_id), full.sender.clone());
     let _open = seats.enrol(terms(open.reg_id), open.sender.clone());

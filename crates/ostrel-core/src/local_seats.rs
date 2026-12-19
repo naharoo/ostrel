@@ -15,6 +15,105 @@ pub struct SeatTerms {
     pub session_id: SessionId,
     pub group: GroupName,
     pub ops: Vec<OpId>,
+    /// The registration's credits that the seat claims with, which its Session's claims take from too.
+    pub credits: Arc<UnpromisedCredits>,
+}
+
+/// The credits of a registration that no claim of its Session asked for and its seat did not take: the one
+/// ledger both spend from, so that a credit the responder granted is never spent twice. The Backend's count of
+/// a registration's credits is renewed only on a heartbeat, and is no guard against that.
+#[derive(Debug, Default)]
+pub struct UnpromisedCredits {
+    state: Mutex<CreditState>,
+}
+
+#[derive(Debug, Default)]
+struct CreditState {
+    unpromised: u32,
+    /// The credits seats took for invocations their Session has not yet booked.
+    seated: u32,
+    /// The responder takes no more invocations: a credit given back is not taken again.
+    stopped: bool,
+}
+
+impl UnpromisedCredits {
+    /// The credits of a registration whose responder granted `credits` and of which nothing is promised.
+    #[must_use]
+    pub fn granted(credits: u32) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(CreditState {
+                unpromised: credits,
+                ..CreditState::default()
+            }),
+        })
+    }
+
+    pub fn get(&self) -> u32 {
+        self.state().unpromised
+    }
+
+    /// Whether the responder takes no more invocations, so that the registration holds no credit any more.
+    pub fn is_stopped(&self) -> bool {
+        self.state().stopped
+    }
+
+    /// Takes every credit, for a claim that asks for that many.
+    pub fn promise_all(&self) -> u32 {
+        std::mem::take(&mut self.state().unpromised)
+    }
+
+    /// Settles a claim that was promised `promised` credits and took `taken` invocations: what it did not take
+    /// is given back, unless the credits stopped, in the same step that spends what it took.
+    pub fn settle(&self, promised: u32, taken: u32) {
+        let mut state = self.state();
+        let back = if state.stopped { 0 } else { promised };
+        state.unpromised = state.unpromised.saturating_add(back).saturating_sub(taken);
+    }
+
+    /// Adds granted credits so that these, the ones seats took and `promised` stay within `room`. How many of
+    /// `credits` had no room.
+    pub fn grant(&self, credits: u32, promised: u32, room: u32) -> u32 {
+        let mut state = self.state();
+        let wanted = state.unpromised.saturating_add(credits);
+        let limit = room.saturating_sub(promised).saturating_sub(state.seated);
+        state.unpromised = wanted.min(limit);
+        wanted - state.unpromised
+    }
+
+    /// Takes every credit back and keeps none given back from now on.
+    pub fn stop(&self) {
+        let mut state = self.state();
+        state.unpromised = 0;
+        state.stopped = true;
+    }
+
+    /// The Session booked an invocation a seat took a credit for.
+    pub fn seated_invocation_booked(&self) {
+        let mut state = self.state();
+        state.seated = state.seated.saturating_sub(1);
+    }
+
+    pub(crate) fn take_for_seat(&self) -> bool {
+        let mut state = self.state();
+        if state.unpromised == 0 {
+            return false;
+        }
+        state.unpromised -= 1;
+        state.seated = state.seated.saturating_add(1);
+        true
+    }
+
+    fn seat_gave_back(&self) {
+        let mut state = self.state();
+        state.seated = state.seated.saturating_sub(1);
+        if !state.stopped {
+            state.unpromised = state.unpromised.saturating_add(1);
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, CreditState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// An invocation the node claimed for a registration of one of its Sessions, which the Session delivers to its
@@ -25,14 +124,36 @@ pub struct LocalDelivery {
     pub invocation: Invocation,
 }
 
-/// The seat dispatch chose, with the room it holds in the seat's channel for the invocation to be claimed: the
-/// slot is taken before anything is claimed, so that a claimed invocation always has a place to go. Dropping it
-/// gives the slot back.
+/// The seat dispatch chose, with the room it holds in the seat's channel for the invocation to be claimed and
+/// the credit it is claimed with: both are taken before anything is claimed, so that a claimed invocation always
+/// has a place to go and a credit its responder granted. Dropping it unused gives both back.
 #[derive(Debug)]
 pub struct ReservedSeat {
     reg_id: RegId,
     session_id: SessionId,
     slot: mpsc::OwnedPermit<LocalDelivery>,
+    credit: SeatCredit,
+}
+
+/// The credit a reserved seat took: given back when it drops unspent.
+#[derive(Debug)]
+struct SeatCredit {
+    credits: Arc<UnpromisedCredits>,
+    spent: bool,
+}
+
+impl SeatCredit {
+    fn spend(mut self) {
+        self.spent = true;
+    }
+}
+
+impl Drop for SeatCredit {
+    fn drop(&mut self) {
+        if !self.spent {
+            self.credits.seat_gave_back();
+        }
+    }
 }
 
 /// The Session stopped reading its deliveries after the slot was reserved, so that the invocation was dropped.
@@ -55,8 +176,14 @@ impl ReservedSeat {
     /// [`SeatClosed`] when the Session dropped the receiving end meanwhile; the attempt is the Backend's, whose
     /// lease lapsing is what ends it, as for a Session that dies after it took a delivery.
     pub fn deliver(self, invocation: Invocation) -> Result<(), SeatClosed> {
-        let reg_id = self.reg_id;
-        let deliveries = self.slot.send(LocalDelivery { reg_id, invocation });
+        let Self {
+            reg_id,
+            slot,
+            credit,
+            ..
+        } = self;
+        credit.spend();
+        let deliveries = slot.send(LocalDelivery { reg_id, invocation });
         if deliveries.is_closed() {
             return Err(SeatClosed);
         }
@@ -85,6 +212,7 @@ struct Seat {
     session_id: SessionId,
     group: GroupName,
     ops: Vec<OpId>,
+    credits: Arc<UnpromisedCredits>,
     deliveries: mpsc::Sender<LocalDelivery>,
 }
 
@@ -119,6 +247,7 @@ impl LocalSeats {
                 session_id: terms.session_id,
                 group: terms.group,
                 ops: terms.ops,
+                credits: terms.credits,
                 deliveries,
             },
         );
@@ -129,9 +258,10 @@ impl LocalSeats {
         }
     }
 
-    /// The seat of a registration of `group` that serves `op` and has room for one more delivery, the next in
-    /// turn among those that do, with that room reserved. A seat that is full or whose Session stopped reading
-    /// is passed over, so that no invocation is ever claimed for a seat that cannot take it.
+    /// The seat of a registration of `group` that serves `op` and has room and a credit for one more delivery, the
+    /// next in turn among those that do, with that room and that credit reserved. A seat that is full, has no
+    /// credit or whose Session stopped reading is passed over, so that no invocation is ever claimed for a seat
+    /// that cannot take it.
     pub fn reserve(&self, op: &OpId, group: &GroupName) -> Option<ReservedSeat> {
         let mut state = self.state();
         let key = (op.clone(), group.clone());
@@ -150,14 +280,23 @@ impl LocalSeats {
                 continue;
             };
             let session_id = seat.session_id.clone();
-            if let Ok(slot) = seat.deliveries.clone().try_reserve_owned() {
-                state.last_picked.insert(key, reg_id);
-                return Some(ReservedSeat {
-                    reg_id,
-                    session_id,
-                    slot,
-                });
+            let Ok(slot) = seat.deliveries.clone().try_reserve_owned() else {
+                continue;
+            };
+            if !seat.credits.take_for_seat() {
+                continue;
             }
+            let credit = SeatCredit {
+                credits: Arc::clone(&seat.credits),
+                spent: false,
+            };
+            state.last_picked.insert(key, reg_id);
+            return Some(ReservedSeat {
+                reg_id,
+                session_id,
+                slot,
+                credit,
+            });
         }
         None
     }

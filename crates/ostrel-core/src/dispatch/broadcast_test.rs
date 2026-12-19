@@ -245,7 +245,7 @@ async fn a_broadcast_takes_no_combined_step_though_a_seat_serves_one_of_its_grou
     use ostrel_backend::types::SessionId;
     use tokio::sync::mpsc;
 
-    use crate::local_seats::{LocalSeats, SeatTerms};
+    use crate::local_seats::{LocalSeats, SeatTerms, UnpromisedCredits};
 
     let fixture = admitted(|_policy| {}).await;
     fixture.members(vec![member("eu", 2), member("us", 1)]);
@@ -257,6 +257,7 @@ async fn a_broadcast_takes_no_combined_step_though_a_seat_serves_one_of_its_grou
             session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
             group: name("eu"),
             ops: vec![op(CREATE)],
+            credits: UnpromisedCredits::granted(1),
         },
         sender,
     );
@@ -962,7 +963,7 @@ async fn the_retry_of_a_branch_takes_no_combined_step_though_a_seat_serves_its_g
     use ostrel_backend::types::SessionId;
     use tokio::sync::mpsc;
 
-    use crate::local_seats::{LocalSeats, SeatTerms};
+    use crate::local_seats::{LocalSeats, SeatTerms, UnpromisedCredits};
 
     let fixture = admitted(retrying_no_responders).await;
     let entry = fixture.with_eu_backing_off().await;
@@ -978,6 +979,7 @@ async fn the_retry_of_a_branch_takes_no_combined_step_though_a_seat_serves_its_g
             session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
             group: name("eu"),
             ops: vec![op(CREATE)],
+            credits: UnpromisedCredits::granted(1),
         },
         sender,
     );
