@@ -350,3 +350,22 @@ fn a_node_whose_listener_is_closed_takes_no_connection_again() {
         );
     }
 }
+
+#[test]
+fn an_absence_is_refused_when_an_advance_came_after_the_step_that_gave_it_its_chance() {
+    let problem = problem_of(
+        "  - command: {cmd: asleep, with: {wait: sdk-reattach-backoff}}\n    label: slept\n  - command: {cmd: advance, with: {ms: 49}}\n  - expect_none: {after: slept, rpc: Attach}\n",
+    );
+    assert!(
+        matches!(&problem, Problem::AbsenceAcrossAnAdvance { step: 3, after } if after == "slept"),
+        "{problem:?}"
+    );
+}
+
+#[test]
+fn an_absence_is_read_after_the_step_that_followed_the_last_advance() {
+    let scenario = loaded(
+        "  - command: {cmd: advance, with: {ms: 49}}\n  - command: {cmd: waits}\n    label: waited\n  - expect_none: {after: waited, rpc: Attach}\n",
+    );
+    assert!(scenario.is_ok(), "{scenario:?}");
+}
