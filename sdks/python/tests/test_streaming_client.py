@@ -612,3 +612,23 @@ async def test_a_stream_request_and_a_channel_refuse_an_observer_and_a_bad_optio
                 make(timeout=0.0)
             assert (timed.value.code, timed.value.executed) == (OutcomeCode.REJECTED, Executed.NO)
         assert wired.dials == 0
+
+
+@async_test
+async def test_an_item_taken_after_the_call_ended_sends_the_node_no_grant() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        stream = wired.ostrel().channel(chat_op())
+        opening = await opened(stream, wired, granting(0, 0))
+        invocation = opening.invocation
+        waiting = asyncio.ensure_future(stream.send(message(b"held")))
+        invocation.send(item(b"last", 1))
+        invocation.send(g.final())
+
+        with pytest.raises(CallEnded):
+            await bounded("the end", waiting)
+        assert await bounded("the item", anext(stream)) == message(b"last")
+        await stream.aclose()
+
+        await invocation.stream.reset_by_client()
+        assert invocation.stream.unread() == 0
