@@ -54,6 +54,10 @@ warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 
 [[tool.mypy.overrides]]
+module = ["docker", "docker.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 module = ["ostrel.gateway.*", "ostrel.options_pb2"]
 ignore_errors = true
 

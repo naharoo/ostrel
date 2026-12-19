@@ -64,8 +64,10 @@ def test_an_image_set_to_nothing_is_a_mistake_and_never_falls_back() -> None:
         (NodeSource(SourceKind.IMAGE, "ostrel:dev"), "`OSTREL_IMAGE` (`ostrel:dev`)"),
         (
             NodeSource(SourceKind.RELEASED_IMAGE, "ghcr.io/naharoo/ostrel:1.2.3"),
-            "the released image `ghcr.io/naharoo/ostrel:1.2.3` "
-            "(neither `OSTREL_BIN` nor `OSTREL_IMAGE` is set)",
+            (
+                "the released image `ghcr.io/naharoo/ostrel:1.2.3` "
+                "(neither `OSTREL_BIN` nor `OSTREL_IMAGE` is set)"
+            ),
         ),
     ],
 )

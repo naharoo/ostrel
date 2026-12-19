@@ -17,8 +17,8 @@ from ostrel.testkit import (
     ControlUnreachableError,
     HttpAnswer,
     NoServiceError,
-    PushRejectedError,
     Pushed,
+    PushRejectedError,
     http_post,
 )
 from support.descriptor_sets import descriptor_set, file_of
@@ -114,7 +114,7 @@ class RecordingServer:
         requests = self.requests
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:  # noqa: N802
+            def do_POST(self) -> None:
                 length = int(self.headers["Content-Length"])
                 requests.append(
                     Request(
@@ -129,7 +129,7 @@ class RecordingServer:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            def log_message(self, *_: object) -> None:
                 return
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -174,5 +174,5 @@ def nobody_listens() -> Iterator[int]:
 
 
 def test_http_post_to_a_port_nobody_listens_on_raises_an_oserror(nobody_listens: int) -> None:
-    with pytest.raises(OSError, match="refused|Connection"):
+    with pytest.raises(OSError, match=r"refused|Connection"):
         http_post("127.0.0.1", nobody_listens, "/x", b"{}")

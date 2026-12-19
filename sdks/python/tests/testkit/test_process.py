@@ -16,7 +16,7 @@ from ostrel.testkit import (
     BinaryStarter,
     Endpoints,
     NodeSource,
-    NodeStartFailure,
+    NodeStartError,
     SourceKind,
     spawn_process,
 )
@@ -143,7 +143,7 @@ def test_the_binary_runs_dev_on_port_zero_with_a_config_it_wrote() -> None:
 def test_a_node_that_exits_before_it_is_ready_fails_with_its_status_and_all_its_output() -> None:
     process = FakeProcess(["error: unexpected argument '--data-bind' found\n", "usage\n"], status=2)
 
-    with pytest.raises(NodeStartFailure) as raised:
+    with pytest.raises(NodeStartError) as raised:
         starter(FakeSpawn(process)).start(BINARY)
 
     assert raised.value.reason == (
@@ -153,12 +153,10 @@ def test_a_node_that_exits_before_it_is_ready_fails_with_its_status_and_all_its_
     )
 
 
-def test_a_node_that_says_nothing_within_the_bound_is_killed_and_the_failure_says_what_it_said() -> (
-    None
-):
+def test_a_node_that_says_nothing_within_the_bound_is_killed_and_the_failure_says_so() -> None:
     process = FakeProcess(["banner\n"], held=True)
 
-    with pytest.raises(NodeStartFailure) as raised:
+    with pytest.raises(NodeStartError) as raised:
         starter(FakeSpawn(process), ready_within=0.05).start(BINARY)
 
     assert raised.value.reason == (
@@ -170,7 +168,7 @@ def test_a_node_that_says_nothing_within_the_bound_is_killed_and_the_failure_say
 def test_a_node_that_is_ready_without_naming_both_ports_fails() -> None:
     process = FakeProcess([bound("control", "127.0.0.1:39487"), READY])
 
-    with pytest.raises(NodeStartFailure) as raised:
+    with pytest.raises(NodeStartError) as raised:
         starter(FakeSpawn(process)).start(BINARY)
 
     assert raised.value.reason == (
@@ -182,7 +180,7 @@ def test_a_node_that_is_ready_without_naming_both_ports_fails() -> None:
 def test_a_binary_that_cannot_be_run_fails_with_the_operating_system_s_reason() -> None:
     spawn = FakeSpawn(refusal=FileNotFoundError(2, "No such file or directory", "/opt/ostrel"))
 
-    with pytest.raises(NodeStartFailure) as raised:
+    with pytest.raises(NodeStartError) as raised:
         starter(spawn).start(BINARY)
 
     assert raised.value.reason == (
@@ -192,7 +190,7 @@ def test_a_binary_that_cannot_be_run_fails_with_the_operating_system_s_reason() 
 
 def test_the_config_is_removed_when_the_node_fails_to_start_and_when_it_stops() -> None:
     failing = FakeSpawn(FakeProcess([], status=1))
-    with pytest.raises(NodeStartFailure):
+    with pytest.raises(NodeStartError):
         starter(failing).start(BINARY)
     assert not Path(failing.argv[failing.argv.index("--config") + 1]).exists()
 
@@ -227,7 +225,7 @@ def test_a_node_that_ignores_the_termination_is_killed() -> None:
 def test_the_binary_of_another_source_is_refused() -> None:
     other = NodeSource(SourceKind.IMAGE, "ostrel:dev")
 
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(ValueError, match="binary starter") as raised:
         starter(FakeSpawn()).start(other)
 
     assert str(raised.value) == (
@@ -253,12 +251,14 @@ def test_a_real_process_can_be_terminated_and_killed() -> None:
     assert next(iter(process.stdout)) == "up\n"
 
     process.terminate()
+    assert list(process.stdout) == []
     terminated = process.wait(30.0)
     other = spawn_process(
         [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(600)"]
     )
     assert next(iter(other.stdout)) == "up\n"
     other.kill()
+    assert list(other.stdout) == []
 
     assert terminated != 0
     assert other.wait(30.0) != 0

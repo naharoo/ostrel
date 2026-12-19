@@ -1,4 +1,4 @@
-"""What the example tests share: a node of their own per test, and the stub of the example contract."""
+"""What the example tests share: a node per test, and the stub of the example contract."""
 
 from __future__ import annotations
 

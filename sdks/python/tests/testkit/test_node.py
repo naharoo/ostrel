@@ -1,4 +1,4 @@
-"""The node a test gets: which starter runs it, what it says when it cannot, and the client it gives."""
+"""The node a test gets: which starter runs it, what it says when it cannot, its client."""
 
 from __future__ import annotations
 
@@ -13,16 +13,16 @@ import pytest
 from ostrel import SDK_VERSION
 from ostrel.config import ClientId, ClientIdError, ClientSecret, ClientSecretCredentials
 from ostrel.testkit import (
+    BinaryStarter,
+    ContainerStarter,
     Endpoints,
     HttpAnswer,
     NodeSource,
-    NodeStartFailure,
+    NodeStartError,
     NodeUnavailableError,
     OstrelNode,
     SourceKind,
     Starters,
-    BinaryStarter,
-    ContainerStarter,
     start_node,
 )
 from support.aio import async_test, bounded
@@ -48,7 +48,7 @@ class FakeRunning:
 @dataclass
 class FakeStarter:
     running: FakeRunning = field(default_factory=FakeRunning)
-    failure: NodeStartFailure | None = None
+    failure: NodeStartError | None = None
     asked: list[NodeSource] = field(default_factory=list)
 
     def start(self, source: NodeSource) -> FakeRunning:
@@ -117,15 +117,17 @@ def test_an_image_is_run_by_the_container_starter(
         ({"OSTREL_IMAGE": "ostrel:dev"}, "`OSTREL_IMAGE` (`ostrel:dev`)"),
         (
             {},
-            "the released image `ghcr.io/naharoo/ostrel:1.2.3` "
-            "(neither `OSTREL_BIN` nor `OSTREL_IMAGE` is set)",
+            (
+                "the released image `ghcr.io/naharoo/ostrel:1.2.3` "
+                "(neither `OSTREL_BIN` nor `OSTREL_IMAGE` is set)"
+            ),
         ),
     ],
 )
 def test_a_node_that_cannot_be_started_says_which_source_it_tried_and_why_and_tries_no_other(
     environment: dict[str, str], tried: str
 ) -> None:
-    failing = FakeStarter(failure=NodeStartFailure("Docker is not running"))
+    failing = FakeStarter(failure=NodeStartError("Docker is not running"))
     other = FakeStarter()
     by_binary = "OSTREL_BIN" in environment
 

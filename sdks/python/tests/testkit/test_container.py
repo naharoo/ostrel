@@ -14,7 +14,7 @@ from ostrel.testkit import (
     ContainerStarter,
     Endpoints,
     NodeSource,
-    NodeStartFailure,
+    NodeStartError,
     SourceKind,
     docker_reachable,
     log_strategy,
@@ -155,7 +155,7 @@ def test_a_container_that_fails_to_start_reports_the_error_and_its_logs_and_is_r
         FakeContainer("", start_error=RuntimeError("Container exited (status: exited)"))
     )
 
-    with pytest.raises(NodeStartFailure) as raised:
+    with pytest.raises(NodeStartError) as raised:
         starter(containers).start(IMAGE)
 
     assert raised.value.reason == (
@@ -174,7 +174,7 @@ def test_a_docker_daemon_that_cannot_be_reached_fails_with_what_docker_said() ->
         )
     )
 
-    with pytest.raises(NodeStartFailure) as raised:
+    with pytest.raises(NodeStartError) as raised:
         starter(containers).start(IMAGE)
 
     assert raised.value.reason == "DockerException: Error while fetching server API version"
@@ -184,7 +184,7 @@ def test_a_docker_daemon_that_cannot_be_reached_fails_with_what_docker_said() ->
 def test_a_port_docker_did_not_map_fails_and_removes_the_container() -> None:
     containers = FakeContainers(FakeContainer("", ports={7700: 41000}))
 
-    with pytest.raises(NodeStartFailure) as raised:
+    with pytest.raises(NodeStartError) as raised:
         starter(containers).start(IMAGE)
 
     assert raised.value.reason == "NoSuchPortExposed: 7790; its output:\nout\nerr"
@@ -194,7 +194,7 @@ def test_a_port_docker_did_not_map_fails_and_removes_the_container() -> None:
 def test_a_start_that_timed_out_says_so() -> None:
     containers = FakeContainers(FakeContainer("", start_error=TimeoutError(), logs=(b"", b"")))
 
-    with pytest.raises(NodeStartFailure) as raised:
+    with pytest.raises(NodeStartError) as raised:
         starter(containers).start(IMAGE)
 
     assert raised.value.reason == "TimeoutError"
@@ -232,7 +232,7 @@ def test_a_docker_daemon_that_does_not_answer_is_not_reachable(failure: Exceptio
 
 def test_a_docker_client_that_cannot_be_made_is_not_a_reachable_daemon() -> None:
     def refuse() -> FakeDocker:
-        raise DockerException("no socket")
+        raise DockerException
 
     assert not docker_reachable(refuse)
 
@@ -240,7 +240,7 @@ def test_a_docker_client_that_cannot_be_made_is_not_a_reachable_daemon() -> None
 def test_an_image_source_is_the_only_one_a_container_starter_takes() -> None:
     other = NodeSource(SourceKind.BINARY, "/opt/ostrel")
 
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(ValueError, match="container starter") as raised:
         starter(FakeContainers()).start(other)
 
     assert str(raised.value) == (
