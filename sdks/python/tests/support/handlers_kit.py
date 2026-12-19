@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from ostrel.responder.handlers import Handler, Handlers
-
 from ostrel.responder.handled import Response
+from ostrel.responder.handlers import Handler, Handlers
 
 HASH = "sha256:" + "ab" * 32
 OTHER_HASH = "sha256:" + "cd" * 32

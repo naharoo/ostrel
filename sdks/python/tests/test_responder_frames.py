@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from ostrel import metadata
@@ -35,6 +37,9 @@ from ostrel.responder.pattern import StreamKind, StreamStart
 from ostrel.responder.reported import Failed
 from ostrel.responder.violation import SessionViolation, SessionViolationKind
 from support import session_frames as s
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 CALL, OTHER_CALL, REG = s.CALL, s.OTHER_CALL, s.REG
 ATTEMPT = AttemptRef(CALL, "", 1)
@@ -335,17 +340,47 @@ def test_a_frame_that_names_a_zero_attempt_or_a_bad_branch_or_call_is_a_violatio
 # --- what a node writes: invocations ---
 
 
+def test_a_map_of_the_node_is_listed_in_name_order() -> None:
+    unsorted = {"zone": "a", "alpha": "b", "mid": "c"}
+    assert list(frames.by_name(unsorted).items()) == [("alpha", "b"), ("mid", "c"), ("zone", "a")]
+
+
+def test_the_metadata_and_labels_of_an_invocation_are_read_through_the_name_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frame = s.invocation()
+    frame.invocation.metadata["k"] = "v"
+    frame.invocation.client.labels["c"] = "1"
+    frame.invocation.user.id = "u"
+    frame.invocation.user.labels["u"] = "2"
+    seen: list[dict[str, str]] = []
+
+    def spy(pairs: Mapping[str, str]) -> dict[str, str]:
+        seen.append(dict(pairs))
+        return {"through": "by_name"}
+
+    monkeypatch.setattr(frames, "by_name", spy)
+    details = invoked(frame).details
+    assert seen == [{"k": "v"}, {"c": "1"}, {"u": "2"}]
+    assert details.metadata == {"through": "by_name"}
+    assert details.client.labels == {"through": "by_name"}
+    assert details.user is not None
+    assert details.user.labels == {"through": "by_name"}
+
+
 def test_an_invocation_tells_the_handler_everything_the_node_knows_of_the_call() -> None:
     frame = s.invocation(payload=b"hello")
     body = frame.invocation
     body.idempotency_key = "key-1"
     body.metadata["trace"] = "yes"
-    body.declared_errors.extend(["acme.A", "acme.B"])
+    body.metadata["alpha"] = "first"
+    body.declared_errors.extend(["acme.B", "acme.A"])
     body.request_type, body.response_type = "acme.Req", "acme.Resp"
     body.tenant = "t1"
     body.forwarded_token = "user-token"  # noqa: S105
     s.set_time(body.attempt_deadline, s.DEADLINE + 5)
     s.set_duration(body.time_left, 12.5)
+    body.client.labels["zone"] = "a"
     body.client.labels["team"] = "billing"
     body.client.attributes["vip"].bool_value = True
     body.user.id = "u1"
@@ -365,14 +400,14 @@ def test_an_invocation_tells_the_handler_everything_the_node_knows_of_the_call()
     assert details.attempt == ATTEMPT
     assert details.deadline == s.DEADLINE
     assert details.attempt_deadline == s.DEADLINE + 5
-    assert details.declared_errors == ("acme.A", "acme.B")
+    assert details.declared_errors == ("acme.B", "acme.A")
     assert (details.request_type, details.response_type) == ("acme.Req", "acme.Resp")
     assert details.idempotency_key == "key-1"
-    assert details.metadata == {"trace": "yes"}
+    assert list(details.metadata.items()) == [("alpha", "first"), ("trace", "yes")]
     assert details.tenant == "t1"
     assert details.forwarded_token == ForwardedToken("user-token")
     assert details.client.id == "billing"
-    assert details.client.labels == {"team": "billing"}
+    assert list(details.client.labels.items()) == [("team", "billing"), ("zone", "a")]
     vip = details.client.attributes.get("vip") if details.client.attributes else None
     assert vip is not None
     assert vip.as_bool() is True

@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from ostrel.responder.registration import Draft, RegistrationError, RegistrationFault
-from ostrel.responder.registrations import ChargeError, ChargeFault, Registrations
 
 from ostrel.responder.ids import AttemptRef
+from ostrel.responder.registration import Draft, RegistrationError, RegistrationFault
+from ostrel.responder.registrations import ChargeError, ChargeFault, Registrations
 from support import session_frames as s
 from support.handlers_kit import CANCEL, CREATE, QUOTE, handlers
 
@@ -83,6 +83,11 @@ def test_one_contract_twice_in_a_group_is_refused_naming_both_places() -> None:
 
 def test_one_contract_in_two_groups_is_two_registrations() -> None:
     held = Registrations.of([(draft("a"), handlers(CREATE)), (draft("b"), handlers(CREATE))])
+    assert len(held) == 2
+
+
+def test_two_contracts_in_one_group_are_two_registrations() -> None:
+    held = Registrations.of([(draft(), handlers(CREATE)), (draft(), handlers(QUOTE))])
     assert len(held) == 2
 
 

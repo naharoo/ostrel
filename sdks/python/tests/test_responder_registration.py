@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import pytest
+
+from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.responder.registration import (
     DEFAULT_DRAIN_TIMEOUT,
     REG_REF,
@@ -9,8 +11,6 @@ from ostrel.responder.registration import (
     RegistrationError,
     RegistrationFault,
 )
-
-from ostrel.gateway.v1 import gateway_pb2 as pb
 from support import session_frames as s
 from support.handlers_kit import CANCEL, CREATE, DESCRIPTOR, HASH, QUOTE, handlers
 
@@ -34,6 +34,25 @@ def test_only_narrows_the_ops_to_those_named_in_op_id_order() -> None:
     draft = Draft(group="orders", capacity=1, only=[CREATE, CANCEL])
     registration = Registration.of(draft, handlers(CREATE, CANCEL, "acme.orders.v1.Orders/Amend"))
     assert registration.ops == [CANCEL, CREATE]
+
+
+ORDERED = ["a.v1.Svc/Z", "a.v1.Svc2/A", "a.v1.zed/M"]
+"""In `OpId` order within one contract: service, then method, as the explicit sort by `op_key`
+puts them, the order Rust's derived `Ord` of `OpId` gives."""
+
+
+def test_only_in_an_order_neither_sorted_nor_reversed_is_sent_in_op_id_order() -> None:
+    scrambled = [ORDERED[2], ORDERED[0], ORDERED[1]]
+    draft = Draft(group="g", capacity=1, only=scrambled)
+    registration = Registration.of(draft, handlers(*ORDERED))
+    assert registration.ops == ORDERED
+    assert list(registration.to_wire(None).ops) == ORDERED
+
+
+def test_without_only_every_op_is_sent_in_op_id_order() -> None:
+    scrambled = [ORDERED[2], ORDERED[1], ORDERED[0]]
+    registration = Registration.of(Draft(group="g", capacity=1), handlers(*scrambled))
+    assert list(registration.to_wire(None).ops) == ORDERED
 
 
 def test_the_register_frame_carries_everything_the_node_checks() -> None:

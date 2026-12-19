@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import pytest
+
 from ostrel.responder.handlers import (
     Handler,
     Handlers,
     HandlersError,
     HandlersFault,
 )
-
 from ostrel.responder.pattern import StreamKind
 from support.handlers_kit import (
     CANCEL,
@@ -35,6 +35,12 @@ def test_handlers_name_their_contract_and_list_their_ops_in_op_id_order() -> Non
     assert served.content_hash == HASH
     assert served.handler(CREATE) is not None
     assert served.handler("acme.orders.v1.Orders/Nope") is None
+
+
+def test_ops_are_listed_by_package_then_service_then_method_as_rust_sorts_an_op_id() -> None:
+    ordered = ["a.v1.Svc/Z", "a.v1.Svc2/A", "a.v1.zed/M", "a.v1.b.v2.S/M"]
+    served = handlers(ordered[3], ordered[1], ordered[0], ordered[2])
+    assert list(served.ops()) == ordered
 
 
 def test_a_handler_says_which_op_it_serves_and_which_stream_it_runs() -> None:

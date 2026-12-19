@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from ostrel.assertion import PrivateKey, PrivateKeyError
 from ostrel.bounds import Bounds, BoundsError
+from ostrel.secret import Redacted
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -264,7 +265,7 @@ class ClientId:
         return self.text
 
 
-class ClientSecret:
+class ClientSecret(Redacted):
     """The secret of a client that authenticates with one. Never printed, so it cannot reach a log
     through a configuration that was formatted for debugging."""
 
@@ -284,11 +285,6 @@ class ClientSecret:
 
     def __hash__(self) -> int:
         return hash(self._secret)
-
-    def __repr__(self) -> str:
-        return "ClientSecret(<redacted>)"
-
-    __str__ = __repr__
 
 
 class AuthMethod(enum.Enum):

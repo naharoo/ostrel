@@ -8,7 +8,7 @@ def test_the_token_a_call_forwards_is_exposed_on_request_and_never_printed() -> 
     token = ForwardedToken("eyJ.secret.value")
     assert token.expose() == "eyJ.secret.value"
     assert "secret" not in repr(token)
-    assert "secret" not in str(token)
+    assert str(token) == "ForwardedToken(<redacted>)"
     assert repr(token) == "ForwardedToken(<redacted>)"
     assert token == ForwardedToken("eyJ.secret.value")
     assert token != ForwardedToken("other")

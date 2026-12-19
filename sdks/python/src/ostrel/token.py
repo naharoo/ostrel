@@ -15,6 +15,7 @@ from ostrel.config import (
     ClientSecretCredentials,
     FederationCredentials,
 )
+from ostrel.secret import Redacted
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -36,7 +37,7 @@ _NO_LIFETIME = "it says nothing about how long its token lives, so the sdk canno
 _ZERO_LIFETIME = "its access token lives for no time at all"
 
 
-class AccessToken:
+class AccessToken(Redacted):
     """The token a client sends with every call. Never printed."""
 
     def __init__(self, token: str) -> None:
@@ -53,9 +54,6 @@ class AccessToken:
 
     def __hash__(self) -> int:
         return hash(self._token)
-
-    def __repr__(self) -> str:
-        return "AccessToken(<redacted>)"
 
 
 @dataclass(frozen=True)

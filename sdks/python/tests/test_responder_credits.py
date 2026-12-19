@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+
 from ostrel.responder.credits import Capacity, CapacityError, Credits, CreditsError
 
 

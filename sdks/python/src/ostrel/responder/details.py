@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ostrel.secret import Redacted
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -21,7 +23,7 @@ class Identity:
     attributes: Attributes | None
 
 
-class ForwardedToken:
+class ForwardedToken(Redacted):
     """The token of the end user a call is made for, which an op that forwards it passes on.
 
     Never printed.
@@ -40,9 +42,6 @@ class ForwardedToken:
 
     def __hash__(self) -> int:
         return hash(self._token)
-
-    def __repr__(self) -> str:
-        return "ForwardedToken(<redacted>)"
 
 
 @dataclass(frozen=True)

@@ -15,6 +15,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
+from ostrel.secret import Redacted
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -179,7 +181,7 @@ def _rs256(jwk: Mapping[str, object]) -> _Signer:
     return _Rs256(key)
 
 
-class PrivateKey:
+class PrivateKey(Redacted):
     """The private key a client signs its assertions with, as the JWK it was given as.
 
     Never printed, so no value formatted for a log can carry it.
@@ -242,9 +244,6 @@ class PrivateKey:
 
     def __hash__(self) -> int:
         return hash((self._jwk, self._key_id))
-
-    def __repr__(self) -> str:
-        return "PrivateKey(<redacted>)"
 
 
 def _encode(value: Mapping[str, object]) -> str:

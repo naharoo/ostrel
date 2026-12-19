@@ -20,7 +20,7 @@ from ostrel.responder.violation import SessionViolation, SessionViolationKind
 from ostrel.snapshot import time_of
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Mapping
 
     from google.protobuf.duration_pb2 import Duration
 
@@ -474,9 +474,14 @@ def served_of(frame: pb.SessionServerFrame) -> Served:
     return _READERS[kind](frame)
 
 
+def by_name(pairs: Mapping[str, str]) -> dict[str, str]:
+    """What the node sent as a map, in name order, which is the order a `BTreeMap` lists it in."""
+    return dict(sorted(pairs.items()))
+
+
 def _identity_of(wire: pb.Identity) -> Identity:
     attributes = Attributes.of(wire.attributes) if wire.attributes else None
-    return Identity(wire.id, dict(wire.labels), attributes)
+    return Identity(wire.id, by_name(wire.labels), attributes)
 
 
 def _stream_start(wire: pb.Invocation, kind: StreamKind) -> StreamStart:
@@ -582,7 +587,7 @@ def _invoked(wire: pb.Invocation) -> Served:
         request_type=wire.request_type,
         response_type=wire.response_type,
         idempotency_key=wire.idempotency_key or None,
-        metadata=dict(sorted(wire.metadata.items())),
+        metadata=by_name(wire.metadata),
         client=_identity_of(wire.client),
         user=_identity_of(wire.user) if wire.user.id else None,
         tenant=wire.tenant,
