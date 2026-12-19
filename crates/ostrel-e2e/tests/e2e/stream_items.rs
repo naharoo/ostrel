@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract::pb::Invoice;
 use ostrel_core::armed_waits::{CALL_WATCH_LABEL, STREAM_POLL_LABEL, instance_label};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::descriptors::Contract;
@@ -17,7 +18,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     OutcomeCode, SessionClientFrame, SessionCredits, SessionHalfClose, SessionItem,
     invoke_client_frame, invoke_server_frame, session_client_frame, session_server_frame,
 };
-use ostrel_testkit::billing_contract::pb::Invoice;
 use prost::Message as _;
 
 use crate::session::{Session, next_frame, result_frame};

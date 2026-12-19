@@ -2,6 +2,7 @@ use ostrel_backend::types::{CallState, QueueGroup};
 use ostrel_proto::identifiers::{CallId, OpId};
 
 use super::*;
+use crate::armed_loops::Answer;
 
 const LAUNCH: &str = "launch-7";
 const OTHER_LAUNCH: &str = "launch-8";
@@ -21,6 +22,24 @@ impl Drop for Dir {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.0).expect("the directory is removed");
     }
+}
+
+/// A probe of the node of `launch` that serves for as long as the returned value lives and records its port the
+/// way a node on a manual clock does; what it is told to release is of no interest to the test that holds it.
+fn with_a_probe(dir: &Dir, launch: &'static str) -> probe::Served {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of its own");
+    let served = probe::serve_releasing(
+        &listener,
+        launch,
+        Arc::new(Answer::default),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    )
+    .expect("the probe serves");
+    ClockFile::at(dir.0.join(CLOCK_FILE_NAME))
+        .write_probe_port(launch, served.port())
+        .expect("the port is recorded");
+    served
 }
 
 fn call_changed() -> Event {
@@ -621,6 +640,59 @@ fn a_reported_change_of_the_contracts_names_its_sequence_when_a_subscriber_is_gi
     );
 }
 
+#[test]
+fn a_reported_enqueue_is_said_once_for_each_notification_of_a_queue_a_subscriber_is_given() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    let enqueued = || Event::Enqueued {
+        op: "shop.v1.Orders/Create".parse::<OpId>().expect("an op"),
+        group: QueueGroup::Unassigned,
+    };
+
+    node.reached(&enqueued());
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        Vec::<String>::new(),
+        "nothing is said before the directive is armed"
+    );
+    scenario.report_enqueued(LAUNCH).expect("armed");
+    node.reached(&enqueued());
+    node.reached(&call_changed());
+    node.reached(&enqueued());
+
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        vec!["reached Enqueued".to_owned(); 2]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scenario_waits_for_a_line_to_be_said_as_many_times_as_it_asks_and_no_fewer() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario
+        .drop_notifications(LAUNCH, "CallChanged")
+        .expect("armed");
+    assert!(!node.delivers(&call_changed()));
+
+    let stalled = scenario
+        .until_acknowledged_times(LAUNCH, "dropped CallChanged", 2)
+        .await
+        .expect_err("the node said it once");
+    assert!(
+        stalled.to_string().contains("dropped CallChanged"),
+        "{stalled}"
+    );
+    assert!(!node.delivers(&call_changed()));
+
+    scenario
+        .until_acknowledged_times(LAUNCH, "dropped CallChanged", 2)
+        .await
+        .expect("the node said it twice");
+}
+
 /// Records each `write` call it gets, as a file does, so that a test sees how a line reaches it.
 #[derive(Default)]
 struct Calls(Vec<Vec<u8>>);
@@ -709,6 +781,7 @@ async fn a_stall_of_a_wait_for_the_node_to_say_something_shows_what_the_ack_file
 fn a_pause_of_the_next_call_names_its_line_and_is_refused_a_method_the_backend_does_not_have() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
 
     let line = scenario.pause_next(LAUNCH, "wait").expect("armed");
     let refused = scenario
@@ -724,9 +797,39 @@ fn a_pause_of_the_next_call_names_its_line_and_is_refused_a_method_the_backend_d
 }
 
 #[test]
+fn a_pause_of_the_answer_of_a_claim_is_armed_by_its_own_name_and_no_other_directive_takes_that_name()
+ {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+
+    let line = scenario
+        .pause_next(LAUNCH, CLAIM_ANSWER)
+        .expect("a pause of the answer of a claim is armed");
+    let failed = scenario
+        .fail_next(LAUNCH, CLAIM_ANSWER)
+        .expect_err("an answer cannot be failed");
+    let held = scenario
+        .hold_next(LAUNCH, CLAIM_ANSWER)
+        .expect_err("an answer cannot be held for good");
+
+    assert_eq!(line, format!("paused {CLAIM_ANSWER} 1"));
+    assert_eq!(failed.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(held.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        node.pauses("claim_invocations"),
+        None,
+        "the claim itself is not paused, only its answer"
+    );
+    assert_eq!(node.pauses(CLAIM_ANSWER), Some(format!("{CLAIM_ANSWER} 1")));
+}
+
+#[test]
 fn a_pause_of_the_next_call_pauses_one_call_of_its_method_says_so_and_ends_when_released() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     scenario.pause_next(LAUNCH, "wait").expect("armed");
 
@@ -753,6 +856,7 @@ fn releasing_the_pauses_leaves_every_other_directive_and_a_node_without_an_arm_f
  {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
     scenario
         .release_pauses(LAUNCH)
         .expect("nothing to release is no failure");
@@ -774,6 +878,7 @@ fn releasing_the_pauses_leaves_every_other_directive_and_a_node_without_an_arm_f
 fn the_pauses_of_one_node_are_not_the_pauses_of_another() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
     let other = FileInterference::of_launch(dir.0.clone(), OTHER_LAUNCH);
     scenario.pause_next(LAUNCH, "wait").expect("armed");
 
@@ -839,4 +944,171 @@ fn a_failure_of_the_next_call_and_a_hold_of_the_next_call_of_one_method_each_tak
     assert!(!node.holds("grant"), "the hold is spent");
     assert!(node.fails("grant"), "the failure is not spent by the hold");
     assert!(!node.fails("grant"), "the failure is spent");
+}
+
+#[test]
+fn releasing_the_pauses_tells_the_probe_of_the_launch_and_no_other_probe() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let file = ClockFile::at(dir.0.join(CLOCK_FILE_NAME));
+    let told = |launch: &'static str| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of its own");
+        let released = Arc::new(AtomicU64::new(0));
+        let probe = probe::serve_releasing(
+            &listener,
+            launch,
+            Arc::new(Answer::default),
+            Arc::new(|| {}),
+            {
+                let released = Arc::clone(&released);
+                Arc::new(move || {
+                    released.fetch_add(1, Ordering::SeqCst);
+                })
+            },
+        )
+        .expect("the probe serves");
+        file.write_probe_port(launch, probe.port())
+            .expect("the port is recorded");
+        (probe, released)
+    };
+    let (_probe, released) = told(LAUNCH);
+    let (_other_probe, other_released) = told(OTHER_LAUNCH);
+    scenario.pause_next(LAUNCH, "wait").expect("armed");
+
+    scenario.release_pauses(LAUNCH).expect("released");
+
+    assert_eq!(
+        (
+            released.load(Ordering::SeqCst),
+            other_released.load(Ordering::SeqCst)
+        ),
+        (1, 0)
+    );
+}
+
+#[test]
+fn releasing_one_pause_ends_that_pause_alone_and_the_call_that_follows_it_is_paused_by_the_next_one()
+ {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    let first = scenario.pause_next(LAUNCH, "cancel").expect("armed");
+    let second = scenario.pause_next(LAUNCH, "cancel").expect("armed");
+    assert_eq!(node.pauses("cancel"), Some("cancel 1".to_owned()));
+
+    scenario.release_pause(LAUNCH, &first).expect("released");
+
+    assert!(!node.still_paused("cancel 1"), "the first pause ended");
+    assert!(node.still_paused("cancel 2"), "the second still holds");
+    assert_eq!(node.pauses("cancel"), Some("cancel 2".to_owned()));
+    assert_eq!(second, "paused cancel 2");
+    assert_eq!(
+        std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
+        "pause-next cancel 2\n"
+    );
+}
+
+#[test]
+fn releasing_a_pause_that_was_never_armed_changes_nothing_and_a_line_that_names_no_pause_is_refused()
+ {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let _probe = with_a_probe(&dir, LAUNCH);
+    scenario.pause_next(LAUNCH, "cancel").expect("armed");
+
+    scenario
+        .release_pause(LAUNCH, "paused cancel 9")
+        .expect("a pause that is not armed has nothing to release");
+    let refused = scenario
+        .release_pause(LAUNCH, "held cancel 1")
+        .expect_err("a hold is no pause");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
+        "pause-next cancel 1\n"
+    );
+}
+
+#[test]
+fn a_pause_on_a_node_without_a_probe_is_refused_because_nothing_could_release_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+
+    let refused = scenario
+        .pause_next(LAUNCH, "wait")
+        .expect_err("a call paused on a node with no probe would hold for ever");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+    assert!(
+        refused.to_string().contains("has no probe"),
+        "the refusal says why: {refused}"
+    );
+    assert!(
+        !arm_file(&dir.0, LAUNCH).exists(),
+        "a refused pause arms nothing"
+    );
+}
+
+#[test]
+fn releasing_a_pause_the_arm_file_holds_on_a_node_without_a_probe_fails_instead_of_reporting_a_release()
+ {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    std::fs::write(arm_file(&dir.0, LAUNCH), "pause-next wait 1\n").expect("armed by hand");
+
+    let refused = scenario
+        .release_pauses(LAUNCH)
+        .expect_err("nothing can wake the paused call");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn disarming_a_node_that_holds_a_pause_tells_its_probe_so_that_the_paused_call_goes_on() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let released = Arc::new(AtomicU64::new(0));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of its own");
+    let probe = probe::serve_releasing(
+        &listener,
+        LAUNCH,
+        Arc::new(Answer::default),
+        Arc::new(|| {}),
+        {
+            let released = Arc::clone(&released);
+            Arc::new(move || {
+                released.fetch_add(1, Ordering::SeqCst);
+            })
+        },
+    )
+    .expect("the probe serves");
+    ClockFile::at(dir.0.join(CLOCK_FILE_NAME))
+        .write_probe_port(LAUNCH, probe.port())
+        .expect("the port is recorded");
+    scenario.pause_next(LAUNCH, "wait").expect("armed");
+    scenario.hold_next(LAUNCH, "admit").expect("armed");
+
+    scenario.disarm(LAUNCH).expect("disarmed");
+
+    assert_eq!(
+        released.load(Ordering::SeqCst),
+        1,
+        "the probe was told once"
+    );
+    assert!(!arm_file(&dir.0, LAUNCH).exists());
+}
+
+#[test]
+fn disarming_a_node_that_holds_no_pause_tells_no_probe_and_a_node_without_a_probe_disarms() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    scenario.hold_next(LAUNCH, "admit").expect("armed");
+
+    scenario
+        .disarm(LAUNCH)
+        .expect("a node without a probe holds no pause to wake");
+
+    assert!(!arm_file(&dir.0, LAUNCH).exists());
 }

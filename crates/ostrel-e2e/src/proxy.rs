@@ -39,6 +39,8 @@ struct State {
     accepted: AtomicUsize,
     swallowed: AtomicUsize,
     cut: watch::Sender<u64>,
+    /// How many accepted connections have a backend and answer to a cut.
+    relaying: watch::Sender<usize>,
     begin_hold_at: Mutex<Option<Matcher>>,
     /// Whether what a backend sends passes while the relay holds: the hold of a scenario that holds commands alone.
     replies_flowing: AtomicBool,
@@ -103,6 +105,7 @@ impl Proxy {
             accepted: AtomicUsize::new(0),
             swallowed: AtomicUsize::new(0),
             cut: watch::channel(0).0,
+            relaying: watch::channel(0).0,
             begin_hold_at: Mutex::new(None),
             replies_flowing: AtomicBool::new(false),
             observers: Mutex::new(Vec::new()),
@@ -141,6 +144,13 @@ impl Proxy {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Answers once `connections` connections are relaying, having been accepted and reached a backend and not
+    /// yet ended or been cut, so that a [`Proxy::cut_connections`] closes each of them, and at once if they are.
+    pub async fn until_relaying(&self, connections: usize) {
+        let mut relaying = self.state.relaying.subscribe();
+        let _relaying = relaying.wait_for(|relaying| *relaying >= connections).await;
     }
 
     /// Closes every connection that is open, as a network that drops them does.
@@ -334,11 +344,13 @@ async fn relay(client: TcpStream, state: Arc<State>, gate: Option<Arc<StreamGate
     let (from_client, to_client) = client.into_split();
     let (from_backend, to_backend) = backend.into_split();
     let mut cut = state.cut.subscribe();
+    state.relaying.send_modify(|relaying| *relaying += 1);
     tokio::select! {
         () = pump(from_client, to_backend, Toward::Backend, Arc::clone(&state), gate.clone(), born) => {}
         () = pump(from_backend, to_client, Toward::Client, Arc::clone(&state), gate, born) => {}
         _changed = cut.changed() => {}
     }
+    state.relaying.send_modify(|relaying| *relaying -= 1);
 }
 
 async fn connect_to_a_backend(state: &State) -> Option<TcpStream> {

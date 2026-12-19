@@ -27,9 +27,6 @@ use ostrel_proto::identifiers::{
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
-/// How often a paused call looks whether its pause ended.
-const PAUSE_LOOK: Duration = Duration::from_millis(5);
-
 /// What happens to the traffic between a node and its Backend.
 pub trait Interference: Send + Sync {
     /// Whether a notification that reached the node goes on to the parties waiting for it. Notifications are
@@ -81,6 +78,12 @@ pub trait Interference: Send + Sync {
         false
     }
 
+    /// Notified when a pause ended: a paused call looks at [`Self::still_paused`] again when it is, and at
+    /// no other time.
+    fn pause_ended(&self) -> Arc<tokio::sync::Notify> {
+        Arc::new(tokio::sync::Notify::new())
+    }
+
     /// Whether the gate on the reaper claims of `kind` stands: the answer of the first claim of an id that
     /// returns entries is lost, and the repeats of that id never reach the Backend, until the scenario opens
     /// the gate.
@@ -110,16 +113,23 @@ impl ChaosBackend {
     /// Never returns while the interference holds the calls of `method`, and answers an ambiguous error for the
     /// call it fails, which the Backend never saw.
     ///
-    /// A call the interference pauses goes on once its pause ended; the file the pause lives in is looked at every
-    /// [`PAUSE_LOOK`], which decides how soon the call notices the end of its pause and never what happens before
-    /// it, since the pause ends when the scenario says so.
+    /// A call the interference pauses goes on once its pause ended, which it learns from the notice of
+    /// [`Interference::pause_ended`] and from nothing else; the notice is registered before the pause is looked
+    /// at, so an end announced in between is not lost.
     async fn gate(&self, method: &'static str) -> Result<()> {
         if self.interference.holds(method) {
             std::future::pending::<()>().await;
         }
         if let Some(pause) = self.interference.pauses(method) {
-            while self.interference.still_paused(&pause) {
-                tokio::time::sleep(PAUSE_LOOK).await;
+            let ended = self.interference.pause_ended();
+            loop {
+                let notified = ended.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !self.interference.still_paused(&pause) {
+                    break;
+                }
+                notified.await;
             }
         }
         if self.interference.fails(method) {
@@ -374,7 +384,9 @@ impl Backend for ChaosBackend {
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.gate("claim_invocations").await?;
-        self.inner.claim_invocations(c).await
+        let claimed = self.inner.claim_invocations(c).await;
+        self.gate(crate::interference::CLAIM_ANSWER).await?;
+        claimed
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {

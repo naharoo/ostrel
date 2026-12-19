@@ -1,11 +1,11 @@
 //! What the scenarios of milestone M4 share: an identity provider the nodes trust for end users, the tokens it
 //! signs, a cluster whose listener serves callers that hold a user token alone, and the Passports contract.
 
+use ostrel_contract_fixtures::passport_contract::{self, Passports, pb};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::issuer::{Issuer, now_seconds};
 use ostrel_e2e::node_config::Extra;
 use ostrel_proto::ostrel::gateway::v1::{CallHeader, Register};
-use ostrel_testkit::passport_contract::{self, Passports, pb};
 use prost::Message as _;
 use serde_json::{Value, json};
 use std::error::Error;

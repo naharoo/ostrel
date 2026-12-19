@@ -3,6 +3,7 @@
 
 use std::error::Error;
 
+use ostrel_contract_fixtures::example_contract::{OrdersClient, OrdersCreateError, pb};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::proxy::Proxy;
@@ -12,7 +13,6 @@ use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{
     Attachment, CallError, Client, Completion, Executed, Failure, Interruption, OutcomeCode,
 };
-use ostrel_testkit::example_contract::{OrdersClient, OrdersCreateError, pb};
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_contracts, create_call, invoice_of, issue_call,

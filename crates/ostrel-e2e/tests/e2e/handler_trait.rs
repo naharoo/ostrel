@@ -6,6 +6,10 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::example_contract::{
+    LedgerClient, Orders, OrdersClient, OrdersCreateError, pb,
+};
+use ostrel_contract_fixtures::shipping_contract::{ShipmentsClient, pb as shipping};
 use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
@@ -18,8 +22,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     cancel_request,
 };
 use ostrel_sdk::{CallError, Completion, Executed, OutcomeCode, RejectReason};
-use ostrel_testkit::example_contract::{LedgerClient, Orders, OrdersClient, OrdersCreateError, pb};
-use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
@@ -175,8 +177,9 @@ async fn a_generated_client_reads_a_retryable_declared_error_that_became_final_a
     assert_eq!(declared.executed(), Executed::No);
     assert!(declared.is_retryable());
     assert_eq!(declared.message(), RETRY_MESSAGE);
-    let ostrel_testkit::shipping_contract::ShipmentsDispatchError::CarrierUnavailable(carrier) =
-        declared.error();
+    let ostrel_contract_fixtures::shipping_contract::ShipmentsDispatchError::CarrierUnavailable(
+        carrier,
+    ) = declared.error();
     assert_eq!(carrier.carrier, CARRIER);
     responder.exactly(&format!("started {parcel}"), 1).await?;
     Ok(())

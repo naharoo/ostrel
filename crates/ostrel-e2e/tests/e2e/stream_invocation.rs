@@ -2,6 +2,7 @@
 //! its stream, the grant of the channel the Responder writes and the first item the caller sent. Items, credits
 //! and the ends of a stream are not served by this stage, so no scenario here completes a stream.
 
+use ostrel_contract_fixtures::billing_contract::{self, Invoices};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::raw_client::{RawClient, call_header};
@@ -10,7 +11,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, ExchangePattern, Invocation, InvokeClientFrame, Register, StreamLimits,
     invoke_client_frame, session_server_frame,
 };
-use ostrel_testkit::billing_contract::{self, Invoices};
 use prost::Message as _;
 
 use crate::session::{Answer, Session, grant_credits, next_frame, open_listing, register};

@@ -2,11 +2,11 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::{FutureExt as _, StreamExt as _};
 use ostrel_backend::types::{
-    CallState, Channel, DispatchSpec, Event, StreamDirection, StreamRef, Target,
+    CallState, Channel, ClaimRequest, DispatchSpec, Event, StreamDirection, StreamRef, Target,
 };
 use std::time::Duration;
 
-use ostrel_backend::types::{ClaimId, ExpiryKind, NodeInfo, Seq};
+use ostrel_backend::types::{ClaimContinuation, ClaimId, ExpiryKind, NodeInfo, Seq};
 use ostrel_backend::{Backend, BackendError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, Ts};
@@ -780,6 +780,7 @@ async fn every_subscription_reports_what_it_delivers_in_the_order_it_is_read() {
 struct PausesTheFirstCall {
     asked: Mutex<usize>,
     ended: std::sync::atomic::AtomicBool,
+    notice: Arc<tokio::sync::Notify>,
 }
 
 impl Interference for PausesTheFirstCall {
@@ -799,6 +800,10 @@ impl Interference for PausesTheFirstCall {
 
     fn still_paused(&self, pause: &str) -> bool {
         pause == "first" && !self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn pause_ended(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.notice)
     }
 
     fn holds_claims(&self, _kind: ExpiryKind) -> bool {
@@ -832,10 +837,42 @@ async fn a_paused_call_goes_on_to_the_backend_once_its_pause_ended_and_the_call_
     interference
         .ended
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    interference.notice.notify_waiters();
 
     let answered = tokio::time::timeout(FAILURE_BOUND, paused)
         .await
         .expect("the paused call went on once its pause ended");
+
+    assert!(matches!(answered, Ok(None)), "{answered:?}");
+}
+
+/// A paused call looks again at its pause when it is told the pause ended and at no other time: the flag flips,
+/// the clock moves by a minute, and the call is still paused; the notice is what ends the pause.
+#[tokio::test(start_paused = true)]
+async fn a_paused_call_notices_the_end_of_its_pause_by_the_notice_and_not_by_the_time_that_passes()
+{
+    let interference = Arc::new(PausesTheFirstCall::default());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+    let call_id = CallId::generate();
+    let mut paused = Box::pin(backend.call(&call_id));
+    assert!(
+        paused.as_mut().now_or_never().is_none(),
+        "the call is paused"
+    );
+    interference
+        .ended
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    tokio::time::advance(Duration::from_mins(1)).await;
+    assert!(
+        paused.as_mut().now_or_never().is_none(),
+        "a minute of the clock did not end a pause nobody announced"
+    );
+    interference.notice.notify_waiters();
+    let answered = paused.await;
 
     assert!(matches!(answered, Ok(None)), "{answered:?}");
 }
@@ -898,4 +935,107 @@ async fn a_call_of_another_method_than_the_one_the_interference_fails_answers_as
     let answered = backend.call(&call_id).await;
 
     assert!(matches!(answered, Ok(None)), "{answered:?}");
+}
+
+/// Pauses the one method it is told to, and records every method it is asked about, in order.
+struct PausesOneMethod {
+    method: &'static str,
+    asked: Mutex<Vec<&'static str>>,
+    ended: std::sync::atomic::AtomicBool,
+    notice: Arc<tokio::sync::Notify>,
+}
+
+impl Interference for PausesOneMethod {
+    fn delivers(&self, _event: &Event) -> bool {
+        true
+    }
+
+    fn holds(&self, _method: &'static str) -> bool {
+        false
+    }
+
+    fn pauses(&self, method: &'static str) -> Option<String> {
+        self.asked.lock().expect("not poisoned").push(method);
+        (method == self.method).then(|| "answer".to_owned())
+    }
+
+    fn still_paused(&self, pause: &str) -> bool {
+        pause == "answer" && !self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn pause_ended(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.notice)
+    }
+
+    fn holds_claims(&self, _kind: ExpiryKind) -> bool {
+        false
+    }
+
+    fn lost_claim(&self, _kind: ExpiryKind, _entries: usize) {}
+}
+
+fn claim_of_a_registration() -> ClaimRequest {
+    ClaimRequest {
+        claim_id: ClaimId::generate(),
+        reg_id: RegId::generate(),
+        session_id: SessionId::try_from("session-1").expect("a session id"),
+        node_id: NodeId::generate(),
+        max: 1,
+        lease_ttl: Duration::from_secs(30),
+        continuation: None,
+    }
+}
+
+#[tokio::test]
+async fn a_claim_whose_answer_is_paused_asks_after_the_backend_answered_and_answers_once_the_pause_ended()
+ {
+    let interference = Arc::new(PausesOneMethod {
+        method: crate::interference::CLAIM_ANSWER,
+        asked: Mutex::default(),
+        ended: std::sync::atomic::AtomicBool::new(false),
+        notice: Arc::default(),
+    });
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+
+    let request = ClaimRequest {
+        continuation: Some(
+            ClaimContinuation::try_from("left-here").expect("the continuation is not empty"),
+        ),
+        ..claim_of_a_registration()
+    };
+    let mut claiming = Box::pin(backend.claim_invocations(request.clone()));
+    assert!(
+        claiming.as_mut().now_or_never().is_none(),
+        "the answer of the claim is paused"
+    );
+    assert_eq!(
+        *interference.asked.lock().expect("not poisoned"),
+        vec!["claim_invocations", crate::interference::CLAIM_ANSWER],
+        "the claim was asked about first, its answer after the Backend gave it"
+    );
+    interference
+        .ended
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    interference.notice.notify_waiters();
+
+    let answered = tokio::time::timeout(FAILURE_BOUND, claiming)
+        .await
+        .expect("the claim answered once its pause ended");
+
+    let direct = memory().claim_invocations(request.clone()).await;
+    let refusal = format!(
+        "\"left-here\" is not a continuation handed out by a claim of registration {}",
+        request.reg_id
+    );
+    assert_eq!(
+        (format!("{answered:?}"), format!("{direct:?}")),
+        (
+            format!("Err(Invalid {{ detail: {refusal:?} }})"),
+            format!("Err(Invalid {{ detail: {refusal:?} }})")
+        ),
+        "the answer is the refusal the Backend gave the claim, whole"
+    );
 }

@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::shipping_contract::pb as shipping;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{ConfigOptions, Limits};
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::warehouse::label_number;
 use ostrel_sdk::{Completion, Executed, OutcomeCode, RejectReason};
-use ostrel_testkit::shipping_contract::pb as shipping;
 use prost::Message as _;
 
 use crate::support::{Test, cluster_serving_shipping_with, dispatch_call, failed, options};

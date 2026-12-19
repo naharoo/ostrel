@@ -14,6 +14,7 @@ use ostrel_bench::connections::{
     tally, token_refresh_due, verdict_of,
 };
 use ostrel_bench::refusal::{Refused, refusal_of};
+use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
 use ostrel_e2e::raw_client::{RawClient, RawError, RawStream};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
@@ -22,7 +23,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, InvokeClientFrame, InvokeServerFrame, OutcomeCode, invoke_client_frame,
     invoke_server_frame,
 };
-use ostrel_testkit::billing_contract::{Invoices, pb as billing};
 use prost::Message as _;
 use tokio::task::JoinSet;
 use tokio::time::Instant;

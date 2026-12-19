@@ -5027,6 +5027,38 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_registration_reports_its_queue_watch_open_once_the_subscription_came() {
+        let fixture = notifying_fixture().await;
+        fixture.backend.fail(FailingMethod::Subscribe, 1);
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+
+        let before = held.queue_watch_is_open(&reg(FIRST));
+        reopen_once(&fixture, &mut held).await;
+
+        assert_eq!(
+            (
+                before,
+                held.queue_watch_is_open(&reg(FIRST)),
+                held.queue_watch_is_open(&reg(SECOND))
+            ),
+            (false, true, false),
+            "closed before the subscription, open after it, and no registration that is not held is open"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_whose_backend_publishes_nothing_never_reports_its_queue_watch_open() {
+        let fixture = fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+
+        reopen_once(&fixture, &mut held).await;
+
+        assert!(!held.queue_watch_is_open(&reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_backend_that_publishes_nothing_is_not_asked_to_reopen() {
         let fixture = fixture().await;
         let mut held = SessionRegistrations::default();

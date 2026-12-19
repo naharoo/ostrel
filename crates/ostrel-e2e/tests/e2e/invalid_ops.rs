@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::config_options::{Caps, ConfigOptions};
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::metrics;
@@ -19,7 +20,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, KeySelector,
     OutcomeCode as WireCode, RejectReason as WireReason, cancel_request,
 };
-use ostrel_testkit::example_contract::{self, Orders};
 
 use crate::support::{
     TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted_call_id, attach_header_frame, cluster_with,

@@ -2,6 +2,7 @@
 //! Responder and the logs, and the order of resolution is pinned: the user's attribute decides before the
 //! client's label does.
 
+use ostrel_contract_fixtures::passport_contract::Passports;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::issuer::Issuer;
@@ -10,7 +11,6 @@ use ostrel_e2e::wait::{GRACE, until};
 use ostrel_proto::ostrel::gateway::v1::{
     Invocation, OutcomeCode as WireCode, session_server_frame,
 };
-use ostrel_testkit::passport_contract::Passports;
 use serde_json::Value;
 
 use crate::admission::header_frame;

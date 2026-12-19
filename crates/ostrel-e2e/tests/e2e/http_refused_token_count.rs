@@ -1,9 +1,9 @@
 //! A user token the HTTP edge refuses is counted once, by `ostrel_auth_failures_total` with the surface `http`:
 //! the request ends at the edge's refusal and never reaches the admission, which would count it again.
 
+use ostrel_contract_fixtures::forms_contract::Bookings;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::metrics;
-use ostrel_testkit::forms_contract::Bookings;
 
 use crate::http_support::{JSON, Request, Web, booking_json, cluster_of_forms, web_url};
 use crate::support::Test;

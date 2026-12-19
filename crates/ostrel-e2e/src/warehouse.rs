@@ -6,16 +6,18 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError};
-use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
-use ostrel_testkit::example_contract::{
+use ostrel_contract_fixtures::billing_contract::{
+    InvoicesHandler, InvoicesIssueError, pb as billing,
+};
+use ostrel_contract_fixtures::example_contract::{
     NoticesAnnounceError, NoticesConfirmError, NoticesHandler, OrdersAmendError, OrdersCancelError,
     OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError,
     OrdersTrackError, pb,
 };
+use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError};
 
-use ostrel_testkit::broadcast_contract::{self, Notices, pb as broadcast};
-use ostrel_testkit::shipping_contract::{self, Shipments, pb as shipping};
+use ostrel_contract_fixtures::broadcast_contract::{self, Notices, pb as broadcast};
+use ostrel_contract_fixtures::shipping_contract::{self, Shipments, pb as shipping};
 use prost::Message as _;
 
 use crate::gates::Gates;

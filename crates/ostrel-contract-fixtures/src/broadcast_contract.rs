@@ -1,4 +1,4 @@
-//! A fourth example contract, `acme.broadcast.v1`, whose ops are Broadcasts. The testkit carries no generated
+//! A fourth example contract, `acme.broadcast.v1`, whose ops are Broadcasts. The fixtures crate carries no generated
 //! stub of it: the contract is its messages, its descriptor set and the ids of its ops.
 
 /// The package a push of the contract names.

@@ -9,12 +9,13 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_backend::types::{ExpiryKind, SweepKind};
+use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
+use ostrel_contract_fixtures::example_contract::{DESCRIPTOR_SET, PACKAGE};
+use ostrel_sdk::test_hooks::AfterDial;
 use ostrel_sdk::{
     Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
     Time, Wait,
 };
-use ostrel_testkit::billing_contract::{Invoices, pb as billing};
-use ostrel_testkit::example_contract::{DESCRIPTOR_SET, PACKAGE};
 use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -26,7 +27,7 @@ use crate::armed_loops::{
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::file_time::FileTime;
-use crate::issuer::{Issuer, IssuerError};
+use crate::issuer::{Issuer, IssuerError, now_seconds};
 use crate::node::{ExitError, Launch, Node, StartError};
 use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, RedisSentinels, SIGNING_KEYS_VAR,
@@ -477,6 +478,10 @@ impl Cluster {
     /// reports, so the wait after each jump also reads each survivor's attempt lease in the Backend and goes on
     /// once it ends at [`crate::session_fence::rebind_floor`] or later: the clock before the jump, the step and
     /// the lease ttl, an end that only a rebind made after the jump reaches.
+    ///
+    /// When attempts are `dead`, the second jump also waits for the attempt lease reaper of every node to sleep
+    /// again: the pass the first jump woke may still be inside its claim, and a sleep it creates after the second
+    /// jump is one that no move wakes.
     pub async fn advance_clock_past_the_lease_keeping(
         &self,
         op: &str,
@@ -489,6 +494,12 @@ impl Cluster {
         self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
             .await?;
         self.lapsing(dead, step).await?;
+        if !dead.is_empty() {
+            self.until_every_node_asleep(
+                &ostrel_core::armed_waits::reaper_label(ExpiryKind::AttemptLease).to_string(),
+            )
+            .await?;
+        }
         self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
             .await?;
         let after = self.redis.registered_sessions(op).await?;
@@ -1485,6 +1496,28 @@ impl Cluster {
         .await?)
     }
 
+    /// As [`Cluster::client_through`], whose channel awaits `hook` after each connection it dials and before the
+    /// request that needed it is written: the hook can break a connection at the one moment no network gives on
+    /// demand.
+    pub async fn client_through_hooked(
+        &self,
+        endpoint: &str,
+        node: usize,
+        hook: AfterDial,
+    ) -> Result<Client, ClusterError> {
+        let secret = ClientSecret::try_from(self.secret_of(CLIENT_ID)?).map_err(io_error)?;
+        let client_id: ClientId = CLIENT_ID.parse().map_err(io_error)?;
+        let gateway: Endpoint = endpoint.parse().map_err(io_error)?;
+        let tokens: Endpoint = self.node(node).data_endpoint().parse().map_err(io_error)?;
+        Ok(Client::connect_with_hooks(
+            &Config::new(gateway, Credentials::ClientSecret { client_id, secret })
+                .with_token_endpoint(tokens.serving_tokens()),
+            Time::runtime(),
+            hook,
+        )
+        .await?)
+    }
+
     async fn connect(endpoint: &str, credentials: Credentials) -> Result<Client, ClusterError> {
         let endpoint: Endpoint = endpoint.parse().map_err(io_error)?;
         Ok(Client::connect(&Config::new(endpoint, credentials)).await?)
@@ -1722,7 +1755,20 @@ impl Cluster {
 
     /// A control token of the cluster's admin.
     pub fn admin_token(&self) -> Result<String, ClusterError> {
-        Ok(self.issuer.token(ADMIN_SUBJECT)?)
+        self.admin_token_valid_for(Duration::from_secs(3600))
+    }
+
+    /// A control token of the cluster's admin, issued at the time the nodes read, so that a node on a manual
+    /// clock never finds it issued in its future, and valid for `lifetime` of that clock.
+    pub fn admin_token_valid_for(&self, lifetime: Duration) -> Result<String, ClusterError> {
+        let issued_at = match self.clock {
+            Some(_) => u64::try_from(self.clock_now()?.unix_micros() / 1_000_000)
+                .map_err(|_before| ClusterError::Clock(ClockFileError::Overflow))?,
+            None => now_seconds()?,
+        };
+        Ok(self
+            .issuer
+            .token_issued_at(ADMIN_SUBJECT, issued_at, lifetime)?)
     }
 
     /// Pushes a contract through the control port of `node`, as `token` says, and answers what the port said.

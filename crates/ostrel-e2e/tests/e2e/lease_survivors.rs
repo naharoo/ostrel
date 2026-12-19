@@ -2,12 +2,12 @@
 //! heartbeat renews the registrations and rebinds the attempt lease, and the helper that crosses the lease waits
 //! for both.
 
+use ostrel_contract_fixtures::example_contract::Orders;
 use ostrel_e2e::session_fence::Surviving;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 use ostrel_sdk::Completion;
-use ostrel_testkit::example_contract::Orders;
 
 use crate::support::{
     LONGEST_CALL, Test, accepted, cluster_with, create_call, on_a_manual_clock, outcome_of,

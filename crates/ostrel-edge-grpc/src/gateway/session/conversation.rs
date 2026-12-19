@@ -718,7 +718,14 @@ async fn book_done(
     match done {
         Done::Claim(begun, answered) => {
             let reg_id = begun.reg_id;
-            match (service.responders.finish_claim)(session, &begun, answered) {
+            let booked = (service.responders.finish_claim)(session, &begun, answered);
+            if !flight.is_wanted(&reg_id)
+                && !session.registrations.is_continuing(&reg_id)
+                && session.registrations.queue_watch_is_open(&reg_id)
+            {
+                tracing::debug!(%reg_id, "a registration's claim ended with nothing more wanted for it and its queue watch open");
+            }
+            match booked {
                 Ok(invocations) => {
                     for claimed in invocations {
                         flight.begin_opening(service, reg_id, claimed);

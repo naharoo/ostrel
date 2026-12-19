@@ -1,8 +1,8 @@
 //! Acceptance clause 5 of milestone M5: a client that holds a user token alone calls an op on a public HTTP
 //! listener across origins, the way a browser does: a preflight no credential accompanies, then the call.
 
+use ostrel_contract_fixtures::forms_contract::Bookings;
 use ostrel_e2e::issuer::Issuer;
-use ostrel_testkit::forms_contract::Bookings;
 use reqwest::Method;
 
 use crate::http_support::{

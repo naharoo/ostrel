@@ -1,10 +1,10 @@
 //! Acceptance clause 2 of milestone M5: an op the HTTP listener does not expose is `404` there, told exactly
 //! as an op nobody has is, and is served on the listener that exposes it.
 
+use ostrel_contract_fixtures::forms_contract::Bookings;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET};
 use ostrel_e2e::raw_client::{RawClient, call_header};
 use ostrel_proto::identifiers::CallId;
-use ostrel_testkit::forms_contract::Bookings;
 use prost::Message as _;
 
 use crate::admission::header_frame;

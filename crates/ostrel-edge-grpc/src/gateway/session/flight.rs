@@ -467,6 +467,11 @@ impl Flight {
         !self.claiming.is_empty()
     }
 
+    /// Whether the registration is to claim as soon as it can: a claim of it is owed.
+    pub(crate) fn is_wanted(&self, reg_id: &RegId) -> bool {
+        self.wanted.contains(reg_id)
+    }
+
     /// The registration is to claim as soon as it has no claim in flight and the Session has room for one. A
     /// registration wanted again while its claim is in flight is claimed for once more, not once for each time.
     pub(crate) fn want(&mut self, reg_id: RegId) {

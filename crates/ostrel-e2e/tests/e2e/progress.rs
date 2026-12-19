@@ -10,6 +10,9 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::billing_contract::{self, Invoices};
+use ostrel_contract_fixtures::broadcast_contract::Notices;
+use ostrel_contract_fixtures::example_contract::{Orders, OrdersClient, pb as orders_pb};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -26,9 +29,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
 };
 use ostrel_sdk::{CallHandle, Completion};
-use ostrel_testkit::billing_contract::{self, Invoices};
-use ostrel_testkit::broadcast_contract::Notices;
-use ostrel_testkit::example_contract::{Orders, OrdersClient, pb as orders_pb};
 use prost::Message as _;
 
 use crate::broadcast::{cluster_of_groups_with, notice_header, until_started};

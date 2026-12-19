@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions, Federation};
 use ostrel_e2e::issuer::Issuer;
@@ -9,7 +10,6 @@ use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, InvokeClientFrame, invoke_client_frame};
-use ostrel_testkit::billing_contract::Invoices;
 use serde_json::{Value, json};
 use tonic::Code;
 

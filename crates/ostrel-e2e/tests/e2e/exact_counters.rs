@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::example_contract::Orders;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::metrics;
 use ostrel_e2e::responder_process::ResponderProcess;
@@ -15,7 +16,6 @@ use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Client, OutcomeCode};
-use ostrel_testkit::example_contract::Orders;
 
 use crate::dedup::create_call_within;
 use crate::quotas::{

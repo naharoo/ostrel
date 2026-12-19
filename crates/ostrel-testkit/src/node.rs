@@ -384,6 +384,15 @@ impl Responder {
         self.finished("the responder stopping").await
     }
 
+    /// Ends the responder at once, as a process that was killed ends: its connections are dropped with no drain
+    /// and no goodbye, so the node learns of it only as the lease of what it held running out.
+    pub async fn killed(mut self) -> Result<(), Stalled> {
+        self.task.abort();
+        let ended = within("the killed responder ending", PATIENCE, &mut self.task).await?;
+        drop(ended);
+        Ok(())
+    }
+
     /// Waits for a responder that ends on its own, as one the node refuses does.
     pub async fn ended(mut self) -> Result<(), StopError> {
         self.finished("the responder ending").await
@@ -403,3 +412,7 @@ mod node_test;
 #[cfg(test)]
 #[path = "node_draws_test.rs"]
 mod node_draws_test;
+
+#[cfg(test)]
+#[path = "sampler_nodes_test.rs"]
+mod sampler_nodes_test;

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node_config::Timing;
@@ -14,7 +15,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::{Executed, OutcomeCode};
-use ostrel_testkit::billing_contract::Invoices;
 
 use crate::support::{
     LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with,

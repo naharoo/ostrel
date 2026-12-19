@@ -71,6 +71,7 @@ serde-saphyr = { workspace = true }
 tempfile = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
+ostrel-contract-fixtures = { path = "../ostrel-contract-fixtures" }
 ostrel-testkit = { path = "../ostrel-testkit", features = ["collector", "oidc"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 tonic = { workspace = true, features = ["channel", "codegen"] }

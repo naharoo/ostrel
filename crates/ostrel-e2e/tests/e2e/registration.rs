@@ -1,6 +1,9 @@
 //! What a node answers a responder that asks to serve ops: every refusal of a registration, the registrations
 //! of the same Session that are not touched by one, and a registration made right after a contract was pushed.
 
+use ostrel_contract_fixtures::billing_contract::{self, Invoices};
+use ostrel_contract_fixtures::example_contract::{self, Orders};
+use ostrel_contract_fixtures::shipping_contract::{self, Shipments};
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
 use ostrel_e2e::interference::Interventions;
@@ -9,9 +12,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     GrantInvocations, Register, RejectReason as WireReason, session_client_frame,
     session_server_frame,
 };
-use ostrel_testkit::billing_contract::{self, Invoices};
-use ostrel_testkit::example_contract::{self, Orders};
-use ostrel_testkit::shipping_contract::{self, Shipments};
 
 use crate::session::{Answer, billing_registration, frame, next_frame, open, refusal, register};
 use crate::support::{

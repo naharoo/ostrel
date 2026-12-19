@@ -242,3 +242,61 @@ async fn a_nudge_of_a_probe_that_takes_no_more_connections_fails_instead_of_wait
         "the nudge failed, but not by timing out: {reason}"
     );
 }
+
+#[test]
+fn a_release_runs_the_release_once_for_each_message_and_is_answered_after_it_ran() {
+    let listener = bound();
+    let released = Arc::new(AtomicU64::new(0));
+    let release: Arc<dyn Fn() + Send + Sync> = {
+        let released = Arc::clone(&released);
+        Arc::new(move || {
+            released.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    let probe = serve_releasing(
+        &listener,
+        LAUNCH,
+        Arc::new(Answer::default),
+        nothing_to_advance(),
+        release,
+    )
+    .expect("the probe serves");
+
+    tell_pauses_ended(probe.port()).expect("the first release is answered");
+    assert_eq!(released.load(Ordering::SeqCst), 1);
+    tell_pauses_ended(probe.port()).expect("the second release is answered");
+
+    assert_eq!(released.load(Ordering::SeqCst), 2);
+}
+
+/// A listener that takes one connection, reads its line, writes `reply` and closes: a probe that says something
+/// other than `done`, or nothing.
+fn answering_once_with(reply: &'static str) -> u16 {
+    let listener = bound();
+    let port = listener.local_addr().expect("the address").port();
+    std::thread::spawn(move || {
+        let (stream, _peer) = listener.accept().expect("a connection");
+        let mut line = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut line)
+            .expect("the line");
+        (&stream)
+            .write_all(reply.as_bytes())
+            .expect("the reply is written");
+    });
+    port
+}
+
+#[test]
+fn a_release_is_told_only_when_the_probe_says_done() {
+    assert_eq!(
+        tell_pauses_ended(answering_once_with("")),
+        Err(ProbeError::NotDone(String::new())),
+        "a probe that closes without an answer did not release"
+    );
+    assert_eq!(
+        tell_pauses_ended(answering_once_with("later\n")),
+        Err(ProbeError::NotDone("later\n".to_owned()))
+    );
+    assert_eq!(tell_pauses_ended(answering_once_with("done\n")), Ok(()));
+}

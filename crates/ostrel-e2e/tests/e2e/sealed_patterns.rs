@@ -6,14 +6,14 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+use ostrel_contract_fixtures::broadcast_contract;
+use ostrel_contract_fixtures::forms_contract;
+use ostrel_contract_fixtures::passport_contract;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_proto::ostrel::OpOptions;
 use ostrel_proto::ostrel::gateway::v1::{CallHeader, TraceContext};
-use ostrel_testkit::broadcast_contract;
-use ostrel_testkit::forms_contract;
-use ostrel_testkit::passport_contract;
 
 use crate::http_support::{PRIVATE_LISTENER, Web, http_listener};
 use crate::m7_acceptance::{SAMPLED_TRACE, contains, crypto_section, encrypted_window};

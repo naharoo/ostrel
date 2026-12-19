@@ -164,12 +164,20 @@ impl Logs {
 
     /// Whether a node logged `message` with `field` set to `value`, as one line of JSON.
     pub fn says(&self, message: &str, field: &str, value: &str) -> bool {
-        self.lines().iter().any(|line| {
-            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| {
-                line.get("msg").and_then(serde_json::Value::as_str) == Some(message)
-                    && line.get(field).and_then(serde_json::Value::as_str) == Some(value)
+        self.times_said(message, field, value) > 0
+    }
+
+    /// How many lines of JSON a node logged with `message` and `field` set to `value`.
+    pub fn times_said(&self, message: &str, field: &str, value: &str) -> usize {
+        self.lines()
+            .iter()
+            .filter(|line| {
+                serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| {
+                    line.get("msg").and_then(serde_json::Value::as_str) == Some(message)
+                        && line.get(field).and_then(serde_json::Value::as_str) == Some(value)
+                })
             })
-        })
+            .count()
     }
 
     pub fn lines(&self) -> Vec<String> {

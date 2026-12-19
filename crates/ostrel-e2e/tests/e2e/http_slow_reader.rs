@@ -12,6 +12,7 @@ use axum::http::Request as HttpRequest;
 use bytes::Bytes;
 use h2::RecvStream;
 use h2::client::SendRequest;
+use ostrel_contract_fixtures::billing_contract::pb::Invoice;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::identifiers::CallId;
@@ -20,7 +21,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_client_frame, session_server_frame,
 };
 use ostrel_proto::ostrel::{OpOptions, StreamOptions};
-use ostrel_testkit::billing_contract::pb::Invoice;
 use prost::Message as _;
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
@@ -48,7 +48,13 @@ const SHORTEST_EVENT: u32 = 45;
 /// written into the channel, and not when the body is polled past it, would use, so the scenarios below bound
 /// the Backend by about twice the window and do not tell those two rules apart: the unit test
 /// `the_credit_of_a_chunk_is_reported_when_the_body_is_polled_past_it_and_not_before` of the event writer does.
-const IN_TRANSIT: u64 = (READER_WINDOW.div_ceil(SHORTEST_EVENT) + 1) as u64;
+fn in_transit(window: u32) -> u64 {
+    u64::from(window.div_ceil(SHORTEST_EVENT) + 1)
+}
+
+/// The smallest window a reader can take and still read: one byte. The connection then carries an event a byte
+/// at a time, and what the Backend holds past the reader is the window of the op and the one event in transit.
+const SMALLEST_WINDOW: u32 = 1;
 
 /// The window of `Watch` in these scenarios, with no limit on how many items it carries: the Responder writes
 /// far more than a window.
@@ -84,6 +90,8 @@ struct SlowReader {
 struct Backend {
     cluster: Cluster,
     call_id: CallId,
+    /// How many items past the window of the op the node may have written past what the reader has read.
+    in_transit: u64,
 }
 
 /// The Responder, which writes items as long as the credit it was given allows.
@@ -104,11 +112,11 @@ struct Reader {
 }
 
 impl Reader {
-    async fn open(url: &str, token: &str) -> Result<Self, Box<dyn Error>> {
+    async fn open(url: &str, token: &str, window: u32) -> Result<Self, Box<dyn Error>> {
         let authority = url.trim_start_matches("http://");
         let tcp = TcpStream::connect(authority).await?;
         let (requests, connection) = h2::client::Builder::new()
-            .initial_window_size(READER_WINDOW)
+            .initial_window_size(window)
             .handshake::<_, Bytes>(tcp)
             .await?;
         let connection = tokio::spawn(connection);
@@ -162,7 +170,7 @@ impl Reader {
 }
 
 impl SlowReader {
-    async fn open() -> Result<Self, Box<dyn Error>> {
+    async fn open_with_window(window: u32) -> Result<Self, Box<dyn Error>> {
         let mut options = on_a_manual_clock(1);
         options.extra.more_listeners = vec![http_listener(&Web::of_clients())];
         let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
@@ -176,7 +184,7 @@ impl SlowReader {
         let mut session = serving(&raw, &contract, WATCH).await?;
         let url = web_url(&cluster)?;
         let token = client_token(&cluster).await?;
-        let reader = Reader::open(&url, &token).await?;
+        let reader = Reader::open(&url, &token, window).await?;
         let invocation = invocation_of(&mut session).await?;
         assert_eq!(
             (invocation.initial_credits, invocation.initial_credit_bytes),
@@ -186,7 +194,11 @@ impl SlowReader {
         let attempt = invocation.r#ref.ok_or("the invocation names no attempt")?;
         let call_id = attempt.call_id.parse()?;
         Ok(Self {
-            backend: Backend { cluster, call_id },
+            backend: Backend {
+                cluster,
+                call_id,
+                in_transit: in_transit(window),
+            },
             responder: Responder {
                 session,
                 attempt,
@@ -302,8 +314,9 @@ impl Backend {
             "{when}: the Backend took an item beyond the credit: {appended} appended, {granted} granted"
         );
         assert!(
-            appended.saturating_sub(read) <= u64::from(WINDOW_ITEMS) + IN_TRANSIT,
-            "{when}: {appended} items appended and {read} read is more than a window of {WINDOW_ITEMS} and {IN_TRANSIT} in transit"
+            appended.saturating_sub(read) <= u64::from(WINDOW_ITEMS) + self.in_transit,
+            "{when}: {appended} items appended and {read} read is more than a window of {WINDOW_ITEMS} and {} in transit",
+            self.in_transit
         );
         Ok(())
     }
@@ -315,7 +328,16 @@ impl Backend {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reader_that_reads_nothing_holds_the_backend_to_the_window_and_leaving_cancels_the_call()
 -> Test {
-    let mut slow = SlowReader::open().await?;
+    Box::pin(
+        a_reader_that_reads_nothing_holds_the_backend_and_leaving_cancels_the_call(READER_WINDOW),
+    )
+    .await
+}
+
+async fn a_reader_that_reads_nothing_holds_the_backend_and_leaving_cancels_the_call(
+    window: u32,
+) -> Test {
+    let mut slow = SlowReader::open_with_window(window).await?;
 
     bounded(
         "the Responder waiting for credit",
@@ -382,7 +404,28 @@ async fn a_reader_that_reads_nothing_holds_the_backend_to_the_window_and_leaving
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reader_that_reads_one_event_at_a_time_is_sent_every_item_in_order_with_the_backend_within_the_window()
 -> Test {
-    let mut slow = SlowReader::open().await?;
+    Box::pin(a_reader_reads_one_event_at_a_time_and_is_sent_every_item_in_order(READER_WINDOW))
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_with_the_smallest_window_that_reads_nothing_holds_the_backend_to_the_window_of_the_op_and_leaving_cancels_the_call()
+-> Test {
+    Box::pin(
+        a_reader_that_reads_nothing_holds_the_backend_and_leaving_cancels_the_call(SMALLEST_WINDOW),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_with_the_smallest_window_is_sent_every_item_in_order_with_the_backend_within_the_window_and_one_event()
+-> Test {
+    Box::pin(a_reader_reads_one_event_at_a_time_and_is_sent_every_item_in_order(SMALLEST_WINDOW))
+        .await
+}
+
+async fn a_reader_reads_one_event_at_a_time_and_is_sent_every_item_in_order(window: u32) -> Test {
+    let mut slow = SlowReader::open_with_window(window).await?;
     bounded(
         "the Responder waiting for credit",
         GRACE,

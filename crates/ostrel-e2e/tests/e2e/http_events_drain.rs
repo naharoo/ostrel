@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
+use ostrel_contract_fixtures::forms_contract::{Bookings, pb};
 use ostrel_core::armed_waits::{HTTP_HOLD_LABEL, HTTP_KEEPALIVE_LABEL, instance_label};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::ostrel::gateway::v1::{AttemptRef, session_server_frame};
-use ostrel_testkit::forms_contract::{Bookings, pb};
 use prost::Message as _;
 use serde_json::json;
 

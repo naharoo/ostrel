@@ -1,5 +1,7 @@
 //! The Admin API as an operator uses it: every read family through a real node on Redis.
 
+use ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET;
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions, ControlAnswer};
 use ostrel_e2e::config_options::{ConfigOptions, ControlPrincipal, ControlRole};
 use ostrel_e2e::descriptors::Contract;
@@ -7,8 +9,6 @@ use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::Register;
-use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
-use ostrel_testkit::example_contract::{self, Orders};
 use reqwest::Method;
 use serde_json::{Value, json};
 

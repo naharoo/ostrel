@@ -5,8 +5,8 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use ostrel_bench::samples::{Row, summarize};
+use ostrel_contract_fixtures::example_contract::{FeedClient, pb};
 use ostrel_sdk::Stream;
-use ostrel_testkit::example_contract::{FeedClient, pb};
 
 use crate::rig::{BenchError, Rig};
 

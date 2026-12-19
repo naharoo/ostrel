@@ -7,6 +7,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use ostrel_contract_fixtures::example_contract::{
+    CONTENT_HASH, DESCRIPTOR_SET, NoticesClient, OrdersClient, PACKAGE, pb,
+};
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
     Accepted, AttachClientFrame, CallStatus, CancelRequest, CancelResponse, Executed, Final,
@@ -14,9 +17,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     SessionServerFrame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::{Client, ClientId, ClientSecret, Config, Credentials};
-use ostrel_testkit::example_contract::{
-    CONTENT_HASH, DESCRIPTOR_SET, NoticesClient, OrdersClient, PACKAGE, pb,
-};
 use ostrel_testkit::node::Node as TestNode;
 use ostrel_testkit::stall::{PATIENCE, within};
 use tokio::net::TcpListener;

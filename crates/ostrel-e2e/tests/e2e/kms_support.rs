@@ -4,12 +4,12 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::passport_contract::{self, Passports};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
 use ostrel_proto::ostrel::gateway::v1::{CallHeader, Final, InvokeClientFrame, InvokeServerFrame};
 use ostrel_testkit::fake_kms::FakeKms;
-use ostrel_testkit::passport_contract::{self, Passports};
 
 use crate::admission::header_frame;
 use crate::support::final_of;

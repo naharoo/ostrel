@@ -6,12 +6,12 @@
 //! its node drains still ends `OK`, because the caller follows the node's `Moved` and the responder follows
 //! its `GoAway`, so the attempt never ends.
 
+use ostrel_contract_fixtures::example_contract::pb;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{CallHandle, Completion};
-use ostrel_testkit::example_contract::pb;
 use prost::Message as _;
 
 use crate::support::{

@@ -7,11 +7,11 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::shipping_contract::{Shipments, ShipmentsClient, pb};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::retry_wait::Wait;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_sdk::{CallError, Client};
-use ostrel_testkit::shipping_contract::{Shipments, ShipmentsClient, pb};
 
 use crate::quotas::{
     CALL_TIMEOUT, EARLY, Ended, REST, WHOLE, admit_tries, hold_parcels, ok, op_quota_options,

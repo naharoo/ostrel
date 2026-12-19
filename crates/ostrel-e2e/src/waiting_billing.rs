@@ -1,6 +1,6 @@
 //! The billing contract as the acceptance of the example manifests pushes it.
 
-use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
+use ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET;
 
 use crate::descriptors::{Contract, ContractError};
 

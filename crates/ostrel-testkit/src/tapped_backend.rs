@@ -1,6 +1,7 @@
 //! A Backend that records what the node of a test passes it, and forwards every method to the Backend it wraps.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -35,9 +36,19 @@ pub(crate) struct Tap {
     /// The dispatches the Backend has made, noted once it has made them, unlike `dispatched`, which notes what
     /// the node passed it.
     pub(crate) dispatches_made: Mutex<Vec<Target>>,
+    /// The calls the Backend has answered a wait for, noted once it has: each time a call is made to wait or
+    /// its wait is moved.
+    pub(crate) waits_made: Mutex<Vec<CallId>>,
     pub(crate) completed: Mutex<Vec<(AttemptRef, Next)>>,
     pub(crate) resolved: Mutex<Vec<Resolve>>,
     pub(crate) reports: Mutex<Vec<ReportId>>,
+    /// Each ask for the sampler lease, with who asked and what the Backend answered, noted once it has.
+    pub(crate) sampler_asked: Mutex<Vec<(NodeId, SamplerLease)>>,
+    /// Who gave the sampler lease up, noted whether or not the release reached the Backend.
+    pub(crate) sampler_released: Mutex<Vec<NodeId>>,
+    /// Whether a release of the sampler lease is told done and kept from the Backend, which is what a node that
+    /// was killed leaves: a lease nobody gave up.
+    pub(crate) keeps_released_samplers: AtomicBool,
 }
 
 impl Tap {
@@ -57,12 +68,17 @@ impl Tap {
 }
 
 pub(crate) struct TappedBackend {
-    inner: Box<dyn Backend>,
+    inner: Arc<dyn Backend>,
     tap: Arc<Tap>,
 }
 
 impl TappedBackend {
     pub(crate) fn around(inner: Box<dyn Backend>, tap: Arc<Tap>) -> Self {
+        Self::sharing(Arc::from(inner), tap)
+    }
+
+    /// A tap of `inner`, which other nodes may hold as well: each node's tap sees only what that node passes.
+    pub(crate) fn sharing(inner: Arc<dyn Backend>, tap: Arc<Tap>) -> Self {
         Self { inner, tap }
     }
 }
@@ -127,10 +143,18 @@ impl Backend for TappedBackend {
     }
 
     async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
-        self.inner.acquire_sampler(node, ttl).await
+        let lease = self.inner.acquire_sampler(node, ttl).await?;
+        recorded(&self.tap.sampler_asked).push((*node, lease));
+        self.tap.changed.notify_waiters();
+        Ok(lease)
     }
 
     async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        recorded(&self.tap.sampler_released).push(*node);
+        self.tap.changed.notify_waiters();
+        if self.tap.keeps_released_samplers.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.inner.release_sampler(node).await
     }
 
@@ -165,7 +189,10 @@ impl Backend for TappedBackend {
     }
 
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.inner.wait(call, until, recheck_at).await
+        let transition = self.inner.wait(call, until, recheck_at).await?;
+        recorded(&self.tap.waits_made).push(*call);
+        self.tap.changed.notify_waiters();
+        Ok(transition)
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

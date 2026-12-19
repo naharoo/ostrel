@@ -39,6 +39,7 @@ mod fault_tolerance;
 mod faults;
 mod faulty_backend;
 mod fixture;
+mod forced_removal;
 mod forwarded_token;
 mod group_concurrency;
 mod inflight_sweep;
@@ -534,6 +535,10 @@ pub use expiry_claims::{
     f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat_nor_made_due_by_a_release,
     f307_a_claim_repeated_one_microsecond_before_its_hold_ends_leaves_the_entries_due_for_another_claim_at_that_instant,
     f333_an_acknowledgement_by_a_claim_whose_hold_lapsed_leaves_the_entry_another_claim_took,
+};
+pub use forced_removal::{
+    f470_an_attempt_in_flight_of_a_registration_that_was_deregistered_still_completes_its_call,
+    f471_a_registration_that_was_deregistered_claims_nothing_and_the_queued_call_goes_to_a_live_one,
 };
 pub use forwarded_token::{
     f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
@@ -1136,6 +1141,8 @@ macro_rules! run_conformance {
             f457_the_status_of_a_broadcast_has_no_unicast_branch_once_dispatched_and_carries_what_it_decided,
             f458_a_call_that_has_expired_has_no_status_as_it_has_no_record,
             f459_a_call_admitted_without_the_facts_of_a_status_has_the_status_of_its_record,
+            f470_an_attempt_in_flight_of_a_registration_that_was_deregistered_still_completes_its_call,
+            f471_a_registration_that_was_deregistered_claims_nothing_and_the_queued_call_goes_to_a_live_one,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

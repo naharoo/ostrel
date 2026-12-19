@@ -365,14 +365,15 @@ async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_so
         "defaults:\n  op_policy:\n    attempt_timeout: 20s\n    progress_interval: 6s\ngroups:\n  overrides:\n    - ops: [\"{OP}\"]\n      group: warehouse\n      group_max_in_flight: 4\n"
     ))
     .await?;
-    let layered =
-        ostrel_e2e::descriptors::Contract::of(ostrel_testkit::billing_contract::DESCRIPTOR_SET)?
-            .with_service_defaults("Invoices", |defaults| {
-                defaults.progress_interval = Some("8s".to_owned());
-            })?
-            .with_op_options("Invoices", "Issue", |op| {
-                op.timeout = Some("60s".to_owned());
-            })?;
+    let layered = ostrel_e2e::descriptors::Contract::of(
+        ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET,
+    )?
+    .with_service_defaults("Invoices", |defaults| {
+        defaults.progress_interval = Some("8s".to_owned());
+    })?
+    .with_op_options("Invoices", "Issue", |op| {
+        op.timeout = Some("60s".to_owned());
+    })?;
     rig.push_what_the_warehouse_serves(&layered.descriptor_set)
         .await?;
     let responder = crate::m7_acceptance::warehouse_of(&rig).await?;
@@ -474,16 +475,16 @@ async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_so
 async fn a_broadcast_call_shows_one_branch_per_group_and_a_streaming_call_shows_its_channels()
 -> Test {
     use crate::ui_rig::Rig;
+    use ostrel_contract_fixtures::broadcast_contract::{self, Notices};
+    use ostrel_contract_fixtures::example_contract::{self, FeedClient, pb};
     use ostrel_e2e::raw_client::RawClient;
     use ostrel_e2e::warehouse::Behaviour;
-    use ostrel_testkit::broadcast_contract::{self, Notices};
-    use ostrel_testkit::example_contract::{self, FeedClient, pb};
 
     let rig = Rig::start("").await?;
     rig.push_all(&[
         (
             BILLING_PACKAGE,
-            ostrel_testkit::billing_contract::DESCRIPTOR_SET,
+            ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET,
         ),
         (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),
         (

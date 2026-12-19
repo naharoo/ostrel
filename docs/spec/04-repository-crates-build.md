@@ -56,7 +56,7 @@ ostrel/
 
 Unit tests live next to the code they test, integration tests in each crate's `tests/`, cross-crate tests in `ostrel-e2e` ([`docs/TESTING.md`](../TESTING.md)).
 
-`ostrel-crypto`, `ostrel-testkit` and `ostrel-bench` are [SD] additions to the accepted crate list (L126); `ostrel-config`, `ostrel-e2e` and `xtask` are added by [ADR 0023](../adr/0023-clean-architecture-crate-dependency-rule.md), which also fixes the allowed dependencies between crates. Layer roles and the dependency rule are described in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); the machine-checked rules are in [`docs/architecture/dependency-rules.toml`](../architecture/dependency-rules.toml).
+`ostrel-crypto`, `ostrel-testkit`, `ostrel-contract-fixtures` and `ostrel-bench` are [SD] additions to the accepted crate list (L126); `ostrel-config`, `ostrel-e2e` and `xtask` are added by [ADR 0023](../adr/0023-clean-architecture-crate-dependency-rule.md), which also fixes the allowed dependencies between crates. Layer roles and the dependency rule are described in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); the machine-checked rules are in [`docs/architecture/dependency-rules.toml`](../architecture/dependency-rules.toml).
 
 ## 4.2 Toolchain and dependencies [SD]
 

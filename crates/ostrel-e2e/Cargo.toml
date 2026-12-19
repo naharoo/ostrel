@@ -17,8 +17,8 @@ ostrel-backend = { path = "../ostrel-backend" }
 ostrel-backend-redis = { path = "../ostrel-backend-redis", features = ["test-clock"] }
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
 ostrel-proto = { path = "../ostrel-proto" }
-ostrel-sdk = { path = "../ostrel-sdk" }
-ostrel-testkit = { path = "../ostrel-testkit", features = ["collector", "kms", "oidc"] }
+ostrel-sdk = { path = "../ostrel-sdk", features = ["test-hooks"] }
+ostrel-contract-fixtures = { path = "../ostrel-contract-fixtures" }
 prost = { workspace = true }
 prost-reflect = { workspace = true }
 prost-types = { workspace = true }
@@ -33,6 +33,7 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+ostrel-testkit = { path = "../ostrel-testkit", features = ["collector", "kms", "oidc"] }
 bytes = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
 h2 = { workspace = true }

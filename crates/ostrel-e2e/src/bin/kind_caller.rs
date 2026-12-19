@@ -11,12 +11,13 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ostrel_contract_fixtures::billing_contract::{self, Invoices};
+use ostrel_contract_fixtures::example_contract;
+use ostrel_e2e::persistence::{OnTheClock, until_answered, warm_up_refusal};
 use ostrel_e2e::waiting_billing::waiting_for_a_responder;
 use ostrel_sdk::{
     Attachment, Call, CallTimeout, Client, Completion, Config, Credentials, Endpoint, Interruption,
 };
-use ostrel_testkit::billing_contract::{self, Invoices};
-use ostrel_testkit::example_contract;
 use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};
@@ -24,6 +25,7 @@ use tokio::signal::unix::{SignalKind, signal};
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const SERVED_WITHIN: Duration = Duration::from_secs(120);
 const NODES_WITHIN: Duration = Duration::from_secs(120);
+const PUSH_WITHIN: Duration = Duration::from_secs(120);
 const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(500);
 const CONTROL_REQUEST: Duration = Duration::from_secs(10);
 /// How many clients, each with a connection of its own, the single call is made through: the cluster's Service
@@ -126,8 +128,56 @@ async fn token(args: &Args) -> Result<String, Box<dyn Error>> {
         .ok_or_else(|| format!("the token endpoint answered no access_token: {answer}").into())
 }
 
-async fn control(args: &Args, path: &str, body: Option<Value>) -> Result<Value, Box<dyn Error>> {
-    let token = token(args).await?;
+/// Why a request of the control port failed, and whether a cluster that is coming up gives such a failure.
+#[derive(Debug)]
+struct Refused {
+    outlasted: bool,
+    what: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.what)
+    }
+}
+
+impl Error for Refused {}
+
+impl Refused {
+    /// A failure to send or to read the answer: the cluster not reachable yet, unless the answer was no JSON.
+    fn of_transport(failure: &reqwest::Error) -> Self {
+        let outlasted = match failure.status() {
+            Some(status) => warm_up_refusal(status.as_u16()),
+            None => failure.is_connect() || failure.is_timeout() || failure.is_request(),
+        };
+        Self {
+            outlasted,
+            what: failure.to_string(),
+        }
+    }
+
+    fn of_status(status: reqwest::StatusCode, text: &str) -> Self {
+        Self {
+            outlasted: warm_up_refusal(status.as_u16()),
+            what: format!("the control port answered {status}: {text}"),
+        }
+    }
+
+    fn of_token(failure: &(dyn Error + 'static)) -> Self {
+        match failure.downcast_ref::<reqwest::Error>() {
+            Some(transport) => Self::of_transport(transport),
+            None => Self {
+                outlasted: false,
+                what: failure.to_string(),
+            },
+        }
+    }
+}
+
+async fn control(args: &Args, path: &str, body: Option<Value>) -> Result<Value, Refused> {
+    let token = token(args)
+        .await
+        .map_err(|failure| Refused::of_token(&*failure))?;
     let url = format!("{}/api/v1/{path}", args.control);
     let http = reqwest::Client::new();
     let request = match body {
@@ -138,15 +188,22 @@ async fn control(args: &Args, path: &str, body: Option<Value>) -> Result<Value, 
         .bearer_auth(token)
         .timeout(CONTROL_REQUEST)
         .send()
-        .await?;
+        .await
+        .map_err(|failure| Refused::of_transport(&failure))?;
     let status = answer.status();
-    let text = answer.text().await?;
+    let text = answer
+        .text()
+        .await
+        .map_err(|failure| Refused::of_transport(&failure))?;
     if !status.is_success() {
-        return Err(format!("the control port answered {status}: {text}").into());
+        return Err(Refused::of_status(status, &text));
     }
     Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
 }
 
+/// Pushes each contract, repeating a push the control port refuses. A node refuses a token until it has fetched the
+/// keys of the issuer, which it can only after the Service that reaches the issuer has endpoints, so a refusal is one
+/// more thing the bounded wait outlasts; a repeated push of the same content changes nothing.
 async fn push(args: &Args) -> Result<(), Box<dyn Error>> {
     let billing_descriptor_set = waiting_for_a_responder()?;
     for (package, descriptor_set) in [
@@ -158,7 +215,13 @@ async fn push(args: &Args) -> Result<(), Box<dyn Error>> {
             "descriptor_set": BASE64.encode(descriptor_set),
             "force": false,
         });
-        let pushed = control(args, "contracts:push", Some(body)).await?;
+        let patience = OnTheClock::starting_now(PUSH_WITHIN, BETWEEN_ATTEMPTS);
+        let pushed = until_answered(
+            &patience,
+            |refused: &Refused| refused.outlasted,
+            async || control(args, "contracts:push", Some(body.clone())).await,
+        )
+        .await?;
         say(&format!("pushed {package}: {pushed}"));
     }
     Ok(())

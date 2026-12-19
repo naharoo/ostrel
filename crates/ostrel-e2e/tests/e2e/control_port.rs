@@ -1,6 +1,8 @@
 //! The control port: who may push which contract, what a push that changes nothing does, a removal a
 //! registration blocks, and the revision a running call keeps.
 
+use ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET;
+use ostrel_contract_fixtures::example_contract;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions, ControlAnswer};
 use ostrel_e2e::config_options::{ConfigOptions, ControlPrincipal, ControlRole};
 use ostrel_e2e::descriptors::Contract;
@@ -8,8 +10,6 @@ use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::wait::{GRACE, read_within, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{Deregister, invoke_server_frame, session_client_frame};
-use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
-use ostrel_testkit::example_contract;
 use serde_json::{Value, json};
 
 use crate::session::{Answer, billing_registration, frame, open, register};

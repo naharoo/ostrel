@@ -1,5 +1,5 @@
+use ostrel_contract_fixtures::shipping_contract::pb as shipping;
 use ostrel_sdk::{DeclaredReply, Handled};
-use ostrel_testkit::shipping_contract::pb as shipping;
 
 use super::*;
 

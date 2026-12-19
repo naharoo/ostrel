@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::broadcast_contract::Notices;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, until};
@@ -12,7 +13,6 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
-use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::{
     CALL_TIMEOUT_ON_THE_CLOCK, Responders, branch_record, branches_of, cluster_of_groups_with,

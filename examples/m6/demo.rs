@@ -26,6 +26,8 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract;
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::ADMIN_SUBJECT;
@@ -36,9 +38,7 @@ use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Attachment, Call, CallHandle, CallTimeout, Client, Completion, OutcomeCode};
-use ostrel_testkit::billing_contract;
 use ostrel_testkit::collector::Collector;
-use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 use serde_json::{Value, json};
 

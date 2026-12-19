@@ -8,6 +8,7 @@ use ostrel_backend::Backend;
 use ostrel_config::{ClusterConfig, HttpListenerConfig, ListenerConfig};
 use ostrel_core::admission::authentication::CallerAuthentication;
 use ostrel_core::admission::caller::CallerAuth;
+use ostrel_core::armed_waits::BODY_READ_LABEL;
 use ostrel_core::auth_failures::AuthFailures;
 use ostrel_core::call_revision::{CallRevisions, CallTelling};
 use ostrel_core::call_use_cases::CallUseCases;
@@ -56,7 +57,7 @@ pub(super) fn http_routes(listener: &ListenerConfig, parts: HttpParts<'_>) -> Ro
         max_body_bytes: body_limit(&http, config),
         max_event_streams_per_user: event_streams_per_user(&http),
         body_read_timeout: body_read_timeout(&http),
-        body_read: body_read_wait(clock),
+        body_read: body_read_wait(clock, &BODY_READ_LABEL),
         cors: http
             .cors
             .as_ref()

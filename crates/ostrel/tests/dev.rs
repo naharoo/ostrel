@@ -1104,8 +1104,9 @@ const LINKED_BY_THE_NODE: [&str; 13] = [
 
 /// The crates the binary does not link: the HTTP edge the node does not serve yet, the client SDK, the benchmark harness and the
 /// test crates. They are scanned all the same, except the end-to-end harness and the testkit, which bind on purpose.
-const NOT_LINKED_BY_THE_NODE: [&str; 5] = [
+const NOT_LINKED_BY_THE_NODE: [&str; 6] = [
     "ostrel-bench",
+    "ostrel-contract-fixtures",
     "ostrel-edge-http",
     "ostrel-e2e",
     "ostrel-sdk",

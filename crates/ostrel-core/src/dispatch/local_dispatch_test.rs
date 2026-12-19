@@ -423,6 +423,43 @@ async fn a_call_claimed_in_the_combined_step_counts_as_a_local_dispatch_only() {
 }
 
 #[tokio::test]
+async fn a_call_dispatched_again_by_a_reaper_or_a_retry_timer_is_claimed_for_a_seat_in_the_combined_step_as_a_first_dispatch_is()
+ {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![held_here("eu")]);
+    let mut seat = seated(&fixture, "eu", CREATE, true).await;
+    let metrics = metrics_of();
+
+    let dispatched = locally(&fixture, &seat.seats)
+        .counting_in(&metrics)
+        .redispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched again");
+
+    assert_eq!(dispatched, Dispatched::Claimed { group: named("eu") });
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Running)
+    );
+    let delivery = seat
+        .deliveries
+        .try_recv()
+        .expect("the claimed invocation reached the seat");
+    assert_eq!(delivery.reg_id, seat.reg_id);
+    let exposition = metrics.render();
+    assert_eq!(
+        series(&exposition, "ostrel_dispatch_local_total"),
+        Some(1.0)
+    );
+    assert_eq!(
+        series(&exposition, "ostrel_dispatch_remote_total"),
+        Some(0.0)
+    );
+}
+
+#[tokio::test]
 async fn a_call_queued_for_a_claim_counts_as_a_remote_dispatch_only_whether_or_not_a_seat_was_tried()
  {
     let tried = {

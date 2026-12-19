@@ -244,6 +244,16 @@ impl SessionRegistrations {
         }
     }
 
+    /// Whether the registration's queue watch holds a subscription; false for a registration the Session does not
+    /// hold and for one that has no queue watch.
+    #[must_use]
+    pub fn queue_watch_is_open(&self, reg_id: &RegId) -> bool {
+        self.held
+            .get(reg_id)
+            .and_then(|held| held.queues.as_ref())
+            .is_some_and(QueueWatch::is_open)
+    }
+
     /// The registration a call was queued for, which then claims at once instead of at the poll interval. The
     /// registrations are looked at in turn, starting after the one woken last. It stays pending while no call was
     /// queued. Dropping it loses nothing: a call queued meanwhile is read by the next.

@@ -1,5 +1,6 @@
 //! The frames of the gateway protocol written by hand, which the SDK would never write or never write so.
 
+use ostrel_contract_fixtures::billing_contract::{self, Invoices, pb as billing};
 use ostrel_e2e::raw_client::{RawStream, call_header, hello};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -7,7 +8,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     Register, Result as WireResult, SessionClientFrame, SessionServerFrame, invoke_client_frame,
     invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
 };
-use ostrel_testkit::billing_contract::{self, Invoices, pb as billing};
 use prost::Message as _;
 
 use crate::support::{Test, accepted, cluster_serving_contracts, invoice_of, issue_call};

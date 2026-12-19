@@ -320,8 +320,8 @@ impl Rig {
         self.push_all(&[
             (crate::support::BILLING_PACKAGE, billing),
             (
-                ostrel_testkit::example_contract::PACKAGE,
-                ostrel_testkit::example_contract::DESCRIPTOR_SET,
+                ostrel_contract_fixtures::example_contract::PACKAGE,
+                ostrel_contract_fixtures::example_contract::DESCRIPTOR_SET,
             ),
         ])
         .await
@@ -456,8 +456,10 @@ impl Populated {
     pub(crate) async fn start() -> Result<Self, Failure> {
         use ostrel_e2e::warehouse::Behaviour;
         let rig = Rig::start("").await?;
-        rig.push_what_the_warehouse_serves(ostrel_testkit::billing_contract::DESCRIPTOR_SET)
-            .await?;
+        rig.push_what_the_warehouse_serves(
+            ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET,
+        )
+        .await?;
         let responder = rig.responder("warehouse", false, false).await?;
         let caller = rig.caller().await?;
         let finished = crate::support::accepted(
@@ -486,7 +488,7 @@ impl Populated {
             )
             .await?;
         let second = ostrel_e2e::descriptors::Contract::of(
-            ostrel_testkit::billing_contract::DESCRIPTOR_SET,
+            ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET,
         )?
         .with_rpc("Invoices", "Void")?;
         let pushed = rig.push(PACKAGE, &second.descriptor_set).await?;

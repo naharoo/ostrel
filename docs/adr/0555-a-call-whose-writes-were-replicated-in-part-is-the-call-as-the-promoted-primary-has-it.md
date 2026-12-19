@@ -1,6 +1,6 @@
 # 0555. A call whose writes were replicated in part is the call as the promoted primary has it
 
-- Status: Accepted. Amends [0550](0550-a-call-survives-a-redis-failover-when-every-write-of-it-was-replicated-before-the-primary-was-lost-and-the-failover-scenarios-read-it-after-the-nodes-reach-the-promoted-replica.md)
+- Status: Accepted. Amends [0550](0550-a-call-survives-a-redis-failover-when-every-write-of-it-was-replicated-before-the-primary-was-lost-and-the-failover-scenarios-read-it-after-the-nodes-reach-the-promoted-replica.md). Amended by [0784](0784-the-attempt-a-promoted-replica-still-holds-ends-by-its-lease-as-lost-or-redelivered-and-the-scenario-runs-it.md)
 - Date: 2026-12-16
 
 ## Context

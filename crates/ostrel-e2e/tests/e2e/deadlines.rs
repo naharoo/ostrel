@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract::pb as billing;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
@@ -17,7 +18,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::{Attachment, CallTimeout, Executed, OutcomeCode};
-use ostrel_testkit::billing_contract::pb as billing;
 use prost::Message as _;
 
 use crate::support::{

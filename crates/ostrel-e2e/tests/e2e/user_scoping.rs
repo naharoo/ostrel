@@ -1,12 +1,12 @@
 //! Acceptance clause 3 of milestone M4: two users of one client are counted apart by a quota keyed by
 //! `user.subject`, and deduplicated apart under the default scope.
 
+use ostrel_contract_fixtures::passport_contract::Passports;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_proto::ostrel::gateway::v1::{
     Executed as WireExecuted, Invocation, OutcomeCode as WireCode, session_server_frame,
 };
-use ostrel_testkit::passport_contract::Passports;
 
 use crate::admission::{header_frame, refused};
 use crate::session::{Answer, Session, grant_credits, next_frame, open, register};

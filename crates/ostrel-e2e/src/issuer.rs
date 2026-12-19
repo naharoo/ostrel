@@ -89,13 +89,34 @@ impl Issuer {
         audience: &str,
         lifetime: Duration,
     ) -> Result<String, IssuerError> {
-        let now = now_seconds()?;
+        self.token_for_issued_at(subject, audience, now_seconds()?, lifetime)
+    }
+
+    /// A control token of `subject` issued at `issued_at` (seconds since the epoch): a scenario on a manual clock
+    /// issues at the time its nodes read, never at the host's, which the clock trails by the real time since the
+    /// cluster was made.
+    pub fn token_issued_at(
+        &self,
+        subject: &str,
+        issued_at: u64,
+        lifetime: Duration,
+    ) -> Result<String, IssuerError> {
+        self.token_for_issued_at(subject, CONTROL_AUDIENCE, issued_at, lifetime)
+    }
+
+    fn token_for_issued_at(
+        &self,
+        subject: &str,
+        audience: &str,
+        issued_at: u64,
+        lifetime: Duration,
+    ) -> Result<String, IssuerError> {
         self.mint(&json!({
             "iss": self.issuer(),
             "aud": audience,
             "sub": subject,
-            "iat": now,
-            "exp": now + lifetime.as_secs(),
+            "iat": issued_at,
+            "exp": issued_at + lifetime.as_secs(),
         }))
     }
 

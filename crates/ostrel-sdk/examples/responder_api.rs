@@ -4,11 +4,11 @@
 use std::error::Error;
 use std::time::Duration;
 
-use ostrel_sdk::{Client, Ctx, HandlerError, Incoming, Sender};
-use ostrel_testkit::example_contract::{
+use ostrel_contract_fixtures::example_contract::{
     FeedChatError, FeedHandler, FeedSyncError, FeedWatchError, Quotes, QuotesCreateError,
     QuotesHandler, QuotesPriceError, pb,
 };
+use ostrel_sdk::{Client, Ctx, HandlerError, Incoming, Sender};
 
 struct Prices {
     stock: u32,
