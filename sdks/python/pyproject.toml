@@ -9,7 +9,10 @@ description = "The Python SDK of Ostrel, an RPC gateway."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
-dependencies = []
+dependencies = [
+    "h2>=4.1,<5",
+    "protobuf>=5.28.3,<8",
+]
 
 [project.optional-dependencies]
 testkit = ["testcontainers>=4.9"]
@@ -19,6 +22,7 @@ dev = [
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
     "ruff==0.17.8",
+    "types-protobuf>=5.28",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -26,6 +30,7 @@ packages = ["src/ostrel"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 addopts = ["--strict-markers", "--strict-config", "-ra"]
 xfail_strict = true
 filterwarnings = ["error"]
@@ -33,6 +38,7 @@ filterwarnings = ["error"]
 [tool.coverage.run]
 source = ["ostrel"]
 branch = true
+omit = ["src/ostrel/_wire/*"]
 
 [tool.coverage.report]
 show_missing = true
@@ -45,10 +51,15 @@ files = ["src", "tests"]
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 
+[[tool.mypy.overrides]]
+module = "ostrel._wire.*"
+ignore_errors = true
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+extend-exclude = ["src/ostrel/_wire"]
 
 [tool.ruff.lint]
 select = [
