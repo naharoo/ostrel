@@ -189,6 +189,8 @@ Every port passes all of them. `name`: what it pins.
 - `cancel_by_call_id_is_the_cancel_rpc_with_the_reason`: cancelling a call by its id sends the Cancel rpc with the call id and the reason, and returns the status it answers
 - `cancel_by_key_is_the_cancel_rpc_with_the_key_selector`: cancelling by op and key sends the Cancel rpc with the key selector
 - `cancel_of_a_handle_is_the_cancel_rpc_while_the_stream_stays_open`: cancelling the handle of a running call sends the Cancel rpc and leaves the call stream to carry the outcome
+- `cancel_of_a_stream_request_is_the_cancel_rpc_with_the_reason_and_the_response_ends_cancelled`: cancelling a stream-request by its call id is the Cancel rpc with the reason, and its response reads how the call ended
+- `cancel_of_a_request_stream_is_the_cancel_rpc_with_the_reason_and_the_items_end_cancelled`: cancelling a request-stream by its call id is the Cancel rpc with the reason, the stream goes on to read how the call ended
 - `detach_gives_the_node_five_seconds_to_close_the_stream`: a detach whose stream the node does not close returns once the grace has passed
 - `detach_writes_a_detach_frame_and_ends_when_the_stream_closes`: detaching writes a Detach frame and returns once the node closed the stream
 - `moved_before_accepted_ends_an_unkeyed_call_unavailable`: a Moved before Accepted of a call that is not keyed is not followed by a submission
