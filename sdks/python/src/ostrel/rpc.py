@@ -86,11 +86,15 @@ async def open_call(
 ) -> CallStream:
     """Opens `path`, writes `first`, and returns once the response headers are there.
 
-    The write side stays open. A call that ended with a status before any response is that
-    status, as an `RpcError`.
+    The write side stays open. A call that ended with a status before any message came is that
+    status, as an `RpcError`; a message that came with it is read first.
     """
     stream = await _opened(connection, path, first, metadata, last=False)
-    if stream.status is not None and stream.status.code != RpcCode.OK.value:
+    if (
+        stream.status is not None
+        and stream.status.code != RpcCode.OK.value
+        and not stream.has_unread
+    ):
         raise _of_status(stream.status)
     return stream
 

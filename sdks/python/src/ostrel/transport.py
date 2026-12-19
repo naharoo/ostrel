@@ -173,6 +173,11 @@ class CallStream:
                 return
             await self._signal.wait()
 
+    @property
+    def has_unread(self) -> bool:
+        """Whether a message arrived that no one has read."""
+        return bool(self._inbox)
+
     async def write(self, message: bytes, *, last: bool = False) -> None:
         """Writes one message, ending this side of the call with it when `last`.
 
