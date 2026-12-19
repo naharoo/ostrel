@@ -126,7 +126,7 @@ class _Signal:
     def notify(self) -> None:
         waiters, self._waiters = self._waiters, []
         for waiter in waiters:
-            if not waiter.done():
+            with contextlib.suppress(asyncio.InvalidStateError):
                 waiter.set_result(None)
 
     async def wait(self) -> None:
@@ -196,7 +196,7 @@ class CallStream:
             name, value = str(raw_name), str(raw_value)
             if name == ":status":
                 self._http_status = int(value)
-            elif not name.startswith(":"):
+            else:
                 self._fields[name] = value
 
     def _data(self, data: bytes) -> None:
@@ -282,7 +282,7 @@ class Connection:
         self._window = _Signal()
         self._queued = _Signal()
         self._lost_signal = _Signal()
-        self._task: asyncio.Task[None] | None = None
+        self._task: asyncio.Task[None]
 
     @classmethod
     async def open(
@@ -347,12 +347,7 @@ class Connection:
         if self._queue or not self._has_slot():
             self._queue.append(opening)
             self._queued.notify()
-            try:
-                await opening.opened
-            except asyncio.CancelledError:
-                opening.opened.cancel()
-                self._queued.notify()
-                raise
+            await opening.opened
         else:
             self._start(opening)
         return stream
@@ -374,10 +369,9 @@ class Connection:
                 self._h2.close_connection()
                 self._flush()
             self._lose("the connection was closed here")
-        if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+        self._task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._task
         with contextlib.suppress(OSError):
             await self._writer.wait_closed()
 
@@ -432,8 +426,6 @@ class Connection:
                 raise stream._failure
             if stream.status is not None:
                 return
-            if self._lost is not None:
-                raise StreamBroken(self._lost)
             window = min(
                 self._h2.local_flow_control_window(stream._id),
                 self._h2.max_outbound_frame_size,

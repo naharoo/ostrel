@@ -10,16 +10,19 @@ test decides which.
 from __future__ import annotations
 
 import asyncio
+import functools
 import socket
 from typing import TYPE_CHECKING, cast
 
 import h2.errors
+import h2.events
 import pytest
 
 from ostrel import waits
 from ostrel.timing import Time
 from ostrel.transport import (
     UNAVAILABLE,
+    CallStream,
     ConnectFailed,
     Connection,
     MessageTooLarge,
@@ -674,4 +677,71 @@ async def test_a_connection_the_peer_reset_breaks_its_calls() -> None:
         with pytest.raises(StreamBroken) as raised:
             await stream.read()
         assert not isinstance(raised.value, NeverWritten)
+        await connection.aclose()
+
+
+async def _open_call(peer: ScriptedPeer) -> tuple[Connection, CallStream, PeerConnection]:
+    connection, node = await connect(peer)
+    stream = await connection.open_stream(PATH)
+    await stream.write(b"request")
+    await (await node.request()).message()
+    return connection, stream, node
+
+
+@async_test
+async def test_what_arrives_for_a_call_that_already_ended_changes_nothing() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, stream, _node = await _open_call(peer)
+        stream._fail(StreamBroken("first"))
+        stream._data(framed(b"late"))
+        stream._remote_ended()
+        stream._reset_by_peer(int(h2.errors.ErrorCodes.REFUSED_STREAM))
+        with pytest.raises(StreamBroken, match="first"):
+            await stream.read()
+        assert stream.status is None
+        await connection.aclose()
+
+
+@async_test
+async def test_an_event_for_a_stream_the_connection_no_longer_holds_is_ignored() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, stream, _node = await _open_call(peer)
+        held = connection._streams.pop(1)
+        for kind in (
+            h2.events.ResponseReceived,
+            h2.events.TrailersReceived,
+            functools.partial(h2.events.DataReceived, flow_controlled_length=0, data=b""),
+            h2.events.StreamEnded,
+            h2.events.StreamReset,
+        ):
+            connection._on_event(kind(stream_id=1))
+        connection._streams[1] = held
+        assert not stream._finished()
+
+
+@async_test
+async def test_calls_waiting_for_slots_start_one_by_one_as_slots_free() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        node.advertise_max_concurrent_streams(1)
+        first = await connection.open_stream(PATH)
+        await first.write(b"first", last=True)
+        seen = await node.request()
+        await seen.message()
+        seen.send(b"settings came before this")
+        assert await first.read() == b"settings came before this"
+        second = asyncio.ensure_future(connection.open_stream(PATH))
+        await connection.until_queued(1)
+        third = asyncio.ensure_future(connection.open_stream(PATH))
+        await connection.until_queued(2)
+        seen.finish(0)
+        assert await first.read() is None
+        second_stream = await bounded("the second call to open", second)
+        assert not third.done()
+        await second_stream.write(b"second", last=True)
+        again = await node.request()
+        assert await again.message() == b"second"
+        again.finish(0)
+        assert await second_stream.read() is None
+        await bounded("the third call to open", third)
         await connection.aclose()
