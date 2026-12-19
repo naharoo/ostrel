@@ -34,7 +34,7 @@ import javax.net.ssl.SSLException;
  * every rpc, and each is traced so that what its stream showed can tell a request never written.
  */
 @SuppressWarnings("FutureReturnValueIgnored")
-final class GrpcRpcs implements AutoCloseable {
+final class GrpcRpcs implements Rpcs, AutoCloseable {
   private static final Metadata.Key<String> AUTHORIZATION =
       Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER);
   private static final Metadata.Key<String> SDK =
@@ -86,7 +86,8 @@ final class GrpcRpcs implements AutoCloseable {
   }
 
   /** Opens the {@code Invoke} stream of a call with its header. */
-  Asking<Conversation> invoke(
+  @Override
+  public Asking<Conversation> invoke(
       CallHeader header, AccessToken token, Following following, Link link) {
     ConnectionPool.Lease lease = link == Link.FRESH ? pool.fresh() : pool.shared();
     return stream(
@@ -110,7 +111,8 @@ final class GrpcRpcs implements AutoCloseable {
   }
 
   /** Opens the {@code Attach} stream of a call with its header. */
-  Asking<Conversation> attach(AttachHeader header, AccessToken token, Following following) {
+  @Override
+  public Asking<Conversation> attach(AttachHeader header, AccessToken token, Following following) {
     ConnectionPool.Lease lease = pool.shared();
     return stream(
         GatewayGrpc.getAttachMethod(),
@@ -145,7 +147,8 @@ final class GrpcRpcs implements AutoCloseable {
   }
 
   /** Asks that the call the request selects stop. */
-  Asking<CallStatus> cancel(CancelRequest request, AccessToken token) {
+  @Override
+  public Asking<CallStatus> cancel(CancelRequest request, AccessToken token) {
     return unary(
         GatewayGrpc.getCancelMethod(),
         request,
@@ -156,7 +159,8 @@ final class GrpcRpcs implements AutoCloseable {
   }
 
   /** Reads where the call the request names stands. */
-  Asking<CallStatus> callStatus(GetCallRequest request, AccessToken token) {
+  @Override
+  public Asking<CallStatus> callStatus(GetCallRequest request, AccessToken token) {
     return unary(
         GatewayGrpc.getGetCallMethod(),
         request,
@@ -166,7 +170,8 @@ final class GrpcRpcs implements AutoCloseable {
   }
 
   /** Gives up the shared connection if it is the one that failed. */
-  void abandon(Optional<Generation> failed) {
+  @Override
+  public void abandon(Optional<Generation> failed) {
     pool.abandon(failed);
   }
 
@@ -198,6 +203,11 @@ final class GrpcRpcs implements AutoCloseable {
             .channel()
             .newCall(method, CallOptions.DEFAULT.withStreamTracerFactory(facts.factory()));
     inbound.startedOn(call);
+    answer.whenComplete((value, failure) -> {
+      if (answer.isCancelled()) {
+        call.cancel("the caller stopped waiting for an answer", null);
+      }
+    });
     call.start(inbound, metadata.get());
     call.sendMessage(first);
     inbound

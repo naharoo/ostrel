@@ -51,7 +51,8 @@ class GatewayTest {
   }
 
   private static Asking<Conversation> opened(long generation) {
-    return ScriptedRpcs.answered(ScriptedConversation.open().conversation(), generation);
+    return ScriptedRpcs.answered(
+        ScriptedConversation.open().conversation(new Generation(generation)), generation);
   }
 
   private RpcFailed invokeFails(CallHeader header) {
