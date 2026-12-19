@@ -463,6 +463,24 @@ async fn what_a_client_ends_after_the_node_is_closing_is_not_recorded() {
 }
 
 #[tokio::test]
+async fn a_half_close_that_arrived_before_the_node_finished_the_stream_is_teardown_not_unread() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", true).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    assert_eq!(
+        within("the message", exchange.next()).await,
+        Incoming::Message(Bytes::from_static(b"hello"))
+    );
+    within("the half-close to arrive", exchange.until_unread(1)).await;
+    assert_eq!(exchange.unread(), vec![Incoming::HalfClose]);
+
+    exchange.last_frame_sent();
+
+    assert_eq!(exchange.unread(), Vec::new());
+}
+
+#[tokio::test]
 async fn a_frame_that_arrived_is_still_there_once_its_connection_is_gone_and_the_node_is_quiet() {
     let (node, mut client) = node_and_client().await;
     let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();

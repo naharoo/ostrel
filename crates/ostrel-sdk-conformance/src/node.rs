@@ -166,9 +166,17 @@ impl Exchange {
         &self.headers
     }
 
-    /// What the client sent that nobody read yet.
+    /// What the client sent that nobody read yet. Once the node ended the stream, an end the client wrote is its
+    /// teardown whether it arrived before or after the node's last frame, so it is not unread.
     pub fn unread(&self) -> Vec<Incoming> {
-        locked(&self.inbox).iter().cloned().collect()
+        let finished = *locked(&self.finished);
+        locked(&self.inbox)
+            .iter()
+            .filter(|incoming| {
+                !(finished && matches!(incoming, Incoming::Reset(_) | Incoming::HalfClose))
+            })
+            .cloned()
+            .collect()
     }
 
     fn push(&self, incoming: Incoming) {
