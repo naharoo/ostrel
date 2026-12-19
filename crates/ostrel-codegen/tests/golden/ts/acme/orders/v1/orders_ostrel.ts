@@ -664,13 +664,13 @@ export class OrdersClient {
 }
 
 export interface OrdersHandler {
-  create(ctx: sdk.Ctx, request: pb0.CreateOrderRequest): Promise<pb0.CreateOrderResponse>;
-  amend(ctx: sdk.Ctx, request: pb0.CreateOrderRequest): Promise<pb0.CreateOrderResponse>;
-  restock(ctx: sdk.Ctx, request: pb0.CreateOrderRequest): Promise<pb0.CreateOrderResponse>;
-  cancel(ctx: sdk.Ctx, request: pb0.CancelOrderRequest): Promise<pb0.Acknowledgement>;
-  reserve(ctx: sdk.Ctx, request: pb0.ReserveRequest): Promise<pb0.Acknowledgement>;
-  track(ctx: sdk.Ctx, request: pb0.TrackRequest): Promise<pb0.Acknowledgement>;
-  move(ctx: sdk.Ctx, request: pb0.CancelOrderRequest): Promise<pb0.Acknowledgement>;
+  create(ctx: sdk.Ctx, request: pb0.CreateOrderRequest): Promise<pb0.CreateOrderResponse | sdk.Declared<OrdersCreateError>>;
+  amend(ctx: sdk.Ctx, request: pb0.CreateOrderRequest): Promise<pb0.CreateOrderResponse | sdk.Declared<OrdersAmendError>>;
+  restock(ctx: sdk.Ctx, request: pb0.CreateOrderRequest): Promise<pb0.CreateOrderResponse | sdk.Declared<OrdersRestockError>>;
+  cancel(ctx: sdk.Ctx, request: pb0.CancelOrderRequest): Promise<pb0.Acknowledgement | sdk.Declared<OrdersCancelError>>;
+  reserve(ctx: sdk.Ctx, request: pb0.ReserveRequest): Promise<pb0.Acknowledgement | sdk.Declared<OrdersReserveError>>;
+  track(ctx: sdk.Ctx, request: pb0.TrackRequest): Promise<pb0.Acknowledgement | sdk.Declared<OrdersTrackError>>;
+  move(ctx: sdk.Ctx, request: pb0.CancelOrderRequest): Promise<pb0.Acknowledgement | sdk.Declared<OrdersMoveError>>;
 }
 
 export function ordersHandlers(handler: OrdersHandler): sdk.Handlers {
@@ -817,8 +817,8 @@ export class QuotesClient {
 }
 
 export interface QuotesHandler {
-  create(ctx: sdk.Ctx, request: pb0.Quote): Promise<pb0.QuoteResponse>;
-  price(ctx: sdk.Ctx, request: pb0.Quote_Line): Promise<pb0.QuoteResponse>;
+  create(ctx: sdk.Ctx, request: pb0.Quote): Promise<pb0.QuoteResponse | sdk.Declared<QuotesCreateError>>;
+  price(ctx: sdk.Ctx, request: pb0.Quote_Line): Promise<pb0.QuoteResponse | sdk.Declared<QuotesPriceError>>;
 }
 
 export function quotesHandlers(handler: QuotesHandler): sdk.Handlers {
@@ -1068,11 +1068,11 @@ export class LedgerClient {
 }
 
 export interface LedgerHandler {
-  post(ctx: sdk.Ctx, request: pb0.Total): Promise<pb0.Total>;
-  note(ctx: sdk.Ctx, request: pb0.Total): Promise<pb0.Total>;
-  count(ctx: sdk.Ctx, request: pb0.Tally): Promise<pb0.Total>;
-  settle(ctx: sdk.Ctx, request: pb0.Receipt): Promise<pb0.Total>;
-  close(ctx: sdk.Ctx, request: pb0.Batch): Promise<pb0.Total>;
+  post(ctx: sdk.Ctx, request: pb0.Total): Promise<pb0.Total | sdk.Declared<LedgerPostError>>;
+  note(ctx: sdk.Ctx, request: pb0.Total): Promise<pb0.Total | sdk.Declared<LedgerNoteError>>;
+  count(ctx: sdk.Ctx, request: pb0.Tally): Promise<pb0.Total | sdk.Declared<LedgerCountError>>;
+  settle(ctx: sdk.Ctx, request: pb0.Receipt): Promise<pb0.Total | sdk.Declared<LedgerSettleError>>;
+  close(ctx: sdk.Ctx, request: pb0.Batch): Promise<pb0.Total | sdk.Declared<LedgerCloseError>>;
 }
 
 export function ledgerHandlers(handler: LedgerHandler): sdk.Handlers {
@@ -1157,8 +1157,8 @@ export class NoticesClient {
 }
 
 export interface NoticesHandler {
-  announce(ctx: sdk.Ctx, request: pb0.Total): Promise<pb0.Total>;
-  confirm(ctx: sdk.Ctx, request: pb0.Total): Promise<pb0.Total>;
+  announce(ctx: sdk.Ctx, request: pb0.Total): Promise<pb0.Total | sdk.Declared<NoticesAnnounceError>>;
+  confirm(ctx: sdk.Ctx, request: pb0.Total): Promise<pb0.Total | sdk.Declared<NoticesConfirmError>>;
 }
 
 export function noticesHandlers(handler: NoticesHandler): sdk.Handlers {
@@ -1270,9 +1270,9 @@ export class FeedClient {
 }
 
 export interface FeedHandler {
-  watch(ctx: sdk.Ctx, request: pb0.CancelOrderRequest, out: sdk.Sender<pb0.OrderEvent>): Promise<void>;
-  sync(ctx: sdk.Ctx, items: sdk.Incoming<pb0.OrderEvent>): Promise<pb0.Digest>;
-  chat(ctx: sdk.Ctx, items: sdk.Incoming<pb0.OrderEvent>, out: sdk.Sender<pb0.OrderEvent>): Promise<void>;
+  watch(ctx: sdk.Ctx, request: pb0.CancelOrderRequest, out: sdk.Sender<pb0.OrderEvent>): Promise<void | sdk.Declared<FeedWatchError>>;
+  sync(ctx: sdk.Ctx, items: sdk.Incoming<pb0.OrderEvent>): Promise<pb0.Digest | sdk.Declared<FeedSyncError>>;
+  chat(ctx: sdk.Ctx, items: sdk.Incoming<pb0.OrderEvent>, out: sdk.Sender<pb0.OrderEvent>): Promise<void | sdk.Declared<FeedChatError>>;
 }
 
 export function feedHandlers(handler: FeedHandler): sdk.Handlers {

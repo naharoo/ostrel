@@ -687,18 +687,19 @@ fn handler(service: &Service, messages: &Messages, source: &mut Source) {
                 let request = messages.type_of(op.request_type());
                 let response = messages.type_of(op.response_type());
                 let name = names::method_name(op.method());
+                let declared = format!("sdk.Declared<{}>", error_of(service, op));
                 source.line(match op.shape() {
                     Shape::Unary | Shape::Broadcast => format!(
-                        "{name}(ctx: sdk.Ctx, request: {request}): Promise<{response}>;"
+                        "{name}(ctx: sdk.Ctx, request: {request}): Promise<{response} | {declared}>;"
                     ),
                     Shape::RequestStream => format!(
-                        "{name}(ctx: sdk.Ctx, request: {request}, out: sdk.Sender<{response}>): Promise<void>;"
+                        "{name}(ctx: sdk.Ctx, request: {request}, out: sdk.Sender<{response}>): Promise<void | {declared}>;"
                     ),
                     Shape::StreamRequest => format!(
-                        "{name}(ctx: sdk.Ctx, items: sdk.Incoming<{request}>): Promise<{response}>;"
+                        "{name}(ctx: sdk.Ctx, items: sdk.Incoming<{request}>): Promise<{response} | {declared}>;"
                     ),
                     Shape::Channel => format!(
-                        "{name}(ctx: sdk.Ctx, items: sdk.Incoming<{request}>, out: sdk.Sender<{response}>): Promise<void>;"
+                        "{name}(ctx: sdk.Ctx, items: sdk.Incoming<{request}>, out: sdk.Sender<{response}>): Promise<void | {declared}>;"
                     ),
                 });
             }
