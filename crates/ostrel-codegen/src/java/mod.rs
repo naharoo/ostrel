@@ -76,12 +76,12 @@ pub fn generate(
         .services()
         .iter()
         .map(|service| {
-            GeneratedFile::new(
+            Ok(GeneratedFile::new(
                 file_name(&package, &names::type_name(service.name())),
-                service_source(contract, &package, service),
-            )
+                service_source(contract, &package, service)?,
+            ))
         })
-        .collect();
+        .collect::<Result<_, NameError>>()?;
     files.push(GeneratedFile::new(
         file_name(&package, &names::descriptor_class_name(contract)),
         descriptor_source(contract, &package),
@@ -158,7 +158,16 @@ fn check_service(contract: &Contract, service: &Service) -> Result<(), NameError
     for op in service.ops() {
         handler.claim(names::method_name(op.method()), &op.id().to_string())?;
     }
+    let own_class = names::type_name(service.name());
+    if SERVICE_MEMBERS.contains(&own_class.as_str()) {
+        return Err(NameError::Reserved {
+            language: Language::Java,
+            name: own_class,
+            element: qualified(contract, service),
+        });
+    }
     let mut types = Scope::new(Language::Java, JAVA, &SDK_TYPES);
+    types.claim(own_class, &qualified(contract, service))?;
     for member in SERVICE_MEMBERS {
         types.claim(member, &qualified(contract, service))?;
     }
@@ -243,7 +252,11 @@ fn header(contract: &Contract) -> [String; 2] {
     ]
 }
 
-fn service_source(contract: &Contract, package: &str, service: &Service) -> String {
+fn service_source(
+    contract: &Contract,
+    package: &str,
+    service: &Service,
+) -> Result<String, NameError> {
     let mut body = Source::new("    ");
     let class = names::type_name(service.name());
     let descriptor = names::descriptor_class_name(contract);
@@ -273,6 +286,7 @@ fn service_source(contract: &Contract, package: &str, service: &Service) -> Stri
         ops(contract, service, &class, &descriptor, body);
     });
     let body = body.finish();
+    check_packages_are_not_hidden(contract, service, &body)?;
     let mut source = Source::new("    ");
     for line in header(contract) {
         source.line(line);
@@ -285,7 +299,85 @@ fn service_source(contract: &Contract, package: &str, service: &Service) -> Stri
     source.blank();
     let mut text = source.finish();
     text.push_str(&body);
-    text
+    Ok(text)
+}
+
+/// The qualifiers of the JDK classes a stub names in full.
+const JDK_QUALIFIERS: [&str; 2] = ["java.util.concurrent.", "java.util."];
+
+/// Refuses a message whose package starts with a name the stub declares as a field, a parameter or a type:
+/// in an expression, such a name stands for the declaration and not for the package.
+fn check_packages_are_not_hidden(
+    contract: &Contract,
+    service: &Service,
+    body: &str,
+) -> Result<(), NameError> {
+    let messages: Vec<&MessageType> = service
+        .ops()
+        .iter()
+        .flat_map(|op| {
+            [op.request_type(), op.response_type()]
+                .into_iter()
+                .chain(op.declared_errors())
+        })
+        .collect();
+    let mut qualifiers: Vec<String> = messages
+        .iter()
+        .map(|message| class_of(contract, message))
+        .collect();
+    qualifiers.sort_by_key(|qualifier| std::cmp::Reverse(qualifier.len()));
+    let mut rest = code_of(body);
+    for qualifier in JDK_QUALIFIERS
+        .iter()
+        .copied()
+        .chain(qualifiers.iter().map(String::as_str))
+    {
+        rest = rest.replace(qualifier, "");
+    }
+    let names: Vec<&str> = rest
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .collect();
+    for message in messages {
+        let class = class_of(contract, message);
+        let first = class.split('.').next().unwrap_or_default();
+        if names.contains(&first) {
+            return Err(NameError::Obscured {
+                language: Language::Java,
+                name: first.to_owned(),
+                element: message.full_name().to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The lines of a body without its string literals and its comments, which hold no name of the code.
+fn code_of(body: &str) -> String {
+    let mut code = String::new();
+    for line in body.lines() {
+        let mut characters = line.chars().peekable();
+        let mut in_string = false;
+        while let Some(character) = characters.next() {
+            match (in_string, character) {
+                (true, '"') => in_string = false,
+                (true, _) => {}
+                (false, '"') => in_string = true,
+                (false, '/') if characters.peek() == Some(&'/') => break,
+                (false, '/') if characters.peek() == Some(&'*') => {
+                    let mut previous = ' ';
+                    for inner in characters.by_ref() {
+                        if previous == '*' && inner == '/' {
+                            break;
+                        }
+                        previous = inner;
+                    }
+                }
+                (false, _) => code.push(character),
+            }
+        }
+        code.push('\n');
+    }
+    code
 }
 
 /// The runtime types a body names, in alphabetical order.
