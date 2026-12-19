@@ -11,9 +11,9 @@ impl InvoicesHandler for Biller {
     fn issue(
         &self,
         _ctx: Ctx,
-        request: pb::IssueRequest,
-    ) -> impl Future<Output = Result<pb::Invoice, HandlerError<InvoicesIssueError>>> + Send {
-        std::future::ready(Ok(pb::Invoice {
+        request: IssueRequest,
+    ) -> impl Future<Output = Result<Invoice, HandlerError<InvoicesIssueError>>> + Send {
+        std::future::ready(Ok(Invoice {
             number: request.order_id,
         }))
     }
@@ -133,4 +133,12 @@ fn two_generated_handler_traits_of_two_packages_are_declared_on_one_serve() {
     let declared: fn(&Client, Pricing, Biller) -> Result<Serve, HandlersError> = serving_both;
 
     let _ = declared;
+}
+
+#[test]
+fn the_client_the_hook_wrote_makes_the_call_of_its_op_from_a_message_of_its_own_module() {
+    let issued: fn(&Client, IssueRequest) -> InvoicesIssueCall =
+        |client, request| InvoicesClient::new(client).issue(request);
+
+    let _ = issued;
 }

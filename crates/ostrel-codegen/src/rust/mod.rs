@@ -2411,12 +2411,18 @@ fn variant_of_name(full_name: &str) -> String {
     names::upper_camel(full_name.rsplit('.').next().unwrap_or(full_name))
 }
 
-/// The Rust path of a message type, through the modules `prost-build` nests it in.
+/// The Rust path of a message type, through the modules `prost-build` nests it in. In the module the
+/// messages are in, a path starts at the first of them.
 fn type_path(messages: &MessagesPath, message: &MessageType) -> String {
-    let mut path = messages.as_str().to_owned();
+    let mut path = String::new();
+    if !messages.is_this_module() {
+        path.push_str(messages.as_str());
+    }
     let innermost = message.nesting().len();
     for (position, part) in message.nesting().iter().enumerate() {
-        path.push_str("::");
+        if !path.is_empty() {
+            path.push_str("::");
+        }
         if position + 1 == innermost {
             path.push_str(&names::upper_camel(part));
         } else {

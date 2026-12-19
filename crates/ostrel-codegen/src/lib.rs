@@ -17,6 +17,7 @@ pub mod plugin;
 pub mod python;
 pub mod request;
 pub mod rust;
+#[cfg(feature = "prost-build")]
 pub mod service_generator;
 mod source;
 pub mod ts;
