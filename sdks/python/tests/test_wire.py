@@ -3,19 +3,34 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 from pathlib import Path
+
+import pytest
 
 from ostrel.gateway.v1 import gateway_pb2
 
 PROJECT = Path(__file__).resolve().parents[1]
-PROTO = PROJECT.parents[1] / "proto" / "ostrel" / "gateway" / "v1" / "gateway.proto"
+PROTOS = PROJECT.parents[1] / "proto"
 
 
-def test_the_wire_module_was_generated_from_the_proto_the_repository_holds() -> None:
-    recorded = (PROJECT / "wire.sha256").read_text(encoding="utf-8").strip()
-    assert hashlib.sha256(PROTO.read_bytes()).hexdigest() == recorded, (
-        "gateway.proto changed: run scripts/generate-wire.sh with protoc 28.3 and commit the result"
+def recorded() -> dict[str, str]:
+    lines = (PROJECT / "wire.sha256").read_text(encoding="utf-8").splitlines()
+    return {path: digest for digest, path in (line.split("  ", 1) for line in lines)}
+
+
+@pytest.mark.parametrize("proto", ["ostrel/gateway/v1/gateway.proto", "ostrel/options.proto"])
+def test_the_wire_modules_were_generated_from_the_protos_the_repository_holds(proto: str) -> None:
+    digest = hashlib.sha256((PROTOS / proto).read_bytes()).hexdigest()
+    assert recorded()[proto] == digest, (
+        f"{proto} changed: run scripts/generate-wire.sh with protoc 28.3 and commit the result"
     )
+
+
+def test_the_options_every_contract_imports_are_shipped_with_the_runtime() -> None:
+    options = importlib.import_module("ostrel.options_pb2")
+    assert options.DESCRIPTOR.name == "ostrel/options.proto"
+    assert options.DESCRIPTOR.package == "ostrel"
 
 
 def test_a_hello_survives_the_wire() -> None:
