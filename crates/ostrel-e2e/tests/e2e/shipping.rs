@@ -1,7 +1,7 @@
 //! The ops of the shipping contract, which set no idempotency key and so never meet a duplicate.
 
+use ostrel_contract_fixtures::shipping_contract::{Shipments, ShipmentsClient, pb};
 use ostrel_e2e::warehouse::label_number;
-use ostrel_testkit::shipping_contract::{Shipments, ShipmentsClient, pb};
 
 use crate::support::{Test, cluster_serving_shipping};
 use ostrel_e2e::wait::GRACE;

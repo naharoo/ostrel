@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
+use ostrel_core::local_seats::LocalDelivery;
 use ostrel_core::responders::{
-    AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
+    AttemptState, LocalBooking, RegisterError, RegisterRefused, Registered, RegistrationError,
     RegistrationRequest, Reopened, ResultAck, Unauthenticated,
 };
 use ostrel_core::stop_notices::StopInbox;
@@ -46,7 +47,7 @@ pub(crate) async fn converse(
     sink: &FrameSink<wire::SessionServerFrame>,
 ) {
     let Opened {
-        session,
+        mut session,
         sdk,
         registrations,
         gone,
@@ -54,6 +55,11 @@ pub(crate) async fn converse(
         open: _counted_until_the_session_ends,
     } = opened;
     let session_id = session.instance.session_id.to_string();
+    for (_reg_ref, rebound) in &registrations {
+        if let Ok(registered) = rebound {
+            session.seating.enrol(registered, &session.registrations);
+        }
+    }
     let opening = std::iter::once(welcome(
         &session.instance,
         service.node_id,
@@ -70,6 +76,7 @@ pub(crate) async fn converse(
     match write(sink, opening, session).await {
         Step::Go(session) => {
             let mut flight = Flight::default();
+            let session = *session;
             exchange(service, &mut flight, session, drain_ack, frames, sink).await;
             interrupt_streams_left(service, flight.streams_left()).await;
         }
@@ -101,9 +108,15 @@ fn answer(
 
 /// What one step of a Session left to do.
 enum Step {
-    Go(Session),
+    Go(Box<Session>),
     /// The Session is over; its stream carries nothing more.
     Over,
+}
+
+impl Step {
+    fn go(session: Session) -> Self {
+        Self::Go(Box::new(session))
+    }
 }
 
 /// Writes the frames one step of the Session produced. A responder that stopped reading its stream needs no
@@ -118,7 +131,44 @@ async fn write(
             return Step::Over;
         }
     }
-    Step::Go(session)
+    Step::go(session)
+}
+
+/// Books an invocation the node claimed for a registration of this Session, and starts opening it, unless the
+/// registration it was claimed for was taken again and the new one has no credit for it.
+fn begin_local(
+    service: &GatewayService,
+    session: &mut Session,
+    flight: &mut Flight,
+    delivery: LocalDelivery,
+) {
+    let LocalDelivery {
+        reg_id,
+        invocation,
+        spent_from,
+    } = delivery;
+    let booked = session.registrations.delivered_locally(
+        &reg_id,
+        invocation.attempt_ref.clone(),
+        &spent_from,
+    );
+    if booked == LocalBooking::Uncredited {
+        tracing::warn!(
+            %reg_id,
+            call_id = %invocation.attempt_ref.call_id,
+            "an invocation claimed for a registration that was given up and taken again has no credit of the new one; its lease ends the attempt"
+        );
+        return;
+    }
+    flight.begin_opening(service, reg_id, invocation);
+}
+
+/// Keeps the seats of the registrations this Session still holds, and none once it may claim no more.
+fn keep_seats(session: &mut Session, stance: &Stance) {
+    session.seating.retain_held(&session.registrations);
+    if stance.draining || stance.claims() != Claims::Any {
+        session.seating.withdraw_all();
+    }
 }
 
 /// Ready at once for the registration that has a claim to go on with, and never otherwise.
@@ -142,6 +192,9 @@ enum Woke {
     Drained,
     ClaimDue,
     Queued(RegId),
+    /// The node claimed an invocation for a registration of this Session in the step of its dispatch, or, with
+    /// none, every invocation it claimed was read and its slots are given back.
+    Local(Option<Box<LocalDelivery>>),
     /// A registration whose last turn made as many claims as a turn may and has more to go on from.
     Continuing(RegId),
     /// A subscription the Session asked for came back, or the task that was to bring it failed and the answer
@@ -182,10 +235,8 @@ async fn exchange(
     let mut stance = Stance::new();
     loop {
         stance.note_expiry(service, &session);
-        if std::mem::take(&mut stance.registered_meanwhile)
-            && !stance.draining
-            && stance.ending.is_none()
-        {
+        keep_seats(&mut session, &stance);
+        if stance.take_reopening_due() {
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
         stance.send_away_once_streamless(flight);
@@ -196,13 +247,14 @@ async fn exchange(
         {
             return;
         }
-        if stance.ending.is_some() && flight.is_idle() {
+        if stance.ending.is_some() && flight.is_idle() && session.seating.is_quiet() {
             return stance.conclude(sink).await;
         }
         let continuing = continuing_of(&session, flight, stance.claims() == Claims::Any);
         let woke = tokio::select! {
             biased;
             Some(event) = flight.next_event() => Woke::Flight(event),
+            delivery = session.seating.next_wake(stance.awaits_slots()) => Woke::Local(delivery.map(Box::new)),
             () = drain.drained(), if stance.ending.is_none() && stance.node == NodeState::Serving => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
@@ -218,9 +270,13 @@ async fn exchange(
         let step = match woke {
             Woke::Drained => {
                 stance.node = NodeState::Draining;
-                Step::Go(session)
+                Step::go(session)
             }
             Woke::Flight(event) => flight_event(service, session, flight, event, sink).await,
+            Woke::Local(Some(delivery)) => {
+                begin_local(service, &mut session, flight, *delivery);
+                Step::go(session)
+            }
             Woke::Stopped(attempt) => stopped(service, session, attempt, flight, true, sink).await,
             Woke::ClaimDue => {
                 due(
@@ -231,21 +287,21 @@ async fn exchange(
                     &mut reopens,
                     &mut reopening,
                 );
-                Step::Go(session)
+                Step::go(session)
             }
-            Woke::Reopened(None) => Step::Go(session),
+            Woke::Local(None) | Woke::Reopened(None) => Step::go(session),
             Woke::Reopened(Some((reg_id, outcome))) => {
                 let open = session.registrations.watch_reopened(&reg_id, outcome);
                 flight.want_if(open && !stance.draining, reg_id);
-                Step::Go(session)
+                Step::go(session)
             }
             Woke::Queued(reg_id) | Woke::Continuing(reg_id) => {
                 flight.want_if(!stance.draining, reg_id);
-                Step::Go(session)
+                Step::go(session)
             }
             Woke::Asked(None) => {
                 stance.ending.get_or_insert(Ending::HalfClosed);
-                Step::Go(session)
+                Step::go(session)
             }
             Woke::Asked(Some(Err(status))) => {
                 return tracing::debug!(%status, "the stream of a responder's session broke");
@@ -264,7 +320,7 @@ async fn exchange(
             }
         };
         match step {
-            Step::Go(next) => session = next,
+            Step::Go(next) => session = *next,
             Step::Over => return,
         }
     }
@@ -298,10 +354,12 @@ fn continuing_of(session: &Session, flight: &Flight, may_claim: bool) -> Option<
         .find(|reg_id| !flight.is_claiming(reg_id))
 }
 
-/// Whether the Session holds no claim whose answer is unknown and has no step in flight or waiting: what
-/// `Drained` promises.
+/// Whether the Session holds no claim whose answer is unknown, has no step in flight or waiting, and has no
+/// invocation the node claimed for it still on its way: what `Drained` promises.
 fn is_settled(session: &Session, flight: &Flight) -> bool {
-    flight.is_idle() && session.registrations.unanswered_claims().is_empty()
+    flight.is_idle()
+        && session.registrations.unanswered_claims().is_empty()
+        && session.seating.is_quiet()
 }
 
 /// What a claim tick asks: to ask for the subscriptions that are closed, and to claim for every registration, or
@@ -360,6 +418,12 @@ impl Stance {
         }
     }
 
+    /// Whether what registered since the last turn is yet to be asked for its subscriptions, which a Session that is
+    /// draining or ending does not do. Says so once.
+    fn take_reopening_due(&mut self) -> bool {
+        std::mem::take(&mut self.registered_meanwhile) && !self.draining && self.ending.is_none()
+    }
+
     /// A token that ran out ends the Session once what is in flight is written.
     fn note_expiry(&mut self, service: &GatewayService, session: &Session) {
         if self.ending.is_none()
@@ -375,6 +439,11 @@ impl Stance {
         if self.node == NodeState::Draining && !flight.holds_a_stream() {
             self.ending.get_or_insert(Ending::GoAway);
         }
+    }
+
+    /// Whether the Session waits for the invocations the node claimed for it to be read: it owes `Drained` or ends.
+    fn awaits_slots(&self) -> bool {
+        self.drained_owed || self.ending.is_some()
     }
 
     fn claims(&self) -> Claims {
@@ -434,7 +503,7 @@ async fn answer_frame(
             stance.drained_owed |= drain_ack && !stance.draining;
             stance.draining = true;
             session.registrations.stop_credits();
-            Step::Go(session)
+            Step::go(session)
         }
         Ok(Asked::Register { .. }) if stance.draining => {
             sink.fail(ProtocolViolation::RegisterAfterDrain.status())
@@ -446,8 +515,9 @@ async fn answer_frame(
             register(service, session, reg_ref, request, sink).await
         }
         Ok(Asked::Deregister(reg_id)) => {
+            session.seating.give_up(&reg_id);
             let session = match settle_claim_of(service, session, flight, &reg_id, sink).await {
-                Step::Go(session) => session,
+                Step::Go(session) => *session,
                 Step::Over => return Step::Over,
             };
             flight.forget(&reg_id);
@@ -455,15 +525,15 @@ async fn answer_frame(
         }
         Ok(Asked::Grant { reg_id, credits }) => {
             grant(&mut session, flight, reg_id, credits);
-            Step::Go(session)
+            Step::go(session)
         }
         Ok(Asked::Heartbeat(attempts)) => {
             flight.park_heartbeat(attempts);
-            Step::Go(session)
+            Step::go(session)
         }
         Ok(Asked::Reported { attempt, result }) => {
             flight.park_report(attempt, result);
-            Step::Go(session)
+            Step::go(session)
         }
         Ok(Asked::ReAuth(token)) => reauth(service, session, token, stance, sink).await,
         Ok(Asked::StreamItem {
@@ -471,11 +541,11 @@ async fn answer_frame(
             seq,
             payload,
         }) => match flight.park_stream_item(attempt.clone(), seq, payload) {
-            Ok(None) => Step::Go(session),
+            Ok(None) => Step::go(session),
             Ok(Some(outcome)) => {
                 let span = flight.log_context(&attempt).span();
                 end_stream_violating(service, span, &attempt, outcome).await;
-                Step::Go(session)
+                Step::go(session)
             }
             Err(violation) => {
                 sink.fail(violation.status()).await;
@@ -521,7 +591,7 @@ async fn parked(
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
     match parked {
-        Ok(()) => Step::Go(session),
+        Ok(()) => Step::go(session),
         Err(violation) => {
             sink.fail(violation.status()).await;
             Step::Over
@@ -550,11 +620,11 @@ async fn settle_claim_of(
             break;
         };
         match book(service, session, flight, ended, sink).await {
-            Step::Go(next) => session = next,
+            Step::Go(next) => session = *next,
             Step::Over => return Step::Over,
         }
     }
-    Step::Go(session)
+    Step::go(session)
 }
 
 /// What the Session does when a step ended or a stream was woken.
@@ -569,7 +639,7 @@ async fn flight_event(
         Event::Ended(ended) => book(service, session, flight, ended, sink).await,
         Event::StreamWoke(attempt, cause) => {
             flight.note_wake(&attempt, cause);
-            Step::Go(session)
+            Step::go(session)
         }
     }
 }
@@ -596,8 +666,9 @@ async fn then_tell_ended_streams(
     let Step::Go(session) = step else {
         return Step::Over;
     };
+    let session = *session;
     if tell_ended_streams(flight, sink).await {
-        Step::Go(session)
+        Step::go(session)
     } else {
         Step::Over
     }
@@ -648,7 +719,7 @@ async fn book_step(
     }
     match claimed_for {
         Some(reg_id) => replay_stops(service, session, &reg_id, flight, sink).await,
-        None => Step::Go(session),
+        None => Step::go(session),
     }
 }
 
@@ -662,7 +733,18 @@ async fn book_done(
     match done {
         Done::Claim(begun, answered) => {
             let reg_id = begun.reg_id;
-            match (service.responders.finish_claim)(session, &begun, answered) {
+            let booked = (service.responders.finish_claim)(session, &begun, answered);
+            if !flight.is_wanted(&reg_id)
+                && !session.registrations.is_continuing(&reg_id)
+                && session.registrations.queue_watch_is_open(&reg_id)
+            {
+                let unpromised = session
+                    .registrations
+                    .seat_credits(&reg_id)
+                    .map_or(0, |credits| credits.get());
+                tracing::debug!(%reg_id, unpromised, "a registration's claim ended with nothing more wanted for it and its queue watch open");
+            }
+            match booked {
                 Ok(invocations) => {
                     for claimed in invocations {
                         flight.begin_opening(service, reg_id, claimed);
@@ -726,6 +808,7 @@ async fn book_done(
         Done::Heartbeat(begun, asked) => {
             match (service.responders.finish_heartbeat)(session, &begun, asked) {
                 Ok(heartbeated) => {
+                    session.seating.retain_held(&session.registrations);
                     forget_gone(flight, &heartbeated.states);
                     written(
                         sink,
@@ -917,7 +1000,7 @@ async fn stopped(
 ) -> Step {
     if flight.is_opening(&attempt) {
         flight.keep_stop_while_opening(attempt);
-        return Step::Go(session);
+        return Step::go(session);
     }
     let (session, told) = (service.responders.stopped)(session, attempt.clone()).await;
     match told {
@@ -934,11 +1017,11 @@ async fn stopped(
             if keeping && flight.has_a_claim_in_flight() {
                 flight.keep_stop(attempt);
             }
-            Step::Go(session)
+            Step::go(session)
         }
         Err(error) => {
             tracing::warn!(reason = %error, "the cancel of an attempt could not be read; its heartbeat answers it");
-            Step::Go(session)
+            Step::go(session)
         }
     }
 }
@@ -955,11 +1038,11 @@ async fn replay_stops(
 ) -> Step {
     for attempt in flight.stops_due_after(booked) {
         match stopped(service, session, attempt, flight, false, sink).await {
-            Step::Go(next) => session = next,
+            Step::Go(next) => session = *next,
             Step::Over => return Step::Over,
         }
     }
-    Step::Go(session)
+    Step::go(session)
 }
 
 /// Registers the Session for the ops of one contract. A node that could not write the registration answers
@@ -971,9 +1054,12 @@ async fn register(
     request: RegistrationRequest,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
-    let (session, registration) = (service.responders.register)(session, request).await;
+    let (mut session, registration) = (service.responders.register)(session, request).await;
     let answered = match registration {
-        Ok(registration) => Ok(registration),
+        Ok(registration) => {
+            session.seating.enrol(&registration, &session.registrations);
+            Ok(registration)
+        }
         Err(RegisterError::Refused(refused)) => Err(refused),
         Err(error @ (RegisterError::Backend(_) | RegisterError::LeaseUnrepresentable)) => {
             tracing::warn!(reason = %error, "a registration of a session could not be written");
@@ -991,7 +1077,7 @@ async fn deregister(service: &GatewayService, session: Session, reg_id: RegId) -
     if let Err(error) = removed {
         tracing::debug!(reason = %error, %reg_id, "a registration a session gave up was not removed");
     }
-    Step::Go(session)
+    Step::go(session)
 }
 
 /// Adds the credits a responder granted, and has the registration claim what they allow. A grant for a
@@ -1122,7 +1208,7 @@ async fn reauth(
         }
         Err(unauthenticated) => {
             stance.ending = Some(Ending::Unauthenticated(unauthenticated));
-            Step::Go(session)
+            Step::go(session)
         }
     }
 }

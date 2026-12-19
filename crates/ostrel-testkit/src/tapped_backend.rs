@@ -1,18 +1,20 @@
 //! A Backend that records what the node of a test passes it, and forwards every method to the Backend it wraps.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, ReportId, Resolve, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
-    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, ReportId, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, SpanId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Target, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -34,9 +36,19 @@ pub(crate) struct Tap {
     /// The dispatches the Backend has made, noted once it has made them, unlike `dispatched`, which notes what
     /// the node passed it.
     pub(crate) dispatches_made: Mutex<Vec<Target>>,
+    /// The calls the Backend has answered a wait for, noted once it has: each time a call is made to wait or
+    /// its wait is moved.
+    pub(crate) waits_made: Mutex<Vec<CallId>>,
     pub(crate) completed: Mutex<Vec<(AttemptRef, Next)>>,
     pub(crate) resolved: Mutex<Vec<Resolve>>,
     pub(crate) reports: Mutex<Vec<ReportId>>,
+    /// Each ask for the sampler lease, with who asked and what the Backend answered, noted once it has.
+    pub(crate) sampler_asked: Mutex<Vec<(NodeId, SamplerLease)>>,
+    /// Who gave the sampler lease up, noted whether or not the release reached the Backend.
+    pub(crate) sampler_released: Mutex<Vec<NodeId>>,
+    /// Whether a release of the sampler lease is told done and kept from the Backend, which is what a node that
+    /// was killed leaves: a lease nobody gave up.
+    pub(crate) keeps_released_samplers: AtomicBool,
 }
 
 impl Tap {
@@ -56,12 +68,17 @@ impl Tap {
 }
 
 pub(crate) struct TappedBackend {
-    inner: Box<dyn Backend>,
+    inner: Arc<dyn Backend>,
     tap: Arc<Tap>,
 }
 
 impl TappedBackend {
     pub(crate) fn around(inner: Box<dyn Backend>, tap: Arc<Tap>) -> Self {
+        Self::sharing(Arc::from(inner), tap)
+    }
+
+    /// A tap of `inner`, which other nodes may hold as well: each node's tap sees only what that node passes.
+    pub(crate) fn sharing(inner: Arc<dyn Backend>, tap: Arc<Tap>) -> Self {
         Self { inner, tap }
     }
 }
@@ -126,10 +143,18 @@ impl Backend for TappedBackend {
     }
 
     async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
-        self.inner.acquire_sampler(node, ttl).await
+        let lease = self.inner.acquire_sampler(node, ttl).await?;
+        recorded(&self.tap.sampler_asked).push((*node, lease));
+        self.tap.changed.notify_waiters();
+        Ok(lease)
     }
 
     async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        recorded(&self.tap.sampler_released).push(*node);
+        self.tap.changed.notify_waiters();
+        if self.tap.keeps_released_samplers.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.inner.release_sampler(node).await
     }
 
@@ -149,8 +174,8 @@ impl Backend for TappedBackend {
         self.inner.deregister(reg_id).await
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        self.inner.members(op).await
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        self.inner.members(op, asker).await
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
@@ -164,7 +189,10 @@ impl Backend for TappedBackend {
     }
 
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.inner.wait(call, until, recheck_at).await
+        let transition = self.inner.wait(call, until, recheck_at).await?;
+        recorded(&self.tap.waits_made).push(*call);
+        self.tap.changed.notify_waiters();
+        Ok(transition)
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
@@ -175,6 +203,21 @@ impl Backend for TappedBackend {
         recorded(&self.tap.dispatches_made).push(target);
         self.tap.changed.notify_waiters();
         Ok(transition)
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let target = d.target.clone();
+        recorded(&self.tap.dispatched).push(target.clone());
+        self.tap.changed.notify_waiters();
+        let outcome = self.inner.dispatch_and_claim(call, d, claim).await?;
+        recorded(&self.tap.dispatches_made).push(target);
+        self.tap.changed.notify_waiters();
+        Ok(outcome)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
@@ -208,6 +251,10 @@ impl Backend for TappedBackend {
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         self.inner.call(id).await
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        self.inner.call_status(id).await
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

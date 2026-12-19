@@ -1,5 +1,9 @@
+use ostrel_proto::frame_bounds::{BOUNDED_FIELDS_BYTES, INVOCATION_FIXED_FIELDS_BYTES};
+
 use super::{Condition, Report, UniqueNames, UserTokens, ViolationKind};
-use crate::{ClusterConfig, HostPort, HttpListenerConfig, ListenerConfig, ListenerKind};
+use crate::{
+    ClusterConfig, HostPort, HttpListenerConfig, ListenerConfig, ListenerKind, MetadataConfig,
+};
 
 pub(super) fn check_listeners(
     config: &ClusterConfig,
@@ -72,6 +76,10 @@ fn check_listener(
     report.positive(
         format!("{key}.max_concurrent_streams_per_connection"),
         listener.max_concurrent_streams_per_connection,
+    );
+    report.positive(
+        format!("{key}.max_streams_per_user"),
+        listener.max_streams_per_user,
     );
     report.positive_duration(
         format!("{key}.keepalive.interval"),
@@ -176,10 +184,6 @@ pub(super) fn check_default_expose(config: &ClusterConfig, report: &mut Report) 
     }
 }
 
-#[cfg(test)]
-#[path = "listeners_test.rs"]
-mod listeners_test;
-
 /// What a gRPC message adds to the payload it carries, at most: the 5 bytes the gRPC framing puts before every
 /// message, and the tag and the length of two nested length-delimited fields (the frame member and the payload
 /// field), each a one-byte tag and a length of at most 5 bytes.
@@ -194,6 +198,27 @@ pub const SEALED_PAYLOAD_OVERHEAD_BYTES: u64 = 3 + 255 + 12 + 16;
 /// error names total more is refused (`OP_NAMES_TOO_LONG`).
 const OP_NAMES_BYTES: u64 = ostrel_proto::identifiers::MAX_OP_NAMES_BYTES as u64;
 
+/// What one custom metadata entry adds to a message beside its key and its value: the tag and the length of the
+/// entry, and the tag and the length of its key and of its value, each length of at most 2 bytes.
+const METADATA_ENTRY_FRAMING_BYTES: u64 = 3 + 2 * 3;
+
+/// The smallest `max_message_bytes` that carries a payload of `largest_cap` bytes with everything a message
+/// carries beside it: the framing, a sealed payload's envelope, the names of an op, every bounded field, the
+/// fixed fields of an invocation and the custom metadata `metadata` allows, with the framing of its entries.
+#[must_use]
+pub fn least_message_bytes(largest_cap: u64, metadata: &MetadataConfig) -> u64 {
+    largest_cap
+        .saturating_add(MESSAGE_FRAMING_BYTES)
+        .saturating_add(SEALED_PAYLOAD_OVERHEAD_BYTES)
+        .saturating_add(OP_NAMES_BYTES)
+        .saturating_add(BOUNDED_FIELDS_BYTES)
+        .saturating_add(INVOCATION_FIXED_FIELDS_BYTES)
+        .saturating_add(metadata.max_total_bytes.bytes())
+        .saturating_add(
+            u64::from(metadata.max_entries).saturating_mul(METADATA_ENTRY_FRAMING_BYTES),
+        )
+}
+
 fn check_message_limit(
     key: &str,
     listener: &ListenerConfig,
@@ -206,15 +231,19 @@ fn check_message_limit(
         report.push(key, ViolationKind::NotPositive);
         return;
     }
-    let least = config
-        .caps
-        .max_request_bytes
-        .bytes()
-        .max(config.caps.max_response_bytes.bytes())
-        .saturating_add(MESSAGE_FRAMING_BYTES)
-        .saturating_add(SEALED_PAYLOAD_OVERHEAD_BYTES)
-        .saturating_add(OP_NAMES_BYTES);
+    let least = least_message_bytes(
+        config
+            .caps
+            .max_request_bytes
+            .bytes()
+            .max(config.caps.max_response_bytes.bytes()),
+        &config.metadata,
+    );
     if largest < least {
         report.push(key, ViolationKind::TooSmallForCaps { least });
     }
 }
+
+#[cfg(test)]
+#[path = "listeners_test.rs"]
+mod listeners_test;

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::NodeId;
 
-use super::samples::{group, later, node, op, registration, session, subjects};
+use super::samples::{group, later, nobody, node, op, registration, session, subjects};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
 use crate::types::{ClaimId, ExpiryKind, ExpirySubject, NodeCounts, NodeInfo, Registration};
 use crate::{Backend, BackendError};
@@ -233,7 +233,7 @@ pub async fn f109_leases_a_backend_cannot_represent_are_rejected<F: BackendFacto
         "a rejected heartbeat stores no node"
     );
     assert_eq!(
-        backend.members(&create).await?,
+        backend.members(&create, &nobody()).await?,
         Vec::new(),
         "a rejected registration stores nothing"
     );

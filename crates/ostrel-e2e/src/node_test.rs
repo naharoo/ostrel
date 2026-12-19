@@ -452,6 +452,28 @@ fn logs_do_not_say_a_message_for_another_value_another_field_or_another_message(
     );
 }
 
+#[test]
+fn logs_count_the_lines_of_a_message_of_a_field_that_carry_a_value() {
+    let logs = logs_of(&[
+        r#"{"level":"DEBUG","msg":"a claim ended","reg_id":"r-1"}"#,
+        r#"{"level":"DEBUG","msg":"a claim ended","reg_id":"r-2"}"#,
+        "not json at all",
+        r#"{"level":"DEBUG","msg":"a claim ended","reg_id":"r-1"}"#,
+        r#"{"level":"DEBUG","msg":"a claim began","reg_id":"r-1"}"#,
+    ]);
+
+    assert_eq!(
+        (
+            logs.times_said("a claim ended", "reg_id", "r-1"),
+            logs.times_said("a claim ended", "reg_id", "r-2"),
+            logs.times_said("a claim ended", "reg_id", "r-3"),
+            logs.times_said("a claim ended", "group", "r-1"),
+            logs.times_said("a claim began", "reg_id", "r-1"),
+        ),
+        (2, 1, 0, 0, 1)
+    );
+}
+
 fn launch_with(interference: bool) -> Launch {
     Launch {
         binary: PathBuf::from("ostrel"),

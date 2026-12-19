@@ -5,9 +5,11 @@
 //! memory holds the state. The clock of a cluster stands still between advances, so a node killed before the
 //! storm is still counted live and every node reads N = 3: the share of the rate burst of four is one, and the
 //! cluster admits exactly one call per node that ran the storm. The concurrency limit is chosen so that its share
-//! is the same for two nodes and for three (four slots: two each). A count that is too low, as nodes join or
-//! restart, is not drawn.
+//! is the same for two nodes and for three (four slots: two each). A count that is too low is drawn as a node joins
+//! (the nodes that were there admit the share of the count they hold until it is read again) and as a node restarts
+//! inside the storm.
 
+use ostrel_core::armed_waits::NODE_LEASE_HEARTBEAT_LABEL;
 use ostrel_e2e::chaos::Chaos;
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_sdk::{CallHandle, Client, Executed, OutcomeCode};
 
 use crate::chaos_support::{
-    Answer, Refusal, held_call, kill_node, seed_case, seeded_schedule, storm,
+    Answer, Refusal, held_call, kill_node, seed_case, seeded_schedule, storm, until_completed,
 };
 use crate::quotas::{
     CALL_TIMEOUT, Ended, MOVE, SLOW_RATE, ended_as, ok, quota_options, rate_quota, slots_quota,
@@ -450,6 +452,280 @@ async fn a_restarted_node_admits_its_share_again_whatever_its_previous_process_s
     );
     responder.release("held").await?;
     Ok(())
+}
+
+macro_rules! cases_of {
+    ($module:ident, $seeds:ident, $run:ident, [$(($name:ident, $index:expr, $seed:expr)),+ $(,)?]) => {
+        mod $module {
+            use super::*;
+
+            $(seed_case!($seeds, $name, $index, $seed, $run);)+
+        }
+    };
+}
+
+/// A concurrency limit whose share differs with the node count: three on two nodes, two on three.
+const JOINING_SLOTS: usize = 6;
+const SLOTS_ON_TWO_NODES: usize = 3;
+const SLOTS_ON_THREE_NODES: usize = 2;
+/// Four calls through each of three nodes.
+const JOIN_STORM: usize = 12;
+/// A little past the refresh of the live node count, short of the node lease.
+const PAST_THE_COUNT_REFRESH: Duration = Duration::from_secs(11);
+
+const JOIN_SEEDS: [u64; 4] = [1, 2, 3, 4];
+
+/// Whether the nodes that were there before a node joined read the count of live nodes again before the storm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Count {
+    Stale,
+    ReadAgain,
+}
+
+fn join_of(chaos: &mut Chaos) -> Count {
+    chaos.at_which_of("join", [Count::Stale, Count::ReadAgain])
+}
+
+/// What a storm came to: the calls each caller had admitted, the handles of those, and how many were refused.
+struct Tally {
+    admitted: Vec<usize>,
+    held: Vec<CallHandle>,
+    refused: usize,
+}
+
+/// The tally of the answers of a storm, whose refusals must all be `THROTTLED` with no wait.
+fn admitted_per_caller(
+    answers: Vec<(usize, Answer)>,
+    callers: usize,
+) -> Result<Tally, Box<dyn std::error::Error>> {
+    let mut admitted = vec![0_usize; callers];
+    let mut handles = Vec::new();
+    let mut refused = 0_usize;
+    for (caller, answer) in answers {
+        match answer {
+            Answer::Admitted(handle) => {
+                if let Some(count) = admitted.get_mut(caller) {
+                    *count += 1;
+                }
+                handles.push(handle);
+            }
+            Answer::Refused(refusal) => {
+                assert_eq!(
+                    read(refusal, Duration::ZERO),
+                    throttled(Wait::Zero),
+                    "a call was refused for another reason"
+                );
+                refused += 1;
+            }
+            Answer::Unexpected(seen) => return Err(seen.into()),
+        }
+    }
+    Ok(Tally {
+        admitted,
+        held: handles,
+        refused,
+    })
+}
+
+async fn join(case: usize) -> Test {
+    let (count, chaos) = seeded_schedule(case, &JOIN_SEEDS, join_of)?;
+    play_join(count)
+        .await
+        .map_err(|failed| format!("{failed}; {} => {count:?}", chaos.schedule()).into())
+}
+
+/// Two nodes each read two live nodes the first time they enforce the quota. A third node joins. The nodes that were
+/// there admit the share of two nodes, three, for as long as the count they read stands; the node that joined reads
+/// three and admits two. Once the count they hold is older than its refresh, they read three as well and admit two.
+async fn play_join(count: Count) -> Test {
+    let mut cluster = cluster_with(quota_options(
+        2,
+        &local_slots(JOINING_SLOTS)?,
+        ConfigOptions::default(),
+    ))
+    .await?;
+    let mut responder = cluster.responder(0, "warehouse", 16)?;
+    responder.until_ready(GRACE).await?;
+    for node in 0..2 {
+        let caller = cluster.client(node).await?;
+        let warm = move_call(&Behaviour::Answer, &format!("warm-{node}"), CALL_TIMEOUT)?;
+        let Some((_, Answer::Admitted(handle))) = storm(std::slice::from_ref(&caller), vec![warm])
+            .await?
+            .into_iter()
+            .next()
+        else {
+            return Err("the call that reads the node count was not admitted".into());
+        };
+        let call_id = handle.call_id();
+        bounded("a warm-up call ending", GRACE * 3, handle.result()).await?;
+        until_completed(&cluster, node, call_id).await?;
+    }
+
+    cluster.spawn_node().await?;
+    if count == Count::ReadAgain {
+        cluster
+            .until_every_node_asleep(NODE_LEASE_HEARTBEAT_LABEL)
+            .await?;
+        cluster.advance_clock(PAST_THE_COUNT_REFRESH).await?;
+    }
+    let mut callers = Vec::new();
+    for node in 0..3 {
+        callers.push(cluster.client(node).await?);
+    }
+    let calls = (0..JOIN_STORM)
+        .map(|number| held_call(&format!("join-{number}")))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let Tally {
+        admitted,
+        refused,
+        held: _held,
+    } = admitted_per_caller(storm(&callers, calls).await?, 3)?;
+
+    let expected = match count {
+        Count::Stale => vec![SLOTS_ON_TWO_NODES, SLOTS_ON_TWO_NODES, SLOTS_ON_THREE_NODES],
+        Count::ReadAgain => vec![SLOTS_ON_THREE_NODES; 3],
+    };
+    assert_eq!(admitted, expected, "the calls each node admitted");
+    assert_eq!(
+        refused,
+        JOIN_STORM - expected.iter().sum::<usize>(),
+        "the calls refused"
+    );
+    responder.release("held").await?;
+    Ok(())
+}
+
+cases_of!(
+    join_of_a_node,
+    JOIN_SEEDS,
+    join,
+    [
+        (seed_1, 0, 1),
+        (seed_2, 1, 2),
+        (seed_3, 2, 3),
+        (seed_4, 3, 4)
+    ]
+);
+
+#[test]
+fn the_committed_join_seeds_draw_a_count_that_stands_and_one_that_is_read_again() {
+    let draws: Vec<Count> = JOIN_SEEDS
+        .iter()
+        .map(|seed| join_of(&mut Chaos::seeded(*seed)))
+        .collect();
+    for count in [Count::Stale, Count::ReadAgain] {
+        assert!(draws.contains(&count), "{count:?} is drawn");
+    }
+}
+
+/// Calls through each of three nodes in all, four on each.
+const CALLS_PER_NODE: usize = SLOTS_PER_NODE * 2;
+/// The share of a node that restarted: its previous process's record is counted beside its own, so it reads four.
+const SLOTS_AFTER_A_RESTART: usize = SLOTS.div_ceil(NODES + 1);
+const RESTART_SEEDS: [u64; 6] = [1, 2, 3, 5, 7, 8];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Restart {
+    victim: usize,
+    /// The calls each node was sent before the victim was killed and restarted.
+    before: usize,
+}
+
+fn restart_of(chaos: &mut Chaos) -> Restart {
+    let victim = chaos.which_of("victim", [0_usize, 1, 2]);
+    let before = chaos.at_which_of("restart after calls", [1_usize, 2, 3]);
+    Restart { victim, before }
+}
+
+async fn restart(case: usize) -> Test {
+    let (schedule, chaos) = seeded_schedule(case, &RESTART_SEEDS, restart_of)?;
+    play_restart(schedule)
+        .await
+        .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
+}
+
+/// A storm of four calls to each of three nodes, of which the first `before` each were sent when the victim was
+/// killed and restarted: each node that was not restarted admits its share of two over the whole storm, and the
+/// restarted node admits what its first process had admitted and the share its second process reads: one, for it
+/// counts its dead process's record and the three live ones.
+async fn play_restart(schedule: Restart) -> Test {
+    let mut cluster = cluster_with(quota_options(
+        NODES,
+        &local_slots(SLOTS)?,
+        ConfigOptions::default(),
+    ))
+    .await?;
+    let mut responder = cluster.responder((schedule.victim + 1) % NODES, "warehouse", 16)?;
+    responder.until_ready(GRACE).await?;
+    let mut callers = Vec::new();
+    for node in 0..NODES {
+        callers.push(cluster.client(node).await?);
+    }
+    let first = (0..NODES * schedule.before)
+        .map(|number| held_call(&format!("first-{number}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let first = admitted_per_caller(storm(&callers, first).await?, NODES)?;
+
+    kill_node(&mut cluster, schedule.victim).await?;
+    cluster.restart_killed_node(schedule.victim).await?;
+    callers.clear();
+    for node in 0..NODES {
+        callers.push(cluster.client(node).await?);
+    }
+    let second = (0..NODES * (CALLS_PER_NODE - schedule.before))
+        .map(|number| held_call(&format!("second-{number}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let second = admitted_per_caller(storm(&callers, second).await?, NODES)?;
+
+    let share_before = schedule.before.min(SLOTS_PER_NODE);
+    for node in 0..NODES {
+        let first_admitted = first.admitted.get(node).copied();
+        let second_admitted = second.admitted.get(node).copied();
+        assert_eq!(first_admitted, Some(share_before), "node {node} before");
+        let expected_second = if node == schedule.victim {
+            (CALLS_PER_NODE - schedule.before).min(SLOTS_AFTER_A_RESTART)
+        } else {
+            SLOTS_PER_NODE - share_before
+        };
+        assert_eq!(second_admitted, Some(expected_second), "node {node} after");
+    }
+    responder.release("held").await?;
+    Ok(())
+}
+
+cases_of!(
+    restart_inside_a_storm,
+    RESTART_SEEDS,
+    restart,
+    [
+        (seed_1, 0, 1),
+        (seed_2, 1, 2),
+        (seed_3, 2, 3),
+        (seed_5, 3, 5),
+        (seed_7, 4, 7),
+        (seed_8, 5, 8)
+    ]
+);
+
+#[test]
+fn the_committed_restart_seeds_restart_every_node_after_each_number_of_calls() {
+    let schedules: Vec<Restart> = RESTART_SEEDS
+        .iter()
+        .map(|seed| restart_of(&mut Chaos::seeded(*seed)))
+        .collect();
+    for victim in 0..NODES {
+        assert!(
+            schedules.iter().any(|s| s.victim == victim),
+            "node {victim}"
+        );
+    }
+    for before in 1..=3 {
+        assert!(
+            schedules.iter().any(|s| s.before == before),
+            "{before} calls"
+        );
+    }
 }
 
 const _: () =

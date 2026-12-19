@@ -17,6 +17,8 @@
 
 use std::error::Error;
 
+use ostrel_contract_fixtures::billing_contract;
+use ostrel_contract_fixtures::forms_contract::{self, Bookings, pb};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::http_client::{HttpAnswer, JSON, Request, at, booking, booking_json};
@@ -29,8 +31,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     SessionClientFrame, SessionItem, SessionServerFrame, invoke_client_frame, invoke_server_frame,
     result as wire_result, session_client_frame, session_server_frame,
 };
-use ostrel_testkit::billing_contract;
-use ostrel_testkit::forms_contract::{self, Bookings, pb};
 use prost::Message as _;
 use serde_json::Value;
 

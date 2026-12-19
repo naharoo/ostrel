@@ -68,6 +68,7 @@ mod no_call_is_lost {
 
     use std::time::Duration;
 
+    use ostrel_contract_fixtures::example_contract::{Orders, pb};
     use ostrel_e2e::chaos::Chaos;
     use ostrel_e2e::cluster::{Cluster, ClusterOptions};
     use ostrel_e2e::interference::Interventions;
@@ -80,7 +81,6 @@ mod no_call_is_lost {
     use ostrel_e2e::warehouse::Behaviour;
     use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
     use ostrel_sdk::{CallHandle, Client, Completion, Executed, OutcomeCode};
-    use ostrel_testkit::example_contract::{Orders, pb};
     use prost::Message as _;
 
     use crate::chaos_support::{seed_case, seeded_schedule};
@@ -643,6 +643,7 @@ mod no_second_execution {
     use std::time::Duration;
 
     use ostrel_backend::types::ExpiryKind;
+    use ostrel_contract_fixtures::example_contract::Orders;
     use ostrel_e2e::chaos::{Chaos, SEEDS};
     use ostrel_e2e::cluster::Cluster;
     use ostrel_e2e::interference::Interventions;
@@ -656,7 +657,6 @@ mod no_second_execution {
         CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
     };
     use ostrel_sdk::{Call, CancelReason, Client, Executed, OutcomeCode};
-    use ostrel_testkit::example_contract::Orders;
 
     use super::no_call_is_lost::{
         DISPATCH_GRACE, NODES, answered_ok, ended_ok, ended_ok_by_the_poll, options, survivor_of,

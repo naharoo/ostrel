@@ -1,6 +1,6 @@
 # 0682. A finished Broadcast call offers no reveal of a result
 
-- Status: Accepted
+- Status: Accepted. Amended by [0825](0825-the-call-page-offers-no-reveal-of-a-branch-of-a-broadcast-and-the-route-and-the-logs-give-the-branch-payloads.md)
 - Date: 2026-12-17
 
 ## Context

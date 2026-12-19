@@ -210,8 +210,8 @@ async fn an_unkeyed_invoke_without_a_timeout_to_a_node_that_never_answers_ends_u
     silent.go_silent();
     let order = "unkeyed-silent";
     let no_timeout = ostrel_sdk::Call::of(
-        ostrel_testkit::example_contract::Orders::CREATE.parse()?,
-        ostrel_testkit::example_contract::pb::CreateOrderRequest {
+        ostrel_contract_fixtures::example_contract::Orders::CREATE.parse()?,
+        ostrel_contract_fixtures::example_contract::pb::CreateOrderRequest {
             order_id: order.to_owned(),
             sku: "A-1".to_owned(),
             quantity: 1,

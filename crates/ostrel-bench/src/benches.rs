@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ticks_per_second;
+use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::config_options::RetrySpec;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::Jitter;
 use ostrel_sdk::{Attachment, Call, CallTimeout, Client, Completion};
-use ostrel_testkit::billing_contract::{Invoices, pb as billing};
-use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -80,6 +80,7 @@ pub(crate) async fn timed(client: &Client, call: Call) -> Result<Duration, Bench
 /// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains.
 pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
     warm_up(&rig.client).await?;
+    let dispatches_before = dispatches_of(rig).await?;
     let began = Instant::now();
     let mut one_at_a_time = Vec::with_capacity(calls);
     for call in 0..calls {
@@ -87,6 +88,9 @@ pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchErro
         one_at_a_time.push(timed(&rig.client, issue_call(&order)?).await?);
     }
     let serial_took = began.elapsed();
+    if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
+        report_dispatches("1 in flight", before, after)?;
+    }
     Ok(vec![
         summarize("unary call, 1 in flight", &one_at_a_time, Some(serial_took))?,
         calls_in_flight(rig, calls).await?,
@@ -174,6 +178,7 @@ async fn calls_in_flight(rig: &Rig, calls: usize) -> Result<Row, BenchError> {
     let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
     let mut tasks = JoinSet::new();
     let counters_before = rig.redis_command_stats().await?;
+    let dispatches_before = dispatches_of(rig).await?;
     let began = Instant::now();
     for call in 0..calls {
         let permit = Arc::clone(&in_flight).acquire_owned().await?;
@@ -191,6 +196,9 @@ async fn calls_in_flight(rig: &Rig, calls: usize) -> Result<Row, BenchError> {
     let storm_took = began.elapsed();
     if let (Some(before), Some(after)) = (counters_before, rig.redis_command_stats().await?) {
         report_commands(&before, &after, storm_took)?;
+    }
+    if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
+        report_dispatches("64 in flight", before, after)?;
     }
     Ok(summarize(
         &format!("unary call, {CALLS_IN_FLIGHT} in flight"),
@@ -314,6 +322,36 @@ pub(crate) async fn retry(client: &Client) -> Result<Vec<Row>, BenchError> {
             None,
         )?,
     ])
+}
+
+/// The calls the node dispatched for `Invoices/Issue` so far, as it counted them: handed to a Session of its own
+/// and queued. A node of a build that does not count them reads `(0, 0)`.
+async fn dispatches_of(rig: &Rig) -> Result<Option<(f64, f64)>, BenchError> {
+    let Some(text) = rig.node_metrics().await? else {
+        return Ok(None);
+    };
+    let samples = ostrel_e2e::metrics::parse(&text);
+    let op = [("op", Invoices::ISSUE)];
+    Ok(Some((
+        ostrel_e2e::metrics::sum(&samples, "ostrel_dispatch_local_total", &op),
+        ostrel_e2e::metrics::sum(&samples, "ostrel_dispatch_remote_total", &op),
+    )))
+}
+
+/// How the calls of the window were dispatched, printed beside the table: the local hit rate of the steering.
+fn report_dispatches(load: &str, before: (f64, f64), after: (f64, f64)) -> Result<(), BenchError> {
+    let (local, remote) = (after.0 - before.0, after.1 - before.1);
+    let total = local + remote;
+    let rate = if total > 0.0 {
+        local / total * 100.0
+    } else {
+        0.0
+    };
+    writeln!(
+        std::io::stdout(),
+        "dispatches during {load}: {local} local, {remote} remote, hit rate {rate:.1}%"
+    )?;
+    Ok(())
 }
 
 /// What Redis ran while the calls were in flight, printed beside the table: the scripts it ran per second and the

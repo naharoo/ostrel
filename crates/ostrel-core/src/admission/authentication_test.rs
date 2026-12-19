@@ -2,13 +2,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ostrel_auth::cel::{AttributeValue, ClientIdentity};
+use ostrel_auth::user_auth::{REFUSAL_LOG_INTERVAL, RefusalLog};
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
 
 use super::*;
 use crate::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use crate::test_support::{
-    LOCAL_START_MICROS, access_token, authz_defaults, client_auth, listener, system_time,
+    LOCAL_START_MICROS, access_token, authz_defaults, client_auth, listener, logging, system_time,
     tenant_expression, user_auth,
 };
 
@@ -19,7 +20,12 @@ fn now() -> SystemTime {
 }
 
 fn caller_auth() -> CallerAuth {
-    CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
+    CallerAuth::new(
+        client_auth(),
+        tenant_expression(),
+        authz_defaults(),
+        RefusalLog::silent(),
+    )
 }
 
 fn authentication_on(listener_name: &str) -> CallerAuthentication {
@@ -258,6 +264,74 @@ async fn a_user_the_node_cannot_verify_is_refused() {
 
     assert_eq!(refusal.reason(), RejectReason::Unauthenticated);
     assert_eq!(refusal.detail(), "the user token is not valid");
+}
+
+/// A refusal log on a clock the test moves, in microseconds.
+fn refusal_log_on(clock: &Arc<std::sync::atomic::AtomicU64>) -> RefusalLog {
+    let clock = Arc::clone(clock);
+    RefusalLog::new(
+        REFUSAL_LOG_INTERVAL,
+        Arc::new(move || Duration::from_micros(clock.load(std::sync::atomic::Ordering::SeqCst))),
+    )
+}
+
+#[tokio::test]
+async fn a_user_token_the_node_refuses_is_said_through_the_refusal_log_the_auth_was_given() {
+    let (logs, _logging) = logging();
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let authentication = CallerAuthentication::new(
+        listener("internal"),
+        CallerAuth::new(
+            client_auth(),
+            tenant_expression(),
+            authz_defaults(),
+            refusal_log_on(&clock),
+        ),
+        Arc::new(now),
+    );
+    let authenticated = authentication
+        .authenticate(Some(&bearer()))
+        .expect("a valid token authenticates");
+
+    for _ in 0..2 {
+        authentication
+            .party(&authenticated, "not-a-jwt")
+            .await
+            .expect_err("a node with no user issuer refuses every user token");
+    }
+    clock.store(
+        u64::try_from(REFUSAL_LOG_INTERVAL.as_micros()).expect("fits"),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    authentication
+        .party(&authenticated, "not-a-jwt")
+        .await
+        .expect_err("a node with no user issuer refuses every user token");
+
+    let said = logs.lines_with("the user token was refused");
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("refusals_not_said=0"), "{said:?}");
+    assert!(said[1].contains("refusals_not_said=1"), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_silent_refusal_log_says_no_refusal() {
+    let (logs, _logging) = logging();
+    let authentication =
+        CallerAuthentication::new(listener("internal"), caller_auth(), Arc::new(now));
+    let authenticated = authentication
+        .authenticate(Some(&bearer()))
+        .expect("a valid token authenticates");
+
+    authentication
+        .party(&authenticated, "not-a-jwt")
+        .await
+        .expect_err("a node with no user issuer refuses every user token");
+
+    assert_eq!(
+        logs.lines_with("the user token was refused"),
+        Vec::<String>::new()
+    );
 }
 
 #[test]

@@ -402,19 +402,23 @@ fn members_sum_live_registrations_and_credits_per_group_by_group_name() {
         .unwrap();
 
     assert_eq!(
-        membership.members(&create(), ts(10)),
+        membership.members(&create(), &NodeId::generate(), ts(10)),
         vec![
             GroupInfo {
                 group: group("blue"),
                 live_registrations: 2,
                 advertised_credits: 3,
                 running_attempts: 0,
+                local_registrations: 0,
+                local_credits: 0,
             },
             GroupInfo {
                 group: group("green"),
                 live_registrations: 1,
                 advertised_credits: 3,
                 running_attempts: 0,
+                local_registrations: 0,
+                local_credits: 0,
             },
         ]
     );
@@ -427,8 +431,16 @@ fn members_leave_out_registrations_whose_lease_ends_now() {
         .register(registration("s1", "blue", &[create()]), ts(10))
         .unwrap();
 
-    assert_eq!(membership.members(&create(), ts(109)).len(), 1);
-    assert_eq!(membership.members(&create(), ts(110)), Vec::new());
+    assert_eq!(
+        membership
+            .members(&create(), &NodeId::generate(), ts(109))
+            .len(),
+        1
+    );
+    assert_eq!(
+        membership.members(&create(), &NodeId::generate(), ts(110)),
+        Vec::new()
+    );
 }
 
 #[test]

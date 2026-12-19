@@ -12,12 +12,14 @@ pub mod frame_stream;
 pub mod frames;
 pub mod session;
 pub mod status;
+pub mod user_streams;
 
 #[cfg(test)]
 mod handed_waits;
 #[cfg(test)]
 mod test_support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_core::admission::caller::Caller;
@@ -44,8 +46,10 @@ use self::frames::{final_outcome, fit_call_status};
 use self::session::hello::MetadataSdk;
 use self::session::use_cases::ResponderUseCases;
 use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, rejection_status};
+use self::user_streams::{UserStreamSlot, UserStreams};
 use ostrel_core::call_use_cases::CallUseCases;
 use ostrel_core::drain::DrainSignal;
+use ostrel_core::local_seats::LocalSeats;
 use ostrel_core::waits::Waits;
 
 /// What one gRPC Listener serves the Gateway service with. The composition root binds each use case to
@@ -75,6 +79,12 @@ pub struct GatewayService {
     pub waits: Waits,
     /// The attributes of a call's user that its log lines carry (`observability.log_user_attributes`).
     pub logged_user_attributes: Vec<String>,
+    /// The stream slots each user holds on this Listener of this node.
+    pub user_streams: UserStreams,
+    /// The seats of this node, one hub for every Listener: each Session takes a seat for each registration it
+    /// holds, so that a call the node dispatches for a registration of its own is handed to the Session
+    /// without a queue and a claim race.
+    pub seats: Arc<LocalSeats>,
 }
 
 /// The Gateway service as a gRPC server, which the composition root serves on the Listener's port. It decodes
@@ -150,6 +160,34 @@ impl GatewayService {
             support,
             named: named_sdk(metadata).and_then(|named| named.parse().ok()),
         })
+    }
+
+    /// The stream slot the user of a request holds for the stream it opens, none where the request names no user
+    /// the node accepts, or the status that refuses it where the user holds the most streams the Listener allows.
+    /// A user token the node refuses holds no slot: the admission that follows refuses it and counts it. A
+    /// verified user whose attributes hold no text `subject` holds none either, which the node says.
+    pub(crate) async fn hold_user_stream(
+        &self,
+        authenticated: &AuthenticatedCaller,
+        on_behalf_of: &str,
+    ) -> Result<Option<UserStreamSlot>, Status> {
+        let Some(user) = self
+            .authentication
+            .user_of(authenticated, on_behalf_of)
+            .await
+        else {
+            return Ok(None);
+        };
+        let slot = self
+            .user_streams
+            .open(&user)
+            .map_err(|full| Status::resource_exhausted(full.to_string()))?;
+        if slot.is_none() {
+            tracing::warn!(
+                "a verified user token names no text subject, so its streams are not counted against the cap per user: its issuer's mapping gives no `subject`"
+            );
+        }
+        Ok(slot)
     }
 
     /// The party a request acts for, or the status it is refused with.

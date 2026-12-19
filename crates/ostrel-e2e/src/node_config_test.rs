@@ -120,6 +120,21 @@ fn a_listener_carries_the_streams_per_connection_the_extra_names_and_its_default
 }
 
 #[test]
+fn a_listener_carries_the_connections_the_extra_names_and_its_default_otherwise() {
+    let extra = Extra {
+        listener_max_connections: Some(25_000),
+        ..Extra::default()
+    };
+
+    let named = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+    let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    assert_eq!(named.listeners[0].max_connections, 25_000);
+    assert_eq!(default.listeners[0].max_connections, 10_000);
+}
+
+#[test]
 fn a_listener_accepts_user_auth_unless_the_extra_says_it_does_not() {
     let extra = Extra {
         listener_accept_user_auth: Some(false),

@@ -19,6 +19,9 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_sdk::{RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
 
+/// The largest message a raw client decodes, which holds the largest a listener may be set to carry in a scenario.
+const MAX_DECODED_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 /// What a hand-written caller lists: every optional feature of the protocol a node serves a caller, so that
 /// a scenario sees each frame the node sends to one that can read it.
 const CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
@@ -164,8 +167,15 @@ impl RawClient {
         )
     }
 
+    /// The gateway service over this client's channel, decoding any message a node may send: the largest message
+    /// of a listener is the operator's, and a scenario at a cap reads one far above the transport's default.
+    fn gateway(&self) -> GatewayClient<Channel> {
+        GatewayClient::new(self.channel.clone())
+            .max_decoding_message_size(MAX_DECODED_MESSAGE_BYTES)
+    }
+
     pub async fn cancel(&self, request: CancelRequest) -> Result<CancelResponse, RawError> {
-        let mut client = GatewayClient::new(self.channel.clone());
+        let mut client = self.gateway();
         let request = self.request(request, CAPABILITIES);
         client
             .cancel(request)
@@ -175,7 +185,7 @@ impl RawClient {
     }
 
     pub async fn get_call(&self, request: GetCallRequest) -> Result<CallStatus, RawError> {
-        let mut client = GatewayClient::new(self.channel.clone());
+        let mut client = self.gateway();
         let request = self.request(request, CAPABILITIES);
         client
             .get_call(request)
@@ -210,7 +220,7 @@ impl RawClient {
         let (sender, receiver) = mpsc::channel(FRAMES);
         let (answer, opening) = oneshot::channel();
         let request = self.request(Frames(receiver), capabilities);
-        let client = GatewayClient::new(self.channel.clone());
+        let client = self.gateway();
         tokio::spawn(async move {
             drop(answer.send(rpc(client, request).await.map(tonic::Response::into_inner)));
         });

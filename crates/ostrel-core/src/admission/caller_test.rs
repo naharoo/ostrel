@@ -11,8 +11,11 @@ use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_auth::user_auth::UserAuth;
 use ostrel_config::{CelExpression, ListenerConfig, TenancyConfig};
 
+use ostrel_proto::frame_bounds::{MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_USER_TOKEN_BYTES};
+
 use super::*;
 use crate::admission::CallerAuth;
+use crate::admission::field_bounds::{BoundedField, FieldTooLarge};
 use crate::test_support::{
     LOCAL_START_MICROS, access_token, authz_defaults, cel_compiler, client_auth, fetching,
     listener, logging, no_user_auth, open_client_auth, system_time, tenant_expression,
@@ -43,6 +46,10 @@ fn open_auth() -> CallerAuth {
 
 fn token(client_id: &str) -> String {
     access_token(client_id, now())
+}
+
+fn token_of_client() -> String {
+    token("orders-app")
 }
 
 fn orders_app() -> ClientIdentity {
@@ -419,6 +426,82 @@ async fn caller_on(
     auth: &CallerAuth,
 ) -> Result<Caller, Rejection> {
     identify_caller(listener, client_token, user_token, auth, now()).await
+}
+
+fn too_large(field: BoundedField, bytes: usize, max: usize) -> Rejection {
+    Rejection::FieldTooLarge(FieldTooLarge { field, bytes, max })
+}
+
+#[tokio::test]
+async fn a_user_token_over_its_bound_is_refused_before_it_is_verified() {
+    let token = "t".repeat(MAX_USER_TOKEN_BYTES + 1);
+
+    let caller = caller_on(
+        &listener("internal"),
+        Some(&token_of_client()),
+        Some(&token),
+        &auth_with_users(user_auth()),
+    )
+    .await;
+
+    assert_eq!(
+        caller,
+        Err(too_large(
+            BoundedField::UserToken,
+            MAX_USER_TOKEN_BYTES + 1,
+            MAX_USER_TOKEN_BYTES
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_listener_that_accepts_no_user_auth_says_so_of_an_oversized_user_token() {
+    let token = "t".repeat(MAX_USER_TOKEN_BYTES + 1);
+
+    let caller = caller_on(
+        &not_accepting_users("internal"),
+        Some(&token_of_client()),
+        Some(&token),
+        &auth_with_users(user_auth()),
+    )
+    .await;
+
+    assert_eq!(caller, Err(Rejection::UserAuthNotAccepted));
+}
+
+#[test]
+fn a_tenant_over_its_bound_refuses_the_call() {
+    let user = attributes_of("billing-app", Some(&"a".repeat(MAX_TENANT_BYTES + 1)));
+
+    let caller = caller_of(None, Some(user), &auth());
+
+    assert_eq!(
+        caller,
+        Err(too_large(
+            BoundedField::Tenant,
+            MAX_TENANT_BYTES + 1,
+            MAX_TENANT_BYTES
+        ))
+    );
+}
+
+#[test]
+fn an_identity_over_its_bound_refuses_the_call_whatever_the_tenant() {
+    let mut user = attributes_of("billing-app", None);
+    user.insert("groups".to_owned(), string(&"g".repeat(MAX_IDENTITY_BYTES)));
+
+    let caller = caller_of(None, Some(user), &auth());
+
+    assert!(
+        matches!(
+            caller,
+            Err(Rejection::FieldTooLarge(FieldTooLarge {
+                field: BoundedField::Identity,
+                ..
+            }))
+        ),
+        "{caller:?}"
+    );
 }
 
 #[tokio::test]

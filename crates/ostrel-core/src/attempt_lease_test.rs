@@ -1304,6 +1304,8 @@ mod arming {
         .expect("the lost lease ends the attempt");
 
         assert_eq!(ended, AttemptLeaseEnded::Retried);
+        let trace =
+            crate::test_support::trace_of_the_sample_call(&fixture.backend, fixture.call_id).await;
         assert_eq!(
             queue.armed_so_far(),
             vec![ArmedRetry {
@@ -1312,6 +1314,7 @@ mod arming {
                 attempt: AttemptNumber::try_from(2)
                     .expect("the retry of the first attempt is the second"),
                 at: retry_at,
+                trace: Some(trace),
             }]
         );
     }

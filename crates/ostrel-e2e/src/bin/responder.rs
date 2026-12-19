@@ -10,6 +10,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use ostrel_contract_fixtures::billing_contract::InvoicesHandler;
+use ostrel_contract_fixtures::example_contract::{
+    Feed, FeedChatError, FeedHandler, FeedSyncError, FeedWatchError, Notices, NoticesHandler,
+    Orders, OrdersHandler, pb,
+};
 use ostrel_e2e::file_time::FileTime;
 use ostrel_e2e::gates::Gates;
 use ostrel_e2e::responder_args::{FollowedClock, ResponderArgs};
@@ -18,11 +23,6 @@ use ostrel_e2e::shared_clock::{FileClock, serve_probe};
 use ostrel_e2e::warehouse::Warehouse;
 use ostrel_sdk::{Client, Config, Credentials, Endpoint, Serve, Time};
 use ostrel_sdk::{Ctx, Incoming, Sender};
-use ostrel_testkit::billing_contract::InvoicesHandler;
-use ostrel_testkit::example_contract::{
-    Feed, FeedChatError, FeedHandler, FeedSyncError, FeedWatchError, Notices, NoticesHandler,
-    Orders, OrdersHandler, pb,
-};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -96,7 +96,9 @@ async fn run(
         .only(&served)
         .group(&args.group)
         .capacity(args.capacity)
-        .drain_timeout(drain_timeout)
+        .drain_timeout(drain_timeout);
+    let serving = labelled_by_instance(serving, args.instance_label.as_ref());
+    let serving = serving
         .and_serve(InvoicesHandler::handlers(warehouse.clone())?)
         .group(&args.group)
         .capacity(args.capacity)
@@ -269,7 +271,13 @@ async fn connected(
 fn following(manual: &FollowedClock) -> Result<Time, Box<dyn std::error::Error>> {
     let path = std::path::PathBuf::from(&manual.file);
     let clock = Arc::new(FileClock::new(path.clone())?);
-    let served = serve_probe(path, &manual.token, Arc::clone(&clock), Arc::new(|| {}))?;
+    let served = serve_probe(
+        path,
+        &manual.token,
+        Arc::clone(&clock),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    )?;
     // Leaked, not dropped: the probe answers until the process is gone.
     Box::leak(Box::new(served));
     Ok(Time::new(FileTime::new(clock)))

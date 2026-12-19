@@ -90,7 +90,7 @@ impl ClientSource {
     /// Spends one of the refusals `source` may send. A source nobody can name is never limited.
     pub fn charge(&self, source: Source) -> Result<(), RateLimited> {
         match source.0 {
-            Some(address) => self.limits.admit_source(address, (self.at)()),
+            Some(address) => self.limits.admit_control_source(address, (self.at)()),
             None => Ok(()),
         }
     }

@@ -1389,3 +1389,321 @@ async fn a_claim_that_passed_over_an_invocation_and_answered_no_wake_wakes_no_on
 
     assert_eq!(node.woken(), vec![]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_unfinished_claim_that_answers_the_wake_of_an_unfinished_claim_wakes_no_one() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::Unfinished);
+    let second = node.woken();
+    node.claim(R2, ClaimOutcome::Unfinished);
+    let third = node.woken();
+
+    assert_eq!((first, second, third), (ids(&[R1]), ids(&[R2]), vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_claims_that_go_on_from_a_wake_of_an_unfinished_claim_wake_no_one_either() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+
+    node.claim(R2, ClaimOutcome::Unfinished);
+    let after_its_first = node.woken();
+    node.claim(R2, ClaimOutcome::Unfinished);
+    let after_its_second = node.woken();
+
+    assert_eq!((after_its_first, after_its_second), (vec![], vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_claims_that_go_on_from_a_plain_wake_keep_waking_the_next_registration() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+
+    node.claim(R1, ClaimOutcome::Unfinished);
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::Unfinished);
+    let second = node.woken();
+
+    assert_eq!((first, second), (ids(&[R2]), ids(&[R3])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_that_took_something_under_the_wake_of_an_unfinished_claim_wakes_the_next_as_for_any_wake()
+ {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+
+    node.claim(R2, ClaimOutcome::Took(vec![op(CREATE)]));
+    let after_it_took = node.woken();
+    node.claim(R3, ClaimOutcome::Unfinished);
+    let after_the_next_stopped_at_the_bound = node.woken();
+
+    assert_eq!(
+        (after_it_took, after_the_next_stopped_at_the_bound),
+        (ids(&[R3]), ids(&[R1])),
+        "what it took is real work, so its wake is a plain one and the claim it feeds may wake the next"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_notification_after_an_unfinished_chain_starts_a_chain_that_wakes_the_next_again() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+    node.claim(R2, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), vec![]);
+
+    node.enqueue(CREATE, queue("eu"));
+    let chosen = node.woken();
+    node.claim(R3, ClaimOutcome::Unfinished);
+    let next = node.woken();
+
+    assert_eq!((chosen, next), (ids(&[R3]), ids(&[R1])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_backlog_no_registration_of_the_group_can_take_is_read_by_a_bounded_number_of_claims() {
+    const REGISTRATIONS: [&str; 4] = [R1, R2, R3, R4];
+    const CLAIMS_OF_A_CHAIN: usize = 4;
+    const CAP: usize = 1_000;
+    let mut node = Node::new();
+    for id in REGISTRATIONS {
+        node.register(id, "eu", &[CREATE], true).await;
+    }
+    node.enqueue(CREATE, queue("eu"));
+
+    let mut claims = 0;
+    'herd: loop {
+        let woken = node.woken();
+        if woken.is_empty() {
+            break;
+        }
+        for id in woken {
+            let text = id.to_string();
+            for turn in 0..CLAIMS_OF_A_CHAIN {
+                if claims == CAP {
+                    break 'herd;
+                }
+                claims += 1;
+                let outcome = if turn + 1 == CLAIMS_OF_A_CHAIN {
+                    ClaimOutcome::TookNothing
+                } else {
+                    ClaimOutcome::Unfinished
+                };
+                node.claim(&text, outcome);
+            }
+        }
+    }
+
+    assert_eq!(
+        (claims, node.woken()),
+        (REGISTRATIONS.len() * CLAIMS_OF_A_CHAIN, vec![]),
+        "the first chain wakes the other registrations once each, and their chains wake no one, so the claims stop"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unfinished_claim_that_passed_over_an_invocation_in_an_unfinished_chain_passes_its_wake_on()
+ {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+
+    node.claim(R2, ClaimOutcome::UnfinishedPassedOver);
+
+    assert_eq!(
+        node.woken(),
+        ids(&[R3]),
+        "what the claim skipped may be taken by another registration, which must be woken for it"
+    );
+}
+
+fn nth(number: usize) -> String {
+    format!("r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e{number:02x}")
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_registration_that_may_take_what_lies_behind_a_backlog_is_woken_without_waiting_for_a_tick()
+ {
+    const REGISTRATIONS: usize = 10;
+    const PREFERRED: usize = 7;
+    const CAP: usize = 200;
+    let mut node = Node::new();
+    for number in 1..=REGISTRATIONS {
+        node.register(&nth(number), "eu", &[CREATE], true).await;
+    }
+    node.enqueue(CREATE, queue("eu"));
+
+    let mut claims = 0;
+    let mut taken_by = None;
+    'rounds: loop {
+        let woken = node.woken();
+        if woken.is_empty() {
+            break;
+        }
+        for id in woken {
+            let text = id.to_string();
+            let outcomes = if text == nth(PREFERRED) && taken_by.is_none() {
+                vec![ClaimOutcome::Took(vec![op(CREATE)])]
+            } else if taken_by.is_some() {
+                vec![ClaimOutcome::Unfinished, ClaimOutcome::TookNothing]
+            } else {
+                vec![ClaimOutcome::Unfinished, ClaimOutcome::PassedOver]
+            };
+            for outcome in outcomes {
+                if claims == CAP {
+                    break 'rounds;
+                }
+                claims += 1;
+                if matches!(outcome, ClaimOutcome::Took(_)) {
+                    taken_by = Some(text.clone());
+                }
+                node.claim(&text, outcome);
+            }
+        }
+    }
+
+    assert_eq!(
+        taken_by,
+        Some(nth(PREFERRED)),
+        "the call that only the preferred registration may take reaches it from one notification, with {claims} claims, without a claim tick"
+    );
+    assert!(claims < CAP, "and the claims end: {claims}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fed_wake_that_arrives_while_a_plain_chain_claims_does_not_make_it_an_unfinished_chain() {
+    let mut node = Node::new();
+    for id in [R1, R2, R3] {
+        node.register(id, "eu", &[CREATE], true).await;
+    }
+    node.credited(R3, false);
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim_began(R1);
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R2]));
+    node.claim_began(R2);
+    node.claim_ended(R2, ClaimOutcome::Unfinished);
+    node.claim_ended(R1, ClaimOutcome::Unfinished);
+    assert_eq!(
+        node.woken(),
+        ids(&[R1, R2]),
+        "the fed wake of R2 reached R1 while it claimed, so it claims again; R1's own claim woke R2"
+    );
+    node.credited(R3, true);
+
+    node.claim(R1, ClaimOutcome::Unfinished);
+
+    assert_eq!(
+        node.woken(),
+        ids(&[R3]),
+        "R1's chain was begun by a plain wake and stays plain: a wake that arrives meanwhile does not change what its claims do"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_that_an_unfinished_claim_made_keeps_what_it_was_when_it_is_passed_on() {
+    let mut node = Node::new();
+    for id in [R1, R2, R3, R4] {
+        node.register(id, "eu", &[CREATE], true).await;
+    }
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+    node.claim(R2, ClaimOutcome::NotMade);
+    assert_eq!(node.woken(), ids(&[R3]));
+
+    node.claim(R3, ClaimOutcome::Unfinished);
+
+    assert_eq!(
+        node.woken(),
+        vec![],
+        "the wake R2 passed on is still the wake of an unfinished claim, so R3's chain wakes no one"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plain_wake_ends_the_unfinished_chain_of_a_registration_that_was_in_one() {
+    let mut node = Node::new();
+    for id in [R1, R2, R3] {
+        node.register(id, "eu", &[CREATE], true).await;
+    }
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+    node.claim(R2, ClaimOutcome::Unfinished);
+    node.credited(R1, false);
+    node.credited(R3, false);
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(
+        node.woken(),
+        ids(&[R2]),
+        "the plain wake reaches R2, which was in an unfinished chain"
+    );
+    node.credited(R3, true);
+
+    node.claim(R2, ClaimOutcome::Unfinished);
+
+    assert_eq!(
+        node.woken(),
+        ids(&[R3]),
+        "real work is never held back: R2's chain is a plain one again"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_with_no_wake_after_an_unfinished_chain_ended_begins_a_plain_chain() {
+    let mut node = Node::new();
+    for id in [R1, R2, R3] {
+        node.register(id, "eu", &[CREATE], true).await;
+    }
+    node.enqueue(CREATE, queue("eu"));
+    assert_eq!(node.woken(), ids(&[R1]));
+    node.claim(R1, ClaimOutcome::Unfinished);
+    assert_eq!(node.woken(), ids(&[R2]));
+    node.claim(R2, ClaimOutcome::Unfinished);
+    node.claim(R2, ClaimOutcome::TookNothing);
+
+    node.claim(R2, ClaimOutcome::Unfinished);
+
+    assert_eq!(
+        node.woken(),
+        ids(&[R3]),
+        "a claim of a claim tick, begun by no wake, is a plain chain whatever chain the registration was in"
+    );
+}

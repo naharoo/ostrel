@@ -13,12 +13,12 @@ use ostrel_sdk::{
 };
 use tokio::sync::{Semaphore, watch};
 
-use crate::example_contract::{
+use crate::node::{Node, Responder};
+use crate::stall::{PATIENCE, Stalled, within};
+use ostrel_contract_fixtures::example_contract::{
     DESCRIPTOR_SET, FeedChatError, FeedClient, FeedHandler, FeedSyncError, FeedWatchError, PACKAGE,
     pb,
 };
-use crate::node::{Node, Responder};
-use crate::stall::{PATIENCE, Stalled, within};
 
 type TestResult = Result<(), Box<dyn Error>>;
 

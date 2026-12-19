@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use crate::cel::{AttributeValue, Attributes};
 use crate::client::{JwksCache, JwksCacheError};
@@ -31,6 +31,7 @@ pub type MonotonicNow = Arc<dyn Fn() -> Duration + Send + Sync>;
 
 /// When the refusal of a user token may be said again, on a clock the node chooses.
 pub struct RefusalLog {
+    silent: bool,
     interval: Duration,
     now: MonotonicNow,
     said: Mutex<SaidByKind>,
@@ -61,20 +62,29 @@ impl RefusalLog {
     /// A log that says each kind of refusal at most once in `interval` of `now`.
     pub fn new(interval: Duration, now: MonotonicNow) -> Self {
         Self {
+            silent: false,
             interval,
             now,
             said: Mutex::new(SaidByKind::default()),
         }
     }
 
-    /// A log on the process's own monotonic clock, for a node whose clock the caller does not hand over.
-    fn on_the_process_clock() -> Self {
-        let origin = Instant::now();
-        Self::new(REFUSAL_LOG_INTERVAL, Arc::new(move || origin.elapsed()))
+    /// A log that never says a refusal and counts none, for an auth that is not to say them: a dev node, which
+    /// refuses no token, and a fixture that does not test the saying.
+    pub fn silent() -> Self {
+        Self {
+            silent: true,
+            interval: REFUSAL_LOG_INTERVAL,
+            now: Arc::new(|| Duration::ZERO),
+            said: Mutex::new(SaidByKind::default()),
+        }
     }
 
     /// How many refusals of the kind were not said since it last was, once it may be said now; none otherwise.
     fn due(&self, refusal: &Refusal<'_>) -> Option<u64> {
+        if self.silent {
+            return None;
+        }
         let now = (self.now)();
         let mut said = self
             .said
@@ -111,31 +121,35 @@ pub struct UserAuth {
 
 enum Reading {
     /// The signature, the issuer, the audience and the time claims are verified, and the issuer's mappings apply.
-    Verified(TokenIssuers),
+    Verified(Arc<TokenIssuers>),
     /// Nothing is verified; see [`UserAuth::unverified_claims`].
-    UnverifiedClaims(TokenIssuers),
+    UnverifiedClaims(Arc<TokenIssuers>),
 }
 
 impl UserAuth {
     /// The user auth of a node that verifies every token with `issuers`, the issuers of its `auth.user`; a node
     /// that has none trusts no issuer, so every user token is refused.
-    pub fn verified(issuers: Option<TokenIssuers>) -> Self {
-        Self::reading(Reading::Verified(
-            issuers.unwrap_or_else(TokenIssuers::none),
-        ))
-    }
-
-    fn reading(reading: Reading) -> Self {
+    /// It says why it refused a token as `refusals` allows.
+    pub fn verified(issuers: Option<TokenIssuers>, refusals: RefusalLog) -> Self {
         Self {
-            reading,
-            refusals: RefusalLog::on_the_process_clock(),
+            reading: Reading::Verified(Arc::new(issuers.unwrap_or_else(TokenIssuers::none))),
+            refusals,
         }
     }
 
-    /// The same auth, saying why it refused tokens as `refusals` allows.
+    /// An auth that reads tokens as this one does, with the same issuers and the same key caches, and says
+    /// nothing of the tokens it refuses.
     #[must_use]
-    pub fn logging_refusals_by(self, refusals: RefusalLog) -> Self {
-        Self { refusals, ..self }
+    pub fn saying_nothing(&self) -> Self {
+        Self {
+            reading: match &self.reading {
+                Reading::Verified(issuers) => Reading::Verified(Arc::clone(issuers)),
+                Reading::UnverifiedClaims(configured) => {
+                    Reading::UnverifiedClaims(Arc::clone(configured))
+                }
+            },
+            refusals: RefusalLog::silent(),
+        }
     }
 
     /// The user auth of a dev node: a token is parsed and its claims are used as they are. The mapping of the
@@ -143,9 +157,12 @@ impl UserAuth {
     /// mapping of `subject` from `sub`, [`UNVERIFIED_ISSUER`] as `issuer` and no other attribute. Nothing about
     /// the token is verified, and no key of an issuer is fetched. Only the dev composition path names this.
     pub fn unverified_claims(configured: Option<TokenIssuers>) -> Self {
-        Self::reading(Reading::UnverifiedClaims(
-            configured.unwrap_or_else(TokenIssuers::none),
-        ))
+        Self {
+            reading: Reading::UnverifiedClaims(Arc::new(
+                configured.unwrap_or_else(TokenIssuers::none),
+            )),
+            refusals: RefusalLog::silent(),
+        }
     }
 
     /// The attributes of the user `token` names, or why it is refused.

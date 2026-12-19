@@ -12,22 +12,20 @@ use std::time::Duration;
 use futures_core::Stream;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
+    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
+    WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
-
-/// How often a paused call looks whether its pause ended.
-const PAUSE_LOOK: Duration = Duration::from_millis(5);
 
 /// What happens to the traffic between a node and its Backend.
 pub trait Interference: Send + Sync {
@@ -44,6 +42,15 @@ pub trait Interference: Send + Sync {
 
     /// Says that a subscription holds its delivery back.
     fn held_delivery(&self) {}
+
+    /// Whether the consumer of the subscription of a call channel is held, as [`Self::holds_delivery`] holds that
+    /// of a node channel: the parties of the call hear nothing of it until the hold ends.
+    fn holds_delivery_of_calls(&self) -> bool {
+        false
+    }
+
+    /// Says that a subscription of a call channel holds its delivery back.
+    fn held_delivery_of_calls(&self) {}
 
     /// Says that a subscription is given `event`.
     fn reached(&self, _event: &Event) {}
@@ -69,6 +76,12 @@ pub trait Interference: Send + Sync {
     /// Whether the pause `pause` still holds its call.
     fn still_paused(&self, _pause: &str) -> bool {
         false
+    }
+
+    /// Notified when a pause ended: a paused call looks at [`Self::still_paused`] again when it is, and at
+    /// no other time.
+    fn pause_ended(&self) -> Arc<tokio::sync::Notify> {
+        Arc::new(tokio::sync::Notify::new())
     }
 
     /// Whether the gate on the reaper claims of `kind` stands: the answer of the first claim of an id that
@@ -100,16 +113,23 @@ impl ChaosBackend {
     /// Never returns while the interference holds the calls of `method`, and answers an ambiguous error for the
     /// call it fails, which the Backend never saw.
     ///
-    /// A call the interference pauses goes on once its pause ended; the file the pause lives in is looked at every
-    /// [`PAUSE_LOOK`], which decides how soon the call notices the end of its pause and never what happens before
-    /// it, since the pause ends when the scenario says so.
+    /// A call the interference pauses goes on once its pause ended, which it learns from the notice of
+    /// [`Interference::pause_ended`] and from nothing else; the notice is registered before the pause is looked
+    /// at, so an end announced in between is not lost.
     async fn gate(&self, method: &'static str) -> Result<()> {
         if self.interference.holds(method) {
             std::future::pending::<()>().await;
         }
         if let Some(pause) = self.interference.pauses(method) {
-            while self.interference.still_paused(&pause) {
-                tokio::time::sleep(PAUSE_LOOK).await;
+            let ended = self.interference.pause_ended();
+            loop {
+                let notified = ended.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !self.interference.still_paused(&pause) {
+                    break;
+                }
+                notified.await;
             }
         }
         if self.interference.fails(method) {
@@ -129,13 +149,31 @@ impl ChaosBackend {
 /// noticed, never what is delivered.
 const HELD_LOOKS_AGAIN: Duration = Duration::from_millis(20);
 
+/// The subscriptions whose delivery a hold can stop: of nothing but one channel of these.
+#[derive(Debug, Clone, Copy)]
+enum Holdable {
+    /// A node channel, the one a node reads the stop notices of its Sessions from.
+    NodeChannel,
+    /// A call channel, the one the parties of a call watch it through.
+    CallChannel,
+}
+
+impl Holdable {
+    fn of(channels: &[Channel]) -> Option<Self> {
+        match channels {
+            [Channel::Node(_)] => Some(Self::NodeChannel),
+            [Channel::Call(_)] => Some(Self::CallChannel),
+            _ => None,
+        }
+    }
+}
+
 /// A subscription without the notifications the interference drops, which reports what it delivers. The subscription
-/// of nothing but a node channel, the one a node reads the stop notices of its Sessions from, can also have its
-/// delivery held.
+/// of nothing but a node channel, or of nothing but a call channel, can also have its delivery held.
 struct Filtered {
     events: EventStream,
     interference: Arc<dyn Interference>,
-    of_a_node_channel: bool,
+    holdable: Option<Holdable>,
     said_held: bool,
     looking_again: Option<Pin<Box<tokio::time::Sleep>>>,
 }
@@ -145,14 +183,26 @@ impl Filtered {
         Self {
             events,
             interference,
-            of_a_node_channel: matches!(channels, [Channel::Node(_)]),
+            holdable: Holdable::of(channels),
             said_held: false,
             looking_again: None,
         }
     }
 
     fn held(&self) -> bool {
-        self.of_a_node_channel && self.interference.holds_delivery()
+        match self.holdable {
+            Some(Holdable::NodeChannel) => self.interference.holds_delivery(),
+            Some(Holdable::CallChannel) => self.interference.holds_delivery_of_calls(),
+            None => false,
+        }
+    }
+
+    fn say_held(&self) {
+        match self.holdable {
+            Some(Holdable::NodeChannel) => self.interference.held_delivery(),
+            Some(Holdable::CallChannel) => self.interference.held_delivery_of_calls(),
+            None => {}
+        }
     }
 
     /// Polls again after [`HELD_LOOKS_AGAIN`], which is how a release is noticed: the inbox is not polled while the
@@ -178,7 +228,7 @@ impl Stream for Filtered {
             if self.held() {
                 if !self.said_held {
                     self.said_held = true;
-                    self.interference.held_delivery();
+                    self.say_held();
                 }
                 self.look_again_later(cx);
                 return Poll::Pending;
@@ -297,9 +347,9 @@ impl Backend for ChaosBackend {
         self.inner.deregister(reg_id).await
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
         self.gate("members").await?;
-        self.inner.members(op).await
+        self.inner.members(op, asker).await
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
@@ -322,9 +372,21 @@ impl Backend for ChaosBackend {
         self.inner.dispatch(call, d).await
     }
 
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        self.gate("dispatch_and_claim").await?;
+        self.inner.dispatch_and_claim(call, d, claim).await
+    }
+
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.gate("claim_invocations").await?;
-        self.inner.claim_invocations(c).await
+        let claimed = self.inner.claim_invocations(c).await;
+        self.gate(crate::interference::CLAIM_ANSWER).await?;
+        claimed
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
@@ -350,6 +412,11 @@ impl Backend for ChaosBackend {
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         self.gate("call").await?;
         self.inner.call(id).await
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        self.gate("call_status").await?;
+        self.inner.call_status(id).await
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

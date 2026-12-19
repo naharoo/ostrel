@@ -1,5 +1,7 @@
 //! A responder's Session written by hand: what a scenario needs to open one, register on it and answer for it.
 
+use ostrel_contract_fixtures::billing_contract::{self, Invoices, pb as billing};
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream, hello, hello_listing};
 use ostrel_e2e::wait::GRACE;
@@ -10,8 +12,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_server_frame,
 };
 use ostrel_sdk::{CallHandle, Client};
-use ostrel_testkit::billing_contract::{self, Invoices, pb as billing};
-use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 
 use crate::support::{LONG_CALL, accepted, issue_call};

@@ -20,6 +20,7 @@ tonic = { workspace = true, features = ["codegen"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+ostrel-auth = { path = "../ostrel-auth", features = ["test-support"] }
 axum = { workspace = true, features = ["json", "tokio"] }
 ostrel-registry = { path = "../ostrel-registry" }
 prost = { workspace = true }

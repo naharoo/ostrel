@@ -20,6 +20,7 @@ fn listener_defaults_match_the_spec() {
     assert_eq!(listener.serve_oauth, None);
     assert_eq!(listener.max_connections, 10_000);
     assert_eq!(listener.max_concurrent_streams_per_connection, 1000);
+    assert_eq!(listener.max_streams_per_user, 64);
     assert_eq!(
         listener.keepalive,
         KeepaliveConfig {
@@ -38,6 +39,26 @@ fn a_listener_may_set_its_largest_message() {
         parse_section("name: a\nkind: grpc\nbind: h:1\nmax_message_bytes: 8MiB\n");
 
     assert_eq!(listener.max_message_bytes, ByteSize::from_mib(8));
+}
+
+#[test]
+fn a_listener_may_set_the_streams_a_user_may_hold() {
+    let listener: ListenerConfig =
+        parse_section("name: a\nkind: grpc\nbind: h:1\nmax_streams_per_user: 5\n");
+
+    assert_eq!(listener.max_streams_per_user, 5);
+}
+
+#[test]
+fn the_streams_a_user_may_hold_survive_a_round_trip_through_the_canonical_form() {
+    let listener: ListenerConfig =
+        parse_section("name: a\nkind: grpc\nbind: h:1\nmax_streams_per_user: 5\n");
+
+    let written = serde_json::to_value(&listener).unwrap();
+    let again: ListenerConfig = serde_json::from_value(written.clone()).unwrap();
+
+    assert_eq!(again, listener, "{written}");
+    assert_eq!(written["max_streams_per_user"], 5, "{written}");
 }
 
 #[test]

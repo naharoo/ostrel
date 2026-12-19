@@ -7,13 +7,16 @@ use ostrel_backend::types::{
     ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, GroupNameError, OpIdError};
+use ostrel_proto::identifiers::{
+    AttemptRef, Branch, CallId, GroupName, GroupNameError, NodeId, OpIdError,
+};
 
 use super::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
 use super::retry_timers::RetryTimers;
 use crate::attempt_end::{allows_retries, next_after};
+use crate::call_log::LogTrace;
 use crate::node_clock::instant_after;
 use crate::retry_decision::BackoffDraw;
 
@@ -39,11 +42,16 @@ pub enum QueueExpiry {
 pub struct Reselection<'a> {
     draw: &'a GroupDraw<'a>,
     claim_grace: Duration,
+    node: NodeId,
 }
 
 impl<'a> Reselection<'a> {
-    pub const fn new(draw: &'a GroupDraw<'a>, claim_grace: Duration) -> Self {
-        Self { draw, claim_grace }
+    pub const fn new(draw: &'a GroupDraw<'a>, claim_grace: Duration, node: NodeId) -> Self {
+        Self {
+            draw,
+            claim_grace,
+            node,
+        }
     }
 }
 
@@ -104,7 +112,7 @@ pub async fn expire_unclaimed(
             named: record.init.pinned_group.clone(),
             error,
         })?;
-    let members = backend.members(&op).await?;
+    let members = backend.members(&op, &reselection.node).await?;
     let queued_in = record
         .branches
         .iter()
@@ -158,7 +166,7 @@ pub async fn expire_unclaimed(
         next,
     };
     let transition = backend.resolve(expired.clone()).await?;
-    timers.after_resolve(&expired, &transition);
+    timers.after_resolve(&expired, &transition, LogTrace::of_record(&record));
     match transition {
         Transition::Applied(_) if retried => Ok(QueueExpiry::Retried(outcome)),
         Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),

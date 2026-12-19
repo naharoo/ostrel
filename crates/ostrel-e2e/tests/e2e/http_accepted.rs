@@ -1,7 +1,7 @@
 //! Acceptance clause 3 of milestone M5: a call that outlasts `max_sync_wait` is answered `202` with a
 //! `Location`, and the resource it names yields the result decoded in the revision the call ran under.
 
-use ostrel_testkit::forms_contract::{self, Bookings};
+use ostrel_contract_fixtures::forms_contract::{self, Bookings};
 use serde_json::json;
 
 use crate::http_support::{

@@ -9,12 +9,13 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_backend::types::{ExpiryKind, SweepKind};
+use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
+use ostrel_contract_fixtures::example_contract::{DESCRIPTOR_SET, PACKAGE};
+use ostrel_sdk::test_hooks::AfterDial;
 use ostrel_sdk::{
     Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
     Time, Wait,
 };
-use ostrel_testkit::billing_contract::{Invoices, pb as billing};
-use ostrel_testkit::example_contract::{DESCRIPTOR_SET, PACKAGE};
 use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -26,7 +27,7 @@ use crate::armed_loops::{
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::file_time::FileTime;
-use crate::issuer::{Issuer, IssuerError};
+use crate::issuer::{Issuer, IssuerError, now_seconds};
 use crate::node::{ExitError, Launch, Node, StartError};
 use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, RedisSentinels, SIGNING_KEYS_VAR,
@@ -80,7 +81,45 @@ impl ClusterOptions {
             server: Server::default(),
         }
     }
+
+    /// The nodes claim for a registration only when something asks them to (a grant, a wake, an opened queue
+    /// watch), never at a claim tick, and say at debug level when a registration's claims settled, which
+    /// [`Cluster::until_claims_settled`] waits for. The poll interval this puts out of reach drives more than the
+    /// claim tick: a Session's reopen of a closed queue watch and its interrupt for gaps, the delay before a node
+    /// subscribes to the stop notices again, a waiting party's poll of its call and the HTTP edge's poll. A scenario
+    /// on these options relies on notifications alone, and stalls where one is lost.
+    #[must_use]
+    pub fn claiming_only_when_asked(mut self) -> Self {
+        self.timing.poll_interval = CLAIM_TICKS_OUT_OF_REACH;
+        self.extra.log_level = Some("debug".to_owned());
+        self
+    }
 }
+
+/// A claim tick no scenario lives to see.
+const CLAIM_TICKS_OUT_OF_REACH: Duration = Duration::from_hours(24);
+
+/// What a node says, at debug level, when a registration's claim ended with nothing more wanted for it and its
+/// queue watch open, with the credits its seat holds then (`unpromised`).
+pub const CLAIMS_SETTLED: &str =
+    "a registration's claim ended with nothing more wanted for it and its queue watch open";
+
+/// The credits held by the seat of `reg_id` each time `lines` say its claims settled, in order.
+fn settled_lines(lines: &[String], reg_id: &str) -> Vec<Option<u64>> {
+    lines
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| {
+            line.get("msg").and_then(Value::as_str) == Some(CLAIMS_SETTLED)
+                && line.get("reg_id").and_then(Value::as_str) == Some(reg_id)
+        })
+        .map(|line| line.get("unpromised").and_then(Value::as_u64))
+        .collect()
+}
+
+/// How many times a node said each registration's claims settled, by registration id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaimsSettled(BTreeMap<String, usize>);
 
 /// Why a cluster did not come up, or a step of a scenario did not hold.
 #[derive(Debug, thiserror::Error)]
@@ -477,6 +516,10 @@ impl Cluster {
     /// reports, so the wait after each jump also reads each survivor's attempt lease in the Backend and goes on
     /// once it ends at [`crate::session_fence::rebind_floor`] or later: the clock before the jump, the step and
     /// the lease ttl, an end that only a rebind made after the jump reaches.
+    ///
+    /// When attempts are `dead`, the second jump also waits for the attempt lease reaper of every node to sleep
+    /// again: the pass the first jump woke may still be inside its claim, and a sleep it creates after the second
+    /// jump is one that no move wakes.
     pub async fn advance_clock_past_the_lease_keeping(
         &self,
         op: &str,
@@ -489,6 +532,12 @@ impl Cluster {
         self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
             .await?;
         self.lapsing(dead, step).await?;
+        if !dead.is_empty() {
+            self.until_every_node_asleep(
+                &ostrel_core::armed_waits::reaper_label(ExpiryKind::AttemptLease).to_string(),
+            )
+            .await?;
+        }
         self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
             .await?;
         let after = self.redis.registered_sessions(op).await?;
@@ -1485,6 +1534,28 @@ impl Cluster {
         .await?)
     }
 
+    /// As [`Cluster::client_through`], whose channel awaits `hook` after each connection it dials and before the
+    /// request that needed it is written: the hook can break a connection at the one moment no network gives on
+    /// demand.
+    pub async fn client_through_hooked(
+        &self,
+        endpoint: &str,
+        node: usize,
+        hook: AfterDial,
+    ) -> Result<Client, ClusterError> {
+        let secret = ClientSecret::try_from(self.secret_of(CLIENT_ID)?).map_err(io_error)?;
+        let client_id: ClientId = CLIENT_ID.parse().map_err(io_error)?;
+        let gateway: Endpoint = endpoint.parse().map_err(io_error)?;
+        let tokens: Endpoint = self.node(node).data_endpoint().parse().map_err(io_error)?;
+        Ok(Client::connect_with_hooks(
+            &Config::new(gateway, Credentials::ClientSecret { client_id, secret })
+                .with_token_endpoint(tokens.serving_tokens()),
+            Time::runtime(),
+            hook,
+        )
+        .await?)
+    }
+
     async fn connect(endpoint: &str, credentials: Credentials) -> Result<Client, ClusterError> {
         let endpoint: Endpoint = endpoint.parse().map_err(io_error)?;
         Ok(Client::connect(&Config::new(endpoint, credentials)).await?)
@@ -1720,9 +1791,58 @@ impl Cluster {
         })
     }
 
+    /// Waits until `node` said, after the lines `since` counts, that the claims of every registration of `op`
+    /// settled with `unpromised` credits held by its seat, and answers the lines it said, which the next wait
+    /// starts from. A registration claims only when asked, and holds `unpromised` credits only once its
+    /// responder granted back every credit an ended attempt freed: from that line on no claim of it is in flight
+    /// or owed, and its seat holds every credit, until a call takes one. Needs
+    /// [`ClusterOptions::claiming_only_when_asked`].
+    pub async fn until_claims_settled(
+        &self,
+        node: usize,
+        op: &str,
+        unpromised: u32,
+        since: &ClaimsSettled,
+    ) -> Result<ClaimsSettled, ClusterError> {
+        let mut settled = BTreeMap::new();
+        for reg_id in self.redis.registered_ids(op).await? {
+            let before = since.0.get(&reg_id).copied().unwrap_or(0);
+            let logs = &self.node(node).logs;
+            let said = until("the claims of a registration settling", GRACE, || async {
+                let said = settled_lines(&logs.lines(), &reg_id);
+                said.iter()
+                    .skip(before)
+                    .any(|held| *held == Some(u64::from(unpromised)))
+                    .then_some(said.len())
+            })
+            .await
+            .map_err(|stalled| {
+                let said = settled_lines(&logs.lines(), &reg_id);
+                ClusterError::Io(std::io::Error::other(format!(
+                    "{stalled}; registration {reg_id} of {op} on node {node} settled with {said:?} credits held, the first {before} of them before, and was to settle with {unpromised}"
+                )))
+            })?;
+            settled.insert(reg_id, said);
+        }
+        Ok(ClaimsSettled(settled))
+    }
+
     /// A control token of the cluster's admin.
     pub fn admin_token(&self) -> Result<String, ClusterError> {
-        Ok(self.issuer.token(ADMIN_SUBJECT)?)
+        self.admin_token_valid_for(Duration::from_secs(3600))
+    }
+
+    /// A control token of the cluster's admin, issued at the time the nodes read, so that a node on a manual
+    /// clock never finds it issued in its future, and valid for `lifetime` of that clock.
+    pub fn admin_token_valid_for(&self, lifetime: Duration) -> Result<String, ClusterError> {
+        let issued_at = match self.clock {
+            Some(_) => u64::try_from(self.clock_now()?.unix_micros() / 1_000_000)
+                .map_err(|_before| ClusterError::Clock(ClockFileError::Overflow))?,
+            None => now_seconds()?,
+        };
+        Ok(self
+            .issuer
+            .token_issued_at(ADMIN_SUBJECT, issued_at, lifetime)?)
     }
 
     /// Pushes a contract through the control port of `node`, as `token` says, and answers what the port said.

@@ -449,7 +449,7 @@ ops:
 
 #[test]
 fn the_default_config_path_that_is_absent_gives_the_built_in_settings() {
-    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| false);
+    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| false, None);
 
     assert_eq!(
         loaded.map(|settings| settings.source).ok(),
@@ -459,7 +459,7 @@ fn the_default_config_path_that_is_absent_gives_the_built_in_settings() {
 
 #[test]
 fn a_config_path_the_user_gave_that_is_absent_is_refused_not_replaced_by_the_built_in_settings() {
-    let loaded = DevSettings::load(Path::new("/nonexistent/mine.yaml"), &|_| false);
+    let loaded = DevSettings::load(Path::new("/nonexistent/mine.yaml"), &|_| false, None);
 
     assert_eq!(
         loaded.err().map(|refusal| refusal.to_string()),
@@ -469,7 +469,7 @@ fn a_config_path_the_user_gave_that_is_absent_is_refused_not_replaced_by_the_bui
 
 #[test]
 fn the_default_config_path_that_is_present_is_read_not_replaced_by_the_built_in_settings() {
-    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| true);
+    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| true, None);
 
     assert_eq!(
         loaded.err().map(|refusal| refusal.to_string()),
@@ -531,4 +531,158 @@ fn free_ports_change_nothing_but_the_ports() {
     assert_eq!(freed.ignored, settings.ignored);
     assert_eq!(freed.config.backend, settings.config.backend);
     assert_eq!(freed.config.cluster, settings.config.cluster);
+}
+
+// ---- --control-bind
+
+fn bind(address: &str) -> HostPort {
+    address.parse().expect("an address")
+}
+
+#[test]
+fn a_control_bind_that_is_not_loopback_replaces_the_control_bind_and_is_named_as_exposed() {
+    let settings = DevSettings::load(
+        Path::new(DEFAULT_CONFIG_PATH),
+        &|_| false,
+        Some(bind("0.0.0.0:7791")),
+    )
+    .expect("the control bind was asked for");
+
+    assert_eq!(
+        binds(&settings),
+        [
+            "127.0.0.1:7700",
+            "127.0.0.1:7710",
+            "0.0.0.0:7791",
+            "127.0.0.1:9090"
+        ]
+    );
+    assert_eq!(settings.exposed_control, Some(bind("0.0.0.0:7791")));
+}
+
+#[test]
+fn a_control_bind_that_is_loopback_replaces_the_control_bind_and_exposes_nothing() {
+    let settings = DevSettings::load(
+        Path::new(DEFAULT_CONFIG_PATH),
+        &|_| false,
+        Some(bind("localhost:7791")),
+    )
+    .expect("the control bind was asked for");
+
+    assert_eq!(settings.config.control.bind, bind("localhost:7791"));
+    assert_eq!(settings.exposed_control, None);
+}
+
+#[test]
+fn no_control_bind_exposes_nothing_and_leaves_the_control_bind_of_the_config() {
+    let settings = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| false, None)
+        .expect("the built-in settings");
+
+    assert_eq!(settings.config.control.bind, bind("127.0.0.1:7790"));
+    assert_eq!(settings.exposed_control, None);
+}
+
+#[test]
+fn the_flag_wins_over_a_control_bind_of_the_file_that_is_not_loopback() {
+    let yaml = "\
+cluster:
+  name: open-control
+backend:
+  kind: memory
+listeners:
+  - name: one
+    kind: grpc
+    bind: 127.0.0.1:7700
+control:
+  bind: 0.0.0.0:7790
+ops:
+  bind: 127.0.0.1:9090
+";
+    let fixture = file("open-control", yaml);
+
+    let refused = DevSettings::load(fixture.path(), &|_| true, None).err();
+    let loaded = DevSettings::load(fixture.path(), &|_| true, Some(bind("127.0.0.1:7791")))
+        .expect("the flag names a loopback control bind");
+
+    assert_eq!(
+        refused.map(|refusal| refusal.to_string()),
+        Some(
+            "`control.bind` is `0.0.0.0:7790`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+    assert_eq!(loaded.config.control.bind, bind("127.0.0.1:7791"));
+}
+
+#[test]
+fn the_flag_opens_the_control_port_and_nothing_else_the_other_binds_are_still_refused() {
+    let refused =
+        DevSettings::load(fixture_open().path(), &|_| true, Some(bind("0.0.0.0:7791"))).err();
+
+    assert_eq!(
+        refused.map(|refusal| refusal.to_string()),
+        Some(
+            "`listeners[0].bind` is `0.0.0.0:7700`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)\n\
+             `ops.bind` is `0.0.0.0:9090`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+fn fixture_open() -> Fixture {
+    file("open-others", OPEN)
+}
+
+#[test]
+fn settings_the_flag_exposed_pass_the_loopback_check_of_the_start_and_others_do_not() {
+    let exposed = DevSettings::built_in().with_control_bind(bind("10.0.0.1:7791"));
+    let mut forgot_the_flag = DevSettings::built_in();
+    forgot_the_flag.config.control.bind = bind("10.0.0.1:7791");
+
+    assert!(exposed.loopback_only().is_ok());
+    assert_eq!(
+        forgot_the_flag
+            .loopback_only()
+            .err()
+            .map(|refusal| refusal.to_string()),
+        Some(
+            "`control.bind` is `10.0.0.1:7791`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_exposure_that_is_not_the_control_bind_does_not_open_it() {
+    let mut settings = DevSettings::built_in().with_control_bind(bind("10.0.0.1:7791"));
+    settings.config.control.bind = bind("10.0.0.2:7791");
+
+    assert_eq!(
+        settings
+            .loopback_only()
+            .err()
+            .map(|refusal| refusal.to_string()),
+        Some(
+            "`control.bind` is `10.0.0.2:7791`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_exposed_control_bind_that_is_moved_to_a_free_port_is_still_the_one_that_was_exposed() {
+    let freed = DevSettings::built_in()
+        .with_control_bind(bind("10.0.0.1:7791"))
+        .on_free_ports();
+
+    assert_eq!(freed.config.control.bind, bind("10.0.0.1:0"));
+    assert_eq!(freed.exposed_control, Some(bind("10.0.0.1:0")));
+    assert!(freed.loopback_only().is_ok());
+}
+
+#[test]
+fn free_ports_expose_nothing_of_a_control_bind_that_was_not_exposed() {
+    let freed = DevSettings::built_in().on_free_ports();
+
+    assert_eq!(freed.exposed_control, None);
 }

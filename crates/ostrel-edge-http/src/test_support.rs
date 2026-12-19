@@ -30,7 +30,7 @@ use tower::ServiceExt as _;
 
 use crate::cors::Cors;
 use crate::edge::{AcceptedCall, CallResponses, EdgeSettings, HttpEdge, ResourceRequest, Served};
-use crate::oauth::test_support::{NOW, at, client_auth};
+use ostrel_auth::oauth_fixture::{NOW, at, client_auth};
 
 pub(crate) const CLIENT: &str = "legacy-batch";
 const SECRET: &str = "s3cr3t";
@@ -53,6 +53,7 @@ pub(crate) fn listener(require_client_auth: bool) -> ListenerConfig {
         serve_oauth: None,
         max_connections: 10_000,
         max_concurrent_streams_per_connection: 1_000,
+        max_streams_per_user: 64,
         keepalive: KeepaliveConfig::default(),
         trusted_proxies: Vec::new(),
         max_message_bytes: ostrel_config::ByteSize::from_mib(32),
@@ -73,6 +74,7 @@ fn caller_auth() -> CallerAuth {
         TenantExpression::compile(&cel, &TenancyConfig::default()).expect("the tenancy compiles"),
         AuthzDefaultRules::compile(&cel, &AuthzDefaults::default())
             .expect("the default authz rules compile"),
+        ostrel_auth::user_auth::RefusalLog::silent(),
     )
 }
 
@@ -80,7 +82,7 @@ fn caller_auth() -> CallerAuth {
 fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
     let issuer = ostrel_config::TokenIssuer {
         name: "idp".to_owned(),
-        issuer: crate::oauth::test_support::ISSUER.to_owned(),
+        issuer: ostrel_auth::oauth_fixture::ISSUER.to_owned(),
         jwks_uri: None,
         audiences: vec!["ostrel-prod".to_owned()],
         algorithms: vec![ostrel_config::SigningAlgorithm::Es256],
@@ -99,18 +101,21 @@ fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
         let keys = keys.clone();
         Box::pin(async move { Ok(keys) })
     });
-    Arc::new(ostrel_auth::user_auth::UserAuth::verified(Some(
-        ostrel_auth::token_issuers::TokenIssuers::new(
-            vec![(issuer, fetch)],
-            &cel_compiler(),
-            ostrel_auth::client::JwksRefreshPolicy::new(
-                Duration::from_mins(10),
-                Duration::from_secs(30),
+    Arc::new(ostrel_auth::user_auth::UserAuth::verified(
+        Some(
+            ostrel_auth::token_issuers::TokenIssuers::new(
+                vec![(issuer, fetch)],
+                &cel_compiler(),
+                ostrel_auth::client::JwksRefreshPolicy::new(
+                    Duration::from_mins(10),
+                    Duration::from_secs(30),
+                )
+                .expect("the refresh policy is valid"),
             )
-            .expect("the refresh policy is valid"),
-        )
-        .expect("the fixture's user issuers are valid"),
-    )))
+            .expect("the fixture's user issuers are valid"),
+        ),
+        ostrel_auth::user_auth::RefusalLog::silent(),
+    ))
 }
 
 /// An access token of [`CLIENT`], which on a listener that trusts the fixture issuer is also a user token.

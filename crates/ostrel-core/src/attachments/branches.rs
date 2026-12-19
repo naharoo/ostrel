@@ -108,18 +108,18 @@ impl Attachments<'_> {
         }
     }
 
-    /// Whether the attachment's call is a Broadcast: what the attachment knows, or else what the record of the
+    /// Whether the attachment's call is a Broadcast: what the attachment knows, or else what the status of the
     /// call says, read by the one rule an attach uses.
     async fn is_broadcast(&self, attachment: &Attachment) -> Result<bool, CallRefused> {
         if let Some(known) = attachment.broadcast_known() {
             return Ok(known);
         }
         let call_id = attachment.call_id();
-        let record = read_once_more(|| self.backend.call(&call_id))
+        let status = read_once_more(|| self.backend.call_status(&call_id))
             .await
             .map_err(CallRefused::Backend)?
             .ok_or(CallRefused::NotFound { call_id })?;
-        let broadcast = lookup::is_broadcast(&record);
+        let broadcast = lookup::is_broadcast_status(&status);
         attachment.learn_broadcast(broadcast);
         Ok(broadcast)
     }

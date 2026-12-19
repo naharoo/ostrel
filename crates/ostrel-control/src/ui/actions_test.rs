@@ -626,7 +626,12 @@ async fn a_contract_deletion_refused_for_ops_in_use_names_them() {
     );
 }
 
-type Asked = (CallId, PayloadPart, ostrel_core::inspection::Clearance);
+type Asked = (
+    CallId,
+    PayloadPart,
+    Option<String>,
+    ostrel_core::inspection::Clearance,
+);
 
 fn revealing(
     answer: impl Fn() -> Result<Result<Inspected, InspectionRefused>, ReadError> + Send + Sync + 'static,

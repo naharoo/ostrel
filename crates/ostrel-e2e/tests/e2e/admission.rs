@@ -5,6 +5,8 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::example_contract::Orders;
+use ostrel_contract_fixtures::shipping_contract::{Shipments, pb as shipping};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions, Limits};
 use ostrel_e2e::node_config::{CLIENT_ID, Extra};
@@ -15,8 +17,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     OutcomeCode as WireCode, RejectReason as WireReason, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::Completion;
-use ostrel_testkit::example_contract::Orders;
-use ostrel_testkit::shipping_contract::{Shipments, pb as shipping};
 use prost::Message as _;
 use tonic::Code;
 

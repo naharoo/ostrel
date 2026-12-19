@@ -99,9 +99,50 @@ fn authentication_for(method: &str) -> ClientAuthentication {
     let config = ClusterConfig::from_yaml(&config_with(method)).expect("the fixture parses");
     let checked =
         CheckedConfig::of(config.clone(), Secrets::Skip, &secrets).expect("the fixture checks");
-    client_auth(&config, &secrets, checked.federation)
+    client_auth(
+        &config,
+        &secrets,
+        checked.federation,
+        Arc::new(|_throttled| {}),
+    )
+    .expect("the client auth builds")
+    .expect("the config has an auth.client section")
+}
+
+/// The client auth of a node whose token limit is two requests in all, which tells `observer` of each it refuses.
+fn authentication_observed_by(observer: ThrottleObserver) -> ClientAuthentication {
+    let keys = keys_document(KeyKind::Signing, None).expect("a signing key is generated");
+    let secrets = SecretSource {
+        env_var: &|name| (name == "OSTREL_SIGNING_KEYS").then(|| keys.clone().into()),
+        read_file: &|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+    };
+    let text = config_with(&inline_keys()).replace(
+        "    issuer: https://ostrel.test\n",
+        "    issuer: https://ostrel.test\n    token_rate_per_second: 1\n    token_burst: 2\n",
+    );
+    let config = ClusterConfig::from_yaml(&text).expect("the fixture parses");
+    let checked =
+        CheckedConfig::of(config.clone(), Secrets::Skip, &secrets).expect("the fixture checks");
+    client_auth(&config, &secrets, checked.federation, observer)
         .expect("the client auth builds")
         .expect("the config has an auth.client section")
+}
+
+#[test]
+fn the_limits_of_a_nodes_client_auth_tell_the_observer_each_request_they_refuse() {
+    let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&told);
+    let authentication = authentication_observed_by(Arc::new(move |throttled| {
+        sink.lock().unwrap().push(format!("{throttled:?}"));
+    }));
+    let source: std::net::IpAddr = "192.0.2.7".parse().unwrap();
+
+    let answers: Vec<bool> = (0..4)
+        .map(|_| authentication.limits.admit_source(source, now()).is_ok())
+        .collect();
+
+    assert_eq!(answers, [true, true, false, false]);
+    assert_eq!(*told.lock().unwrap(), ["Source", "Source"]);
 }
 
 #[tokio::test]

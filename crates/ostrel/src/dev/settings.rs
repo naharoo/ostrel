@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ostrel_config::{
     AuthzDefaults, BackendConfig, BackendKind, ClientAuthConfig, ClusterConfig, ConfigDuration,
-    SecretRef,
+    HostPort, SecretRef,
 };
 
 use crate::cli::DEFAULT_CONFIG_PATH;
@@ -106,6 +106,9 @@ pub struct DevSettings {
     pub config: ClusterConfig,
     pub source: ConfigSource,
     pub ignored: Vec<IgnoredSection>,
+    /// The address `--control-bind` put the control port on, where that is not loopback. It opens the control
+    /// port to the network only while it is the control bind itself.
+    pub exposed_control: Option<HostPort>,
 }
 
 /// The `auth.client` section of a dev node. It exists so that the node sees client auth where it expects it;
@@ -138,20 +141,45 @@ impl DevSettings {
 
     /// The settings of the config file at `path`, or why a dev node will not run on it.
     pub fn from_file(path: &Path) -> Result<Self, DevRefused> {
+        Self::from_file_binding(path, None)
+    }
+
+    fn from_file_binding(path: &Path, control_bind: Option<HostPort>) -> Result<Self, DevRefused> {
         let parsed = config_check::read(path)?;
         let settings = Self::replacing(parsed, ConfigSource::File(path.to_owned()));
+        let settings = match control_bind {
+            Some(bind) => settings.with_control_bind(bind),
+            None => settings,
+        };
         settings.loopback_only()?;
         Ok(settings)
     }
 
+    /// The same settings with the control port on `bind` whatever the config says. A bind that is not loopback
+    /// is the one exposure a dev node allows, and only because it was asked for here.
+    #[must_use]
+    pub fn with_control_bind(mut self, bind: HostPort) -> Self {
+        self.exposed_control = (!bind.is_loopback()).then(|| bind.clone());
+        self.config.control.bind = bind;
+        self
+    }
+
     /// The settings the command line asks for: the built-in ones when it names no config file, which is to
     /// say when it leaves `path` at the default and nothing is mounted there. A path the user gave is read,
-    /// and refused when it cannot be.
-    pub fn load(path: &Path, exists: &dyn Fn(&Path) -> bool) -> Result<Self, DevRefused> {
+    /// and refused when it cannot be. `control_bind`, where given, is the control port's bind instead of the
+    /// config's.
+    pub fn load(
+        path: &Path,
+        exists: &dyn Fn(&Path) -> bool,
+        control_bind: Option<HostPort>,
+    ) -> Result<Self, DevRefused> {
         if path == Path::new(DEFAULT_CONFIG_PATH) && !exists(path) {
-            return Ok(Self::built_in());
+            return Ok(match control_bind {
+                Some(bind) => Self::built_in().with_control_bind(bind),
+                None => Self::built_in(),
+            });
         }
-        Self::from_file(path)
+        Self::from_file_binding(path, control_bind)
     }
 
     /// The same settings with every port the node binds left to the operating system, so that nodes in one
@@ -164,6 +192,9 @@ impl DevSettings {
         }
         config.control.bind = config.control.bind.on_port(0);
         config.ops.bind = config.ops.bind.on_port(0);
+        if self.exposed_control.is_some() {
+            self.exposed_control = Some(self.config.control.bind.clone());
+        }
         self
     }
 
@@ -182,20 +213,21 @@ impl DevSettings {
             config,
             source,
             ignored,
+            exposed_control: None,
         }
     }
 
     pub(crate) fn loopback_only(&self) -> Result<(), DevRefused> {
         let config = &self.config;
+        let control = (self.exposed_control.as_ref() != Some(&config.control.bind))
+            .then(|| ("control.bind".to_owned(), &config.control.bind));
         let binds = config
             .listeners
             .iter()
             .enumerate()
             .map(|(index, listener)| (format!("listeners[{index}].bind"), &listener.bind))
-            .chain([
-                ("control.bind".to_owned(), &config.control.bind),
-                ("ops.bind".to_owned(), &config.ops.bind),
-            ]);
+            .chain(control)
+            .chain([("ops.bind".to_owned(), &config.ops.bind)]);
         let refused: Vec<NonLoopbackBind> = binds
             .filter(|(_key, address)| !address.is_loopback())
             .map(|(key, address)| NonLoopbackBind {

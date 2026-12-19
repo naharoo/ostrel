@@ -2,6 +2,8 @@
 
 use std::error::Error;
 use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,6 +20,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::config::Endpoint;
+#[cfg(any(test, feature = "test-hooks"))]
+use crate::test_hooks::{AfterDial, DialedConnection};
 
 /// One HTTP/2 connection to a node, as the requests of the stubs are sent on it.
 pub(crate) type Sender = SendRequest<tonic::body::Body>;
@@ -162,6 +166,15 @@ pub(crate) struct Dialer {
     tls: Option<TlsConnector>,
     connect: Duration,
     runner: Runner,
+    #[cfg(any(test, feature = "test-hooks"))]
+    after_dial: Option<AfterDial>,
+}
+
+/// A connection just made, with what tells that it closed.
+struct Dialed {
+    sender: Sender,
+    #[cfg(any(test, feature = "test-hooks"))]
+    closed: tokio::sync::watch::Receiver<bool>,
 }
 
 impl Dialer {
@@ -200,7 +213,19 @@ impl Dialer {
             tls: tls.map(TlsConnector::from),
             connect,
             runner,
+            #[cfg(any(test, feature = "test-hooks"))]
+            after_dial: None,
         })
+    }
+
+    /// The same dialer running `hook` after each connection it makes, before the channel publishes it.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[must_use]
+    pub(crate) fn calling_after_dial(&self, hook: AfterDial) -> Self {
+        Self {
+            after_dial: Some(hook),
+            ..self.clone()
+        }
     }
 
     /// The same dialer verifying a gateway by `tls` from now on.
@@ -232,7 +257,12 @@ impl Dialer {
     }
 
     /// A new connection to the node the endpoint resolves to now, made within the bound of a connection attempt.
+    #[cfg(test)]
     pub(crate) async fn dial(&self) -> Result<Sender, Unwritten> {
+        self.dialed().await.map(|dialed| dialed.sender)
+    }
+
+    async fn dialed(&self) -> Result<Dialed, Unwritten> {
         tokio::time::timeout(self.connect, self.connected())
             .await
             .unwrap_or_else(|_elapsed| {
@@ -242,10 +272,13 @@ impl Dialer {
             })
     }
 
-    async fn connected(&self) -> Result<Sender, Unwritten> {
-        let tcp = TcpStream::connect((self.target.host.as_str(), self.target.port))
-            .await
-            .map_err(|error| Unwritten::of("the node could not be reached", error))?;
+    async fn connected(&self) -> Result<Dialed, Unwritten> {
+        let resolved = async {
+            tokio::net::lookup_host((self.target.host.as_str(), self.target.port))
+                .await
+                .map(Iterator::collect)
+        };
+        let tcp = reach(resolved, self.connect, TcpStream::connect).await?;
         if let Err(error) = tcp.set_nodelay(true) {
             tracing::debug!(%error, "TCP_NODELAY could not be set");
         }
@@ -262,7 +295,7 @@ impl Dialer {
         self.handshake(secured).await
     }
 
-    async fn handshake<Io>(&self, io: Io) -> Result<Sender, Unwritten>
+    async fn handshake<Io>(&self, io: Io) -> Result<Dialed, Unwritten>
     where
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -270,13 +303,79 @@ impl Dialer {
             .handshake(TokioIo::new(io))
             .await
             .map_err(|error| Unwritten::of("the HTTP/2 handshake failed", error))?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        let (closing, closed) = tokio::sync::watch::channel(false);
         (self.runner.0)(Box::pin(async move {
             if let Err(error) = connection.await {
                 tracing::debug!(%error, "a connection to a node ended");
             }
+            #[cfg(any(test, feature = "test-hooks"))]
+            closing.send_replace(true);
         }));
-        Ok(sender)
+        Ok(Dialed {
+            sender,
+            #[cfg(any(test, feature = "test-hooks"))]
+            closed,
+        })
     }
+
+    /// Runs the hook of the dialer, if it has one, on the connection just made, and waits for it.
+    #[cfg(any(test, feature = "test-hooks"))]
+    async fn after_dial(&self, dialed: &Dialed) {
+        if let Some(hook) = &self.after_dial {
+            hook(DialedConnection::new(dialed.closed.clone())).await;
+        }
+    }
+}
+
+/// Resolves a host and connects to what it resolved to, all within `bound`: the time the resolution took is not
+/// there for the addresses to share.
+async fn reach<T, F, Fut>(
+    resolved: impl Future<Output = io::Result<Vec<SocketAddr>>>,
+    bound: Duration,
+    connect: F,
+) -> Result<T, Unwritten>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let started = tokio::time::Instant::now();
+    let addresses = resolved
+        .await
+        .map_err(|error| Unwritten::of("the host could not be resolved", error))?;
+    connect_in_turn(addresses, bound.saturating_sub(started.elapsed()), connect).await
+}
+
+/// Connects to `addresses` in turn, and gives each the share of what is left of `bound` that its position leaves
+/// it: the whole of it for the last address, half for the first of two. An address that does not answer in its
+/// share, or that fails, costs the ones after it nothing but the time it took, so that one dead address of a
+/// host, such as a route that is down ahead of a live one, does not use the whole bound.
+async fn connect_in_turn<T, F, Fut>(
+    addresses: Vec<SocketAddr>,
+    bound: Duration,
+    mut connect: F,
+) -> Result<T, Unwritten>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let started = tokio::time::Instant::now();
+    let mut last = Unwritten::because("the endpoint resolves to no address");
+    for (position, address) in addresses.iter().copied().enumerate() {
+        let addresses_left =
+            u32::try_from(addresses.len().saturating_sub(position)).unwrap_or(u32::MAX);
+        let share = bound.saturating_sub(started.elapsed()) / addresses_left;
+        match tokio::time::timeout(share, connect(address)).await {
+            Ok(Ok(connected)) => return Ok(connected),
+            Ok(Err(error)) => last = Unwritten::of("the node could not be reached", error),
+            Err(_elapsed) => {
+                last = Unwritten::because(
+                    "the node did not answer within its share of the bound of a connection attempt",
+                );
+            }
+        }
+    }
+    Err(last)
 }
 
 /// The one connection the requests of a client share, made when the first needs it and again after it closed.
@@ -348,14 +447,18 @@ impl Pool {
         if let Some(failure) = self.failure_after(seen) {
             return Err(failure);
         }
-        match self.dialer.dial().await {
-            Ok(sender) => {
+        match self.dialer.dialed().await {
+            Ok(dialed) => {
+                #[cfg(any(test, feature = "test-hooks"))]
+                self.dialer.after_dial(&dialed).await;
                 let generation = Generation(GENERATIONS.fetch_add(1, Ordering::SeqCst));
-                *self.held() = Some((generation, sender.clone()));
-                let mut dials = self.dials();
-                dials.ended += 1;
-                dials.failed = None;
-                Ok((sender, generation))
+                *self.held() = Some((generation, dialed.sender.clone()));
+                {
+                    let mut dials = self.dials();
+                    dials.ended += 1;
+                    dials.failed = None;
+                }
+                Ok((dialed.sender, generation))
             }
             Err(failure) => {
                 let mut dials = self.dials();
@@ -418,6 +521,7 @@ impl Probe {
         let probe = Self::current();
         if let Some(probe) = &probe {
             probe.dialing.fetch_add(1, Ordering::SeqCst);
+            probe.changed.notify_waiters();
         }
         Dialing(probe)
     }
@@ -438,6 +542,20 @@ impl Probe {
             tokio::pin!(changed);
             changed.as_mut().enable();
             if self.dialing.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Resolves once the rpc waits for a connection.
+    #[cfg(test)]
+    pub(crate) async fn until_dialing(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.dialing.load(Ordering::SeqCst) > 0 {
                 return;
             }
             changed.await;
@@ -531,3 +649,7 @@ impl tonic::codegen::Service<http::Request<tonic::body::Body>> for OwnedChannel 
         Box::pin(async move { pool.send(request).await })
     }
 }
+
+#[cfg(test)]
+#[path = "channel_test.rs"]
+mod channel_test;

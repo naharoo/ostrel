@@ -2,7 +2,7 @@
 
 use ostrel_backend::types::{
     AttemptRecord, AttemptResult, BranchRecord, CallRecord, Completion, Made, Next, Resolve,
-    ResolveReason, ResolveTarget, RevisionNumber, SessionId,
+    ResolveReason, ResolveTarget, RevisionNumber, SessionId, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
@@ -13,7 +13,7 @@ use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;
 
 use crate::attempt_end::{allows_retries, next_after};
-use crate::call_log::CallLogContext;
+use crate::call_log::{CallLogContext, LogTrace};
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::payload_log::{PayloadLine, log_payload, rendered};
 use crate::payload_seal::{PayloadSeal, SealFailure};
@@ -213,7 +213,15 @@ pub async fn complete_attempt(
         ),
         None => Next::Final,
     };
-    let made = record_result(backend, attempt, result, next, retries).await?;
+    let made = record_result(
+        backend,
+        attempt,
+        result,
+        next,
+        retries,
+        LogTrace::of_record(&record),
+    )
+    .await?;
     if let (Some((payload, contract)), Made::New) = (&to_log, made) {
         log_result_payload(&record, attempt, payload, contract);
     }
@@ -241,11 +249,14 @@ async fn end_call_without_key(
         target: ResolveTarget::Attempt(attempt.clone()),
         next: Next::Final,
     };
-    backend
+    match backend
         .resolve(ended)
         .await
-        .map_err(ResultRefused::Backend)?;
-    Ok(())
+        .map_err(ResultRefused::Backend)?
+    {
+        Transition::Applied(_) => Ok(()),
+        Transition::Stale => Err(ResultRefused::UnknownAttempt),
+    }
 }
 
 /// The payload a responder reported, written for an op that logs payloads, in the context of its attempt.
@@ -375,12 +386,13 @@ async fn record_result(
     result: AttemptResult,
     next: Next,
     retries: &RetryTimers,
+    trace: Option<LogTrace>,
 ) -> Result<Made, ResultRefused> {
     let completion = backend
         .complete(attempt, result, next)
         .await
         .map_err(ResultRefused::Backend)?;
-    retries.after_completion(attempt, &completion);
+    retries.after_completion(attempt, &completion, trace);
     match completion {
         Completion::Accepted { moved, .. } => Ok(moved.made),
         Completion::AlreadyCompleted => Err(ResultRefused::AlreadyCompleted),

@@ -365,14 +365,15 @@ async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_so
         "defaults:\n  op_policy:\n    attempt_timeout: 20s\n    progress_interval: 6s\ngroups:\n  overrides:\n    - ops: [\"{OP}\"]\n      group: warehouse\n      group_max_in_flight: 4\n"
     ))
     .await?;
-    let layered =
-        ostrel_e2e::descriptors::Contract::of(ostrel_testkit::billing_contract::DESCRIPTOR_SET)?
-            .with_service_defaults("Invoices", |defaults| {
-                defaults.progress_interval = Some("8s".to_owned());
-            })?
-            .with_op_options("Invoices", "Issue", |op| {
-                op.timeout = Some("60s".to_owned());
-            })?;
+    let layered = ostrel_e2e::descriptors::Contract::of(
+        ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET,
+    )?
+    .with_service_defaults("Invoices", |defaults| {
+        defaults.progress_interval = Some("8s".to_owned());
+    })?
+    .with_op_options("Invoices", "Issue", |op| {
+        op.timeout = Some("60s".to_owned());
+    })?;
     rig.push_what_the_warehouse_serves(&layered.descriptor_set)
         .await?;
     let responder = crate::m7_acceptance::warehouse_of(&rig).await?;
@@ -474,16 +475,16 @@ async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_so
 async fn a_broadcast_call_shows_one_branch_per_group_and_a_streaming_call_shows_its_channels()
 -> Test {
     use crate::ui_rig::Rig;
+    use ostrel_contract_fixtures::broadcast_contract::{self, Notices};
+    use ostrel_contract_fixtures::example_contract::{self, FeedClient, pb};
     use ostrel_e2e::raw_client::RawClient;
     use ostrel_e2e::warehouse::Behaviour;
-    use ostrel_testkit::broadcast_contract::{self, Notices};
-    use ostrel_testkit::example_contract::{self, FeedClient, pb};
 
     let rig = Rig::start("").await?;
     rig.push_all(&[
         (
             BILLING_PACKAGE,
-            ostrel_testkit::billing_contract::DESCRIPTOR_SET,
+            ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET,
         ),
         (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),
         (
@@ -1170,7 +1171,7 @@ mod reference {
             "call-running",
             &[
                 "[list] The cause of a lost lease in brackets is not shown; the progress bar and the deadline bar are text (\"Deadline in 7 s\") or absent until the Handler reports progress.",
-                "[decided] The attempts are a list with no time axis.",
+                "[decided] The attempts are drawn on a time axis of SVG shapes from admission to the deadline (to the end of the last attempt on a finished call), without the reference's `#n` text in each bar or its tick labels (admitted, now, deadline); a bar's number and outcome are its title, and the list below says the same.",
                 "[NEW] The status strip does not say \"Attempt 2 of up to 4\" or the group; the Attempts panel says \"1 · 0 retries · 0 redeliveries\".",
                 "[NEW] An attempt shows its client and group where the reference shows the instance and the node by pod name; the instance label appears when the registration has one.",
                 "[NEW] The Payloads panel is \"Reveal\", naming the role it needs; it does not say that an op is not inspectable (the route says so on the reveal, in place).",
@@ -1180,7 +1181,7 @@ mod reference {
             "call-done",
             &[
                 "[list] Reveal request is not offered on a finished call (§27.5), only Reveal result.",
-                "[decided] The attempts are a list with no time axis.",
+                "[decided] The attempts are drawn on a time axis of SVG shapes from admission to the deadline (to the end of the last attempt on a finished call), without the reference's `#n` text in each bar or its tick labels (admitted, now, deadline); a bar's number and outcome are its title, and the list below says the same.",
                 "[NEW] No \"took 2.7 s\" durations, no \"retry 1 scheduled after 1.84 s backoff\" or \"a different Responder\" lines, no \"Pinned group\" row and no \"look up\" link beside the idempotency key.",
             ],
         ),
@@ -1300,7 +1301,7 @@ mod reference {
     }
 
     /// The two pages the reference has no page for, as they are built, for the maintainer's review.
-    const NO_REFERENCE: &str = "## A Broadcast call and a streaming call (no reference page)\n\nBoth are built in the reference's style (decision 44) and are shown here for the maintainer's review: [Broadcast, light](../viewer/light/call-broadcast.png), [Broadcast, dark](../viewer/dark/call-broadcast.png), [streaming, light](../viewer/light/call-streaming.png), [streaming, dark](../viewer/dark/call-streaming.png).\n\n**A Broadcast call** (`Notices/Announce` to three groups, one of which fails). The status strip gives the call's state, when it was admitted, its deadline and the decided outcome (`INCOMPLETE`). A *Collect* panel names the collect rule (`ALL`, or `QUORUM` with its number), the decided outcome and one line per group with that branch's outcome (`east OK`, `north OK`, `south RESPONDER_FAILED`). Below it is one panel per group, headed by the group's name and the branch's state, with its attempt number, retries and redeliveries, its outcome and its attempts (who claimed it and when). The *Call* panel on the right is the unary page's, and an *Outcome* panel gives the call's code, whether it executed and the attempts summed over the branches. A finished Broadcast offers no reveal, since the results of a Broadcast are never shown; a running one offers the request's reveal to an admin. The branches are not drawn on a time axis (ADR 0608).\n\n**A streaming call** (`Feed/Watch`, a request-stream, held open by its Responder). The strip gives the state and the deadline. A *Channels* panel holds one panel per channel the pattern has (`down` for a request-stream, `up` for a stream-request, both for a channel), each with its *open* or *half-closed* tag, its last sequence, the bytes sent, the granted sequence and the granted bytes, and never an item. An *Attempt* panel lists the attempt. No reveal is offered, since no payload of a stream is ever shown. The page polls while the call is not over.\n";
+    const NO_REFERENCE: &str = "## A Broadcast call and a streaming call (no reference page)\n\nBoth are built in the reference's style (decision 44) and are shown here for the maintainer's review: [Broadcast, light](../viewer/light/call-broadcast.png), [Broadcast, dark](../viewer/dark/call-broadcast.png), [streaming, light](../viewer/light/call-streaming.png), [streaming, dark](../viewer/dark/call-streaming.png).\n\n**A Broadcast call** (`Notices/Announce` to three groups, one of which fails). The status strip gives the call's state, when it was admitted, its deadline and the decided outcome (`INCOMPLETE`). A *Collect* panel names the collect rule (`ALL`, or `QUORUM` with its number), the decided outcome and one line per group with that branch's outcome (`east OK`, `north OK`, `south RESPONDER_FAILED`). Below it is one panel per group, headed by the group's name and the branch's state, with its attempt number, retries and redeliveries, its outcome and its attempts (who claimed it and when). The *Call* panel on the right is the unary page's, and an *Outcome* panel gives the call's code, whether it executed and the attempts summed over the branches. A finished Broadcast offers no reveal, since the results of a Broadcast are never shown; a running one offers the request's reveal to an admin. Each branch draws its attempts on a time axis of its own, as the unary page does, and a branch no Responder claimed draws none.\n\n**A streaming call** (`Feed/Watch`, a request-stream, held open by its Responder). The strip gives the state and the deadline. A *Channels* panel holds one panel per channel the pattern has (`down` for a request-stream, `up` for a stream-request, both for a channel), each with its *open* or *half-closed* tag, its last sequence, the bytes sent, the granted sequence and the granted bytes, and never an item. An *Attempt* panel lists the attempt. No reveal is offered, since no payload of a stream is ever shown. The page polls while the call is not over.\n";
 
     #[test]
     fn every_departure_of_the_review_says_which_kind_it_is_and_every_page_has_its_say() {

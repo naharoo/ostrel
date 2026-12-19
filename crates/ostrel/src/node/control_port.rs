@@ -12,8 +12,8 @@ use ostrel_config::{AuthConfig, CanonicalConfig, ListenerConfig};
 use ostrel_control::ClientSource;
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, AdminWrites, BulkCancelled, BulkProgress, CancelAnswer,
-    ContractCheck, ContractDeletion, ContractPush, LoginDiscovery, Read, ReadError, ReadFuture,
-    RemovedRegistration, Write, WriteError, WriteFuture, WriteTasks, router,
+    ContractCheck, ContractDeletion, ContractPush, LoginDiscovery, PayloadAsked, Read, ReadError,
+    ReadFuture, RemovedRegistration, Write, WriteError, WriteFuture, WriteTasks, router,
 };
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
@@ -26,7 +26,7 @@ use ostrel_core::contract_listing::{
     ContractView, RevisionMeta, RevisionNumber, find_contract, find_revision, list_contracts,
     list_revisions,
 };
-use ostrel_core::inspection::{Clearance, Inspected, Inspection, InspectionRefused, PayloadPart};
+use ostrel_core::inspection::{Inspected, Inspection, InspectionRefused};
 use ostrel_core::key_paging::page_by_key;
 use ostrel_core::live_counts::{LiveCounts, live_counts};
 use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
@@ -36,7 +36,7 @@ use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::registration_removal::RegistrationRemovals;
 use ostrel_core::stream_view::{StreamView, stream_view};
 use ostrel_core::trace_context::read_trace;
-use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
+use ostrel_proto::identifiers::{CallId, ContractPackage, NodeId, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, DeleteError, delete_contract};
@@ -188,16 +188,16 @@ fn payload_read(
     backend: &'static dyn Backend,
     latest: &'static LatestRevisions,
     seal: Arc<PayloadSeal>,
-) -> impl Fn((CallId, PayloadPart, Clearance)) -> ReadFuture<Result<Inspected, InspectionRefused>>
-+ Send
-+ Sync
-+ 'static {
-    move |(call_id, part, clearance)| {
+) -> impl Fn(PayloadAsked) -> ReadFuture<Result<Inspected, InspectionRefused>> + Send + Sync + 'static
+{
+    move |(call_id, part, branch, clearance)| {
         let seal = Arc::clone(&seal);
         Box::pin(async move {
-            Ok(Inspection::new(backend, latest, &seal)
-                .inspect(call_id, part, clearance)
-                .await)
+            let inspection = Inspection::new(backend, latest, &seal);
+            Ok(match branch {
+                Some(group) => inspection.inspect_branch(call_id, &group, clearance).await,
+                None => inspection.inspect(call_id, part, clearance).await,
+            })
         })
     }
 }
@@ -216,10 +216,11 @@ fn config_read(
 fn ops_read(
     backend: &'static dyn Backend,
     latest: &'static LatestRevisions,
+    node_id: NodeId,
 ) -> impl Fn(Page) -> ReadFuture<Paged<OpView>> + Send + Sync + 'static {
     move |page| {
         Box::pin(async move {
-            list_ops(latest, backend, &page)
+            list_ops(latest, backend, &node_id, &page)
                 .await
                 .map_err(|error| listing_failure(&error, "the ops"))
         })
@@ -230,10 +231,11 @@ fn ops_read(
 fn op_read(
     backend: &'static dyn Backend,
     latest: &'static LatestRevisions,
+    node_id: NodeId,
 ) -> impl Fn(OpId) -> ReadFuture<Option<OpView>> + Send + Sync + 'static {
     move |id| {
         Box::pin(async move {
-            find_op(latest, backend, &id)
+            find_op(latest, backend, &node_id, &id)
                 .await
                 .map_err(|error| read_failure(&error, "the op"))
         })
@@ -583,6 +585,7 @@ pub struct Shown {
     pub listeners: Arc<[ListenerConfig]>,
     pub client_auth: Option<Arc<ClientAuth>>,
     pub seal: Arc<PayloadSeal>,
+    pub node_id: NodeId,
 }
 
 /// The Admin API's routes, bound to the node's contract pipeline.
@@ -598,6 +601,7 @@ pub fn admin_api(
         listeners,
         client_auth,
         seal,
+        node_id,
     } = shown;
     let Recording {
         audit,
@@ -614,8 +618,8 @@ pub fn admin_api(
         config: Read::new(config_read(canonical_config)),
         counts: Read::new(counts_read(parts.backend)),
         streams: Read::new(streams_read(parts.backend)),
-        ops: Read::new(ops_read(parts.backend, parts.latest)),
-        op: Read::new(op_read(parts.backend, parts.latest)),
+        ops: Read::new(ops_read(parts.backend, parts.latest, node_id)),
+        op: Read::new(op_read(parts.backend, parts.latest, node_id)),
         registrations: Read::new(registrations_read(parts.backend)),
         nodes: Read::new(nodes_read(parts.backend)),
         listeners: Read::new(listeners_read(listeners)),

@@ -1,6 +1,6 @@
 # 0649. The lines of a reaper, a claim, a lease loss and a retry timer keep no trace for now
 
-- Status: Accepted
+- Status: Accepted. Amended by [0712](0712-the-lines-of-a-retry-timer-and-of-a-waiter-carry-the-trace-of-their-call-and-the-lines-of-a-registrations-queue-watch-carry-none-because-they-are-not-a-calls.md)
 - Date: 2026-12-18
 
 ## Context

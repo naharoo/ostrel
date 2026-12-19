@@ -781,6 +781,13 @@ async fn a_backend_failure_no_repetition_fixes_does_not_ask_for_a_retry() {
 /// retries the outcomes of `retry_on`.
 fn retrying_call(max_attempts: u32, delivery: Delivery, retry_on: &[RetryOn]) -> NewCall {
     let mut call = new_call(max_attempts, 1024);
+    call.record.trace = Some(ostrel_proto::ostrel::gateway::v1::TraceContext {
+        traceparent: format!(
+            "00-{}-00f067aa0ba902b7-01",
+            crate::test_support::CALL_TRACE_ID
+        ),
+        ..ostrel_proto::ostrel::gateway::v1::TraceContext::default()
+    });
     let policy = call
         .record
         .policy
@@ -1660,13 +1667,17 @@ mod arming {
         .await
     }
 
-    fn the_retry_of(fixture: &Fixture, at: Ts) -> ArmedRetry {
+    async fn the_retry_of(fixture: &Fixture, at: Ts) -> ArmedRetry {
         ArmedRetry {
             call_id: fixture.call_id,
             branch: Branch::Unicast,
             attempt: AttemptNumber::try_from(2)
                 .expect("the retry of the first attempt is the second"),
             at,
+            trace: Some(
+                crate::test_support::trace_of_the_sample_call(&fixture.backend, fixture.call_id)
+                    .await,
+            ),
         }
     }
 
@@ -1685,7 +1696,10 @@ mod arming {
         let accepted = retryable_failure(&fixture, &retries).await;
 
         assert_eq!(accepted, Ok(()));
-        assert_eq!(queue.armed_so_far(), vec![the_retry_of(&fixture, retry_at)]);
+        assert_eq!(
+            queue.armed_so_far(),
+            vec![the_retry_of(&fixture, retry_at).await]
+        );
     }
 
     #[tokio::test]
@@ -2269,4 +2283,28 @@ mod sealed_results {
 
         assert_eq!(findings(Via::Completion, &seen), Vec::<String>::new());
     }
+}
+
+#[tokio::test]
+async fn a_call_ended_for_want_of_a_key_that_the_backend_found_moved_on_is_a_result_not_recorded() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_resolves([crate::test_backend::TransitionReply::Stale]);
+
+    let ended = end_call_without_key(&fixture.backend, &fixture.attempt).await;
+
+    assert!(
+        matches!(ended, Err(ResultRefused::UnknownAttempt)),
+        "the attempt is over, as for any result the Backend says has nowhere to go: {ended:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_call_ended_for_want_of_a_key_is_a_result_recorded_when_the_backend_applied_it() {
+    let fixture = fixture().await;
+
+    let ended = end_call_without_key(&fixture.backend, &fixture.attempt).await;
+
+    assert!(ended.is_ok(), "{ended:?}");
 }

@@ -2,24 +2,41 @@
 //! cluster allows reaches a Rust Responder whole, and a reply of exactly the largest comes back whole, each in one
 //! message that the listener's `max_message_bytes` (32 MiB) holds beside the framing, the sealed-payload envelope
 //! and the names of the op, and that the SDK decodes under its own limit (32 MiB). One byte over either cap is
-//! still refused as before.
+//! still refused as before. A listener at the smallest message the config allows carries the same payloads beside
+//! every bounded field of a call, each at its bound.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_e2e::cluster::ClusterOptions;
-use ostrel_e2e::config_options::{ConfigOptions, Limits};
-use ostrel_e2e::node_config::Extra;
-use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_sdk::{Client, Completion, Ctx, Executed, HandlerError, OutcomeCode, RejectReason};
-use ostrel_testkit::shipping_contract::{
+use ostrel_config::{MetadataConfig, least_message_bytes};
+use ostrel_contract_fixtures::passport_contract::{Passports, pb as passports};
+use ostrel_contract_fixtures::shipping_contract::{
     Shipments, ShipmentsDispatchError, ShipmentsHandler, ShipmentsRouteError, ShipmentsSortError,
     ShipmentsWeighError, pb as shipping,
 };
+use ostrel_e2e::cluster::ClusterOptions;
+use ostrel_e2e::config_options::{ConfigOptions, Limits};
+use ostrel_e2e::issuer::Issuer;
+use ostrel_e2e::node_config::Extra;
+use ostrel_e2e::raw_client::RawClient;
+use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_proto::frame_bounds::{
+    MAX_BAGGAGE_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_TENANT_BYTES, MAX_TRACEPARENT_BYTES,
+    MAX_TRACESTATE_BYTES, MAX_USER_TOKEN_BYTES,
+};
+use ostrel_proto::ostrel::gateway::v1::{
+    OutcomeCode as WireCode, TraceContext, session_server_frame,
+};
+use ostrel_sdk::{Client, Completion, Ctx, Executed, HandlerError, OutcomeCode, RejectReason};
 use prost::Message as _;
 use tokio::sync::oneshot;
 
-use crate::support::{Test, cluster_serving_shipping_with, dispatch_call, failed, options};
+use crate::admission::header_frame;
+use crate::session::{Answer, grant_credits, next_frame, open, register};
+use crate::support::{
+    Test, accepted_call_id, cluster_serving_shipping_with, dispatch_call, failed, final_of, options,
+};
+use crate::user_support::{Users, claims, cluster_of_users, passports_registration, with_claim};
 
 /// The largest request and the largest response a cluster allows: the hard cap of the config.
 const CAP: usize = 16 * 1024 * 1024;
@@ -122,9 +139,10 @@ fn parcel_of_encoded_len(total: usize) -> String {
     }
 }
 
-/// The smallest `max_message_bytes` the config accepts for caps of [`CAP`]: the framing, a sealed payload's envelope
-/// and the names of an op beside the payload.
-const FLOOR: u64 = CAP as u64 + 17 + 286 + 2048;
+/// The smallest `max_message_bytes` the config accepts for caps of [`CAP`] and the default custom metadata bounds.
+fn floor() -> u64 {
+    least_message_bytes(CAP as u64, &MetadataConfig::default())
+}
 
 fn at_the_caps(
     largest_message: Option<u64>,
@@ -189,13 +207,13 @@ async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_over_grpc_by_the_s
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_through_a_listener_at_the_smallest_message_the_config_allows()
 -> Test {
-    at_the_caps_through(at_the_caps(Some(FLOOR), false)?).await
+    at_the_caps_through(at_the_caps(Some(floor()), false)?).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_through_a_listener_at_the_floor_when_payloads_are_sealed_at_rest()
 -> Test {
-    at_the_caps_through(at_the_caps(Some(FLOOR), true)?).await
+    at_the_caps_through(at_the_caps(Some(floor()), true)?).await
 }
 
 async fn at_the_caps_through(options: ClusterOptions) -> Test {
@@ -252,4 +270,216 @@ async fn at_the_caps_through(options: ClusterOptions) -> Test {
     stop.send(()).map_err(|_gone| "the responder had stopped")?;
     bounded("the responder draining", GRACE, task).await??;
     Ok(())
+}
+
+/// A user token of the identity provider that is as long as the bound of a user token lets it be, naming a user
+/// whose subject is long and whose tenant is as long as a tenant may be.
+fn user_token_at_its_bound(
+    idp: &Issuer,
+    subject: &str,
+    tenant: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let token_with = |padding: usize| -> Result<String, Box<dyn std::error::Error>> {
+        let claims = with_claim(
+            claims(idp, subject, Some(tenant))?,
+            "padding",
+            serde_json::json!("p".repeat(padding)),
+        );
+        Ok(idp.mint(&claims)?)
+    };
+    let (mut fits, mut over) = (0, MAX_USER_TOKEN_BYTES);
+    while over - fits > 1 {
+        let middle = fits + (over - fits) / 2;
+        if token_with(middle)?.len() <= MAX_USER_TOKEN_BYTES {
+            fits = middle;
+        } else {
+            over = middle;
+        }
+    }
+    let token = token_with(fits)?;
+    assert!(
+        MAX_USER_TOKEN_BYTES - token.len() < 4,
+        "the token is as long as its bound allows, within one base64 group: {} of {MAX_USER_TOKEN_BYTES}",
+        token.len()
+    );
+    Ok(token)
+}
+
+/// `visit_id` of the Visit that makes it exactly `total` encoded bytes.
+fn visit_of_encoded_len(total: usize) -> String {
+    let mut text = total.saturating_sub(5);
+    loop {
+        let have = passports::Visit {
+            visit_id: "x".repeat(text),
+        }
+        .encoded_len();
+        if have == total {
+            return "x".repeat(text);
+        }
+        text = if have > total {
+            text - (have - total)
+        } else {
+            text + (total - have)
+        };
+    }
+}
+
+fn pass_of_encoded_len(total: usize) -> String {
+    let mut text = total.saturating_sub(5);
+    loop {
+        let have = passports::Pass {
+            visit_id: "x".repeat(text),
+        }
+        .encoded_len();
+        if have == total {
+            return "x".repeat(text);
+        }
+        text = if have > total {
+            text - (have - total)
+        } else {
+            text + (total - have)
+        };
+    }
+}
+
+fn metadata_at_its_bound()
+-> Result<std::collections::HashMap<String, String>, Box<dyn std::error::Error>> {
+    let config = MetadataConfig::default();
+    let entries = config.max_entries as usize;
+    let total = usize::try_from(config.max_total_bytes.bytes())?;
+    let key = |index: usize| format!("x-ostrel-meta-{index:02}");
+    let mut metadata: std::collections::HashMap<String, String> = (0..entries)
+        .map(|index| (key(index), "v".repeat(total / entries - key(index).len())))
+        .collect();
+    let used: usize = metadata.iter().map(|(k, v)| k.len() + v.len()).sum();
+    if let Some(first) = metadata.get_mut(&key(0)) {
+        first.push_str(&"v".repeat(total - used));
+    }
+    Ok(metadata)
+}
+
+fn trace_at_its_bound() -> TraceContext {
+    let traceparent = format!("00-{}-{}-01", "ab".repeat(16), "cd".repeat(8));
+    assert_eq!(traceparent.len(), MAX_TRACEPARENT_BYTES);
+    TraceContext {
+        traceparent,
+        tracestate: format!(
+            "vendor={}",
+            "s".repeat(MAX_TRACESTATE_BYTES - "vendor=".len())
+        ),
+        baggage: format!("bag={}", "b".repeat(MAX_BAGGAGE_BYTES - "bag=".len())),
+    }
+}
+
+/// A request at the cap, from a caller whose every bounded field is at its bound, reaches a Responder whole through
+/// a listener at the smallest message the config allows, and the reply at the cap comes back whole.
+async fn every_bounded_field_at_its_bound_beside_a_payload_at_the_cap(encrypt: bool) -> Test {
+    let idp = Issuer::start().await?;
+    let sections = if encrypt {
+        vec![crate::m7_acceptance::crypto_section(
+            &crate::m7_acceptance::key_file("payload-caps-fields")?,
+        )]
+    } else {
+        Vec::new()
+    };
+    let cluster = cluster_of_users(Users {
+        nodes: 2,
+        extra: Extra {
+            options: ConfigOptions {
+                limits: Limits {
+                    max_request_bytes: Some(CAP as u64),
+                    max_response_bytes: Some(CAP as u64),
+                },
+                encrypt_payloads: encrypt,
+                ..ConfigOptions::default()
+            },
+            listener_max_message_bytes: Some(floor()),
+            sections,
+            ..Extra::default()
+        },
+        ..Users::of(&idp)
+    })
+    .await?;
+    let mut session = open(&cluster.raw_client(1).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, passports_registration("pass", "pass", 1)).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    grant_credits(&mut session, &registered.reg_id, 1).await?;
+
+    let subject = "s".repeat(3000);
+    let tenant = "t".repeat(MAX_TENANT_BYTES);
+    let token = user_token_at_its_bound(&idp, &subject, &tenant)?;
+    let metadata = metadata_at_its_bound()?;
+    let trace = trace_at_its_bound();
+    let key = "k".repeat(MAX_IDEMPOTENCY_KEY_BYTES);
+    let header = ostrel_proto::ostrel::gateway::v1::CallHeader {
+        on_behalf_of: token,
+        idempotency_key: key.clone(),
+        metadata: metadata.clone(),
+        trace: Some(trace.clone()),
+        timeout: Some(prost_types::Duration::try_from(CALL_TIMEOUT)?),
+        ..ostrel_e2e::raw_client::call_header(
+            Passports::STAMP,
+            passports::Visit {
+                visit_id: visit_of_encoded_len(CAP),
+            }
+            .encode_to_vec(),
+        )
+    };
+    let caller = RawClient::without_credentials(&cluster.node(0).data_endpoint())?;
+    let mut call = caller.invoke();
+    call.send(header_frame(header)).await?;
+    accepted_call_id(&mut call).await?;
+
+    let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
+    else {
+        return Err("the session was given no invocation".into());
+    };
+    assert_eq!(
+        invocation.payload.as_ref().map(Vec::len),
+        Some(CAP),
+        "the Responder was given the whole request"
+    );
+    assert_eq!(invocation.idempotency_key, key);
+    assert_eq!(invocation.metadata, metadata);
+    assert_eq!(invocation.tenant, tenant);
+    assert_eq!(
+        invocation.user.as_ref().map(|user| user.id.as_str()),
+        Some(subject.as_str())
+    );
+    let handed = invocation.trace.as_ref().ok_or("no trace context")?;
+    assert_eq!(
+        (&handed.tracestate, &handed.baggage),
+        (&trace.tracestate, &trace.baggage)
+    );
+    session
+        .send(crate::user_support::pass_result(
+            invocation.r#ref.as_ref().ok_or("no attempt")?,
+            &pass_of_encoded_len(CAP),
+        ))
+        .await?;
+    let done = final_of(&mut call).await?;
+
+    let outcome = done.outcome.ok_or("the call has no outcome")?;
+    assert_eq!(outcome.code(), WireCode::Ok, "{outcome:?}");
+    assert_eq!(
+        done.payload.len(),
+        CAP,
+        "the caller was given the whole reply"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_beside_every_bounded_field_at_its_bound_through_a_listener_at_the_floor()
+-> Test {
+    Box::pin(every_bounded_field_at_its_bound_beside_a_payload_at_the_cap(false)).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_and_a_reply_of_exactly_the_cap_are_carried_beside_every_bounded_field_at_its_bound_through_a_listener_at_the_floor_when_payloads_are_sealed_at_rest()
+-> Test {
+    Box::pin(every_bounded_field_at_its_bound_beside_a_payload_at_the_cap(true)).await
 }

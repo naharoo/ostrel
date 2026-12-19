@@ -11,6 +11,7 @@ use std::hash::Hash;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use ostrel_auth::client::Throttled;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{ClusterCounts, ExpiryKind, StreamDirection, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
@@ -46,6 +47,36 @@ pub struct BuildInfo<'a> {
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct OpLabels {
     op: String,
+}
+
+/// What a limit of the token endpoint refused: the limit, and the Client it concerns (empty for an address, which
+/// is never a label).
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct TokenThrottleLabels {
+    limit: &'static str,
+    client: String,
+}
+
+impl TokenThrottleLabels {
+    const SOURCE: &'static str = "source";
+    const CLIENT: &'static str = "client";
+
+    fn of(throttled: Throttled<'_>) -> Self {
+        match throttled {
+            Throttled::Source => Self::source(),
+            Throttled::Client(client) => Self {
+                limit: Self::CLIENT,
+                client: client.to_owned(),
+            },
+        }
+    }
+
+    fn source() -> Self {
+        Self {
+            limit: Self::SOURCE,
+            client: String::new(),
+        }
+    }
 }
 
 /// What the Backend answered to a call that claims a key.
@@ -284,6 +315,21 @@ fn auth_failures_counter(registry: &mut Registry) -> AuthFailures {
     auth_failures
 }
 
+/// The counter of the token requests the limits of the token endpoint refused. The series of the address limit
+/// is there from the start, so that the metric shows before the first refusal; a Client's series is made by its
+/// first.
+fn token_throttle_counter(registry: &mut Registry) -> Family<TokenThrottleLabels, Counter> {
+    let throttled = counters(
+        registry,
+        "ostrel_token_requests_throttled",
+        "Token requests a limit of the token endpoint refused, by the limit and the Client it concerns",
+    );
+    {
+        let _source = throttled.get_or_create(&TokenThrottleLabels::source());
+    }
+    throttled
+}
+
 fn open_gauges(registry: &mut Registry) -> (Family<ListenerLabels, Gauge>, Gauge) {
     let connections = Family::<ListenerLabels, Gauge>::default();
     registry.register(
@@ -320,6 +366,40 @@ fn led_to_counters(
     (redeliveries, retries)
 }
 
+/// The counters of a deprecated op's calls and of the items appended to streams.
+fn auxiliary_counters(
+    registry: &mut Registry,
+) -> (Family<OpLabels, Counter>, Family<StreamItemLabels, Counter>) {
+    let deprecated_calls = counters(
+        registry,
+        "ostrel_deprecated_calls",
+        "Calls admitted to an op its contract deprecates",
+    );
+    let stream_items = counters(
+        registry,
+        "ostrel_stream_items",
+        "Items appended to the channels of streams",
+    );
+    (deprecated_calls, stream_items)
+}
+
+/// The counters of where a dispatch of a call went: claimed for a registration of the node at once, or queued.
+fn dispatch_counters(
+    registry: &mut Registry,
+) -> (Family<OpLabels, Counter>, Family<OpLabels, Counter>) {
+    let local = counters(
+        registry,
+        "ostrel_dispatch_local",
+        "Calls queued and claimed for a registration of this node in one Backend step",
+    );
+    let remote = counters(
+        registry,
+        "ostrel_dispatch_remote",
+        "Calls queued for a claim, whether or not this node tried to claim them for a registration of its own",
+    );
+    (local, remote)
+}
+
 /// Every metric a node exposes. A node holds one, shared by everything that measures.
 #[derive(Debug)]
 pub struct Metrics {
@@ -328,6 +408,8 @@ pub struct Metrics {
     exemplars: bool,
     admission_duration: HistogramFamily<OpLabels>,
     deprecated_calls: Family<OpLabels, Counter>,
+    dispatch_local: Family<OpLabels, Counter>,
+    dispatch_remote: Family<OpLabels, Counter>,
     stream_items: Family<StreamItemLabels, Counter>,
     calls: Family<CallLabels, Counter>,
     dedup: Family<DedupLabels, Counter>,
@@ -348,6 +430,7 @@ pub struct Metrics {
     listener_gauges: Mutex<BTreeMap<String, Gauge>>,
     sessions: Gauge,
     auth_failures: AuthFailures,
+    token_throttles: Family<TokenThrottleLabels, Counter>,
     cluster: ClusterSeries,
 }
 
@@ -366,16 +449,8 @@ impl Metrics {
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let attempts = Family::default();
         let (redeliveries, retries) = led_to_counters(&mut registry);
-        let deprecated_calls = counters(
-            &mut registry,
-            "ostrel_deprecated_calls",
-            "Calls admitted to an op its contract deprecates",
-        );
-        let stream_items = counters(
-            &mut registry,
-            "ostrel_stream_items",
-            "Items appended to the channels of streams",
-        );
+        let (deprecated_calls, stream_items) = auxiliary_counters(&mut registry);
+        let (dispatch_local, dispatch_remote) = dispatch_counters(&mut registry);
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let backend_errors = Family::default();
@@ -386,6 +461,7 @@ impl Metrics {
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let (connections, sessions) = open_gauges(&mut registry);
         let auth_failures = auth_failures_counter(&mut registry);
+        let token_throttles = token_throttle_counter(&mut registry);
 
         registry.register(
             "ostrel_calls",
@@ -434,6 +510,8 @@ impl Metrics {
             group_label,
             admission_duration,
             deprecated_calls,
+            dispatch_local,
+            dispatch_remote,
             stream_items,
             calls,
             dedup,
@@ -452,6 +530,7 @@ impl Metrics {
             connections,
             sessions,
             auth_failures,
+            token_throttles,
             cluster: ClusterSeries::new(group_label),
             exemplars: false,
             listener_gauges: Mutex::default(),
@@ -490,6 +569,21 @@ impl Metrics {
         self.deprecated_calls
             .get_or_create(&OpLabels { op: op.to_string() })
             .inc();
+    }
+
+    /// A call of `op` was queued and claimed for a registration of this node in one step. Both dispatch series of
+    /// `op` show from now on, the one not counted at zero.
+    pub fn dispatched_locally(&self, op: &OpId) {
+        let labels = OpLabels { op: op.to_string() };
+        let _remote = self.dispatch_remote.get_or_create(&labels);
+        self.dispatch_local.get_or_create(&labels).inc();
+    }
+
+    /// A call of `op` was queued in a group's queue for a claim.
+    pub fn dispatched_remotely(&self, op: &OpId) {
+        let labels = OpLabels { op: op.to_string() };
+        let _local = self.dispatch_local.get_or_create(&labels);
+        self.dispatch_remote.get_or_create(&labels).inc();
     }
 
     /// An item was appended to a channel of a stream of `op`.
@@ -700,6 +794,13 @@ impl Metrics {
     /// The handle every surface that refuses a credential counts its refusals through.
     pub fn auth_failures(&self) -> AuthFailures {
         self.auth_failures.clone()
+    }
+
+    /// A limit of the token endpoint refused a token request.
+    pub fn token_request_throttled(&self, throttled: Throttled<'_>) {
+        self.token_throttles
+            .get_or_create(&TokenThrottleLabels::of(throttled))
+            .inc();
     }
 
     /// The count of the Responder Sessions open on this node.

@@ -92,7 +92,12 @@ fn a_serve_start_configures_no_client_auth_the_config_has_not_got() {
     let start = Start::Serve { cli: &cli };
     let checked = start.config(&nothing()).expect("the config holds");
 
-    let client = start.client_auth(&checked.config, &nothing(), checked.federation);
+    let client = start.client_auth(
+        &checked.config,
+        &nothing(),
+        checked.federation,
+        Arc::new(|_throttled| {}),
+    );
 
     assert_eq!(client.map(|client| client.is_some()).ok(), Some(false));
 }
@@ -118,7 +123,12 @@ fn a_serve_start_whose_token_limits_break_the_rules_aborts_before_it_reads_a_sec
     let cli = serve_cli("/nonexistent/ostrel.yaml");
 
     let aborted = Start::Serve { cli: &cli }
-        .client_auth(&checked.config, &nothing(), checked.federation)
+        .client_auth(
+            &checked.config,
+            &nothing(),
+            checked.federation,
+            Arc::new(|_throttled| {}),
+        )
         .err();
 
     assert_eq!(
@@ -171,7 +181,12 @@ fn a_dev_start_gives_its_listeners_an_open_client_auth() {
     let checked = start.config(&nothing()).expect("the settings hold");
 
     let client = start
-        .client_auth(&checked.config, &nothing(), checked.federation)
+        .client_auth(
+            &checked.config,
+            &nothing(),
+            checked.federation,
+            Arc::new(|_throttled| {}),
+        )
         .expect("the dev client auth builds")
         .expect("a dev node authenticates its clients");
 
@@ -317,6 +332,53 @@ fn an_embedded_start_refuses_a_bind_that_is_not_loopback_whoever_set_it() {
     );
 }
 
+#[test]
+fn an_embedded_start_refuses_a_control_bind_that_is_not_the_one_it_was_exposed_on() {
+    let mut settings =
+        DevSettings::built_in().with_control_bind("10.0.0.1:7003".parse().expect("an address"));
+    settings.config.control.bind = "10.0.0.9:7003".parse().expect("an address");
+    let (embedding, _bound) = Embedding::on(Arc::new(ostrel_backend::ManualClock::new(
+        ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+    )));
+
+    let aborted = Start::Embedded {
+        settings: &settings,
+        embedding,
+    }
+    .config(&nothing())
+    .err();
+
+    assert_eq!(
+        aborted.map(|abort| abort.to_string()),
+        Some(
+            "`control.bind` is `10.0.0.9:7003`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_embedded_start_accepts_a_control_bind_that_it_was_exposed_on() {
+    let settings = DevSettings::built_in()
+        .with_control_bind("10.0.0.1:7003".parse().expect("an address"))
+        .on_free_ports();
+    let (embedding, _bound) = Embedding::on(Arc::new(ostrel_backend::ManualClock::new(
+        ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+    )));
+
+    let checked = Start::Embedded {
+        settings: &settings,
+        embedding,
+    }
+    .config(&nothing());
+
+    assert_eq!(
+        checked.err().map(|abort| abort.to_string()),
+        None,
+        "the exposure the embedder asked for is the one the node binds"
+    );
+}
+
 fn embedded_on(
     clock: Arc<ostrel_backend::ManualClock>,
 ) -> (
@@ -390,7 +452,12 @@ fn an_embedded_start_gives_its_listeners_the_dev_client_auth_and_the_control_por
     let checked = start.config(&nothing()).expect("the settings hold");
 
     let client = start
-        .client_auth(&checked.config, &nothing(), checked.federation)
+        .client_auth(
+            &checked.config,
+            &nothing(),
+            checked.federation,
+            Arc::new(|_throttled| {}),
+        )
         .expect("the dev client auth builds")
         .expect("a dev node authenticates its clients");
 

@@ -42,7 +42,8 @@ use tokio::sync::mpsc;
 
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
 pub use self::credits::{
-    ClaimRefused, GivenUpClaim, Granted, PendingClaim, SessionRegistrations, UnknownRegistration,
+    ClaimRefused, GivenUpClaim, Granted, LocalBooking, PendingClaim, SessionRegistrations,
+    UnknownRegistration,
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_stream::{InvocationStream, StreamUnreadable, place_of};
@@ -61,6 +62,7 @@ pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{Dispatcher, GroupDraw};
+use crate::local_call_wakes::LocalCallWakes;
 use crate::node_clock::NodeClock;
 use crate::payload_seal::PayloadSeal;
 use crate::retry_decision::BackoffDraw;
@@ -280,6 +282,7 @@ pub struct ResponderSessions<'a> {
     span_ids: SpanIdDraw<'a>,
     retries: RetryTimers,
     seal: Arc<PayloadSeal>,
+    local_wakes: Option<Arc<LocalCallWakes>>,
 }
 
 struct Waking {
@@ -320,6 +323,16 @@ impl<'a> ResponderSessions<'a> {
             span_ids: SpanIdDraw::RANDOM,
             retries: RetryTimers::disconnected(),
             seal: Arc::new(PayloadSeal::disabled()),
+            local_wakes: None,
+        }
+    }
+
+    /// A result this node records wakes the parties of its call that wait on this node.
+    #[must_use]
+    pub fn waking_locally(self, wakes: Arc<LocalCallWakes>) -> Self {
+        Self {
+            local_wakes: Some(wakes),
+            ..self
         }
     }
 
@@ -512,6 +525,7 @@ impl<'a> ResponderSessions<'a> {
         let dispatcher = Dispatcher::new(
             self.backend,
             self.clock,
+            self.node_id,
             &waking.housekeeping,
             GroupDraw::UNIFORM,
         )
@@ -802,7 +816,11 @@ impl<'a> ResponderSessions<'a> {
             }
             ClaimOutcome::Took(taken)
         } else if held.is_continuing(reg_id) {
-            ClaimOutcome::Unfinished
+            if passed_over {
+                ClaimOutcome::UnfinishedPassedOver
+            } else {
+                ClaimOutcome::Unfinished
+            }
         } else if failed {
             ClaimOutcome::Failed
         } else if passed_over {
@@ -877,7 +895,7 @@ impl<'a> ResponderSessions<'a> {
     ) -> (Result<Vec<Invocation>, RegistrationError>, ClaimOutcome) {
         let reg_id = &begun.reg_id;
         let (answer, outcome) = match Self::book_claim(held, begun, answered) {
-            Ok(Some(claimed)) => {
+            Ok(Some((claimed, uncredited))) => {
                 let outcome = Self::turn_outcome(
                     held,
                     reg_id,
@@ -885,7 +903,22 @@ impl<'a> ResponderSessions<'a> {
                     false,
                     claimed.passed_over,
                 );
-                (Ok(claimed.invocations), outcome)
+                let delivered = claimed
+                    .invocations
+                    .into_iter()
+                    .filter(|invocation| {
+                        let undelivered = uncredited.contains(&invocation.attempt_ref);
+                        if undelivered {
+                            tracing::warn!(
+                                %reg_id,
+                                call_id = %invocation.attempt_ref.call_id,
+                                "an invocation claimed for a registration that was given up and taken again has no credit of the new one; its lease ends the attempt"
+                            );
+                        }
+                        !undelivered
+                    })
+                    .collect();
+                (Ok(delivered), outcome)
             }
             Ok(None) => (
                 Ok(Vec::new()),
@@ -901,7 +934,7 @@ impl<'a> ResponderSessions<'a> {
         held: &mut SessionRegistrations,
         begun: &BegunClaim,
         answered: Result<Claimed, BackendError>,
-    ) -> Result<Option<Claimed>, RegistrationError> {
+    ) -> Result<Option<(Claimed, Vec<AttemptRef>)>, RegistrationError> {
         let reg_id = &begun.reg_id;
         let claimed = match answered {
             Ok(claimed) => claimed,
@@ -922,16 +955,17 @@ impl<'a> ResponderSessions<'a> {
                 return Err(RegistrationError::Backend(error));
             }
         };
-        held.claimed(
-            reg_id,
-            claimed
-                .invocations
-                .iter()
-                .map(|invocation| invocation.attempt_ref.clone()),
-        )
-        .map_err(RegistrationError::UnknownRegistration)?;
+        let uncredited = held
+            .claimed(
+                reg_id,
+                claimed
+                    .invocations
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.clone()),
+            )
+            .map_err(RegistrationError::UnknownRegistration)?;
         held.continue_from(reg_id, claimed.continuation.clone());
-        Ok(Some(claimed))
+        Ok(Some((claimed, uncredited)))
     }
 
     /// The message types of an op, as the revision a call was admitted under declares them. Empty where this
@@ -978,7 +1012,11 @@ impl<'a> ResponderSessions<'a> {
             &self.retries,
             &self.seal,
         )
-        .await
+        .await?;
+        if let Some(wakes) = &self.local_wakes {
+            wakes.completed(attempt.call_id);
+        }
+        Ok(())
     }
 
     /// Frees the capacity of an attempt whose result the Backend answered as it does an attempt that is over, and

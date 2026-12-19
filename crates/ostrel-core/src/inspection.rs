@@ -5,13 +5,15 @@
 //! answer of an inspection can hold it. The role, the op's `inspectable` in the call's own revision and the part
 //! asked for are all judged before any payload is read or any key asked for, so a refusal opens nothing.
 
+use std::collections::BTreeSet;
+
 use bytes::Bytes;
 use ostrel_backend::types::{CallRecord, CallState};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_crypto::Purpose;
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use crate::call_revision::{CallRevisions, RevisionOfCall, RevisionUnread, TellingRefused};
@@ -57,8 +59,12 @@ pub enum InspectionRefused {
     ResultExpired,
     #[error("the call ended with neither a response nor a declared error to show")]
     NoResult,
-    #[error("the results of a Broadcast are those of its branches, which are not shown")]
+    #[error("the result of a Broadcast is the results of its branches: name a branch")]
     Broadcast,
+    #[error("the call is not a Broadcast, so it has no branches")]
+    NotABroadcast,
+    #[error("the Broadcast has no branch for the group `{group}`")]
+    NoSuchBranch { group: String },
     #[error("stream items are never shown")]
     StreamItems,
     /// The payload cannot be told: the revision it ran under is gone or does not tell it, the record is not one
@@ -224,6 +230,58 @@ impl<'a> Inspection<'a> {
         }
     }
 
+    /// The result of the branch of `group` of a finished Broadcast as JSON, opened as the answer of a call is, or
+    /// why it is not shown. A Broadcast that has not ended has no fixed results, so none is shown.
+    pub async fn inspect_branch(
+        &self,
+        call_id: CallId,
+        group: &str,
+        clearance: Clearance,
+    ) -> Result<Inspected, InspectionRefused> {
+        if clearance != Clearance::Admin {
+            return Err(InspectionRefused::NotAdmin);
+        }
+        let record = self
+            .backend
+            .call(&call_id)
+            .await?
+            .ok_or(InspectionRefused::NoSuchCall)?;
+        let call = InspectableCall::of_record(record)?;
+        if !call.inspectable {
+            return Err(InspectionRefused::NotInspectable {
+                op: call.op.to_string(),
+            });
+        }
+        if !call.broadcast {
+            return Err(InspectionRefused::NotABroadcast);
+        }
+        if !call.is_terminal() {
+            return Err(InspectionRefused::ResultPending);
+        }
+        let revision = self.revision(&call).await?;
+        let branch = self
+            .backend
+            .branch_results(&call_id, &BTreeSet::new())
+            .await?
+            .ok_or(InspectionRefused::NoSuchCall)?
+            .into_iter()
+            .find(|branch| branch.group == group)
+            .ok_or_else(|| InspectionRefused::NoSuchBranch {
+                group: group.to_owned(),
+            })?;
+        let id = call.call_id.to_string();
+        let opening = Opening::once(self.seal);
+        let outcome = branch.outcome.ok_or(InspectionRefused::NoResult)?;
+        self.shown(
+            &call,
+            &revision,
+            (outcome, Bytes::from(branch.payload)),
+            &opening,
+            &id,
+        )
+        .await
+    }
+
     async fn revision(&self, call: &InspectableCall) -> Result<RevisionOfCall, InspectionRefused> {
         Ok(CallRevisions::new(self.backend, self.latest)
             .of_op(&call.op, call.revision)
@@ -272,8 +330,28 @@ impl<'a> Inspection<'a> {
             .ok_or(InspectionRefused::ResultExpired)?;
         let outcome = stored.outcome.ok_or(InspectionRefused::NoResult)?;
         let id = call.call_id.to_string();
+        self.shown(
+            call,
+            &revision,
+            (outcome, Bytes::from(stored.payload)),
+            &Opening::once(self.seal),
+            &id,
+        )
+        .await
+    }
+
+    /// The answer `outcome` and `payload` make, opened and told as JSON by `revision`: a declared error with its
+    /// type, or the response.
+    async fn shown(
+        &self,
+        call: &InspectableCall,
+        revision: &RevisionOfCall,
+        (outcome, payload): (Outcome, Bytes),
+        opening: &Opening<'_>,
+        id: &str,
+    ) -> Result<Inspected, InspectionRefused> {
         if outcome.app_error.is_some() {
-            let opened = open_outcome(&Opening::once(self.seal), &call.home, &id, outcome).await?;
+            let opened = open_outcome(opening, &call.home, id, outcome).await?;
             let error = opened.app_error.ok_or(InspectionRefused::NoResult)?;
             return Ok(Inspected {
                 part: PayloadPart::Result,
@@ -287,13 +365,7 @@ impl<'a> Inspection<'a> {
         if response_is_stream(call.pattern) {
             return Err(InspectionRefused::StreamItems);
         }
-        let response = open_response(
-            &Opening::once(self.seal),
-            &call.home,
-            &id,
-            Bytes::from(stored.payload),
-        )
-        .await?;
+        let response = open_response(opening, &call.home, id, payload).await?;
         Ok(Inspected {
             part: PayloadPart::Result,
             error_type: None,

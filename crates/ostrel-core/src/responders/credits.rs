@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::ops::Bound;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{Channel, ClaimContinuation, ClaimId, RegRenewal, SessionId};
@@ -14,6 +15,7 @@ use super::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket};
 use super::queue_watch::{QueueWatch, Reopened};
 use super::settings::Capacity;
 use crate::capabilities::StreamsCapability;
+use crate::local_seats::UnpromisedCredits;
 
 /// The registrations of one Session, each with the credits its responder granted and the attempts the node
 /// claimed for it. A node keeps one of these per Session: credits are node-local, and this is the only place
@@ -39,7 +41,15 @@ pub struct SessionRegistrations {
 #[derive(Debug)]
 struct HeldRegistration {
     capacity: Capacity,
-    credits: u32,
+    /// The credits no claim asked for, which the registration's seat claims with too.
+    credits: Arc<UnpromisedCredits>,
+    /// The credits the claim in flight, or the claim whose answer is unknown, asked for: the Backend may take
+    /// that many for it.
+    promised: u32,
+    /// The ledger `promised` came from, where the claim was made before the responder gave the registration up
+    /// and registered it again under the same id: the promise is not the new registration's, and each invocation
+    /// the claim took spends a credit the responder granted the new one.
+    promised_from: Option<Arc<UnpromisedCredits>>,
     /// The attempts the node claimed for the registration on this Session and has not seen end.
     in_flight: Vec<AttemptRef>,
     /// How many claims the Backend has answered, which numbers the next claim.
@@ -72,6 +82,19 @@ struct UnansweredClaim {
     /// node's window can still reach the Backend after its own ended, which takes it as a new claim with the
     /// old `max`: what that answer returns is booked and sent like any claim's, so nothing claimed is dropped.
     first_tried: Duration,
+}
+
+/// How the Session booked an invocation a seat took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum LocalBooking {
+    /// A credit of the registration paid for it, and it counts as in flight.
+    Booked,
+    /// The registration is no longer held: the Session holds the attempt as a re-homed one.
+    Rehomed,
+    /// The registration was taken again under the same id and has no free credit for it: it is not delivered,
+    /// and its lease ends the attempt.
+    Uncredited,
 }
 
 /// A claim the node stopped repeating because the Backend can no longer replay it.
@@ -140,6 +163,12 @@ impl SessionRegistrations {
         self.held.get(reg_id).is_some_and(|held| !held.released)
     }
 
+    /// The credits of a registration the Session holds that its seat claims with.
+    pub fn seat_credits(&self, reg_id: &RegId) -> Option<Arc<UnpromisedCredits>> {
+        self.held_entry(reg_id)
+            .map(|held| Arc::clone(&held.credits))
+    }
+
     /// Takes the registration into the Session with no credits, or gives one it already holds its new
     /// capacity, as a re-registration of the same `reg_id` does.
     pub fn hold(&mut self, reg_id: RegId, capacity: Capacity) {
@@ -147,11 +176,17 @@ impl SessionRegistrations {
             .entry(reg_id)
             .and_modify(|held| {
                 held.capacity = capacity;
+                if held.released {
+                    let given_up = std::mem::take(&mut held.credits);
+                    held.promised_from.get_or_insert(given_up);
+                }
                 held.released = false;
             })
             .or_insert_with(|| HeldRegistration {
                 capacity,
-                credits: 0,
+                credits: Arc::default(),
+                promised: 0,
+                promised_from: None,
                 in_flight: Vec::new(),
                 claims: 0,
                 unanswered: None,
@@ -244,9 +279,19 @@ impl SessionRegistrations {
         }
     }
 
-    /// The registration a call was queued for, which then claims at once instead of at the poll interval. The
-    /// registrations are looked at in turn, starting after the one woken last. It stays pending while no call was
-    /// queued. Dropping it loses nothing: a call queued meanwhile is read by the next.
+    /// Whether the registration's queue watch holds a subscription; false for a registration the Session does not
+    /// hold and for one that has no queue watch.
+    #[must_use]
+    pub fn queue_watch_is_open(&self, reg_id: &RegId) -> bool {
+        self.held
+            .get(reg_id)
+            .and_then(|held| held.queues.as_ref())
+            .is_some_and(QueueWatch::is_open)
+    }
+
+    /// The registration a call was queued for, or whose seat gave a credit back, which then claims at once instead
+    /// of at the poll interval. The registrations are looked at in turn, starting after the one woken last. It
+    /// stays pending while neither happened. Dropping it loses nothing: what happened meanwhile is read by the next.
     pub async fn next_wake(&mut self) -> RegId {
         std::future::poll_fn(|context| {
             let last = self.last_woken;
@@ -274,9 +319,9 @@ impl SessionRegistrations {
     pub fn release(&mut self, reg_id: &RegId) -> Result<(), UnknownRegistration> {
         let held = self.entry_mut(reg_id)?;
         let running = std::mem::take(&mut held.in_flight);
+        held.credits.stop();
         if held.unanswered.is_some() || held.claiming {
             held.released = true;
-            held.credits = 0;
             held.queues = None;
         } else {
             self.held.remove(reg_id);
@@ -293,13 +338,11 @@ impl SessionRegistrations {
         credits: u32,
     ) -> Result<Granted, UnknownRegistration> {
         let held = self.entry_mut(reg_id)?;
-        let free = held.free();
-        let wanted = held.credits.saturating_add(credits);
-        held.credits = wanted.min(free);
+        let refused = held.credits.grant(credits, held.own_promise(), held.free());
         held.publish_credit();
         Ok(Granted {
-            credits: held.credits,
-            refused: wanted - held.credits,
+            credits: held.held_credits(),
+            refused,
         })
     }
 
@@ -308,8 +351,8 @@ impl SessionRegistrations {
     /// that follows is refused is the edge's to decide, from `credits_stopped`.
     pub fn stop_credits(&mut self) {
         self.credits_stopped = true;
-        for held in self.held.values_mut() {
-            held.credits = 0;
+        for held in self.held.values() {
+            held.credits.stop();
             held.publish_credit();
         }
     }
@@ -324,22 +367,25 @@ impl SessionRegistrations {
         &self,
         reg_id: &RegId,
     ) -> Result<Option<NonZeroU32>, UnknownRegistration> {
-        Ok(NonZeroU32::new(self.entry(reg_id)?.credits))
+        Ok(NonZeroU32::new(self.entry(reg_id)?.held_credits()))
     }
 
     /// The claim the registration makes next: the repeat of one whose answer is unknown, else a new one with
     /// as many invocations as it has credits that goes on from where the last answered claim stopped, or starts
     /// at the head of each queue when that claim reached the end; none while it has neither a claim to repeat
-    /// nor credits.
+    /// nor credits. A new claim is promised every credit it asks for, which the registration's seat then
+    /// cannot take, until the claim is answered or proven not made.
     pub fn pending_claim(
-        &self,
+        &mut self,
         session_id: &SessionId,
         reg_id: &RegId,
     ) -> Result<Option<PendingClaim>, UnknownRegistration> {
-        let held = self.claim_entry(reg_id)?;
-        let (max, continuation) = match &held.unanswered {
-            Some(unanswered) => (Some(unanswered.max), unanswered.continuation.clone()),
-            None => (NonZeroU32::new(held.credits), held.carried.clone()),
+        let held = self.claim_entry_mut(reg_id)?;
+        let (max, continuation) = if let Some(unanswered) = &held.unanswered {
+            (Some(unanswered.max), unanswered.continuation.clone())
+        } else {
+            held.promised = held.promised.saturating_add(held.credits.promise_all());
+            (NonZeroU32::new(held.promised), held.carried.clone())
         };
         Ok(max.map(|max| PendingClaim {
             claim_id: claim_id_of(session_id, reg_id, held.claims),
@@ -377,7 +423,7 @@ impl SessionRegistrations {
             }
             BackendError::NotExecuted { .. }
             | BackendError::Conflict { .. }
-            | BackendError::Invalid { .. } => {}
+            | BackendError::Invalid { .. } => held.settle_promise(0),
         }
         Ok(was_unanswered)
     }
@@ -410,6 +456,7 @@ impl SessionRegistrations {
                 claim_id: claim_id_of(session_id, &reg_id, held.claims),
             });
             held.unanswered = None;
+            held.settle_promise(0);
             held.claims = held.claims.wrapping_add(1);
             if held.released {
                 self.held.remove(&reg_id);
@@ -440,7 +487,7 @@ impl SessionRegistrations {
             .filter(|(_, held)| {
                 held.carried.is_some()
                     && held.unanswered.is_none()
-                    && held.credits > 0
+                    && held.held_credits() > 0
                     && !held.released
             })
             .map(|(reg_id, _)| *reg_id)
@@ -474,14 +521,18 @@ impl SessionRegistrations {
         ))
     }
 
-    /// Books what a claim the Backend answered took: each attempt spends a credit and counts as in flight,
-    /// and the registration's next claim takes a new claim id. What the answered claim of a registration the
-    /// responder gave up took is held by the Session as re-homed, and nothing is left of the registration.
+    /// Books what a claim the Backend answered took: each attempt spends a credit and counts as in flight, the
+    /// credits the claim was promised and did not take are free again, and the registration's next claim takes a
+    /// new claim id. What the answered claim of a registration the
+    /// responder gave up took is held by the Session as re-homed, and nothing is left of the registration. A claim
+    /// made before the registration was given up and taken again under the same id spends, for each attempt, a
+    /// free credit the responder granted the new registration; the attempts no credit is free for are answered,
+    /// not booked and not delivered, and their lease ends them.
     pub fn claimed(
         &mut self,
         reg_id: &RegId,
         attempts: impl IntoIterator<Item = AttemptRef>,
-    ) -> Result<(), UnknownRegistration> {
+    ) -> Result<Vec<AttemptRef>, UnknownRegistration> {
         let held = self.claim_entry_mut(reg_id)?;
         held.claims = held.claims.wrapping_add(1);
         held.unanswered = None;
@@ -490,14 +541,53 @@ impl SessionRegistrations {
             for attempt in attempts {
                 self.rebind(&attempt);
             }
-            return Ok(());
+            return Ok(Vec::new());
         }
-        for attempt in attempts {
-            held.credits = held.credits.saturating_sub(1);
-            held.in_flight.push(attempt);
+        let mut uncredited = Vec::new();
+        if held.promised_from.is_some() {
+            for attempt in attempts {
+                if held.credits.spend_one() {
+                    held.in_flight.push(attempt);
+                } else {
+                    uncredited.push(attempt);
+                }
+            }
+            held.settle_promise(0);
+        } else {
+            let before = held.in_flight.len();
+            held.in_flight.extend(attempts);
+            let taken = u32::try_from(held.in_flight.len() - before).unwrap_or(u32::MAX);
+            held.settle_promise(taken);
         }
         held.publish_credit();
-        Ok(())
+        Ok(uncredited)
+    }
+
+    /// Books an invocation the node claimed for the registration in one step with its dispatch, and handed to the
+    /// Session through a seat that spent a credit of `spent_from`: it counts as in flight, as the answer of a
+    /// claim does, but no claim of the registration was made, so the claims' numbering and a claim whose answer is
+    /// unknown are left as they are. An attempt for a registration the Session gave up or never held stays with
+    /// the Session as a re-homed one, so that its heartbeat keeps the lease. A registration given up and taken
+    /// again under the same id since has a ledger of its own, whose credits the responder granted the new
+    /// registration: the invocation spends one of them, and is not delivered where none is free.
+    pub fn delivered_locally(
+        &mut self,
+        reg_id: &RegId,
+        attempt: AttemptRef,
+        spent_from: &Arc<UnpromisedCredits>,
+    ) -> LocalBooking {
+        let Some(held) = self.held.get_mut(reg_id).filter(|held| !held.released) else {
+            self.rebind(&attempt);
+            return LocalBooking::Rehomed;
+        };
+        if Arc::ptr_eq(&held.credits, spent_from) {
+            held.credits.seated_invocation_booked();
+        } else if !held.credits.spend_one() {
+            return LocalBooking::Uncredited;
+        }
+        held.in_flight.push(attempt);
+        held.publish_credit();
+        LocalBooking::Booked
     }
 
     /// Whether the Session claimed or was re-homed the attempt and has not seen it end.
@@ -587,7 +677,7 @@ impl SessionRegistrations {
             .filter(|(_, held)| !held.released)
             .map(|(reg_id, held)| RegRenewal {
                 reg_id: *reg_id,
-                advertised_credits: held.credits,
+                advertised_credits: held.held_credits(),
             })
             .collect()
     }
@@ -600,6 +690,10 @@ impl SessionRegistrations {
             .ok_or(UnknownRegistration { reg_id: *reg_id })
     }
 
+    fn held_entry(&self, reg_id: &RegId) -> Option<&HeldRegistration> {
+        self.held.get(reg_id).filter(|held| !held.released)
+    }
+
     fn entry_mut(&mut self, reg_id: &RegId) -> Result<&mut HeldRegistration, UnknownRegistration> {
         self.held
             .get_mut(reg_id)
@@ -608,6 +702,7 @@ impl SessionRegistrations {
     }
 
     /// The registration a claim is made for, which includes one given up while its claim is unanswered.
+    #[cfg(test)]
     fn claim_entry(&self, reg_id: &RegId) -> Result<&HeldRegistration, UnknownRegistration> {
         self.held
             .get(reg_id)
@@ -643,7 +738,35 @@ impl HeldRegistration {
     /// Tells the node's wake whether the registration has a credit to claim with.
     fn publish_credit(&self) {
         if let Some(enrollment) = self.queues.as_ref().and_then(QueueWatch::enrollment) {
-            enrollment.credited(self.credits > 0 && !self.released);
+            enrollment.credited(self.held_credits() > 0 && !self.released);
+        }
+    }
+
+    /// The credits the registration holds and has not spent: the ones no claim asked for and the ones the claim it
+    /// makes asked for. None once the credits stopped.
+    fn held_credits(&self) -> u32 {
+        if self.credits.is_stopped() {
+            return 0;
+        }
+        self.credits.get().saturating_add(self.own_promise())
+    }
+
+    /// The promise of the registration's claim, unless that claim was made before the registration was given up
+    /// and taken again.
+    fn own_promise(&self) -> u32 {
+        if self.promised_from.is_some() {
+            0
+        } else {
+            self.promised
+        }
+    }
+
+    /// Ends the promise of the registration's claim, which took `taken` invocations, on the ledger it came from.
+    fn settle_promise(&mut self, taken: u32) {
+        let promised = std::mem::take(&mut self.promised);
+        match self.promised_from.take() {
+            Some(given_up) => given_up.settle(promised, taken),
+            None => self.credits.settle(promised, taken),
         }
     }
 
@@ -654,15 +777,17 @@ impl HeldRegistration {
     }
 }
 
-/// The first of the registrations, in the order given, that has a call queued for it.
+/// The first of the registrations, in the order given, that has a call queued for it or a credit its seat gave back.
 fn first_woken<'a>(
     registrations: impl Iterator<Item = (&'a RegId, &'a mut HeldRegistration)>,
     context: &mut std::task::Context<'_>,
 ) -> Option<RegId> {
     for (reg_id, held) in registrations {
-        if let Some(queues) = held.queues.as_mut()
-            && queues.poll_enqueued(context).is_ready()
-        {
+        let enqueued = held
+            .queues
+            .as_mut()
+            .is_some_and(|queues| queues.poll_enqueued(context).is_ready());
+        if enqueued || held.credits.poll_given_back(context).is_ready() {
             return Some(*reg_id);
         }
     }

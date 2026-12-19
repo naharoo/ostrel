@@ -132,6 +132,15 @@ impl Current {
         self.parts().shared
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn call_after_dials(&self, hook: crate::test_hooks::AfterDial) {
+        let dialer = self.parts().dialer.calling_after_dial(hook);
+        *self.parts.write().unwrap_or_else(PoisonError::into_inner) = Parts {
+            shared: OwnedChannel::new(dialer.clone()),
+            dialer,
+        };
+    }
+
     /// Reads the authority file again and, if it holds something new that can be used, makes the rpcs that
     /// start from now on over a channel that trusts it. Whether the file was refused is for the caller to say
     /// once: it answers the reason.
@@ -214,6 +223,21 @@ impl Connection {
     #[cfg(test)]
     pub(crate) fn connect_bound(&self) -> Duration {
         self.current.connect_bound()
+    }
+
+    /// [`Connection::to_within`], with `hook` run after each connection it dials and before the request that
+    /// needed it is written.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) async fn to_within_hooked(
+        endpoint: &Endpoint,
+        authority: Option<&Path>,
+        bounds: &Bounds,
+        runner: Runner,
+        hook: crate::test_hooks::AfterDial,
+    ) -> Result<Self, ConnectError> {
+        let connection = Self::to_within(endpoint, authority, bounds, runner).await?;
+        connection.current.call_after_dials(hook);
+        Ok(connection)
     }
 
     /// Reads the authority again every [`AUTHORITY_RELOAD_INTERVAL`] for as long as the rpcs live.

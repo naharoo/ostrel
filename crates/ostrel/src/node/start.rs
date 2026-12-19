@@ -4,13 +4,14 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use ostrel_auth::client::Federation;
+use ostrel_auth::client::{Federation, ThrottleObserver};
 use ostrel_auth::control::ControlAuth;
 use ostrel_auth::token_issuers::TokenIssuers;
 use ostrel_auth::user_auth::UserAuth;
 use ostrel_backend::types::Retention;
 use ostrel_backend::{Clock, SystemClock};
 use ostrel_config::{BackendConfig, ClusterConfig, SecretSource, UserTokens};
+use ostrel_core::sdk_support::SdkVersion;
 
 use super::StartupAbort;
 use super::auth::{ClientAuthentication, client_auth};
@@ -24,6 +25,7 @@ use crate::cli::Cli;
 use crate::config_check::{self, CheckedConfig, Secrets};
 use crate::dev;
 use crate::dev::settings::DevSettings;
+use crate::version::binary_release;
 
 pub(super) enum Start<'a> {
     Serve {
@@ -63,12 +65,14 @@ impl Start<'_> {
         config: &ClusterConfig,
         secrets: &SecretSource<'_>,
         federation: Federation,
+        throttled: ThrottleObserver,
     ) -> Result<Option<ClientAuthentication>, StartupAbort> {
         Ok(match self {
-            Self::Serve { .. } => client_auth(config, secrets, federation)?,
+            Self::Serve { .. } => client_auth(config, secrets, federation, throttled)?,
             Self::Dev { .. } | Self::Embedded { .. } => Some(dev::auth::client_auth(
                 &dev::settings::client_auth_config(),
                 &config.cluster.name,
+                throttled,
             )?),
         })
     }
@@ -81,9 +85,7 @@ impl Start<'_> {
         clock: Arc<dyn Clock>,
     ) -> UserAuth {
         match self {
-            Self::Serve { .. } => {
-                UserAuth::verified(configured).logging_refusals_by(refusal_log(clock))
-            }
+            Self::Serve { .. } => UserAuth::verified(configured, refusal_log(clock)),
             Self::Dev { .. } | Self::Embedded { .. } => dev::auth::user_auth(configured),
         }
     }
@@ -124,6 +126,14 @@ impl Start<'_> {
         match self {
             Self::Serve { .. } | Self::Dev { .. } => Draws::RANDOM,
             Self::Embedded { embedding, .. } => embedding.draws(),
+        }
+    }
+
+    /// The release the node judges the SDKs of its callers against: this binary's own, or the one of its embedding.
+    pub(super) fn release(&self) -> SdkVersion {
+        match self {
+            Self::Serve { .. } | Self::Dev { .. } => binary_release(),
+            Self::Embedded { embedding, .. } => embedding.release().unwrap_or_else(binary_release),
         }
     }
 

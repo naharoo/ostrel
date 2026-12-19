@@ -33,16 +33,17 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
-    CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts, CollectRule,
-    Completion, ContractChange, ContractChanges, ContractDeletion, Cursor, DecidedOutcome,
-    DedupRecord, DedupRecordState, DedupTerms, Deregistration, DispatchSpec, DispatchedAttempt,
-    Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation,
-    LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo, ReportId, Resolve,
-    ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    SamplerLease, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef,
-    StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
+    CallState, CallStatus, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts,
+    CollectRule, Completion, ContractChange, ContractChanges, ContractDeletion, Cursor,
+    DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, Deregistration, DispatchSpec,
+    DispatchedAttempt, DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind,
+    ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, LocalClaim, Made, Moved, NewCall,
+    Next, NodeInfo, NotClaimed, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
+    StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
+    WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -109,6 +110,7 @@ pub(crate) enum FakeCall {
     Admit(NewCall),
     Members {
         op: OpId,
+        asker: NodeId,
     },
     Register(Registration),
     Renew {
@@ -133,6 +135,11 @@ pub(crate) enum FakeCall {
         call_id: CallId,
         spec: DispatchSpec,
     },
+    DispatchAndClaim {
+        call_id: CallId,
+        spec: DispatchSpec,
+        claim: LocalClaim,
+    },
     ClaimInvocations(ClaimRequest),
     Complete {
         attempt: AttemptRef,
@@ -146,6 +153,9 @@ pub(crate) enum FakeCall {
         request: CancelRequest,
     },
     Call {
+        call_id: CallId,
+    },
+    CallStatus {
         call_id: CallId,
     },
     Result {
@@ -213,6 +223,10 @@ pub(crate) enum FailingMethod {
     ReleaseSampler,
     ClusterCounts,
     Members,
+    /// The combined dispatch and claim fails as never sent.
+    DispatchAndClaim,
+    /// The combined dispatch and claim is applied and its answer is lost: the call answers `Ambiguous`.
+    DispatchAndClaimAnswerLost,
     /// The listing of the live registrations fails as never sent.
     Registrations,
     Register,
@@ -230,6 +244,8 @@ pub(crate) enum FailingMethod {
     ProgressAnswerLost,
     Cancel,
     Call,
+    /// The read of the status of a call fails as never sent; the read of its record is another method.
+    CallStatus,
     /// The read of the stored result of a finished call fails as never sent.
     Result,
     Revision,
@@ -718,6 +734,13 @@ struct FakeState {
     passing: BTreeMap<FailingMethod, u32>,
     failures: BTreeMap<FailingMethod, u32>,
     dispatch_replies: VecDeque<TransitionReply>,
+    /// Why the next `dispatch_and_claim` calls only dispatch, in order, whatever the registration holds.
+    claim_degrades: VecDeque<NotClaimed>,
+    /// The answer of every `dispatch_and_claim` that claimed, by claim id, which a repeat of the step answers
+    /// again whatever became of the call.
+    dispatch_claim_replays: HashMap<ClaimId, DispatchedClaim>,
+    /// The gates the next `dispatch_and_claim` calls wait at, after they were recorded and before they apply.
+    dispatch_claim_holds: VecDeque<Arc<AdmitGate>>,
     wait_replies: VecDeque<TransitionReply>,
     resolve_replies: VecDeque<TransitionReply>,
     complete_replies: VecDeque<CompleteReply>,
@@ -1037,6 +1060,22 @@ impl FakeBackend {
         self.state().dispatch_replies.extend(replies);
     }
 
+    /// The next `dispatch_and_claim` calls only dispatch, each for the reason given, in order; later calls
+    /// decide by what the fake holds.
+    pub(crate) fn script_claim_degrades(&self, because: impl IntoIterator<Item = NotClaimed>) {
+        self.state().claim_degrades.extend(because);
+    }
+
+    /// The next `dispatch_and_claim` call waits, after it was recorded and before it applies, until the
+    /// returned gate is released.
+    pub(crate) fn hold_next_dispatch_and_claim(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state()
+            .dispatch_claim_holds
+            .push_back(Arc::clone(&gate));
+        gate
+    }
+
     /// The next `wait` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_waits(&self, replies: impl IntoIterator<Item = TransitionReply>) {
         self.state().wait_replies.extend(replies);
@@ -1108,6 +1147,18 @@ impl FakeBackend {
             })
             .collect();
         stored.decided = Some(DecidedOutcome { outcome, branches });
+    }
+
+    /// As [`Self::decide`], and the call is over with `outcome`: what a Backend does once the rule holds and every
+    /// branch has ended.
+    pub(crate) fn decide_and_end(&self, call_id: CallId, outcome: Outcome, stopping: &Outcome) {
+        self.decide(call_id, outcome.clone(), stopping);
+        let now = self.clock.now();
+        self.state()
+            .admitted
+            .get_mut(&call_id)
+            .expect("a call that is decided was admitted")
+            .complete(outcome, &Bytes::new(), now);
     }
 
     /// From now `call` finds no record of the call, though the call is still listed.
@@ -1475,7 +1526,7 @@ impl FakeBackend {
 
     /// `members` as the port specifies it: one entry per group with live registrations serving the op, or the
     /// membership a test set for it.
-    fn apply_members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+    fn apply_members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
         let now = self.clock.now();
         let mut state = self.state();
         if failing(&mut state, FailingMethod::Members) {
@@ -1487,7 +1538,7 @@ impl FakeBackend {
         if let Some(groups) = state.members.get(op) {
             return Ok(groups.clone());
         }
-        Ok(derived_members(&state, op, now))
+        Ok(derived_members(&state, op, asker, now))
     }
 
     /// `register` as the port specifies it: idempotent by reg id, and a re-registration re-binds the live
@@ -1787,6 +1838,114 @@ impl FakeBackend {
             return scripted(|source| BackendError::Ambiguous { source });
         }
         Ok(states)
+    }
+
+    /// `dispatch_and_claim` with the loss of its answer a test scripted: the step is applied and the call
+    /// answers `Ambiguous`, whether the step is new or a repeat.
+    fn apply_dispatch_and_claim(
+        &self,
+        call_id: CallId,
+        spec: &DispatchSpec,
+        claim: &LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let answer = self.apply_dispatch_and_claim_once_per_claim(call_id, spec, claim)?;
+        if failing(&mut self.state(), FailingMethod::DispatchAndClaimAnswerLost) {
+            return scripted(|source| BackendError::Ambiguous { source });
+        }
+        Ok(answer)
+    }
+
+    /// `dispatch_and_claim` with the repeat of a claimed step answered again as the port specifies.
+    fn apply_dispatch_and_claim_once_per_claim(
+        &self,
+        call_id: CallId,
+        spec: &DispatchSpec,
+        claim: &LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        if let Some(claimed) = self
+            .state()
+            .dispatch_claim_replays
+            .get(&claim.claim_id)
+            .cloned()
+        {
+            return Ok(claimed);
+        }
+        let answer = self.dispatch_and_claim_once(call_id, spec, claim)?;
+        let mut state = self.state();
+        if matches!(answer, DispatchedClaim::Claimed { .. }) {
+            state
+                .dispatch_claim_replays
+                .insert(claim.claim_id.clone(), answer.clone());
+        }
+        Ok(answer)
+    }
+
+    /// `dispatch_and_claim` as the port specifies it, for the rules the fake models: a scripted degrade first,
+    /// then a registration that is not live for its Session, then an older invocation the registration may
+    /// claim, and otherwise the dispatch followed by the claim of that one call.
+    fn dispatch_and_claim_once(
+        &self,
+        call_id: CallId,
+        spec: &DispatchSpec,
+        claim: &LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let now = self.clock.now();
+        let because = {
+            let mut state = self.state();
+            if failing(&mut state, FailingMethod::DispatchAndClaim) {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
+            if let Some(scripted) = state.claim_degrades.pop_front() {
+                Some(scripted)
+            } else {
+                let live = state
+                    .registrations
+                    .get(&claim.reg_id)
+                    .filter(|stored| {
+                        stored.expires_at > now
+                            && stored.registration.session_id == claim.session_id
+                    })
+                    .map(|stored| stored.registration.clone());
+                match live {
+                    None => Some(NotClaimed::RegistrationNotLive),
+                    Some(registration) => {
+                        let older = scan_queue(&state, &registration, now, 1, None);
+                        (!older.taken.is_empty()).then_some(NotClaimed::OlderInvocationWaits)
+                    }
+                }
+            }
+        };
+        let transition = self.apply_dispatch(call_id, spec)?;
+        let Some(because) = because else {
+            let Transition::Applied(moved) = transition else {
+                return Ok(DispatchedClaim::Dispatched {
+                    transition,
+                    because: NotClaimed::CallNotAdmitted,
+                });
+            };
+            let taken = self.apply_claim(&claim.as_request())?;
+            let invocation = taken
+                .invocations
+                .into_iter()
+                .find(|invocation| invocation.attempt_ref.call_id == call_id)
+                .expect(
+                    "the fake's claim of a live registration with nothing older takes the call",
+                );
+            return Ok(DispatchedClaim::Claimed {
+                moved: Moved {
+                    call: CallMove {
+                        entered: CallState::Running,
+                        ..moved.call
+                    },
+                    ..moved
+                },
+                invocation,
+            });
+        };
+        Ok(DispatchedClaim::Dispatched {
+            transition,
+            because,
+        })
     }
 
     /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
@@ -2178,6 +2337,24 @@ impl FakeBackend {
             queued_attempt,
             now,
         ))
+    }
+
+    /// A read of a call's record, which a test may fail, hold or lose.
+    async fn read_record(&self, id: &CallId, method: FailingMethod) -> Result<Option<CallRecord>> {
+        if failing(&mut self.state(), method) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let read = if self.state().lost_records.contains(id) {
+            None
+        } else {
+            self.stored_record(id)
+        };
+        let hold = self.state().call_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+        Ok(read)
     }
 
     /// The call as the port returns it: the record a test set, else the admitted call's, which has exactly one
@@ -3633,7 +3810,7 @@ fn failing(state: &mut FakeState, method: FailingMethod) -> bool {
 }
 
 /// One entry per group with live registrations serving `op`, by group name, as `members` returns it.
-fn derived_members(state: &FakeState, op: &OpId, now: Ts) -> Vec<GroupInfo> {
+fn derived_members(state: &FakeState, op: &OpId, asker: &NodeId, now: Ts) -> Vec<GroupInfo> {
     let mut groups: BTreeMap<&GroupName, GroupInfo> = BTreeMap::new();
     for stored in state
         .registrations
@@ -3646,9 +3823,15 @@ fn derived_members(state: &FakeState, op: &OpId, now: Ts) -> Vec<GroupInfo> {
             live_registrations: 0,
             advertised_credits: 0,
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         });
         info.live_registrations += 1;
         info.advertised_credits += u64::from(stored.advertised_credits);
+        if stored.registration.node_id == *asker {
+            info.local_registrations += 1;
+            info.local_credits += u64::from(stored.advertised_credits);
+        }
     }
     groups.into_values().collect()
 }
@@ -4497,9 +4680,12 @@ impl Backend for FakeBackend {
         })
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        self.record(FakeCall::Members { op: op.clone() });
-        self.apply_members(op)
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        self.record(FakeCall::Members {
+            op: op.clone(),
+            asker: *asker,
+        });
+        self.apply_members(op, asker)
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
@@ -4626,6 +4812,25 @@ impl Backend for FakeBackend {
         self.apply_dispatch(*call, &d)
     }
 
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        self.record(FakeCall::DispatchAndClaim {
+            call_id: *call,
+            spec: d.clone(),
+            claim: claim.clone(),
+        });
+        let hold = self.state().dispatch_claim_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+        self.apply_dispatch_and_claim(*call, &d, &claim)
+    }
+
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.record(FakeCall::ClaimInvocations(c.clone()));
         let hold = self.state().claim_holds.pop_front().flatten();
@@ -4687,20 +4892,15 @@ impl Backend for FakeBackend {
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         self.record(FakeCall::Call { call_id: *id });
-        if failing(&mut self.state(), FailingMethod::Call) {
-            return scripted(|source| BackendError::NotExecuted { source });
-        }
-        let read = if self.state().lost_records.contains(id) {
-            None
-        } else {
-            self.stored_record(id)
-        };
-        let hold = self.state().call_holds.pop_front();
-        if let Some(gate) = hold {
-            gate.entered.notify_one();
-            gate.release.notified().await;
-        }
-        Ok(read)
+        self.read_record(id, FailingMethod::Call).await
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        self.record(FakeCall::CallStatus { call_id: *id });
+        Ok(self
+            .read_record(id, FailingMethod::CallStatus)
+            .await?
+            .map(|record| CallStatus::of_record(&record)))
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

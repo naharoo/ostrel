@@ -1,13 +1,24 @@
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
     ByteSize, ClusterConfig, Condition, ConfigDuration, CorsConfig, HostPort, HttpListenerConfig,
-    ListenerConfig, ListenerKind, UserTokens, ViolationKind,
+    ListenerConfig, ListenerKind, MetadataConfig, UserTokens, ViolationKind, least_message_bytes,
 };
 
 /// The floor above the larger cap, spelled out so that changing the allowance fails a test: 17 bytes of gRPC
 /// framing and nested fields, 286 of a sealed payload's envelope (3 of header, a 255-byte DEK id, a 12-byte nonce
-/// and a 16-byte tag) and 2048 of the names an op's frame carries.
-const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17 + 286 + 2048;
+/// and a 16-byte tag), 2048 of the names an op's frame carries, the bounds of the fields a frame carries beside its
+/// payload, the fixed fields of an invocation, and the 8 KiB of custom metadata the default allows with what each of its 32 entries adds to a message.
+const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17
+    + 286
+    + 2048
+    + ostrel_proto::frame_bounds::BOUNDED_FIELDS_BYTES
+    + ostrel_proto::frame_bounds::INVOCATION_FIXED_FIELDS_BYTES
+    + 8 * 1024
+    + 32 * METADATA_ENTRY_FRAMING_BYTES;
+
+/// What one custom metadata entry adds to a message beside its key and its value: the tag and the length of the
+/// entry, and the tag and the length of its key and of its value, each length of at most 2 bytes.
+const METADATA_ENTRY_FRAMING_BYTES: u64 = 3 + 2 * 3;
 
 fn listener(name: &str, kind: &str, bind: &str) -> ListenerConfig {
     parse_section(&format!(
@@ -253,6 +264,20 @@ fn rejects_zero_connection_limits() {
                 ViolationKind::NotPositive
             ),
         ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+#[test]
+fn rejects_a_listener_that_lets_a_user_hold_no_stream() {
+    let mut config = valid_config();
+    config.listeners[0].max_streams_per_user = 0;
+    assert_eq!(
+        violations(&config),
+        [(
+            "listeners[0].max_streams_per_user",
+            ViolationKind::NotPositive
+        )]
         .map(|(key, kind)| (key.to_owned(), kind))
     );
 }
@@ -801,4 +826,60 @@ fn a_largest_message_is_not_checked_on_an_http_listener() {
     config.caps.max_request_bytes = ByteSize::from_mib(64);
 
     assert_eq!(violations(&config), Vec::new());
+}
+
+fn metadata_allowing(max_entries: u32, max_total_bytes: u64) -> MetadataConfig {
+    MetadataConfig {
+        max_entries,
+        max_total_bytes: ByteSize::from_bytes(max_total_bytes),
+        ..MetadataConfig::default()
+    }
+}
+
+#[test]
+fn the_floor_moves_with_the_total_bytes_of_custom_metadata_by_exactly_that_amount() {
+    let cap = 3 * 1024 * 1024;
+
+    let small = least_message_bytes(cap, &metadata_allowing(32, 1024));
+    let large = least_message_bytes(cap, &metadata_allowing(32, 1024 + 5000));
+
+    assert_eq!(large - small, 5000);
+}
+
+#[test]
+fn the_floor_moves_with_the_number_of_custom_metadata_entries_by_what_each_adds_to_a_message() {
+    let cap = 3 * 1024 * 1024;
+
+    let few = least_message_bytes(cap, &metadata_allowing(32, 8192));
+    let many = least_message_bytes(cap, &metadata_allowing(64, 8192));
+
+    assert_eq!(many - few, 32 * METADATA_ENTRY_FRAMING_BYTES);
+}
+
+#[test]
+fn a_listener_is_refused_at_the_floor_its_own_metadata_bounds_set() {
+    let mut config = config_with_message_limit(
+        ByteSize::from_bytes(3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD),
+        ByteSize::from_mib(3),
+        ByteSize::from_mib(1),
+    );
+    config.metadata = metadata_allowing(32, 8192 + 100);
+
+    assert_eq!(
+        violations(&config),
+        violation(
+            "listeners[0].max_message_bytes",
+            ViolationKind::TooSmallForCaps {
+                least: 3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD + 100
+            }
+        )
+    );
+}
+
+#[test]
+fn a_listener_refused_for_its_message_size_is_told_what_the_least_is_made_of() {
+    assert_eq!(
+        ViolationKind::TooSmallForCaps { least: 7 }.to_string(),
+        "must be at least 7 bytes: the larger of `caps.max_request_bytes` and `caps.max_response_bytes`, the framing of a message, a sealed payload's envelope, the names of an op, the bounded fields of a call, and `metadata.max_total_bytes` with the framing of its `metadata.max_entries` entries"
+    );
 }

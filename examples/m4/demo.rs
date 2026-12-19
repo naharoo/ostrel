@@ -15,6 +15,9 @@
 use std::error::Error;
 use std::path::Path;
 
+use ostrel_contract_fixtures::billing_contract;
+use ostrel_contract_fixtures::example_contract;
+use ostrel_contract_fixtures::passport_contract::{self, Passports, pb};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::issuer::{Issuer, now_seconds};
 use ostrel_e2e::node_config::Extra;
@@ -25,9 +28,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     Result as WireResult, SessionClientFrame, SessionServerFrame, invoke_client_frame,
     invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
 };
-use ostrel_testkit::billing_contract;
-use ostrel_testkit::example_contract;
-use ostrel_testkit::passport_contract::{self, Passports, pb};
 use prost::Message as _;
 use serde_json::json;
 

@@ -17,7 +17,7 @@ use super::super::mod_test::{
 use super::super::{DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome, expire_unclaimed};
 use crate::retry_decision::BackoffDraw;
 use crate::test_backend::FakeCall;
-use crate::test_support::{backend_clock, local_clock};
+use crate::test_support::{asking_node, backend_clock, local_clock};
 
 const PATIENT: &str = "acme.orders.v1.Orders/Patient";
 const PATIENT_DURABLE: &str = "acme.orders.v1.Orders/PatientDurable";
@@ -90,7 +90,8 @@ async fn an_at_most_once_call_with_no_usable_group_waits_until_the_end_of_its_wa
         fixture.backend.take_calls(),
         vec![
             FakeCall::Members {
-                op: fixture.admitted.op.clone()
+                op: fixture.admitted.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Call {
                 call_id: fixture.admitted.call_id
@@ -782,6 +783,7 @@ async fn a_call_that_waits_and_finds_the_groups_without_credits_is_queued_until_
         let dispatched = Dispatcher::new(
             &fixture.backend,
             &fixture.clock,
+            asking_node(),
             &housekeeping_with_grace(grace),
             first(),
         )
@@ -933,7 +935,7 @@ async fn an_at_least_once_wait_that_ends_ends_the_first_attempt_queued_for_any_g
         &crate::test_backend::unclaimed(),
         &attempt,
         &BackoffDraw::UNIFORM,
-        &crate::test_support::RESELECTING_THE_FIRST,
+        &crate::test_support::reselecting_the_first(),
         &RetryTimers::disconnected(),
     )
     .await
@@ -1180,6 +1182,11 @@ mod arming {
             dispatched,
             Dispatched::Retried(PreClaimOutcome::NoResponders)
         );
+        let trace = crate::test_support::trace_of_the_sample_call(
+            &fixture.backend,
+            fixture.admitted.call_id,
+        )
+        .await;
         assert_eq!(
             queue.armed_so_far(),
             vec![ArmedRetry {
@@ -1188,6 +1195,7 @@ mod arming {
                 attempt: AttemptNumber::try_from(2)
                     .expect("the retry of the first attempt is the second"),
                 at: retry_at,
+                trace: Some(trace),
             }]
         );
     }
@@ -1230,4 +1238,56 @@ async fn a_call_that_prefers_labels_is_queued_for_any_group_with_its_preference(
         fixture.backend.queue_preference(&fixture.admitted.call_id),
         Some(preference)
     );
+}
+
+/// A waiting call is never claimed in the combined step, which claims only an admitted call: a seat of the node
+/// would only lend its credit to a step bound to degrade, and its Session would be woken for nothing.
+#[tokio::test]
+async fn a_waiting_call_takes_no_combined_step_though_a_seat_of_the_node_serves_its_group() {
+    use crate::local_seats::{LocalSeats, SeatTerms, UnpromisedCredits};
+    use ostrel_backend::types::SessionId;
+    use ostrel_proto::identifiers::RegId;
+
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+    let seats = LocalSeats::new();
+    let credits = UnpromisedCredits::granted(1);
+    let (sender, mut deliveries) = tokio::sync::mpsc::channel(4);
+    let _enrolment = seats.enrol(
+        SeatTerms {
+            reg_id: RegId::generate(),
+            session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
+            group: "eu".parse().expect("the group name is valid"),
+            ops: vec![PATIENT.parse().expect("the op is valid")],
+            credits: Arc::clone(&credits),
+        },
+        sender,
+    );
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatching_locally(&seats, Duration::from_secs(30))
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
+        .await
+        .expect("the waiting call is dispatched");
+
+    assert_eq!(dispatched, queued_in_eu(&fixture));
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::DispatchAndClaim { .. })),
+        "no combined step was sent"
+    );
+    assert_eq!(credits.get(), 1);
+    assert!(deliveries.try_recv().is_err());
 }

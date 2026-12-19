@@ -7,13 +7,14 @@ use std::time::Duration;
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Retention, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -28,6 +29,7 @@ use crate::attempt_progress::Renewing;
 use crate::audit::{AuditAppending, AuditListing};
 use crate::call_listing::CallListing;
 use crate::call_record::stored_call;
+use crate::call_status::{StatusRead, stored_status};
 use crate::cancellation::Cancelling;
 use crate::claim::Claiming;
 use crate::completion::Completing;
@@ -40,6 +42,7 @@ use crate::counts::cluster_counts;
 use crate::dedup::DedupLookup;
 use crate::deks::{DekPut, dek_args, stored_dek};
 use crate::dispatch::Dispatching;
+use crate::dispatch_claim::DispatchClaiming;
 use crate::error::{ConnectError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
 use crate::expiry::{ExpiryAck, ExpiryClaim, ExpiryRelease, acknowledged, released};
@@ -140,6 +143,23 @@ impl RedisBackend {
         let mut connection = self.pool.connection().await?;
         connection
             .query::<()>(redis::cmd("DEL").arg(key))
+            .await
+            .map_err(command_failed)
+    }
+
+    /// Removes `fields`, which the admission stores for `call_status`, from the call, as a call admitted by a
+    /// node that stored none lacks them, and nothing else; answers how many of them were there to remove. For
+    /// tests of that call.
+    ///
+    /// # Errors
+    ///
+    /// When the command is not executed.
+    #[cfg(feature = "test-clock")]
+    pub async fn forget_status_facts(&self, call_id: &CallId, fields: &[&str]) -> Result<u64> {
+        let key = format!("{}call:{call_id}", self.keys.prefix());
+        let mut connection = self.pool.connection().await?;
+        connection
+            .query::<u64>(redis::cmd("HDEL").arg(key).arg(fields))
             .await
             .map_err(command_failed)
     }
@@ -327,9 +347,9 @@ impl Backend for RedisBackend {
         )
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
         group_members(
-            self.run(ScriptName::Members, &ScriptArgs::new().text(op))
+            self.run(ScriptName::Members, &ScriptArgs::new().text(op).text(asker))
                 .await?,
         )
     }
@@ -352,6 +372,16 @@ impl Backend for RedisBackend {
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
         let dispatching = Dispatching::new(*call, &d)?;
         dispatching.transition(self.run(ScriptName::Dispatch, &dispatching.args()).await?)
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let step = DispatchClaiming::new(*call, &d, &claim)?;
+        step.outcome(self.run(ScriptName::DispatchAndClaim, &step.args()).await?)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
@@ -384,6 +414,21 @@ impl Backend for RedisBackend {
             self.run(ScriptName::Call, &ScriptArgs::new().text(id))
                 .await?,
         )
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        let read = stored_status(
+            id,
+            self.run(ScriptName::CallStatus, &ScriptArgs::new().text(id))
+                .await?,
+        )?;
+        match read {
+            StatusRead::Absent => Ok(None),
+            StatusRead::Status(status) => Ok(Some(*status)),
+            StatusRead::ReadTheRecord => {
+                Ok(self.call(id).await?.as_ref().map(CallStatus::of_record))
+            }
+        }
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

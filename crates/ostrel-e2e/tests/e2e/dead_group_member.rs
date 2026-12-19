@@ -1,13 +1,13 @@
 //! A group serves an op with a Responder that was killed while its registration is still inside its lease,
 //! beside one that lives: a call of the op reaches the live Responder.
 
+use ostrel_contract_fixtures::example_contract::Orders;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::Completion;
-use ostrel_testkit::example_contract::Orders;
 
 use crate::quotas::{quota_options, rate_quota, slots_quota};
 use crate::support::{LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options};

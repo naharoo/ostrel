@@ -21,6 +21,8 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             only: Vec::new(),
             calls: 2_000,
             poll_ms: None,
+            heartbeat_ms: None,
+            backend_latency_ms: None,
             watch_connections: 20,
             runs: 5,
             connections: 20_000,
@@ -47,6 +49,10 @@ fn every_flag_sets_its_option() {
         "50",
         "--poll-ms",
         "5",
+        "--heartbeat-ms",
+        "1000",
+        "--backend-latency-ms",
+        "5",
         "--watch-connections",
         "1",
         "--runs",
@@ -69,6 +75,8 @@ fn every_flag_sets_its_option() {
             only: vec!["unary".to_owned(), "retry".to_owned()],
             calls: 50,
             poll_ms: Some(5),
+            heartbeat_ms: Some(1000),
+            backend_latency_ms: Some(5),
             watch_connections: 1,
             runs: 3,
             connections: 400,
@@ -138,6 +146,41 @@ fn a_poll_interval_that_is_not_a_number_is_refused() {
             flag: "--poll-ms",
             value: "fast".to_owned()
         })
+    );
+}
+
+#[test]
+fn a_heartbeat_interval_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--heartbeat-ms", "often"]),
+        Err(ArgsError::NotANumber {
+            flag: "--heartbeat-ms",
+            value: "often".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_heartbeat_interval_of_zero_is_refused() {
+    assert_eq!(parse(&["--heartbeat-ms", "0"]), Err(ArgsError::NoHeartbeat));
+}
+
+#[test]
+fn a_backend_latency_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--backend-latency-ms", "slow"]),
+        Err(ArgsError::NotANumber {
+            flag: "--backend-latency-ms",
+            value: "slow".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_backend_latency_of_zero_is_refused() {
+    assert_eq!(
+        parse(&["--backend-latency-ms", "0"]),
+        Err(ArgsError::NoLatency)
     );
 }
 
@@ -254,7 +297,7 @@ fn an_only_that_names_no_benchmark_is_refused_at_parse_time_with_the_name() {
     );
     assert_eq!(
         parse(&["--only", "stormy"]).unwrap_err().to_string(),
-        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window"
+        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window, slow-backend"
     );
 }
 

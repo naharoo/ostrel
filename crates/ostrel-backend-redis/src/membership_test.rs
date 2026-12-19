@@ -342,9 +342,24 @@ fn deregister_sends_the_reg_id_and_the_channel() {
 fn members_sum_the_credits_of_each_groups_live_registrations_and_read_its_running_attempts_by_group_name()
  {
     let reply = Value::Array(vec![
-        Value::Array(vec![text("green"), Value::Int(5), Value::Int(0)]),
-        Value::Array(vec![text("blue"), Value::Int(3), Value::Int(2)]),
-        Value::Array(vec![text("blue"), Value::Int(4), Value::Int(2)]),
+        Value::Array(vec![
+            text("green"),
+            Value::Int(5),
+            Value::Int(0),
+            Value::Int(1),
+        ]),
+        Value::Array(vec![
+            text("blue"),
+            Value::Int(3),
+            Value::Int(2),
+            Value::Int(1),
+        ]),
+        Value::Array(vec![
+            text("blue"),
+            Value::Int(4),
+            Value::Int(2),
+            Value::Int(0),
+        ]),
     ]);
 
     assert_eq!(
@@ -355,12 +370,16 @@ fn members_sum_the_credits_of_each_groups_live_registrations_and_read_its_runnin
                 live_registrations: 2,
                 advertised_credits: 7,
                 running_attempts: 2,
+                local_registrations: 1,
+                local_credits: 3,
             },
             GroupInfo {
                 group: "green".parse().unwrap(),
                 live_registrations: 1,
                 advertised_credits: 5,
                 running_attempts: 0,
+                local_registrations: 1,
+                local_credits: 5,
             },
         ]
     );

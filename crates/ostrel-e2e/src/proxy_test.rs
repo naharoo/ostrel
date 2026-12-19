@@ -272,6 +272,109 @@ fn would_block(stream: &TcpStream) -> bool {
     matches!(stream.try_read(&mut buffer), Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock)
 }
 
+/// Whether the first thing `stream` reads is its end: the bytes a peer wrote before it closed come ahead of the
+/// close, which is a clean one because the relay's side of the connection has nothing unread.
+async fn ends_with_nothing_read(stream: &mut TcpStream) -> bool {
+    let mut buffer = [0_u8; 8];
+    let read = bounded("the close", GRACE, stream.read(&mut buffer))
+        .await
+        .expect("the connection ends");
+    matches!(read, Ok(0))
+}
+
+#[tokio::test]
+async fn a_delayed_relay_forwards_a_chunk_in_each_direction() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start_delayed(
+        vec![backend.local_addr().expect("an address")],
+        Duration::from_millis(1),
+    )
+    .await
+    .expect("the proxy starts");
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut server = accepted_by(&backend).await;
+
+    client.write_all(b"q").await.expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut server, 1).await, b"q");
+    server.write_all(b"a").await.expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut client, 1).await, b"a");
+}
+
+/// The relay writes a chunk it read before it reads the next one unless it delays it, so once it read the second
+/// chunk the first was written or queued; the cut that follows closes the backend's connection after whatever was
+/// written on it.
+#[tokio::test]
+async fn a_delayed_relay_reads_the_next_chunk_while_the_one_before_it_waits_and_writes_neither_before_its_delay()
+ {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start_delayed(
+        vec![backend.local_addr().expect("an address")],
+        Duration::from_hours(1),
+    )
+    .await
+    .expect("the proxy starts");
+    let read = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&read);
+    proxy.observe(move |_chunk| {
+        counting.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut server = accepted_by(&backend).await;
+
+    client.write_all(b"a").await.expect("the relay takes bytes");
+    until("the relay reading the first chunk", GRACE, || async {
+        (read.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await
+    .expect("the relay reads the first chunk");
+    client.write_all(b"b").await.expect("the relay takes bytes");
+    until("the relay reading the second chunk", GRACE, || async {
+        (read.load(Ordering::SeqCst) == 2).then_some(())
+    })
+    .await
+    .expect("the relay reads the second chunk while the first waits");
+    proxy.cut_connections();
+
+    assert!(
+        ends_with_nothing_read(&mut server).await,
+        "a chunk crossed before its delay"
+    );
+}
+
+#[tokio::test]
+async fn a_delayed_relay_delivers_every_byte_in_the_order_it_read_them_in_both_directions() {
+    let proxy = Proxy::start_delayed(vec![echo_backend().await], Duration::from_millis(5))
+        .await
+        .expect("the proxy starts");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let message: Vec<u8> = (0..4_000_u32).flat_map(u32::to_le_bytes).collect();
+    let (mut reading, mut writing) = stream.split();
+
+    let sending = async {
+        for piece in message.chunks(61) {
+            writing
+                .write_all(piece)
+                .await
+                .expect("the relay takes bytes");
+        }
+    };
+    let receiving = async {
+        let mut echoed = vec![0_u8; message.len()];
+        bounded("the echo", GRACE, reading.read_exact(&mut echoed))
+            .await
+            .expect("the echo arrives")
+            .expect("the stream reads");
+        echoed
+    };
+    let ((), echoed) = tokio::join!(sending, receiving);
+
+    assert_eq!(echoed, message);
+}
+
 #[tokio::test]
 async fn what_is_held_is_delivered_in_order_after_the_release_and_not_before() {
     let proxy = Proxy::start(vec![echo_backend().await])
@@ -926,4 +1029,81 @@ async fn a_relay_whose_bound_ended_records_what_it_saw_and_closes_the_connection
             "the relay held the replies of a connection for 0ns and saw 1 of the 2 HEADERS frames it waited for"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_cut_after_the_connection_is_relaying_closes_it_whichever_task_ran_first() {
+    let proxy = Proxy::start(vec![named_backend("a").await])
+        .await
+        .expect("the proxy starts");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+
+    bounded("the connection relaying", GRACE, proxy.until_relaying(1))
+        .await
+        .expect("the proxy relays it");
+    proxy.cut_connections();
+
+    let mut buffer = [0_u8; 8];
+    let read = bounded("the end of the connection", GRACE, stream.read(&mut buffer))
+        .await
+        .expect("the cut closes it")
+        .expect("a closed connection reads to its end");
+    assert_eq!(read, 0);
+}
+
+#[tokio::test]
+async fn until_relaying_does_not_answer_for_a_connection_that_found_no_backend() {
+    use futures_util::FutureExt as _;
+
+    let proxy = Proxy::start(Vec::new()).await.expect("the proxy starts");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut buffer = [0_u8; 8];
+    let read = bounded(
+        "the proxy giving the connection up",
+        GRACE,
+        stream.read(&mut buffer),
+    )
+    .await
+    .expect("a proxy without backends closes what it accepted")
+    .expect("a closed connection reads to its end");
+    assert_eq!(read, 0);
+
+    assert!(proxy.until_relaying(1).now_or_never().is_none());
+}
+
+#[tokio::test]
+async fn until_relaying_counts_the_connections_that_relay_now_and_not_the_ones_a_cut_closed() {
+    use futures_util::FutureExt as _;
+
+    let proxy = Proxy::start(vec![named_backend("a").await])
+        .await
+        .expect("the proxy starts");
+    let mut cut_one = TcpStream::connect(proxy.address()).await.expect("accepted");
+    bounded("the connection relaying", GRACE, proxy.until_relaying(1))
+        .await
+        .expect("the proxy relays it");
+    proxy.cut_connections();
+    let mut buffer = [0_u8; 8];
+    let read = bounded(
+        "the end of the cut connection",
+        GRACE,
+        cut_one.read(&mut buffer),
+    )
+    .await
+    .expect("the cut closes it")
+    .expect("a closed connection reads to its end");
+    assert_eq!(read, 0);
+
+    assert!(
+        proxy.until_relaying(1).now_or_never().is_none(),
+        "the connection the cut closed relays no more"
+    );
+    let _next = TcpStream::connect(proxy.address()).await.expect("accepted");
+    bounded(
+        "the next connection relaying",
+        GRACE,
+        proxy.until_relaying(1),
+    )
+    .await
+    .expect("the proxy relays the connection that follows the cut");
 }

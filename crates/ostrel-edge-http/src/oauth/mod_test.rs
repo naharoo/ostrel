@@ -20,11 +20,11 @@ use super::*;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 
 use crate::http_calls_support::Gate;
-use crate::oauth::test_support::{
+use crate::test_support::stalled_after;
+use ostrel_auth::oauth_fixture::{
     NOW, PARTNER, PARTNER_SEED, at, client_auth, client_auth_config, client_auth_replaying,
     expected_jwks, partner_assertion, partner_assertion_for,
 };
-use crate::test_support::stalled_after;
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
@@ -67,9 +67,33 @@ impl Node {
         )
     }
 
+    /// A node whose token endpoint tells `limits` to the observer it has.
+    fn observing(limits: TokenEndpointLimits) -> Self {
+        Self::over_limits(
+            client_auth(),
+            TrustedProxies::default(),
+            Arc::new(limits),
+            |routes| routes,
+        )
+    }
+
     fn over(
         client_auth: ClientAuth,
         trusted_proxies: TrustedProxies,
+        limit: impl FnOnce(OAuthRoutes) -> OAuthRoutes,
+    ) -> Self {
+        Self::over_limits(
+            client_auth,
+            trusted_proxies,
+            Arc::new(TokenEndpointLimits::default()),
+            limit,
+        )
+    }
+
+    fn over_limits(
+        client_auth: ClientAuth,
+        trusted_proxies: TrustedProxies,
+        limits: Arc<TokenEndpointLimits>,
         limit: impl FnOnce(OAuthRoutes) -> OAuthRoutes,
     ) -> Self {
         let client_auth = Arc::new(client_auth);
@@ -78,7 +102,7 @@ impl Node {
         let failures = AuthFailures::default();
         let routes = limit(OAuthRoutes::new(
             Arc::clone(&client_auth),
-            Arc::new(TokenEndpointLimits::default()),
+            limits,
             &AuthorizationServerMetadata::from_config(&client_auth_config()),
             trusted_proxies,
             Arc::new(move || *reading.lock().unwrap()),
@@ -841,4 +865,47 @@ async fn a_request_refused_for_no_credential_counts_no_failure() {
     for reason in AuthFailureReason::ALL {
         assert_eq!(node.refused(reason), 0, "{reason:?}");
     }
+}
+
+fn told_to(seen: &Arc<Mutex<Vec<String>>>) -> TokenEndpointLimits {
+    let told = Arc::clone(seen);
+    TokenEndpointLimits::default().observed_by(Arc::new(move |throttled| {
+        told.lock().unwrap().push(format!("{throttled:?}"));
+    }))
+}
+
+#[tokio::test]
+async fn a_token_request_over_the_limit_of_its_source_is_told_to_the_observer_once() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let node = Node::observing(told_to(&seen));
+    for attempt in 0..40 {
+        let answer = node.post_form("", source(1)).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "attempt {attempt}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+
+    let refused = node.post_form("", source(1)).await;
+
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(*seen.lock().unwrap(), ["Source"]);
+}
+
+#[tokio::test]
+async fn a_token_request_over_the_limit_of_its_client_is_told_to_the_observer_once() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let node = Node::observing(told_to(&seen));
+    for from in 1..=40 {
+        let answer = node
+            .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(from))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "request {from}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+
+    let refused = node
+        .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(41))
+        .await;
+
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(*seen.lock().unwrap(), [r#"Client("legacy-batch")"#]);
 }

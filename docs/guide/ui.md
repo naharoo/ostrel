@@ -35,7 +35,7 @@ Open `/ui/`. The sign-in page offers one button: sign in with the issuer named b
 
 The roles are read from the stored claims on every request, so a change of `auth.control.roles` reaches a signed-in person at once.
 
-A dev node (`ostrel dev`) has no login: it reads the person from the token without checking it and serves the UI to loopback only.
+A dev node (`ostrel dev`) has no login: it reads the person from the token without checking it and serves the UI to loopback only, unless `ostrel dev --control-bind HOST:PORT` puts the control port elsewhere, which its banner says.
 
 ## The CLI's login
 

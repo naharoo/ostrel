@@ -3,6 +3,7 @@
 
 use std::error::Error;
 
+use ostrel_contract_fixtures::broadcast_contract::{DESCRIPTOR_SET, Notices, PACKAGE};
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
@@ -13,7 +14,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode,
 };
 use ostrel_proto::ostrel::{Dispatch, GroupSelection, OpOptions, group_selection};
-use ostrel_testkit::broadcast_contract::{DESCRIPTOR_SET, Notices, PACKAGE};
 
 use crate::broadcast::{cluster_of_groups, cluster_of_groups_with, notice_header, until_started};
 use crate::support::{Test, accepted_frame, broadcast_final_of, final_of, options, triple};

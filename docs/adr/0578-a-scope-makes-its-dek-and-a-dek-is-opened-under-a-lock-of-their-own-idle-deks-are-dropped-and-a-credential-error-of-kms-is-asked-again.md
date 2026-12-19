@@ -1,6 +1,6 @@
 # 0578. A scope makes its DEK and a DEK is opened under a lock of their own, idle DEKs are dropped, and a credential error of KMS is asked again
 
-- Status: Accepted. Amends [0576](0576-the-aws-kms-provider-sends-each-request-once-tells-a-refusal-from-an-outage-by-the-error-and-counts-each-request-by-operation-and-outcome.md)
+- Status: Accepted. Amends [0576](0576-the-aws-kms-provider-sends-each-request-once-tells-a-refusal-from-an-outage-by-the-error-and-counts-each-request-by-operation-and-outcome.md). Amended by [0746](0746-the-envelope-and-the-static-key-provider-seal-with-aes-gcm-of-rustcrypto-which-clears-its-round-keys.md)
 - Date: 2026-12-17
 
 ## Context

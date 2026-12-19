@@ -280,3 +280,25 @@ fn the_refusals_spend_the_limits_of_the_token_endpoint_and_the_token_endpoint_sp
         "a source that spent its limit at the token endpoint finds it spent on the control port"
     );
 }
+
+#[test]
+fn a_refusal_the_control_port_limits_is_not_a_throttled_token_request_to_the_observer() {
+    let clock = Moved::new();
+    let told = Arc::new(std::sync::Mutex::new(0_usize));
+    let counted = Arc::clone(&told);
+    let limits = Arc::new(
+        TokenEndpointLimits::new(
+            RateLimit::new(NonZeroU32::new(1).unwrap(), NonZeroU32::new(1).unwrap()).unwrap(),
+        )
+        .observed_by(Arc::new(move |_throttled| {
+            *counted.lock().unwrap() += 1;
+        })),
+    );
+    let source = ClientSource::new(proxies(&[]), Arc::clone(&limits), clock.clock());
+    assert_eq!(source.charge_refusal(&request("192.0.2.4", &[])), Ok(()));
+
+    let refused = source.charge_refusal(&request("192.0.2.4", &[]));
+
+    assert!(refused.is_err(), "the control port limits the source");
+    assert_eq!(*told.lock().unwrap(), 0);
+}

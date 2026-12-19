@@ -2,7 +2,7 @@ use bytes::Bytes;
 use ostrel_backend::types::{AppErrorBlob, AttemptResult, ForwardedToken, Next};
 use ostrel_crypto::Purpose;
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern};
+use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, Outcome, OutcomeCode};
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 use serde_json::json;
@@ -12,7 +12,8 @@ use crate::payload_seal::Place;
 use crate::sealed_result::{ResultHome, seal_result};
 use crate::test_seal::{SealRig, reading_rig, seal_rig};
 use crate::test_support::{
-    CREATE, CallFixture, CallSettings, ORDERS_CONTRACT, create_order_payload, orders_revision,
+    BroadcastFixture, CREATE, CallFixture, CallSettings, ORDERS_CONTRACT, create_order_payload,
+    orders_revision,
 };
 
 const USER_TOKEN: &[u8] = b"user-token-marker-5f3a";
@@ -520,7 +521,7 @@ async fn the_branch_results_of_a_broadcast_are_not_shown_as_the_result_of_the_ca
     assert!(matches!(refused, InspectionRefused::Broadcast));
     assert_eq!(
         refused.to_string(),
-        "the results of a Broadcast are those of its branches, which are not shown"
+        "the result of a Broadcast is the results of its branches: name a branch"
     );
 }
 
@@ -573,4 +574,223 @@ async fn the_call_an_inspection_reads_is_a_type_with_no_token_and_still_names_it
         (call.op().to_string(), call.revision(), call.is_terminal()),
         (CREATE.to_owned(), 1, false)
     );
+}
+
+/// A Broadcast to the groups `eu` and `us` whose op is inspectable and keeps its payloads in the clear, under the
+/// contract that declares an error.
+async fn broadcast_of_two() -> (BroadcastFixture, SealRig) {
+    let fleet = BroadcastFixture::running_under(
+        &contract_with_a_declared_error(),
+        &["eu", "us"],
+        CallSettings::default(),
+        |policy| {
+            policy.inspectable = true;
+            policy.encrypt_payloads = false;
+        },
+    )
+    .await;
+    (fleet, reading_rig(&seal_rig()))
+}
+
+async fn branch_ends(fleet: &BroadcastFixture, group: &str, result: AttemptResult) {
+    fleet
+        .backend
+        .complete(&fleet.attempt(group, 1), result, Next::Final)
+        .await
+        .expect("the branch accepts its result");
+}
+
+async fn branch_of(
+    fleet: &BroadcastFixture,
+    reader: &SealRig,
+    group: &str,
+) -> Result<Inspected, InspectionRefused> {
+    Inspection::new(&fleet.backend, &fleet.latest, &reader.seal)
+        .inspect_branch(fleet.call_id, group, Clearance::Admin)
+        .await
+}
+
+async fn both_branches_end(fleet: &BroadcastFixture) {
+    for group in ["eu", "us"] {
+        branch_ends(
+            fleet,
+            group,
+            AttemptResult::Ok {
+                result: Bytes::from(order(&format!("o-{group}"))),
+            },
+        )
+        .await;
+    }
+    decided(fleet);
+}
+
+/// The Broadcast is over: the collect rule decided it, as a Backend does once every branch has ended.
+fn decided(fleet: &BroadcastFixture) {
+    let call_id = fleet.call_id.to_string();
+    let outcome = |code: OutcomeCode| Outcome {
+        code: code.into(),
+        call_id: call_id.clone(),
+        ..Outcome::default()
+    };
+    fleet.backend.decide_and_end(
+        fleet.call_id,
+        outcome(OutcomeCode::Ok),
+        &outcome(OutcomeCode::Cancelled),
+    );
+}
+
+#[tokio::test]
+async fn the_result_of_each_branch_of_a_finished_broadcast_is_shown_as_the_json_of_its_response() {
+    let (fleet, reader) = broadcast_of_two().await;
+    both_branches_end(&fleet).await;
+
+    let eu = branch_of(&fleet, &reader, "eu").await.expect("shown");
+    let us = branch_of(&fleet, &reader, "us").await.expect("shown");
+
+    assert_eq!(
+        (json_of(&eu), eu.part, eu.error_type),
+        (json!({"id": "o-eu"}), PayloadPart::Result, None)
+    );
+    assert_eq!(json_of(&us), json!({"id": "o-us"}));
+}
+
+#[tokio::test]
+async fn the_result_of_a_branch_that_ended_with_a_declared_error_is_its_payload_with_its_type() {
+    let (fleet, reader) = broadcast_of_two().await;
+    branch_ends(
+        &fleet,
+        "eu",
+        AttemptResult::AppError {
+            err: AppErrorBlob(Bytes::from(out_of_stock("A-1").encode_to_vec())),
+            retryable: false,
+        },
+    )
+    .await;
+    branch_ends(
+        &fleet,
+        "us",
+        AttemptResult::Ok {
+            result: Bytes::from(order("o-us")),
+        },
+    )
+    .await;
+    decided(&fleet);
+
+    let shown = branch_of(&fleet, &reader, "eu").await.expect("shown");
+
+    assert_eq!(
+        (shown.error_type.as_deref(), json_of(&shown)),
+        (Some("acme.orders.v1.OutOfStock"), json!({"sku": "A-1"}))
+    );
+}
+
+#[tokio::test]
+async fn a_branch_that_ended_with_no_response_and_no_declared_error_has_nothing_to_show() {
+    let (fleet, reader) = broadcast_of_two().await;
+    branch_ends(
+        &fleet,
+        "eu",
+        AttemptResult::Failed {
+            detail: "the responder failed".to_owned(),
+            detail_code: "RESPONDER_FAILED".to_owned(),
+        },
+    )
+    .await;
+    branch_ends(
+        &fleet,
+        "us",
+        AttemptResult::Ok {
+            result: Bytes::from(order("o-us")),
+        },
+    )
+    .await;
+    decided(&fleet);
+
+    let refused = branch_of(&fleet, &reader, "eu").await.expect_err("nothing");
+
+    assert!(matches!(refused, InspectionRefused::NoResult));
+}
+
+#[tokio::test]
+async fn a_group_the_broadcast_has_no_branch_for_is_refused_by_name() {
+    let (fleet, reader) = broadcast_of_two().await;
+    both_branches_end(&fleet).await;
+
+    let refused = branch_of(&fleet, &reader, "asia").await.expect_err("none");
+
+    assert!(
+        matches!(&refused, InspectionRefused::NoSuchBranch { group } if group == "asia"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "the Broadcast has no branch for the group `asia`"
+    );
+}
+
+#[tokio::test]
+async fn the_branch_of_a_broadcast_still_running_is_refused_because_its_results_are_not_fixed() {
+    let (fleet, reader) = broadcast_of_two().await;
+    branch_ends(
+        &fleet,
+        "eu",
+        AttemptResult::Ok {
+            result: Bytes::from(order("o-eu")),
+        },
+    )
+    .await;
+
+    let refused = branch_of(&fleet, &reader, "eu").await.expect_err("pending");
+
+    assert!(matches!(refused, InspectionRefused::ResultPending));
+}
+
+#[tokio::test]
+async fn a_call_that_is_no_broadcast_has_no_branch_to_show() {
+    let rig = Rig::running(INSPECTABLE).await;
+    rig.end_ok("o-7").await;
+
+    let refused = rig
+        .inspection()
+        .inspect_branch(rig.id, "eu", Clearance::Admin)
+        .await
+        .expect_err("a unicast call has no branches");
+
+    assert!(matches!(refused, InspectionRefused::NotABroadcast));
+    assert_eq!(
+        refused.to_string(),
+        "the call is not a Broadcast, so it has no branches"
+    );
+}
+
+#[tokio::test]
+async fn an_asker_that_is_not_an_admin_is_refused_a_branch_before_anything_is_read() {
+    let (fleet, reader) = broadcast_of_two().await;
+    both_branches_end(&fleet).await;
+    fleet.backend.take_calls();
+
+    let refused = Inspection::new(&fleet.backend, &fleet.latest, &reader.seal)
+        .inspect_branch(fleet.call_id, "eu", Clearance::NotAdmin)
+        .await
+        .expect_err("not an admin");
+
+    assert!(matches!(refused, InspectionRefused::NotAdmin));
+    assert_eq!(fleet.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn the_branch_of_an_op_that_is_not_inspectable_is_refused() {
+    let fleet = BroadcastFixture::running_under(
+        &contract_with_a_declared_error(),
+        &["eu", "us"],
+        CallSettings::default(),
+        |policy| policy.inspectable = false,
+    )
+    .await;
+    let reader = reading_rig(&seal_rig());
+    both_branches_end(&fleet).await;
+
+    let refused = branch_of(&fleet, &reader, "eu").await.expect_err("no");
+
+    assert!(matches!(refused, InspectionRefused::NotInspectable { .. }));
 }

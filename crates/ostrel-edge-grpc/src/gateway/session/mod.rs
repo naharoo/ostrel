@@ -6,7 +6,10 @@ pub mod flight;
 pub mod frames;
 pub mod hello;
 pub mod invocations;
+pub mod seating;
 pub mod use_cases;
+
+use std::sync::Arc;
 
 use ostrel_core::open_count::Open;
 use ostrel_core::responders::{RegisterRefused, Registered, SessionRegistrations};
@@ -79,11 +82,13 @@ async fn open(
     let token = (service.responders.authenticate)(authenticated.client_token().map(str::to_owned))
         .await
         .map_err(|rejection| rejection_status(&rejection))?;
-    let session = Session {
-        instance: (service.responders.instance)(token)
-            .declaring(declared.named.map(|named| named.to_string())),
-        registrations: SessionRegistrations::listing(streams_of(&hello)),
-    };
+    let instance = (service.responders.instance)(token)
+        .declaring(declared.named.map(|named| named.to_string()));
+    let session = Session::new(
+        instance,
+        SessionRegistrations::listing(streams_of(&hello)),
+        Arc::clone(&service.seats),
+    );
     let drain_ack = hello.capabilities.iter().any(|listed| listed == DRAIN_ACK);
     match hello.resume {
         None => Ok(Opened {

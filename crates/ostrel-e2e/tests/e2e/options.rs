@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::example_contract;
 use ostrel_e2e::cluster::{ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::{
     Authz, ClientSpec, ConfigOptions, ControlPrincipal, ControlRole, Federation, KeyStatus, Limits,
@@ -9,7 +10,6 @@ use ostrel_e2e::config_options::{
 };
 use ostrel_e2e::node_config::{CLIENT_ID, Extra};
 use ostrel_sdk::{Executed, OutcomeCode, RejectReason};
-use ostrel_testkit::example_contract;
 use serde_json::Value;
 
 use crate::support::{Test, cluster_with, failed, issue_call, options};

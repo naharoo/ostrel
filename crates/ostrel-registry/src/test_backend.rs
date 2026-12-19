@@ -14,14 +14,14 @@ use bytes::Bytes;
 use futures_core::Stream;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
-    ContractChange, ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec,
-    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
-    StateFilter, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallState, CallStatus, CallSummary, CancelRequest,
+    CancelResult, Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChange, ContractChanges, ContractDeletion, Cursor, DedupRecord, Deregistration,
+    DispatchSpec, DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, StateFilter, StoredResult, StreamItem, StreamRef,
+    StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -31,6 +31,9 @@ use ostrel_proto::identifiers::{
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+/// How long a lease the fake's registrations hold, from its time.
+const LEASE_MICROS: i64 = 30_000_000;
 
 const CAPABILITIES: Capabilities = Capabilities {
     native_expiry: false,
@@ -63,7 +66,7 @@ struct FakeState {
     last_numbers: BTreeMap<ContractPackage, RevisionNumber>,
     /// The sequence of each contract's last change, a write or a deletion.
     changed_at: BTreeMap<ContractPackage, Seq>,
-    members: BTreeMap<OpId, Vec<GroupInfo>>,
+    members: BTreeMap<OpId, Vec<RegistrationInfo>>,
     calls: BTreeMap<OpId, Vec<CallState>>,
     subscribers: Vec<UnboundedSender<Event>>,
     drop_notifications: bool,
@@ -79,6 +82,7 @@ struct FakeState {
     /// How many of the next `delete_contract` calls find the contract deleted by another node just before.
     deletions_by_another_node: u32,
     calls_queries: Vec<(CallFilter, Page)>,
+    registrations_queries: Vec<(RegFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
     failing_revision_reads: u32,
@@ -134,18 +138,38 @@ impl FakeBackend {
         state.delete(package, expect_seq);
     }
 
+    /// A registration of the op whose lease ends after the fake's time, which is the Unix epoch.
     pub(crate) fn add_member(&self, op: &OpId, group: &str) {
+        self.add_registration(op, group, Ts::try_from(LEASE_MICROS).unwrap());
+    }
+
+    /// A registration of the op whose lease has ended, which a listing of live registrations never returns.
+    pub(crate) fn add_lapsed_member(&self, op: &OpId, group: &str) {
+        self.add_registration(op, group, Ts::UNIX_EPOCH);
+    }
+
+    fn add_registration(&self, op: &OpId, group: &str, expires_at: Ts) {
         self.state
             .lock()
             .unwrap()
             .members
             .entry(op.clone())
             .or_default()
-            .push(GroupInfo {
-                group: group.parse::<GroupName>().unwrap(),
-                live_registrations: 1,
+            .push(RegistrationInfo {
+                registration: Registration {
+                    reg_id: RegId::generate(),
+                    client_id: "client".to_owned(),
+                    session_id: SessionId::try_from("session".to_owned()).unwrap(),
+                    node_id: NodeId::generate(),
+                    group: group.parse::<GroupName>().unwrap(),
+                    ops: vec![op.clone()],
+                    capacity: 1,
+                    labels: BTreeMap::new(),
+                    lease_ttl: Duration::from_secs(30),
+                    sdk: None,
+                },
                 advertised_credits: 1,
-                running_attempts: 0,
+                expires_at,
             });
     }
 
@@ -259,6 +283,10 @@ impl FakeBackend {
     }
 
     /// Every `calls` listing asked for, in order.
+    pub(crate) fn registrations_queries(&self) -> Vec<(RegFilter, Page)> {
+        self.state.lock().unwrap().registrations_queries.clone()
+    }
+
     pub(crate) fn calls_queries(&self) -> Vec<(CallFilter, Page)> {
         self.state.lock().unwrap().calls_queries.clone()
     }
@@ -612,19 +640,27 @@ impl Backend for FakeBackend {
         refused("deregister")
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .members
-            .get(op)
-            .cloned()
-            .unwrap_or_default())
+    async fn members(&self, _op: &OpId, _asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        refused("members")
     }
 
-    async fn registrations(&self, _f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
-        refused("registrations")
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        let mut state = self.state.lock().unwrap();
+        state.registrations_queries.push((f.clone(), page.clone()));
+        let live: Vec<RegistrationInfo> =
+            f.op.and_then(|op| state.members.get(&op))
+                .into_iter()
+                .flatten()
+                .filter(|info| info.expires_at > Ts::UNIX_EPOCH)
+                .cloned()
+                .collect();
+        let wanted = usize::try_from(page.limit.get()).unwrap();
+        let next = (live.len() > wanted)
+            .then(|| live.get(wanted - 1))
+            .flatten()
+            .map(|last| Cursor::try_from(last.registration.reg_id.to_string().as_str()).unwrap());
+        let items = live.into_iter().take(wanted).collect();
+        Ok(Paged { items, next })
     }
 
     async fn admit(&self, _c: NewCall) -> Result<Admission> {
@@ -642,6 +678,15 @@ impl Backend for FakeBackend {
 
     async fn dispatch(&self, _call: &CallId, _d: DispatchSpec) -> Result<Transition> {
         refused("dispatch")
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        _call: &CallId,
+        _d: DispatchSpec,
+        _claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        refused("dispatch_and_claim")
     }
 
     async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Claimed> {
@@ -671,6 +716,10 @@ impl Backend for FakeBackend {
 
     async fn call(&self, _id: &CallId) -> Result<Option<CallRecord>> {
         refused("call")
+    }
+
+    async fn call_status(&self, _id: &CallId) -> Result<Option<CallStatus>> {
+        refused("call_status")
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
@@ -817,3 +866,7 @@ impl Backend for FakeBackend {
         refused("audit")
     }
 }
+
+#[cfg(test)]
+#[path = "test_backend_test.rs"]
+mod test_backend_test;

@@ -5,13 +5,14 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Retention, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_proto::identifiers::{
@@ -146,9 +147,7 @@ impl Backend for MemoryBackend {
         let deletion = state.contracts.delete(package, expect_seq, || {
             let calls = state.calls.in_flight_by_op(now);
             ops.iter()
-                .filter(|op| {
-                    calls.contains_key(*op) || !state.membership.members(op, now).is_empty()
-                })
+                .filter(|op| calls.contains_key(*op) || state.membership.serves(op, now))
                 .cloned()
                 .collect()
         })?;
@@ -243,9 +242,9 @@ impl Backend for MemoryBackend {
         Ok(answer)
     }
 
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
         let (state, now) = self.lock_at_now()?;
-        let mut groups = state.membership.members(op, now);
+        let mut groups = state.membership.members(op, asker, now);
         for info in &mut groups {
             info.running_attempts = state.places.running(op, &info.group, |held| {
                 state.calls.holds_group_place(held, now)
@@ -272,6 +271,16 @@ impl Backend for MemoryBackend {
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
         let (mut state, now) = self.lock_at_now()?;
         Ok(state.dispatch(call, &d, now)?)
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.dispatch_and_claim(call, &d, &claim, now)?)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
@@ -302,6 +311,14 @@ impl Backend for MemoryBackend {
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         let (state, now) = self.lock_at_now()?;
         Ok(state.calls.record(id, now))
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state
+            .calls
+            .record(id, now)
+            .map(|record| CallStatus::of_record(&record)))
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

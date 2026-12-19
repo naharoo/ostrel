@@ -10,7 +10,7 @@ use ostrel_auth::client::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::oauth::test_support::{NOW, at, client_auth};
+use ostrel_auth::oauth_fixture::{NOW, at, client_auth};
 
 async fn into_parts(response: Response) -> (StatusCode, HeaderMap, Value) {
     let (parts, body) = response.into_parts();

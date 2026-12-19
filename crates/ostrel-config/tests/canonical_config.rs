@@ -69,7 +69,7 @@ listeners:
     fn the_hash_of_a_fixed_config_is_this_digest() {
         assert_eq!(
             canonical(MINIMAL).hash(),
-            "sha256:e08cfa969894fbe22ee36bb70848ecb6cdd700634894ef7ac7ecaa30cb218707"
+            "sha256:1bc7666227eb23b1813f0db3533af94f4f42c2b8e0c26b5b9f880a0aecdb9b88"
         );
     }
 

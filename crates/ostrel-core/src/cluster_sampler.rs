@@ -17,11 +17,11 @@ use crate::metrics::Metrics;
 use crate::node_clock::wait_on;
 
 /// How often the node that holds the sampler lease reads the counts, and how often the others ask for it.
-pub(crate) const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How long a lease the sampler takes or renews lasts: three intervals, so a holder survives two it could not
 /// deliver and a standby takes over within this after a holder died without giving the lease up.
-pub(crate) const SAMPLER_LEASE_TTL: Duration = Duration::from_secs(15);
+pub const SAMPLER_LEASE_TTL: Duration = Duration::from_secs(15);
 
 /// How long after it asked for the lease a node shows what it read: the lease's ttl less one interval, which
 /// covers the skew between the node's clock and the Backend's and the time an answer takes to arrive.

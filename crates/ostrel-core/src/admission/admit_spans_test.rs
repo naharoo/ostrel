@@ -599,6 +599,7 @@ async fn a_call_of_no_tenant_has_no_tenant_attribute_on_its_admission_span_and_o
             )
             .expect("the tenancy compiles"),
             crate::test_support::authz_defaults(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
         );
         let spans = RecordingSpans::default();
 

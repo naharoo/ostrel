@@ -161,6 +161,7 @@ fn caller_auth() -> Fixture<CallerAuth> {
         Arc::new(client_auth()?),
         TenantExpression::compile(&cel, &TenancyConfig::default())?,
         AuthzDefaultRules::compile(&cel, &AuthzDefaults::default())?,
+        ostrel_auth::user_auth::RefusalLog::silent(),
     ))
 }
 
@@ -176,6 +177,7 @@ fn listener() -> ListenerConfig {
         serve_oauth: None,
         max_connections: 10_000,
         max_concurrent_streams_per_connection: 1_000,
+        max_streams_per_user: 64,
         keepalive: KeepaliveConfig::default(),
         trusted_proxies: Vec::new(),
         max_message_bytes: ostrel_config::ByteSize::from_mib(32),
@@ -289,6 +291,8 @@ impl Node {
         let (read_stream, tell_credits) = finding_nothing_in_any_channel();
         Ok(GatewayService {
             logged_user_attributes: Vec::new(),
+            user_streams: ostrel_edge_grpc::gateway::user_streams::UserStreams::unbounded(),
+            seats: ostrel_core::local_seats::LocalSeats::new(),
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
                     let answer = admit.clone();

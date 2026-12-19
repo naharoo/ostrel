@@ -9,6 +9,7 @@
 //! decides at once and cancels the branch of the dead group (`COLLECT_SATISFIED`); a policy that needs the dead
 //! group's branch decides when its lease ends.
 
+use ostrel_contract_fixtures::broadcast_contract::Notices;
 use ostrel_e2e::chaos::Chaos;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
@@ -21,7 +22,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, Executed as WireExecuted, Final, InvokeClientFrame, InvokeServerFrame,
     OutcomeCode as WireCode,
 };
-use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
 use crate::chaos_support::{seed_case, seeded_schedule, until_completed};

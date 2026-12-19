@@ -4,6 +4,9 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::billing_contract::{self, Invoices};
+use ostrel_contract_fixtures::example_contract::{self, Orders};
+use ostrel_contract_fixtures::shipping_contract::{Shipments, pb as shipping};
 use ostrel_core::armed_waits::{RETRY_TIMER_KIND, reaper_label};
 use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
@@ -22,9 +25,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     OutcomeCode as WireCode, attach_client_frame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallHandle, CallTimeout, Client, Completion, Failure};
-use ostrel_testkit::billing_contract::{self, Invoices};
-use ostrel_testkit::example_contract::{self, Orders};
-use ostrel_testkit::shipping_contract::{Shipments, pb as shipping};
 use prost::Message as _;
 
 pub(crate) type Test = Result<(), Box<dyn Error>>;
@@ -50,6 +50,14 @@ pub(crate) fn options(nodes: usize) -> ClusterOptions {
 /// A cluster of `nodes` nodes with the orders and billing contracts pushed and served on every node.
 pub(crate) async fn cluster_serving_contracts(nodes: usize) -> Result<Cluster, Box<dyn Error>> {
     cluster_with(options(nodes)).await
+}
+
+/// As [`cluster_serving_contracts`], with nodes that claim for a registration only when asked, so that a
+/// scenario can wait for every registration's seat to hold its credits before it admits a call.
+pub(crate) async fn cluster_claiming_only_when_asked(
+    nodes: usize,
+) -> Result<Cluster, Box<dyn Error>> {
+    cluster_with(options(nodes).claiming_only_when_asked()).await
 }
 
 pub(crate) async fn cluster_with(options: ClusterOptions) -> Result<Cluster, Box<dyn Error>> {
@@ -90,8 +98,8 @@ pub(crate) async fn cluster_serving_shipping_with(
     let pushed = cluster
         .push_everywhere(
             0,
-            ostrel_testkit::shipping_contract::PACKAGE,
-            ostrel_testkit::shipping_contract::DESCRIPTOR_SET,
+            ostrel_contract_fixtures::shipping_contract::PACKAGE,
+            ostrel_contract_fixtures::shipping_contract::DESCRIPTOR_SET,
         )
         .await?;
     assert_eq!(pushed.status, 200, "{:?}", pushed.body);
@@ -106,8 +114,8 @@ pub(crate) async fn cluster_serving_broadcast_with(
     let pushed = cluster
         .push_everywhere(
             0,
-            ostrel_testkit::broadcast_contract::PACKAGE,
-            ostrel_testkit::broadcast_contract::DESCRIPTOR_SET,
+            ostrel_contract_fixtures::broadcast_contract::PACKAGE,
+            ostrel_contract_fixtures::broadcast_contract::DESCRIPTOR_SET,
         )
         .await?;
     assert_eq!(pushed.status, 200, "{:?}", pushed.body);
@@ -353,6 +361,13 @@ pub(crate) struct Busy {
 }
 
 pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
+    busy_responder_cluster_on(options(3)).await
+}
+
+/// As [`busy_responder_cluster`], on the nodes `base` describes, whose timing it replaces.
+pub(crate) async fn busy_responder_cluster_on(
+    base: ClusterOptions,
+) -> Result<Busy, Box<dyn Error>> {
     let cluster = cluster_with(ClusterOptions {
         timing: Timing {
             claim_grace: QUEUE_HOLD,
@@ -360,7 +375,7 @@ pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
             lease_ttl: LEASE,
             ..Timing::default()
         },
-        ..options(3)
+        ..base
     })
     .await?;
     let responder = cluster.responder(1, "warehouse", 1)?;

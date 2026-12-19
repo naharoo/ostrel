@@ -17,6 +17,8 @@ pub enum ProbeError {
     Refused(String),
     #[error("the probe answered what is no answer: {0}")]
     Unreadable(#[from] Unreadable),
+    #[error("the probe answered `{0}` to a release, and only `done` says that the node was told")]
+    NotDone(String),
 }
 
 /// How long an ask waits for the answer of a node: no longer than the wait of a scenario that asks.
@@ -24,6 +26,7 @@ const ANSWER_BOUND: Duration = crate::wait::GRACE;
 
 const LOOPS: &str = "loops";
 const ADVANCE: &str = "advance";
+const RELEASE: &str = "release";
 const REFUSED: &str = "refused ";
 
 /// A probe that serves until it is dropped.
@@ -56,6 +59,17 @@ pub fn serve(
     source: Arc<dyn Fn() -> Answer + Send + Sync>,
     advance: Arc<dyn Fn() + Send + Sync>,
 ) -> std::io::Result<Served> {
+    serve_releasing(listener, token, source, advance, Arc::new(|| {}))
+}
+
+/// As [`serve`], and the line `release` runs `release` and is answered `done`.
+pub fn serve_releasing(
+    listener: &TcpListener,
+    token: &str,
+    source: Arc<dyn Fn() -> Answer + Send + Sync>,
+    advance: Arc<dyn Fn() + Send + Sync>,
+    release: Arc<dyn Fn() + Send + Sync>,
+) -> std::io::Result<Served> {
     let listener = listener.try_clone()?;
     let asked = format!("{LOOPS} {token}");
     let port = listener.local_addr()?.port();
@@ -71,9 +85,15 @@ pub fn serve(
                 let Ok(stream) = stream else {
                     continue;
                 };
-                let (source, advance) = (Arc::clone(&source), Arc::clone(&advance));
+                let (source, advance, release) = (
+                    Arc::clone(&source),
+                    Arc::clone(&advance),
+                    Arc::clone(&release),
+                );
                 let asked = asked.clone();
-                std::thread::spawn(move || serve_connection(stream, &asked, &*source, &*advance));
+                std::thread::spawn(move || {
+                    serve_connection(stream, &asked, &*source, &*advance, &*release);
+                });
             }
         })?;
     Ok(Served { port, stopped })
@@ -84,6 +104,7 @@ fn serve_connection(
     asked: &str,
     source: &(dyn Fn() -> Answer + Send + Sync),
     advance: &(dyn Fn() + Send + Sync),
+    release: &(dyn Fn() + Send + Sync),
 ) {
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line).is_err() {
@@ -94,6 +115,10 @@ fn serve_connection(
         line if line == asked => encode_answer(&source()),
         ADVANCE => {
             advance();
+            "done\n".to_owned()
+        }
+        RELEASE => {
+            release();
             "done\n".to_owned()
         }
         other => format!("{REFUSED}{other}\n"),
@@ -116,6 +141,27 @@ pub fn ask(port: u16, token: &str) -> Result<Answer, ProbeError> {
         return Err(ProbeError::Refused(line.trim_end().to_owned()));
     }
     Ok(decode_answer(&text)?)
+}
+
+/// Tells the probe at `port` that the pauses of its node ended, and answers once the node has been told.
+pub fn tell_pauses_ended(port: u16) -> Result<(), ProbeError> {
+    let mut stream = connect(port)?;
+    stream
+        .set_read_timeout(Some(ANSWER_BOUND))
+        .and_then(|()| stream.write_all(format!("{RELEASE}\n").as_bytes()))
+        .map_err(|error| io_error(&error))?;
+    let mut text = String::new();
+    stream
+        .read_to_string(&mut text)
+        .map_err(|error| io_error(&error))?;
+    if let Some(line) = text.strip_prefix(REFUSED) {
+        return Err(ProbeError::Refused(line.trim_end().to_owned()));
+    }
+    if text == "done\n" {
+        Ok(())
+    } else {
+        Err(ProbeError::NotDone(text))
+    }
 }
 
 /// Tells the probe at `port` that the offset file changed, without waiting for it to have followed.

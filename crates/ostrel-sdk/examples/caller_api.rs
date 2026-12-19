@@ -5,12 +5,12 @@ use std::error::Error;
 use std::pin::Pin;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::example_contract::{
+    FeedClient, NoticesClient, OrdersClient, OrdersCreateAttachment, OrdersCreateError, pb,
+};
 use ostrel_sdk::Stream;
 use ostrel_sdk::identifiers::CallId;
 use ostrel_sdk::{CallError, Client, OutcomeCode};
-use ostrel_testkit::example_contract::{
-    FeedClient, NoticesClient, OrdersClient, OrdersCreateAttachment, OrdersCreateError, pb,
-};
 
 #[expect(
     dead_code,

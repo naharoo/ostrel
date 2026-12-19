@@ -106,3 +106,49 @@ OSTREL DEV MODE. THIS NODE IS NOT SECURE: DO NOT LET ANYONE ELSE REACH IT.
 "
     );
 }
+
+#[test]
+fn a_control_port_the_flag_opened_to_the_network_is_named_in_the_banner() {
+    let settings =
+        DevSettings::built_in().with_control_bind("0.0.0.0:7791".parse().expect("an address"));
+
+    assert_eq!(
+        text(&settings),
+        "\
+================================================================================
+OSTREL DEV MODE. THIS NODE IS NOT SECURE: DO NOT LET ANYONE ELSE REACH IT.
+================================================================================
+- Any client_id obtains an access token with no credentials, and a caller with
+  no token at all is the client `dev`.
+- An op that defines no authorization rule allows every call, every responder
+  registration and every cancel.
+- The control port accepts any bearer token, as an admin.
+- A user token is read without checking its signature, its expiry or its
+  issuer: whoever sends one is the user its `sub` names, or the user the
+  `auth.user` issuer its `iss` names maps its claims to.
+- The Backend is in memory and belongs to this process: nothing survives a
+  restart, and no second node can share it.
+- THE CONTROL PORT IS OPEN TO THE NETWORK: `--control-bind` put it on
+  0.0.0.0:7791, so whoever reaches that address is an admin of this node and
+  has its login-less UI.
+- Listening on loopback only, except the control port:
+    listener `dev`       127.0.0.1:7700
+    listener `dev-http`  127.0.0.1:7710
+    control              0.0.0.0:7791
+    ops                  127.0.0.1:9090
+- Config: the built-in dev config.
+================================================================================
+"
+    );
+}
+
+#[test]
+fn a_control_bind_on_loopback_changes_the_address_in_the_banner_and_nothing_else() {
+    let settings =
+        DevSettings::built_in().with_control_bind("127.0.0.1:7791".parse().expect("an address"));
+
+    assert_eq!(
+        text(&settings),
+        text(&DevSettings::built_in()).replace("127.0.0.1:7790", "127.0.0.1:7791")
+    );
+}

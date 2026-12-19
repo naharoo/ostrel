@@ -1,6 +1,6 @@
 # 0590. A user holds a capped number of event streams per node, and a request body has a time bound of its own
 
-- Status: Accepted. Amended by [0673](0673-the-body-of-a-token-request-has-the-body-read-timeout-of-the-port-that-took-it.md)
+- Status: Accepted. Amended by [0673](0673-the-body-of-a-token-request-has-the-body-read-timeout-of-the-port-that-took-it.md). Amended by [0743](0743-a-user-holds-a-capped-number-of-long-streams-on-a-grpc-listener-of-one-node.md)
 - Date: 2026-12-16
 
 ## Context

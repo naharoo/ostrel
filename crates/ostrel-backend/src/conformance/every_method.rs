@@ -14,9 +14,9 @@ use super::samples::span_id;
 use crate::types::{
     AttemptProgress, AttemptResult, AuditEvent, AuditFilter, CallFilter, CallSelector,
     CancelRequest, Channel, ClaimId, ClaimRequest, CollectRule, DispatchSpec, Event, ExpiryId,
-    ExpiryKind, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal, Registration, Resolve,
-    ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StreamDirection,
-    StreamItem, StreamRef, SweepKind, Target, WrappedDek,
+    ExpiryKind, LocalClaim, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal, Registration,
+    Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId,
+    StreamDirection, StreamItem, StreamRef, SweepKind, Target, WrappedDek,
 };
 use crate::{Backend, BackendError};
 
@@ -83,7 +83,7 @@ async fn call_node_and_membership_methods(backend: &dyn Backend, s: &Samples) ->
         outcome("register", backend.register(s.registration()).await),
         outcome("renew", backend.renew(&s.session_id, &[s.renewal()]).await),
         outcome("deregister", backend.deregister(&s.reg_id).await),
-        outcome("members", backend.members(&s.op).await),
+        outcome("members", backend.members(&s.op, &s.node_id).await),
         outcome(
             "registrations",
             backend
@@ -100,6 +100,12 @@ async fn call_call_methods(backend: &dyn Backend, s: &Samples) -> Vec<MethodCall
         outcome(
             "dispatch",
             backend.dispatch(&s.call_id, s.dispatch_spec()).await,
+        ),
+        outcome(
+            "dispatch_and_claim",
+            backend
+                .dispatch_and_claim(&s.call_id, s.dispatch_spec(), s.local_claim())
+                .await,
         ),
         outcome(
             "claim_invocations",
@@ -120,6 +126,7 @@ async fn call_call_methods(backend: &dyn Backend, s: &Samples) -> Vec<MethodCall
                 .await,
         ),
         outcome("call", backend.call(&s.call_id).await),
+        outcome("call_status", backend.call_status(&s.call_id).await),
         outcome(
             "calls",
             backend.calls(CallFilter::default(), first_page()).await,
@@ -344,6 +351,16 @@ impl Samples {
             max: 1,
             lease_ttl: self.ttl,
             continuation: None,
+        }
+    }
+
+    fn local_claim(&self) -> LocalClaim {
+        LocalClaim {
+            claim_id: parse::<ClaimId>("claim-1"),
+            reg_id: self.reg_id,
+            session_id: self.session_id.clone(),
+            node_id: self.node_id,
+            lease_ttl: self.ttl,
         }
     }
 

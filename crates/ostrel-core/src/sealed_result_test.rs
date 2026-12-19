@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use ostrel_backend::types::{AppErrorBlob, AttemptResult};
+use ostrel_backend::types::{AppErrorBlob, AttemptResult, CallState, StatusPolicy};
 use ostrel_proto::detail_code::INVALID_RESPONSE;
 
 use super::*;
@@ -386,4 +386,52 @@ mod a_key_that_comes_late {
         assert!(failed.is_transient());
         assert_eq!(reading.provider.unwrapped(), 1);
     }
+}
+
+#[test]
+fn the_home_of_a_status_is_the_op_tenant_encryption_and_deadline_it_names() {
+    for encrypt_payloads in [true, false] {
+        let deadline = Ts::try_from(1_800_000_000_000_001).expect("a time");
+        let status = CallStatus {
+            op_id: "acme.orders.v1.Orders/Create".to_owned(),
+            tenant: "acme".to_owned(),
+            policy: Some(StatusPolicy {
+                dispatch: 1,
+                timeout_ms: 1_000,
+                encrypt_payloads,
+            }),
+            state: CallState::Running,
+            deadline,
+            cancel_requested: false,
+            progress: None,
+            outcome: None,
+            unicast: None,
+            decided_outcome: None,
+            attempts: 0,
+        };
+
+        assert_eq!(
+            ResultHome::of_status(&status),
+            home_due(encrypt_payloads, deadline)
+        );
+    }
+}
+
+#[test]
+fn the_home_of_a_status_without_a_policy_encrypts_nothing() {
+    let status = CallStatus {
+        op_id: "acme.orders.v1.Orders/Create".to_owned(),
+        tenant: "acme".to_owned(),
+        policy: None,
+        state: CallState::Running,
+        deadline: Ts::try_from(1).expect("a time"),
+        cancel_requested: false,
+        progress: None,
+        outcome: None,
+        unicast: None,
+        decided_outcome: None,
+        attempts: 0,
+    };
+
+    assert!(!ResultHome::of_status(&status).encrypt_payloads());
 }

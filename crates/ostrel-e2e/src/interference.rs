@@ -15,11 +15,19 @@
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
 //! `hold notifications` holds the consumer of the subscription of the node's own channel: it says
 //! `held notifications` and reads nothing until the directive is released, so the notifications pile up in the
-//! subscription's inbox; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop notice
+//! subscription's inbox; `hold call-notifications` holds the consumer of each subscription of a call channel the
+//! same way and says `held call-notifications`; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop notice
 //! a subscription delivers, `report ContractsChanged` says `reached ContractsChanged <seq>` for each change of
-//! the contracts, in the order a subscription delivers them. The node reads its Backend notifications from one
+//! the contracts, in the order a subscription delivers them; `report Enqueued` says `reached Enqueued` each time a
+//! subscriber is given the notification that a call was queued. The node reads its Backend notifications from one
 //! pub/sub connection, in publish order, so a change of the contracts published after other notices is reached
 //! only once the hub has taken the others in.
+//!
+//! `pause-next <method> <n>` holds the answer of the first call of that method that has not been paused yet, after
+//! the Backend applied the call, until the directive is released, and the node says `paused <method> <n>`. The one
+//! method a pause names is [`CLAIM_ANSWER`], which is no method of the port: the answer of a claim, held after the
+//! Backend applied the claim and before its Session has read the answer. A pause is released by the scenario and
+//! woken through the probe of a node on a manual clock, which only such a node has.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -31,6 +39,8 @@ use ostrel::node::DecorateBackend;
 use ostrel_backend::types::{Event, ExpiryKind};
 
 use crate::chaos_backend::{ChaosBackend, Interference};
+use crate::probe;
+use crate::shared_clock::{CLOCK_FILE_NAME, ClockFile};
 use crate::wait::{GRACE, Stalled, until};
 
 /// The environment variable that names the directory of the files, which the node binary of the harness reads
@@ -43,7 +53,7 @@ pub const LAUNCH_TOKEN_VAR: &str = "OSTREL_E2E_LAUNCH_TOKEN";
 
 /// The methods of the `Backend` port, each of which the node asks the interference about before it calls the
 /// Backend, so that a `hold` directive can act on any of them.
-pub(crate) const HOLDABLE_METHODS: [&str; 48] = [
+pub(crate) const HOLDABLE_METHODS: [&str; 50] = [
     "now",
     "layout_version",
     "migrate",
@@ -66,12 +76,14 @@ pub(crate) const HOLDABLE_METHODS: [&str; 48] = [
     "admit",
     "wait",
     "dispatch",
+    "dispatch_and_claim",
     "claim_invocations",
     "complete",
     "resolve",
     "progress",
     "cancel",
     "call",
+    "call_status",
     "calls",
     "result",
     "branch_results",
@@ -93,6 +105,11 @@ pub(crate) const HOLDABLE_METHODS: [&str; 48] = [
     "append_audit",
     "audit",
 ];
+
+/// The name under which a scenario pauses the answer of the next claim of a registration, after the Backend applied
+/// it: the claim is in flight for its Session, which cannot see what it took, and a call queued meanwhile is not
+/// among it. It is no method of the port, so only a pause takes it.
+pub const CLAIM_ANSWER: &str = "claim_invocations_answered";
 
 fn claim_subject(kind: ExpiryKind) -> String {
     format!("claim_expired:{kind}")
@@ -122,6 +139,13 @@ fn ack_file(dir: &Path, launch: &str) -> PathBuf {
 #[derive(Debug, thiserror::Error)]
 #[error("{CHAOS_DIR_VAR} names a directory and {LAUNCH_TOKEN_VAR} names no launch")]
 pub struct NoLaunchToken;
+
+/// The notice that a pause of this process ended: the probe of the node notifies it when the scenario says
+/// `release`, and every paused call of the process looks at its pause again.
+pub fn pauses_ended() -> Arc<tokio::sync::Notify> {
+    static NOTICE: std::sync::OnceLock<Arc<tokio::sync::Notify>> = std::sync::OnceLock::new();
+    Arc::clone(NOTICE.get_or_init(Arc::default))
+}
 
 /// The decoration of the node's Backend by the interference of the files in the directory `CHAOS_DIR_VAR`
 /// names, or none where the environment names no directory.
@@ -251,11 +275,22 @@ impl Interference for FileInterference {
         self.acknowledge("held", "notifications");
     }
 
+    fn holds_delivery_of_calls(&self) -> bool {
+        self.armed("hold", "call-notifications")
+    }
+
+    fn held_delivery_of_calls(&self) {
+        self.acknowledge("held", "call-notifications");
+    }
+
     fn reached(&self, event: &Event) {
         if let Event::CancelAttempt { attempt, .. } = event
             && self.armed("report", "CancelAttempt")
         {
             self.acknowledge("reached", &format!("CancelAttempt {}", attempt.call_id));
+        }
+        if matches!(event, Event::Enqueued { .. }) && self.armed("report", "Enqueued") {
+            self.acknowledge("reached", "Enqueued");
         }
         if let Event::ContractsChanged { seq } = event
             && self.armed("report", "ContractsChanged")
@@ -292,6 +327,10 @@ impl Interference for FileInterference {
 
     fn still_paused(&self, pause: &str) -> bool {
         self.armed("pause-next", pause)
+    }
+
+    fn pause_ended(&self) -> Arc<tokio::sync::Notify> {
+        pauses_ended()
     }
 
     fn holds_claims(&self, kind: ExpiryKind) -> bool {
@@ -349,6 +388,14 @@ impl Interventions {
         self.arm(launch, "hold notifications")
     }
 
+    /// Has the node of the launch `launch` hold the consumer of each subscription of a call channel, as
+    /// [`Self::hold_delivery`] does that of its node channel, until [`Self::disarm`]: a party of a call on that
+    /// node hears nothing of the call. The node says `held call-notifications` when a subscription holds one
+    /// back.
+    pub fn hold_delivery_of_calls(&self, launch: &str) -> std::io::Result<()> {
+        self.arm(launch, "hold call-notifications")
+    }
+
     /// Has the node of the launch `launch` say `reached CancelAttempt <call id>` for each stop notice that
     /// reaches its subscribers.
     pub fn report_cancels(&self, launch: &str) -> std::io::Result<()> {
@@ -362,11 +409,24 @@ impl Interventions {
         self.arm(launch, "report ContractsChanged")
     }
 
+    /// Has the node of the launch `launch` say `reached Enqueued` each time a subscriber is given the notification
+    /// that a call was queued, which a scenario counts to learn that the hub of the node read it: the hub's wake of
+    /// that notification is made before anything else the node does with its registrations.
+    pub fn report_enqueued(&self, launch: &str) -> std::io::Result<()> {
+        self.arm(launch, "report Enqueued")
+    }
+
     /// Has the node of the launch `launch` pause the first call of the Backend method `method` that reaches it
     /// after this, and no other, until [`Self::release_pauses`]: the call then goes on to the Backend. Returns the
     /// line the node says when it pauses the call, `paused <method> <n>`.
+    ///
+    /// A paused call wakes only when the probe of its node is told, and only a node on a manual clock has a
+    /// probe: a pause on any other node is refused, for no release could end it.
     pub fn pause_next(&self, launch: &str, method: &str) -> std::io::Result<String> {
-        Self::refuse_an_unknown_method(method)?;
+        if method != CLAIM_ANSWER {
+            Self::refuse_an_unknown_method(method)?;
+        }
+        self.probe_port_of(launch)?;
         let number = self.armed_holds.fetch_add(1, Ordering::Relaxed) + 1;
         self.arm(launch, &format!("pause-next {method} {number}"))?;
         Ok(format!("paused {method} {number}"))
@@ -383,36 +443,86 @@ impl Interventions {
     }
 
     /// Ends every pause of the node of the launch `launch` and no other directive.
+    ///
+    /// The paused calls of the node notice it when the probe of the node, which this tells after the arm file is
+    /// rewritten, notifies them. A pause the arm file holds on a node with no probe is an error: nothing can wake
+    /// the call it paused.
     pub fn release_pauses(&self, launch: &str) -> std::io::Result<()> {
-        self.without_directives(launch, |line| line.starts_with("pause-next "))
+        let removed = self.without_directives(launch, |line| line.starts_with("pause-next "))?;
+        self.tell_the_probe_of(launch, removed)
+    }
+
+    /// Ends the one pause that said `acknowledgement` (the line [`Self::pause_next`] returned) and no other, so
+    /// that the call it held goes on while the pauses armed after it still hold theirs. A pause that is not armed
+    /// has nothing to release.
+    pub fn release_pause(&self, launch: &str, acknowledgement: &str) -> std::io::Result<()> {
+        let Some(pause) = acknowledgement.strip_prefix("paused ") else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("`{acknowledgement}` is no line a pause says"),
+            ));
+        };
+        let directive = format!("pause-next {pause}\n");
+        let removed = self.without_directives(launch, |line| line == directive)?;
+        self.tell_the_probe_of(launch, removed)
+    }
+
+    /// Tells the probe of `launch` that pauses ended. `pauses_ended` says that the arm file held a pause that is
+    /// gone now; a node with no probe has none to tell, which is no failure unless a pause was ended.
+    fn tell_the_probe_of(&self, launch: &str, pauses_ended: bool) -> std::io::Result<()> {
+        let file = ClockFile::at(self.dir.join(CLOCK_FILE_NAME));
+        match file.probe_port(launch).map_err(std::io::Error::other)? {
+            Some(port) => probe::tell_pauses_ended(port).map_err(std::io::Error::other),
+            None if pauses_ended => self.probe_port_of(launch).map(|_port| ()),
+            None => Ok(()),
+        }
+    }
+
+    /// The port of the probe of `launch`, or the refusal that the node has none.
+    fn probe_port_of(&self, launch: &str) -> std::io::Result<u16> {
+        ClockFile::at(self.dir.join(CLOCK_FILE_NAME))
+            .probe_port(launch)
+            .map_err(std::io::Error::other)?
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    format!(
+                        "the node of the launch {launch} has no probe, which is the only way a paused call is woken: run it on a manual clock"
+                    ),
+                )
+            })
     }
 
     /// Ends the hold of the delivery of the node of the launch `launch` and no other directive, and the node
     /// delivers what its subscriptions kept.
     pub fn release_delivery(&self, launch: &str) -> std::io::Result<()> {
         self.without_directives(launch, |line| line == "hold notifications\n")
+            .map(|_removed| ())
     }
 
     /// Rewrites the arm file of `launch` without the lines `removed` names, whole, so that a node that reads it
     /// never sees half a line.
+    /// Whether it removed any.
     fn without_directives(
         &self,
         launch: &str,
         removed: impl Fn(&str) -> bool,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<bool> {
         let armed = arm_file(&self.dir, launch);
         let directives = match std::fs::read_to_string(&armed) {
             Ok(directives) => directives,
-            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(unreadable) => return Err(unreadable),
         };
         let kept: String = directives
             .split_inclusive('\n')
             .filter(|line| !removed(line))
             .collect();
+        let anything_removed = kept.len() != directives.len();
         let writing = armed.with_extension("arm.writing");
         std::fs::write(&writing, kept)?;
-        std::fs::rename(writing, armed)
+        std::fs::rename(writing, armed)?;
+        Ok(anything_removed)
     }
 
     /// A method the Backend does not have would be armed and never applied, so it is refused.
@@ -434,11 +544,26 @@ impl Interventions {
         self.arm(launch, &format!("hold {}", claim_subject(kind)))
     }
 
-    /// Ends every interference of the node of the launch `launch`.
+    /// Ends every interference of the node of the launch `launch`, and wakes the calls it had paused by telling
+    /// its probe, as [`Self::release_pauses`] does.
     pub fn disarm(&self, launch: &str) -> std::io::Result<()> {
-        match std::fs::remove_file(arm_file(&self.dir, launch)) {
-            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
+        let armed = arm_file(&self.dir, launch);
+        let held_a_pause = match std::fs::read_to_string(&armed) {
+            Ok(directives) => directives
+                .lines()
+                .any(|line| line.starts_with("pause-next ")),
+            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => false,
+            Err(unreadable) => return Err(unreadable),
+        };
+        match std::fs::remove_file(&armed) {
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}
+            Err(unremovable) => return Err(unremovable),
+            Ok(()) => {}
+        }
+        if held_a_pause {
+            self.tell_the_probe_of(launch, true)
+        } else {
+            Ok(())
         }
     }
 
@@ -465,6 +590,26 @@ impl Interventions {
             Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(unreadable) => Err(unreadable),
         }
+    }
+
+    /// Waits until the node of the launch `launch` has said `line` at least `times` times.
+    pub async fn until_acknowledged_times(
+        &self,
+        launch: &str,
+        line: &str,
+        times: usize,
+    ) -> Result<(), NotAcknowledged> {
+        until("the node saying what it interfered with", GRACE, || async {
+            self.acknowledged(launch)
+                .ok()
+                .filter(|said| said.iter().filter(|said| *said == line).count() >= times)
+                .map(|_said| ())
+        })
+        .await
+        .map_err(|stalled| NotAcknowledged {
+            stalled,
+            said: self.acknowledged(launch).unwrap_or_default(),
+        })
     }
 
     /// Waits until the node of the launch `launch` has said `line` (`dropped CallChanged`, `held dispatch`).

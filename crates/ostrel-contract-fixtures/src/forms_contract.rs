@@ -1,5 +1,5 @@
 //! A sixth example contract, `acme.forms.v1`, whose request holds a double, a Timestamp, a Duration, an Any and
-//! bytes, and whose response has a field its next revision reserves. The testkit carries no generated stub of
+//! bytes, and whose response has a field its next revision reserves. The fixtures crate carries no generated stub of
 //! it: the contract is its messages, its descriptor sets and the ids of its ops.
 
 /// The package a push of the contract names.

@@ -21,7 +21,7 @@ use crate::node_clock::NodeClock;
 use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
-    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, asking_node, authz_defaults,
     backend_clock, cel_compiler, client_auth, config, create_order_payload, listener, local_clock,
     orders_revision, synced_revisions, system_time, tenant_expression,
 };
@@ -70,7 +70,13 @@ pub(super) async fn fixture_with_clocks(
         metadata: BTreeMap::new(),
         options: CallOptions::default(),
         node_id: NodeId::generate(),
-        trace: TraceContext::default(),
+        trace: TraceContext {
+            traceparent: format!(
+                "00-{}-00f067aa0ba902b7-01",
+                crate::test_support::CALL_TRACE_ID
+            ),
+            ..TraceContext::default()
+        },
         streams: StreamsCapability::NotListed,
     };
     let node_id = request.node_id;
@@ -78,7 +84,12 @@ pub(super) async fn fixture_with_clocks(
         &backend,
         &latest,
         &clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &CallerAuth::new(
+            client_auth(),
+            tenant_expression(),
+            authz_defaults(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
+        ),
         &cel,
         &config().metadata,
         &housekeeping(),
@@ -102,8 +113,14 @@ pub(super) fn housekeeping() -> HousekeepingConfig {
 }
 
 pub(super) fn dispatcher<'a>(fixture: &'a Fixture, draw: GroupDraw<'a>) -> Dispatcher<'a> {
-    Dispatcher::new(&fixture.backend, &fixture.clock, &housekeeping(), draw)
-        .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
+    Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        asking_node(),
+        &housekeeping(),
+        draw,
+    )
+    .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
 }
 
 /// A draw that always answers the first candidate.
@@ -117,6 +134,8 @@ pub(super) fn group(name: &str, live_registrations: u32, advertised_credits: u64
         live_registrations,
         advertised_credits,
         running_attempts: 0,
+        local_registrations: 0,
+        local_credits: 0,
     }
 }
 
@@ -196,7 +215,8 @@ async fn a_dispatched_call_queues_its_invocation_in_the_group_that_was_selected(
         fixture.backend.take_calls(),
         vec![
             FakeCall::Members {
-                op: fixture.admitted.op.clone()
+                op: fixture.admitted.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Dispatch {
                 call_id: fixture.admitted.call_id,
@@ -349,7 +369,8 @@ async fn a_call_without_a_live_registration_ends_its_attempt_no_responders() {
         fixture.backend.take_calls(),
         vec![
             FakeCall::Members {
-                op: fixture.admitted.op.clone()
+                op: fixture.admitted.op.clone(),
+                asker: asking_node()
             },
             FakeCall::Resolve(resolution(
                 fixture.admitted.call_id,
@@ -578,7 +599,8 @@ async fn a_group_advertising_no_credit_ends_the_attempt_overloaded_at_once_when_
             fixture.backend.take_calls(),
             vec![
                 FakeCall::Members {
-                    op: fixture.admitted.op.clone()
+                    op: fixture.admitted.op.clone(),
+                    asker: asking_node()
                 },
                 FakeCall::Resolve(overloaded_at_dispatch(&fixture)),
             ],
@@ -1407,8 +1429,14 @@ mod retries {
 
     impl Node<'_> {
         fn dispatcher(&self) -> Dispatcher<'_> {
-            Dispatcher::new(&self.fixture.backend, &self.clock, &housekeeping(), first())
-                .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
+            Dispatcher::new(
+                &self.fixture.backend,
+                &self.clock,
+                asking_node(),
+                &housekeeping(),
+                first(),
+            )
+            .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
         }
 
         async fn call(&self) -> DispatchableCall {
@@ -1614,6 +1642,48 @@ mod retries {
             Some(CallState::Backoff)
         );
         assert_eq!(node.retry_entry(), Some((entry, due_at)));
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_is_due_draws_its_group_without_the_locality_weight() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture
+            .backend
+            .set_members(&create(), local_us_and_remote_eu());
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        let draw = |_bound: std::num::NonZeroUsize| 2;
+        let housekeeping = weighted_housekeeping();
+
+        let dispatched = Dispatcher::new(
+            &fixture.backend,
+            &node.clock,
+            asking_node(),
+            &housekeeping,
+            GroupDraw { below: &draw },
+        )
+        .retry_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.call_id,
+            &Branch::Unicast,
+        )
+        .await
+        .expect("the retry is dispatched");
+
+        assert!(
+            matches!(&dispatched, Dispatched::Queued { group, .. } if group.as_str() == "eu"),
+            "a retry is steered by the call's own selection, never towards the node that runs the reaper: {dispatched:?}"
+        );
     }
 
     #[tokio::test]
@@ -1845,7 +1915,7 @@ mod retries {
             &crate::test_backend::unclaimed(),
             &attempt,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &RetryTimers::disconnected(),
         )
         .await
@@ -2003,7 +2073,7 @@ mod retries {
             &crate::test_backend::unclaimed(),
             &attempt,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &RetryTimers::disconnected(),
         )
         .await
@@ -2100,7 +2170,7 @@ mod retries {
             &crate::test_backend::unclaimed(),
             &retry,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &RetryTimers::disconnected(),
         )
         .await
@@ -2164,7 +2234,7 @@ mod retries {
             &crate::test_backend::unclaimed(),
             &retry,
             &BackoffDraw::UNIFORM,
-            &crate::test_support::RESELECTING_THE_FIRST,
+            &crate::test_support::reselecting_the_first(),
             &RetryTimers::disconnected(),
         )
         .await
@@ -2740,4 +2810,102 @@ async fn a_call_that_prefers_labels_is_queued_past_the_wait_of_its_preference_an
             "the invocation outlives the wait of {wait:?} by the claim grace, so a Responder that does not match is served"
         );
     }
+}
+
+/// The group an `ANY` call is queued in when the draw answers 2 for a node whose locality weight is `weight`, over
+/// a group `eu` it holds nothing of and a group `us` it holds credits of.
+async fn queued_group_for_the_draw_two_at_weight(weight: u32) -> GroupName {
+    let fixture = fixture(CREATE).await;
+    let local_us = GroupInfo {
+        local_registrations: 1,
+        local_credits: 2,
+        ..group("us", 1, 2)
+    };
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4), local_us]);
+    let draw = |_bound: std::num::NonZeroUsize| 2;
+    let housekeeping = HousekeepingConfig {
+        local_group_weight: weight,
+        ..housekeeping()
+    };
+    let dispatched = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        asking_node(),
+        &housekeeping,
+        GroupDraw { below: &draw },
+    )
+    .dispatch(&dispatchable(&fixture))
+    .await
+    .expect("the call is dispatched");
+    let Dispatched::Queued { group, .. } = dispatched else {
+        panic!("the call is queued: {dispatched:?}");
+    };
+    group
+}
+
+#[tokio::test]
+async fn an_any_call_is_drawn_among_the_groups_as_today_while_the_locality_weight_is_zero() {
+    assert_eq!(
+        Box::pin(queued_group_for_the_draw_two_at_weight(0)).await,
+        "eu".parse::<GroupName>()
+            .expect("the test group name is valid")
+    );
+}
+
+fn local_us_and_remote_eu() -> Vec<GroupInfo> {
+    let local_us = GroupInfo {
+        local_registrations: 1,
+        local_credits: 2,
+        ..group("us", 1, 2)
+    };
+    vec![group("eu", 2, 4), local_us]
+}
+
+fn weighted_housekeeping() -> HousekeepingConfig {
+    HousekeepingConfig {
+        local_group_weight: 3,
+        ..housekeeping()
+    }
+}
+
+#[tokio::test]
+async fn the_watchdog_of_a_call_another_node_admitted_draws_without_the_locality_weight() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, local_us_and_remote_eu());
+    let entry = expired(&fixture);
+    let draw = |_bound: std::num::NonZeroUsize| 2;
+    let housekeeping = weighted_housekeeping();
+
+    let dispatched = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        asking_node(),
+        &housekeeping,
+        GroupDraw { below: &draw },
+    )
+    .dispatch_due(
+        &entry,
+        &crate::test_backend::unclaimed(),
+        fixture.admitted.call_id,
+    )
+    .await
+    .expect("the watchdog dispatches the call");
+
+    assert!(
+        matches!(&dispatched, Dispatched::Queued { group, .. } if group.as_str() == "eu"),
+        "the reaping node's own groups give the call no weight, as the admitting node's would: {dispatched:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_any_call_is_drawn_with_the_locality_weight_of_the_node() {
+    assert_eq!(
+        Box::pin(queued_group_for_the_draw_two_at_weight(3)).await,
+        "us".parse::<GroupName>()
+            .expect("the test group name is valid")
+    );
 }

@@ -5,6 +5,10 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::passport_contract::{
+    Passports, PassportsGreetError, PassportsHandler, PassportsReserveError, PassportsStampError,
+    PassportsVouchError, pb,
+};
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::Extra;
@@ -12,10 +16,6 @@ use ostrel_e2e::raw_client::RawClient;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode as WireCode;
 use ostrel_sdk::{AttributeValue, Ctx, HandlerError};
-use ostrel_testkit::passport_contract::{
-    Passports, PassportsGreetError, PassportsHandler, PassportsReserveError, PassportsStampError,
-    PassportsVouchError, pb,
-};
 use prost::Message as _;
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -128,8 +128,8 @@ async fn a_users_integer_attribute_of_two_to_the_63_minus_1_reaches_a_rust_respo
     let pushed = cluster
         .push_everywhere(
             0,
-            ostrel_testkit::passport_contract::PACKAGE,
-            ostrel_testkit::passport_contract::DESCRIPTOR_SET,
+            ostrel_contract_fixtures::passport_contract::PACKAGE,
+            ostrel_contract_fixtures::passport_contract::DESCRIPTOR_SET,
         )
         .await?;
     assert_eq!(pushed.status, 200, "{:?}", pushed.body);

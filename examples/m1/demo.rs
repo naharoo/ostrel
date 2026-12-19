@@ -8,13 +8,13 @@ use std::error::Error;
 use std::path::Path;
 use std::time::Duration;
 
+use ostrel_contract_fixtures::billing_contract::{self, Invoices};
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::metrics::{parse, sum};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Attachment, Call, CallTimeout, CancelReason, Client, Completion, StatusRead};
-use ostrel_testkit::billing_contract::{self, Invoices};
-use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);

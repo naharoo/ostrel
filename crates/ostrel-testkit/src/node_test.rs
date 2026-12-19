@@ -23,12 +23,12 @@ use tonic::transport::Channel;
 use super::*;
 use crate::call_log::CallLog;
 use crate::drive::advancing;
-use crate::example_contract::{
+use crate::stall::{Stalled, within};
+use ostrel_contract_fixtures::example_contract::{
     CONTENT_HASH, DESCRIPTOR_SET, Orders, OrdersAmendError, OrdersCancelError, OrdersClient,
     OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError,
     OrdersTrackError, PACKAGE, pb,
 };
-use crate::stall::{Stalled, within};
 
 type TestResult = Result<(), Box<dyn Error>>;
 

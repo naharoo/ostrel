@@ -2,6 +2,7 @@
 //! gated, a streaming op is refused to a caller and a Responder that do not list it, served to those that do,
 //! and nothing that exists today needs a capability.
 
+use ostrel_contract_fixtures::billing_contract::{self, Invoices, pb as billing};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::raw_client::hello;
@@ -11,7 +12,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed as WireExecuted, Hello, OutcomeCode as WireCode, Register,
     RejectReason as WireReason, session_client_frame,
 };
-use ostrel_testkit::billing_contract::{self, Invoices, pb as billing};
 use prost::Message as _;
 use tonic::Code;
 

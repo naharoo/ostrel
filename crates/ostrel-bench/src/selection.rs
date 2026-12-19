@@ -1,7 +1,7 @@
 //! Which benchmarks a run measures.
 
 /// Every benchmark, in the order a run measures them.
-pub const BENCHMARKS: [&str; 14] = [
+pub const BENCHMARKS: [&str; 15] = [
     "unary",
     "storm",
     "http",
@@ -16,6 +16,7 @@ pub const BENCHMARKS: [&str; 14] = [
     "decomposition",
     "streams",
     "stream-window",
+    "slow-backend",
 ];
 
 /// A name `--only` gave that is no benchmark.
@@ -42,9 +43,9 @@ pub fn check(only: &[String]) -> Result<(), UnknownBenchmark> {
 
 /// The benchmarks that run only when `--only` names them: `storm` is the second half of `unary`, alone, so that a
 /// profile of its node is a profile of the calls in flight and not of the serial ones too; `http` is the same calls
-/// over an HTTP listener, on Redis only.
+/// over an HTTP listener, on Redis only; `slow-backend` is meant to run with `--backend-latency-ms`.
 fn opt_in(name: &str) -> bool {
-    matches!(name, "storm" | "http" | "revision-sweep")
+    matches!(name, "storm" | "http" | "revision-sweep" | "slow-backend")
 }
 
 /// The benchmarks a run measures when `only` names the ones asked for: all but the opt-in ones when it names none.

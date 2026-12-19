@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::shipping_contract::pb as shipping;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
@@ -11,7 +12,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CallStatus, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::{Client, Completion, Executed, OutcomeCode};
-use ostrel_testkit::shipping_contract::pb as shipping;
 use prost::Message as _;
 
 use crate::support::{

@@ -5,6 +5,9 @@
 
 use std::error::Error;
 
+use ostrel_contract_fixtures::shipping_contract::{
+    ShipmentsClient, ShipmentsRouteError, pb as shipping,
+};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Timing};
@@ -15,7 +18,6 @@ use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, label_number};
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_sdk::{CallError, CancelReason, Client, Completion};
-use ostrel_testkit::shipping_contract::{ShipmentsClient, ShipmentsRouteError, pb as shipping};
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,

@@ -799,6 +799,86 @@ pub struct DecidedOutcome {
     pub branches: Vec<BranchResult>,
 }
 
+/// What a party waiting on a call reads of its record, and nothing else: no request, no forwarded metadata, no
+/// attempt. It is the projection [`CallStatus::of_record`] makes of the record, and what `call_status` returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallStatus {
+    pub op_id: String,
+    pub tenant: String,
+    /// The facts of the policy snapshot a waiting party needs; none for a record that has no snapshot.
+    pub policy: Option<StatusPolicy>,
+    pub state: CallState,
+    pub deadline: Ts,
+    pub cancel_requested: bool,
+    pub progress: Option<Progress>,
+    pub outcome: Option<Outcome>,
+    /// What the call's unicast branch holds; none when the call has no unicast branch, as a Broadcast has not
+    /// once it is dispatched.
+    pub unicast: Option<UnicastStatus>,
+    pub decided_outcome: Option<DecidedOutcome>,
+    /// The attempts the call has made, summed over its branches: the number of the last attempt a dispatch or a
+    /// redelivery created, so a retry that is scheduled and not dispatched yet is not one.
+    pub attempts: u32,
+}
+
+/// The facts of a policy snapshot a [`CallStatus`] carries, as stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusPolicy {
+    pub dispatch: i32,
+    pub timeout_ms: u64,
+    pub encrypt_payloads: bool,
+}
+
+/// What a call's unicast branch holds that a status shows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnicastStatus {
+    pub pending_outcome: Option<Outcome>,
+}
+
+impl CallStatus {
+    /// The status of the call `record` describes.
+    pub fn of_record(record: &CallRecord) -> Self {
+        Self {
+            op_id: record.init.op_id.clone(),
+            tenant: record.init.tenant.clone(),
+            policy: record.init.policy.as_ref().map(|policy| StatusPolicy {
+                dispatch: policy.dispatch,
+                timeout_ms: policy.timeout_ms,
+                encrypt_payloads: policy.encrypt_payloads,
+            }),
+            state: record.state,
+            deadline: record.deadline,
+            cancel_requested: record.cancel.is_some(),
+            progress: record.progress.clone(),
+            outcome: record.outcome.clone(),
+            unicast: record
+                .branches
+                .iter()
+                .find(|branch| branch.branch == Branch::Unicast)
+                .map(|branch| UnicastStatus {
+                    pending_outcome: branch.pending_outcome.clone(),
+                }),
+            decided_outcome: record.decided_outcome.clone(),
+            attempts: record
+                .branches
+                .iter()
+                .map(BranchRecord::attempts_made)
+                .sum(),
+        }
+    }
+}
+
+impl BranchRecord {
+    /// The attempts the branch has made: the number of the last attempt a dispatch or a redelivery created.
+    pub fn attempts_made(&self) -> u32 {
+        self.dispatched
+            .iter()
+            .map(|dispatched| dispatched.attempt.get())
+            .max()
+            .unwrap_or(0)
+    }
+}
+
 /// A call as listed by `calls()`, with the fields cancel authorization reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallSummary {

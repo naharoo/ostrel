@@ -59,6 +59,11 @@ pub struct GroupInfo {
     /// trip per attempt (the in-process adapter reads its own calls): every dispatch reads it. It may count an attempt whose call has ended until the attempt's
     /// lease passes, and never counts fewer than the group has: counting one too many only costs a skipped group.
     pub running_attempts: u64,
+    /// How many of `live_registrations` belong to the node that asked: a two-way split of the totals, not a
+    /// breakdown by node, because an asker only needs to know whether it has capacity of its own.
+    pub local_registrations: u32,
+    /// The part of `advertised_credits` the asking node's live registrations advertised; approximate by design.
+    pub local_credits: u64,
 }
 
 /// Narrows a registrations listing; an absent field matches everything.

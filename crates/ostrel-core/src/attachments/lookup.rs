@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{BranchRecord, CallRecord, StoredResult};
+use ostrel_backend::types::{CallRecord, CallStatus, StoredResult, UnicastStatus};
 use ostrel_proto::detail_code::PATTERN_UNSUPPORTED;
-use ostrel_proto::identifiers::{Branch, CallId, OpId, OpIdError, Ts};
+use ostrel_proto::identifiers::{CallId, OpId, OpIdError, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress, RejectReason,
@@ -420,100 +420,99 @@ impl Found {
         record: Option<&CallRecord>,
     ) -> Result<Self, CallRefused> {
         let record = record.ok_or(CallRefused::NotFound { call_id })?;
-        let op = op_of(call_id, &record.init.op_id)?;
-        let snapshot = record
-            .init
+        Self::of_status(call_id, &CallStatus::of_record(record))
+    }
+
+    /// The call as its status describes it, with the refusals [`Self::of_record`] makes.
+    pub(crate) fn of_status(call_id: CallId, status: &CallStatus) -> Result<Self, CallRefused> {
+        let op = op_of(call_id, &status.op_id)?;
+        let policy = status
             .policy
-            .as_ref()
             .ok_or(CallRefused::NoPolicySnapshot { call_id })?;
-        let dispatch = match Dispatch::try_from(snapshot.dispatch) {
+        let dispatch = match Dispatch::try_from(policy.dispatch) {
             Ok(dispatch @ (Dispatch::Unicast | Dispatch::Broadcast)) => dispatch,
             Ok(Dispatch::Unspecified) | Err(_) => {
                 return Err(CallRefused::UnknownDispatch {
                     call_id,
-                    value: snapshot.dispatch,
+                    value: policy.dispatch,
                 });
             }
         };
         let unicast = match dispatch {
             Dispatch::Broadcast | Dispatch::Unspecified => None,
             Dispatch::Unicast => Some(
-                record
-                    .branches
-                    .iter()
-                    .find(|branch| branch.branch == Branch::Unicast)
+                status
+                    .unicast
+                    .as_ref()
                     .ok_or(CallRefused::NoUnicastBranch { call_id })?,
             ),
         };
-        if record.state.is_terminal() {
-            return record
+        if status.state.is_terminal() {
+            return status
                 .outcome
                 .clone()
                 .map(|outcome| Self::Completed {
                     op,
                     outcome,
-                    cancel_requested: record.cancel.is_some(),
+                    cancel_requested: status.cancel_requested,
                 })
                 .ok_or(CallRefused::NoFinalOutcome { call_id });
         }
-        let timeout = Some(Duration::from_millis(snapshot.timeout_ms))
+        let timeout = Some(Duration::from_millis(policy.timeout_ms))
             .filter(|timeout| !timeout.is_zero())
             .ok_or(CallRefused::ZeroTimeout { call_id })?;
-        let (state, pending_outcome, pending_branches) = pending_of(record, unicast);
+        let (state, pending_outcome, pending_branches) = pending_of(status, unicast);
         Ok(Self::InProgress {
             op,
             progress: InProgress {
                 state,
-                deadline: record.deadline,
+                deadline: status.deadline,
                 timeout,
-                cancel_requested: record.cancel.is_some(),
-                progress: record.progress.clone(),
+                cancel_requested: status.cancel_requested,
+                progress: status.progress.clone(),
                 pending_outcome,
                 pending_branches,
-                attempts: unicast.map_or_else(
-                    || record.branches.iter().map(attempts_made).sum(),
-                    attempts_made,
-                ),
+                attempts: status.attempts,
             },
         })
     }
 }
 
-/// The attempts a branch has made: the number of the last attempt a dispatch or a redelivery created. A retry
-/// that is scheduled and not dispatched yet is not one.
-fn attempts_made(branch: &BranchRecord) -> u32 {
-    branch
-        .dispatched
-        .iter()
-        .map(|dispatched| dispatched.attempt.get())
-        .max()
-        .unwrap_or(0)
-}
-
 /// The state a call in progress is reported in, and what it has decided: a unicast call decides with its one
 /// branch, and a Broadcast with the call, which is finished for whoever asks as soon as it is decided.
 fn pending_of(
-    record: &CallRecord,
-    unicast: Option<&BranchRecord>,
+    status: &CallStatus,
+    unicast: Option<&UnicastStatus>,
 ) -> (CallState, Option<Outcome>, Vec<BranchResult>) {
-    match (unicast, &record.decided_outcome) {
-        (Some(branch), _) => (record.state, branch.pending_outcome.clone(), Vec::new()),
+    match (unicast, &status.decided_outcome) {
+        (Some(branch), _) => (status.state, branch.pending_outcome.clone(), Vec::new()),
         (None, Some(decided)) => (
             CallState::Completed,
             Some(decided.outcome.clone()),
             decided.branches.clone(),
         ),
-        (None, None) => (record.state, None, Vec::new()),
+        (None, None) => (status.state, None, Vec::new()),
     }
 }
 
 /// Whether the record is of a Broadcast, as its policy snapshot says.
 pub(super) fn is_broadcast(record: &CallRecord) -> bool {
-    record
-        .init
-        .policy
-        .as_ref()
-        .is_some_and(|snapshot| snapshot.dispatch == i32::from(Dispatch::Broadcast))
+    dispatches_to_every_group(
+        record
+            .init
+            .policy
+            .as_ref()
+            .map(|snapshot| snapshot.dispatch),
+    )
+}
+
+/// Whether the call is a Broadcast, as its status says.
+pub(super) fn is_broadcast_status(status: &CallStatus) -> bool {
+    dispatches_to_every_group(status.policy.map(|policy| policy.dispatch))
+}
+
+fn dispatches_to_every_group(dispatch: Option<i32>) -> bool {
+    dispatch == Some(i32::from(Dispatch::Broadcast))
 }
 
 /// The op the record names. Every reader of a record parses it once, so nothing deeper reads it as text.

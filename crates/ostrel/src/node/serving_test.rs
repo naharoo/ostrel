@@ -2193,6 +2193,7 @@ fn a_data_listener_idles_an_http1_connection_as_long_as_it_waits_on_a_silent_htt
         serve_oauth: None,
         max_connections: 10_000,
         max_concurrent_streams_per_connection: 1_000,
+        max_streams_per_user: 64,
         keepalive: ostrel_config::KeepaliveConfig {
             interval: ostrel_config::ConfigDuration::from_secs(7),
             timeout: ostrel_config::ConfigDuration::from_secs(5),

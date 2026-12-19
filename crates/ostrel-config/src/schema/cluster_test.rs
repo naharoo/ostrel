@@ -144,7 +144,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_listener_lines("    bogus: 1\n"),
-            "unknown field `bogus`, expected one of name, kind, bind, tls, expose, require_client_auth, accept_user_auth, serve_oauth, max_connections, max_concurrent_streams_per_connection, keepalive, trusted_proxies, max_message_bytes, http",
+            "unknown field `bogus`, expected one of name, kind, bind, tls, expose, require_client_auth, accept_user_auth, serve_oauth, max_connections, max_concurrent_streams_per_connection, max_streams_per_user, keepalive, trusted_proxies, max_message_bytes, http",
         ),
         (
             with_listener_lines(
@@ -417,7 +417,7 @@ fn unknown_key_cases_from_crypto_on() -> Vec<(String, &'static str)> {
         ),
         (
             format!("{MINIMAL_CONFIG}housekeeping:\n  bogus: 1\n"),
-            "unknown field `bogus`, expected one of reaper_interval, reaper_batch, sweep_interval, sweep_batch, poll_interval, contracts_poll_interval, dispatch_grace, wait_recheck_interval, stop_grace, claim_grace, invoke_keepalive_interval",
+            "unknown field `bogus`, expected one of reaper_interval, reaper_batch, sweep_interval, sweep_batch, poll_interval, contracts_poll_interval, dispatch_grace, wait_recheck_interval, stop_grace, claim_grace, invoke_keepalive_interval, local_group_weight",
         ),
         (
             format!("{MINIMAL_CONFIG}sdk:\n  bogus: 1\n"),

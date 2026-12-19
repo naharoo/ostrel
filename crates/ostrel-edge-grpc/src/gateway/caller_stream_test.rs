@@ -21,10 +21,9 @@ use crate::gateway::frames::{credits_frame, final_outcome, item_frame};
 use crate::gateway::handed_waits::HandedWait;
 use crate::gateway::invoke::serve;
 use crate::gateway::test_support::{
-    CallChanges, ChannelWrite, FakeNode, admitted_call, authenticated_client, cancel_stopping,
-    ok_outcome, within_real_time,
+    CallChanges, ChannelWrite, FakeNode, access_token, admitted_call, authenticated_client,
+    authentication_trusting_users, cancel_stopping, ok_outcome, within_real_time,
 };
-use ostrel_core::call_use_cases::ItemDirection;
 use ostrel_core::waits::Waits;
 
 /// One streaming `Invoke` after its `Accepted` frame.
@@ -58,6 +57,28 @@ async fn streaming_sent(
     on_behalf_of: &str,
     progress: ProgressFrames,
 ) -> Streaming {
+    streaming_judged_by(node, call, on_behalf_of, progress, &node.service()).await
+}
+
+/// A streaming `Invoke` of the user the fixtures' token names, on a listener that trusts its issuer.
+async fn streaming_as_user(node: &FakeNode, call: AdmittedCall) -> Streaming {
+    streaming_judged_by(
+        node,
+        call,
+        &access_token().await,
+        ProgressFrames::Declined,
+        &node.service_authenticating(authentication_trusting_users()),
+    )
+    .await
+}
+
+async fn streaming_judged_by(
+    node: &FakeNode,
+    call: AdmittedCall,
+    on_behalf_of: &str,
+    progress: ProgressFrames,
+    service: &crate::gateway::GatewayService,
+) -> Streaming {
     waiting_for_an_hour(node);
     node.will_admit(Ok(call));
     let (client, frames) = frame_channel::<InvokeClientFrame>();
@@ -70,7 +91,7 @@ async fn streaming_sent(
         .await
         .expect("the conversation reads");
     let server = serve(
-        &node.service(),
+        service,
         authenticated_client().await,
         BranchFrames::Declined,
         progress,
@@ -1052,63 +1073,6 @@ async fn a_draining_node_does_not_move_a_streaming_call_and_goes_on_forwarding_i
     }
 }
 
-fn orders_create() -> ostrel_proto::identifiers::OpId {
-    "acme.orders.v1.Orders/Create".parse().expect("an op id")
-}
-
-#[tokio::test]
-async fn an_item_of_a_caller_is_counted_once_it_was_written_and_nothing_else_it_sends_is() {
-    let node = FakeNode::new();
-    let call_id = CallId::generate();
-    let streaming = streaming(&node, call_of(ExchangePattern::Channel, call_id)).await;
-
-    streaming.item(2, "counted").await;
-    node.until_writes(1).await;
-    streaming
-        .send(invoke_client_frame::Frame::Credits(Credits {
-            items: 1,
-            bytes: 1,
-        }))
-        .await;
-    node.until_writes(2).await;
-    streaming
-        .send(invoke_client_frame::Frame::HalfClose(HalfClose { seq: 3 }))
-        .await;
-    node.until_writes(3).await;
-    streaming.item(4, "second").await;
-    node.until_writes(4).await;
-    streaming
-        .send(invoke_client_frame::Frame::Credits(Credits {
-            items: 1,
-            bytes: 1,
-        }))
-        .await;
-    node.until_writes(5).await;
-
-    assert_eq!(
-        node.asked().counted,
-        vec![
-            (orders_create(), ItemDirection::Up),
-            (orders_create(), ItemDirection::Up)
-        ],
-        "the two items, not the credits or the half-close"
-    );
-}
-
-#[tokio::test]
-async fn an_item_the_channel_refused_is_not_counted() {
-    let node = FakeNode::new();
-    let call_id = CallId::generate();
-    let mut streaming = streaming(&node, call_of(ExchangePattern::StreamRequest, call_id)).await;
-    node.will_refuse_a_write(WriteRefused::NoCredit);
-
-    streaming.item(2, "refused").await;
-    let _failure = streaming.failure().await;
-
-    assert_eq!(node.asked().written.len(), 1);
-    assert_eq!(node.asked().counted, Vec::new());
-}
-
 use crate::gateway::test_support::{encoded_item, item_judge};
 use ostrel_core::stream_items::Sender;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
@@ -1554,4 +1518,38 @@ async fn a_streaming_caller_that_leaves_a_draining_node_is_not_cancelled_as_deta
             "{pattern:?}: a connection the drain cut is not a caller that left"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_the_gateway_failed_has_given_its_slot_back_before_the_node_has_cancelled_its_call()
+ {
+    let node = FakeNode::capping_user_streams(1);
+    let held_cancel = node.will_hold_the_departed_cancels();
+    node.will_cancel(Ok(cancel_stopping(CallId::generate())));
+    let first_call = CallId::generate();
+    let mut first = streaming_as_user(&node, call_of(ExchangePattern::Channel, first_call)).await;
+
+    first
+        .send(invoke_client_frame::Frame::Header(CallHeader::default()))
+        .await;
+    let status = loop {
+        match first.next().await {
+            Some(Err(status)) => break status,
+            Some(Ok(_)) => {}
+            None => panic!("the stream ended without a status"),
+        }
+    };
+    node.until_cancels(1).await;
+    let mut second =
+        streaming_as_user(&node, call_of(ExchangePattern::Channel, CallId::generate())).await;
+
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(node.asked().unruled, [first_call]);
+    assert_eq!(
+        node.asked().cancelled.len(),
+        1,
+        "the cancel of the failed stream is still held when its user opens the next"
+    );
+    held_cancel.open_one();
+    drop(second.next().await);
 }

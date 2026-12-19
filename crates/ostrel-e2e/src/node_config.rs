@@ -106,6 +106,8 @@ pub struct Extra {
     /// How many streams one connection to the node's data listener may carry at once; unset leaves the listener's
     /// default.
     pub listener_max_concurrent_streams: Option<u32>,
+    /// How many connections the node's one data listener keeps open at once; unset leaves the listener's default.
+    pub listener_max_connections: Option<u32>,
     /// Whether the node's one data listener accepts user tokens; unset leaves the listener's default.
     pub listener_accept_user_auth: Option<bool>,
     /// Whether the node's one data listener requires a client token; unset leaves the listener's default.
@@ -121,6 +123,9 @@ pub struct Extra {
     pub redis_command_timeout: Option<Duration>,
     /// Whether each node reaches Redis through a relay of its own that the scenario can hold.
     pub redis_relay: bool,
+    /// How long each chunk between a node and Redis is kept, in each direction, by the relay of the node, which
+    /// a node with a latency has whether `redis_relay` is set or not: a Backend that answers slowly.
+    pub redis_latency: Option<Duration>,
     /// How many command connections each node opens to Redis; unset leaves the node's default.
     pub redis_pool_size: Option<u32>,
     /// The Sentinels the nodes find their Redis primary through; unset leaves them on the one server they are given.
@@ -292,6 +297,9 @@ fn listener_lines(extra: &Extra) -> String {
             &streams.to_string(),
             "\n",
         ]);
+    }
+    if let Some(connections) = extra.listener_max_connections {
+        lines.extend(["    max_connections: ", &connections.to_string(), "\n"]);
     }
     if let Some(accept) = extra.listener_accept_user_auth {
         lines.extend(["    accept_user_auth: ", &accept.to_string(), "\n"]);

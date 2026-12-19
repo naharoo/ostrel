@@ -26,6 +26,9 @@ pub enum ClaimOutcome {
     /// It took nothing yet but stopped at the bound of a turn with entries left to read, which it goes on from
     /// at its next turn: the queue is not empty, so the next registration is woken as for `Took`.
     Unfinished,
+    /// As `Unfinished`, and the Backend also said the claim passed over an invocation another registration of
+    /// the group may take: that invocation must reach one of them.
+    UnfinishedPassedOver,
     /// It was made, took nothing, and the Backend said it passed over an invocation another registration of the
     /// group may take (one that avoids this registration's Session): the wake it answered goes on to the next.
     PassedOver,
@@ -94,7 +97,24 @@ struct Slot {
     /// Whether the wake of `Phase::Woken` was already passed on by the hold: the registration claims anyway when
     /// it gets to it, and has nothing more to pass on.
     released: bool,
+    /// The chain of claims the registration is in, which decides whom a claim that stops at the bound wakes.
+    chain: Chain,
+    /// The wake the chain was begun by, which a claim of the chain that passed over an invocation another
+    /// registration may take hands on, once, as a claim that answers a wake does.
+    chain_wake: Option<Wake>,
     waker: Option<Waker>,
+}
+
+/// The run of claims a registration makes, each stopped at the bound and gone on from by the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chain {
+    /// No chain goes on: the last claim did not stop at the bound, so a claim with no wake begins a plain one.
+    Over,
+    /// A chain a plain wake began: a claim of it that stops at the bound wakes the next registration.
+    Plain,
+    /// A chain a wake that a claim stopping at the bound made began: its claims that stop at the bound wake no
+    /// one.
+    Unfinished,
 }
 
 /// Whether a registration reads a feed: a registration that does not cannot be woken promptly.
@@ -111,6 +131,28 @@ struct Wake {
     op: OpId,
     /// How many registrations of the chain already had this wake and passed it on.
     tried: usize,
+    /// Whether a claim that stopped at the bound made this wake, which a chain of such claims cannot do again.
+    fed_by_unfinished: bool,
+}
+
+impl Wake {
+    /// A wake a notification or a claim that took something makes.
+    fn plain(op: OpId) -> Self {
+        Self {
+            op,
+            tried: 0,
+            fed_by_unfinished: false,
+        }
+    }
+
+    /// A wake a claim that stopped at the bound makes.
+    fn from_unfinished(op: OpId) -> Self {
+        Self {
+            op,
+            tried: 0,
+            fed_by_unfinished: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +207,8 @@ impl QueueWakes {
                 unread: false,
                 held_until: None,
                 released: false,
+                chain: Chain::Over,
+                chain_wake: None,
                 waker: None,
             },
         );
@@ -567,13 +611,7 @@ impl State {
             for group in self.groups_of(op, group) {
                 if !woken.contains(&(op.clone(), group.clone())) {
                     woken.push((op.clone(), group.clone()));
-                    self.pick(
-                        &group,
-                        Wake {
-                            op: op.clone(),
-                            tried: 0,
-                        },
-                    );
+                    self.pick(&group, Wake::plain(op.clone()));
                 }
             }
         }
@@ -675,13 +713,7 @@ impl State {
             return;
         };
         for group in self.groups_of(op, group) {
-            self.pick(
-                &group,
-                Wake {
-                    op: op.clone(),
-                    tried: 0,
-                },
-            );
+            self.pick(&group, Wake::plain(op.clone()));
         }
     }
 
@@ -814,6 +846,17 @@ impl State {
                 return;
             }
         };
+        slot.chain = match (&wake, slot.chain) {
+            (Some(wake), Chain::Over) if wake.fed_by_unfinished => Chain::Unfinished,
+            (Some(wake), chain) if wake.fed_by_unfinished => chain,
+            (Some(_), _) | (None, Chain::Over) => Chain::Plain,
+            (None, chain @ (Chain::Plain | Chain::Unfinished)) => chain,
+        };
+        if let Some(wake) = &wake
+            && (!wake.fed_by_unfinished || slot.chain_wake.is_none())
+        {
+            slot.chain_wake = Some(wake.clone());
+        }
         let owed = if repeating || released {
             None
         } else {
@@ -842,15 +885,46 @@ impl State {
         };
         let group = slot.group.clone();
         let ops = slot.ops.clone();
+        let unfinished_chain = slot.chain == Chain::Unfinished;
+        let goes_on = matches!(
+            outcome,
+            ClaimOutcome::Unfinished | ClaimOutcome::UnfinishedPassedOver
+        );
+        if !goes_on {
+            slot.chain = Chain::Over;
+        }
+        let chain_wake = if goes_on && !matches!(outcome, ClaimOutcome::UnfinishedPassedOver) {
+            None
+        } else {
+            slot.chain_wake.take()
+        };
         if let Some(again) = again {
             slot.phase = Phase::Woken(again);
             slot.hold(instant_after(self.clock.now(), QueueWakes::WAKE_HOLD));
             slot.wake();
         }
         match outcome {
-            ClaimOutcome::Took(taken) => self.wake_next_for(reg_id, &group, taken),
-            ClaimOutcome::Unfinished => self.wake_next_for(reg_id, &group, ops),
-            ClaimOutcome::NotMade | ClaimOutcome::Failed | ClaimOutcome::PassedOver => {
+            ClaimOutcome::Took(taken) => self.wake_next_for(reg_id, &group, taken, Wake::plain),
+            ClaimOutcome::Unfinished => {
+                if !unfinished_chain {
+                    self.wake_next_for(reg_id, &group, ops, Wake::from_unfinished);
+                }
+            }
+            ClaimOutcome::UnfinishedPassedOver => {
+                if unfinished_chain {
+                    if let Some(wake) = chain_wake {
+                        self.pass(reg_id, &group, &wake);
+                    }
+                } else {
+                    self.wake_next_for(reg_id, &group, ops, Wake::from_unfinished);
+                }
+            }
+            ClaimOutcome::PassedOver => {
+                if let Some(wake) = wake.or(chain_wake) {
+                    self.pass(reg_id, &group, &wake);
+                }
+            }
+            ClaimOutcome::NotMade | ClaimOutcome::Failed => {
                 if let Some(wake) = wake {
                     self.pass(reg_id, &group, &wake);
                 }
@@ -860,10 +934,16 @@ impl State {
     }
 
     /// Wakes the registration after `waker` for each op, which it has just claimed from.
-    fn wake_next_for(&mut self, waker: &RegId, group: &GroupName, ops: Vec<OpId>) {
+    fn wake_next_for(
+        &mut self,
+        waker: &RegId,
+        group: &GroupName,
+        ops: Vec<OpId>,
+        wake_of: fn(OpId) -> Wake,
+    ) {
         for op in ops {
             self.last_woken.insert((op.clone(), group.clone()), *waker);
-            self.pick(group, Wake { op, tried: 0 });
+            self.pick(group, wake_of(op));
         }
     }
 
@@ -878,6 +958,7 @@ impl State {
             Wake {
                 op: wake.op.clone(),
                 tried,
+                fed_by_unfinished: wake.fed_by_unfinished,
             },
         );
     }

@@ -1,12 +1,15 @@
 //! Who an RPC comes from, read from its metadata: the judgement is the core's, this adapter extracts the one
 //! `authorization` value and renders a refusal as a status.
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
+use ostrel_auth::cel::Attributes;
+use ostrel_auth::user_auth::UserAuth;
 use ostrel_config::ListenerConfig;
 pub use ostrel_core::admission::authentication::AuthenticatedCaller;
 use ostrel_core::admission::authentication::CallerAuthentication as Identification;
-use ostrel_core::admission::caller::{Caller, CallerAuth};
+use ostrel_core::admission::caller::{Caller, CallerAuth, identify_caller};
 use ostrel_core::admission::rejection::Rejection;
 use tonic::Status;
 use tonic::metadata::MetadataMap;
@@ -21,12 +24,14 @@ const AUTHORIZATION: &str = "authorization";
 #[derive(Clone)]
 pub struct CallerAuthentication {
     identification: Identification,
+    auth: CallerAuth,
 }
 
 impl CallerAuthentication {
     pub fn new(listener: ListenerConfig, auth: CallerAuth, now: WallClock) -> Self {
         Self {
-            identification: Identification::new(listener, auth, now),
+            identification: Identification::new(listener, auth.clone(), now),
+            auth,
         }
     }
 
@@ -35,6 +40,17 @@ impl CallerAuthentication {
     pub fn counting(self, failures: ostrel_core::auth_failures::AuthFailures) -> Self {
         Self {
             identification: self.identification.counting(failures),
+            ..self
+        }
+    }
+
+    /// The same authentication, reading the user tokens that [`CallerAuthentication::user_of`] verifies with
+    /// `users`, so that a refusal there is not counted a second time beside the one the admission counts.
+    #[must_use]
+    pub fn reading_users_for_stream_caps_by(self, users: Arc<UserAuth>) -> Self {
+        Self {
+            auth: self.auth.clone().with_user_auth(users),
+            ..self
         }
     }
 
@@ -80,6 +96,30 @@ impl CallerAuthentication {
                 })
             })
             .transpose()
+    }
+
+    /// The attributes of the user the user token of a request names, verified as the admission verifies them,
+    /// or none where the request names none or the node refuses the token. What it reads with is a silent auth
+    /// ([`CallerAuthentication::reading_users_for_stream_caps_by`]): the admission of the same request refuses
+    /// a refused token again and is the one that counts it.
+    pub async fn user_of(
+        &self,
+        authenticated: &AuthenticatedCaller,
+        on_behalf_of: &str,
+    ) -> Option<Attributes> {
+        if on_behalf_of.is_empty() {
+            return None;
+        }
+        identify_caller(
+            self.listener(),
+            authenticated.client_token(),
+            Some(on_behalf_of),
+            &self.auth,
+            self.now(),
+        )
+        .await
+        .ok()
+        .map(|caller| caller.user)
     }
 
     /// The party the RPC acts for: the Client it authenticated as, with the user the request names.

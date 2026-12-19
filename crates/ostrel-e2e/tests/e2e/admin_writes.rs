@@ -1,6 +1,7 @@
 //! The writes of the Admin API, and what the cancels of parties leave in the audit log, through real nodes on
 //! Redis.
 
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::cluster::{Cluster, ControlAnswer};
 use ostrel_e2e::node_config::CLIENT_ID;
 use ostrel_e2e::wait::{GRACE, bounded, until};
@@ -11,7 +12,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_server_frame,
 };
 use ostrel_sdk::{OutcomeCode, RejectReason};
-use ostrel_testkit::example_contract::{self, Orders};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -32,14 +32,14 @@ fn cancel_of(call_id: CallId, reason: &str) -> CancelRequest {
     }
 }
 
-fn items(body: &Value) -> Vec<Value> {
+pub(crate) fn items(body: &Value) -> Vec<Value> {
     body.get("items")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
 }
 
-fn text(value: &Value, pointer: &str) -> String {
+pub(crate) fn text(value: &Value, pointer: &str) -> String {
     value
         .pointer(pointer)
         .and_then(Value::as_str)
@@ -126,13 +126,25 @@ async fn admin_post(
         .await?)
 }
 
-/// How many calls the listing of `query` holds, read page by page.
-async fn calls_listed(cluster: &Cluster, query: &str) -> Result<usize, Box<dyn std::error::Error>> {
+/// How many calls the listing of `query` holds, read page by page through node 0.
+pub(crate) async fn calls_listed(
+    cluster: &Cluster,
+    query: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    calls_listed_through(cluster, 0, query).await
+}
+
+/// How many calls the listing of `query` holds, read page by page through `node`.
+pub(crate) async fn calls_listed_through(
+    cluster: &Cluster,
+    node: usize,
+    query: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
     let mut count = 0;
     let mut cursor = String::new();
     loop {
         let page = cluster
-            .admin_get(0, &format!("/calls?{query}&limit=100{cursor}"))
+            .admin_get(node, &format!("/calls?{query}&limit=100{cursor}"))
             .await?;
         assert_eq!(page.status, 200, "{:?}", page.body);
         count += items(&page.body).len();

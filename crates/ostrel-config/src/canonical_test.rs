@@ -84,3 +84,23 @@ fn a_document_from_a_value_keeps_every_member() {
     let node = Node::from(json!({"a": [1, {"b": null}], "c": "d"}));
     assert_eq!(rendered(&node), r#"{"a":[1,{"b":null}],"c":"d"}"#);
 }
+
+#[test]
+fn the_rendering_of_a_config_names_the_locality_weight_the_digests_hash() {
+    let config = ClusterConfig::from_yaml(crate::test_support::MINIMAL_CONFIG).unwrap();
+    let off = CanonicalConfig::of(&config).unwrap();
+    let mut weighted = config;
+    weighted.housekeeping.local_group_weight = 3;
+    let weighted = CanonicalConfig::of(&weighted).unwrap();
+    let text = |canonical: &CanonicalConfig| String::from_utf8(canonical.bytes().to_vec()).unwrap();
+
+    assert!(
+        text(&off).contains(r#""local_group_weight":0"#),
+        "the default is written in the rendering, so a node that never set it and one that set it to zero agree"
+    );
+    assert!(
+        text(&weighted).contains(r#""local_group_weight":3"#),
+        "and a weight changes the rendering, so it changes the hash"
+    );
+    assert_ne!(off.hash(), weighted.hash());
+}

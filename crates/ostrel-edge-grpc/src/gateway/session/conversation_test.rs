@@ -30,8 +30,8 @@ use crate::gateway::session::flight::{
 };
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
-    CallChanges, ChannelWrite, FakeNode, QueuedCalls, Quiet, ReadGate, ResponderSession,
-    attempt_of, capturing_logs, deadline, hello, hello_listing, hello_resuming,
+    CallChanges, ChannelWrite, FakeNode, QueuedCalls, Quiet, ReadGate, ReopenGate,
+    ResponderSession, attempt_of, capturing_logs, deadline, hello, hello_listing, hello_resuming,
     invocation as claimed, open_session, refused, reg_id, register, registered as registration,
     registered_with_room_for, responder_instance, session_frame, session_frame_of_result,
     session_token, spent_token, within_real_time_on_a_thread_of_its_own,
@@ -2453,6 +2453,255 @@ async fn a_call_queued_after_a_session_drained_is_claimed_by_the_registration_of
         node.asked().claimed,
         vec![draining, draining, waiting, waiting, waiting],
         "a registration of a session that drained is not woken, and the next of its group is"
+    );
+}
+
+/// What the node says when a registration's claim has ended and nothing is left for it to claim: the condition a
+/// scenario waits for to know that the registration is idle among the node's wakes.
+const NOTHING_MORE_TO_CLAIM: &str =
+    "a registration's claim ended with nothing more wanted for it and its queue watch open";
+
+/// Lets the Session answer a drain, which it does once every claim in flight is booked.
+async fn until_every_claim_is_booked(session: &mut ResponderSession) {
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_whose_claim_ended_with_its_queue_watch_open_and_nothing_wanted_says_so_once()
+ {
+    let (logs, _logger) = capturing_logs();
+    let node = node_that_claims_on_wakes();
+    let (mut session, _calls) = credited_session(&node, reg_id(), "orders").await;
+
+    until_every_claim_is_booked(&mut session).await;
+
+    let lines = logs.lines_with(NOTHING_MORE_TO_CLAIM);
+    assert_eq!(lines.len(), 1, "{}", logs.text());
+    assert!(lines[0].contains(&reg_id().to_string()), "{}", lines[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_whose_queue_watch_is_closed_says_nothing_when_its_claim_ends() {
+    let (logs, _logger) = capturing_logs();
+    let node = node_that_claims_on_wakes();
+    node.will_watch_closed_queues(reg_id());
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+
+    until_every_claim_is_booked(&mut session).await;
+
+    assert_eq!(
+        logs.lines_with(NOTHING_MORE_TO_CLAIM),
+        Vec::<String>::new(),
+        "{}",
+        logs.text()
+    );
+}
+
+/// Opens the subscription a held reopen is asking for, and returns once the Session has handled its answer, which
+/// it has by the time it answers the heartbeat sent behind it.
+async fn until_the_watch_is_open(
+    node: &FakeNode,
+    session: &mut ResponderSession,
+    reopening: &ReopenGate,
+) {
+    node.will_renew(Ok(vec![(
+        reg_id(),
+        LeaseState::Ok {
+            expires_at: deadline(),
+        },
+    )]));
+    reopening.open_one();
+    node.until_fed(reg_id()).await;
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(_))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_wanted_again_when_its_claim_ends_says_nothing_until_the_claim_that_follows_ends()
+ {
+    let (logs, _logger) = capturing_logs();
+    let node = node_that_claims_on_wakes();
+    node.will_watch_queues(reg_id(), "orders");
+    let claims = node.will_hold_the_claims();
+    let reopening = node.will_hold_the_reopens();
+    let mut session = acknowledged_session(&node).await;
+    reopening.entered().await;
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+    until_the_watch_is_open(&node, &mut session, &reopening).await;
+
+    claims.open_one();
+    node.until_claims(2).await;
+    let after_the_first = logs.lines_with(NOTHING_MORE_TO_CLAIM);
+    claims.open_one();
+    until_every_claim_is_booked(&mut session).await;
+
+    assert_eq!(
+        (
+            after_the_first,
+            logs.lines_with(NOTHING_MORE_TO_CLAIM).len()
+        ),
+        (Vec::<String>::new(), 1),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_that_goes_on_from_a_continuation_says_nothing_until_the_claim_that_follows_ends()
+ {
+    let (logs, _logger) = capturing_logs();
+    let node = node_that_claims_on_wakes();
+    node.will_watch_queues(reg_id(), "orders");
+    node.will_claim_stopping_at(Vec::new(), "left-here");
+    let claims = node.will_hold_the_claims();
+    let reopening = node.will_hold_the_reopens();
+    let mut session = acknowledged_session(&node).await;
+    reopening.entered().await;
+    until_the_watch_is_open(&node, &mut session, &reopening).await;
+    session.send(grant(1)).await;
+    node.until_claims(2).await;
+
+    claims.open_one();
+    node.until_claims(3).await;
+    let after_the_first = logs.lines_with(NOTHING_MORE_TO_CLAIM);
+    claims.open_one();
+    until_every_claim_is_booked(&mut session).await;
+
+    assert_eq!(
+        (
+            after_the_first,
+            logs.lines_with(NOTHING_MORE_TO_CLAIM).len()
+        ),
+        (Vec::<String>::new(), 1),
+        "{}",
+        logs.text()
+    );
+}
+
+/// The sizes of the claims the Session made, in order, for the registration it holds.
+fn claim_sizes(node: &FakeNode) -> Vec<Option<u32>> {
+    node.asked()
+        .claims
+        .iter()
+        .map(|(_reg_id, pending)| pending.as_ref().map(|pending| pending.max.get()))
+        .collect()
+}
+
+/// The seat of the registration takes its one credit, as the node's dispatch does before its combined step.
+fn seat_takes_the_credit(node: &FakeNode) -> ostrel_core::local_seats::ReservedSeat {
+    node.seats()
+        .reserve(
+            &"acme.orders.v1.Orders/Create".parse().expect("an op id"),
+            &"orders".parse().expect("a group name"),
+        )
+        .expect("the seat has room and the registration's one credit")
+}
+
+/// The combined step degraded to a plain dispatch, whose notification reached the Session while the seat still
+/// held the one credit: the wake found nothing to claim with. The credit the seat gives back must make the
+/// registration claim, or the call waits for the claim tick, which is out of reach here.
+#[tokio::test(start_paused = true)]
+async fn a_wake_that_found_the_only_credit_held_by_a_seat_is_claimed_for_once_the_seat_gives_it_back()
+ {
+    let node = node_that_claims_on_wakes();
+    let (_session, calls) = credited_session(&node, reg_id(), "orders").await;
+    node.until_claims_booked(2).await;
+    let reserved = seat_takes_the_credit(&node);
+    calls.queue();
+    node.until_claims(3).await;
+    assert_eq!(
+        claim_sizes(&node),
+        vec![Some(1), Some(1), None],
+        "the wake finds the credit held by the seat"
+    );
+
+    drop(reserved);
+    node.until_claims(4).await;
+
+    assert_eq!(claim_sizes(&node), vec![Some(1), Some(1), None, Some(1)]);
+}
+
+/// The order the other way round: the seat gives its credit back before the wake arrives, and the wake claims
+/// with it. The credit given back makes one claim of its own as well, which finds the queue as the wake does.
+#[tokio::test(start_paused = true)]
+async fn a_credit_a_seat_gave_back_before_the_wake_arrived_is_claimed_with_by_the_wake() {
+    let node = node_that_claims_on_wakes();
+    let (_session, calls) = credited_session(&node, reg_id(), "orders").await;
+    node.until_claims_booked(2).await;
+    drop(seat_takes_the_credit(&node));
+    node.until_claims_booked(3).await;
+
+    calls.queue();
+    node.until_claims(4).await;
+
+    assert_eq!(claim_sizes(&node), vec![Some(1), Some(1), Some(1), Some(1)]);
+}
+
+/// A seat that delivered spent the credit: no claim follows it, and the wake that found the credit held is passed
+/// on, which the registration's next grant answers.
+#[tokio::test(start_paused = true)]
+async fn a_credit_a_seat_spent_makes_no_claim_of_its_own() {
+    let node = node_that_claims_on_wakes();
+    let (mut session, _calls) = credited_session(&node, reg_id(), "orders").await;
+    node.until_claims_booked(2).await;
+    seat_takes_the_credit(&node)
+        .deliver(claimed(attempt_of(CallId::generate())))
+        .expect("the Session reads its deliveries");
+    let Some(Server::Invocation(_)) = session.next_frame().await.frame else {
+        panic!("the invocation the seat took");
+    };
+
+    session.send(grant(1)).await;
+    node.until_claims(3).await;
+
+    assert_eq!(
+        claim_sizes(&node),
+        vec![Some(1), Some(1), Some(1)],
+        "the next claim is the grant's: the delivery made none"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_and_a_grant_that_are_ready_together_are_taken_in_that_order_the_wake_first() {
+    let node = node_that_claims_on_wakes();
+    let (session, calls) = credited_session(&node, reg_id(), "orders").await;
+
+    calls.queue();
+    session.send(grant(1)).await;
+    node.until_claims(4).await;
+
+    assert_eq!(
+        claim_sizes(&node),
+        vec![Some(1), Some(1), Some(1), Some(2)],
+        "the claim of the wake is made with the credit the registration held before the grant, and the claim that follows the grant with both"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_that_follows_a_grant_the_session_booked_claims_with_every_credit() {
+    let node = node_that_claims_on_wakes();
+    let (session, calls) = credited_session(&node, reg_id(), "orders").await;
+
+    session.send(grant(1)).await;
+    node.until_claims(3).await;
+    calls.queue();
+    node.until_claims(4).await;
+
+    assert_eq!(
+        claim_sizes(&node),
+        vec![Some(1), Some(1), Some(2), Some(2)],
+        "the grant is a claim of both credits, and the wake that follows it claims with them again"
     );
 }
 

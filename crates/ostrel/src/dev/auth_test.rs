@@ -22,7 +22,8 @@ fn client_config() -> ClientAuthConfig {
 }
 
 fn open() -> ClientAuthentication {
-    client_auth(&client_config(), "dev").expect("the dev client auth builds")
+    client_auth(&client_config(), "dev", Arc::new(|_throttled| {}))
+        .expect("the dev client auth builds")
 }
 
 fn request_for(client_id: &str) -> TokenRequest {
@@ -31,6 +32,33 @@ fn request_for(client_id: &str) -> TokenRequest {
         client_id: Some(client_id.to_owned()),
         ..TokenRequest::default()
     }
+}
+
+#[tokio::test]
+async fn the_limits_of_the_dev_client_auth_tell_the_observer_the_client_they_refuse() {
+    let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&told);
+    let dev = client_auth(
+        &client_config(),
+        "dev",
+        Arc::new(move |throttled| sink.lock().unwrap().push(format!("{throttled:?}"))),
+    )
+    .expect("the dev client auth builds");
+    let now = SystemTime::now();
+    let burst = client_config().token_burst;
+
+    for _ in 0..burst {
+        dev.auth
+            .issue_token(&request_for("noisy"), &dev.limits, now)
+            .await
+            .expect("a request within the burst is granted");
+    }
+    dev.auth
+        .issue_token(&request_for("noisy"), &dev.limits, now)
+        .await
+        .expect_err("the request past the burst is refused");
+
+    assert_eq!(*told.lock().unwrap(), ["Client(\"noisy\")"]);
 }
 
 #[tokio::test]
@@ -89,7 +117,8 @@ fn the_dev_client_auth_admits_a_caller_with_no_token_as_the_client_dev() {
 async fn the_dev_client_auth_issues_tokens_for_the_lifetime_the_config_sets() {
     let mut config = client_config();
     config.token_ttl = ConfigDuration::from_mins(5);
-    let dev = client_auth(&config, "dev").expect("the dev client auth builds");
+    let dev =
+        client_auth(&config, "dev", Arc::new(|_throttled| {})).expect("the dev client auth builds");
 
     let issued = dev
         .auth
@@ -134,7 +163,7 @@ fn a_token_lifetime_the_token_settings_refuse_makes_the_dev_client_auth_unavaila
     let mut config = client_config();
     config.token_ttl = ConfigDuration::from_millis(0);
 
-    let unavailable = client_auth(&config, "dev").err();
+    let unavailable = client_auth(&config, "dev", Arc::new(|_throttled| {})).err();
 
     assert_eq!(
         unavailable,

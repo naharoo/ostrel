@@ -5,6 +5,7 @@ mod calls;
 mod capabilities;
 mod contracts;
 mod dedup;
+mod dispatch_claim;
 mod expiry;
 mod forwarded_token;
 mod group_limits;
@@ -29,12 +30,12 @@ pub use admission::{
 pub use calls::{
     Admission, AppErrorBlob, AppErrorBlobError, AttemptProgress, AttemptRecord, AttemptResult,
     AttemptState, BeyondTimeRange, BranchRecord, BranchTarget, CallFilter, CallRecord,
-    CallSelector, CallState, CallSummary, CancelMark, CancelRequest, CancelResult, ClaimRequest,
-    Claimed, CollectRule, Completion, DecidedOutcome, DedupRecord, DedupRecordState, DedupRef,
-    DedupSpec, DispatchSpec, DispatchedAttempt, InstancePreference, Invocation,
+    CallSelector, CallState, CallStatus, CallSummary, CancelMark, CancelRequest, CancelResult,
+    ClaimRequest, Claimed, CollectRule, Completion, DecidedOutcome, DedupRecord, DedupRecordState,
+    DedupRef, DedupSpec, DispatchSpec, DispatchedAttempt, InstancePreference, Invocation,
     MAX_BACKEND_TIME_MICROS, NewCall, Next, NextError, QuotaCheck, ReportedProgress, Resolve,
-    ResolveReason, ResolveTarget, ScheduledRetry, StateFilter, StoppingMark, Target, Transition,
-    UnclaimedEnd, check_time_range,
+    ResolveReason, ResolveTarget, ScheduledRetry, StateFilter, StatusPolicy, StoppingMark, Target,
+    Transition, UnclaimedEnd, UnicastStatus, check_time_range,
 };
 pub use capabilities::Capabilities;
 pub use contracts::{
@@ -42,6 +43,7 @@ pub use contracts::{
     RevisionNumber, RevisionNumberError, RevisionWrite, Seq, SeqError,
 };
 pub use dedup::{DedupTerms, RecordEffect, dedup_hash};
+pub use dispatch_claim::{DispatchedClaim, LocalClaim, NotClaimed};
 pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubjectKind, SweepKind};
 pub use forwarded_token::ForwardedToken;
 pub use group_limits::{GroupLimits, GroupLimitsError};

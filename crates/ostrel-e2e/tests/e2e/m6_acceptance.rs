@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use opentelemetry::trace::{FutureExt as _, TraceContextExt as _};
 use ostrel_backend::types::{ExpiryKind, SweepKind};
+use ostrel_contract_fixtures::example_contract;
+use ostrel_contract_fixtures::forms_contract::Bookings;
 use ostrel_e2e::cluster::{CliRun, Cluster, ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::{
     ADMIN_SUBJECT, ConfigOptions, ControlPrincipal, ControlRole, TOKENS_OUT_OF_REACH_OF_THE_CLOCK,
@@ -22,8 +24,6 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_sdk::OutcomeCode;
 use ostrel_testkit::collector::Collector;
-use ostrel_testkit::example_contract;
-use ostrel_testkit::forms_contract::Bookings;
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ use crate::support::{
     with_contracts,
 };
 use crate::user_support::{user_auth_lines, user_token};
-use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
+use ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET;
 
 const OPERATOR: &str = "e2e-operator";
 const VIEWER: &str = "e2e-viewer";
@@ -1534,7 +1534,7 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
 
 /// Two nodes that each reach Redis through a relay over one command connection, with a replica of their Redis in
 /// sync with it. One connection is what makes the moment a node has left the dead primary a single event.
-async fn cluster_with_a_replica()
+pub(crate) async fn cluster_with_a_replica()
 -> Result<(Cluster, ostrel_e2e::redis::Redis), Box<dyn std::error::Error>> {
     cluster_with_a_replica_timing_out_after(None).await
 }
@@ -1543,7 +1543,15 @@ async fn cluster_with_a_replica()
 async fn cluster_with_a_replica_timing_out_after(
     command_timeout: Option<Duration>,
 ) -> Result<(Cluster, ostrel_e2e::redis::Redis), Box<dyn std::error::Error>> {
-    let mut options = options(2);
+    cluster_with_a_replica_from(options(2), command_timeout).await
+}
+
+/// As [`cluster_with_a_replica`] for the cluster `options` describe, with two nodes at least, the nodes giving up on a
+/// Redis command after `command_timeout`.
+pub(crate) async fn cluster_with_a_replica_from(
+    mut options: ClusterOptions,
+    command_timeout: Option<Duration>,
+) -> Result<(Cluster, ostrel_e2e::redis::Redis), Box<dyn std::error::Error>> {
     options.extra.redis_relay = true;
     options.extra.redis_pool_size = Some(1);
     options.extra.redis_command_timeout = command_timeout;
@@ -1554,7 +1562,7 @@ async fn cluster_with_a_replica_timing_out_after(
 
 /// The primary is killed, the replica made a primary, and the address every node reaches Redis at, which a Service
 /// or a proxy that follows the primary moves, leads to it, with the connections to the old one dropped.
-async fn fail_over_to(
+pub(crate) async fn fail_over_to(
     cluster: &Cluster,
     replica: &ostrel_e2e::redis::Redis,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1620,7 +1628,7 @@ pub(crate) async fn read_call(
 /// first command that uses it, and every command after that goes to the replica. A node that is asked about a
 /// call before that answers `INTERNAL`, which says nothing of the call; at most one such answer is passed over per
 /// node, since the nodes have one command connection each, and a node that needs more has not left the primary.
-async fn until_every_node_reads_the_replica(
+pub(crate) async fn until_every_node_reads_the_replica(
     cluster: &Cluster,
     call_id: ostrel_proto::identifiers::CallId,
     within: Duration,
@@ -1974,7 +1982,7 @@ fn refusal(answer: Result<ostrel_sdk::Attachment, ostrel_sdk::Failure>) -> Optio
 }
 
 /// How a probe of `node` was answered: nothing for an answer that is no refusal, and the answer of a refusal.
-async fn probed(
+pub(crate) async fn probed(
     cluster: &Cluster,
     clients: &[ostrel_sdk::Client],
     node: usize,

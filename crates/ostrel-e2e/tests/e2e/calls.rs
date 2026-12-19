@@ -3,6 +3,8 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_contract_fixtures::billing_contract::{self, Invoices};
+use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::raw_client::call_header;
@@ -15,8 +17,6 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_sdk::{
     Attachment, CallState, CancelReason, Completion, Executed, OutcomeCode, StatusRead,
 };
-use ostrel_testkit::billing_contract::{self, Invoices};
-use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 
 use crate::support::{

@@ -1,6 +1,6 @@
 # 0227. The wake of waiting calls is a named loop, and the steps without a loop are counted
 
-- Status: Accepted
+- Status: Accepted. Amended by [0783](0783-a-paused-call-is-woken-by-the-release-line-of-its-nodes-probe-and-a-pause-on-a-node-without-a-probe-is-refused.md)
 - Date: 2026-12-11
 
 ## Context

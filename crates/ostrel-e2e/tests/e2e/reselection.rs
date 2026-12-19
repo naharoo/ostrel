@@ -4,13 +4,13 @@
 
 use std::time::Duration;
 
+use ostrel_contract_fixtures::example_contract::Orders;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::Completion;
-use ostrel_testkit::example_contract::Orders;
 
 use crate::support::{
     LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options, outcome_of, recorded,

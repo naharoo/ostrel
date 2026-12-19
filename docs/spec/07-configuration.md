@@ -77,8 +77,9 @@ listeners:                           # REQUIRED, ≥1 data listener
     serve_oauth: bool                # serve /oauth2/token + /.well-known/* on this port; [SD] true for grpc kind
     max_connections: int             # [SD] 10000; a connection past it is closed as it is accepted, before a byte of it is read, and the open ones are untouched [SD] (ADR 0283); a connection holds its place only until its first request arrives, 30 s after its TLS handshake or its accept [SD] (ADR 0287)
     max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc); streams one connection may have open, a stream past it is refused (§23.3)
+    max_streams_per_user: int        # [SD] 64 (grpc; ignored on http, which has `http.max_event_streams_per_user`); the `Invoke` and `Attach` streams one user may hold open on this listener of one node, the next is `RESOURCE_EXHAUSTED` before the call is admitted (ADR 0743, ADR 0714)
     keepalive: { interval: duration, timeout: duration }   # [SD] the HTTP/2 PING of the listener's connections, and the longest an HTTP/1.1 connection waits for its next request, `interval` + `timeout`, on the node's Clock (ADR 0284, ADR 0320). The same timer, which is hyper's header read timeout on the node's Clock and so the one timer of both, also ends a request whose headers have not arrived within `interval` + `timeout` of the previous response, on an HTTP/1.1 connection, so a client that sends its headers slowly is cut at the bound as an idle one is, and there is no second key for it [SD] (ADR 0320); the first request of a connection has the longer of that bound and 30 s, the same 30 s as `max_connections` gives it, because the timer starts at the connection's first read [SD] (ADR 0589)
-    max_message_bytes: size          # [SD] 32MiB; the largest gRPC message of a grpc listener (ignored on http), at least the larger of caps.max_request_bytes and caps.max_response_bytes plus the framing of a message (ADR 0321, ADR 0326)
+    max_message_bytes: size          # [SD] 32MiB; the largest gRPC message of a grpc listener (ignored on http), at least the larger of caps.max_request_bytes and caps.max_response_bytes plus the framing of a message, a sealed payload's envelope, the names of an op, the bounded fields of a call, the fixed fields of an invocation and `metadata.max_total_bytes` with the framing of its `metadata.max_entries` entries (ADR 0321, ADR 0326, ADR 0716)
     trusted_proxies: [cidr]          # proxies whose X-Forwarded-For names the client: audit/logs, token endpoint per-IP limit (§25.2.1)
     http:                            # kind: http only
       sse_keepalive_interval: duration           # [SD] 15s
@@ -199,6 +200,7 @@ housekeeping:
   stop_grace: duration               # [SD] default unset (strict L32/L33); optional bound on stopping attempts (§11.11)
   claim_grace: duration              # [SD] 5s  minimum queue expiry (§11.5)
   invoke_keepalive_interval: duration   # [SD] 30s application keepalive on Invoke/Attach (§6.6); at most 1h, which a caller reads as its longest
+  local_group_weight: int            # [SD] 0 (off)  extra draw shares of an ANY call for each eligible group the admitting node holds credits of (§11.4)
 
 sdk:
   supported_minor_window: int        # 4  (L119)

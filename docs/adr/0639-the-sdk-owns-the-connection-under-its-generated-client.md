@@ -1,6 +1,6 @@
 # 0639. The sdk owns the connection under its generated client
 
-- Status: Accepted. Amends [0539](0539-every-channel-has-a-connect-timeout-and-one-attempt-to-re-attach-or-to-open-a-session-has-a-bound-of-its-own.md)
+- Status: Accepted. Amends [0539](0539-every-channel-has-a-connect-timeout-and-one-attempt-to-re-attach-or-to-open-a-session-has-a-bound-of-its-own.md). Amended by [0741](0741-the-addresses-of-a-host-share-the-connect-bound-in-turn.md)
 - Date: 2026-12-17
 
 ## Context

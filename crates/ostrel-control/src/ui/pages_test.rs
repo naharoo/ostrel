@@ -366,6 +366,140 @@ async fn a_finished_unary_call_shows_its_outcome_its_attempts_and_facts_and_neve
 }
 
 #[tokio::test]
+async fn a_finished_unary_call_draws_its_attempt_on_a_time_axis_of_shapes_with_no_style_and_keeps_the_list()
+ {
+    let page = viewer_page(&format!("/ui/calls/{CALL}")).await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let axis = [
+        "<svg class=\"axis\" width=\"100%\" height=\"18\" viewBox=\"0 0 100 18\" preserveAspectRatio=\"none\" role=\"img\" aria-label=\"Attempts on a time axis; the list below says the same\">",
+        "<rect class=\"axis-bar axis-warn\" x=\"33.33\" y=\"0\" width=\"66.67\" height=\"14\"><title>Attempt 1: APP_ERROR after 2 s</title></rect>",
+        "</svg>",
+    ];
+    let drawn: String = axis.concat();
+    assert!(page.body.contains(&drawn), "{}", page.body);
+    assert!(
+        !page.body.contains("axis-now"),
+        "a finished call marks no now: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("<ol class=\"timeline\">"),
+        "the list stays the accessible text of the same attempts: {}",
+        page.body
+    );
+    assert!(
+        !page.body.contains("style="),
+        "an inline style is what the Content-Security-Policy forbids: {}",
+        page.body
+    );
+}
+
+/// The record of each shape of a call page that draws an axis: a running unary call, a Broadcast over three groups
+/// finished and running, and a streaming call.
+fn records_with_an_axis() -> Vec<(&'static str, ostrel_core::call_listing::CallRecord)> {
+    let mut running = unary();
+    running.state = CallState::Running;
+    running.outcome = None;
+    let attempt = &mut running.branches[0].attempts[0];
+    attempt.outcome = None;
+    attempt.ended_at = None;
+    let broadcast = |running: bool| {
+        let mut record = broadcast_record(running);
+        let template = record
+            .branches
+            .first()
+            .cloned()
+            .expect("the fixture has a branch");
+        record.branches = ["audit", "billing", "ledger"]
+            .into_iter()
+            .map(|group| {
+                let mut branch = template.clone();
+                branch.branch = Branch::Group(group.parse().unwrap());
+                branch
+            })
+            .collect();
+        record
+    };
+    let mut streaming = unary();
+    streaming.init.exchange_pattern = ExchangePattern::Channel.into();
+    streaming.state = CallState::Running;
+    streaming.outcome = None;
+    vec![
+        ("a running unary call", running),
+        ("a finished Broadcast", broadcast(false)),
+        ("a running Broadcast", broadcast(true)),
+        ("a streaming call", streaming),
+    ]
+}
+
+#[tokio::test]
+async fn no_shape_of_the_call_page_that_draws_an_axis_carries_a_style() {
+    for (shape, record) in records_with_an_axis() {
+        let streams = if shape == "a streaming call" {
+            scripted_read(|| {
+                Ok(Some(StreamView {
+                    up: None,
+                    down: None,
+                }))
+            })
+            .0
+        } else {
+            everything().streams
+        };
+        let reads = AdminReads {
+            call: scripted_read(move || Ok(Some(record.clone()))).0,
+            streams,
+            ..everything()
+        };
+
+        let (_h, page) = page_as(reads, viewer(), &format!("/ui/calls/{CALL}")).await;
+
+        assert_eq!(page.status, StatusCode::OK, "{shape}: {}", page.body);
+        assert!(
+            page.body.contains("<svg class=\"axis\""),
+            "{shape} draws an axis: {}",
+            page.body
+        );
+        assert!(
+            !page.body.contains("style="),
+            "{shape}: an inline style is what the Content-Security-Policy forbids: {}",
+            page.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_running_call_marks_now_on_its_axis_and_draws_its_live_attempt() {
+    let mut running = unary();
+    running.state = CallState::Running;
+    running.outcome = None;
+    let attempt = &mut running.branches[0].attempts[0];
+    attempt.outcome = None;
+    attempt.ended_at = None;
+    let reads = AdminReads {
+        call: scripted_read(move || Ok(Some(running.clone()))).0,
+        ..everything()
+    };
+
+    let (_h, page) = page_as(reads, viewer(), &format!("/ui/calls/{CALL}")).await;
+
+    assert!(
+        page.body.contains(
+            "<rect class=\"axis-bar axis-live\" x=\"3.33\" y=\"0\" width=\"0.50\" height=\"14\"><title>Attempt 1: running for 0 ms</title></rect>"
+        ),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("<line class=\"axis-now\" x1=\"0.00\" x2=\"0.00\" y1=\"0\" y2=\"18\"/>"),
+        "{}",
+        page.body
+    );
+}
+
+#[tokio::test]
 async fn a_running_call_is_polled_and_a_call_nobody_holds_is_a_page_that_says_so() {
     let mut running = unary();
     running.state = CallState::Running;

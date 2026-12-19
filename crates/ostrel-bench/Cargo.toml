@@ -17,7 +17,7 @@ ostrel-core = { path = "../ostrel-core" }
 ostrel-e2e = { path = "../ostrel-e2e" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-sdk = { path = "../ostrel-sdk" }
-ostrel-testkit = { path = "../ostrel-testkit" }
+ostrel-contract-fixtures = { path = "../ostrel-contract-fixtures" }
 prost = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 serde_json = { workspace = true }

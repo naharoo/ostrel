@@ -230,3 +230,97 @@ fn the_refusal_names_every_key_it_refuses() {
         "the token endpoint limits are refused: `auth.client.token_rate_per_second`: must be greater than zero; `auth.client.token_burst`: must be greater than zero"
     );
 }
+
+// ---- throttles that are told to an observer
+
+fn observed() -> (
+    TokenEndpointLimits,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let told = std::sync::Arc::clone(&seen);
+    let limits =
+        TokenEndpointLimits::default().observed_by(std::sync::Arc::new(move |throttled| {
+            told.lock()
+                .expect("the test's own record")
+                .push(match throttled {
+                    Throttled::Source => "source".to_owned(),
+                    Throttled::Client(id) => format!("client {id}"),
+                });
+        }));
+    (limits, seen)
+}
+
+fn told(seen: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+    seen.lock().expect("the test's own record").clone()
+}
+
+#[test]
+fn a_source_over_its_limit_is_told_as_a_source_once_for_each_refusal_and_never_for_an_admitted_request()
+ {
+    let (limits, seen) = observed();
+    admit_sources(&limits, SOURCE, 40);
+    assert_eq!(
+        told(&seen),
+        Vec::<String>::new(),
+        "an admitted request is no throttle"
+    );
+
+    assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(FIFTY_MILLIS));
+    assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(FIFTY_MILLIS));
+
+    assert_eq!(told(&seen), ["source", "source"]);
+}
+
+#[test]
+fn a_client_over_its_limit_is_told_by_its_id_and_another_client_is_not_throttled_by_it() {
+    let (limits, seen) = observed();
+    admit_clients(&limits, "legacy-batch", 40);
+
+    assert_eq!(
+        limits.admit_client("legacy-batch", at(NOW)),
+        Err(FIFTY_MILLIS)
+    );
+    assert_eq!(limits.admit_client("other-batch", at(NOW)), Ok(()));
+
+    assert_eq!(told(&seen), ["client legacy-batch"]);
+}
+
+#[test]
+fn limits_with_no_observer_throttle_as_they_did() {
+    let limits = TokenEndpointLimits::default();
+    admit_sources(&limits, SOURCE, 40);
+
+    assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(FIFTY_MILLIS));
+}
+
+#[test]
+fn a_source_charged_by_the_control_port_is_limited_and_never_told_to_the_observer() {
+    let (limits, seen) = observed();
+    for _ in 0..40 {
+        assert_eq!(limits.admit_control_source(SOURCE, at(NOW)), Ok(()));
+    }
+
+    assert_eq!(
+        limits.admit_control_source(SOURCE, at(NOW)),
+        Err(FIFTY_MILLIS)
+    );
+
+    assert_eq!(
+        told(&seen),
+        Vec::<String>::new(),
+        "the control port has no token endpoint to throttle"
+    );
+}
+
+#[test]
+fn the_bucket_a_control_port_spent_is_the_one_the_token_endpoint_finds_spent_and_it_is_told_then() {
+    let (limits, seen) = observed();
+    for _ in 0..40 {
+        assert_eq!(limits.admit_control_source(SOURCE, at(NOW)), Ok(()));
+    }
+
+    assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(FIFTY_MILLIS));
+
+    assert_eq!(told(&seen), ["source"]);
+}

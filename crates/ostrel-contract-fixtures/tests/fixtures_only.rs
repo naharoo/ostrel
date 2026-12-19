@@ -1,6 +1,8 @@
 //! What a crate that takes the contract fixtures alone reaches, without starting a node.
 
-use ostrel_testkit::{billing_contract, broadcast_contract, example_contract, shipping_contract};
+use ostrel_contract_fixtures::{
+    billing_contract, broadcast_contract, example_contract, shipping_contract,
+};
 
 #[test]
 fn every_contract_fixture_holds_a_descriptor_set_and_the_content_hash_of_it() {

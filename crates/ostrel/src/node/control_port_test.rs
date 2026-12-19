@@ -3,6 +3,7 @@ use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits};
 use ostrel_auth::control::{ControlPrincipal, ControlRole};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::ClusterConfig;
+use ostrel_core::inspection::{Clearance, PayloadPart};
 use ostrel_registry::ContractRules;
 use ostrel_registry::op_policy::ClusterPolicy;
 use ostrel_registry::pipeline::{PipelineError, PushMode, PushRequest};
@@ -61,7 +62,7 @@ fn endpoints() -> (ContractCheck, ContractPush) {
 
 /// The payload read of a node whose Backend holds no call and no contract.
 fn payload_of_an_empty_node()
--> impl Fn((CallId, PayloadPart, Clearance)) -> ReadFuture<Result<Inspected, InspectionRefused>> {
+-> impl Fn(PayloadAsked) -> ReadFuture<Result<Inspected, InspectionRefused>> {
     let config = ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses");
     let cel = CelCompiler::new(
         CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
@@ -83,8 +84,8 @@ async fn the_payload_read_hands_the_clearance_to_the_inspection_and_answers_its_
     let read = payload_of_an_empty_node();
     let call = CallId::generate();
 
-    let not_an_admin = read((call, PayloadPart::Request, Clearance::NotAdmin)).await;
-    let no_such_call = read((call, PayloadPart::Result, Clearance::Admin)).await;
+    let not_an_admin = read((call, PayloadPart::Request, None, Clearance::NotAdmin)).await;
+    let no_such_call = read((call, PayloadPart::Result, None, Clearance::Admin)).await;
 
     assert!(matches!(not_an_admin, Ok(Err(InspectionRefused::NotAdmin))));
     assert!(matches!(
@@ -1250,14 +1251,18 @@ mod bindings {
      {
         let (backend, latest) = two_revisions().await;
 
-        let listed = ops_read(backend, latest)(first_page()).await.unwrap();
-        let found = op_read(backend, latest)(FORWARD.parse().unwrap())
+        let listed = ops_read(backend, latest, NodeId::generate())(first_page())
+            .await
+            .unwrap();
+        let found = op_read(backend, latest, NodeId::generate())(FORWARD.parse().unwrap())
             .await
             .unwrap()
             .unwrap();
-        let other = op_read(backend, latest)("acme.tokens.v1.Tokens/Other".parse().unwrap())
-            .await
-            .unwrap();
+        let other = op_read(backend, latest, NodeId::generate())(
+            "acme.tokens.v1.Tokens/Other".parse().unwrap(),
+        )
+        .await
+        .unwrap();
 
         let ids: Vec<_> = listed.items.iter().map(|op| op.id.to_string()).collect();
         assert_eq!(ids, vec![FORWARD.to_owned()]);

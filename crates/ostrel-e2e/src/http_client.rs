@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use ostrel_testkit::forms_contract::pb;
+use ostrel_contract_fixtures::forms_contract::pb;
 use prost::Message as _;
 use reqwest::{Method, Response, header};
 

@@ -10,13 +10,14 @@ use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
-    ContractDeletion, DedupRecord, Deregistration, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
+    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
+    WrappedDek,
 };
 #[cfg(doc)]
 use crate::types::{Made, Moved};
@@ -104,7 +105,9 @@ pub trait Backend: Send + Sync + 'static {
     /// Removes the registration, whether it is live or its lease has ended, and says whether a live one was
     /// removed: a second removal of the same registration, or one of an unknown id, is [`Deregistration::Absent`].
     async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration>;
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;
+    /// The live membership of `op` by group, with the slice of it that belongs to `asker`: its live registrations
+    /// and their advertised credits. A node that holds none, or is unknown, is answered an empty slice.
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>>;
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>>;
 
     /// Atomically: EXACT quotas, dedup claim, call record (`ADMITTED`), `CallDeadline` and `Dispatch` expiry
@@ -122,6 +125,28 @@ pub trait Backend: Send + Sync + 'static {
     /// bound, so that more may be claimable. A continuation that is garbled, or was handed out for another
     /// registration, is `Invalid` and nothing is written.
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed>;
+    /// `dispatch` of a unicast call to the group of the registration `claim` names, and the claim of that one
+    /// invocation for the registration, in one atomic step, for a registration on the asking node. It leaves
+    /// what a `dispatch` followed by a `claim_invocations` leaves (the attempt, its lease and timers, the
+    /// credit used, `group_max_in_flight` held) and publishes no queue notification. Idempotent by
+    /// `claim.claim_id` as `claim_invocations` is.
+    ///
+    /// It claims only while all hold, decided inside the step on the state it reads: the call is `ADMITTED`, the
+    /// registration is live for the Session named, it has a free credit, its group has room under the call's
+    /// limit, the call's queue expiry has not come, the invocation is not one the registration is kept from, and no
+    /// older invocation the registration may claim, of any op it serves, waits in the group's queue or the
+    /// unassigned queue, so nothing jumps a queue. Otherwise it applies a plain `dispatch` and says why in
+    /// [`DispatchedClaim::Dispatched`]. A target that is not a unicast call's own group, a group or an op that
+    /// is not the registration's (whenever the Backend still holds the registration, whatever the call's state),
+    /// a queue expiry the Backend cannot represent or a lease it cannot represent is `Invalid` and writes
+    /// nothing, also as a repeat; a claim id that was used by `claim_invocations`, or for another claim, is a
+    /// `Conflict`. A repeat of a claimed step answers the invocation as found made, whatever became of the call.
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim>;
     /// Records a responder's result under the first-wins and attempt-currency rules; `next` applies when the
     /// result is a non-final outcome of the current attempt. An exact replay returns the original completion.
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
@@ -131,6 +156,10 @@ pub trait Backend: Send + Sync + 'static {
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>>;
+    /// What a party waiting on a call reads of it: the [`CallStatus`] the record projects to, and no more than
+    /// the facts of it that a wait needs, so an adapter reads and sends little. `None` for a call that is
+    /// unknown or has expired, as [`Self::call`] answers.
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>>;
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
     /// The results of a Broadcast's branches as they stand, readable while the call runs: before the decision the

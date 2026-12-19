@@ -1,16 +1,24 @@
-//! A client auth with fixed keys and Clients, shared by the OAuth route unit tests.
+//! A client auth with fixed keys and Clients, which the unit tests of both edges authenticate callers and answer
+//! OAuth requests with. It is built only with the `test-support` feature, and in the tests of this crate.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a fixture of fixed keys and Clients that tests build, which a failing construction must fail loudly"
+)]
 
 use std::collections::BTreeMap;
 use std::io;
 use std::time::{Duration, SystemTime};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ostrel_auth::cel::{CelCompiler, CelLimits};
-use ostrel_auth::client::{
+use crate::cel::{CelCompiler, CelLimits};
+use crate::client::{
     AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, Federation, JTI_CACHE_CAPACITY,
     JwksRefreshPolicy, PrivateKeyJwt, SigningKeySet,
 };
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
     ConfigDuration, PrivateKeyJwtMethod, SecretRef, SecretSource,
@@ -18,8 +26,8 @@ use ostrel_config::{
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
 
-pub(crate) const ISSUER: &str = "https://ostrel.internal.acme.com";
-pub(crate) const NOW: u64 = 1_800_000_000;
+pub const ISSUER: &str = "https://ostrel.internal.acme.com";
+pub const NOW: u64 = 1_800_000_000;
 
 /// The argon2id hash of `s3cr3t` with the smallest parameters, so tests stay fast.
 const S3CR3T_HASH: &str =
@@ -31,7 +39,7 @@ const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
 /// The Ed25519 public key of RFC 8037, appendix A.
 const ED25519_X: &str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
 
-pub(crate) fn at(seconds: u64) -> SystemTime {
+pub fn at(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
@@ -50,9 +58,9 @@ fn secret_client(id: &str, enabled: bool) -> ClientEntry {
 }
 
 /// The client that authenticates with `private_key_jwt`, and the seed of its key `pk-1`.
-pub(crate) const PARTNER: &str = "partner-gateway";
-pub(crate) const PARTNER_SEED: u8 = 1;
-pub(crate) const TOKEN_ENDPOINT: &str = "https://ostrel.internal.acme.com/oauth2/token";
+pub const PARTNER: &str = "partner-gateway";
+pub const PARTNER_SEED: u8 = 1;
+pub const TOKEN_ENDPOINT: &str = "https://ostrel.internal.acme.com/oauth2/token";
 
 fn partner_key(seed: u8) -> Ed25519KeyPair {
     Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
@@ -74,12 +82,12 @@ fn partner_client() -> ClientEntry {
 }
 
 /// An assertion of `PARTNER` for the token endpoint, signed with the key of `seed`, valid for a minute at `NOW`.
-pub(crate) fn partner_assertion(jti: &str, seed: u8) -> String {
+pub fn partner_assertion(jti: &str, seed: u8) -> String {
     partner_assertion_for(TOKEN_ENDPOINT, jti, seed)
 }
 
 /// As [`partner_assertion`], addressed to `audience`.
-pub(crate) fn partner_assertion_for(audience: &str, jti: &str, seed: u8) -> String {
+pub fn partner_assertion_for(audience: &str, jti: &str, seed: u8) -> String {
     let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
     let input = format!(
         "{}.{}",
@@ -91,7 +99,7 @@ pub(crate) fn partner_assertion_for(audience: &str, jti: &str, seed: u8) -> Stri
 }
 
 /// `legacy-batch` and the disabled `retired-batch`, both with the secret `s3cr3t`, and `PARTNER`.
-pub(crate) fn client_auth_config() -> ClientAuthConfig {
+pub fn client_auth_config() -> ClientAuthConfig {
     ClientAuthConfig {
         issuer: ISSUER.to_owned(),
         token_endpoint: None,
@@ -111,18 +119,18 @@ pub(crate) fn client_auth_config() -> ClientAuthConfig {
 }
 
 /// The published JWKS of [`client_auth`]: the active P-256 key `sk-2` and the verify-only Ed25519 key `sk-1`.
-pub(crate) fn expected_jwks() -> Value {
+pub fn expected_jwks() -> Value {
     json!({"keys": [
         {"kty": "EC", "crv": "P-256", "x": P256_X, "y": P256_Y, "kid": "sk-2", "use": "sig", "alg": "ES256"},
         {"kty": "OKP", "crv": "Ed25519", "x": ED25519_X, "kid": "sk-1", "use": "sig", "alg": "EdDSA"},
     ]})
 }
 
-pub(crate) fn client_auth() -> ClientAuth {
+pub fn client_auth() -> ClientAuth {
     client_auth_replaying(JTI_CACHE_CAPACITY)
 }
 
-pub(crate) fn client_auth_replaying(replay_capacity: usize) -> ClientAuth {
+pub fn client_auth_replaying(replay_capacity: usize) -> ClientAuth {
     let config = client_auth_config();
     let no_secrets = SecretSource {
         env_var: &|_| None,
@@ -166,3 +174,7 @@ pub(crate) fn client_auth_replaying(replay_capacity: usize) -> ClientAuth {
     ClientAuth::new(registry, AccessTokens::new(settings, keys), federation)
         .with_private_key_jwt(partners.with_replay_capacity(replay_capacity))
 }
+
+#[cfg(test)]
+#[path = "oauth_fixture_test.rs"]
+mod oauth_fixture_test;

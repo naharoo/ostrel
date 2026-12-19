@@ -1,6 +1,6 @@
 # 0308. The refusal of a user token is said once in an interval for each kind, with the count it left unsaid
 
-- Status: Accepted; amended by [0316](0316-the-keys-unavailable-refusal-is-a-kind-for-each-issuer.md)
+- Status: Accepted; amended by [0316](0316-the-keys-unavailable-refusal-is-a-kind-for-each-issuer.md), [0713](0713-a-user-auth-and-a-caller-auth-take-the-refusal-log-as-a-required-argument.md)
 - Date: 2026-12-13
 
 ## Context

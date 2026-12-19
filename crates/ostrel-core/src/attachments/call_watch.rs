@@ -6,6 +6,8 @@ use ostrel_backend::types::{Channel, Event, EventStream};
 use ostrel_backend::{Backend, Clock, wait_on};
 use ostrel_proto::identifiers::CallId;
 
+use crate::local_call_wakes::LocalWake;
+
 /// What woke a watch of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Woken {
@@ -22,6 +24,8 @@ pub struct CallWatch {
     call_id: CallId,
     events: Option<EventStream>,
     mark: Option<Box<dyn Send>>,
+    /// The wake this node gives when it completes the call itself, beside what the Backend announces.
+    local: Option<LocalWake>,
 }
 
 impl CallWatch {
@@ -56,6 +60,7 @@ impl CallWatch {
             call_id,
             events,
             mark: None,
+            local: None,
         }
     }
 
@@ -65,6 +70,7 @@ impl CallWatch {
             call_id,
             events: Some(events),
             mark: None,
+            local: None,
         }
     }
 
@@ -74,7 +80,15 @@ impl CallWatch {
             call_id,
             events: None,
             mark: None,
+            local: None,
         }
+    }
+
+    /// This watch, which also resolves when the node itself completes the call.
+    #[must_use]
+    pub fn with_local(mut self, local: LocalWake) -> Self {
+        self.local = Some(local);
+        self
     }
 
     /// Whether the watch holds a subscription that can still announce a change: not one the Backend refused or
@@ -97,10 +111,23 @@ impl CallWatch {
     /// once the subscription has ended.
     pub async fn woken(&mut self) -> Woken {
         loop {
-            let Some(events) = self.events.as_mut() else {
-                return std::future::pending().await;
+            let announced = async {
+                let Some(events) = self.events.as_mut() else {
+                    return std::future::pending().await;
+                };
+                std::future::poll_fn(|context| events.as_mut().poll_next(context)).await
             };
-            match std::future::poll_fn(|context| events.as_mut().poll_next(context)).await {
+            let completed_here = async {
+                match &self.local {
+                    Some(local) => local.woken().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let event = tokio::select! {
+                event = announced => event,
+                () = completed_here => return Woken::Call,
+            };
+            match event {
                 Some(Event::CallChanged { call_id, .. }) if call_id == self.call_id => {
                     return Woken::Call;
                 }

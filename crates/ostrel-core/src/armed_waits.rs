@@ -156,6 +156,15 @@ pub const HTTP_POLL_LABEL: &str = "http-poll";
 /// instance is `http-hold:<call id>`.
 pub const HTTP_HOLD_LABEL: &str = "http-hold";
 
+/// The label of the wait that ends a request body of the HTTP edge at `http.body_read_timeout`, one loop for every
+/// body of the edge: a body that arrives whole leaves no entry asleep. The bodies of the token endpoint have a
+/// label of their own, so that a token request never moves the entry a scenario reads about a body of the edge.
+pub const BODY_READ_LABEL: &str = "body-read";
+
+/// The label of the wait that ends a request body of the token endpoint at `http.body_read_timeout`, one loop for
+/// every such body.
+pub const TOKEN_BODY_READ_LABEL: &str = "token-body-read";
+
 /// The label of the loops that tell an event stream of the HTTP edge it is still answering: an instance is
 /// `http-keepalive:<call id>`.
 pub const HTTP_KEEPALIVE_LABEL: &str = "http-keepalive";

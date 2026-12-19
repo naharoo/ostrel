@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use ostrel_backend::Clock;
 
-use ostrel_e2e::interference::decorator_from_environment;
+use ostrel_e2e::interference::{decorator_from_environment, pauses_ended};
 use ostrel_e2e::probe::Served;
 use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, FileClock, serve_probe};
 
@@ -49,7 +49,14 @@ fn probe_of_the_clock() -> Result<Option<Served>, Box<dyn std::error::Error>> {
             ostrel_core::node_clock::forced_refresh::request(),
         );
     });
-    Ok(Some(serve_probe(path, &token, clock, until_refreshed)?))
+    let release: Arc<dyn Fn() + Send + Sync> = Arc::new(|| pauses_ended().notify_waiters());
+    Ok(Some(serve_probe(
+        path,
+        &token,
+        clock,
+        until_refreshed,
+        release,
+    )?))
 }
 
 #[expect(

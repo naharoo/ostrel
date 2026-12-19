@@ -1,6 +1,6 @@
 # 0646. A party whose call is not over is not held for its watch to open
 
-- Status: Accepted
+- Status: Accepted. Amended by [0816](0816-the-wait-loop-of-a-party-begins-at-its-first-read-and-the-change-stays-though-no-benchmark-shows-its-gain.md)
 - Date: 2026-12-18
 
 ## Context

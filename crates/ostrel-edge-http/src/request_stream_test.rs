@@ -742,12 +742,23 @@ async fn a_client_that_drops_the_body_has_its_request_stream_cancelled_as_detach
 }
 
 /// A request stream whose node is inside a read of the channel, with the body dropped and the drain begun in the
-/// order `drop_first` says, and the conversation let go on. The cancels asked once the conversation ended.
+/// order `drop_first` says, and the conversation let go on. The cancels asked once the conversation ended: the
+/// calls it was given are dropped only with it, which the test waits for, so that a cancel that came after an
+/// await is counted.
 async fn left_while_draining(drop_first: bool) -> Vec<String> {
     let admitted = request_stream();
     let channel = Channel::default();
     channel.hold_reads();
-    let rig = the_rig(&admitted, &channel, true);
+    let (ended, conversation_over) = tokio::sync::oneshot::channel::<()>();
+    let held_by_the_conversation = Arc::new(ended);
+    let mut calls = channel.calls();
+    let cancel = Arc::clone(&calls.cancel_unruled);
+    calls.cancel_unruled = Arc::new(move |call_id, client, reason| {
+        let _held = &held_by_the_conversation;
+        cancel(call_id, client, reason)
+    });
+    let node = Node::default().programmed(Ok((calling_client(), admitted.clone())));
+    let rig = rig(&node, calls, reading(telling(false)));
     let response = invoke(&rig).await;
     channel
         .until("the conversation is inside a read", |inner| {
@@ -765,6 +776,11 @@ async fn left_while_draining(drop_first: bool) -> Vec<String> {
     channel.release.add_permits(1);
 
     rig.keepalive.dropped(1).await;
+    drop(rig.router);
+    tokio::time::timeout(FAILURE_BOUND, conversation_over)
+        .await
+        .expect("the conversation ends")
+        .expect_err("nothing is sent through the guard");
     channel.inner.lock().unwrap().cancels.clone()
 }
 

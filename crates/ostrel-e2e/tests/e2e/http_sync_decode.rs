@@ -1,7 +1,7 @@
 //! The synchronous answer of an HTTP call is told in the revision the call was admitted under, not in the latest
 //! revision of its contract.
 
-use ostrel_testkit::forms_contract::{self, Bookings};
+use ostrel_contract_fixtures::forms_contract::{self, Bookings};
 use serde_json::json;
 
 use crate::http_support::{

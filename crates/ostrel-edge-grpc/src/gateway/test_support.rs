@@ -29,6 +29,7 @@ use ostrel_core::cancellation::{
 };
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
+use ostrel_core::local_seats::LocalSeats;
 use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity, ClaimContinuation,
@@ -68,7 +69,7 @@ use crate::gateway::session::use_cases::{
     Register as RegisterUseCase, RenewSessionToken, ReopenQueueWatch, ResponderUseCases,
     Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
 };
-use crate::oauth::test_support::{NOW, at, client_auth};
+use ostrel_auth::oauth_fixture::{NOW, at, client_auth};
 use ostrel_core::call_use_cases::{
     AppendEnd, AppendItem, AttachToCall, CallUseCases, CancelUnruled, CountStreamItem,
     EndStreamViolating, GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel,
@@ -103,6 +104,7 @@ pub(crate) fn listener() -> ListenerConfig {
         serve_oauth: None,
         max_connections: 10_000,
         max_concurrent_streams_per_connection: 1_000,
+        max_streams_per_user: 64,
         keepalive: KeepaliveConfig::default(),
         trusted_proxies: Vec::new(),
         max_message_bytes: ostrel_config::ByteSize::from_mib(32),
@@ -123,6 +125,7 @@ pub(crate) fn caller_auth() -> CallerAuth {
         TenantExpression::compile(&cel, &TenancyConfig::default()).expect("the tenancy compiles"),
         AuthzDefaultRules::compile(&cel, &AuthzDefaults::default())
             .expect("the default authz rules compile"),
+        ostrel_auth::user_auth::RefusalLog::silent(),
     )
 }
 
@@ -238,19 +241,70 @@ pub(crate) fn authentication_trusting_users() -> CallerAuthentication {
 pub(crate) const USER: &str = CLIENT;
 
 fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
+    Arc::new(the_fixture_issuer_trusted(
+        ostrel_auth::user_auth::RefusalLog::silent(),
+    ))
+}
+
+/// The authentication of the fixtures' listener whose user auth says why it refused a token as `refusals`
+/// allows, and that user auth.
+pub(crate) fn authentication_saying_refusals_by(
+    refusals: ostrel_auth::user_auth::RefusalLog,
+) -> (CallerAuthentication, Arc<ostrel_auth::user_auth::UserAuth>) {
+    let users = Arc::new(the_fixture_issuer_trusted(refusals));
+    let authentication = CallerAuthentication::new(
+        listener(),
+        caller_auth().with_user_auth(Arc::clone(&users)),
+        fixed_clock(),
+    );
+    (authentication, users)
+}
+
+/// The authentication of the fixtures' listener whose users the fixtures' issuer maps to a `login` and to no
+/// `subject`.
+pub(crate) fn authentication_trusting_users_with_no_subject() -> CallerAuthentication {
+    CallerAuthentication::new(
+        listener(),
+        caller_auth().with_user_auth(Arc::new(the_fixture_issuer_mapping(
+            "login",
+            "claims.sub",
+            Vec::new(),
+            ostrel_auth::user_auth::RefusalLog::silent(),
+        ))),
+        fixed_clock(),
+    )
+}
+
+fn the_fixture_issuer_trusted(
+    refusals: ostrel_auth::user_auth::RefusalLog,
+) -> ostrel_auth::user_auth::UserAuth {
+    the_fixture_issuer_mapping(
+        "subject",
+        "claims.sub",
+        vec!["subject".to_owned()],
+        refusals,
+    )
+}
+
+fn the_fixture_issuer_mapping(
+    attribute: &str,
+    expression: &str,
+    required_attributes: Vec<String>,
+    refusals: ostrel_auth::user_auth::RefusalLog,
+) -> ostrel_auth::user_auth::UserAuth {
     let issuer = ostrel_config::TokenIssuer {
         name: "idp".to_owned(),
-        issuer: crate::oauth::test_support::ISSUER.to_owned(),
+        issuer: ostrel_auth::oauth_fixture::ISSUER.to_owned(),
         jwks_uri: None,
         audiences: vec!["ostrel-prod".to_owned()],
         algorithms: vec![ostrel_config::SigningAlgorithm::Es256],
         clock_skew: ostrel_config::ConfigDuration::from_secs(30),
         attributes: [(
-            "subject".to_owned(),
-            ostrel_config::CelExpression::new("claims.sub"),
+            attribute.to_owned(),
+            ostrel_config::CelExpression::new(expression),
         )]
         .into(),
-        required_attributes: vec!["subject".to_owned()],
+        required_attributes,
     };
     let keys =
         ostrel_auth::jwt::KeySet::from_jwks_document(client_auth().jwks().to_string().as_bytes())
@@ -259,18 +313,21 @@ fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
         let keys = keys.clone();
         Box::pin(async move { Ok(keys) })
     });
-    Arc::new(ostrel_auth::user_auth::UserAuth::verified(Some(
-        ostrel_auth::token_issuers::TokenIssuers::new(
-            vec![(issuer, fetch)],
-            &cel_compiler(),
-            ostrel_auth::client::JwksRefreshPolicy::new(
-                Duration::from_mins(10),
-                Duration::from_secs(30),
+    ostrel_auth::user_auth::UserAuth::verified(
+        Some(
+            ostrel_auth::token_issuers::TokenIssuers::new(
+                vec![(issuer, fetch)],
+                &cel_compiler(),
+                ostrel_auth::client::JwksRefreshPolicy::new(
+                    Duration::from_mins(10),
+                    Duration::from_secs(30),
+                )
+                .expect("the refresh policy is valid"),
             )
-            .expect("the refresh policy is valid"),
-        )
-        .expect("the fixture's user issuers are valid"),
-    )))
+            .expect("the fixture's user issuers are valid"),
+        ),
+        refusals,
+    )
 }
 
 /// [`CLIENT`] as the party of a call.
@@ -561,6 +618,8 @@ struct Programmed {
     /// What the next writes into a channel answer, in order; a write past them is taken.
     write_answers: VecDeque<Result<(), WriteRefused>>,
     write_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Held, once asked, by the cancels of calls whose caller left.
+    departed_cancel_gate: Option<Arc<tokio::sync::Semaphore>>,
     read_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// The grants the next credit grants come back holding, as the total they kept; a grant past them gives back
     /// the grants it was given.
@@ -641,6 +700,8 @@ pub(crate) struct Asked {
     /// The claim each of those was, as the Session's registrations numbered it: none while the registration had
     /// no credit and no unanswered claim to make.
     pub(crate) claims: Vec<(RegId, Option<PendingClaim>)>,
+    /// How many claims the Session booked the answer of, whatever it was.
+    pub(crate) booked_claims: usize,
     /// The op and revision of each invocation the node was asked the types of, in order.
     pub(crate) typed: Vec<(OpId, RevisionNumber)>,
     /// The call of each invocation the node was asked the streams of, in order.
@@ -734,9 +795,11 @@ pub(crate) struct FakeNode {
     claim_interval: Duration,
     waits: Waits,
     logged_user_attributes: Vec<String>,
+    user_streams: crate::gateway::user_streams::UserStreams,
     first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
     writes_in_flight: Arc<std::sync::atomic::AtomicUsize>,
     sessions: OpenCount,
+    seats: Arc<LocalSeats>,
 }
 
 impl Default for FakeNode {
@@ -755,9 +818,11 @@ impl Default for FakeNode {
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
             waits: Waits::on_runtime(),
             logged_user_attributes: Vec::new(),
+            user_streams: crate::gateway::user_streams::UserStreams::unbounded(),
             first_reading: Arc::default(),
             writes_in_flight: Arc::default(),
             sessions: OpenCount::default(),
+            seats: LocalSeats::new(),
         }
     }
 }
@@ -784,6 +849,14 @@ impl FakeNode {
     pub(crate) fn keeping_alive_every(interval: Duration) -> Self {
         Self {
             keepalive_interval: interval,
+            ..Self::default()
+        }
+    }
+
+    /// A node that lets a user hold `cap` streams.
+    pub(crate) fn capping_user_streams(cap: usize) -> Self {
+        Self {
+            user_streams: crate::gateway::user_streams::UserStreams::new(cap),
             ..Self::default()
         }
     }
@@ -1015,6 +1088,60 @@ impl FakeNode {
         }
     }
 
+    /// Resolves once the Session has begun `count` claims in all that asked the Backend for invocations: the
+    /// claims it began with nothing to ask are not counted. What each asked for is recorded in [`Asked::claims`].
+    pub(crate) async fn until_claims_asking(&self, count: usize) {
+        let asking = |asked: &Asked| -> Vec<PendingClaim> {
+            asked
+                .claims
+                .iter()
+                .filter_map(|(_reg_id, pending)| pending.clone())
+                .collect()
+        };
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if asking(&self.asked()).len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            let asked = asking(&self.asked());
+            panic!(
+                "the Session made {count} claims that asked for invocations, but only {asked:?}"
+            );
+        }
+    }
+
+    /// Resolves once the Session has booked the answers of `count` claims in all.
+    pub(crate) async fn until_claims_booked(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().booked_claims >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            let booked = self.asked().booked_claims;
+            panic!("the Session booked {count} claims, but only {booked}");
+        }
+    }
+
     /// Resolves once the Session has asked for the recording of `count` results in all.
     pub(crate) async fn until_completions(&self, count: usize) {
         let waiting = async {
@@ -1129,6 +1256,13 @@ impl FakeNode {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         self.programmed().read_gate = Some(Arc::clone(&gate));
         ReadGate(gate)
+    }
+
+    /// Every cancel of a call whose caller left is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_departed_cancels(&self) -> DepartedCancelGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().departed_cancel_gate = Some(Arc::clone(&gate));
+        DepartedCancelGate(gate)
     }
 
     /// Every write into a channel is held, once asked, until the returned gate lets one through.
@@ -1433,7 +1567,14 @@ impl FakeNode {
             claim_interval: self.claim_interval,
             waits: self.waits.clone(),
             logged_user_attributes: self.logged_user_attributes.clone(),
+            user_streams: self.user_streams.clone(),
+            seats: Arc::clone(&self.seats),
         }
+    }
+
+    /// The seats this node's Sessions take, which its dispatch would reserve from.
+    pub(crate) fn seats(&self) -> &Arc<LocalSeats> {
+        &self.seats
     }
 
     /// The responder use cases of this node. Each answers what the test programmed, except the two that
@@ -1742,8 +1883,8 @@ impl FakeNode {
                 .ok()
                 .flatten();
             node.asked().claimed.push(reg_id);
-            node.asked_something.notify_waiters();
             node.asked().claims.push((reg_id, pending.clone()));
+            node.asked_something.notify_waiters();
             if pending.is_none() {
                 session
                     .registrations
@@ -1805,10 +1946,15 @@ impl FakeNode {
     fn finishing_claims(&self) -> FinishClaim {
         let node = self.clone();
         Arc::new(move |session, begun, answered| {
-            if let Some(unknown) = node.programmed().refused_claims.pop_front() {
-                return Err(RegistrationError::UnknownRegistration(unknown));
-            }
-            ResponderSessions::finish_claim(&mut session.registrations, begun, answered)
+            let booked = match node.programmed().refused_claims.pop_front() {
+                Some(unknown) => Err(RegistrationError::UnknownRegistration(unknown)),
+                None => {
+                    ResponderSessions::finish_claim(&mut session.registrations, begun, answered)
+                }
+            };
+            node.asked().booked_claims += 1;
+            node.asked_something.notify_waiters();
+            booked
         })
     }
 
@@ -2205,6 +2351,10 @@ impl FakeNode {
                 node.asked().cancelled.push((by, call_id, reason));
                 node.asked().unruled.push(call_id);
                 node.asked_something.notify_waiters();
+                let gate = node.programmed().departed_cancel_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
                 node.programmed()
                     .cancels
                     .pop_front()
@@ -2658,6 +2808,24 @@ pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
     (logs, tracing::subscriber::set_default(subscriber))
 }
 
+/// How many frames a stream may still carry before the test gives up on its end.
+const FRAMES_BEFORE_THE_END: usize = 64;
+
+/// Reads `frames` to the end of the stream, which fails the test, saying what the last frame was, where more
+/// than [`FRAMES_BEFORE_THE_END`] arrive first.
+pub(crate) async fn until_the_stream_ends<T: std::fmt::Debug>(
+    frames: &mut FrameStream<T>,
+) -> Vec<Result<T, Status>> {
+    let mut read = Vec::new();
+    for _ in 0..FRAMES_BEFORE_THE_END {
+        match within_real_time("the next frame of the stream", next_frame(frames)).await {
+            None => return read,
+            Some(frame) => read.push(frame),
+        }
+    }
+    panic!("the stream did not end within {FRAMES_BEFORE_THE_END} frames; the last were {read:?}");
+}
+
 /// Lets the watches a test held open, one at a time.
 pub(crate) struct WatchGate(Arc<tokio::sync::Semaphore>);
 
@@ -2707,6 +2875,15 @@ impl CompletionGate {
 pub(crate) struct ReadGate(Arc<tokio::sync::Semaphore>);
 
 impl ReadGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the cancels of calls whose caller left, which a test held, through one at a time.
+pub(crate) struct DepartedCancelGate(Arc<tokio::sync::Semaphore>);
+
+impl DepartedCancelGate {
     pub(crate) fn open_one(&self) {
         self.0.add_permits(1);
     }

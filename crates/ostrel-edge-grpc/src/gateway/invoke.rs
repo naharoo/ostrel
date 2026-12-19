@@ -20,11 +20,13 @@ use crate::gateway::frame_stream::{
 };
 use crate::gateway::frames::{accepted, final_outcome};
 use crate::gateway::status::{ProtocolViolation, parse_cancel_reason};
+use crate::gateway::user_streams::UserStreamSlot;
 use ostrel_core::caller_stream::{CallerStream, StreamFrame, Takes};
 
 /// Serves one `Invoke` of a caller the node authenticated: it reads the call header, admits the call and
-/// answers with the frames of its stream. Only a frame the protocol does not allow fails the RPC; every
-/// refusal of the call itself travels in a `Final` frame.
+/// answers with the frames of its stream. A frame the protocol does not allow fails the RPC, and so does a user
+/// who holds the most streams the Listener allows, each with a status; every other refusal of the call travels
+/// in a `Final` frame.
 pub(crate) async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
@@ -34,6 +36,9 @@ pub(crate) async fn serve(
     mut frames: ClientFrames<InvokeClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
     let header = first_header(&mut frames).await?;
+    let slot = service
+        .hold_user_stream(&authenticated, &header.on_behalf_of)
+        .await?;
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
@@ -43,7 +48,7 @@ pub(crate) async fn serve(
             header,
             (branches, progress),
             streams,
-            frames,
+            (frames, slot),
             &sink,
         )
         .await;
@@ -118,13 +123,16 @@ async fn converse(
     header: CallHeader,
     (branches, progress): (BranchFrames, ProgressFrames),
     streams: StreamsCapability,
-    frames: ClientFrames<InvokeClientFrame>,
+    (frames, slot): (ClientFrames<InvokeClientFrame>, Option<UserStreamSlot>),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let (party, admitted) =
         match (service.calls.admit)(admission(service, authenticated, header, streams)).await {
             Ok(admitted) => admitted,
-            Err(refused) => return sink.end_with(final_outcome(refused.outcome(), &[])).await,
+            Err(refused) => {
+                drop(slot);
+                return sink.end_with(final_outcome(refused.outcome(), &[])).await;
+            }
         };
     if sink
         .send(accepted(&admitted, service.keepalive_interval))
@@ -149,6 +157,7 @@ async fn converse(
             } else {
                 CallRole::MadeTheCall
             },
+            slot,
         },
         (branches, progress),
         sink,

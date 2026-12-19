@@ -47,6 +47,7 @@ impl From<ListenerConfig> for ListenerBody {
             serve_oauth: _,
             max_connections: _,
             max_concurrent_streams_per_connection: _,
+            max_streams_per_user: _,
             keepalive: _,
             trusted_proxies: _,
             max_message_bytes: _,

@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel::node::metered_backend::MeteredBackend;
-use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION};
+use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION, StatusFact};
 use ostrel_backend::{Backend as _, BoxError, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::{BuildInfo, Metrics};
@@ -60,6 +60,15 @@ impl BackendFactory for MeteredMemoryBackendFactory {
             }
         }
         Err("no Backend the factory made holds the call".into())
+    }
+
+    fn forget_status_facts(
+        &self,
+        _backend: &MeteredBackend,
+        _call_id: &CallId,
+        _facts: &[StatusFact],
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 

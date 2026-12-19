@@ -8,7 +8,7 @@ use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
 use ostrel_auth::tenancy::TenantUnresolved;
 use ostrel_auth::token_issuers::IssuedTokenError;
-use ostrel_proto::detail_code::{PATTERN_UNSUPPORTED, USER_AUTH_NOT_ACCEPTED};
+use ostrel_proto::detail_code::{FIELD_TOO_LARGE, PATTERN_UNSUPPORTED, USER_AUTH_NOT_ACCEPTED};
 use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -18,6 +18,7 @@ use ostrel_registry::op_policy::PolicyField;
 use ostrel_registry::schema_validation::PayloadError;
 
 use crate::admission::custom_metadata::MetadataViolation;
+use crate::admission::field_bounds::FieldTooLarge;
 use crate::admission::idempotency_key::KeyError;
 use crate::attachments::result_expired_outcome;
 use crate::capabilities::StreamsNotListed;
@@ -69,6 +70,8 @@ pub enum Rejection {
     /// A JSON body that is not the JSON of the op's request message.
     JsonPayload(TranscodeError),
     Metadata(MetadataViolation),
+    /// A field of the frame over the bound that keeps a payload at its cap carried.
+    FieldTooLarge(FieldTooLarge),
     PermissionDenied(Denial),
     TimeoutNotPositive,
     TimeoutUnderAMillisecond,
@@ -123,6 +126,7 @@ impl Rejection {
             | Self::Payload(_)
             | Self::JsonPayload(_)
             | Self::Metadata(_)
+            | Self::FieldTooLarge(_)
             | Self::TimeoutNotPositive
             | Self::TimeoutUnderAMillisecond
             | Self::WaitForResponderNegative
@@ -146,6 +150,8 @@ impl Rejection {
     pub fn detail_code(&self) -> &'static str {
         if matches!(self, Self::UserAuthNotAccepted) {
             USER_AUTH_NOT_ACCEPTED
+        } else if matches!(self, Self::FieldTooLarge(_)) {
+            FIELD_TOO_LARGE
         } else if matches!(self, Self::ListenerUnsupported { .. }) {
             PATTERN_UNSUPPORTED
         } else {
@@ -174,6 +180,7 @@ impl Rejection {
             Self::Payload(error) => error.to_string(),
             Self::AdmissionInvalid(detail) => detail.clone(),
             Self::Metadata(violation) => violation.to_string(),
+            Self::FieldTooLarge(too_large) => too_large.to_string(),
             Self::TargetGroupInvalid(error) | Self::TargetNotAGroup(error) => error.to_string(),
             Self::ExpressionUncompilable { field, .. } => format!(
                 "the op's {} does not compile under the current configuration",
@@ -265,6 +272,7 @@ impl fmt::Display for Rejection {
             Self::Payload(error) => write!(f, "{error}"),
             Self::JsonPayload(error) => write!(f, "{error}"),
             Self::Metadata(violation) => write!(f, "{violation}"),
+            Self::FieldTooLarge(too_large) => write!(f, "{too_large}"),
             Self::PermissionDenied(_) => f.write_str("permission denied"),
             Self::TimeoutNotPositive => f.write_str("the caller's timeout is not positive"),
             Self::TimeoutUnderAMillisecond => {
@@ -369,6 +377,12 @@ pub enum AdmissionError {
 impl From<StreamsNotListed> for Rejection {
     fn from(missing: StreamsNotListed) -> Self {
         Self::StreamsNotListed(missing)
+    }
+}
+
+impl From<FieldTooLarge> for Rejection {
+    fn from(too_large: FieldTooLarge) -> Self {
+        Self::FieldTooLarge(too_large)
     }
 }
 

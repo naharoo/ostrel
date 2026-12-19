@@ -2,10 +2,16 @@
 # with the node under test, and a second browser there races for them.
 [test-groups]
 browser = { max-threads = 1 }
+# A Keycloak is a large container; the opt-in scenarios that start one run one at a time.
+keycloak = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'package(ostrel-e2e) & (test(/^m7_ui::/) | test(/^m7_roles::/) | test(/^m7_acceptance::(an_mcp_client|the_ui_reveal)/))'
 test-group = 'browser'
+
+[[profile.default.overrides]]
+filter = 'package(ostrel-e2e) & test(/^m8_keycloak::/)'
+test-group = 'keycloak'
 
 [profile.default]
 retries = 0

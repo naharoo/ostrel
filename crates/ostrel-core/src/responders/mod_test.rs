@@ -21,9 +21,9 @@ use crate::responders::result::ReportedResult;
 use crate::responders::settings::InstanceLabelsError;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, SteppedClock, access_token, authz_defaults,
-    authz_defaults_serving_every_client, backend_clock, cel_compiler, client_auth, config,
-    local_clock, new_call, op, orders_revision, synced_revisions, system_time,
+    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, SteppedClock, access_token, asking_node,
+    authz_defaults, authz_defaults_serving_every_client, backend_clock, cel_compiler, client_auth,
+    config, local_clock, new_call, op, orders_revision, synced_revisions, system_time,
 };
 
 /// How many times a test lets the other tasks run while it waits for a listing: a bound after which the
@@ -2095,7 +2095,7 @@ async fn the_credits_a_renewal_reports_are_the_ones_the_membership_returns() {
 
     let members = fixture
         .backend
-        .members(&op(CREATE))
+        .members(&op(CREATE), &asking_node())
         .await
         .expect("the fake answers its membership");
 
@@ -2106,6 +2106,8 @@ async fn the_credits_a_renewal_reports_are_the_ones_the_membership_returns() {
             live_registrations: 1,
             advertised_credits: 3,
             running_attempts: 0,
+            local_registrations: 0,
+            local_credits: 0,
         }]
     );
 }
@@ -2965,6 +2967,47 @@ async fn a_result_the_node_records_is_retried_at_the_time_the_draw_of_the_node_g
 }
 
 #[tokio::test]
+async fn a_result_the_node_recorded_wakes_its_own_parties_of_the_call_and_one_it_refused_wakes_none()
+ {
+    use futures_util::FutureExt as _;
+    let mut running = running().await;
+    let wakes = LocalCallWakes::new();
+    let watching = wakes.watching(running.attempt.call_id);
+    running
+        .fixture
+        .backend
+        .script_completes(vec![crate::test_backend::CompleteReply::NotExecuted]);
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    let sessions = sessions(&running.fixture, &cel, &defaults).waking_locally(Arc::clone(&wakes));
+
+    sessions
+        .complete(
+            &running.fixture.instance,
+            &mut running.held,
+            &running.attempt,
+            ReportedResult::Cancelled,
+        )
+        .await
+        .expect_err("the Backend was never written to");
+    let after_the_refusal = watching.woken().now_or_never().is_some();
+    sessions
+        .complete(
+            &running.fixture.instance,
+            &mut running.held,
+            &running.attempt,
+            ReportedResult::Cancelled,
+        )
+        .await
+        .expect("the result is recorded");
+
+    assert_eq!(
+        (after_the_refusal, watching.woken().now_or_never().is_some()),
+        (false, true)
+    );
+}
+
+#[tokio::test]
 async fn a_result_the_node_could_not_record_keeps_the_capacity_its_attempt_holds() {
     let mut running = running().await;
     running
@@ -3106,7 +3149,7 @@ async fn a_result_the_backend_refuses_as_unknown_frees_the_capacity_an_attempt_t
 }
 
 #[derive(Clone, Default)]
-struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+pub(crate) struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl std::io::Write for LogBuffer {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -3123,7 +3166,7 @@ impl std::io::Write for LogBuffer {
 }
 
 impl LogBuffer {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8(
             self.0
                 .lock()
@@ -4984,6 +5027,38 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_registration_reports_its_queue_watch_open_once_the_subscription_came() {
+        let fixture = notifying_fixture().await;
+        fixture.backend.fail(FailingMethod::Subscribe, 1);
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+
+        let before = held.queue_watch_is_open(&reg(FIRST));
+        reopen_once(&fixture, &mut held).await;
+
+        assert_eq!(
+            (
+                before,
+                held.queue_watch_is_open(&reg(FIRST)),
+                held.queue_watch_is_open(&reg(SECOND))
+            ),
+            (false, true, false),
+            "closed before the subscription, open after it, and no registration that is not held is open"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_whose_backend_publishes_nothing_never_reports_its_queue_watch_open() {
+        let fixture = fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+
+        reopen_once(&fixture, &mut held).await;
+
+        assert!(!held.queue_watch_is_open(&reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_backend_that_publishes_nothing_is_not_asked_to_reopen() {
         let fixture = fixture().await;
         let mut held = SessionRegistrations::default();
@@ -5764,12 +5839,12 @@ async fn a_chain_whose_early_claim_passed_over_an_invocation_says_so_though_its_
         ),
         (
             vec![
-                (0, ClaimOutcome::Unfinished),
+                (0, ClaimOutcome::UnfinishedPassedOver),
                 (0, ClaimOutcome::TookNothing)
             ],
             2
         ),
-        "the first claim stopped at the bound with entries left to read, which wakes the next registration as a claim that took something does; the second ran out of entries"
+        "the first claim stopped at the bound with entries left to read and passed over an invocation another registration may take, which its wake must reach; the second ran out of entries"
     );
 }
 
@@ -6449,4 +6524,31 @@ async fn a_result_the_backend_could_not_record_leaves_its_attempt_running_in_the
         running.held.holds_attempt(&running.attempt),
         "a result to be sent again is still the Session's attempt"
     );
+}
+
+#[tokio::test]
+async fn a_claim_answered_after_its_registration_was_given_up_and_taken_again_delivers_nothing_the_new_one_has_no_credit_for()
+ {
+    let (fixture, mut held, reg_id) = registered_behind(0, 2).await;
+    let begun = with_sessions!(&fixture, |sessions| {
+        sessions
+            .begin_claim(&fixture.instance, &mut held, &reg_id)
+            .expect("the Session holds the registration")
+            .expect("the registration has credits to claim with")
+    });
+    held.release(&reg_id).expect("the Session holds it");
+    held.hold(
+        reg_id,
+        Capacity::new(2, &CapsConfig::default()).expect("within the cap"),
+    );
+    let answered = with_sessions!(&fixture, |sessions| { sessions.ask_claim(&begun).await });
+
+    let invocations = ResponderSessions::finish_claim(&mut held, &begun, answered)
+        .expect("the registration is held again");
+
+    assert!(
+        invocations.is_empty(),
+        "the responder granted the new registration nothing: {invocations:?}"
+    );
+    assert_eq!(held.unanswered_claims(), Vec::<RegId>::new());
 }

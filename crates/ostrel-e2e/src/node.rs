@@ -164,12 +164,20 @@ impl Logs {
 
     /// Whether a node logged `message` with `field` set to `value`, as one line of JSON.
     pub fn says(&self, message: &str, field: &str, value: &str) -> bool {
-        self.lines().iter().any(|line| {
-            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| {
-                line.get("msg").and_then(serde_json::Value::as_str) == Some(message)
-                    && line.get(field).and_then(serde_json::Value::as_str) == Some(value)
+        self.times_said(message, field, value) > 0
+    }
+
+    /// How many lines of JSON a node logged with `message` and `field` set to `value`.
+    pub fn times_said(&self, message: &str, field: &str, value: &str) -> usize {
+        self.lines()
+            .iter()
+            .filter(|line| {
+                serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| {
+                    line.get("msg").and_then(serde_json::Value::as_str) == Some(message)
+                        && line.get(field).and_then(serde_json::Value::as_str) == Some(value)
+                })
             })
-        })
+            .count()
     }
 
     pub fn lines(&self) -> Vec<String> {
@@ -233,8 +241,13 @@ impl Node {
         redis_url: &str,
         binds: Ports,
     ) -> Result<Self, StartError> {
-        let redis_relay = if launch.extra.redis_relay {
-            Some(relay_to(redis_url).await.map_err(StartError::Relay)?)
+        let redis_relay = if launch.extra.redis_relay || launch.extra.redis_latency.is_some() {
+            let latency = launch.extra.redis_latency.unwrap_or(Duration::ZERO);
+            Some(
+                relay_to(redis_url, latency)
+                    .await
+                    .map_err(StartError::Relay)?,
+            )
         } else {
             None
         };
@@ -495,7 +508,7 @@ impl Node {
 }
 
 /// A relay in front of the Redis at `url`.
-async fn relay_to(url: &str) -> std::io::Result<Proxy> {
+async fn relay_to(url: &str, latency: Duration) -> std::io::Result<Proxy> {
     let authority = url
         .strip_prefix("redis://")
         .ok_or_else(|| std::io::Error::other(format!("`{url}` is not a redis:// URL")))?;
@@ -503,7 +516,7 @@ async fn relay_to(url: &str) -> std::io::Result<Proxy> {
         .await?
         .next()
         .ok_or_else(|| std::io::Error::other(format!("`{authority}` names no address")))?;
-    Proxy::start(vec![address]).await
+    Proxy::start_delayed(vec![address], latency).await
 }
 
 #[cfg(test)]

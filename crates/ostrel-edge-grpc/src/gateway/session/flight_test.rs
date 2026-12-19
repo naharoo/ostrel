@@ -54,10 +54,12 @@ async fn a_report_waits_for_the_earlier_report_of_its_attempt_and_the_others_go_
         .will_complete(Ok(()));
     let completions = node.will_hold_the_completions();
     let service = node.service();
-    let mut session = Session {
-        instance: (service.responders.instance)(crate::gateway::test_support::session_token()),
-        registrations: ostrel_core::responders::SessionRegistrations::default(),
-    };
+    let instance = (service.responders.instance)(crate::gateway::test_support::session_token());
+    let mut session = Session::new(
+        instance,
+        ostrel_core::responders::SessionRegistrations::default(),
+        Arc::clone(&service.seats),
+    );
     let mut flight = Flight::default();
     let first = attempt_of(CallId::generate());
     let other = attempt_of(CallId::generate());

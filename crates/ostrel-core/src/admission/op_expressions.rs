@@ -1,8 +1,11 @@
 //! The expressions of an op's policy: the call rule, the target group and the dedup scope.
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use ostrel_auth::authz::{AuthzDecision, AuthzDefaultRules, CallRule};
+use ostrel_auth::authz::{
+    AuthzDecision, AuthzDefaultRules, CallRule, CallRuleCache, GroupTargetCache,
+};
 use ostrel_auth::cel::{
     CelCompiler, CelEnvironment, DEFAULT_SCOPE_EXPRESSION, RequestSchema, Variables,
 };
@@ -28,18 +31,19 @@ pub fn authorize_call(
     context: &CallContext<'_>,
     compiler: &CelCompiler,
     defaults: &AuthzDefaultRules,
+    rules: &CallRuleCache,
 ) -> Result<(), Rejection> {
     let decision = match policy.authz.call.source {
         SourceLayer::Op | SourceLayer::Service => {
-            let rule = CallRule::compile_contract(
-                compiler,
-                &policy.authz.call.value,
-                context.request.descriptor(),
-            )
-            .map_err(|error| Rejection::ExpressionUncompilable {
-                field: PolicyField::AuthzCall,
-                error,
-            })?;
+            let request = context.request.descriptor();
+            let rule = rules
+                .rule(&policy.authz.call.value, &request, || {
+                    CallRule::compile_contract(compiler, &policy.authz.call.value, request.clone())
+                })
+                .map_err(|error| Rejection::ExpressionUncompilable {
+                    field: PolicyField::AuthzCall,
+                    error,
+                })?;
             rule.authorize(
                 &context.caller.client,
                 &context.caller.user,
@@ -72,24 +76,35 @@ pub fn resolve_target(
     policy: &EffectiveOpPolicy,
     context: &CallContext<'_>,
     compiler: &CelCompiler,
+    targets: &GroupTargetCache,
 ) -> Result<Option<String>, Rejection> {
     let Some(target) = &policy.group_selection.target.value else {
         return Ok(None);
     };
-    let expression = compile(
-        compiler,
-        target,
-        policy.group_selection.target.source,
-        CelEnvironment::GroupTarget(match policy.group_selection.target.source {
-            SourceLayer::Op | SourceLayer::Service => {
-                RequestSchema::Message(context.request.descriptor())
-            }
-            SourceLayer::Builtin
-            | SourceLayer::Cluster
-            | SourceLayer::GroupOverride
-            | SourceLayer::Caller => RequestSchema::Unavailable,
-        }),
-    )
+    let source = policy.group_selection.target.source;
+    let expression = match source {
+        SourceLayer::Op | SourceLayer::Service => {
+            let request = context.request.descriptor();
+            targets.rule(target, &request, || {
+                compile(
+                    compiler,
+                    target,
+                    source,
+                    CelEnvironment::GroupTarget(RequestSchema::Message(request.clone())),
+                )
+            })
+        }
+        SourceLayer::Builtin
+        | SourceLayer::Cluster
+        | SourceLayer::GroupOverride
+        | SourceLayer::Caller => compile(
+            compiler,
+            target,
+            source,
+            CelEnvironment::GroupTarget(RequestSchema::Unavailable),
+        )
+        .map(Arc::new),
+    }
     .map_err(|error| Rejection::ExpressionUncompilable {
         field: PolicyField::GroupSelectionTarget,
         error,

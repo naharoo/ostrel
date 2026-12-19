@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::config_options::ConfigOptions;
+use ostrel_e2e::metrics;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::wait::{GRACE, bounded};
 
@@ -112,5 +113,47 @@ async fn a_burst_past_the_token_endpoints_limit_is_refused_and_the_slot_that_ref
     assert_eq!(a_microsecond_short, refused());
     assert_eq!(at_the_slot, granted());
     assert_eq!(after_the_slot, refused());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_token_requests_a_limit_refused_are_counted_by_the_limit_and_the_grants_are_not() -> Test
+{
+    let mut options = options(1);
+    options.extra = Extra {
+        options: ConfigOptions {
+            manual_clock: true,
+            token_rate_per_second: Some(RATE_PER_SECOND),
+            token_burst: Some(BURST),
+            ..ConfigOptions::default()
+        },
+        ..Extra::default()
+    };
+    let cluster = cluster_with(options).await?;
+    let name = "ostrel_token_requests_throttled_total";
+    let before = metrics::parse(&cluster.node(0).metrics().await?);
+    for _ in 0..BURST {
+        assert_eq!(token_request(&cluster).await?, granted());
+    }
+    assert_eq!(token_request(&cluster).await?, refused());
+    assert_eq!(token_request(&cluster).await?, refused());
+
+    let after = metrics::parse(&cluster.node(0).metrics().await?);
+
+    assert_eq!(
+        metrics::sum(&before, name, &[("limit", "source"), ("client", "")]),
+        0.0,
+        "the series of the address limit shows before any refusal"
+    );
+    assert_eq!(
+        metrics::sum(&after, name, &[("limit", "source"), ("client", "")]),
+        2.0,
+        "each of the two refused requests is counted once, by the limit of its address"
+    );
+    assert_eq!(
+        metrics::sum(&after, name, &[("limit", "client")]),
+        0.0,
+        "the address limit refuses first, so no Client's limit was reached"
+    );
     Ok(())
 }

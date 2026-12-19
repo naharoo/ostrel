@@ -1,7 +1,7 @@
+use ostrel_contract_fixtures::billing_contract::{CONTENT_HASH, DESCRIPTOR_SET};
+use ostrel_contract_fixtures::example_contract::DESCRIPTOR_SET as ORDERS_DESCRIPTOR_SET;
 use ostrel_proto::canonical_descriptor_set::canonicalize;
 use ostrel_proto::ostrel::{Collect, Delivery, Dispatch, OpOptions, collect, idempotency};
-use ostrel_testkit::billing_contract::{CONTENT_HASH, DESCRIPTOR_SET};
-use ostrel_testkit::example_contract::DESCRIPTOR_SET as ORDERS_DESCRIPTOR_SET;
 
 use super::*;
 

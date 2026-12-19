@@ -7,7 +7,7 @@ use ostrel_backend::types::{
     Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
     RegistrationInfo, SessionId,
 };
-use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
+use ostrel_proto::identifiers::{GroupName, NodeId, OpId, RegId, Ts};
 
 use super::sweep::batch_size;
 use super::time::{TtlError, expires_at};
@@ -181,6 +181,13 @@ impl MembershipState {
             .map(|lease| &lease.registration)
     }
 
+    /// The registration as the Backend holds it, live or not, whichever Session holds it.
+    pub(crate) fn known(&self, reg_id: &RegId) -> Option<&Registration> {
+        self.registrations
+            .get(reg_id)
+            .map(|lease| &lease.registration)
+    }
+
     /// The ops of the registration if it was live, as their membership changed.
     pub(crate) fn deregister(&mut self, reg_id: &RegId, now: Ts) -> Option<Vec<OpId>> {
         self.registrations
@@ -205,8 +212,15 @@ impl MembershipState {
             .collect()
     }
 
-    /// One entry per group with live registrations serving `op`, by group name.
-    pub(crate) fn members(&self, op: &OpId, now: Ts) -> Vec<GroupInfo> {
+    /// Whether a live registration serves `op`.
+    pub(crate) fn serves(&self, op: &OpId, now: Ts) -> bool {
+        self.registrations
+            .values()
+            .any(|lease| lease.is_live(now) && lease.registration.ops.contains(op))
+    }
+
+    /// One entry per group with live registrations serving `op`, by group name, with the slice of `asker`.
+    pub(crate) fn members(&self, op: &OpId, asker: &NodeId, now: Ts) -> Vec<GroupInfo> {
         let mut groups: BTreeMap<&GroupName, GroupInfo> = BTreeMap::new();
         for lease in self
             .registrations
@@ -219,11 +233,24 @@ impl MembershipState {
                 live_registrations: 0,
                 advertised_credits: 0,
                 running_attempts: 0,
+                local_registrations: 0,
+                local_credits: 0,
             });
             info.live_registrations += 1;
             info.advertised_credits += u64::from(lease.advertised_credits);
+            if lease.registration.node_id == *asker {
+                info.local_registrations += 1;
+                info.local_credits += u64::from(lease.advertised_credits);
+            }
         }
         groups.into_values().collect()
+    }
+
+    /// Whether the registration has advertised a credit that its claims since have not used.
+    pub(crate) fn has_free_credit(&self, reg_id: &RegId) -> bool {
+        self.registrations
+            .get(reg_id)
+            .is_some_and(|lease| lease.advertised_credits > lease.claimed_since_advertised)
     }
 
     /// Counts `invocations` claimed for the registration against the credits it advertised.

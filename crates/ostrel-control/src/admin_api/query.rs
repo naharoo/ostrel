@@ -34,6 +34,10 @@ pub(super) enum QueryError {
     InvalidState,
     #[error("the `part` must be `request` or `result`")]
     InvalidPart,
+    #[error("the `branch` names a branch of a result: it goes with `part=result`")]
+    BranchOfTheRequest,
+    #[error("the `branch` is not a group name: {0}")]
+    InvalidBranch(String),
     #[error("the `against` must be a revision number")]
     InvalidAgainst,
     #[error("the `op` is not an op id: {0}")]

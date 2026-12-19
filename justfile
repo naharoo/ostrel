@@ -43,7 +43,8 @@ e2e *args:
 # Responder, and a throttle with its retry_after; then a stream held to its window by credits, and a stream whose
 # Responder's node is killed; then a public listener over TLS serving a caller that holds a user token alone; then a
 # cluster that encrypts payloads, whose Redis holds none of one, an admin's reveal read back from the audit log, an
-# MCP list of calls, a private_key_jwt client and the login page of the UI
+# MCP list of calls, a private_key_jwt client and the login page of the UI; then calls dispatched and claimed in one
+# Backend step on the node that holds the Responder, counted local, and a call on a node that holds none, counted remote
 demo:
     cargo build --package ostrel-e2e --bins --locked
     cargo run --package ostrel-e2e --example m1_demo --locked
@@ -53,6 +54,7 @@ demo:
     cargo run --package ostrel-e2e --example m5_demo --locked
     cargo run --package ostrel-e2e --example m6_demo --locked
     cargo run --package ostrel-e2e --example m7_demo --locked
+    cargo run --package ostrel-e2e --example m8_demo --locked
 
 # API docs, rustdoc warnings denied
 doc:

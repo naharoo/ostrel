@@ -1,6 +1,6 @@
 # 0647. An HTTP call's tokens are verified twice, and stay so
 
-- Status: Accepted
+- Status: Accepted. Amended by [0810](0810-the-user-token-of-an-http-call-is-verified-twice-as-the-client-token-is-and-its-share-of-a-call-is-not-measured.md)
 - Date: 2026-12-18
 
 ## Context
