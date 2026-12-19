@@ -369,3 +369,8 @@ fn an_absence_is_read_after_the_step_that_followed_the_last_advance() {
     );
     assert!(scenario.is_ok(), "{scenario:?}");
 }
+
+#[test]
+fn a_node_may_refuse_one_connection_and_take_the_rest() {
+    assert!(loaded("  - connections: refuse_once\n").is_ok());
+}
