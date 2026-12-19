@@ -173,6 +173,10 @@ class PeerConnection:
         """The next request the client opened, waiting for it."""
         return await bounded("a request of the client", self._requests.get())
 
+    def unread_requests(self) -> int:
+        """How many requests the client opened that no test took yet."""
+        return self._requests.qsize()
+
     def advertise_max_concurrent_streams(self, limit: int) -> None:
         """Tells the client how many streams it may have open at once."""
         self._h2.update_settings({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: limit})
