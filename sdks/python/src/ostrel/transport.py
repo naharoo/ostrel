@@ -298,10 +298,20 @@ class Connection:
     ) -> Connection:
         """Connects within `connect_timeout`; failing to is `ConnectFailed`, never written."""
         try:
-            reader, writer = await time.timeout(waits.CONNECT, connect_timeout, opener(target))
+            sockets = time.timeout(waits.CONNECT, connect_timeout, opener(target))
+            return cls._started(*await sockets, target, max_message)
         except (OSError, Elapsed) as error:
             message = f"no connection to {target.authority}: {error}"
             raise ConnectFailed(message) from error
+
+    @classmethod
+    def _started(
+        cls,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        target: Target,
+        max_message: int,
+    ) -> Connection:
         connection = cls(reader, writer, target, max_message)
         connection._h2.initiate_connection()
         connection._flush()

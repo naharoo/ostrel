@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from typing import TYPE_CHECKING, cast
 
 import h2.errors
 import pytest
+
+from ostrel import waits
+from ostrel.timing import Time
 from ostrel.transport import (
     UNAVAILABLE,
     ConnectFailed,
@@ -24,12 +28,13 @@ from ostrel.transport import (
     StreamCancelled,
     Target,
 )
-
-from ostrel import waits
-from ostrel.timing import Time
 from support.aio import async_test, bounded
 from support.manual_time import ManualTime
 from support.peer import PeerConnection, ScriptedPeer, framed
+from support.tls import contexts
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 PATH = "/ostrel.gateway.v1.Gateway/Invoke"
 
@@ -356,3 +361,317 @@ async def test_closing_a_connection_breaks_the_streams_it_still_has() -> None:
         with pytest.raises(StreamBroken):
             await stream.read()
         await node.until_closed()
+
+
+class _DrainFails:
+    """A writer whose drain fails once armed, as the socket of a connection the kernel broke."""
+
+    def __init__(self, writer: asyncio.StreamWriter) -> None:
+        self._writer = writer
+        self.armed = False
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._writer, name)
+
+    async def drain(self) -> None:
+        if self.armed:
+            message = "the kernel gave the socket up"
+            raise ConnectionResetError(message)
+        await self._writer.drain()
+
+
+@async_test
+async def test_a_call_over_tls_negotiates_h2_and_names_the_https_scheme(tmp_path: Path) -> None:
+    server, client = contexts(tmp_path)
+    async with ScriptedPeer.listen(tls=server) as peer:
+        target = Target(
+            peer.listening.host, peer.listening.port, tls=client, server_name="localhost"
+        )
+        connection = await bounded(
+            "the connection", Connection.open(target, time=Time(ManualTime()))
+        )
+        node = await peer.connection()
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request", last=True)
+        seen = await node.request()
+        assert seen.headers[":scheme"] == "https"
+        assert await seen.message() == b"request"
+        seen.finish(0)
+        assert await stream.read() is None
+        await connection.aclose()
+
+
+@async_test
+async def test_a_certificate_the_client_does_not_trust_is_a_connection_never_made(
+    tmp_path: Path,
+) -> None:
+    server, _client = contexts(tmp_path)
+    (tmp_path / "other").mkdir()
+    _other_server, stranger = contexts(tmp_path / "other")
+    async with ScriptedPeer.listen(tls=server) as peer:
+        target = Target(
+            peer.listening.host, peer.listening.port, tls=stranger, server_name="localhost"
+        )
+        with pytest.raises(ConnectFailed):
+            await bounded("the refusal", Connection.open(target, time=Time(ManualTime())))
+
+
+@async_test
+async def test_a_deadline_is_sent_as_the_grpc_timeout_in_milliseconds() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        await connection.open_stream(PATH, timeout_ms=1500)
+        assert (await node.request()).headers["grpc-timeout"] == "1500m"
+        await connection.aclose()
+
+
+@async_test
+async def test_a_call_cancelled_twice_or_after_its_status_resets_once_and_then_nothing() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        first = await connection.open_stream(PATH)
+        await first.write(b"request")
+        seen = await node.request()
+        await seen.message()
+        first.cancel()
+        first.cancel()
+        assert await seen.reset_by_client() == h2.errors.ErrorCodes.CANCEL
+        second = await connection.open_stream(PATH)
+        await second.write(b"request", last=True)
+        finished = await node.request()
+        finished.finish(0)
+        assert await second.read() is None
+        second.cancel()
+        assert second.status is not None
+        await connection.aclose()
+
+
+@async_test
+async def test_a_message_whose_body_comes_later_is_read_whole() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request", last=True)
+        seen = await node.request()
+        whole = framed(b"payload")
+        seen.send_raw(whole[:8])
+        seen.send_raw(whole[8:])
+        seen.finish(0)
+        assert await stream.read() == b"payload"
+        await connection.aclose()
+
+
+@async_test
+async def test_a_response_that_ends_inside_a_message_is_a_broken_stream() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request", last=True)
+        seen = await node.request()
+        seen.send_raw(framed(b"payload")[:8])
+        seen.finish(0)
+        with pytest.raises(StreamBroken, match="inside a message"):
+            await stream.read()
+        await connection.aclose()
+
+
+@async_test
+async def test_a_status_that_is_no_number_is_a_broken_stream() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request", last=True)
+        seen = await node.request()
+        seen._connection._h2.send_headers(
+            seen._id,
+            [(":status", "200"), ("grpc-status", "ok")],
+            end_stream=True,
+        )
+        seen._connection._flush()
+        with pytest.raises(StreamBroken, match="no number"):
+            await stream.read()
+        await connection.aclose()
+
+
+@async_test
+async def test_a_response_that_ends_with_no_status_at_all_is_a_broken_stream() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request", last=True)
+        (await node.request()).end_without_status()
+        with pytest.raises(StreamBroken, match="without a status"):
+            await stream.read()
+        await connection.aclose()
+
+
+@async_test
+async def test_a_call_that_failed_on_its_bytes_leaves_the_connection_to_the_others() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        failed = await connection.open_stream(PATH)
+        await failed.write(b"request", last=True)
+        seen = await node.request()
+        seen.send_raw(b"\x01\x00\x00\x00\x01x")
+        with pytest.raises(StreamBroken, match="compress"):
+            await failed.read()
+        assert await seen.reset_by_client() == h2.errors.ErrorCodes.CANCEL
+        alive = await connection.open_stream(PATH)
+        await alive.write(b"request", last=True)
+        again = await node.request()
+        again.finish(0)
+        assert await alive.read() is None
+        await connection.aclose()
+
+
+@async_test
+async def test_a_request_that_stopped_waiting_for_a_slot_is_never_sent() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        node.advertise_max_concurrent_streams(1)
+        first = await connection.open_stream(PATH)
+        await first.write(b"first", last=True)
+        seen = await node.request()
+        await seen.message()
+        seen.send(b"settings came before this")
+        assert await first.read() == b"settings came before this"
+        waiting = asyncio.ensure_future(connection.open_stream(PATH))
+        await connection.until_queued(1)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        seen.finish(0)
+        assert await first.read() is None
+        third = await connection.open_stream(PATH)
+        await third.write(b"third", last=True)
+        assert await (await node.request()).message() == b"third"
+        assert node.unread_requests() == 0
+        await connection.aclose()
+
+
+@async_test
+async def test_a_connection_that_ran_out_of_stream_ids_never_writes_the_call() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, _node = await connect(peer)
+        connection._h2.highest_outbound_stream_id = 2**31 - 1
+        with pytest.raises(NeverWritten, match="could not be opened"):
+            await connection.open_stream(PATH)
+        await connection.aclose()
+
+
+@async_test
+async def test_a_call_waiting_for_a_slot_that_finds_no_stream_id_is_never_written() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        node.advertise_max_concurrent_streams(1)
+        first = await connection.open_stream(PATH)
+        await first.write(b"first", last=True)
+        seen = await node.request()
+        await seen.message()
+        seen.send(b"settings came before this")
+        assert await first.read() == b"settings came before this"
+        waiting = asyncio.ensure_future(connection.open_stream(PATH))
+        await connection.until_queued(1)
+        connection._h2.highest_outbound_stream_id = 2**31 - 1
+        seen.finish(0)
+        with pytest.raises(NeverWritten, match="could not be opened"):
+            await bounded("the queued call to fail", waiting)
+        await connection.aclose()
+
+
+@async_test
+async def test_a_message_written_after_the_call_was_cancelled_fails_with_the_cancellation() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, _node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        stream.cancel()
+        with pytest.raises(StreamCancelled):
+            await stream.write(b"late")
+        await connection.aclose()
+
+
+@async_test
+async def test_a_message_written_after_the_peer_answered_is_dropped_without_error() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request")
+        (await node.request()).finish(0)
+        assert await stream.read() is None
+        await stream.write(b"too late", last=True)
+        await connection.aclose()
+
+
+@async_test
+async def test_a_message_written_on_a_lost_connection_is_a_broken_stream() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request")
+        await (await node.request()).message()
+        await connection.aclose()
+        with pytest.raises(StreamBroken):
+            await stream.write(b"later")
+
+
+@async_test
+async def test_a_call_whose_side_was_ended_takes_no_more_messages() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request", last=True)
+        await (await node.request()).message()
+        with pytest.raises(StreamBroken, match="could not be written"):
+            await stream.write(b"again")
+        await connection.aclose()
+
+
+@async_test
+async def test_a_socket_the_kernel_broke_while_writing_is_a_broken_stream() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wrappers: list[_DrainFails] = []
+
+        async def opener(target: Target) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+            reader, writer = await asyncio.open_connection(target.host, target.port)
+            wrappers.append(_DrainFails(writer))
+            return reader, cast("asyncio.StreamWriter", wrappers[0])
+
+        target = Target(peer.listening.host, peer.listening.port)
+        connection = await bounded(
+            "the connection", Connection.open(target, time=Time(ManualTime()), opener=opener)
+        )
+        await peer.connection()
+        stream = await connection.open_stream(PATH)
+        wrappers[0].armed = True
+        with pytest.raises(StreamBroken, match="while writing"):
+            await stream.write(b"request")
+        wrappers[0].armed = False
+        await connection.aclose()
+
+
+@async_test
+async def test_bytes_that_are_no_http2_end_the_connection_and_break_its_calls() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request", last=True)
+        await (await node.request()).message()
+        node.garbage(b"\x00\x00\x01\x00\x00\x00\x00\x00\x00z")
+        with pytest.raises(StreamBroken, match="connection failed"):
+            await stream.read()
+        await connection.until_lost()
+        await connection.aclose()
+
+
+@async_test
+async def test_a_connection_the_peer_reset_breaks_its_calls() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connect(peer)
+        stream = await connection.open_stream(PATH)
+        await stream.write(b"request", last=True)
+        await (await node.request()).message()
+        node.abort()
+        with pytest.raises(StreamBroken) as raised:
+            await stream.read()
+        assert not isinstance(raised.value, NeverWritten)
+        await connection.aclose()

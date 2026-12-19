@@ -24,6 +24,7 @@ import hyperframe.frame
 from support.aio import bounded
 
 if TYPE_CHECKING:
+    import ssl
     from collections.abc import AsyncIterator
 
 PREFIX = struct.Struct(">BI")
@@ -134,6 +135,12 @@ class PeerStream:
         self._connection._h2.send_headers(self._id, fields, end_stream=True)
         self._connection._flush()
 
+    def end_without_status(self) -> None:
+        """Ends the response with no trailers at all."""
+        self.respond()
+        self._connection._h2.send_data(self._id, b"", end_stream=True)
+        self._connection._flush()
+
     def refuse_with_http_status(self, status: int) -> None:
         """Answers with a plain HTTP status and no gRPC at all, as a proxy does."""
         self._responded = True
@@ -187,6 +194,14 @@ class PeerConnection:
         """Sends GOAWAY, which closes nothing by itself and leaves the peer free to answer."""
         frame = hyperframe.frame.GoAwayFrame(0, last_stream_id=last_stream_id, error_code=0)
         self._writer.write(frame.serialize())
+
+    def abort(self) -> None:
+        """Resets the TCP connection instead of closing it."""
+        self._writer.transport.abort()
+
+    def garbage(self, data: bytes) -> None:
+        """Writes bytes to the connection as they are, which a test uses to break the framing."""
+        self._writer.write(data)
 
     def close(self) -> None:
         """Closes the connection the way a peer that went away does."""
@@ -253,10 +268,10 @@ class ScriptedPeer:
 
     @classmethod
     @contextlib.asynccontextmanager
-    async def listen(cls) -> AsyncIterator[ScriptedPeer]:
+    async def listen(cls, tls: ssl.SSLContext | None = None) -> AsyncIterator[ScriptedPeer]:
         """A peer listening on a port of its own, which is closed with everything it accepted."""
         peer = cls()
-        server = await asyncio.start_server(peer._accept, "127.0.0.1", 0)
+        server = await asyncio.start_server(peer._accept, "127.0.0.1", 0, ssl=tls)
         peer._server = server
         peer.listening = Listening("127.0.0.1", server.sockets[0].getsockname()[1])
         try:
