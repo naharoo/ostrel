@@ -501,7 +501,7 @@ class CallsTest {
     CompletableFuture<Completion> result =
         Background.run(() -> running.running().result(report -> {}));
 
-    clock.awaitPending(REATTACH_BACKOFF, at(Duration.ofSeconds(300)));
+    clock.awaitPending(REATTACH_BACKOFF, at(Duration.ofMinutes(5)));
     clock.advance(Duration.ofMillis(50));
     Failure failure = failureOf(Background.await(result));
     assertEquals(Optional.of(new Interruption.DeadlinePassed()), failure.interruption());
@@ -545,7 +545,7 @@ class CallsTest {
     clock.awaitPending(REATTACH_BACKOFF, at(Duration.ofMillis(100)));
     clock.advance(Duration.ofMillis(100));
     rpcs.awaitAttaches(1);
-    clock.awaitPending(REATTACH_DEADLINE, at(Duration.ofSeconds(300)));
+    clock.awaitPending(REATTACH_DEADLINE, at(Duration.ofMinutes(5)));
     clock.advance(Duration.ofMillis(299_899));
 
     assertFalse(result.isDone());

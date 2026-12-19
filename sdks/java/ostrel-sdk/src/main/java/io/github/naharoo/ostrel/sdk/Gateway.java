@@ -247,8 +247,7 @@ final class Gateway {
     if (!header.hasTimeout()) {
       return bounds.attempt();
     }
-    Duration timeout =
-        Duration.ofSeconds(header.getTimeout().getSeconds(), header.getTimeout().getNanos());
+    Duration timeout = Durations.ofProto(header.getTimeout());
     return timeout.compareTo(bounds.attempt()) < 0 ? timeout : bounds.attempt();
   }
 
@@ -261,19 +260,11 @@ final class Gateway {
     if (!header.hasTimeout()) {
       return Optional.of(header);
     }
-    Duration left =
-        Duration.ofSeconds(header.getTimeout().getSeconds(), header.getTimeout().getNanos())
-            .minus(spent);
+    Duration left = Durations.ofProto(header.getTimeout()).minus(spent);
     if (left.isZero() || left.isNegative()) {
       return Optional.empty();
     }
-    return Optional.of(
-        header.toBuilder()
-            .setTimeout(
-                com.google.protobuf.Duration.newBuilder()
-                    .setSeconds(left.getSeconds())
-                    .setNanos(left.getNano()))
-            .build());
+    return Optional.of(header.toBuilder().setTimeout(Durations.toProto(left)).build());
   }
 
   /** Whether the token of one submission was already renewed: a submission renews it once. */

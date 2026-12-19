@@ -55,6 +55,11 @@ sealed interface Completion {
     };
   }
 
+  /** The completion of a call that the SDK stood in for the gateway to end. */
+  static Completion failed(Interruption interruption) {
+    return new Failed(Failure.interrupted(interruption));
+  }
+
   private static Completion violated(ProtocolViolation violation) {
     return new Failed(Failure.interrupted(new Interruption.Protocol(violation)));
   }
