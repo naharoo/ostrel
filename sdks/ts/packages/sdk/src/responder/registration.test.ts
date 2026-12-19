@@ -142,3 +142,21 @@ describe('the registration of a responder', () => {
     );
   });
 });
+
+describe('the drain timeout of a registration', () => {
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'is refused where it is %s milliseconds',
+    (drainTimeoutMs) => {
+      expect(() => Registration.of(draft({ drainTimeoutMs }), SET)).toThrow(
+        new RegistrationError(
+          `the drain timeout is no whole number of milliseconds from zero: ${String(drainTimeoutMs)}`,
+        ),
+      );
+    },
+  );
+
+  it('is kept as it was given, zero included', () => {
+    expect(Registration.of(draft({ drainTimeoutMs: 0 }), SET).drainTimeoutMs).toBe(0);
+    expect(Registration.of(draft({ drainTimeoutMs: 1_500 }), SET).drainTimeoutMs).toBe(1_500);
+  });
+});

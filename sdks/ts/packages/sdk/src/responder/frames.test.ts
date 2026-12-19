@@ -408,6 +408,10 @@ describe('the frames of the node, read', () => {
     );
   });
 
+  it('names a second Welcome as a node that welcomed the session twice', () => {
+    expect(SessionViolation.welcomeTwice().message).toBe('the node welcomed the session twice');
+  });
+
   it('names a Drained nobody asked for as an unexpected frame', () => {
     expect(SessionViolation.drainedUnasked().message).toBe(
       'the session carried a Drained, which a responder of unary ops never receives',
