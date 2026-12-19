@@ -207,9 +207,11 @@ fn example_python_files() -> Result<Vec<GeneratedFile>, Box<dyn Error>> {
 }
 
 #[test]
-fn the_contract_with_keys_in_oneofs_generates_the_golden_typescript_stub() -> Result<(), Box<dyn Error>> {
+fn the_contract_with_keys_in_oneofs_generates_the_golden_typescript_stub()
+-> Result<(), Box<dyn Error>> {
     let parameters: TsStubParameters = TS_PARAMETER.parse()?;
-    let mut compiler = protox::Compiler::new([crate_path("tests/fixtures"), crate_path("../../proto")])?;
+    let mut compiler =
+        protox::Compiler::new([crate_path("tests/fixtures"), crate_path("../../proto")])?;
     compiler
         .include_imports(true)
         .include_source_info(true)
@@ -221,5 +223,8 @@ fn the_contract_with_keys_in_oneofs_generates_the_golden_typescript_stub() -> Re
     );
     let contract = Contract::of_request(&request)?;
 
-    assert_golden_directory(&ts::generate(&contract, &parameters)?, KEYS_TS_GOLDEN_DIRECTORY)
+    assert_golden_directory(
+        &ts::generate(&contract, &parameters)?,
+        KEYS_TS_GOLDEN_DIRECTORY,
+    )
 }
