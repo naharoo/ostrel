@@ -23,3 +23,8 @@ steps:
   - send: {to: ss, frame: {heartbeat_ack: {attempts: [{ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, state: GONE}]}}}
   - expect: {from: ss, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000001, n: 1}}}
   - command: {cmd: reports, with: {count: 2}, result: {reports: [{$any: true}, {cancelled: {call_id: c_01950000-0000-7000-8000-000000000001, why: gone}}]}}
+  - command: {cmd: asleep, as: z_last_beat, wait: false, with: {wait: sdk-session-heartbeat, count: 1}}
+  - label: last_beat
+    completes: {command: z_last_beat}
+  - command: {cmd: advance, with: {ms: 5000}}
+  - expect: {from: ss, frame: {heartbeat: {in_flight: []}}}
