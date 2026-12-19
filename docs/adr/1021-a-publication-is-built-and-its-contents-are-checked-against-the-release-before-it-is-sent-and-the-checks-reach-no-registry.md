@@ -32,7 +32,7 @@ The image is built from the binaries the run checked; PyPI and npm publish the f
 
 The dry run cannot prove a registry's acceptance: names, namespaces, credentials and policy are first tried by the tag, and the preflight tries them before any version is spent. Repairing a release is written once in [`docs/guide/operations.md`](../guide/operations.md#repairing-a-failed-release).
 
-**Maven Central is the least proven path.** Its Portal API calls (upload as `USER_MANAGED`, status, publish a validated deployment) are written from its documentation and have met only stand-ins; the bundle layout is checked offline against the documented requirements (the files, the checksums and signatures, the POM fields) and nothing more. The npm check after publishing installs and imports the packages' entry points only, which shows they load and not that they work. The image dry run and the post-publication check have never run on GitHub.
+**Maven Central is the least proven path.** Its Portal API calls (upload as `USER_MANAGED`, status, publish a validated deployment) are written from its documentation and have met only stand-ins; the bundle layout is checked offline against the documented requirements (the files, the checksums and signatures, the POM fields) and nothing more. This is accepted rather than fixed with more offline checks: Central's own validation runs early, before anything irreversible, which is the structural answer and better than re-implementing its rules, so the least proven path is nonetheless the safest ordered one. The npm check after publishing installs and imports the packages' entry points only, which shows they load and not that they work. The image dry run and the post-publication check have never run on GitHub.
 
 ## Build tools fetched at release time
 
@@ -45,7 +45,7 @@ The dry run cannot prove a registry's acceptance: names, namespaces, credentials
 | `hatchling` (the build backend) | MIT |
 | Gradle `maven-publish` and `signing` | Apache-2.0: core plugins bundled in the Gradle distribution, not downloaded; `signing` uses the BouncyCastle `bcpg` and `bcprov` jars of that distribution (MIT-style) |
 
-They bring their own dependencies, installed in a throwaway virtual environment. All are MIT, BSD, Apache-2.0 or ISC-style except three that are not on the permissive list of 0027 and are named here rather than passed over:
+They bring their own dependencies, installed in a throwaway virtual environment from `scripts/release/python-tools.lock`, which pins `build`, `twine`, `hatchling` and every dependency by hash (`pip --require-hashes --only-binary`, and the build runs without isolation so that `hatchling` comes from the lock too): OIDC removes the credential but would not stop a compromised build tool from altering the artefact PyPI then accepts, so the tools of the job that produces it are as pinned as its actions. `pip` itself is the one the Python of the runner bundles. All are MIT, BSD, Apache-2.0 or ISC-style except three that are not on the permissive list of 0027 and are named here rather than passed over:
 
 - `certifi` (through `requests`, through `twine`) and `pathspec` (through `hatchling`) are **MPL-2.0**, a file-level copyleft. They are used unmodified as installed, and nothing of them is distributed, so its source-offer terms are not engaged.
 - `docutils` (through `readme-renderer`, through `twine`) is declared public domain, BSD-2-Clause, the Python licence and GPL-3.0. The only GPL file in it is an Emacs editor file (`tools/editors/emacs/rst.el`) that is not in the installed package.

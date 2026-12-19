@@ -17,9 +17,10 @@ tools=$(mktemp -d)
 trap 'rm -rf "$tools"; rm -f "$root/sdks/python/LICENSE"' EXIT INT TERM
 cp "$root/LICENSE" "$root/sdks/python/LICENSE"
 python3 -m venv "$tools"
-"$tools/bin/python" -m pip install --quiet --disable-pip-version-check 'build>=1.2,<2' 'twine>=7,<8'
+"$tools/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: \
+    --requirement "$(dirname "$0")/python-tools.lock"
 rm -rf "$out"
 mkdir -p "$out"
-"$tools/bin/python" -m build --outdir "$out" "$root/sdks/python"
+"$tools/bin/python" -m build --no-isolation --outdir "$out" "$root/sdks/python"
 "$tools/bin/twine" check --strict "$out"/*
 python3 -I "$here/artefacts.py" python "$out" --version "$version" --names ostrel
