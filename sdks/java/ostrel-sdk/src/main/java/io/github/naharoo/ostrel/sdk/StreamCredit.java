@@ -8,10 +8,14 @@ package io.github.naharoo.ostrel.sdk;
 final class StreamCredit {
   private long items;
   private long bytes;
+  private long grantedItems;
+  private long grantedBytes;
 
   private StreamCredit(long items, long bytes) {
     this.items = items;
     this.bytes = bytes;
+    this.grantedItems = items;
+    this.grantedBytes = bytes;
   }
 
   /** A grant of {@code items}, an unsigned 32-bit number, and {@code bytes}, an unsigned 64-bit. */
@@ -23,6 +27,18 @@ final class StreamCredit {
   void add(int moreItems, long moreBytes) {
     items += Integer.toUnsignedLong(moreItems);
     bytes = saturatingSum(bytes, moreBytes);
+    grantedItems += Integer.toUnsignedLong(moreItems);
+    grantedBytes = saturatingSum(grantedBytes, moreBytes);
+  }
+
+  /** Every item the node granted, used or not. */
+  long grantedItems() {
+    return grantedItems;
+  }
+
+  /** Every byte the node granted, used or not, as an unsigned 64-bit number. */
+  long grantedBytes() {
+    return grantedBytes;
   }
 
   /**

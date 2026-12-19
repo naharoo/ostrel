@@ -97,7 +97,6 @@ final class StreamingCall {
   private final Condition changed = lock.newCondition();
   private final StreamCredit credit;
   private boolean ended;
-  private Granted granted;
   private final ReentrantLock sending = new ReentrantLock();
   private long nextSeq;
   private final AtomicBoolean senderClosed = new AtomicBoolean();
@@ -112,7 +111,6 @@ final class StreamingCall {
     this.pattern = pattern;
     this.windowBytes = call.upCreditBytes();
     this.credit = StreamCredit.of(call.upCredits(), call.upCreditBytes());
-    this.granted = new Granted(Integer.toUnsignedLong(call.upCredits()), call.upCreditBytes());
     opened.firstItemLength().ifPresent(credit::tryTake);
     this.nextSeq = opened.firstItemLength().isPresent() ? 2 : 1;
   }
@@ -132,7 +130,7 @@ final class StreamingCall {
   Granted granted() {
     lock.lock();
     try {
-      return granted;
+      return new Granted(credit.grantedItems(), credit.grantedBytes());
     } finally {
       lock.unlock();
     }
@@ -321,10 +319,6 @@ final class StreamingCall {
       lock.lock();
       try {
         credit.add(grant.credits().getItems(), grant.credits().getBytes());
-        this.granted =
-            new Granted(
-                this.granted.items() + Integer.toUnsignedLong(grant.credits().getItems()),
-                this.granted.bytes() + grant.credits().getBytes());
         changed.signalAll();
       } finally {
         lock.unlock();
