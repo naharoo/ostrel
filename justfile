@@ -155,7 +155,7 @@ ready: fmt-check lint arch test doc deny machete
 ready-java:
     cd sdks/java && ./gradlew --warning-mode=fail ready
 
-# The gate of the TypeScript SDK in sdks/ts (needs Node 22): prettier, eslint, tsc --strict, vitest with coverage
+# The gate of the TypeScript SDK in sdks/ts (needs Node 22.13 or later): prettier, eslint, tsc --strict, vitest with coverage
 # and the licences of what ships
 ready-ts:
     cd sdks/ts && npm ci --no-audit --no-fund && npm run ready
