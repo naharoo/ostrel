@@ -392,6 +392,7 @@ class Ostrel:
                 op, (attempt, following), (left, window), observer
             )
             if submitted is None:
+                written.yes = True
                 raise last_break or CallFailed.interrupted(Interruption.deadline_passed())
             answered, generation = submitted
             failures += 1

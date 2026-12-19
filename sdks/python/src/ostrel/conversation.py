@@ -237,7 +237,7 @@ class Conversation:
         try:
             await self._time.timeout(waits.DETACH_GRACE, DETACH_GRACE, self._until_closed())
         except Elapsed:
-            return
+            self._stream.cancel()
 
     async def _until_closed(self) -> None:
         try:
