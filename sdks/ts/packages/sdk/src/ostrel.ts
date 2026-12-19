@@ -16,6 +16,7 @@ import {
 import type { Op, OpShape, CallOptions, OpSpec } from './ops.js';
 import type { CallFailure, Result } from './result.js';
 import type { CallSnapshot } from './snapshot.js';
+import type { BidiStream, Branches, ClientStream, Collected, ServerStream } from './streams.js';
 import type { Gateway } from './wire/gateway.js';
 
 /**
@@ -239,31 +240,31 @@ export class Ostrel {
 
   branches<Req extends Message, Res extends Message, E>(
     ...call: readonly [op: Op<Req, Res, E, 'broadcast'>, request: Req, options?: CallOptions]
-  ): Promise<never> {
+  ): Promise<Branches<Res, E>> {
     return Promise.reject(new NotBuilt('a broadcast', call[0].spec.id));
   }
 
   collect<Req extends Message, Res extends Message, E>(
     ...call: readonly [op: Op<Req, Res, E, 'broadcast'>, request: Req, options?: CallOptions]
-  ): Promise<never> {
+  ): Promise<Collected<Res, E>> {
     return Promise.reject(new NotBuilt('a broadcast', call[0].spec.id));
   }
 
   requestStream<Req extends Message, Res extends Message, E>(
     ...call: readonly [op: Op<Req, Res, E, 'requestStream'>, request: Req, options?: CallOptions]
-  ): never {
+  ): ServerStream<Res, E> {
     throw new NotBuilt('a request stream', call[0].spec.id);
   }
 
   streamRequest<Req extends Message, Res extends Message, E>(
     ...call: readonly [op: Op<Req, Res, E, 'streamRequest'>, options?: CallOptions, first?: Req]
-  ): never {
+  ): ClientStream<Req, Res, E> {
     throw new NotBuilt('a client stream', call[0].spec.id);
   }
 
   channel<Req extends Message, Res extends Message, E>(
     ...call: readonly [op: Op<Req, Res, E, 'channel'>, options?: CallOptions, first?: Req]
-  ): never {
+  ): BidiStream<Req, Res, E> {
     throw new NotBuilt('a channel', call[0].spec.id);
   }
 

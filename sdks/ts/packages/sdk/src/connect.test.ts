@@ -1,21 +1,21 @@
 import { create, toBinary } from '@bufbuild/protobuf';
-import { afterEach, describe, expect, it } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BoundsError } from './bounds.js';
 import { connect } from './connect.js';
 import { ConfigError, Endpoint, ClientId, ClientSecret, type Environment } from './config.js';
 import { unaryOp } from './ops.js';
-import { SDK_NAME } from './index.js';
-import { SDK_VERSION } from './runtime.js';
+import { SDK_NAME, SDK_VERSION } from './runtime.js';
 import { bounded } from './testing/bounded.js';
+import { issueFor } from './testing/certificate.js';
 import { accepted, completed } from './testing/frames.js';
 import { ManualTime } from './testing/manual-time.js';
 import { ScriptedPeer } from './testing/scripted-peer.js';
 import { TokenError, type TokenSource } from './token.js';
-import {
-  CallStatusSchema,
-  GetCallRequestSchema,
-} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import { CallStatusSchema, GetCallRequestSchema } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -43,7 +43,10 @@ class Source implements TokenSource {
   }
 }
 
-function environment(vars: Record<string, string> = {}, files: Record<string, string> = {}): Environment {
+function environment(
+  vars: Record<string, string> = {},
+  files: Record<string, string> = {},
+): Environment {
   return {
     var: (key) => vars[key],
     fileExists: (path) => path in files,
@@ -84,11 +87,17 @@ describe('a client that is connected', () => {
     const source = new Source();
     const ostrel = await bounded(
       'the connection',
-      connect({}, {
-        environment: environment({ ...SECRET, OSTREL_ENDPOINT: `http://127.0.0.1:${String(node.port)}` }),
-        tokenSource: source,
-        time: new ManualTime().time(),
-      }),
+      connect(
+        {},
+        {
+          environment: environment({
+            ...SECRET,
+            OSTREL_ENDPOINT: `http://127.0.0.1:${String(node.port)}`,
+          }),
+          tokenSource: source,
+          time: new ManualTime().time(),
+        },
+      ),
     );
     const calling = ostrel.call(op, create(GetCallRequestSchema, { callId: 'x' }));
     const arrived = await bounded('the stream', node.nextStream());
@@ -97,7 +106,7 @@ describe('a client that is connected', () => {
     arrived.open();
     arrived.write(accepted());
     arrived.write(completed(toBinary(CallStatusSchema, create(CallStatusSchema, {}))));
-    expect(await bounded('the call', calling)).toMatchObject({ ok: false });
+    expect(await bounded('the call', calling)).toMatchObject({ ok: true, value: { callId: '' } });
   });
 
   it('is told before its first call whether the token endpoint takes its credentials', async () => {
@@ -108,7 +117,10 @@ describe('a client that is connected', () => {
       connect(
         {},
         {
-          environment: environment({ ...SECRET, OSTREL_ENDPOINT: `http://127.0.0.1:${String(node.port)}` }),
+          environment: environment({
+            ...SECRET,
+            OSTREL_ENDPOINT: `http://127.0.0.1:${String(node.port)}`,
+          }),
           tokenSource: source,
           time: new ManualTime().time(),
         },
@@ -132,6 +144,96 @@ describe('a client that is connected', () => {
   });
 });
 
+describe('a client connected over TLS', () => {
+  it('trusts the authority its file holds, and no other', async () => {
+    const issued = issueFor('127.0.0.1');
+    const node = await ScriptedPeer.start({ tls: issued });
+    cleanups.push(() => node.stop());
+    const ostrel = await connect(
+      {},
+      {
+        environment: environment(
+          {
+            ...SECRET,
+            OSTREL_ENDPOINT: `https://127.0.0.1:${String(node.port)}`,
+            OSTREL_TLS_CA_FILE: '/ca.pem',
+          },
+          { '/ca.pem': issued.certificate },
+        ),
+        tokenSource: new Source(),
+        time: new ManualTime().time(),
+      },
+    );
+    void ostrel.call(op, create(GetCallRequestSchema, {})).catch(() => undefined);
+    const arrived = await bounded('the stream', node.nextStream());
+    expect(arrived.headers.authorization).toBe('Bearer tok-a');
+  });
+});
+
+describe('a client connected over TLS with no authority of its own', () => {
+  it('trusts the system roots, which do not vouch for a certificate that vouches for itself, so nothing is sent', async () => {
+    const issued = issueFor('127.0.0.1');
+    const node = await ScriptedPeer.start({ tls: issued });
+    cleanups.push(() => node.stop());
+    const ostrel = await connect(
+      {},
+      {
+        environment: environment({
+          ...SECRET,
+          OSTREL_ENDPOINT: `https://127.0.0.1:${String(node.port)}`,
+        }),
+        tokenSource: new Source(),
+        time: new ManualTime().time(),
+      },
+    );
+    const outcome = await bounded('the call', ostrel.call(op, create(GetCallRequestSchema, {})));
+    expect(outcome).toMatchObject({ ok: false, failure: { code: 'UNAVAILABLE', executed: 'no' } });
+    expect(node.streamsReceived).toBe(0);
+  });
+});
+
+describe('a client connected from the process it runs in', () => {
+  it('reads its environment and asks the token endpoint over the network', async () => {
+    const node = await peer();
+    const forms: string[] = [];
+    const endpoint = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        forms.push(Buffer.concat(chunks).toString());
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ access_token: 'tok-net', expires_in: 300 }));
+      });
+    });
+    await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve));
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          endpoint.close(() => {
+            resolve();
+          });
+        }),
+    );
+    const tokens = `http://127.0.0.1:${String((endpoint.address() as AddressInfo).port)}`;
+    vi.stubEnv('OSTREL_ENDPOINT', `http://127.0.0.1:${String(node.port)}`);
+    vi.stubEnv('OSTREL_TOKEN_ENDPOINT', tokens);
+    for (const [key, value] of Object.entries(SECRET)) {
+      vi.stubEnv(key, value);
+    }
+    try {
+      const ostrel = await connect();
+      void ostrel.call(op, create(GetCallRequestSchema, {})).catch(() => undefined);
+      const arrived = await bounded('the stream', node.nextStream());
+      expect(arrived.headers.authorization).toBe('Bearer tok-net');
+      expect(forms).toEqual([
+        'grant_type=client_credentials&client_id=billing&client_secret=s3cr3t',
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('a client that cannot be configured', () => {
   it('is refused with no endpoint', async () => {
     await expect(connect({}, { environment: environment(SECRET) })).rejects.toThrow(
@@ -142,10 +244,34 @@ describe('a client that cannot be configured', () => {
   it('is refused with bounds that are nothing', async () => {
     await expect(
       connect(
-        { bounds: { connectMs: 0, attemptMs: 1, sessionOpenStartMs: 1, sessionOpenCapMs: 1, maxDecodingMessageBytes: 1 } },
+        {
+          bounds: {
+            connectMs: 0,
+            attemptMs: 1,
+            sessionOpenStartMs: 1,
+            sessionOpenCapMs: 1,
+            maxDecodingMessageBytes: 1,
+          },
+        },
         { environment: environment({ ...SECRET, OSTREL_ENDPOINT: 'http://127.0.0.1:1' }) },
       ),
     ).rejects.toThrow(BoundsError);
+  });
+
+  it('is refused where the certificate authority file is unreadable for no reason the system names', async () => {
+    const throwing: Environment = {
+      ...environment({
+        ...SECRET,
+        OSTREL_ENDPOINT: 'https://127.0.0.1:1',
+        OSTREL_TLS_CA_FILE: '/ca.pem',
+      }),
+      readFile: () => {
+        throw new Error('broken');
+      },
+    };
+    await expect(connect({}, { environment: throwing, tokenSource: new Source() })).rejects.toThrow(
+      new ConfigError('cannot read the certificate authority from `/ca.pem`: unreadable'),
+    );
   });
 
   it('is refused where the certificate authority file cannot be read', async () => {
@@ -161,6 +287,8 @@ describe('a client that cannot be configured', () => {
           tokenSource: new Source(),
         },
       ),
-    ).rejects.toThrow(new ConfigError('cannot read the certificate authority from `/no/ca.pem`: ENOENT'));
+    ).rejects.toThrow(
+      new ConfigError('cannot read the certificate authority from `/no/ca.pem`: ENOENT'),
+    );
   });
 });

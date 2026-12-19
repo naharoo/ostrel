@@ -1,3 +1,6 @@
+/** The name this SDK sends in the `ostrel-sdk` metadata of every rpc. */
+export const SDK_NAME = 'ostrel-ts';
+
 /** The version of this runtime, which a stub's required range is checked against. */
 export const SDK_VERSION = '0.1.0';
 
