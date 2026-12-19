@@ -206,7 +206,9 @@ release-dry-run:
     scripts/release/build-python.sh "$out/python"
     scripts/release/install-python.sh "$out/python"
 
-# The dry run of the image publication (run `just dist` first; needs Docker with buildx and QEMU for arm64): both
+# The dry run of the image publication (run `just dist` first; needs QEMU for arm64 and a buildx builder of the
+# docker-container driver, which the OCI exporter needs and the default `docker` driver is not; CI makes one with
+# docker/setup-buildx-action, and BUILDX_BUILDER names another by hand): both
 # architectures built into an OCI archive in target/release-dry-run/image, whose platforms, labels and user are
 # checked. Pushes nothing.
 release-dry-run-image:
