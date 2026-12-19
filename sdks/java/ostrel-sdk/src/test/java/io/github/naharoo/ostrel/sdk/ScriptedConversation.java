@@ -8,6 +8,8 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** A call stream a test writes the server frames of by hand. */
@@ -20,6 +22,7 @@ final class ScriptedConversation {
   private final List<InvokeClientFrame> written = new ArrayList<>();
   private final boolean closesOnDetach;
   private StreamEvent.End<InvokeServerFrame> end;
+  private CountDownLatch writesHeldUntil;
 
   /** A stream the node closes when the caller detaches, or one that stays open. */
   ScriptedConversation(boolean closesOnDetach) {
@@ -71,9 +74,54 @@ final class ScriptedConversation {
     return this;
   }
 
-  private synchronized void write(InvokeClientFrame frame) {
-    written.add(frame);
-    notifyAll();
+  private void write(InvokeClientFrame frame) {
+    CountDownLatch held;
+    synchronized (this) {
+      written.add(frame);
+      notifyAll();
+      held = writesHeldUntil;
+    }
+    if (held != null) {
+      try {
+        if (!held.await(Background.FAILURE_BOUND_SECONDS, TimeUnit.SECONDS)) {
+          throw new AssertionError("a held write was never released");
+        }
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError("interrupted", interrupted);
+      }
+    }
+  }
+
+  /**
+   * Makes every write block, after it is recorded, until the returned latch is counted down: a test
+   * holds a write open to see what another thread does meanwhile.
+   */
+  synchronized CountDownLatch holdWrites() {
+    writesHeldUntil = new CountDownLatch(1);
+    return writesHeldUntil;
+  }
+
+  /**
+   * Returns once every frame pushed was read and a reader waits for the next: whatever a reader
+   * does with a frame it has done by then.
+   */
+  synchronized void awaitReaderWaiting() {
+    long deadline =
+        System.nanoTime() + Duration.ofSeconds(Background.FAILURE_BOUND_SECONDS).toNanos();
+    while (!ready.isEmpty() || waiting.isEmpty()) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        throw new AssertionError(
+            "no reader waits for a frame: " + ready.size() + " frames are unread");
+      }
+      try {
+        wait(remaining / 1_000_000, (int) (remaining % 1_000_000));
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError("interrupted", interrupted);
+      }
+    }
   }
 
   /** What the caller wrote to the stream so far, in order. */
@@ -119,6 +167,7 @@ final class ScriptedConversation {
       next.complete(end);
     } else {
       waiting.add(next);
+      notifyAll();
     }
     return next;
   }
