@@ -65,6 +65,14 @@ path = "src/bin/responder.rs"
 name = "ostrel-e2e-kind-caller"
 path = "src/bin/kind_caller.rs"
 
+[[bin]]
+name = "ostrel-e2e-polyglot-caller"
+path = "src/bin/polyglot_caller.rs"
+
+[[bin]]
+name = "ostrel-e2e-polyglot-responder"
+path = "src/bin/polyglot_responder.rs"
+
 [[example]]
 name = "m1_demo"
 path = "../../examples/m1/demo.rs"

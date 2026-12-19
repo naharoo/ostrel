@@ -36,7 +36,7 @@ So the matrix shrinks in exactly one place, the register of gaps, and shrinking 
 
 ## Consequences
 
-The matrix cannot report success while running one cell: the pairs are the product, a pair that runs runs every exchange, and every cell that does not run says why in the output. The cost of a port is a row deleted and two executables; the cost of forgetting to delete the row is a failing matrix, which is the right way round.
+The matrix cannot report success while running one cell: the pairs are the product, a pair that runs runs every exchange, and every cell that does not run says why in the output. The cost of a port is a row deleted, two executables, and the two variables set in the end-to-end job of continuous integration so that the job finds them; the cost of forgetting to delete the row is a failing matrix, and the cost of deleting it without wiring the job is a failing matrix too, which is the right way round in both directions.
 
 The register of gaps is a second place where the state of the milestone is written down, beside `docs/milestones/M9.md`. It is kept short on purpose: one line per language, deleted by the package that lands the port.
 

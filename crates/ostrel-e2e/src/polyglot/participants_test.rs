@@ -55,26 +55,22 @@ async fn what_a_caller_printed_is_read_after_it_exited() {
         Path::new(SHELL),
         &script("printf 'branch matrix-a 8\\nbranch matrix-b 8\\nend\\n'"),
     )
-    .await;
+    .await
+    .expect("the fixture ran");
 
     assert_eq!(
-        read.map(|transcript| transcript.lines().to_vec()),
-        Ok(vec![
-            "branch matrix-a 8".to_owned(),
-            "branch matrix-b 8".to_owned(),
-            "end".to_owned()
-        ])
+        read.lines(),
+        vec!["branch matrix-a 8", "branch matrix-b 8", "end"]
     );
 }
 
 #[tokio::test]
 async fn a_caller_that_printed_nothing_is_read_as_an_empty_transcript() {
-    let read = transcript_of(Path::new(SHELL), &script("exit 0")).await;
+    let read = transcript_of(Path::new(SHELL), &script("exit 0"))
+        .await
+        .expect("the fixture ran");
 
-    assert_eq!(
-        read.map(|transcript| transcript.lines().to_vec()),
-        Ok(vec![])
-    );
+    assert!(read.lines().is_empty(), "{:?}", read.lines());
 }
 
 #[tokio::test]
@@ -83,12 +79,10 @@ async fn what_a_caller_printed_on_its_error_stream_is_no_part_of_its_transcript(
         Path::new(SHELL),
         &script("printf 'connecting\\n' >&2; printf 'digest 3\\n'"),
     )
-    .await;
+    .await
+    .expect("the fixture ran");
 
-    assert_eq!(
-        read.map(|transcript| transcript.lines().to_vec()),
-        Ok(vec!["digest 3".to_owned()])
-    );
+    assert_eq!(read.lines(), vec!["digest 3"]);
 }
 
 #[tokio::test]
@@ -99,7 +93,7 @@ async fn a_caller_that_failed_is_reported_with_what_it_said_on_both_streams() {
     )
     .await;
 
-    let Err(FixtureFailed::Ended { status, said }) = read else {
+    let Err(FixtureFailed::Ended { status, said, .. }) = read else {
         panic!("a caller that exits non-zero fails, got {read:?}");
     };
     assert_eq!(status.code(), Some(3));
