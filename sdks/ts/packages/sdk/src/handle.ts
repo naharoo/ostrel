@@ -1,6 +1,6 @@
 import { create } from '@bufbuild/protobuf';
 
-import { StreamEnded, type CallStream } from './wire/call-stream.js';
+import { StreamEnded, isStreamEnded, type CallStream } from './wire/call-stream.js';
 import { readFrame, type AcceptedCall, type ProgressReport } from './conversation.js';
 import { durationOfMs } from './duration.js';
 import {
@@ -11,13 +11,14 @@ import {
   type Completion,
 } from './outcome.js';
 import type { CallSnapshot } from './snapshot.js';
-import { Elapsed, waits } from './time.js';
+import { isElapsed, waits } from './time.js';
+import { must } from './must.js';
 import { isTransient } from './wire/grpc.js';
 import {
   AttachHeaderSchema,
   CancelRequestSchema,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
-import { RpcFailed, type Gateway, type Opened } from './wire/gateway.js';
+import { RpcFailed, isRpcFailed, type Gateway, type Opened } from './wire/gateway.js';
 
 const MAX_REASON_CHARACTERS = 256;
 
@@ -131,11 +132,9 @@ export class CallHandle {
         try {
           return await this.#follow(this.#open, onProgress);
         } catch (error) {
-          if (!(error instanceof StreamEnded)) {
-            throw error;
-          }
-          if ('violation' in error.ended) {
-            return failed(Interruption.protocol(error.ended.violation));
+          const { ended } = must(error, isStreamEnded);
+          if ('violation' in ended) {
+            return failed(Interruption.protocol(ended.violation));
           }
           this.#open = undefined;
         }
@@ -234,13 +233,10 @@ export class CallHandle {
       this.#open = { stream: opened.stream, accepted: false };
       return undefined;
     } catch (error) {
-      if (error instanceof Elapsed) {
+      if (isElapsed(error)) {
         return passed;
       }
-      if (!(error instanceof RpcFailed)) {
-        throw error;
-      }
-      const retry = retryOf(error);
+      const retry = retryOf(must(error, isRpcFailed));
       return retry.again ? undefined : failed(retry.interruption);
     }
   }

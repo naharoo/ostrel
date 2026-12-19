@@ -6,6 +6,7 @@ import { deferred } from '../deferred.js';
 import { bounded } from '../testing/bounded.js';
 import { ScriptedPeer } from '../testing/scripted-peer.js';
 import { FrameTap } from './frame-tap.js';
+import { encodeMessage } from './grpc.js';
 import {
   Connection,
   ConnectFailed,
@@ -46,7 +47,7 @@ async function openTo(peer: ScriptedPeer): Promise<Connection> {
 
 function send(connection: Connection): WireStream {
   const stream = connection.request(PATH, { 'ostrel-sdk': 'ostrel-ts/0.1.0' });
-  stream.write(Buffer.from('request'));
+  stream.write(encodeMessage(Uint8Array.from([1])));
   stream.end();
   return stream;
 }

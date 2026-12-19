@@ -28,6 +28,11 @@ export class StreamEnded extends Error {
   }
 }
 
+/** Whether the error says a call stream carries nothing more. */
+export function isStreamEnded(error: unknown): error is StreamEnded {
+  return error instanceof StreamEnded;
+}
+
 export interface CallStreamOptions {
   readonly time: Time;
   /** The largest message the stream decodes. */

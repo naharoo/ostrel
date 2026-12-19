@@ -1,6 +1,6 @@
 import { create } from '@bufbuild/protobuf';
 
-import { withTimeout, RpcFailed, type Gateway, type Opened } from './wire/gateway.js';
+import { withTimeout, isRpcFailed, type Gateway, type Opened } from './wire/gateway.js';
 import type { PreparedCall } from './call.js';
 import { readFrame } from './conversation.js';
 import { cancelCall, CallHandle, leftMs } from './handle.js';
@@ -13,8 +13,9 @@ import {
   type Completion,
 } from './outcome.js';
 import type { CallSnapshot } from './snapshot.js';
-import { Elapsed, waits } from './time.js';
-import { StreamEnded } from './wire/call-stream.js';
+import { isElapsed, waits } from './time.js';
+import { must } from './must.js';
+import { isStreamEnded } from './wire/call-stream.js';
 import {
   AttachHeaderSchema,
   GetCallRequestSchema,
@@ -111,10 +112,7 @@ export class Client {
     try {
       opened = await this.#gateway.attach(header, 'result', this.#gateway.bounds.attemptMs);
     } catch (error) {
-      if (error instanceof RpcFailed) {
-        return fail(error.onAttach());
-      }
-      throw error;
+      return fail(must(error, isRpcFailed).onAttach());
     }
     return this.#joined(opened, callId);
   }
@@ -138,10 +136,7 @@ export class Client {
     try {
       return ok(await this.#gateway.invoke(header, 'result'));
     } catch (error) {
-      if (error instanceof RpcFailed) {
-        return fail(error.beforeAccepted());
-      }
-      throw error;
+      return fail(must(error, isRpcFailed).beforeAccepted());
     }
   }
 
@@ -172,12 +167,10 @@ export class Client {
           return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('a branch result')));
       }
     } catch (error) {
-      if (error instanceof StreamEnded) {
-        return 'broken' in error.ended
-          ? fail(Interruption.beforeAccepted(error.ended.broken))
-          : fail(Interruption.protocol(error.ended.violation));
-      }
-      throw error;
+      const { ended } = must(error, isStreamEnded);
+      return 'broken' in ended
+        ? fail(Interruption.beforeAccepted(ended.broken))
+        : fail(Interruption.protocol(ended.violation));
     }
   }
 
@@ -195,10 +188,8 @@ export class Client {
           this.#open(header),
         );
       } catch (error) {
-        if (error instanceof Elapsed) {
-          return undefined;
-        }
-        throw error;
+        must(error, isElapsed);
+        return undefined;
       }
     }
     return opened.ok
@@ -243,10 +234,8 @@ export class Client {
                 this.#submitWithin(header, windowMs),
               );
       } catch (error) {
-        if (error instanceof Elapsed) {
-          return fail(Interruption.deadlinePassed());
-        }
-        throw error;
+        must(error, isElapsed);
+        return fail(Interruption.deadlinePassed());
       }
       if (submitted === undefined) {
         return lastBreak === undefined

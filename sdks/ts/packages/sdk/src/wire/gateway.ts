@@ -173,6 +173,11 @@ export class RpcFailed extends Error {
   }
 }
 
+/** Whether the error is the failure of an rpc. */
+export function isRpcFailed(error: unknown): error is RpcFailed {
+  return error instanceof RpcFailed;
+}
+
 /** The header with `timeoutMs` as its timeout. */
 export function withTimeout(header: CallHeader, timeoutMs: number): CallHeader {
   return create(CallHeaderSchema, { ...header, timeout: durationOfMs(timeoutMs) });

@@ -7,6 +7,7 @@ import { bounded } from '../testing/bounded.js';
 import { issueFor } from '../testing/certificate.js';
 import { ScriptedPeer } from '../testing/scripted-peer.js';
 import { Connection, ConnectFailed } from './connection.js';
+import { encodeMessage } from './grpc.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -38,7 +39,7 @@ describe('a connection over TLS', () => {
       connection.close();
     });
     const stream = connection.request('/p.S/M', {});
-    stream.write(Buffer.from('hello'));
+    stream.write(encodeMessage(Uint8Array.from([1])));
     const arrived = await bounded('the stream', peer.nextStream());
     await bounded('the body', arrived.requestRead);
     arrived.respond(Buffer.alloc(0));

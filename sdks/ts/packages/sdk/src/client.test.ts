@@ -2,6 +2,9 @@ import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
 import { Client } from './client.js';
+import { retryOf } from './handle.js';
+import { Interruption, ProtocolViolation } from './outcome.js';
+import { RpcFailed } from './wire/gateway.js';
 import { prepareCall, type CallDeps, type PreparedCall } from './call.js';
 import type { Completion } from './outcome.js';
 import { unaryOp, type CallOptions, type DeclaredErrors, type OpSpec } from './ops.js';
@@ -883,3 +886,79 @@ describe('a call that is attached to', () => {
 function statusOf(state: CallState): Uint8Array {
   return encodeOf(CallStatusSchema, { callId: CALL_ID, op: ID, state });
 }
+
+describe('what ends a call stream the caller follows', () => {
+  it('is a stream that carries a message that is no frame, which ends the start as a break', async () => {
+    const { client, peer } = await world();
+    const starting = client.start(call());
+    const arrived = await stream(peer);
+    arrived.open();
+    arrived.write(Uint8Array.from([0xff, 0xff, 0xff]));
+    expect(failureOf(await bounded('the start', starting))).toMatchObject({
+      code: 'UNAVAILABLE',
+      executed: 'unknown',
+    });
+  });
+
+  it('is a stream that carries a message that is no frame, which ends the wait as a break to attach again from', async () => {
+    const w = await world();
+    const starting = w.client.start(call());
+    const first = await accepting(w.peer);
+    const result = runningOf(await bounded('the start', starting)).result();
+    first.write(Uint8Array.from([0xff, 0xff, 0xff]));
+    await afterWaiting(w.manual, waits.reattachBackoff, 100);
+    const second = await accepting(w.peer);
+    second.write(completed(Uint8Array.from([5])));
+    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+  });
+
+  it('is a stream the keyed submission gave up on because the window closed while it opened, ending as the deadline where no break came before', async () => {
+    const { client, peer, manual } = await world();
+    const starting = client.start(keyed());
+    await stream(peer);
+    await bounded('the deadline to be asleep', manual.untilAsleep(waits.rpcAttempt, 1));
+    manual.advance(10_000);
+    await afterWaiting(manual, waits.resubmissionBackoff, 100);
+    await stream(peer);
+    await bounded('the window to be asleep', manual.untilDue(waits.resubmissionWindow, [60_000]));
+    manual.advance(60_000);
+    expect(failureOf(await bounded('the start', starting))).toMatchObject({
+      code: 'UNAVAILABLE',
+      executed: 'unknown',
+    });
+  });
+});
+
+describe('a call whose time is gone before anything is sent', () => {
+  it('ends as its deadline, nothing run, where its timeout is less than a microsecond', async () => {
+    const { client, peer } = await world();
+    expect(
+      failureOf(await bounded('the start', client.start(keyed({ timeoutMs: 0.0005 })))),
+    ).toMatchObject({
+      code: 'DEADLINE_EXCEEDED',
+      executed: 'unknown',
+    });
+    expect(peer.streamsReceived).toBe(0);
+  });
+
+  it('ends as its deadline, with no attach made, where the deadline it was accepted with had passed when its stream broke', async () => {
+    const w = await world();
+    const starting = w.client.start(call());
+    const first = await accepting(w.peer, accepted({ deadlineMs: w.manual.wallMs() }));
+    const result = runningOf(await bounded('the start', starting)).result();
+    first.finish(14);
+    expect(completionOf(await bounded('the result', result))).toMatchObject({
+      code: 'DEADLINE_EXCEEDED',
+    });
+    expect(w.peer.streamsReceived).toBe(1);
+  });
+});
+
+describe('what ends a re-attach', () => {
+  it('is, for a gateway that broke the call protocol, that violation', () => {
+    expect(retryOf(RpcFailed.violated(ProtocolViolation.emptyFrame()))).toEqual({
+      again: false,
+      interruption: Interruption.protocol(ProtocolViolation.emptyFrame()),
+    });
+  });
+});

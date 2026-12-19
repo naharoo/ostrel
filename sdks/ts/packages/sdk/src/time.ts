@@ -39,6 +39,11 @@ export class Elapsed extends Error {
 }
 
 /** What a replacement of the runtime's clock says. Moments are milliseconds counted from the start of the source. */
+/** Whether the error says a timer was given up on because its wait came first. */
+export function isElapsed(error: unknown): error is Elapsed {
+  return error instanceof Elapsed;
+}
+
 export interface TimeSource {
   now(): number;
   wallMs(): number;
