@@ -5,7 +5,7 @@
 //! the others. A string `"$name"` captures the value there, or requires the value it captured before. An object
 //! with the one key `$operator` is an operator: `$any`, `$absent`, `$uuid`, `$regex`, the relations `$eq`,
 //! `$ne`, `$lt`, `$le`, `$gt`, `$ge` (of numbers and durations, against a literal or a `"$name"`), `$one_of`,
-//! `$csv_set`, `$csv_superset`, `$exact`, `$each`, `$len` and `$utf8`. `"$$text"` is the literal `"$text"`.
+//! `$lacks`, `$csv_set`, `$csv_superset`, `$exact`, `$each`, `$len` and `$utf8`. `"$$text"` is the literal `"$text"`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -181,6 +181,7 @@ enum Node {
     Absent,
     Uuid,
     Regex(Regex),
+    Lacks(String),
     Relation(Relation, Operand),
     OneOf(Vec<Value>),
     CsvSet(Vec<String>),
@@ -319,6 +320,10 @@ fn compile_operator(operator: &str, operand: &Value, path: &str) -> Result<Node,
                     reason: error.to_string(),
                 })
         }
+        "$lacks" => operand
+            .as_str()
+            .map(|text| Node::Lacks(text.to_owned()))
+            .ok_or_else(|| bad_operand(path, operator, "a string")),
         "$one_of" => operand
             .as_array()
             .map(|values| Node::OneOf(values.clone()))
@@ -410,6 +415,7 @@ impl Matching<'_> {
             Node::Any | Node::Absent => Ok(()),
             Node::Uuid => Self::uuid(actual, path),
             Node::Regex(expression) => self.regex(expression, actual, path),
+            Node::Lacks(text) => Self::lacks(text, actual, path),
             Node::Relation(relation, operand) => self.relation(*relation, operand, actual, path),
             Node::OneOf(values) => {
                 if values.contains(actual) {
@@ -455,6 +461,7 @@ impl Matching<'_> {
             | Node::Absent
             | Node::Uuid
             | Node::Regex(_)
+            | Node::Lacks(_)
             | Node::Relation(..)
             | Node::OneOf(_)
             | Node::CsvSet(_)
@@ -539,6 +546,16 @@ impl Matching<'_> {
                 format!("expected a UUID, got {}", shown(actual)),
             ))
         }
+    }
+
+    fn lacks(text: &str, actual: &Value, path: &str) -> Result<(), Mismatch> {
+        if actual.as_str().is_some_and(|actual| !actual.contains(text)) {
+            return Ok(());
+        }
+        Err(mismatch(
+            path,
+            format!("expected a string without {text:?}, got {}", shown(actual)),
+        ))
     }
 
     fn regex(&mut self, expression: &Regex, actual: &Value, path: &str) -> Result<(), Mismatch> {

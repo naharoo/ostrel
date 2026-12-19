@@ -18,7 +18,7 @@ steps:
   - send: {to: ss, frame: {registered: {reg_ref: $ref, reg_id: r_01950000-0000-7000-8000-000000000001, lease_expires_at: '2030-01-01T00:00:30Z'}}}
   - expect: {from: ss, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000001, n: 2}}}
   - command: {cmd: ready, with: {serve: sv}, result: {ready: true}}
-  - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000001, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: gate:g}, client: {id: billing}}}}
+  - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000001, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: "gate:g"}, client: {id: billing}}}}
   - command: {cmd: reports, with: {count: 1}}
   - hangup: {connection: 1}
   - accept: {rpc: Session, as: s2, connection: 2}

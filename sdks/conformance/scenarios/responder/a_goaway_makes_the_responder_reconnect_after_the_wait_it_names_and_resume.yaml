@@ -19,7 +19,7 @@ steps:
   - expect: {from: ss, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000001, n: 2}}}
   - command: {cmd: ready, with: {serve: sv}, result: {ready: true}}
   - send: {to: ss, frame: {go_away: {reason: restart, reconnect_after: 2s}}}
-  - finish: {stream: ss}
+  - expect: {from: ss, end: reset}
   - command: {cmd: asleep, as: z_waiting, wait: false, with: {wait: sdk-reconnect-backoff, count: 1}}
   - label: waiting
     completes: {command: z_waiting}

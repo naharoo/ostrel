@@ -18,14 +18,14 @@ steps:
   - send: {to: ss, frame: {registered: {reg_ref: $ref, reg_id: r_01950000-0000-7000-8000-000000000001, lease_expires_at: '2030-01-01T00:00:30Z'}}}
   - expect: {from: ss, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000001, n: 2}}}
   - command: {cmd: ready, with: {serve: sv}, result: {ready: true}}
-  - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000001, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: gate:g}, client: {id: billing}}}}
+  - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000001, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: "gate:g"}, client: {id: billing}}}}
   - command: {cmd: release, with: {gate: g}}
-  - expect: {from: ss, frame: {result: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, payload: {$utf8: released:g}}}}
+  - expect: {from: ss, frame: {result: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, payload: {$utf8: "released:g"}}}}
   - hangup: {connection: 1}
   - accept: {rpc: Session, as: s2, connection: 2}
   - expect: {from: s2, frame: {hello: {resume: {$absent: true}}}}
   - send: {to: s2, frame: {welcome: {session_id: sess-2, node_id: n1, capabilities: [drain_ack, progress], lease_ttl: 3600s, heartbeat_interval: 5s, sdk_status: SUPPORTED}}}
   - expect: {from: s2, frame: {register: {reg_ref: $r2, group: g1, ops: [acme.orders.v1.Orders/Create], capacity: 2}}}
   - send: {to: s2, frame: {registered: {reg_ref: $r2, reg_id: r_01950000-0000-7000-8000-000000000002, lease_expires_at: '2030-01-01T00:00:30Z'}}}
-  - expect: {from: s2, frame: {result: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, payload: {$utf8: released:g}}}}
+  - expect: {from: s2, frame: {result: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, payload: {$utf8: "released:g"}}}}
   - expect: {from: s2, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000002, n: 1}}}

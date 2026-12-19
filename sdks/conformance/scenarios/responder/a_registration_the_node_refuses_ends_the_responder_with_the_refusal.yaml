@@ -16,5 +16,5 @@ steps:
   - send: {to: ss, frame: {welcome: {session_id: sess-1, node_id: n1, capabilities: [drain_ack, progress, resume], lease_ttl: 3600s, heartbeat_interval: 5s, sdk_status: SUPPORTED}}}
   - expect: {from: ss, frame: {register: {reg_ref: $ref}}}
   - send: {to: ss, frame: {register_failed: {reg_ref: $ref, reason: INCOMPATIBLE_CONTRACT, violations: [the contract differs]}}}
-  - finish: {stream: ss, status: INVALID_ARGUMENT}
+  - expect: {from: ss, end: reset}
   - command: {cmd: ready, with: {serve: sv}, error: {kind: serve}}

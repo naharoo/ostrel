@@ -193,6 +193,37 @@ fn regex_matches_a_string_somewhere_in_it_and_names_the_expression_otherwise() {
 }
 
 #[test]
+fn lacks_matches_a_string_that_does_not_contain_the_text_and_names_the_text_otherwise() {
+    let mut captures = Captures::new();
+    matched(
+        json!({"$lacks": "secret"}),
+        &json!("the handler failed"),
+        &mut captures,
+    );
+    matched(json!({"$lacks": "secret"}), &json!(""), &mut captures);
+    assert_eq!(
+        mismatch_of(
+            json!({"$lacks": "secret"}),
+            &json!("it knew the secret all along")
+        ),
+        "at `$`: expected a string without \"secret\", got \"it knew the secret all along\""
+    );
+    assert_eq!(
+        mismatch_of(json!({"$lacks": "secret"}), &json!(7)),
+        "at `$`: expected a string without \"secret\", got 7"
+    );
+}
+
+#[test]
+fn lacks_takes_a_string_and_nothing_else() {
+    let error = Pattern::parse(&json!({"a": {"$lacks": 3}})).unwrap_err();
+    assert!(
+        matches!(&error, PatternError::BadOperand { path, name, .. } if path == "a" && name == "$lacks"),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn a_regex_that_does_not_compile_is_refused_when_the_pattern_is_parsed() {
     let error = Pattern::parse(&json!({"a": {"$regex": "("}})).unwrap_err();
     assert!(

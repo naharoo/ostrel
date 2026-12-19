@@ -1,0 +1,24 @@
+name: an_invocation_that_names_a_registration_the_responder_does_not_hold_fails_that_attempt_only
+summary: "an unknown reg_id fails that attempt RESPONDER_FAILED and the Session goes on serving what the node sends next"
+covers: [reg_id, failure]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: serve, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
+  - accept: {rpc: Session, as: ss}
+  - expect: {from: ss, frame: {hello: {protocol: ostrel.gateway.v1}}}
+  - send: {to: ss, frame: {welcome: {session_id: sess-1, node_id: n1, capabilities: [drain_ack, progress, resume], lease_ttl: 3600s, heartbeat_interval: 5s, sdk_status: SUPPORTED}}}
+  - expect: {from: ss, frame: {register: {reg_ref: $ref, group: g1, ops: [acme.orders.v1.Orders/Create], capacity: 2}}}
+  - send: {to: ss, frame: {registered: {reg_ref: $ref, reg_id: r_01950000-0000-7000-8000-000000000001, lease_expires_at: '2030-01-01T00:00:30Z'}}}
+  - expect: {from: ss, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000001, n: 2}}}
+  - command: {cmd: ready, with: {serve: sv}, result: {ready: true}}
+  - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000002, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: "hello"}, client: {id: billing}}}}
+  - expect: {from: ss, frame: {result: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, failure: {detail_code: ''}}}}
+  - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000002, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000001, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: "hello"}, client: {id: billing}}}}
+  - expect: {from: ss, frame: {result: {ref: {call_id: c_01950000-0000-7000-8000-000000000002, attempt: 1}, payload: {$utf8: "hello"}}}}

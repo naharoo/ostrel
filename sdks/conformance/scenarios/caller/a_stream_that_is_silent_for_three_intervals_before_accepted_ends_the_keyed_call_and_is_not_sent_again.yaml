@@ -1,0 +1,24 @@
+name: a_stream_that_is_silent_for_three_intervals_before_accepted_ends_the_keyed_call_and_is_not_sent_again
+summary: "a keyed call whose stream the node answered with keepalives only is ended UNAVAILABLE with the execution unknown once three intervals of the default pass in silence, and is not submitted again"
+covers: [resubmission, silent_stream]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello, key: k-1, dedup: header, timeout_ms: 600000}}
+  - accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - send: {to: s1, frame: {keepalive: {}}}
+  - command: {cmd: asleep, as: z_silent, wait: false, with: {wait: sdk-keepalive-silence}}
+  - label: silent
+    completes: {command: z_silent}
+  - command: {cmd: advance, with: {ms: 90000}}
+  - expect: {from: s1, end: 'reset:CANCEL'}
+  - label: ended
+    completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: UNKNOWN}}}}
+  - expect_none: {after: ended, rpc: Invoke}

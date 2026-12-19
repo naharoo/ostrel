@@ -21,8 +21,8 @@ use ostrel_sdk::{
     ItemSender, ItemStream, MetadataName, ResponseWait, StatusRead, StreamEnded, UserToken,
 };
 use ostrel_sdk::{
-    Cancelled, Ctx, DeclaredReply, Handled, Handler, HandlerFuture, Handlers, RawIncoming,
-    RawSender, Ready,
+    Cancelled, Ctx, DeclaredReply, Handled, Handler, HandlerFuture, Handlers, IncomingError,
+    RawIncoming, RawSender, Ready,
 };
 use ostrel_sdk_conformance::manual_clock::ManualClock;
 use serde_json::{Value, json};
@@ -200,6 +200,16 @@ async fn scripted(observed: Arc<Observed>, ctx: Ctx, request: Vec<u8>) -> Handle
             Handled::Cancelled
         }
         (Some("cancelled_now"), _, _) => Handled::Cancelled,
+        (Some("reporting"), Some(percent), Some(name)) => {
+            ctx.progress(percent.parse().ok(), "working");
+            tokio::select! {
+                () = observed.passed(name) => Handled::Response(format!("released:{name}").into_bytes()),
+                cancelled = ctx.cancelled() => {
+                    stopped(&observed, &ctx, &cancelled);
+                    Handled::Cancelled
+                }
+            }
+        }
         (Some("app_error"), Some(type_name), payload) => Handled::Declared(
             DeclaredReply::new(type_name, payload.unwrap_or("").as_bytes().to_vec()).retryable(),
         ),
@@ -244,6 +254,13 @@ fn handlers_of(observed: &Arc<Observed>, ops: &[String]) -> Result<Handlers, Val
         .map_err(|error| failure("handlers", error))
 }
 
+fn incoming_failed(observed: &Observed, error: &IncomingError) {
+    observed.report(match error {
+        IncomingError::Stopped(cancelled) => json!({"incoming_stopped": why_stopped(cancelled)}),
+        other => json!({"incoming_failed": other.to_string()}),
+    });
+}
+
 fn streaming_out(
     observed: Arc<Observed>,
     ctx: Ctx,
@@ -272,7 +289,7 @@ fn streaming_in(observed: Arc<Observed>, ctx: Ctx, mut incoming: RawIncoming) ->
             match item {
                 Ok(item) => items.push(text(&item)),
                 Err(error) => {
-                    observed.report(json!({"incoming_failed": error.to_string()}));
+                    incoming_failed(&observed, &error);
                     return Handled::Cancelled;
                 }
             }
@@ -290,11 +307,13 @@ fn streaming_both(
 ) -> HandlerFuture {
     Box::pin(async move {
         observed.report(json!({"started": {"call_id": ctx.call_id().to_string()}}));
+        if let Err(error) = sender.send(b"hi".to_vec()).await {
+            observed.report(json!({"send_failed": error.to_string()}));
+            return Handled::Cancelled;
+        }
         while let Some(item) = incoming.next().await {
-            let Ok(item) = item else {
-                return Handled::Cancelled;
-            };
-            if sender.send(item).await.is_err() {
+            if let Err(error) = item {
+                incoming_failed(&observed, &error);
                 return Handled::Cancelled;
             }
         }
