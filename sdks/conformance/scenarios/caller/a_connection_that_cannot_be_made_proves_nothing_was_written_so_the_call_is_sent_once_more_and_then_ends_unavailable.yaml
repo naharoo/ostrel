@@ -1,0 +1,18 @@
+name: a_connection_that_cannot_be_made_proves_nothing_was_written_so_the_call_is_sent_once_more_and_then_ends_unavailable
+summary: "when no connection can be made the request is sent once more, and the call ends UNAVAILABLE after the second"
+covers: [resubmission, connection_refused]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - connections: refuse
+  - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello}}
+  - until: {refused: 2}
+  - label: gave_up
+    completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE}}}}
+  - expect_none: {after: gave_up, rpc: Invoke}

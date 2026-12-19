@@ -1,0 +1,27 @@
+name: a_channel_numbers_the_items_of_each_direction_from_one
+summary: "a channel sends its items from 1 and half-closes one past the last while the items it receives are granted back one by one"
+covers: [streams, half_close, credits]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: open_stream, as: o1, wait: false, with: {stream: ch, pattern: channel, op: acme.orders.v1.Feed/Chat, opening: true}}
+  - accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Feed/Chat}}}
+  - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s, up_credits: 4, up_credit_bytes: "100"}}}
+  - completes: {command: o1, result: {opened: {call_id: c_01950000-0000-7000-8000-000000000001}}}
+  - command: {cmd: send_item, with: {stream: ch, item: x}, result: {sent: true}}
+  - expect: {from: s1, frame: {item: {seq: "1", payload: {$utf8: x}}}}
+  - send: {to: s1, frame: {item: {seq: "1", payload: {$utf8: why}}}}
+  - command: {cmd: next_item, with: {stream: ch}, result: {item: why}}
+  - expect: {from: s1, frame: {credits: {items: 1, bytes: "3"}}}
+  - command: {cmd: close_sender, with: {stream: ch}, result: {closed: true}}
+  - expect: {from: s1, frame: {half_close: {seq: "2"}}}
+  - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}}}}
+  - finish: {stream: s1}
+  - command: {cmd: next_item, with: {stream: ch}, result: {ended: null}}

@@ -1,0 +1,26 @@
+name: a_request_stream_lists_only_streams_leaves_its_grant_to_the_policy_and_grants_credit_back_per_item_taken
+summary: "a request-stream lists only streams, leaves its initial grants at zero for the policy window, and grants one item and its bytes back when the consumer takes an item"
+covers: [streams, credits, capabilities_per_rpc]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: open_stream, as: o1, wait: false, with: {stream: w1, pattern: request_stream, op: acme.orders.v1.Feed/Watch, payload: go}}
+  - accept: {rpc: Invoke, as: s1, headers: {ostrel-capabilities: {$csv_set: [streams]}}}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Feed/Watch, initial_credits: 0, initial_credit_bytes: "0", payload: {$utf8: go}}}}
+  - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
+  - completes: {command: o1, result: {opened: {call_id: c_01950000-0000-7000-8000-000000000001}}}
+  - send: {to: s1, frame: {item: {seq: "1", payload: {$utf8: a}}}}
+  - send: {to: s1, frame: {item: {seq: "2", payload: {$utf8: bb}}}}
+  - command: {cmd: next_item, with: {stream: w1}, result: {item: a}}
+  - expect: {from: s1, frame: {credits: {items: 1, bytes: "1"}}}
+  - command: {cmd: next_item, with: {stream: w1}, result: {item: bb}}
+  - expect: {from: s1, frame: {credits: {items: 1, bytes: "2"}}}
+  - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}}}}
+  - finish: {stream: s1}
+  - command: {cmd: next_item, with: {stream: w1}, result: {ended: null}}
