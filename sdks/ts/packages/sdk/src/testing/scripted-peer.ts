@@ -1,6 +1,7 @@
 import http2 from 'node:http2';
 import type { AddressInfo } from 'node:net';
 
+import { MessageReader, encodeMessage } from '../wire/grpc.js';
 import type { Issued } from './certificate.js';
 
 const { constants } = http2;
@@ -9,16 +10,87 @@ const { constants } = http2;
 export class PeerStream {
   /** Resolves once the peer has read a byte of the request body. */
   readonly requestRead: Promise<void>;
+  /** Resolves once the peer has read the whole request body. */
+  readonly requestEnded: Promise<void>;
+  readonly headers: http2.IncomingHttpHeaders;
   readonly #raw: http2.ServerHttp2Stream;
+  readonly #arrived: Uint8Array[] = [];
+  readonly #asking: ((message: Uint8Array) => void)[] = [];
 
-  constructor(raw: http2.ServerHttp2Stream) {
+  constructor(raw: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders = {}) {
     this.#raw = raw;
+    this.headers = headers;
     raw.on('error', () => undefined);
+    const reader = new MessageReader(Number.MAX_SAFE_INTEGER);
+    let firstByte: () => void = () => undefined;
     this.requestRead = new Promise((resolve) => {
-      raw.once('data', () => {
+      firstByte = resolve;
+    });
+    this.requestEnded = new Promise((resolve) => {
+      raw.once('end', () => {
         resolve();
       });
     });
+    raw.on('data', (chunk: Buffer) => {
+      firstByte();
+      for (const message of reader.push(chunk)) {
+        const asking = this.#asking.shift();
+        if (asking === undefined) {
+          this.#arrived.push(message);
+        } else {
+          asking(message);
+        }
+      }
+    });
+  }
+
+  /** The next message of the request body that the test has not taken. */
+  nextRequest(): Promise<Uint8Array> {
+    const message = this.#arrived.shift();
+    if (message !== undefined) {
+      return Promise.resolve(message);
+    }
+    return new Promise((resolve) => {
+      this.#asking.push(resolve);
+    });
+  }
+
+  /** Answers the headers of a response whose messages and status follow. */
+  open(): void {
+    this.#raw.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+  }
+
+  write(message: Uint8Array): void {
+    this.#raw.write(encodeMessage(message));
+  }
+
+  /** Writes bytes as they are, without the framing of a message. */
+  writeRaw(bytes: Uint8Array): void {
+    this.#raw.write(bytes);
+  }
+
+  /** Ends the response of an opened stream with a gRPC status. */
+  finish(grpcStatus = 0, grpcMessage?: string): void {
+    this.#raw.once('wantTrailers', () => {
+      this.#raw.sendTrailers({
+        'grpc-status': String(grpcStatus),
+        ...(grpcMessage === undefined ? {} : { 'grpc-message': encodeURIComponent(grpcMessage) }),
+      });
+    });
+    this.#raw.end();
+  }
+
+  /** Answers a status and nothing else, as a gateway that refuses an rpc does. */
+  trailersOnly(grpcStatus: number, grpcMessage?: string): void {
+    this.#raw.respond(
+      {
+        ':status': 200,
+        'content-type': 'application/grpc',
+        'grpc-status': String(grpcStatus),
+        ...(grpcMessage === undefined ? {} : { 'grpc-message': encodeURIComponent(grpcMessage) }),
+      },
+      { endStream: true },
+    );
   }
 
   get id(): number {
@@ -62,8 +134,8 @@ export class ScriptedPeer {
       session.on('error', () => undefined);
       this.#sessions.push(session);
     });
-    server.on('stream', (raw) => {
-      const stream = new PeerStream(raw);
+    server.on('stream', (raw, headers) => {
+      const stream = new PeerStream(raw, headers);
       this.#received.push(stream);
       this.#waiting.shift()?.(stream);
     });
