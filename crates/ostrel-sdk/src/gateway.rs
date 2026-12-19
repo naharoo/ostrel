@@ -128,6 +128,9 @@ pub enum RpcFailed {
     /// connection up. Never a status a node wrote, whatever its words.
     #[error("no node answered within the bound of an attempt")]
     NoNodeAnswered,
+    /// An `Invoke` no sending of which reached a node: every one was proven never written.
+    #[error("no sending of the request reached a node: {message}")]
+    Unwritten { message: String },
     #[error("the caller has no access token: {0}")]
     NoToken(TokenError),
     #[error("the gateway broke the call protocol: {0}")]
@@ -146,6 +149,9 @@ impl RpcFailed {
             Self::NoNodeAnswered => Interruption::BeforeAccepted {
                 cause: StreamBroken::NoNodeAnswered,
             },
+            Self::Unwritten { message } => Interruption::BeforeAccepted {
+                cause: StreamBroken::NeverWritten { message },
+            },
             Self::Violated(violation) => Interruption::Protocol(violation),
         }
     }
@@ -157,9 +163,10 @@ impl RpcFailed {
     pub(crate) fn on_attach(self) -> Interruption {
         match self {
             Self::NoToken(cause) => Interruption::AttachUnauthenticated { cause },
-            other @ (Self::Refused { .. } | Self::NoNodeAnswered | Self::Violated(_)) => {
-                other.before_accepted()
-            }
+            other @ (Self::Refused { .. }
+            | Self::NoNodeAnswered
+            | Self::Unwritten { .. }
+            | Self::Violated(_)) => other.before_accepted(),
         }
     }
 }
@@ -234,21 +241,30 @@ impl Gateway {
         let first = self
             .invoke_bounded(header.clone(), following, Link::Shared, &mut renewed)
             .await;
-        match first {
+        let last = match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
                 match Self::with_time_left(
                     header,
                     self.time.now().saturating_duration_since(started),
                 ) {
-                    Some(header) => self
-                        .invoke_bounded(header, following, Link::Fresh, &mut renewed)
-                        .await
-                        .map_err(Attempt::failed),
-                    None => Err(refused(&status)),
+                    Some(header) => {
+                        self.invoke_bounded(header, following, Link::Fresh, &mut renewed)
+                            .await
+                    }
+                    None => Err(Attempt::Refused(status)),
                 }
             }
-            other => other.map_err(Attempt::failed),
-        }
+            other => other,
+        };
+        // A sending the node, or a proxy in front of it, answered `UNAUTHENTICATED` was read by something, so
+        // no later never-written sending makes the call one no node can have run.
+        last.map_err(|attempt| {
+            if renewed {
+                attempt.failed()
+            } else {
+                attempt.failed_sending()
+            }
+        })
     }
 
     /// [`Gateway::invoke_on`], given up when a node that accepted the connection has not answered within the
@@ -524,6 +540,17 @@ enum Attempt {
 const READ_ASKINGS: u32 = 3;
 
 impl Attempt {
+    /// [`Attempt::failed`] for the last sending of an `Invoke`, every earlier one of which was proven never
+    /// written: when this one was too, no node can have run the call.
+    fn failed_sending(self) -> RpcFailed {
+        match self {
+            Self::Refused(status) if proves_never_written(&status) => RpcFailed::Unwritten {
+                message: status.message().to_owned(),
+            },
+            other @ (Self::NoToken(_) | Self::Refused(_) | Self::Silent) => other.failed(),
+        }
+    }
+
     fn failed(self) -> RpcFailed {
         match self {
             Self::NoToken(cause) => RpcFailed::NoToken(cause),

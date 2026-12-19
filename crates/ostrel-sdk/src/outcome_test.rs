@@ -358,6 +358,18 @@ fn every_outcome_that_is_neither_a_response_nor_a_declared_error_is_a_failure() 
 }
 
 #[test]
+fn a_call_no_sending_of_which_reached_a_node_says_it_did_not_run() {
+    let failure = Failure::interrupted(Interruption::BeforeAccepted {
+        cause: StreamBroken::NeverWritten {
+            message: "the node could not be reached".to_owned(),
+        },
+    });
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::No);
+}
+
+#[test]
 fn a_stream_that_broke_before_the_call_was_accepted_never_says_the_call_did_not_run() {
     let failure = Failure::interrupted(Interruption::BeforeAccepted {
         cause: StreamBroken::Closed,

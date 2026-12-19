@@ -1,0 +1,10 @@
+name: token_by_federation_posts_the_assertion_the_platform_projected
+summary: "a federated client posts the assertion it reads from its file"
+covers: [token, federation]
+driver_env:
+  OSTREL_AUTH: federation
+steps:
+  - command: {cmd: connect, as: conn, wait: false, with: {assertion: platform-assertion, client_id: c1}}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer', client_assertion: platform-assertion}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}

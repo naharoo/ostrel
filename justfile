@@ -56,6 +56,18 @@ demo:
     cargo run --package ostrel-e2e --example m7_demo --locked
     cargo run --package ostrel-e2e --example m8_demo --locked
 
+# The protocol conformance scenarios of sdks/conformance played against the driver of one SDK, for example: just sdk-conformance rust
+sdk-conformance lang *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target="${CARGO_TARGET_DIR:-target}"
+    case "{{lang}}" in
+      rust) driver="$target/debug/ostrel-sdk-conformance-rust-driver" ;;
+      *) echo "there is no conformance driver for {{lang}} yet" >&2; exit 2 ;;
+    esac
+    cargo build --locked --package ostrel-sdk-conformance --bins
+    "$target/debug/ostrel-sdk-conformance" run --driver "$driver" --scenarios sdks/conformance/scenarios --junit "$target/sdk-conformance-{{lang}}.xml" {{args}}
+
 # API docs, rustdoc warnings denied
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
