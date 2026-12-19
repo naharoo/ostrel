@@ -945,7 +945,8 @@ fn a_publishing_job_outside_the_release_environment_is_reported() -> Result<(), 
 }
 
 #[test]
-fn a_stored_token_of_a_registry_with_trusted_publishing_is_reported() -> Result<(), Box<dyn Error>> {
+fn a_stored_token_of_a_registry_with_trusted_publishing_is_reported() -> Result<(), Box<dyn Error>>
+{
     for secret in ["CARGO_REGISTRY_TOKEN", "NPM_TOKEN"] {
         let yaml = GOOD.replace(
             "      - run: scripts/release/publish-npm.sh publish dir",
