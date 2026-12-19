@@ -1,5 +1,6 @@
 [versions]
 errorprone = "2.54.0"
+grpc = "1.86.0"
 googleJavaFormat = "2.0.0"
 jacoco = "0.8.16"
 junit = "6.1.3"
@@ -8,6 +9,11 @@ protobuf = "4.28.3"
 
 [libraries]
 errorprone-core = { module = "com.google.errorprone:error_prone_core", version.ref = "errorprone" }
+grpc-bom = { module = "io.grpc:grpc-bom", version.ref = "grpc" }
+grpc-netty = { module = "io.grpc:grpc-netty", version.ref = "grpc" }
+grpc-protobuf = { module = "io.grpc:grpc-protobuf", version.ref = "grpc" }
+grpc-stub = { module = "io.grpc:grpc-stub", version.ref = "grpc" }
+protoc-gen-grpc-java = { module = "io.grpc:protoc-gen-grpc-java", version.ref = "grpc" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 netty-bom = { module = "io.netty:netty-bom", version.ref = "netty" }
 protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }

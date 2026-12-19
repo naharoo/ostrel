@@ -33,6 +33,10 @@ val wireProtos = tasks.register<Sync>("wireProtos") {
 dependencies {
     api(libs.findLibrary("protobuf-java").get())
     implementation(platform(libs.findLibrary("netty-bom").get()))
+    implementation(platform(libs.findLibrary("grpc-bom").get()))
+    implementation(libs.findLibrary("grpc-netty").get())
+    implementation(libs.findLibrary("grpc-stub").get())
+    implementation(libs.findLibrary("grpc-protobuf").get())
     implementation("io.netty:netty-codec-http2")
     implementation("io.netty:netty-handler")
     implementation("io.netty:netty-transport")
@@ -55,9 +59,17 @@ protobuf {
     protoc {
         artifact = "com.google.protobuf:protoc:${libs.findVersion("protobuf").get().requiredVersion}"
     }
+    plugins {
+        create("grpc") {
+            artifact = "io.grpc:protoc-gen-grpc-java:${libs.findVersion("grpc").get().requiredVersion}"
+        }
+    }
     generateProtoTasks {
         all().configureEach {
             dependsOn(wireProtos)
+            plugins {
+                create("grpc")
+            }
         }
     }
 }
