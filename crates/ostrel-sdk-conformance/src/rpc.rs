@@ -29,23 +29,42 @@ impl Rpc {
 
     /// The rpc a request path names, if it is one of the Gateway's.
     pub fn from_path(path: &str) -> Option<Self> {
-        let _ = path;
-        None
+        match path.strip_prefix("/ostrel.gateway.v1.Gateway/")? {
+            "Invoke" => Some(Self::Invoke),
+            "Attach" => Some(Self::Attach),
+            "Cancel" => Some(Self::Cancel),
+            "GetCall" => Some(Self::GetCall),
+            "Session" => Some(Self::Session),
+            _ => None,
+        }
     }
 
     /// Whether the client may send many messages and the node many back.
     pub fn is_streaming(self) -> bool {
-        false
+        matches!(self, Self::Invoke | Self::Attach | Self::Session)
     }
 
     /// The protobuf type of each message the client sends, which the token request has none of.
     pub fn client_type(self) -> Option<&'static str> {
-        None
+        match self {
+            Self::Invoke => Some("ostrel.gateway.v1.InvokeClientFrame"),
+            Self::Attach => Some("ostrel.gateway.v1.AttachClientFrame"),
+            Self::Cancel => Some("ostrel.gateway.v1.CancelRequest"),
+            Self::GetCall => Some("ostrel.gateway.v1.GetCallRequest"),
+            Self::Session => Some("ostrel.gateway.v1.SessionClientFrame"),
+            Self::Token => None,
+        }
     }
 
     /// The protobuf type of each message the node answers with.
     pub fn server_type(self) -> Option<&'static str> {
-        None
+        match self {
+            Self::Invoke | Self::Attach => Some("ostrel.gateway.v1.InvokeServerFrame"),
+            Self::Cancel => Some("ostrel.gateway.v1.CancelResponse"),
+            Self::GetCall => Some("ostrel.gateway.v1.CallStatus"),
+            Self::Session => Some("ostrel.gateway.v1.SessionServerFrame"),
+            Self::Token => None,
+        }
     }
 }
 

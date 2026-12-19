@@ -20,9 +20,15 @@ fn a_decoder_returns_the_messages_of_one_chunk_in_order() {
 fn a_decoder_holds_a_message_that_arrives_in_pieces_until_it_is_whole() {
     let mut decoder = Decoder::default();
     let whole = frame(b"payload");
-    assert!(decoder.push(&whole[..3]).unwrap().is_empty());
+    assert_eq!(
+        decoder.push(&whole[..3]).unwrap(),
+        Vec::<bytes::Bytes>::new()
+    );
     assert!(!decoder.is_between_messages());
-    assert!(decoder.push(&whole[3..8]).unwrap().is_empty());
+    assert_eq!(
+        decoder.push(&whole[3..8]).unwrap(),
+        Vec::<bytes::Bytes>::new()
+    );
     assert_eq!(decoder.push(&whole[8..]).unwrap(), vec![&b"payload"[..]]);
     assert!(decoder.is_between_messages());
 }

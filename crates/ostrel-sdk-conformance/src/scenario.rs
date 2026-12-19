@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::pattern::Pattern;
 use crate::rpc::Rpc;
 
 /// A scenario that cannot be run, refused when it is loaded and never while it runs.
@@ -33,7 +34,9 @@ pub enum Problem {
     Duplicate { step: usize, name: String },
     #[error("step {step}: {reason}")]
     Misplaced { step: usize, reason: String },
-    #[error("step {step} reads an absence after `{after}`, which gave the opposite no chance: {reason}")]
+    #[error(
+        "step {step} reads an absence after `{after}`, which gave the opposite no chance: {reason}"
+    )]
     AbsenceWithoutOpportunity {
         step: usize,
         after: String,
@@ -228,15 +231,346 @@ pub struct Scenario {
     pub steps: Vec<Step>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    name: String,
+    summary: String,
+    #[serde(default)]
+    covers: Vec<String>,
+    #[serde(default)]
+    driver_env: BTreeMap<String, String>,
+    steps: Vec<Value>,
+}
+
 impl Scenario {
     /// Reads a scenario from its YAML and checks it, so that a mistake in the script is found before a driver
-    /// is started.
+    /// is started. `name` is the stem of the file, which the scenario must carry as its name.
     pub fn from_yaml(name: &str, yaml: &str) -> Result<Self, ScenarioError> {
-        let _ = (name, yaml);
-        Err(ScenarioError {
+        let failed = |problem| ScenarioError {
             scenario: name.to_owned(),
-            problem: Problem::Unreadable("not implemented".to_owned()),
+            problem,
+        };
+        let document: Value = serde_saphyr::from_str(yaml)
+            .map_err(|error| failed(Problem::Unreadable(error.to_string())))?;
+        let raw: Raw = serde_json::from_value(document)
+            .map_err(|error| failed(Problem::Unreadable(error.to_string())))?;
+        if raw.name != name || !is_scenario_name(&raw.name) {
+            return Err(failed(Problem::BadName(raw.name)));
+        }
+        let steps = raw
+            .steps
+            .into_iter()
+            .enumerate()
+            .map(|(index, step)| read_step(index + 1, step))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        Validation::default().check(&steps).map_err(failed)?;
+        Ok(Self {
+            name: raw.name,
+            summary: raw.summary,
+            covers: raw.covers,
+            driver_env: raw.driver_env,
+            steps,
         })
+    }
+}
+
+fn is_scenario_name(name: &str) -> bool {
+    name.starts_with(|first: char| first.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn read_step(number: usize, step: Value) -> Result<Step, Problem> {
+    let bad = |reason: String| Problem::BadStep {
+        step: number,
+        reason,
+    };
+    let Value::Object(mut fields) = step else {
+        return Err(bad("a step is a map".to_owned()));
+    };
+    let label = match fields.remove("label") {
+        None => None,
+        Some(Value::String(label)) => Some(label),
+        Some(other) => return Err(bad(format!("a label is a string, not {other}"))),
+    };
+    let mut actions = fields.into_iter();
+    let (Some((kind, body)), None) = (actions.next(), actions.next()) else {
+        return Err(bad("a step has one action and a label at most".to_owned()));
+    };
+    let action = serde_json::from_value(serde_json::json!({ kind.clone(): body }))
+        .map_err(|error| bad(format!("`{kind}`: {error}")))?;
+    Ok(Step { label, action })
+}
+
+/// What the steps before the one being checked introduced.
+#[derive(Default)]
+struct Validation {
+    exchanges: BTreeMap<String, Rpc>,
+    commands: BTreeMap<String, bool>,
+    labels: BTreeMap<String, bool>,
+}
+
+impl Validation {
+    fn check(mut self, steps: &[Step]) -> Result<(), Problem> {
+        for (index, step) in steps.iter().enumerate() {
+            let number = index + 1;
+            self.action(number, &step.action)?;
+            if let Some(label) = &step.label {
+                let shows_the_opposite = shows_what_arrived(&step.action);
+                if self
+                    .labels
+                    .insert(label.clone(), shows_the_opposite)
+                    .is_some()
+                {
+                    return Err(Problem::DuplicateLabel(label.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn exchange(&self, step: usize, name: &str) -> Result<Rpc, Problem> {
+        self.exchanges
+            .get(name)
+            .copied()
+            .ok_or_else(|| Problem::Unknown {
+                step,
+                name: name.to_owned(),
+            })
+    }
+
+    fn action(&mut self, step: usize, action: &Action) -> Result<(), Problem> {
+        match action {
+            Action::Command(command) => self.command(step, command),
+            Action::Completes(completes) => self.completes(step, completes),
+            Action::Accept(accept) => self.accept(step, accept),
+            Action::Expect(expect) => {
+                self.exchange(step, &expect.from)?;
+                Self::expectation(step, expect)
+            }
+            Action::Send(send) => {
+                if !self.exchange(step, &send.to)?.is_streaming() {
+                    return Err(misplaced(
+                        step,
+                        "only a streaming rpc takes a frame from the node",
+                    ));
+                }
+                Ok(())
+            }
+            Action::Reply(reply) => self.reply(step, reply),
+            Action::Finish(finish) => self.ending(step, &finish.stream),
+            Action::Reset(reset) => self.ending(step, &reset.stream),
+            Action::Until(until) => {
+                if until.connections.is_none() && until.refused.is_none() {
+                    return Err(misplaced(step, "an `until` names a condition"));
+                }
+                Ok(())
+            }
+            Action::ExpectNone(none) => self.absence(step, none),
+            Action::GoAway(_) | Action::Hangup(_) | Action::Connections(_) => Ok(()),
+        }
+    }
+
+    fn command(&mut self, step: usize, command: &Command) -> Result<(), Problem> {
+        if command.result.is_some() && command.error.is_some() {
+            return Err(misplaced(
+                step,
+                "a command ends in a result or an error, not both",
+            ));
+        }
+        if !command.wait && command.id.is_none() {
+            return Err(misplaced(
+                step,
+                "a command that is not waited for needs an `as`",
+            ));
+        }
+        if let Some(id) = &command.id
+            && self.commands.insert(id.clone(), command.wait).is_some()
+        {
+            return Err(Problem::Duplicate {
+                step,
+                name: id.clone(),
+            });
+        }
+        parse_patterns(step, [command.result.as_ref(), command.error.as_ref()])
+    }
+
+    fn completes(&self, step: usize, completes: &Completes) -> Result<(), Problem> {
+        match self.commands.get(&completes.command) {
+            None => {
+                return Err(Problem::Unknown {
+                    step,
+                    name: completes.command.clone(),
+                });
+            }
+            Some(true) => {
+                return Err(misplaced(
+                    step,
+                    "the command was waited for where it started",
+                ));
+            }
+            Some(false) => {}
+        }
+        if completes.result.is_some() && completes.error.is_some() {
+            return Err(misplaced(
+                step,
+                "a command ends in a result or an error, not both",
+            ));
+        }
+        parse_patterns(step, [completes.result.as_ref(), completes.error.as_ref()])
+    }
+
+    fn accept(&mut self, step: usize, accept: &Accept) -> Result<(), Problem> {
+        if self
+            .exchanges
+            .insert(accept.id.clone(), accept.rpc)
+            .is_some()
+        {
+            return Err(Problem::Duplicate {
+                step,
+                name: accept.id.clone(),
+            });
+        }
+        parse_patterns(
+            step,
+            [
+                accept.connection.as_ref(),
+                accept.headers.as_ref(),
+                accept.request.as_ref(),
+            ],
+        )
+    }
+
+    fn expectation(step: usize, expect: &Expect) -> Result<(), Problem> {
+        match (&expect.frame, &expect.end) {
+            (Some(frame), None) => parse_patterns(step, [Some(frame)]),
+            (None, Some(end)) => EndKind::parse(end).map(|_| ()).ok_or_else(|| {
+                misplaced(step, "an end is `half_close`, `reset` or `reset:<CODE>`")
+            }),
+            (Some(_), Some(_)) => Err(misplaced(
+                step,
+                "an `expect` names a frame or an end, not both",
+            )),
+            (None, None) => Err(misplaced(step, "an `expect` names a frame or an end")),
+        }
+    }
+
+    fn reply(&self, step: usize, reply: &Reply) -> Result<(), Problem> {
+        match self.exchange(step, &reply.to)? {
+            Rpc::Cancel | Rpc::GetCall => {
+                if reply.message.is_none() || reply.http_status.is_some() || reply.body.is_some() {
+                    return Err(misplaced(step, "the reply of a gateway rpc is a `message`"));
+                }
+                Ok(())
+            }
+            Rpc::Token => {
+                if reply.http_status.is_none() || reply.message.is_some() {
+                    return Err(misplaced(
+                        step,
+                        "the reply of a token request is an `http_status` and a `body`",
+                    ));
+                }
+                Ok(())
+            }
+            Rpc::Invoke | Rpc::Attach | Rpc::Session => Err(misplaced(
+                step,
+                "a streaming rpc is answered with `send` and `finish`, not `reply`",
+            )),
+        }
+    }
+
+    fn ending(&self, step: usize, stream: &str) -> Result<(), Problem> {
+        if self.exchange(step, stream)? == Rpc::Token {
+            return Err(misplaced(step, "a token request is answered with `reply`"));
+        }
+        Ok(())
+    }
+
+    fn absence(&self, step: usize, none: &ExpectNone) -> Result<(), Problem> {
+        let Some(shows) = self.labels.get(&none.after) else {
+            return Err(Problem::Unknown {
+                step,
+                name: none.after.clone(),
+            });
+        };
+        match (&none.rpc, &none.stream) {
+            (Some(_), None) => {}
+            (None, Some(stream)) => {
+                self.exchange(step, stream)?;
+            }
+            (Some(_), Some(_)) | (None, None) => {
+                return Err(misplaced(step, "an `expect_none` names an rpc or a stream"));
+            }
+        }
+        if *shows {
+            Ok(())
+        } else {
+            Err(Problem::AbsenceWithoutOpportunity {
+                step,
+                after: none.after.clone(),
+                reason: "only a step that waits for something the client does shows that the client had its chance"
+                    .to_owned(),
+            })
+        }
+    }
+}
+
+fn misplaced(step: usize, reason: &str) -> Problem {
+    Problem::Misplaced {
+        step,
+        reason: reason.to_owned(),
+    }
+}
+
+fn shows_what_arrived(action: &Action) -> bool {
+    match action {
+        Action::Command(command) => command.wait,
+        Action::Completes(_) | Action::Accept(_) | Action::Expect(_) | Action::Until(_) => true,
+        Action::Send(_)
+        | Action::Reply(_)
+        | Action::Finish(_)
+        | Action::Reset(_)
+        | Action::GoAway(_)
+        | Action::Hangup(_)
+        | Action::Connections(_)
+        | Action::ExpectNone(_) => false,
+    }
+}
+
+fn parse_patterns<'a>(
+    step: usize,
+    patterns: impl IntoIterator<Item = Option<&'a Value>>,
+) -> Result<(), Problem> {
+    for pattern in patterns.into_iter().flatten() {
+        Pattern::parse(pattern).map_err(|error| Problem::BadPattern {
+            step,
+            reason: error.to_string(),
+        })?;
+    }
+    Ok(())
+}
+
+/// How a stream the client sends on ends, as an `expect` names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndKind {
+    HalfClose,
+    Reset(Option<String>),
+}
+
+impl EndKind {
+    /// `half_close`, `reset` for a reset of any code, or `reset:<CODE>`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "half_close" => Some(Self::HalfClose),
+            "reset" => Some(Self::Reset(None)),
+            other => other
+                .strip_prefix("reset:")
+                .filter(|code| !code.is_empty())
+                .map(|code| Self::Reset(Some(code.to_owned()))),
+        }
     }
 }
 

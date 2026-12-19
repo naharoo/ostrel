@@ -2,6 +2,10 @@ use serde_json::{Value, json};
 
 use super::{Captures, Pattern, PatternError, SubstitutionError, substitute};
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the helpers take the json! literal a test writes inline"
+)]
 fn parsed(pattern: Value) -> Pattern {
     Pattern::parse(&pattern).unwrap()
 }
