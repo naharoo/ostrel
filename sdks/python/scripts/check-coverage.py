@@ -6,7 +6,7 @@ Reads the coverage.xml the test run wrote. Usage: scripts/check-coverage.py [cov
 from __future__ import annotations
 
 import sys
-import xml.etree.ElementTree as ET  # noqa: S405
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 THRESHOLD = 1.0

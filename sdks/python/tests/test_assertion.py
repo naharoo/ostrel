@@ -163,3 +163,19 @@ def test_a_key_prints_nothing_of_itself_and_is_equal_to_the_key_of_the_same_jwk(
     assert key != key.with_key_id("other")
     assert key != PrivateKey.from_jwk(as_text(ed25519_key()[0]))
     assert key != object()
+
+
+def test_a_seed_or_a_scalar_that_cannot_be_a_private_key_is_refused() -> None:
+    ed, _ed_key = ed25519_key()
+    with pytest.raises(KeyRejectedError):
+        PrivateKey.from_jwk(as_text(ed, d=b64(b"short")))
+    p256, _p256_key = p256_key()
+    with pytest.raises(KeyRejectedError):
+        PrivateKey.from_jwk(as_text(p256, d=b64(bytes(32))))
+
+
+def test_keys_of_one_jwk_hash_alike() -> None:
+    ed, _ed_key = ed25519_key()
+    text = as_text(ed)
+    assert hash(PrivateKey.from_jwk(text)) == hash(PrivateKey.from_jwk(text))
+    assert len({PrivateKey.from_jwk(text), PrivateKey.from_jwk(text)}) == 1

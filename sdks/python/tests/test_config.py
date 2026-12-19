@@ -450,3 +450,31 @@ def test_bounds_that_cannot_hold_are_refused_when_the_configuration_is_resolved(
     with pytest.raises(InvalidBoundsError) as raised:
         resolve(with_a_secret(), Settings(bounds=Bounds(attempt=0.0)))
     assert "attempt" in str(raised.value)
+
+
+def test_an_endpoint_a_client_id_and_a_secret_print_as_what_they_are() -> None:
+    assert str(Endpoint.parse(ENDPOINT)) == ENDPOINT + "/"
+    assert str(ClientId.parse("billing")) == "billing"
+
+
+def test_a_secret_is_equal_to_the_secret_of_the_same_text_and_to_nothing_else() -> None:
+    assert ClientSecret("a") == ClientSecret("a")
+    assert ClientSecret("a") != ClientSecret("b")
+    assert ClientSecret("a") != "a"
+    assert len({ClientSecret("a"), ClientSecret("a")}) == 1
+
+
+def test_a_process_whose_environment_names_no_endpoint_configures_no_client() -> None:
+    with pytest.raises(EndpointMissingError):
+        Config.from_env()
+
+
+def test_an_assertion_file_given_in_code_wins_over_the_environment() -> None:
+    environment = FakeEnvironment().with_variable("OSTREL_ENDPOINT", ENDPOINT)
+    environment.with_variable("OSTREL_CLIENT_ASSERTION_FILE", "/run/env").with_file(
+        "/run/code", "a"
+    )
+    credentials = resolve(
+        environment, Settings(client_assertion_file=Path("/run/code"))
+    ).credentials
+    assert credentials == FederationCredentials(Path("/run/code"), None)
