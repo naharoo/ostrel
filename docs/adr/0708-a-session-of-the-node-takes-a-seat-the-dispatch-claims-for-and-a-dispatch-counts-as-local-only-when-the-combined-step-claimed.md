@@ -1,6 +1,6 @@
 # 0708. A Session of the node takes a seat the dispatch claims for, and a dispatch counts as local only when the combined step claimed
 
-- Status: Accepted
+- Status: Accepted. Amended by [0827](0827-a-seat-claims-only-with-a-credit-it-took-from-its-registration-and-a-claim-in-flight-holds-the-credits-it-asked-for.md)
 - Date: 2026-12-18
 
 ## Context
