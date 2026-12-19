@@ -414,6 +414,7 @@ impl Client {
                     .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
             };
             let Some((answered, connection)) = submitted else {
+                *may_have_been_written = true;
                 return Err(last_break
                     .take()
                     .unwrap_or_else(|| Failure::interrupted(Interruption::DeadlinePassed)));

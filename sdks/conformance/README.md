@@ -24,6 +24,7 @@ The runner exits 0 when every scenario passed, 1 when one failed, 2 when nothing
 
 - The Rust responder never writes a `SessionHalfClose` (the protocol allows it and nothing needs it). Every
   scenario reads each frame the responder writes, so one written would fail them: a port must write none either.
+- That a call whose connection could not be made is sent again on a new connection cannot be proven from the node's side: a closed listener shows nothing, and a node that accepts and drops a connection cannot make a client's classification of it deterministic (a correct Rust SDK failed such a scenario 3 runs in 20). Each port proves it with its own unit tests, as the Rust SDK does in `transport_test`; the REFUSED_STREAM resend is proven here, where the node sees each stream.
 - The Rust driver builds calls with the SDK's raw `Call` and says what generated stubs would mark with `dedup`
   (`vocabulary.md`). What code generation puts on a call, the resubmittable marking, the descriptor hash and the
   request type name, is therefore not proven here, and each port's own generated-stub tests have to.
@@ -59,7 +60,8 @@ introduced, a pattern that does not compile or a step in the wrong place fails t
 | `reset: {stream, code}` | `RST_STREAM` with an HTTP/2 error code by name. |
 | `go_away: {connection, graceful?, code?}` | `GOAWAY`: graceful by default; with `code` it is abrupt with that code. |
 | `hangup: {connection}` | Drops the connection without a word. |
-| `connections: accept \| refuse` | Whether the node takes the connections it is offered. |
+| `connections: accept \| refuse \| refuse_once \| closed` | Whether the node takes the connections it is offered: `refuse` takes each TCP connection and drops it, `refuse_once` does that to the next one only, `closed` stops listening for good (the operating system refuses). No shipped scenario uses `refuse_once`: whether a client that was dropped mid-handshake counts its request as never written is the client's own call and races the drop, so a scenario on it would fail a correct port some runs (see "What the reference does not show"). |
+| `counted: {connections?, refused?, exchanges?}` | Patterns matched against the counts the node has at that moment. |
 | `until: {connections?, refused?, exchanges?}` | Waits until the node has counted at least that many. |
 | `expect_none: {after, rpc \| stream}` | An absence: no rpc of that kind is waiting unaccepted, or nothing is unread on that stream. |
 
@@ -170,7 +172,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_generated_key_is_the_same_on_every_submission`: a key the SDK generates for a call that needs one is made once and reused on each submission
 - `a_key_the_caller_names_on_an_op_that_requires_a_key_is_kept_and_the_call_is_submitted_again_with_it`: on an op that requires a key in the header, a key the caller names is sent as it is and the call is submitted again with it after a break before Accepted
 - `a_goaway_proves_nothing_so_an_unkeyed_call_is_not_sent_again`: a GOAWAY that ends the connection does not prove the request was not read: an unkeyed call ends UNAVAILABLE, executed UNKNOWN
-- `a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing`: when every connection the node is offered is dropped the call ends UNAVAILABLE and no frame of it reaches the node
+- `a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing`: when every connection the node is offered is dropped the call ends UNAVAILABLE, no frame of it reaches the node, and it was sent at most twice
 - `a_node_that_is_not_listening_ends_the_call_unavailable_with_nothing_executed`: a connection the operating system refuses ends the call UNAVAILABLE without ever telling the caller it ran, and the node, which was never reached, counted nothing
 - `a_re_attach_names_no_user_whatever_the_call_was_made_on_behalf_of`: a call made on behalf of a user that is re-attached after a break sends an Attach whose header names no user: the client that created the call may always attach
 - `a_refused_stream_is_sent_again_on_a_connection_of_its_own_whatever_the_call`: a stream the node refuses REFUSED_STREAM proves the request was never read, so any call is sent once more on a new connection

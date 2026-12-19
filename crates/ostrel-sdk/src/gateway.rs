@@ -241,21 +241,30 @@ impl Gateway {
         let first = self
             .invoke_bounded(header.clone(), following, Link::Shared, &mut renewed)
             .await;
-        match first {
+        let last = match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
                 match Self::with_time_left(
                     header,
                     self.time.now().saturating_duration_since(started),
                 ) {
-                    Some(header) => self
-                        .invoke_bounded(header, following, Link::Fresh, &mut renewed)
-                        .await
-                        .map_err(Attempt::failed_sending),
-                    None => Err(Attempt::Refused(status).failed_sending()),
+                    Some(header) => {
+                        self.invoke_bounded(header, following, Link::Fresh, &mut renewed)
+                            .await
+                    }
+                    None => Err(Attempt::Refused(status)),
                 }
             }
-            other => other.map_err(Attempt::failed_sending),
-        }
+            other => other,
+        };
+        // A sending the node, or a proxy in front of it, answered `UNAUTHENTICATED` was read by something, so
+        // no later never-written sending makes the call one no node can have run.
+        last.map_err(|attempt| {
+            if renewed {
+                attempt.failed()
+            } else {
+                attempt.failed_sending()
+            }
+        })
     }
 
     /// [`Gateway::invoke_on`], given up when a node that accepted the connection has not answered within the
