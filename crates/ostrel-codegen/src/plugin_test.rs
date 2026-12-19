@@ -185,6 +185,59 @@ service Orders {
 }
 
 #[test]
+fn a_typescript_request_is_answered_with_the_module_of_its_contract() {
+    let response = response_to(&request_with("lang=ts"));
+
+    assert_eq!(response.error, None);
+    let names: Vec<&str> = response.file.iter().map(File::name).collect();
+    assert_eq!(names, ["acme/orders/v1/orders_ostrel.ts"]);
+    assert!(
+        response.file[0]
+            .content()
+            .contains("export class OrdersClient {"),
+        "{}",
+        response.file[0].content()
+    );
+}
+
+#[test]
+fn a_typescript_request_with_an_import_extension_that_is_none_is_refused_in_the_response() {
+    let response = response_to(&request_with("lang=ts,ts_import_extension=.mjs"));
+
+    assert_eq!(
+        response.error,
+        Some("the parameter `ts_import_extension` is `.mjs`; expected `.js` or `none`".to_owned())
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
+fn a_contract_the_plugin_cannot_write_in_typescript_is_reported_in_the_response() {
+    let response = response_to(&encoded_request_of(
+        &[ORDERS_FILE],
+        "lang=ts",
+        &orders_descriptor_set(
+            r"
+message M {}
+service Orders {
+  rpc Then(M) returns (M);
+}
+",
+        ),
+    ));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "`acme.orders.v1.Orders/Then` generates the TypeScript item `then`, which every stub \
+             of this plugin already uses"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
 fn a_request_that_does_not_decode_is_no_response_at_all() {
     let error = respond(b"\xff\xff\xff\xff").expect_err("the request does not decode");
 

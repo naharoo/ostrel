@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ostrel_codegen::contract::Contract;
-use ostrel_codegen::java;
-use ostrel_codegen::parameters::{JavaStubParameters, RustStubParameters};
+use ostrel_codegen::parameters::{JavaStubParameters, RustStubParameters, TsStubParameters};
+use ostrel_codegen::{java, ts};
 use ostrel_codegen::request::Request;
 use ostrel_codegen::rust::{GeneratedFile, generate};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -17,6 +17,8 @@ const PARAMETER: &str = "lang=rust,rust_messages_path=crate::pb";
 const GOLDEN_STUB: &str = "tests/golden/acme.orders.v1.ostrel.rs";
 const JAVA_PARAMETER: &str = "lang=java,java_package=io.acme.orders";
 const JAVA_GOLDEN_DIRECTORY: &str = "tests/golden/java";
+const TS_PARAMETER: &str = "lang=ts";
+const TS_GOLDEN_DIRECTORY: &str = "tests/golden/ts";
 const UPDATE: &str = "OSTREL_UPDATE_GOLDEN";
 
 #[test]
@@ -120,9 +122,16 @@ fn assert_same_source(generated: &str, expected: &str, golden: &str) {
 #[test]
 fn the_example_contract_generates_the_golden_java_stubs() {
     let files = example_java_files().expect("the example contract generates");
-    let directory = crate_path(JAVA_GOLDEN_DIRECTORY);
+
+    assert_golden_directory(&files, JAVA_GOLDEN_DIRECTORY);
+}
+
+/// Every generated file equals the golden of its name under `relative`, and the golden directory holds no
+/// other file; `OSTREL_UPDATE_GOLDEN=1` rewrites the directory from the generator.
+fn assert_golden_directory(files: &[GeneratedFile], relative: &str) {
+    let directory = crate_path(relative);
     if std::env::var_os(UPDATE).is_some() {
-        for file in &files {
+        for file in files {
             let path = directory.join(file.name());
             fs::create_dir_all(path.parent().expect("a golden has a directory"))
                 .expect("the golden directory is creatable");
@@ -130,19 +139,17 @@ fn the_example_contract_generates_the_golden_java_stubs() {
         }
     }
 
-    for file in &files {
+    for file in files {
         let golden = directory.join(file.name());
         let expected = fs::read_to_string(&golden)
             .unwrap_or_else(|error| panic!("{} is unreadable: {error}", golden.display()));
         assert_same_source(file.content(), &expected, file.name());
     }
+    let mut names: Vec<String> = files.iter().map(|file| file.name().to_owned()).collect();
+    names.sort();
     assert_eq!(
         golden_names(&directory).expect("the golden directory is readable"),
-        {
-            let mut names: Vec<String> = files.iter().map(|file| file.name().to_owned()).collect();
-            names.sort();
-            names
-        },
+        names,
         "the golden directory holds a file the generator no longer writes"
     );
 }
@@ -170,4 +177,17 @@ fn golden_names(directory: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     }
     names.sort();
     Ok(names)
+}
+
+#[test]
+fn the_example_contract_generates_the_golden_typescript_stub() {
+    let files = example_typescript_files().expect("the example contract generates");
+
+    assert_golden_directory(&files, TS_GOLDEN_DIRECTORY);
+}
+
+fn example_typescript_files() -> Result<Vec<GeneratedFile>, Box<dyn Error>> {
+    let parameters: TsStubParameters = TS_PARAMETER.parse()?;
+    let contract = Contract::of_request(&example_request_with(TS_PARAMETER)?)?;
+    Ok(ts::generate(&contract, &parameters)?)
 }
