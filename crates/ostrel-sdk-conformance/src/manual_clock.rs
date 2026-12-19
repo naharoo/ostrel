@@ -2,9 +2,14 @@
 //! are asleep, and counts, per timer name, the waits that began and ended.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, SystemTime};
 
-use ostrel_sdk::Time;
+use ostrel_sdk::{Moment, Sleep, Time, TimeSource, Wait};
+use tokio::sync::Notify;
 
 /// What a clock counts about its timers, by timer name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -14,53 +19,200 @@ pub struct Waits {
     pub ended: BTreeMap<String, u64>,
 }
 
+struct Sleeper {
+    id: u64,
+    until: Moment,
+    wait: Wait,
+    waker: Waker,
+}
+
+#[derive(Default)]
+struct State {
+    elapsed: Duration,
+    next_id: u64,
+    asleep: Vec<Sleeper>,
+    began: BTreeMap<String, u64>,
+    ended: BTreeMap<String, u64>,
+    began_since_advance: BTreeMap<String, u64>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Notify,
+    started_at: SystemTime,
+}
+
 /// A manual clock.
-#[derive(Clone, Default)]
-pub struct ManualClock {}
+#[derive(Clone)]
+pub struct ManualClock {
+    shared: Arc<Shared>,
+}
+
+impl Default for ManualClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn count(counts: &mut BTreeMap<String, u64>, wait: Wait) {
+    *counts.entry(wait.as_str().to_owned()).or_default() += 1;
+}
 
 impl ManualClock {
     pub fn new() -> Self {
-        Self {}
+        Self {
+            shared: Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                changed: Notify::new(),
+                started_at: SystemTime::now(),
+            }),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The handle an SDK reads this clock through.
     pub fn time(&self) -> Time {
-        Time::runtime()
+        Time::new(self.clone())
     }
 
     /// The time the clock has been advanced by in all.
     pub fn elapsed(&self) -> Duration {
-        Duration::ZERO
+        self.state().elapsed
     }
 
     /// Moves the clock ahead by `by` and wakes every timer it reaches.
     pub fn advance(&self, by: Duration) {
-        let _ = by;
+        let due: Vec<Waker> = {
+            let mut state = self.state();
+            state.elapsed = state.elapsed.saturating_add(by);
+            state.began_since_advance.clear();
+            let now = Moment::after_start(state.elapsed);
+            let (reached, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.asleep)
+                .into_iter()
+                .partition(|sleeper| sleeper.until <= now);
+            state.asleep = later;
+            reached.into_iter().map(|sleeper| sleeper.waker).collect()
+        };
+        self.shared.changed.notify_waiters();
+        due.into_iter().for_each(Waker::wake);
     }
 
     pub fn waits(&self) -> Waits {
-        Waits::default()
+        let state = self.state();
+        let mut asleep = BTreeMap::new();
+        for sleeper in &state.asleep {
+            count(&mut asleep, sleeper.wait);
+        }
+        Waits {
+            asleep,
+            began: state.began.clone(),
+            ended: state.ended.clone(),
+        }
+    }
+
+    fn is_settled(&self, wait: &str, wanted: u64) -> bool {
+        let state = self.state();
+        let asleep = state
+            .asleep
+            .iter()
+            .filter(|sleeper| sleeper.wait.as_str() == wait)
+            .count();
+        let asleep = u64::try_from(asleep).unwrap_or(u64::MAX);
+        let began = state.began_since_advance.get(wait).copied().unwrap_or(0);
+        asleep >= wanted || (began >= wanted && asleep == 0)
     }
 
     /// Completes once at least `count` timers named `wait` are asleep, or `count` began since the last advance and
     /// none is asleep, which is what a wait of no time looks like.
     pub async fn settled(&self, wait: &str, count: u64) {
-        let _ = (wait, count);
+        loop {
+            let changed = self.shared.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.is_settled(wait, count) {
+                return;
+            }
+            changed.await;
+        }
     }
 }
 
-impl ostrel_sdk::TimeSource for ManualClock {
-    fn now(&self) -> ostrel_sdk::Moment {
-        ostrel_sdk::Moment::START
+impl TimeSource for ManualClock {
+    fn now(&self) -> Moment {
+        Moment::after_start(self.elapsed())
     }
 
-    fn wall(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn wall(&self) -> SystemTime {
+        self.shared.started_at + self.elapsed()
     }
 
-    fn sleep_until(&self, wait: ostrel_sdk::Wait, until: ostrel_sdk::Moment) -> ostrel_sdk::Sleep {
-        let _ = (wait, until);
-        Box::pin(async {})
+    fn sleep_until(&self, wait: Wait, until: Moment) -> Sleep {
+        Box::pin(Sleeping {
+            clock: self.clone(),
+            until,
+            wait,
+            id: None,
+            begun: false,
+        })
+    }
+}
+
+struct Sleeping {
+    clock: ManualClock,
+    until: Moment,
+    wait: Wait,
+    id: Option<u64>,
+    begun: bool,
+}
+
+impl Future for Sleeping {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let mut state = self.clock.state();
+        if !self.begun {
+            count(&mut state.began, self.wait);
+            count(&mut state.began_since_advance, self.wait);
+        }
+        if let Some(id) = self.id {
+            state.asleep.retain(|sleeper| sleeper.id != id);
+        }
+        if Moment::after_start(state.elapsed) >= self.until {
+            count(&mut state.ended, self.wait);
+            drop(state);
+            self.begun = true;
+            self.id = None;
+            self.clock.shared.changed.notify_waiters();
+            return Poll::Ready(());
+        }
+        let id = state.next_id;
+        state.next_id += 1;
+        state.asleep.push(Sleeper {
+            id,
+            until: self.until,
+            wait: self.wait,
+            waker: context.waker().clone(),
+        });
+        drop(state);
+        self.begun = true;
+        self.id = Some(id);
+        self.clock.shared.changed.notify_waiters();
+        Poll::Pending
+    }
+}
+
+impl Drop for Sleeping {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            self.clock.state().asleep.retain(|sleeper| sleeper.id != id);
+            self.clock.shared.changed.notify_waiters();
+        }
     }
 }
 

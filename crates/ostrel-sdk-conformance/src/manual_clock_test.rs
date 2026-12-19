@@ -76,7 +76,10 @@ fn the_reading_and_the_wall_follow_the_advance() {
     clock.advance(Duration::from_secs(7));
     assert_eq!(clock.now(), at(7));
     assert_eq!(clock.elapsed(), Duration::from_secs(7));
-    assert_eq!(clock.wall().duration_since(wall).unwrap(), Duration::from_secs(7));
+    assert_eq!(
+        clock.wall().duration_since(wall).unwrap(),
+        Duration::from_secs(7)
+    );
 }
 
 #[tokio::test]
