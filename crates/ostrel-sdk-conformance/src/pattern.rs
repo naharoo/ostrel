@@ -5,7 +5,7 @@
 //! the others. A string `"$name"` captures the value there, or requires the value it captured before. An object
 //! with the one key `$operator` is an operator: `$any`, `$absent`, `$uuid`, `$regex`, the relations `$eq`,
 //! `$ne`, `$lt`, `$le`, `$gt`, `$ge` (of numbers and durations, against a literal or a `"$name"`), `$one_of`,
-//! `$lacks`, `$csv_set`, `$csv_superset`, `$exact`, `$each`, `$len` and `$utf8`. `"$$text"` is the literal `"$text"`.
+//! `$lacks`, `$csv_set`, `$csv_superset`, `$exact`, `$each`, `$len`, `$set` and `$utf8`. `"$$text"` is the literal `"$text"`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -189,6 +189,7 @@ enum Node {
     Exact(BTreeMap<String, Node>),
     Each(Box<Node>),
     Len(usize),
+    Set(Vec<Node>, Value),
 }
 
 /// A checked pattern.
@@ -340,6 +341,17 @@ fn compile_operator(operator: &str, operand: &Value, path: &str) -> Result<Node,
             .and_then(|fields| compile_fields(fields, path))
             .map(Node::Exact),
         "$each" => compile(operand, path).map(|node| Node::Each(Box::new(node))),
+        "$set" => operand
+            .as_array()
+            .ok_or_else(|| bad_operand(path, operator, "an array"))
+            .and_then(|elements| {
+                elements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, element)| compile(element, &index_path(path, index)))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map(|nodes| Node::Set(nodes, operand.clone())),
         "$len" => operand
             .as_u64()
             .and_then(|length| usize::try_from(length).ok())
@@ -435,6 +447,7 @@ impl Matching<'_> {
             Node::CsvSuperset(entries) => Self::csv(entries, actual, path, true),
             Node::Exact(fields) => self.exact(fields, actual, path),
             Node::Each(element) => self.each(element, actual, path),
+            Node::Set(elements, written) => self.set(elements, written, actual, path),
             Node::Len(length) => {
                 let elements = actual.as_array().map_or(0, Vec::len);
                 if actual.is_array() && elements == *length {
@@ -468,7 +481,8 @@ impl Matching<'_> {
             | Node::CsvSuperset(_)
             | Node::Exact(_)
             | Node::Each(_)
-            | Node::Len(_) => "expected a value, the field is missing".to_owned(),
+            | Node::Len(_)
+            | Node::Set(..) => "expected a value, the field is missing".to_owned(),
         }
     }
 
@@ -679,6 +693,80 @@ impl Matching<'_> {
             ));
         }
         self.fields(fields, actual, path)
+    }
+
+    fn set(
+        &mut self,
+        elements: &[Node],
+        written: &Value,
+        actual: &Value,
+        path: &str,
+    ) -> Result<(), Mismatch> {
+        let Some(values) = actual.as_array() else {
+            return Err(mismatch(
+                path,
+                format!("expected an array, got {}", shown(actual)),
+            ));
+        };
+        if values.len() != elements.len() {
+            return Err(mismatch(
+                path,
+                format!("expected {} elements, got {}", elements.len(), values.len()),
+            ));
+        }
+        let mut taken = vec![false; values.len()];
+        match Self::pair(elements, values, &mut taken, self.captures, path) {
+            Some(bound) => {
+                *self.captures = bound;
+                Ok(())
+            }
+            None => Err(mismatch(
+                path,
+                format!(
+                    "expected the elements {} in any order, got {}",
+                    shown(written),
+                    shown(actual)
+                ),
+            )),
+        }
+    }
+
+    /// The captures once every pattern of `elements` is paired with a distinct, untaken value, trying the
+    /// values in order and backing out of a pairing that leaves a later pattern without one.
+    fn pair(
+        elements: &[Node],
+        values: &[Value],
+        taken: &mut [bool],
+        captures: &Captures,
+        path: &str,
+    ) -> Option<Captures> {
+        let Some((element, rest)) = elements.split_first() else {
+            return Some(captures.clone());
+        };
+        for (index, value) in values.iter().enumerate() {
+            if taken.get(index).copied().unwrap_or(true) {
+                continue;
+            }
+            let mut trial = captures.clone();
+            let paired = Matching {
+                captures: &mut trial,
+            }
+            .node(element, Some(value), path)
+            .is_ok();
+            if !paired {
+                continue;
+            }
+            if let Some(slot) = taken.get_mut(index) {
+                *slot = true;
+            }
+            if let Some(bound) = Self::pair(rest, values, taken, &trial, path) {
+                return Some(bound);
+            }
+            if let Some(slot) = taken.get_mut(index) {
+                *slot = false;
+            }
+        }
+        None
     }
 
     fn each(&mut self, element: &Node, actual: &Value, path: &str) -> Result<(), Mismatch> {

@@ -79,6 +79,7 @@ there), or one of these:
 | `{$csv_set: [..]}`, `{$csv_superset: [..]}` | a comma separated string with exactly / at least those items, in any order |
 | `{$exact: {..}}` | an object with exactly those keys |
 | `{$each: p}`, `{$len: n}` | every item of an array matches `p`; the array has `n` items |
+| `{$set: [p, …]}` | an array of exactly that many items in any order, each pattern matching a distinct item (what a protocol calls a set: capabilities) |
 | `{$utf8: text}` | base64 bytes of the text |
 
 Values bound by a capture are used in later steps as templates: `send: {frame: {accepted: {call_id: $id}}}`.

@@ -12,4 +12,4 @@ steps:
   - completes: {command: conn, result: {connected: true}}
   - command: {cmd: serve, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
   - accept: {rpc: Session, as: ss, headers: {authorization: Bearer tok-1, ostrel-capabilities: {$csv_set: [drain_ack, progress, resume, streams]}}}
-  - expect: {from: ss, frame: {hello: {capabilities: [drain_ack, progress, resume, streams], resume: {$absent: true}}}}
+  - expect: {from: ss, frame: {hello: {capabilities: {$set: [drain_ack, progress, resume, streams]}, resume: {$absent: true}}}}
