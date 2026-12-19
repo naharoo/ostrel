@@ -25,7 +25,8 @@ import org.junit.jupiter.api.Test;
 class PrivateKeyTest {
   private static final Instant NOW = Instant.parse("2026-12-19T10:00:00Z");
   private static final ClientId CLIENT = ClientId.parse("billing");
-  private static final Endpoint TOKEN_ENDPOINT = Endpoint.parse("http://ostrel.example:7700").servingTokens();
+  private static final Endpoint TOKEN_ENDPOINT =
+      Endpoint.parse("http://ostrel.example:7700").servingTokens();
 
   @Test
   void anEd25519KeySignsAnEdDsaAssertionTheJdkVerifies() throws Exception {
@@ -116,7 +117,9 @@ class PrivateKeyTest {
 
   @Test
   void theKidOfTheJwkNamesTheKeyInTheHeader() throws Exception {
-    assertEquals("kid-7", header(ed25519Key("kid-7").assertion(CLIENT, TOKEN_ENDPOINT, NOW, "j")).get("kid"));
+    assertEquals(
+        "kid-7",
+        header(ed25519Key("kid-7").assertion(CLIENT, TOKEN_ENDPOINT, NOW, "j")).get("kid"));
   }
 
   @Test
@@ -177,7 +180,9 @@ class PrivateKeyTest {
     ConfigException refused =
         assertThrows(
             ConfigException.class,
-            () -> PrivateKey.fromJwk("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"!!\",\"d\":\"AA\"}"));
+            () ->
+                PrivateKey.fromJwk(
+                    "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"!!\",\"d\":\"AA\"}"));
 
     assertEquals("the private key is unusable: its `x` is no base64url text", refused.getMessage());
   }
@@ -187,10 +192,13 @@ class PrivateKeyTest {
     ConfigException refused =
         assertThrows(
             ConfigException.class,
-            () -> PrivateKey.fromJwk("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"AA\",\"d\":\"AA\"}"));
+            () ->
+                PrivateKey.fromJwk(
+                    "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"AA\",\"d\":\"AA\"}"));
 
     assertEquals(
-        "the private key is unusable: its members do not make a usable private key", refused.getMessage());
+        "the private key is unusable: its members do not make a usable private key",
+        refused.getMessage());
   }
 
   @Test
@@ -198,7 +206,9 @@ class PrivateKeyTest {
     ConfigException refused =
         assertThrows(
             ConfigException.class,
-            () -> PrivateKey.fromJwk("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"c2VjcmV0\",\"d\":\"c2VjcmV0\"}"));
+            () ->
+                PrivateKey.fromJwk(
+                    "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"c2VjcmV0\",\"d\":\"c2VjcmV0\"}"));
 
     assertTrue(!refused.getMessage().contains("c2VjcmV0"));
   }
@@ -217,7 +227,8 @@ class PrivateKeyTest {
 
   private static String jwk(String kty, Map<String, String> members) {
     StringBuilder text = new StringBuilder("{\"kty\":\"").append(kty).append('"');
-    members.forEach((name, value) -> text.append(",\"").append(name).append("\":\"").append(value).append('"'));
+    members.forEach(
+        (name, value) -> text.append(",\"").append(name).append("\":\"").append(value).append('"'));
     return text.append('}').toString();
   }
 
@@ -250,7 +261,7 @@ class PrivateKeyTest {
   }
 
   private static void verified(String assertion, Signature verifier) throws Exception {
-    String[] parts = assertion.split("\\.");
+    String[] parts = assertion.split("\\.", -1);
     assertEquals(3, parts.length);
     verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
     assertTrue(verifier.verify(Base64.getUrlDecoder().decode(parts[2])));
@@ -266,6 +277,8 @@ class PrivateKeyTest {
 
   private static Map<String, Object> part(String assertion, int index) {
     return Json.parseObject(
-        new String(Base64.getUrlDecoder().decode(assertion.split("\\.")[index]), StandardCharsets.UTF_8));
+        new String(
+            Base64.getUrlDecoder().decode(assertion.split("\\.", -1)[index]),
+            StandardCharsets.UTF_8));
   }
 }

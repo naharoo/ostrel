@@ -78,7 +78,8 @@ class ConfigValuesTest {
 
   @Test
   void anEndpointWhoseHostIsMissingButWhosePortIsGivenIsRefused() {
-    ConfigException refused = assertThrows(ConfigException.class, () -> Endpoint.parse("http://:7700"));
+    ConfigException refused =
+        assertThrows(ConfigException.class, () -> Endpoint.parse("http://:7700"));
 
     assertEquals(ConfigException.Kind.ENDPOINT_HOST_MISSING, refused.kind());
     assertEquals("an endpoint must name a host", refused.getMessage());
@@ -86,7 +87,9 @@ class ConfigValuesTest {
 
   @Test
   void aClientIdKeepsItsText() {
-    assertEquals("system:serviceaccount:payments:billing", ClientId.parse("system:serviceaccount:payments:billing").value());
+    assertEquals(
+        "system:serviceaccount:payments:billing",
+        ClientId.parse("system:serviceaccount:payments:billing").value());
   }
 
   @Test
@@ -155,7 +158,9 @@ class ConfigValuesTest {
         assertThrows(ConfigException.class, () -> Bounds.defaults().withConnect(Duration.ZERO));
 
     assertEquals(ConfigException.Kind.BOUND_NOTHING, refused.kind());
-    assertEquals("the connect bound is nothing: a client would give up before it began", refused.getMessage());
+    assertEquals(
+        "the connect bound is nothing: a client would give up before it began",
+        refused.getMessage());
   }
 
   @Test
@@ -163,7 +168,9 @@ class ConfigValuesTest {
     ConfigException refused =
         assertThrows(ConfigException.class, () -> Bounds.defaults().withAttempt(Duration.ZERO));
 
-    assertEquals("the attempt bound is nothing: a client would give up before it began", refused.getMessage());
+    assertEquals(
+        "the attempt bound is nothing: a client would give up before it began",
+        refused.getMessage());
   }
 
   @Test
@@ -171,7 +178,9 @@ class ConfigValuesTest {
     ConfigException refused =
         assertThrows(ConfigException.class, () -> Bounds.defaults().withMaxDecodingMessageBytes(0));
 
-    assertEquals("the decoding limit bound is nothing: a client would give up before it began", refused.getMessage());
+    assertEquals(
+        "the decoding limit bound is nothing: a client would give up before it began",
+        refused.getMessage());
   }
 
   @Test
@@ -191,7 +200,8 @@ class ConfigValuesTest {
     ConfigException refused =
         assertThrows(
             ConfigException.class,
-            () -> Bounds.defaults().withSessionOpen(Duration.ofSeconds(11), Duration.ofSeconds(10)));
+            () ->
+                Bounds.defaults().withSessionOpen(Duration.ofSeconds(11), Duration.ofSeconds(10)));
 
     assertEquals(ConfigException.Kind.BOUND_OPENING_ABOVE_CAP, refused.kind());
     assertEquals(
@@ -201,7 +211,8 @@ class ConfigValuesTest {
 
   @Test
   void aSessionOpenStartEqualToItsCapIsAccepted() {
-    Bounds bounds = Bounds.defaults().withSessionOpen(Duration.ofSeconds(10), Duration.ofSeconds(10));
+    Bounds bounds =
+        Bounds.defaults().withSessionOpen(Duration.ofSeconds(10), Duration.ofSeconds(10));
 
     assertEquals(Duration.ofSeconds(10), bounds.sessionOpenStart());
   }

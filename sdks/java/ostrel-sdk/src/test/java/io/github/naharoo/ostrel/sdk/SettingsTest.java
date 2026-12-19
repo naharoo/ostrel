@@ -58,7 +58,8 @@ class SettingsTest {
   }
 
   private static ConfigException refusedBy(Fake environment) {
-    return assertThrows(ConfigException.class, () -> Settings.builder().build().resolve(environment));
+    return assertThrows(
+        ConfigException.class, () -> Settings.builder().build().resolve(environment));
   }
 
   @Test
@@ -66,7 +67,9 @@ class SettingsTest {
     ConfigException refused = refusedBy(new Fake());
 
     assertEquals(ConfigException.Kind.ENDPOINT_REQUIRED, refused.kind());
-    assertEquals("`OSTREL_ENDPOINT` is required and names the gateway a caller reaches", refused.getMessage());
+    assertEquals(
+        "`OSTREL_ENDPOINT` is required and names the gateway a caller reaches",
+        refused.getMessage());
   }
 
   @Test
@@ -90,8 +93,13 @@ class SettingsTest {
   @Test
   void theTokenEndpointDefaultsToTheOneTheGatewayServes() {
     Config config =
-        Settings.builder().build().resolve(withEndpoint().with("OSTREL_AUTH", "client_secret")
-            .with("OSTREL_CLIENT_ID", "billing").with("OSTREL_CLIENT_SECRET", "s"));
+        Settings.builder()
+            .build()
+            .resolve(
+                withEndpoint()
+                    .with("OSTREL_AUTH", "client_secret")
+                    .with("OSTREL_CLIENT_ID", "billing")
+                    .with("OSTREL_CLIENT_SECRET", "s"));
 
     assertEquals("http://ostrel.example:7700/oauth2/token", config.tokenEndpoint().text());
   }
@@ -136,7 +144,9 @@ class SettingsTest {
   @Test
   void aProjectedAssertionFileSelectsFederationWhenNoMethodIsNamed() {
     Config config =
-        Settings.builder().build().resolve(withEndpoint().file("/var/run/secrets/ostrel/token", "jwt"));
+        Settings.builder()
+            .build()
+            .resolve(withEndpoint().file("/var/run/secrets/ostrel/token", "jwt"));
 
     assertEquals(
         new Credentials.Federation(Path.of("/var/run/secrets/ostrel/token"), Optional.empty()),
@@ -161,7 +171,8 @@ class SettingsTest {
 
   @Test
   void aNamedFederationNeedsNoProjectedFileYet() {
-    Config config = Settings.builder().build().resolve(withEndpoint().with("OSTREL_AUTH", "federation"));
+    Config config =
+        Settings.builder().build().resolve(withEndpoint().with("OSTREL_AUTH", "federation"));
 
     assertEquals(
         new Credentials.Federation(Path.of("/var/run/secrets/ostrel/token"), Optional.empty()),
@@ -188,20 +199,27 @@ class SettingsTest {
   @Test
   void clientSecretNeedsTheClientId() {
     ConfigException refused =
-        refusedBy(withEndpoint().with("OSTREL_AUTH", "client_secret").with("OSTREL_CLIENT_SECRET", "s"));
+        refusedBy(
+            withEndpoint().with("OSTREL_AUTH", "client_secret").with("OSTREL_CLIENT_SECRET", "s"));
 
     assertEquals(ConfigException.Kind.CLIENT_ID_REQUIRED, refused.kind());
     assertEquals(
-        "`client_secret` needs the id of the client it belongs to, in `OSTREL_CLIENT_ID`", refused.getMessage());
+        "`client_secret` needs the id of the client it belongs to, in `OSTREL_CLIENT_ID`",
+        refused.getMessage());
   }
 
   @Test
   void clientSecretNeedsTheSecret() {
     ConfigException refused =
-        refusedBy(withEndpoint().with("OSTREL_AUTH", "client_secret").with("OSTREL_CLIENT_ID", "billing"));
+        refusedBy(
+            withEndpoint()
+                .with("OSTREL_AUTH", "client_secret")
+                .with("OSTREL_CLIENT_ID", "billing"));
 
     assertEquals(ConfigException.Kind.CLIENT_SECRET_REQUIRED, refused.kind());
-    assertEquals("`client_secret` needs the client's secret, in `OSTREL_CLIENT_SECRET`", refused.getMessage());
+    assertEquals(
+        "`client_secret` needs the client's secret, in `OSTREL_CLIENT_SECRET`",
+        refused.getMessage());
   }
 
   @Test
@@ -210,7 +228,9 @@ class SettingsTest {
         refusedBy(withEndpoint().with("OSTREL_AUTH", "federation").with("OSTREL_CLIENT_ID", "a b"));
 
     assertEquals(ConfigException.Kind.CLIENT_ID_VARIABLE_MALFORMED, refused.kind());
-    assertEquals("`OSTREL_CLIENT_ID` is no client id: a client id contains whitespace", refused.getMessage());
+    assertEquals(
+        "`OSTREL_CLIENT_ID` is no client id: a client id contains whitespace",
+        refused.getMessage());
   }
 
   @Test
@@ -258,13 +278,17 @@ class SettingsTest {
 
     assertEquals(ConfigException.Kind.PRIVATE_KEY_TWICE, refused.kind());
     assertEquals(
-        "`OSTREL_PRIVATE_KEY` and `OSTREL_PRIVATE_KEY_FILE` are both set; set one of them", refused.getMessage());
+        "`OSTREL_PRIVATE_KEY` and `OSTREL_PRIVATE_KEY_FILE` are both set; set one of them",
+        refused.getMessage());
   }
 
   @Test
   void privateKeyJwtWithNoKeyIsRefused() {
     ConfigException refused =
-        refusedBy(withEndpoint().with("OSTREL_AUTH", "private_key_jwt").with("OSTREL_CLIENT_ID", "billing"));
+        refusedBy(
+            withEndpoint()
+                .with("OSTREL_AUTH", "private_key_jwt")
+                .with("OSTREL_CLIENT_ID", "billing"));
 
     assertEquals(ConfigException.Kind.PRIVATE_KEY_MISSING, refused.kind());
     assertEquals(
@@ -275,7 +299,10 @@ class SettingsTest {
   @Test
   void privateKeyJwtNeedsTheClientId() {
     ConfigException refused =
-        refusedBy(withEndpoint().with("OSTREL_AUTH", "private_key_jwt").with("OSTREL_PRIVATE_KEY", ED25519_JWK));
+        refusedBy(
+            withEndpoint()
+                .with("OSTREL_AUTH", "private_key_jwt")
+                .with("OSTREL_PRIVATE_KEY", ED25519_JWK));
 
     assertEquals(ConfigException.Kind.CLIENT_ID_REQUIRED, refused.kind());
   }
@@ -319,7 +346,8 @@ class SettingsTest {
                 .with("OSTREL_PRIVATE_KEY", "{}"));
 
     assertEquals(
-        "the private key in `OSTREL_PRIVATE_KEY` is unusable: it has no `kty`", refused.getMessage());
+        "the private key in `OSTREL_PRIVATE_KEY` is unusable: it has no `kty`",
+        refused.getMessage());
   }
 
   @Test
@@ -328,14 +356,17 @@ class SettingsTest {
         Settings.builder()
             .build()
             .resolve(
-                withEndpoint().with("OSTREL_AUTH", "federation").with("OSTREL_TLS_CA_FILE", "/tls/ca.pem"));
+                withEndpoint()
+                    .with("OSTREL_AUTH", "federation")
+                    .with("OSTREL_TLS_CA_FILE", "/tls/ca.pem"));
 
     assertEquals(Optional.of(Path.of("/tls/ca.pem")), config.certificateAuthority());
   }
 
   @Test
   void noCertificateAuthorityMeansTheSystemRoots() {
-    Config config = Settings.builder().build().resolve(withEndpoint().with("OSTREL_AUTH", "federation"));
+    Config config =
+        Settings.builder().build().resolve(withEndpoint().with("OSTREL_AUTH", "federation"));
 
     assertEquals(Optional.empty(), config.certificateAuthority());
     assertEquals(Bounds.defaults(), config.bounds());

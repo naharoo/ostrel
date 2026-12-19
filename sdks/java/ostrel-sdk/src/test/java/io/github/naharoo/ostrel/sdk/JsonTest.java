@@ -47,7 +47,8 @@ class JsonTest {
     JsonException refused =
         assertThrows(JsonException.class, () -> Json.parse("99999999999999999999"));
 
-    assertEquals("the number 99999999999999999999 does not fit a 64-bit integer", refused.getMessage());
+    assertEquals(
+        "the number 99999999999999999999 does not fit a 64-bit integer", refused.getMessage());
   }
 
   @Test
