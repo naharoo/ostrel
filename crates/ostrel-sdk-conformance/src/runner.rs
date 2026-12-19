@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::driver::{Completion, Driver};
+use crate::driver::{Completion, Driver, Identity};
 use crate::frames::Messages;
 use crate::names::{grpc_code, reason_name, reason_named};
 use crate::node::{self, Exchange, GrpcStatus, Incoming, Node};
@@ -62,7 +62,7 @@ pub async fn run(scenario: &Scenario, options: &Options) -> Result<(), Failure> 
         driver: &driver,
         bound: options.bound,
         messages: Messages::gateway(),
-        captures: Captures::new(),
+        captures: announced(driver.sdk()),
         exchanges: HashMap::new(),
         started: HashMap::new(),
     };
@@ -76,6 +76,19 @@ pub async fn run(scenario: &Scenario, options: &Options) -> Result<(), Failure> 
         })?;
     }
     play.finish().await
+}
+
+/// What a scenario may name without knowing which port it is played against: the SDK its driver announced.
+fn announced(sdk: &Identity) -> Captures {
+    let mut captures = Captures::new();
+    for (name, value) in [
+        ("driver_sdk", sdk.name.clone()),
+        ("driver_sdk_version", sdk.version.clone()),
+        ("driver_sdk_header", sdk.header()),
+    ] {
+        captures.bind(name, &Value::String(value));
+    }
+    captures
 }
 
 fn describe(action: &Action) -> String {

@@ -25,6 +25,8 @@ pub enum DriverError {
     Unstartable(String),
     #[error("the driver exited ({status}) before it said it was ready")]
     ExitedBeforeReady { status: String },
+    #[error("the driver said it was ready without naming its SDK as `<name>/<version>`")]
+    ReadyWithoutSdk,
     #[error("the driver exited ({status}) before it answered")]
     Exited { status: String },
     #[error("the command `{0}` names `id` or `cmd` in its arguments, which the protocol sets")]
@@ -36,6 +38,7 @@ pub enum DriverError {
 #[derive(Default)]
 struct Heard {
     ready: bool,
+    sdk: Option<String>,
     closed: bool,
     stderr_closed: bool,
     completions: HashMap<String, Completion>,
@@ -71,8 +74,31 @@ impl Shared {
     }
 }
 
+/// The SDK a driver announced in its ready line, as the `ostrel-sdk` header and the Hello of that SDK name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub name: String,
+    pub version: String,
+}
+
+impl Identity {
+    fn parse(announced: &str) -> Option<Self> {
+        let (name, version) = announced.split_once('/')?;
+        (!name.is_empty() && !version.is_empty()).then(|| Self {
+            name: name.to_owned(),
+            version: version.to_owned(),
+        })
+    }
+
+    /// `<name>/<version>`, the value of the `ostrel-sdk` header.
+    pub fn header(&self) -> String {
+        format!("{}/{}", self.name, self.version)
+    }
+}
+
 /// A running driver.
 pub struct Driver {
+    sdk: Identity,
     child: tokio::sync::Mutex<Child>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     shared: Arc<Shared>,
@@ -106,22 +132,38 @@ impl Driver {
         if let Some(stderr) = child.stderr.take() {
             tokio::spawn(reading_stderr(stderr, Arc::clone(&shared)));
         }
-        let driver = Self {
-            child: tokio::sync::Mutex::new(child),
-            stdin: tokio::sync::Mutex::new(stdin),
-            shared,
-        };
-        let ready = driver
-            .shared
-            .wait(|heard| (heard.ready || heard.closed).then_some(heard.ready))
-            .await;
-        if ready {
-            Ok(driver)
-        } else {
-            Err(DriverError::ExitedBeforeReady {
-                status: driver.exit_status().await,
+        let child = tokio::sync::Mutex::new(child);
+        let stdin = tokio::sync::Mutex::new(stdin);
+        let announced = shared
+            .wait(|heard| {
+                (heard.ready || heard.closed).then(|| heard.ready.then(|| heard.sdk.clone()))
             })
+            .await;
+        match announced {
+            Some(sdk) => {
+                let sdk = sdk
+                    .as_deref()
+                    .and_then(Identity::parse)
+                    .ok_or(DriverError::ReadyWithoutSdk)?;
+                Ok(Self {
+                    sdk,
+                    child,
+                    stdin,
+                    shared,
+                })
+            }
+            None => {
+                let status = child.lock().await.wait().await;
+                Err(DriverError::ExitedBeforeReady {
+                    status: status.map_or_else(|error| error.to_string(), |status| status.to_string()),
+                })
+            }
         }
+    }
+
+    /// The SDK the driver announced.
+    pub fn sdk(&self) -> &Identity {
+        &self.sdk
     }
 
     async fn exit_status(&self) -> String {
@@ -242,7 +284,11 @@ async fn reading_stdout(stdout: tokio::process::ChildStdout, shared: Arc<Shared>
                 });
             }
             (None, None, None) if message.get("ready") == Some(&Value::Bool(true)) => {
-                shared.update(|heard| heard.ready = true);
+                let sdk = message.get("sdk").and_then(Value::as_str).map(str::to_owned);
+                shared.update(|heard| {
+                    heard.ready = true;
+                    heard.sdk = sdk;
+                });
             }
             (None, None, None) if message.contains_key("event") => {}
             _ => shared.update(|heard| {

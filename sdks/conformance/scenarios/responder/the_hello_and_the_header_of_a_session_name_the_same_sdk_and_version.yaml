@@ -11,5 +11,5 @@ steps:
   - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
   - completes: {command: conn, result: {connected: true}}
   - command: {cmd: serve, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
-  - accept: {rpc: Session, as: ss, headers: {ostrel-sdk: {$regex: '^(?P<sdk>ostrel-[a-z]+)/(?P<version>\d+\.\d+\.\d+.*)$'}}}
-  - expect: {from: ss, frame: {hello: {sdk: $sdk, sdk_version: $version, protocol: ostrel.gateway.v1}}}
+  - accept: {rpc: Session, as: ss, headers: {ostrel-sdk: $driver_sdk_header}}
+  - expect: {from: ss, frame: {hello: {sdk: $driver_sdk, sdk_version: $driver_sdk_version, protocol: ostrel.gateway.v1}}}

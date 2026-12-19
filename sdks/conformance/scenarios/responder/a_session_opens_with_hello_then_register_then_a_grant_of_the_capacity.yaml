@@ -12,7 +12,7 @@ steps:
   - completes: {command: conn, result: {connected: true}}
   - command: {cmd: serve, as: sv, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
   - accept: {rpc: Session, as: ss}
-  - expect: {from: ss, frame: {hello: {sdk: {$regex: '^ostrel-rust$'}, protocol: ostrel.gateway.v1}}}
+  - expect: {from: ss, frame: {hello: {sdk: $driver_sdk, sdk_version: $driver_sdk_version, protocol: ostrel.gateway.v1}}}
   - send: {to: ss, frame: {welcome: {session_id: sess-1, node_id: n1, capabilities: [drain_ack], lease_ttl: 30s, heartbeat_interval: 5s, sdk_status: SUPPORTED}}}
   - expect: {from: ss, frame: {register: {reg_ref: $ref, group: g1, ops: [acme.orders.v1.Orders/Create], capacity: 2}}}
   - send: {to: ss, frame: {registered: {reg_ref: $ref, reg_id: r_01950000-0000-7000-8000-000000000001, lease_expires_at: '2030-01-01T00:00:30Z'}}}
