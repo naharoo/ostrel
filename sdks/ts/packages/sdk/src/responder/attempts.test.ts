@@ -7,7 +7,7 @@ import { ManualTime } from '../testing/manual-time.js';
 import { recordingLog } from '../testing/recording-log.js';
 import { waits } from '../time.js';
 import { Attempts, AttemptsError } from './attempts.js';
-import type { Ctx } from './ctx.js';
+import type { Cancelled, Ctx } from './ctx.js';
 import type { Invoked } from './frames.js';
 import type { Handler } from './handlers.js';
 import type { Handled, Start } from './serving.js';
@@ -52,6 +52,15 @@ function made() {
   const log = recordingLog();
   const attempts = new Attempts(manual.time(), log);
   return { manual, log, attempts };
+}
+
+/** The reason the handler of a gated attempt is stopped for, once it is. */
+function stopped(rig: ReturnType<typeof gated>): Promise<Cancelled> {
+  const ctx = rig.seen.ctx;
+  if (ctx === undefined) {
+    throw new Error('the handler never started');
+  }
+  return ctx.cancelled();
 }
 
 const response = (...values: number[]): Handled => ({
@@ -299,7 +308,7 @@ describe('the deadline of an attempt', () => {
     await manual.untilDue(waits.handlerDeadline, [500]);
     expect(rig.seen.ctx?.cancellation).toBeUndefined();
     manual.advance(500);
-    expect(rig.seen.ctx?.cancellation).toEqual({ kind: 'deadline_passed' });
+    expect(await bounded('the deadline stop', stopped(rig))).toEqual({ kind: 'deadline_passed' });
     expect(attempts.dueResults()).toEqual([]);
     expect(attempts.inFlight()).toEqual([REF]);
   });
@@ -310,9 +319,9 @@ describe('the deadline of an attempt', () => {
     attempts.start(invoked({ timeLeftMs: 500 }), rig.handler);
     await manual.untilDue(waits.handlerDeadline, [500]);
     manual.advance(500);
+    await bounded('the deadline stop', stopped(rig));
     rig.release();
-    await Promise.resolve();
-    await Promise.resolve();
+    await bounded('the handler to return', attempts.finishedWake.wait());
     expect(attempts.dueResults()).toEqual([]);
     expect(attempts.inFlight()).toEqual([REF]);
     attempts.stop(REF, { kind: 'requested', reason: 'caller' });
@@ -325,9 +334,9 @@ describe('the deadline of an attempt', () => {
     attempts.start(invoked({ timeLeftMs: 500 }), rig.handler);
     await manual.untilDue(waits.handlerDeadline, [500]);
     manual.advance(500);
+    await bounded('the deadline stop', stopped(rig));
     rig.release();
-    await Promise.resolve();
-    await Promise.resolve();
+    await bounded('the handler to return', attempts.finishedWake.wait());
     attempts.gone(REF);
     expect(attempts.isEmpty()).toBe(true);
     expect(attempts.dueResults()).toEqual([]);
@@ -349,6 +358,7 @@ describe('the deadline of an attempt', () => {
     attempts.start(invoked({ timeLeftMs: 500 }), rig.handler);
     await manual.untilDue(waits.handlerDeadline, [500]);
     manual.advance(500);
+    await bounded('the deadline stop', stopped(rig));
     attempts.stop(REF, { kind: 'requested', reason: 'caller' });
     rig.release();
     await attempts.finishedWake.wait();
@@ -411,8 +421,7 @@ describe('the deadline of an attempt', () => {
     attempts.start(invoked(), rig.handler);
     attempts.gone(REF);
     rig.release();
-    await Promise.resolve();
-    await Promise.resolve();
+    await bounded('the handler to return', attempts.finishedWake.wait());
     expect(attempts.dueResults()).toEqual([]);
   });
 });
@@ -438,9 +447,9 @@ describe('the drain timeout', () => {
     attempts.start(invoked({ timeLeftMs: 5 }), held.handler);
     await manual.untilDue(waits.handlerDeadline, [5]);
     manual.advance(5);
+    await bounded('the deadline stop', stopped(held));
     held.release();
-    await Promise.resolve();
-    await Promise.resolve();
+    await bounded('the handler to return', attempts.finishedWake.wait());
     attempts.reportUnrunnable(OTHER, 'no_handler');
     attempts.stopForDrain(() => true);
     expect(attempts.dueResults()).toEqual([
@@ -455,8 +464,7 @@ describe('the drain timeout', () => {
     attempts.start(invoked(), rig.handler);
     attempts.stopForDrain(() => true);
     rig.release();
-    await Promise.resolve();
-    await Promise.resolve();
+    await bounded('the handler to return', attempts.finishedWake.wait());
     expect(attempts.dueResults()).toEqual([
       { attempt: REF, reported: { kind: 'failed', failed: 'drain_timeout' } },
     ]);
