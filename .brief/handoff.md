@@ -1,6 +1,6 @@
 # 9e handoff (parked 2026-12-20, by the orchestrator)
 
-Branch `wp/m9e`, worktree `/Users/naharoo/Projects/octobi/ostrel-wt/m9e`. Nothing of mine is running. The one live process is the helper's sweep, pid 18206 (below), left on purpose.
+Branch `wp/m9e`, worktree `/Users/naharoo/Projects/octobi/ostrel-wt/m9e`. Nothing of mine is running; the helper's sweep (pid 18206) has finished and was read (below).
 
 ## Tip and what is committed
 
@@ -11,25 +11,19 @@ Branch `wp/m9e`, worktree `/Users/naharoo/Projects/octobi/ostrel-wt/m9e`. Nothin
 
 ## Uncommitted, and where
 
-- `m9e-responder` worktree (`/Users/naharoo/Projects/octobi/ostrel-wt/m9e-responder`, branch `wp/m9e-responder`, tip `dccca1f4c`): modified `sdks/ts/packages/sdk/src/responder/trace-header.test.ts` and `trace.test.ts` (tracestate cases from the opentelemetry 0.33.1 source, the `receivedBaggageText` round-trip cases, split blank-character fixtures). These are NOT in `m9e`. The corrected fixtures have never run. Scratch: `.scratch/` in that worktree.
+- `m9e-responder` worktree (`/Users/naharoo/Projects/octobi/ostrel-wt/m9e-responder`, branch `wp/m9e-responder`, tip `dccca1f4c`): modified `sdks/ts/packages/sdk/src/responder/trace-header.test.ts` and `trace.test.ts` (tracestate cases from the opentelemetry 0.33.1 source, the `receivedBaggageText` round-trip cases, split blank-character fixtures). These are NOT in `m9e`. The corrected fixtures ran in the sweep below (BASE green). Scratch: `.scratch/` in that worktree.
 - `m9e` itself: clean apart from this note.
 - `m9e-streams` worktree: clean; only untracked scratch `mut.sh`, `mut2.sh`, `spike`.
 - Outside the repo, kept on purpose: `ostrel-wt/M9E-HARNESS-PROPOSAL.md` (option B, already routed by the user; needs nothing more).
 
-## The live job: pid 18206 (the only thing running)
+## The sweep: FINISHED, read (supersedes any "queued" wording elsewhere in this note)
 
-- `cargo-run.sh m9e-responder 900 ...`, started 03:03:31, queued behind the two shared slots. It had no container when I parked; `BASE` is UNKNOWN.
-- Log: `/Users/naharoo/Projects/octobi/ostrel-wt/m9e-responder/sdks/ts/.scratch/sweep.log`. A copy to `/private/var/folders/x_/2_dp5k0j7rv7rw1xf7rzn7wh0000gn/T/opencode/sweep.log` was only made by watchers that I killed, so make it yourself once the log has `END`.
-- Markers printed into it: `BASE-START`, `TRIM-START`, `LENGTH-START`, `END`.
-- Reading order, before anything else:
-  1. No log, empty log, or no `BASE-START`: it never got a slot. Re-arm a watcher on pid 18206 plus the `END` marker in that file (never `pgrep -f` on a worktree name) and wait. Do NOT queue a second sweep.
-  2. `BASE-START` but no `END`: it started and died. That is a finding, not queue weather. Report it.
-  3. With `END`: read `BASE` first. If `BASE` is red, STOP: that is the red run for the corrected fixtures (record the failing case names), not a sweep result. Fix what is wrong (the fixture if the Rust source says so; otherwise the parser), then requeue one sweep against a green `BASE`.
-  4. If `BASE` is green, the parser already implements the rules and the cases are characterisation tests whose value is the mutants.
-- Predicted kill sets, written before the run (judge by case NAME, not totals; a smaller or different set is itself a signal):
-  - `TRIM` (piece trim -> JS `.trim()`): 12 cases. Six blanks BEFORE the member that should make the state empty but now parse: U+00A0, U+2003, `\v`, `\f`, `\r`, `\n`. Six blanks AFTER the member that differ in `serialize()` (JS trim strips them off the value; Rust keeps them, since `valid_value` has no charset check): the same six.
-  - `LENGTH` (`Buffer.byteLength(value)` -> `value.length`): exactly 2 value cases: `é` x256 (512 bytes, 256 units) and `é` x128 + `a` (257 bytes, 129 units). The 256-byte `é` x128 case is explicitly NOT on the list (256 either way). If only one fails, something is off.
-- Restore check: `trace-header.ts` is clean at `HEAD` of `wp/m9e-responder`, so `git status --porcelain` on it printing nothing is valid, plus `cmp` against a `mktemp` copy.
+Pid 18206 finished at 03:33 while I was parking; it is no longer running. Log: `/Users/naharoo/Projects/octobi/ostrel-wt/m9e-responder/sdks/ts/.scratch/sweep.log` (614 lines, markers `BASE-START` l.6, `TRIM-START` l.147, `LENGTH-START` l.428, `END` l.614), copy in `/private/var/folders/x_/2_dp5k0j7rv7rw1xf7rzn7wh0000gn/T/opencode/sweep.log` (same 76537 bytes). Read by me after parking, from the raw file, not filtered at capture.
+- BASE: green, 130 of 130 in `trace-header.test.ts`, with the corrected fixtures. So the parser already implements these rules and the new cases are characterisation tests; their value is the mutants. Nothing was red-first here.
+- TRIM (`.trim()`): 12 failed, 118 passed, as predicted: the six leading-blank cases ('a blank other than space and tab before a member lands in its key...', 6 cases, `expected ParsedTraceState{} to be undefined`) and the six trailing-blank cases ('one after a member stays in the value...', 6 cases, `a=1` vs `a=1<blank>`, shown for a space-like, `\u000b`, `\f`, `\r`, `\n`). The log truncates the names after "key," and so I read the per-blank identity only from the `→ expected` lines, not from case titles: confirm the six blanks per group by name before quoting it as exact.
+- LENGTH (`value.length`): 2 failed, 128 passed, as predicted: 'takes a value of 128 characters of two bytes each and one more byte' and 'takes a value of 512 bytes, which is 256 characters of two bytes each'. The 256-byte `\u00e9` x128 case stayed green.
+- Restore: `MUTATION APPLIED` printed, `CMP-IDENTICAL trim` printed in the log; `git status --porcelain` on `trace-header.ts` printed nothing when I checked after the run. I did not separately find a `CMP-IDENTICAL length` line in the lines I read (the log is cut at `LENGTH-START`, then `END`); the porcelain check after `END` is clean, which covers it, but read lines 428-614 for it.
+- The test files are still uncommitted in `m9e-responder` (`trace-header.test.ts`, `trace.test.ts`); nothing from the sweep has been committed there. That worktree's agent is parked.
 
 ## hook-red3 (read, raw file kept as `.../T/opencode/hook-red3.txt` and `hook-red3.final.txt`)
 
@@ -42,7 +36,7 @@ Branch `wp/m9e`, worktree `/Users/naharoo/Projects/octobi/ostrel-wt/m9e`. Nothin
 ## Remaining work, in order
 
 1. Wiring in `sdks/ts/packages/sdk/src/propagation.ts`: `baggageOf` = `receivedBaggageText(active) ?? <encode the members>` (`receivedBaggageText(active: Context): string | undefined` is in `responder/trace.ts`, already merged); drop members whose key is no Rust token (`!#$%&'*+-.^_` + backtick + `|~` and alphanumerics; non-empty). All-refused with no span: no trace field at all. Then run the 9 red cases green, and mutation-check: forwarding, each key class, token control, properties-per-member (mutate to drop metadata on edit). Mutations only against a tree without the fix, per the milestone rule; pristine copies via `mktemp`.
-2. Bring the helper's uncommitted tracestate/blank-fixture tests into `m9e` (merge `wp/m9e-responder` after the helper commits them). Read `sweep.log` first. Known fixture rules: a trailing blank stays in the value (`a=1\n` parses, exact `serialize()` string), a leading blank lands in the key and empties the state. Check the 32-piece cap counts empty pieces (source: `split_terminator(',').take(32)`).
+2. Bring the helper's uncommitted tracestate/blank-fixture tests into `m9e` (merge `wp/m9e-responder` after the helper commits them). The sweep is read (below). Known fixture rules: a trailing blank stays in the value (`a=1\n` parses, exact `serialize()` string), a leading blank lands in the key and empties the state. Check the 32-piece cap counts empty pieces (source: `split_terminator(',').take(32)`).
 3. Merge `wp/m9` (tip `d6377d63`); check the testkit's exact SDK version pin against `wp/m9` ADR 1023; wire the testkit streaming/responder seams and the driver's streaming, broadcast and responder commands (currently `unknown_command` / not built).
 4. Add the public interruption field to `OstrelFailure` (red first) and remove `BroadcastRun.endedAs()` (ADR 1011).
 5. One commit for the ~50-site `toMatchObject` -> `toEqual` pass, a mutation per shape; list surviving drift mutants by site; classify the remaining `stringContaining` uses (`ostrel.test.ts:261`, `wire/call-stream.test.ts:150`, `outcome.test.ts:221`).
@@ -62,4 +56,4 @@ Branch `wp/m9e`, worktree `/Users/naharoo/Projects/octobi/ostrel-wt/m9e`. Nothin
 
 ## State of processes
 
-Nothing of mine is running. Watchers of mine and of the helper were killed; the helper was told to park and to leave pid 18206 alone. The only live process is pid 18206 (see above). If `ps` shows anything else named `cargo-run.sh m9e` or a `sweep.log` watcher, it is not from this park.
+Nothing of mine or the helper's is running: both watchers were killed, the sweep job (pid 18206) finished by itself, and `ps` after that showed no `cargo-run.sh m9e*`, no `sweep.log`/`hook-red` watcher and no `ostrel-build-m9e*` container. Other worktrees' jobs (m9d, m9d-mut, m9) are theirs.
