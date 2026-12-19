@@ -324,7 +324,7 @@ service Orders {
 
     assert_declares(
         &stub,
-        "export interface OrdersHandler {\n  create(ctx: sdk.Ctx, request: pb0.M): Promise<pb0.M>;\n  amend(ctx: sdk.Ctx, request: pb0.M): Promise<pb0.M>;\n}\n",
+        "export interface OrdersHandler {\n  create(ctx: sdk.Ctx, request: pb0.M): Promise<pb0.M | sdk.Declared<OrdersCreateError>>;\n  amend(ctx: sdk.Ctx, request: pb0.M): Promise<pb0.M | sdk.Declared<OrdersAmendError>>;\n}\n",
     );
     assert_declares(
         &stub,
@@ -556,7 +556,7 @@ service Feed {
     }
     assert_declares(
         &stub,
-        "  watch(ctx: sdk.Ctx, request: pb0.M, out: sdk.Sender<pb0.E>): Promise<void>;\n  sync(ctx: sdk.Ctx, items: sdk.Incoming<pb0.E>): Promise<pb0.M>;\n  chat(ctx: sdk.Ctx, items: sdk.Incoming<pb0.E>, out: sdk.Sender<pb0.E>): Promise<void>;\n",
+        "  watch(ctx: sdk.Ctx, request: pb0.M, out: sdk.Sender<pb0.E>): Promise<void | sdk.Declared<FeedWatchError>>;\n  sync(ctx: sdk.Ctx, items: sdk.Incoming<pb0.E>): Promise<pb0.M | sdk.Declared<FeedSyncError>>;\n  chat(ctx: sdk.Ctx, items: sdk.Incoming<pb0.E>, out: sdk.Sender<pb0.E>): Promise<void | sdk.Declared<FeedChatError>>;\n",
     );
     assert_declares(
         &stub,
