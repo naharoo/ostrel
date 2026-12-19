@@ -37,7 +37,7 @@ fn a_variable_naming_a_file_locates_that_fixture() {
 
     assert_eq!(
         fixtures.located(Language::Java, Role::Caller),
-        Some(&Located::At(JAVA_CALLER.into()))
+        &Located::At(JAVA_CALLER.into())
     );
 }
 
@@ -54,7 +54,7 @@ fn a_variable_set_to_nothing_names_no_fixture_and_the_canonical_path_is_read_ins
 
     assert_eq!(
         fixtures.located(Language::Python, Role::Responder),
-        Some(&Located::At(BUILT.into()))
+        &Located::At(BUILT.into())
     );
 }
 
@@ -71,7 +71,7 @@ fn a_variable_naming_a_path_that_is_no_file_locates_that_path_as_no_file() {
 
     assert_eq!(
         fixtures.located(Language::TypeScript, Role::Caller),
-        Some(&Located::NotAFile(GONE.into()))
+        &Located::NotAFile(GONE.into())
     );
 }
 
@@ -86,11 +86,11 @@ fn the_rust_fixtures_are_the_ones_built_beside_the_suite() {
 
     assert_eq!(
         fixtures.located(Language::Rust, Role::Caller),
-        Some(&Located::At(BUILT_CALLER.into()))
+        &Located::At(BUILT_CALLER.into())
     );
     assert_eq!(
         fixtures.located(Language::Rust, Role::Responder),
-        Some(&Located::At(BUILT_RESPONDER.into()))
+        &Located::At(BUILT_RESPONDER.into())
     );
 }
 
@@ -105,7 +105,7 @@ fn a_rust_fixture_the_build_did_not_leave_behind_is_located_as_no_file() {
 
     assert_eq!(
         fixtures.located(Language::Rust, Role::Caller),
-        Some(&Located::NotAFile(BUILT_CALLER.into()))
+        &Located::NotAFile(BUILT_CALLER.into())
     );
 }
 
@@ -122,7 +122,7 @@ fn a_variable_replaces_the_rust_fixture_built_beside_the_suite() {
 
     assert_eq!(
         fixtures.located(Language::Rust, Role::Caller),
-        Some(&Located::At(STAMPED.into()))
+        &Located::At(STAMPED.into())
     );
 }
 
@@ -167,26 +167,16 @@ fn the_opt_in_is_the_variable_the_testing_guide_names() {
 fn the_fixtures_of_a_port_are_looked_for_where_its_gate_builds_them() {
     assert_eq!(
         canonical_fixture_path(Path::new(ROOT), Language::Java, Role::Caller),
-        Some(PathBuf::from("/repo/sdks/java/fixtures/caller"))
+        PathBuf::from("/repo/sdks/java/fixtures/caller")
     );
     assert_eq!(
         canonical_fixture_path(Path::new(ROOT), Language::TypeScript, Role::Responder),
-        Some(PathBuf::from("/repo/sdks/ts/fixtures/responder"))
+        PathBuf::from("/repo/sdks/ts/fixtures/responder")
     );
     assert_eq!(
         canonical_fixture_path(Path::new(ROOT), Language::Python, Role::Caller),
-        Some(PathBuf::from("/repo/sdks/python/fixtures/caller"))
+        PathBuf::from("/repo/sdks/python/fixtures/caller")
     );
-}
-
-#[test]
-fn rust_has_no_canonical_path_because_it_has_no_sdk_tree() {
-    for role in Role::ALL {
-        assert_eq!(
-            canonical_fixture_path(Path::new(ROOT), Language::Rust, role),
-            None
-        );
-    }
 }
 
 #[test]
@@ -202,7 +192,7 @@ fn a_port_whose_gate_built_its_fixture_is_found_without_any_variable() {
 
     assert_eq!(
         fixtures.located(Language::Python, Role::Responder),
-        Some(&Located::At(BUILT.into()))
+        &Located::At(BUILT.into())
     );
 }
 
@@ -217,7 +207,7 @@ fn a_port_whose_gate_built_nothing_is_found_at_a_path_that_is_no_file() {
 
     assert_eq!(
         fixtures.located(Language::Java, Role::Caller),
-        Some(&Located::NotAFile("/repo/sdks/java/fixtures/caller".into()))
+        &Located::NotAFile("/repo/sdks/java/fixtures/caller".into())
     );
 }
 

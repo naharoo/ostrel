@@ -56,8 +56,7 @@ fn every_recorded_gap_is_a_language_whose_fixtures_this_repository_does_not_have
 
     for (language, _reason) in Register::OF_THE_MATRIX.rows() {
         for role in Role::ALL {
-            let built = canonical_fixture_path(&root, *language, role)
-                .expect("a port of the register has canonical paths");
+            let built = canonical_fixture_path(&root, *language, role);
             assert!(
                 !built.is_file(),
                 "{language} is recorded as not yet in the matrix, but {} exists: delete its row",

@@ -59,28 +59,25 @@ impl Matrix {
     }
 
     /// What one side of a cell is: its fixture, or the register's reason for it having none. A fixture that
-    /// is missing where the register records nothing, and a fixture that exists where the register records a
-    /// gap, are both failures.
+    /// is not built where no row records one, and a fixture that is built where a row records a gap, are both
+    /// failures: the matrix never shrinks to the ports that happen to be present.
     fn side(&self, language: Language, role: Role) -> Result<Side, PlanError> {
-        let recorded = self.register.gap(language);
-        match (recorded, self.fixtures.located(language, role)) {
-            (Some(_reason), Some(Located::At(path))) => Err(PlanError::StaleGap {
+        match (
+            self.register.gap(language),
+            self.fixtures.located(language, role),
+        ) {
+            (Some(_reason), Located::At(path)) => Err(PlanError::StaleGap {
                 language,
                 role,
                 path: path.clone(),
             }),
-            (Some(reason), Some(Located::NotAFile(..)) | None) => Ok(Side::Gap(reason)),
-            (None, Some(Located::At(path))) => Ok(Side::Fixture(path.clone())),
-            (None, Some(Located::NotAFile(path))) => Err(PlanError::NoSuchFixture {
+            (Some(reason), Located::NotAFile(_path)) => Ok(Side::Gap(reason)),
+            (None, Located::At(path)) => Ok(Side::Fixture(path.clone())),
+            (None, Located::NotAFile(path)) => Err(PlanError::NoSuchFixture {
                 language,
                 role,
                 variable: fixture_variable(language, role),
                 path: path.clone(),
-            }),
-            (None, None) => Err(PlanError::MissingFixture {
-                language,
-                role,
-                variable: fixture_variable(language, role),
             }),
         }
     }
@@ -167,13 +164,10 @@ impl fmt::Display for Skip {
 /// Why a cell could not be planned at all, which fails the matrix instead of shrinking it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlanError {
-    #[error("the {role} fixture of {language} is missing: build it and name it in {variable}")]
-    MissingFixture {
-        language: Language,
-        role: Role,
-        variable: String,
-    },
-    #[error("the {role} fixture of {language}, named in {variable}, is no file: {}", path.display())]
+    #[error(
+        "the {role} fixture of {language} is not built: {} is no file; build it there or name another in {variable}",
+        path.display()
+    )]
     NoSuchFixture {
         language: Language,
         role: Role,

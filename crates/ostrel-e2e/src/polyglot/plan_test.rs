@@ -1,5 +1,9 @@
 use super::*;
 
+use std::path::Path;
+
+use crate::polyglot::fixtures::RustFixtures;
+
 const JAVA_IS_LATE: &str =
     "the Java SDK is built by a work package of its own and ships no fixture";
 const PYTHON_IS_LATE: &str =
@@ -12,10 +16,11 @@ const REGISTER: Register = Register::of(&[
     (Language::Python, PYTHON_IS_LATE),
 ]);
 
+const ROOT: &str = "/repo";
 const RUST_CALLER: &str = "/built/rust/caller";
 const RUST_RESPONDER: &str = "/built/rust/responder";
-const JAVA_CALLER: &str = "/built/java/caller";
-const JAVA_RESPONDER: &str = "/built/java/responder";
+const JAVA_CALLER: &str = "/repo/sdks/java/fixtures/caller";
+const JAVA_RESPONDER: &str = "/repo/sdks/java/fixtures/responder";
 
 fn asked_for() -> Demand {
     Demand {
@@ -31,11 +36,21 @@ fn not_asked_for() -> Demand {
     }
 }
 
-/// The fixtures of Rust, both built.
+/// Nothing is built but the two fixtures of Rust, as in a repository where no port has landed.
 fn rust_only() -> Fixtures {
-    Fixtures::none()
+    nothing_built()
         .with(Language::Rust, Role::Caller, RUST_CALLER)
         .with(Language::Rust, Role::Responder, RUST_RESPONDER)
+}
+
+fn nothing_built() -> Fixtures {
+    Fixtures::nothing_built(
+        Path::new(ROOT),
+        &RustFixtures {
+            caller: RUST_CALLER.into(),
+            responder: RUST_RESPONDER.into(),
+        },
+    )
 }
 
 fn matrix(demand: Demand, fixtures: Fixtures) -> Matrix {
@@ -58,59 +73,70 @@ fn a_pair_of_two_ported_languages_with_both_fixtures_runs() {
 }
 
 #[test]
-fn a_ported_language_whose_caller_fixture_is_missing_fails() {
-    let fixtures = Fixtures::none().with(Language::Rust, Role::Responder, RUST_RESPONDER);
+fn a_ported_language_whose_caller_fixture_is_not_built_fails() {
+    let fixtures = nothing_built().with(Language::Rust, Role::Responder, RUST_RESPONDER);
 
     let planned = matrix(asked_for(), fixtures).plan(Language::Rust, Language::Rust);
 
     assert_eq!(
         planned.unwrap_err(),
-        PlanError::MissingFixture {
+        PlanError::NoSuchFixture {
             language: Language::Rust,
             role: Role::Caller,
             variable: "OSTREL_POLYGLOT_RUST_CALLER".to_owned(),
+            path: RUST_CALLER.into(),
         }
     );
 }
 
 #[test]
-fn a_ported_language_whose_responder_fixture_is_missing_fails() {
-    let fixtures = Fixtures::none().with(Language::Rust, Role::Caller, RUST_CALLER);
+fn a_ported_language_whose_responder_fixture_is_not_built_fails() {
+    let fixtures = nothing_built().with(Language::Rust, Role::Caller, RUST_CALLER);
 
     let planned = matrix(asked_for(), fixtures).plan(Language::Rust, Language::Rust);
 
     assert_eq!(
         planned.unwrap_err(),
-        PlanError::MissingFixture {
+        PlanError::NoSuchFixture {
             language: Language::Rust,
             role: Role::Responder,
             variable: "OSTREL_POLYGLOT_RUST_RESPONDER".to_owned(),
+            path: RUST_RESPONDER.into(),
         }
     );
 }
 
 #[test]
-fn the_failure_of_a_missing_fixture_says_which_variable_names_it() {
-    let fixtures = Fixtures::none().with(Language::Rust, Role::Responder, RUST_RESPONDER);
+fn the_failure_of_a_fixture_that_is_not_built_says_the_path_and_the_variable() {
+    let fixtures = nothing_built().with(Language::Rust, Role::Responder, RUST_RESPONDER);
 
     let planned = matrix(asked_for(), fixtures).plan(Language::Rust, Language::Rust);
 
     assert_eq!(
         planned.unwrap_err().to_string(),
-        "the caller fixture of rust is missing: build it and name it in OSTREL_POLYGLOT_RUST_CALLER"
+        "the caller fixture of rust is not built: /built/rust/caller is no file; build it there or name another in OSTREL_POLYGLOT_RUST_CALLER"
     );
 }
 
+/// The failure a port that has landed and built nothing gets: the matrix names the path its gate builds at.
 #[test]
-fn a_fixture_whose_path_is_no_file_fails() {
-    let fixtures =
-        rust_only().with_a_path_that_is_no_file(Language::Rust, Role::Caller, "/built/rust/gone");
+fn a_port_that_is_no_gap_and_has_built_nothing_fails_naming_the_path_of_its_gate() {
+    const REGISTER_WITHOUT_JAVA: Register = Register::of(&[
+        (Language::TypeScript, TS_IS_LATE),
+        (Language::Python, PYTHON_IS_LATE),
+    ]);
 
-    let planned = matrix(asked_for(), fixtures).plan(Language::Rust, Language::Rust);
+    let planned = Matrix::new(asked_for(), rust_only(), REGISTER_WITHOUT_JAVA)
+        .plan(Language::Rust, Language::Java);
 
     assert_eq!(
-        planned.unwrap_err().to_string(),
-        "the caller fixture of rust, named in OSTREL_POLYGLOT_RUST_CALLER, is no file: /built/rust/gone"
+        planned.unwrap_err(),
+        PlanError::NoSuchFixture {
+            language: Language::Java,
+            role: Role::Responder,
+            variable: "OSTREL_POLYGLOT_JAVA_RESPONDER".to_owned(),
+            path: JAVA_RESPONDER.into(),
+        }
     );
 }
 
@@ -199,29 +225,32 @@ fn the_failure_of_a_stale_gap_asks_for_the_row_to_be_deleted() {
 
     assert_eq!(
         planned.unwrap_err().to_string(),
-        "java is recorded as not yet in the matrix, but its caller fixture exists: /built/java/caller; delete its row from the register"
+        format!(
+            "java is recorded as not yet in the matrix, but its caller fixture exists: {JAVA_CALLER}; delete its row from the register"
+        )
     );
 }
 
 #[test]
 fn a_broken_fixture_is_reported_even_where_the_other_side_is_a_gap() {
-    let fixtures = Fixtures::none().with(Language::Rust, Role::Caller, RUST_CALLER);
+    let fixtures = nothing_built().with(Language::Rust, Role::Caller, RUST_CALLER);
 
     let planned = matrix(asked_for(), fixtures).plan(Language::Java, Language::Rust);
 
     assert_eq!(
         planned.unwrap_err(),
-        PlanError::MissingFixture {
+        PlanError::NoSuchFixture {
             language: Language::Rust,
             role: Role::Responder,
             variable: "OSTREL_POLYGLOT_RUST_RESPONDER".to_owned(),
+            path: RUST_RESPONDER.into(),
         }
     );
 }
 
 #[test]
 fn a_machine_that_asked_for_nothing_skips_the_pair() {
-    let planned = matrix(not_asked_for(), Fixtures::none()).plan(Language::Rust, Language::Rust);
+    let planned = matrix(not_asked_for(), nothing_built()).plan(Language::Rust, Language::Rust);
 
     assert_eq!(
         planned,
@@ -248,7 +277,7 @@ fn a_machine_that_asked_for_nothing_skips_a_pair_that_is_not_yet_ported_too() {
 #[test]
 fn the_skip_says_which_variable_turns_the_matrix_on() {
     let Ok(Plan::Skipped(skip)) =
-        matrix(not_asked_for(), Fixtures::none()).plan(Language::Python, Language::Rust)
+        matrix(not_asked_for(), nothing_built()).plan(Language::Python, Language::Rust)
     else {
         panic!("a machine that asked for nothing skips");
     };
@@ -276,13 +305,14 @@ fn a_machine_that_opted_in_runs_the_pair_and_fails_on_a_missing_fixture() {
         }))
     );
     assert_eq!(
-        matrix(opted_in, Fixtures::none())
+        matrix(opted_in, nothing_built())
             .plan(Language::Rust, Language::Rust)
             .unwrap_err(),
-        PlanError::MissingFixture {
+        PlanError::NoSuchFixture {
             language: Language::Rust,
             role: Role::Caller,
             variable: "OSTREL_POLYGLOT_RUST_CALLER".to_owned(),
+            path: RUST_CALLER.into(),
         }
     );
 }
