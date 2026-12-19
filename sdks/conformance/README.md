@@ -201,6 +201,10 @@ Every port passes all of them. `name`: what it pins.
 - `resubmission_of_a_call_with_no_key_is_none`: a call without a key is never submitted again
 - `resubmission_of_a_keyed_call_after_a_break_before_accepted`: a call the contract marks as keyed is submitted again with the same key and client request id when its stream breaks before Accepted
 - `resubmission_stops_after_four_submissions`: a keyed call whose stream breaks before Accepted four times ends UNAVAILABLE with the execution UNKNOWN and is not submitted a fifth time
+- `a_keyed_call_reaches_the_node_at_most_twelve_times`: four submissions each refused UNAUTHENTICATED once, then refused REFUSED_STREAM once, then broken, are twelve sendings and four token renewals, and no thirteenth
+- `resubmission_waits_a_doubling_window_between_submissions`: each submission after a break waits within a window that doubles with every break, and a submission is not made before the wait is over
+- `a_resubmission_is_made_only_within_the_timeout_of_the_call`: a keyed call with a short timeout is submitted again with the time it has left and ends DEADLINE_EXCEEDED when the back-off would pass its timeout
+- `a_resubmission_is_made_only_within_sixty_seconds_of_the_first_submission`: a keyed call whose first submission breaks before Accepted is submitted again when that is 59.999 s after it began, and is not when it is 60 s after
 - `status_asks_for_the_call_and_reads_its_state`: a status read sends the call id and whether the result is wanted and returns the state the node answers
 - `the_first_item_of_the_header_is_item_one_and_spends_credit`: an item carried by the call header is item 1, the next sent is 2, and the half-close is 4 after the third
 - `three_missed_keepalives_break_the_stream_and_the_call_is_re_attached`: a stream that is silent for three keepalive intervals is broken and the call is attached again
