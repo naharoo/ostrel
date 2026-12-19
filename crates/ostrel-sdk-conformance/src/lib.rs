@@ -4,6 +4,7 @@ pub mod driver;
 pub mod frames;
 pub mod grpc;
 pub mod junit;
+pub mod manual_clock;
 pub mod names;
 pub mod node;
 pub mod pattern;

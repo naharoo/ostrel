@@ -3098,6 +3098,7 @@ dependencies = [
  "h2",
  "http",
  "ostrel-proto",
+ "ostrel-sdk",
  "percent-encoding",
  "prost",
  "prost-reflect",

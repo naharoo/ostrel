@@ -12,6 +12,7 @@ bytes = { workspace = true }
 h2 = { workspace = true }
 http = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
+ostrel-sdk = { path = "../ostrel-sdk" }
 percent-encoding = { workspace = true }
 prost = { workspace = true }
 prost-reflect = { workspace = true }
