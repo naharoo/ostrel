@@ -517,4 +517,49 @@ class GrpcRpcsTest {
       java.nio.file.Files.delete(empty);
     }
   }
+
+  @Test
+  void aStreamingInvokeListsOnlyStreamsAndWritesTheHeaderFirstAndThenWhateverTheCallerWrites()
+      throws Exception {
+    Scripted script = new Scripted();
+    try (FakeNode node = new FakeNode(script)) {
+      GrpcRpcs rpcs = rpcsTo(node);
+      Conversation conversation = within(rpcs.invokeStreaming(header(), TOKEN).answer());
+      assertEquals(header(), within(script.invoked).getHeader());
+      FakeNode.Arrived arrived = node.arrived("Invoke").get(0);
+      assertEquals("Bearer tok-1", arrived.header("authorization"));
+      assertEquals("ostrel-java/" + Runtime.version(), arrived.header("ostrel-sdk"));
+      assertEquals("streams", arrived.header("ostrel-capabilities"));
+
+      InvokeClientFrame item =
+          InvokeClientFrame.newBuilder()
+              .setItem(
+                  io.github.naharoo.ostrel.sdk.wire.Item.newBuilder()
+                      .setSeq(1)
+                      .setPayload(com.google.protobuf.ByteString.copyFromUtf8("x")))
+              .build();
+      conversation.write(item);
+
+      assertEquals(item, within(script.invokeFrameAfterHeader));
+      conversation.close();
+      rpcs.close();
+    }
+  }
+
+  @Test
+  void aFrameWrittenToAStreamTheCallerAlreadyClosedIsDroppedAndNeverFails() throws Exception {
+    Scripted script = new Scripted();
+    try (FakeNode node = new FakeNode(script)) {
+      GrpcRpcs rpcs = rpcsTo(node);
+      Conversation conversation = within(rpcs.invokeStreaming(header(), TOKEN).answer());
+      within(script.invoked);
+      conversation.close();
+
+      conversation.write(InvokeClientFrame.getDefaultInstance());
+
+      assertFalse(within(script.invokeHalfClosed));
+      assertFalse(script.invokeFrameAfterHeader.isDone());
+      rpcs.close();
+    }
+  }
 }

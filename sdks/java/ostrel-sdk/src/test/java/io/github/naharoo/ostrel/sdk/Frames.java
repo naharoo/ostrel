@@ -78,6 +78,18 @@ final class Frames {
     return InvokeServerFrame.newBuilder().setCredits(Credits.getDefaultInstance()).build();
   }
 
+  static InvokeServerFrame item(long seq, String payload) {
+    return InvokeServerFrame.newBuilder()
+        .setItem(Item.newBuilder().setSeq(seq).setPayload(ByteString.copyFromUtf8(payload)))
+        .build();
+  }
+
+  static InvokeServerFrame credits(int items, long bytes) {
+    return InvokeServerFrame.newBuilder()
+        .setCredits(Credits.newBuilder().setItems(items).setBytes(bytes))
+        .build();
+  }
+
   static InvokeServerFrame branch() {
     return InvokeServerFrame.newBuilder().setBranch(BranchResult.getDefaultInstance()).build();
   }

@@ -452,4 +452,107 @@ class GatewayTest {
 
     assertInstanceOf(Time.Interrupted.class, Background.await(invoking));
   }
+
+  // ------------------------------------------------------------------ a streaming invoke
+
+  private RpcFailed streamingFails(CallHeader header) {
+    return assertThrows(RpcFailed.class, () -> gateway.invokeStreaming(header));
+  }
+
+  @Test
+  void aStreamingInvokeIsSentOnceWithTheTokenTheClientHoldsAndAsNoOtherRpcIs() throws Exception {
+    rpcs.willInvokeStreaming(opened(1));
+
+    Conversation conversation = gateway.invokeStreaming(header());
+
+    assertEquals(1, conversation.generation().id());
+    assertEquals(
+        List.of(new ScriptedRpcs.Streamed(header(), new AccessToken("tok-1"))), rpcs.streamings());
+    assertEquals(List.of(), rpcs.invokes());
+  }
+
+  @Test
+  void aStreamingRequestNoByteOfReachedANodeIsNeverSentAgainNorReportedNotExecuted() {
+    rpcs.willInvokeStreaming(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 1))
+        .willInvokeStreaming(opened(2));
+
+    RpcFailed failed = streamingFails(header());
+
+    assertEquals(RpcFailed.Kind.REFUSED, failed.kind());
+    assertEquals(RpcCode.UNAVAILABLE, failed.code());
+    assertEquals(1, rpcs.streamings().size());
+  }
+
+  @Test
+  void aStreamingInvokeRenewsATokenTheGatewayRefusedOnceAndSendsItAgain() throws Exception {
+    rpcs.willInvokeStreaming(ScriptedRpcs.failed(ScriptedRpcs.UNAUTHENTICATED, 1))
+        .willInvokeStreaming(opened(1));
+
+    gateway.invokeStreaming(header());
+
+    assertEquals(
+        List.of("tok-1", "tok-2"),
+        rpcs.streamings().stream().map(sent -> sent.token().expose()).toList());
+    assertEquals(2, source.issued());
+  }
+
+  @Test
+  void aStreamingInvokeTheGatewayRefusesTwiceReachesTheCallerAndNeverLoops() {
+    rpcs.willInvokeStreaming(ScriptedRpcs.failed(ScriptedRpcs.UNAUTHENTICATED, 1))
+        .willInvokeStreaming(ScriptedRpcs.failed(ScriptedRpcs.UNAUTHENTICATED, 1))
+        .willInvokeStreaming(opened(1));
+
+    RpcFailed failed = streamingFails(header());
+
+    assertEquals(RpcCode.UNAUTHENTICATED, failed.code());
+    assertEquals(2, rpcs.streamings().size());
+  }
+
+  @Test
+  void aStreamingInvokeOfACallerWithNoTokenSendsNothing() {
+    source.failWith(TokenException.endpointUnreachable("down"));
+
+    RpcFailed failed = streamingFails(header());
+
+    assertEquals(RpcFailed.Kind.NO_TOKEN, failed.kind());
+    assertEquals(List.of(), rpcs.streamings());
+  }
+
+  @Test
+  void aStreamingInvokeNoNodeAnswersIsGivenUpAtTheBoundOfAnAttemptAndNamesIt() {
+    Asking<Conversation> silent = ScriptedRpcs.held(7);
+    rpcs.willInvokeStreaming(silent);
+    CompletableFuture<RpcFailed> invoking = Background.run(() -> streamingFails(header()));
+    rpcs.awaitStreamings(1);
+    Background.awaitParked(invoking);
+    assertEquals(List.of(), clock.pending(RPC_ATTEMPT));
+
+    silent.connected().complete(null);
+    clock.awaitPending(RPC_ATTEMPT, at(10));
+    clock.advance(Duration.ofSeconds(9));
+
+    assertFalse(invoking.isDone());
+    clock.advance(Duration.ofSeconds(1));
+    RpcFailed failed = Background.await(invoking);
+    assertEquals(RpcFailed.Kind.NO_NODE_ANSWERED, failed.kind());
+    assertEquals("no node answered within the bound of an attempt", failed.getMessage());
+    assertEquals(List.of(Optional.of(new Generation(7))), rpcs.abandoned());
+    assertTrue(silent.answer().isCancelled());
+    assertEquals(1, rpcs.streamings().size());
+  }
+
+  @Test
+  void theBoundOfAStreamingInvokeIsTheTimeoutOfTheCallWhenThatIsShorter() {
+    Asking<Conversation> silent = ScriptedRpcs.held(1);
+    rpcs.willInvokeStreaming(silent);
+    CompletableFuture<RpcFailed> invoking =
+        Background.run(() -> streamingFails(headerWithTimeout(3)));
+    rpcs.awaitStreamings(1);
+
+    silent.connected().complete(null);
+
+    clock.awaitPending(RPC_ATTEMPT, at(3));
+    clock.advance(Duration.ofSeconds(3));
+    assertEquals(RpcFailed.Kind.NO_NODE_ANSWERED, Background.await(invoking).kind());
+  }
 }

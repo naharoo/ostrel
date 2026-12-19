@@ -1,8 +1,12 @@
 package io.github.naharoo.ostrel.sdk;
 
+import io.github.naharoo.ostrel.sdk.wire.InvokeClientFrame;
 import io.github.naharoo.ostrel.sdk.wire.InvokeServerFrame;
+import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -13,6 +17,7 @@ final class ScriptedConversation {
       new ArrayDeque<>();
   private final AtomicInteger detaches = new AtomicInteger();
   private final AtomicInteger closes = new AtomicInteger();
+  private final List<InvokeClientFrame> written = new ArrayList<>();
   private final boolean closesOnDetach;
   private StreamEvent.End<InvokeServerFrame> end;
 
@@ -35,7 +40,8 @@ final class ScriptedConversation {
           }
         },
         closes::incrementAndGet,
-        generation);
+        generation,
+        this::write);
   }
 
   Conversation conversation() {
@@ -63,6 +69,38 @@ final class ScriptedConversation {
       reader = waiting.poll();
     }
     return this;
+  }
+
+  private synchronized void write(InvokeClientFrame frame) {
+    written.add(frame);
+    notifyAll();
+  }
+
+  /** What the caller wrote to the stream so far, in order. */
+  synchronized List<InvokeClientFrame> written() {
+    return List.copyOf(written);
+  }
+
+  /**
+   * Returns once the caller wrote {@code count} frames; fails after the bound a test never meets.
+   */
+  synchronized List<InvokeClientFrame> awaitWritten(int count) {
+    long deadline =
+        System.nanoTime() + Duration.ofSeconds(Background.FAILURE_BOUND_SECONDS).toNanos();
+    while (written.size() < count) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        throw new AssertionError(
+            "expected " + count + " frames written to the stream, saw " + written);
+      }
+      try {
+        wait(remaining / 1_000_000, (int) (remaining % 1_000_000));
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError("interrupted", interrupted);
+      }
+    }
+    return List.copyOf(written);
   }
 
   int detaches() {

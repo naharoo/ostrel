@@ -265,4 +265,111 @@ class CallStreamTest {
     Background.await(detached);
     assertTrue(detached.isDone());
   }
+
+  // ------------------------------------------------------------------ the stream of a streaming
+  // call
+
+  @Test
+  void aStreamingCallReadsTheGrantOfUpThatAcceptedNames() {
+    script.push(Frames.accepted(Frames.acceptedBody().setUpCredits(7).setUpCreditBytes(900)));
+
+    StreamRead.Accepted read = assertInstanceOf(StreamRead.Accepted.class, stream.readStreaming());
+
+    assertEquals(CallId.parse(Frames.CALL), read.call().callId());
+    assertEquals(7, read.call().upCredits());
+    assertEquals(900, read.call().upCreditBytes());
+  }
+
+  @Test
+  void anAcceptedThatNamesNoGrantOfUpGrantsNothing() {
+    script.push(Frames.accepted());
+
+    StreamRead.Accepted read = assertInstanceOf(StreamRead.Accepted.class, stream.readStreaming());
+
+    assertEquals(0, read.call().upCredits());
+    assertEquals(0, read.call().upCreditBytes());
+  }
+
+  @Test
+  void aStreamingCallReadsItemsCreditsAndTheEndInOrderAndDropsTheKeepalives() {
+    script.push(
+        Frames.keepalive(),
+        Frames.item(1, "a"),
+        Frames.keepalive(),
+        Frames.credits(2, 30),
+        Frames.ok("done"));
+
+    StreamRead.Item item = assertInstanceOf(StreamRead.Item.class, stream.readStreaming());
+    StreamRead.Credits credits = assertInstanceOf(StreamRead.Credits.class, stream.readStreaming());
+    StreamRead.Final ended = assertInstanceOf(StreamRead.Final.class, stream.readStreaming());
+
+    assertEquals("a", item.item().getPayload().toStringUtf8());
+    assertEquals(1, item.item().getSeq());
+    assertEquals(2, credits.credits().getItems());
+    assertEquals(30, credits.credits().getBytes());
+    assertEquals(
+        "done",
+        new String(
+            assertInstanceOf(Completion.Response.class, ended.completion()).payload(),
+            java.nio.charset.StandardCharsets.UTF_8));
+  }
+
+  @Test
+  void aStreamingCallThatIsSentProgressOrABranchIsABrokenProtocolNamingIt() {
+    script.push(Frames.progress(5, "p"), Frames.branch(), Frames.empty());
+
+    assertEquals(
+        new StreamRead.Violated(
+            ProtocolViolation.unexpectedFrame(ProtocolViolation.FrameKind.PROGRESS)),
+        stream.readStreaming());
+    assertEquals(
+        new StreamRead.Violated(
+            ProtocolViolation.unexpectedFrame(ProtocolViolation.FrameKind.BRANCH)),
+        stream.readStreaming());
+    assertEquals(new StreamRead.Violated(ProtocolViolation.emptyFrame()), stream.readStreaming());
+  }
+
+  @Test
+  void aStreamingCallThatTheNodeMovedOrEndedWithAStatusIsBroken() {
+    script.push(Frames.moved("draining"));
+    assertEquals(new StreamRead.Broken(new StreamBroken.Moved("draining")), stream.readStreaming());
+
+    script.end(gatewayStatus(RpcCode.UNAVAILABLE, "gone"));
+    assertEquals(
+        new StreamRead.Broken(new StreamBroken.Rpc(RpcCode.UNAVAILABLE, "gone")),
+        stream.readStreaming());
+  }
+
+  @Test
+  void aStreamingCallThatClosedWithNoFinalFrameIsBrokenClosed() {
+    script.end(gatewayStatus(RpcCode.OK, ""));
+
+    assertEquals(new StreamRead.Broken(new StreamBroken.Closed()), stream.readStreaming());
+  }
+
+  @Test
+  void aStreamingCallThatIsSilentForThreeKeepalivesIsBrokenSilentAndItsStreamIsDropped() {
+    CompletableFuture<StreamRead> reading = Background.run(stream::readStreaming);
+    clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(90));
+
+    clock.advance(Duration.ofSeconds(90));
+
+    assertEquals(
+        new StreamRead.Broken(new StreamBroken.Silent(DEFAULT_SILENCE)), Background.await(reading));
+    assertEquals(1, script.closes());
+  }
+
+  @Test
+  void aStreamingCallThatIsNamedAKeepaliveBreaksAfterThreeOfThose() {
+    script.push(Frames.acceptedEvery(Duration.ofSeconds(10)));
+    assertInstanceOf(StreamRead.Accepted.class, stream.readStreaming());
+    CompletableFuture<StreamRead> reading = Background.run(stream::readStreaming);
+    clock.awaitPending(CallStream.KEEPALIVE_SILENCE, at(30));
+
+    clock.advance(Duration.ofSeconds(30));
+
+    assertEquals(
+        new StreamRead.Broken(new StreamBroken.Silent(Duration.ofSeconds(30))),
+        Background.await(reading));
+  }
 }

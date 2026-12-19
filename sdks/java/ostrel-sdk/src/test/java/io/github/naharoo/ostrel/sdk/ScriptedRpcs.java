@@ -30,13 +30,17 @@ final class ScriptedRpcs implements Rpcs {
 
   record Attached(AttachHeader header, AccessToken token, Following following) {}
 
+  record Streamed(CallHeader header, AccessToken token) {}
+
   private final List<Invoked> invokes = new ArrayList<>();
   private final List<Attached> attaches = new ArrayList<>();
+  private final List<Streamed> streamings = new ArrayList<>();
   private final List<CancelRequest> cancels = new ArrayList<>();
   private final List<GetCallRequest> statusReads = new ArrayList<>();
   private final List<Optional<Generation>> abandoned = new ArrayList<>();
   private final Deque<Asking<Conversation>> invokeAnswers = new ArrayDeque<>();
   private final Deque<Asking<Conversation>> attachAnswers = new ArrayDeque<>();
+  private final Deque<Asking<Conversation>> streamingAnswers = new ArrayDeque<>();
   private final Deque<Asking<CallStatus>> cancelAnswers = new ArrayDeque<>();
   private final Deque<Asking<CallStatus>> statusAnswers = new ArrayDeque<>();
 
@@ -69,6 +73,11 @@ final class ScriptedRpcs implements Rpcs {
     return this;
   }
 
+  synchronized ScriptedRpcs willInvokeStreaming(Asking<Conversation> asking) {
+    streamingAnswers.add(asking);
+    return this;
+  }
+
   synchronized ScriptedRpcs willAttach(Asking<Conversation> asking) {
     attachAnswers.add(asking);
     return this;
@@ -86,6 +95,10 @@ final class ScriptedRpcs implements Rpcs {
 
   synchronized List<Invoked> invokes() {
     return List.copyOf(invokes);
+  }
+
+  synchronized List<Streamed> streamings() {
+    return List.copyOf(streamings);
   }
 
   synchronized List<Attached> attaches() {
@@ -107,6 +120,10 @@ final class ScriptedRpcs implements Rpcs {
   /** Returns once {@code count} invokes were sent; fails after real time a test never reaches. */
   synchronized void awaitInvokes(int count) {
     awaitSize(() -> invokes.size(), count, "invokes");
+  }
+
+  synchronized void awaitStreamings(int count) {
+    awaitSize(() -> streamings.size(), count, "streaming invokes");
   }
 
   synchronized void awaitAttaches(int count) {
@@ -148,6 +165,13 @@ final class ScriptedRpcs implements Rpcs {
     invokes.add(new Invoked(header, token, following, link));
     notifyAll();
     return next(invokeAnswers, "invoke");
+  }
+
+  @Override
+  public synchronized Asking<Conversation> invokeStreaming(CallHeader header, AccessToken token) {
+    streamings.add(new Streamed(header, token));
+    notifyAll();
+    return next(streamingAnswers, "streaming invoke");
   }
 
   @Override
