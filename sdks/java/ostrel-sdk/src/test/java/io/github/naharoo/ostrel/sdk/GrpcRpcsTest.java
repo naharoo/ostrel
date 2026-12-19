@@ -225,8 +225,9 @@ class GrpcRpcsTest {
     try (FakeNode node = new FakeNode(script)) {
       GrpcRpcs rpcs = rpcsTo(node);
       AttachHeader attach = AttachHeader.newBuilder().setCallId("c_1").setExpectedOp("op").build();
-      within(rpcs.attach(attach, TOKEN, Following.RESULT).answer()).close();
+      Conversation opened = within(rpcs.attach(attach, TOKEN, Following.RESULT).answer());
       assertEquals(attach, within(script.attached).getHeader());
+      opened.close();
       FakeNode.Arrived arrived = node.arrived("Attach").get(0);
       assertEquals("Bearer tok-1", arrived.header("authorization"));
       assertEquals("ostrel-java/" + Runtime.version(), arrived.header("ostrel-sdk"));
