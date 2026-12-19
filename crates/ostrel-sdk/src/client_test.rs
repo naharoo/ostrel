@@ -2769,3 +2769,58 @@ async fn start_broadcast_marks_a_refused_broadcast_an_error() {
         opentelemetry::trace::Status::Error { .. }
     ));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_submission_the_window_cut_after_its_header_was_written_never_ends_not_executed() {
+    let nine = |answer| Answer::Delayed(Duration::from_secs(9), Box::new(answer));
+    let fake = FakeGateway::answering(vec![
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        nine(Answer::NeverWritten),
+        Answer::NeverAnswers,
+    ]);
+
+    let failure = client(&fake, issuing())
+        .start(keyed())
+        .await
+        .expect_err("the window closed");
+
+    assert_eq!(
+        fake.headers().len(),
+        7,
+        "the seventh sending was written and never answered"
+    );
+    assert_eq!(failure.executed(), Executed::Unknown, "{failure:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_submission_cut_by_the_attempt_bound_ends_unknown() {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverWritten,
+        Answer::NeverWritten,
+        Answer::NeverAnswers,
+    ]);
+    let failure = client(&fake, issuing())
+        .start(keyed())
+        .await
+        .expect_err("broke");
+    assert_eq!(failure.executed(), Executed::Unknown, "{failure:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_a_sending_of_which_was_answered_unauthenticated_never_ends_not_executed() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unauthenticated, "the token expired"),
+        Answer::NeverWritten,
+        Answer::NeverWritten,
+    ]);
+    let failure = client(&fake, issuing())
+        .start(create())
+        .await
+        .expect_err("no node was reached after the renewal");
+    assert_eq!(fake.headers().len(), 3);
+    assert_eq!(failure.executed(), Executed::Unknown, "{failure:?}");
+}
