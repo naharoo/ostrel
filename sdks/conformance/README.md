@@ -162,7 +162,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_re_attach_names_no_user_whatever_the_call_was_made_on_behalf_of`: a call made on behalf of a user that is re-attached after a break sends an Attach whose header names no user: the client that created the call may always attach
 - `a_refused_stream_is_sent_again_on_a_connection_of_its_own_whatever_the_call`: a stream the node refuses REFUSED_STREAM proves the request was never read, so any call is sent once more on a new connection
 - `a_request_stream_lists_only_streams_leaves_its_grant_to_the_policy_and_grants_credit_back_per_item_taken`: a request-stream lists only streams, leaves its initial grants at zero for the policy window, and grants one item and its bytes back when the consumer takes an item
-- `a_second_unauthenticated_reaches_the_caller`: an UNAUTHENTICATED answer after a renewal is not retried: the caller gets a rejection
+- `a_second_unauthenticated_reaches_the_caller`: an UNAUTHENTICATED answer after one renewal is not retried or renewed again: the call ends UNAVAILABLE with the execution unknown
 - `a_send_without_credit_writes_nothing_and_fails_when_the_call_ends`: an item beyond the grant of Accepted is not written, and the send fails once the call ends
 - `a_sender_dropped_unclosed_cancels_the_call`: an item sender dropped before it was closed writes a cancel on the stream
 - `a_state_the_sdk_does_not_know_is_a_protocol_violation_and_never_a_value`: a status with a state number this SDK does not know is refused as a protocol violation
@@ -191,7 +191,8 @@ Every port passes all of them. `name`: what it pins.
 - `reattach_after_moved_after_accepted`: a Moved after Accepted ends the stream and the call is re-attached by its id
 - `reattach_backs_off_and_the_window_is_not_reset_while_one_result_waits`: each re-attach waits within a window that doubles with every break, and a re-attach that was accepted does not reset it
 - `reattach_out_of_time_ends_deadline_exceeded_with_the_execution_unknown`: a call that cannot be re-attached before its deadline ends DEADLINE_EXCEEDED, executed UNKNOWN
-- `reattach_refused_not_found_ends_unavailable_with_the_execution_unknown`: an attachment the node refuses as NOT_FOUND ends the call UNAVAILABLE, executed UNKNOWN
+- `reattach_of_a_call_the_node_no_longer_has_ends_rejected_not_found`: a re-attach of a call whose record is gone is answered by a Final REJECTED/NOT_FOUND, which ends the call as it says, and is not tried again
+- `reattach_of_a_call_whose_result_expired_ends_result_expired`: a re-attach of a call that ended and whose result the node no longer retains is answered by a Final RESULT_EXPIRED, which ends the call as it says
 - `resubmission_of_a_call_keyed_by_its_request_sends_no_key_header`: a call whose key is a field of the request is submitted again without a key in the header
 - `resubmission_of_a_call_with_a_key_the_contract_does_not_deduplicate_on_is_none`: naming a key does not make a call keyed: a break before Accepted ends it UNAVAILABLE, executed UNKNOWN
 - `resubmission_of_a_call_with_no_key_is_none`: a call without a key is never submitted again

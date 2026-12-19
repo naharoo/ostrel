@@ -1,5 +1,5 @@
-name: reattach_refused_not_found_ends_unavailable_with_the_execution_unknown
-summary: "an attachment the node refuses as NOT_FOUND ends the call UNAVAILABLE, executed UNKNOWN"
+name: reattach_of_a_call_the_node_no_longer_has_ends_rejected_not_found
+summary: "a re-attach of a call whose record is gone is answered by a Final REJECTED/NOT_FOUND, which ends the call as it says, and is not tried again"
 covers: [reattach]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -21,5 +21,7 @@ steps:
   - finish: {stream: s1, status: UNAVAILABLE}
   - accept: {rpc: Attach, as: a1}
   - expect: {from: a1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$eq: 20s}}}}
-  - finish: {stream: a1, status: NOT_FOUND}
-  - completes: {command: r1, result: {completion: {failed: {code: UNAVAILABLE, executed: UNKNOWN}}}}
+  - send: {to: a1, frame: {final: {outcome: {code: REJECTED, executed: 'NO', reject_reason: NOT_FOUND}}}}
+  - finish: {stream: a1}
+  - label: ended
+    completes: {command: r1, result: {completion: {failed: {code: REJECTED, executed: 'NO', reject_reason: NOT_FOUND}}}}

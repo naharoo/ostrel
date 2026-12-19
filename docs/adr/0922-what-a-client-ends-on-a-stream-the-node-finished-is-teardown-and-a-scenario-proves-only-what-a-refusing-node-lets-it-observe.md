@@ -17,7 +17,8 @@ a scenario that claimed it flaked 6 runs in 10.
   came first, and is not "what no step read". Before that moment an unread end is still a failure.
 - **A scenario claims only what the node can observe.** The resend after a request proved never written is pinned by
   the REFUSED_STREAM scenario, where the node sees each stream; the refused-connection scenario pins the outcome
-  (UNAVAILABLE, nothing read) and no count.
+  (UNAVAILABLE, nothing read) and bounds the sendings to one or two (`counted: {refused: {$one_of: [1, 2]}}`), because
+  whether the first sending counts as never written is the client's own call and an exact count is racy.
 - **`$lacks` is a pattern operator**: the value is a string that does not hold the text. It exists so a scenario can
   prove that nothing a handler knew reaches a frame.
 

@@ -1,5 +1,5 @@
 name: a_second_unauthenticated_reaches_the_caller
-summary: "an UNAUTHENTICATED answer after a renewal is not retried: the caller gets a rejection"
+summary: "an UNAUTHENTICATED answer after one renewal is not retried or renewed again: the call ends UNAVAILABLE with the execution unknown"
 covers: [token, unauthenticated]
 driver_env:
   OSTREL_AUTH: client_secret
