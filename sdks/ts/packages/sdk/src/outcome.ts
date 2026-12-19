@@ -29,7 +29,7 @@ export class StreamBroken extends Error {
   override readonly name = 'StreamBroken';
 
   private constructor(
-    readonly kind: 'rpc' | 'no_node_answered' | 'closed' | 'silent' | 'moved',
+    readonly kind: 'rpc' | 'never_written' | 'no_node_answered' | 'closed' | 'silent' | 'moved',
     message: string,
     readonly code: RpcCode | undefined,
   ) {
@@ -38,6 +38,15 @@ export class StreamBroken extends Error {
 
   static rpc(code: RpcCode, message: string): StreamBroken {
     return new StreamBroken('rpc', `the gateway ended the call's stream ${code}: ${message}`, code);
+  }
+
+  /** Every sending of the call was proven never written, so no node can have run it. */
+  static neverWritten(message: string): StreamBroken {
+    return new StreamBroken(
+      'never_written',
+      `no sending of the call reached a node: ${message}`,
+      undefined,
+    );
   }
 
   static noNodeAnswered(): StreamBroken {
@@ -231,7 +240,9 @@ export class Interruption extends Error {
   static beforeAccepted(cause: StreamBroken): Interruption {
     return new Interruption(
       'before_accepted',
-      "the call's stream broke before Ostrel accepted the call, which may have admitted it already",
+      cause.kind === 'never_written'
+        ? 'the call could not be sent to a node'
+        : "the call's stream broke before Ostrel accepted the call, which may have admitted it already",
       cause,
       undefined,
     );
@@ -335,6 +346,14 @@ function durationMs(
     : Number(duration.seconds) * 1000 + duration.nanos / 1_000_000;
 }
 
+function neverWrittenCause(interruption: Interruption): boolean {
+  return (
+    interruption.kind === 'before_accepted' &&
+    interruption.cause instanceof StreamBroken &&
+    interruption.cause.kind === 'never_written'
+  );
+}
+
 function flattened(error: Error): string {
   const messages: string[] = [];
   for (let level: unknown = error; level instanceof Error; level = level.cause) {
@@ -410,11 +429,26 @@ export class Failure implements FailureFields {
     });
   }
 
+  /** This failure, unless it claims that no sending reached a node as an earlier submission that may have been written does not allow. */
+  withoutProofOfNothingWritten(): Failure {
+    const { interruption } = this;
+    if (interruption === undefined || !neverWrittenCause(interruption)) {
+      return this;
+    }
+    const cause = interruption.cause as StreamBroken;
+    return Failure.interrupted(
+      Interruption.beforeAccepted(
+        StreamBroken.rpc('UNAVAILABLE', cause.message.slice(cause.message.indexOf(': ') + 2)),
+      ),
+    );
+  }
+
   static #readInterruption(
     interruption: Interruption,
   ): readonly [OutcomeCode, Executed, RejectReason | undefined, string] {
     switch (interruption.kind) {
       case 'before_accepted':
+        return ['UNAVAILABLE', neverWrittenCause(interruption) ? 'no' : 'unknown', undefined, ''];
       case 'reattach':
       case 'attach_unauthenticated':
         return ['UNAVAILABLE', 'unknown', undefined, ''];

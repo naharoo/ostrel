@@ -201,6 +201,12 @@ export class WireStream {
     this.#raw.end();
   }
 
+  /** Ends the request and reads the rest of the response unread, so that the stream closes. */
+  discard(): void {
+    this.#raw.end();
+    this.#raw.resume();
+  }
+
   /** Gives the stream up: the peer is told it is cancelled, and nothing more is read of it. */
   cancel(): void {
     this.#raw.close(http2.constants.NGHTTP2_CANCEL);

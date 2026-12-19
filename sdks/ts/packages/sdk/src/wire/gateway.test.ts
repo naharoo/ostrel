@@ -39,7 +39,9 @@ class FakeTokens implements Tokens {
   failure: Error | undefined;
 
   token(): Promise<AccessToken> {
-    return this.failure === undefined ? Promise.resolve(new AccessToken(this.held)) : Promise.reject(this.failure);
+    return this.failure === undefined
+      ? Promise.resolve(new AccessToken(this.held))
+      : Promise.reject(this.failure);
   }
 
   renew(): void {
@@ -56,7 +58,12 @@ interface Rig {
   readonly dialed: { count: number };
 }
 
-function dialerTo(peer: ScriptedPeer, dialed: { count: number }, gate?: Promise<void>): Dialer {
+function dialerTo(
+  peer: ScriptedPeer,
+  dialed: { count: number },
+  gate?: Promise<void>,
+  closed = false,
+): Dialer {
   return {
     async dial(signal) {
       dialed.count += 1;
@@ -65,27 +72,49 @@ function dialerTo(peer: ScriptedPeer, dialed: { count: number }, gate?: Promise<
       cleanups.push(() => {
         connection.close();
       });
+      if (closed) {
+        connection.close();
+      }
       return connection;
     },
   };
 }
 
-async function rig(options: { gate?: Promise<void>; attemptMs?: number } = {}): Promise<Rig> {
+async function rig(
+  options: { gate?: Promise<void>; attemptMs?: number; closed?: boolean } = {},
+): Promise<Rig> {
   const peer = await ScriptedPeer.start();
   cleanups.push(() => peer.stop());
   const manual = new ManualTime();
   const tokens = new FakeTokens();
   const dialed = { count: 0 };
   const bounds = { ...Bounds.DEFAULT, attemptMs: options.attemptMs ?? Bounds.DEFAULT.attemptMs };
-  const pool = new Pool(dialerTo(peer, dialed, options.gate), manual.time(), bounds.connectMs);
-  return { gateway: new Gateway({ pool, tokens, time: manual.time(), bounds, sdk: 'ostrel-ts/0.1.0' }), peer, manual, tokens, dialed };
+  const pool = new Pool(
+    dialerTo(peer, dialed, options.gate, options.closed),
+    manual.time(),
+    bounds.connectMs,
+  );
+  return {
+    gateway: new Gateway({ pool, tokens, time: manual.time(), bounds, sdk: 'ostrel-ts/0.1.0' }),
+    peer,
+    manual,
+    tokens,
+    dialed,
+  };
 }
 
 const header = (timeoutMs?: number): CallHeader =>
   create(CallHeaderSchema, {
     op: 'acme.orders.v1.Orders/Create',
     payload: Uint8Array.from([1]),
-    ...(timeoutMs === undefined ? {} : { timeout: { seconds: BigInt(Math.floor(timeoutMs / 1000)), nanos: (timeoutMs % 1000) * 1_000_000 } }),
+    ...(timeoutMs === undefined
+      ? {}
+      : {
+          timeout: {
+            seconds: BigInt(Math.floor(timeoutMs / 1000)),
+            nanos: (timeoutMs % 1000) * 1_000_000,
+          },
+        }),
   });
 
 async function request(peer: PeerStream): Promise<Uint8Array> {
@@ -102,11 +131,14 @@ describe('the opening of a call stream', () => {
     const opening = gateway.invoke(header(), 'result');
     const arrived = await bounded('the stream', peer.nextStream());
     expect(arrived.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Invoke');
-    expect(arrived.headers['authorization']).toBe('Bearer token-1');
+    expect(arrived.headers.authorization).toBe('Bearer token-1');
     expect(arrived.headers['ostrel-sdk']).toBe('ostrel-ts/0.1.0');
     expect(arrived.headers['ostrel-capabilities']).toBe('attach,cancel_by_key,moved,progress');
     const frame = decodeOf(InvokeClientFrameSchema, await request(arrived));
-    expect(frame.frame).toMatchObject({ case: 'header', value: { op: 'acme.orders.v1.Orders/Create' } });
+    expect(frame.frame).toMatchObject({
+      case: 'header',
+      value: { op: 'acme.orders.v1.Orders/Create' },
+    });
     arrived.open();
     await bounded('the stream', opening);
   });
@@ -115,7 +147,9 @@ describe('the opening of a call stream', () => {
     const { gateway, peer } = await rig();
     const opening = gateway.invoke(header(), 'branches');
     const arrived = await bounded('the stream', peer.nextStream());
-    expect(arrived.headers['ostrel-capabilities']).toBe('attach,broadcast,cancel_by_key,moved,progress');
+    expect(arrived.headers['ostrel-capabilities']).toBe(
+      'attach,broadcast,cancel_by_key,moved,progress',
+    );
     arrived.open();
     await bounded('the stream', opening);
   });
@@ -151,7 +185,9 @@ describe('a gateway that refuses the opening', () => {
     const opening = settled(gateway.invoke(header(), 'result'));
     const arrived = await bounded('the stream', peer.nextStream());
     arrived.trailersOnly(14, 'draining');
-    expect(await bounded('the failure', opening)).toEqual(RpcFailed.refused('UNAVAILABLE', 'draining', false));
+    expect(await bounded('the failure', opening)).toEqual(
+      RpcFailed.refused('UNAVAILABLE', 'draining', false),
+    );
     expect(peer.streamsReceived).toBe(1);
   });
 
@@ -161,9 +197,11 @@ describe('a gateway that refuses the opening', () => {
     const first = await bounded('the first stream', peer.nextStream());
     first.trailersOnly(16, 'expired');
     const second = await bounded('the second stream', peer.nextStream());
-    expect(second.headers['authorization']).toBe('Bearer token-2');
+    expect(second.headers.authorization).toBe('Bearer token-2');
     second.trailersOnly(16, 'still not');
-    expect(await bounded('the failure', opening)).toEqual(RpcFailed.refused('UNAUTHENTICATED', 'still not', false));
+    expect(await bounded('the failure', opening)).toEqual(
+      RpcFailed.refused('UNAUTHENTICATED', 'still not', false),
+    );
     expect(tokens.renewals).toBe(1);
     expect(peer.streamsReceived).toBe(2);
   });
@@ -188,26 +226,87 @@ describe('a gateway that refuses the opening', () => {
     first.refuse();
     const second = await bounded('the second stream', peer.nextStream());
     const frame = decodeOf(InvokeClientFrameSchema, await request(second));
-    expect(frame.frame).toMatchObject({ case: 'header', value: { timeout: { seconds: 7n, nanos: 0 } } });
+    expect(frame.frame).toMatchObject({
+      case: 'header',
+      value: { timeout: { seconds: 7n, nanos: 0 } },
+    });
     second.open();
     await bounded('the stream', opening);
   });
 
-  it('is asked a second time once at most, whatever it says of the second', async () => {
+  it('is asked a second time once at most, and fails as never written where both sendings were', async () => {
     const { gateway, peer } = await rig();
     const opening = settled(gateway.invoke(header(), 'result'));
     (await bounded('the first stream', peer.nextStream())).refuse();
     (await bounded('the second stream', peer.nextStream())).refuse();
-    expect(await bounded('the failure', opening)).toEqual(RpcFailed.refused('UNAVAILABLE', expect.any(String) as string, true));
+    const failure = await bounded('the failure', opening);
+    expect(failure).toBeInstanceOf(RpcFailed);
+    expect((failure as RpcFailed).failure.kind).toBe('unwritten');
     expect(peer.streamsReceived).toBe(2);
   });
 
-  it('is asked a second time when no connection could be made, and fails with the second dial', async () => {
+  it('is asked a second time once at most, and fails with what the node wrote where the second sending was written', async () => {
+    const { gateway, peer } = await rig();
+    const opening = settled(gateway.invoke(header(), 'result'));
+    (await bounded('the first stream', peer.nextStream())).refuse();
+    (await bounded('the second stream', peer.nextStream())).trailersOnly(14, 'draining');
+    expect(await bounded('the failure', opening)).toEqual(
+      RpcFailed.refused('UNAVAILABLE', 'draining', false),
+    );
+  });
+
+  it('is asked a second time when no connection could be made, and fails as never written', async () => {
     const { gateway, peer, dialed } = await rig();
     await peer.stop();
     const failure = await bounded('the failure', settled(gateway.invoke(header(), 'result')));
     expect(failure).toBeInstanceOf(RpcFailed);
-    expect(failure).toMatchObject({ kind: 'refused', code: 'UNAVAILABLE', neverWritten: true });
+    expect((failure as RpcFailed).failure.kind).toBe('unwritten');
+    expect(dialed.count).toBe(2);
+  });
+
+  it('fails as never written when the time the call has left is gone, whatever the first sending was', async () => {
+    const gate = deferred();
+    const { gateway, peer, manual } = await rig({ gate: gate.promise });
+    const opening = settled(gateway.invoke(header(3_000), 'result'));
+    await bounded('the dial', manual.untilDue(waits.connect, [10_000]));
+    manual.advance(3_000);
+    gate.resolve();
+    (await bounded('the first stream', peer.nextStream())).refuse();
+    const failure = await bounded('the failure', opening);
+    expect((failure as RpcFailed).failure.kind).toBe('unwritten');
+    expect(peer.streamsReceived).toBe(1);
+  });
+});
+
+describe('what no node can be sent', () => {
+  it('is a connection that is closed, which proves nothing was written', async () => {
+    const { gateway, dialed } = await rig({ closed: true });
+    const failure = await bounded('the failure', settled(gateway.invoke(header(), 'result')));
+    expect((failure as RpcFailed).failure.kind).toBe('unwritten');
+    expect(dialed.count).toBe(2);
+  });
+
+  it('is a call whose token cannot be a header, which the gateway is not asked', async () => {
+    const { gateway, peer, tokens } = await rig();
+    tokens.held = 'a\nb';
+    const failure = await bounded('the failure', settled(gateway.invoke(header(), 'result')));
+    expect(failure).toEqual(
+      RpcFailed.refused('INVALID_ARGUMENT', 'the access token is no metadata value', false),
+    );
+    expect(peer.streamsReceived).toBe(0);
+  });
+});
+
+describe('a connection given up', () => {
+  it('is dialled again by the next rpc', async () => {
+    const { gateway, peer, dialed } = await rig();
+    const opening = gateway.invoke(header(), 'result');
+    (await bounded('the stream', peer.nextStream())).open();
+    const { generation } = await bounded('the stream', opening);
+    gateway.abandonConnection(generation);
+    const next = gateway.invoke(header(), 'result');
+    (await bounded('the next stream', peer.nextStream())).open();
+    await bounded('the next stream', next);
     expect(dialed.count).toBe(2);
   });
 });
@@ -272,7 +371,7 @@ describe('the attachment to a call', () => {
     const attaching = gateway.attach(attachHeader, 'result');
     (await bounded('the first', peer.nextStream())).trailersOnly(16);
     const second = await bounded('the second', peer.nextStream());
-    expect(second.headers['authorization']).toBe('Bearer token-2');
+    expect(second.headers.authorization).toBe('Bearer token-2');
     second.open();
     await bounded('the stream', attaching);
     expect(tokens.renewals).toBe(1);
@@ -315,21 +414,36 @@ describe('a cancel and a status read', () => {
 
   it('write the request and read the status the gateway answers', async () => {
     const { gateway, peer } = await rig();
-    const cancelling = gateway.cancel(create(CancelRequestSchema, { selector: { case: 'callId', value: CALL_ID }, reason: 'because' }));
+    const cancelling = gateway.cancel(
+      create(CancelRequestSchema, {
+        selector: { case: 'callId', value: CALL_ID },
+        reason: 'because',
+      }),
+    );
     const arrived = await bounded('the stream', peer.nextStream());
     expect(arrived.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Cancel');
     expect(arrived.headers['ostrel-capabilities']).toBe('attach,cancel_by_key,moved,progress');
-    expect(decodeOf(CancelRequestSchema, await request(arrived))).toMatchObject({ reason: 'because' });
+    expect(decodeOf(CancelRequestSchema, await request(arrived))).toMatchObject({
+      reason: 'because',
+    });
     answer(arrived);
-    expect(await bounded('the snapshot', cancelling)).toMatchObject({ callId: CALL_ID, state: 'RUNNING', cancelRequested: true });
+    expect(await bounded('the snapshot', cancelling)).toMatchObject({
+      callId: CALL_ID,
+      state: 'RUNNING',
+      cancelRequested: true,
+    });
   });
 
   it('read the status of a call for the call that is named', async () => {
     const { gateway, peer } = await rig();
-    const reading = gateway.callStatus(create(GetCallRequestSchema, { callId: CALL_ID, includeResult: true }));
+    const reading = gateway.callStatus(
+      create(GetCallRequestSchema, { callId: CALL_ID, includeResult: true }),
+    );
     const arrived = await bounded('the stream', peer.nextStream());
     expect(arrived.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/GetCall');
-    expect(decodeOf(GetCallRequestSchema, await request(arrived))).toMatchObject({ includeResult: true });
+    expect(decodeOf(GetCallRequestSchema, await request(arrived))).toMatchObject({
+      includeResult: true,
+    });
     answer(arrived);
     expect(await bounded('the snapshot', reading)).toMatchObject({ state: 'RUNNING' });
   });
@@ -339,14 +453,34 @@ describe('a cancel and a status read', () => {
     const cancelling = settled(gateway.cancel(create(CancelRequestSchema, {})));
     const arrived = await bounded('the stream', peer.nextStream());
     arrived.trailersOnly(5, 'no such call');
-    expect(await bounded('the failure', cancelling)).toEqual(RpcFailed.refused('NOT_FOUND', 'no such call', false));
+    expect(await bounded('the failure', cancelling)).toEqual(
+      RpcFailed.refused('NOT_FOUND', 'no such call', false),
+    );
   });
 
   it('are refused as a violation where the status the gateway answers is none', async () => {
     const { gateway, peer } = await rig();
     const cancelling = settled(gateway.cancel(create(CancelRequestSchema, {})));
-    answer(await bounded('the stream', peer.nextStream()), encodeOf(CallStatusSchema, { callId: 'nope', op: 'acme.orders.v1.Orders/Create', state: CallState.RUNNING }));
-    expect(await bounded('the failure', cancelling)).toEqual(RpcFailed.violated(ProtocolViolation.statusCallNotACallId('nope')));
+    answer(
+      await bounded('the stream', peer.nextStream()),
+      encodeOf(CallStatusSchema, {
+        callId: 'nope',
+        op: 'acme.orders.v1.Orders/Create',
+        state: CallState.RUNNING,
+      }),
+    );
+    expect(await bounded('the failure', cancelling)).toEqual(
+      RpcFailed.violated(ProtocolViolation.statusCallNotACallId('nope')),
+    );
+  });
+
+  it('are refused where the status the gateway answers is no message', async () => {
+    const { gateway, peer } = await rig();
+    const cancelling = settled(gateway.cancel(create(CancelRequestSchema, {})));
+    answer(await bounded('the stream', peer.nextStream()), Uint8Array.from([0xff, 0xff, 0xff]));
+    expect(await bounded('the failure', cancelling)).toMatchObject({
+      failure: { kind: 'refused', code: 'INTERNAL' },
+    });
   });
 
   it('are refused where the gateway answers no status at all', async () => {
@@ -355,7 +489,9 @@ describe('a cancel and a status read', () => {
     const arrived = await bounded('the stream', peer.nextStream());
     arrived.open();
     arrived.finish(0);
-    expect(await bounded('the failure', cancelling)).toEqual(RpcFailed.refused('INTERNAL', 'the gateway answered no call status', false));
+    expect(await bounded('the failure', cancelling)).toEqual(
+      RpcFailed.refused('INTERNAL', 'the gateway answered no call status', false),
+    );
   });
 
   it('are asked again on a connection of their own when no node answers, three askings in all', async () => {
@@ -386,7 +522,7 @@ describe('a cancel and a status read', () => {
     const reading = gateway.callStatus(create(GetCallRequestSchema, { callId: CALL_ID }));
     (await bounded('the first', peer.nextStream())).trailersOnly(16);
     const second = await bounded('the second', peer.nextStream());
-    expect(second.headers['authorization']).toBe('Bearer token-2');
+    expect(second.headers.authorization).toBe('Bearer token-2');
     answer(second);
     await bounded('the snapshot', reading);
     expect(tokens.renewals).toBe(1);
@@ -398,7 +534,9 @@ describe('the token of a gateway', () => {
     const { gateway, tokens } = await rig();
     await gateway.holdToken();
     tokens.failure = TokenError.unreachable('down');
-    expect(await settled(gateway.holdToken())).toEqual(RpcFailed.noToken(TokenError.unreachable('down')));
+    expect(await settled(gateway.holdToken())).toEqual(
+      RpcFailed.noToken(TokenError.unreachable('down')),
+    );
   });
 });
 
@@ -406,8 +544,12 @@ describe('the failure of an rpc', () => {
   const broken = StreamBroken.rpc('UNAVAILABLE', 'draining');
 
   it('stands in for the stream that broke before the call was accepted', () => {
-    expect(RpcFailed.refused('UNAVAILABLE', 'draining', false).beforeAccepted()).toEqual(Interruption.beforeAccepted(broken));
-    expect(RpcFailed.noNodeAnswered().beforeAccepted()).toEqual(Interruption.beforeAccepted(StreamBroken.noNodeAnswered()));
+    expect(RpcFailed.refused('UNAVAILABLE', 'draining', false).beforeAccepted()).toEqual(
+      Interruption.beforeAccepted(broken),
+    );
+    expect(RpcFailed.noNodeAnswered().beforeAccepted()).toEqual(
+      Interruption.beforeAccepted(StreamBroken.noNodeAnswered()),
+    );
     expect(RpcFailed.violated(ProtocolViolation.emptyFrame()).beforeAccepted()).toEqual(
       Interruption.protocol(ProtocolViolation.emptyFrame()),
     );
@@ -417,12 +559,18 @@ describe('the failure of an rpc', () => {
     const cause = TokenError.unreachable('down');
     expect(RpcFailed.noToken(cause).beforeAccepted()).toEqual(Interruption.unauthenticated(cause));
     expect(RpcFailed.noToken(cause).onAttach()).toEqual(Interruption.attachUnauthenticated(cause));
-    expect(RpcFailed.refused('UNAVAILABLE', 'draining', false).onAttach()).toEqual(Interruption.beforeAccepted(broken));
+    expect(RpcFailed.refused('UNAVAILABLE', 'draining', false).onAttach()).toEqual(
+      Interruption.beforeAccepted(broken),
+    );
   });
 
   it('says what it is', () => {
-    expect(RpcFailed.refused('UNAVAILABLE', 'draining', false).message).toBe('the gateway answered UNAVAILABLE: draining');
-    expect(RpcFailed.noNodeAnswered().message).toBe('no node answered within the bound of an attempt');
+    expect(RpcFailed.refused('UNAVAILABLE', 'draining', false).message).toBe(
+      'the gateway answered UNAVAILABLE: draining',
+    );
+    expect(RpcFailed.noNodeAnswered().message).toBe(
+      'no node answered within the bound of an attempt',
+    );
     expect(RpcFailed.noToken(TokenError.unreachable('down')).message).toBe(
       'the caller has no access token: the token endpoint cannot be reached: down',
     );
@@ -431,17 +579,33 @@ describe('the failure of an rpc', () => {
     );
   });
 
-  it('is a connection that could not be made when it says so, which proves nothing was written', () => {
-    expect(RpcFailed.fromConnect(new ConnectFailed('the node at x:1 could not be reached'))).toEqual(
-      RpcFailed.refused('UNAVAILABLE', 'the node at x:1 could not be reached', true),
+  it('stands in for a call no sending of which reached a node, both before it was accepted and on attach', () => {
+    const never = RpcFailed.unwritten('the node at x:1 could not be reached');
+    expect(never.message).toBe(
+      'no sending of the request reached a node: the node at x:1 could not be reached',
     );
+    expect(never.beforeAccepted()).toEqual(
+      Interruption.beforeAccepted(
+        StreamBroken.neverWritten('the node at x:1 could not be reached'),
+      ),
+    );
+    expect(never.onAttach()).toEqual(never.beforeAccepted());
+  });
+
+  it('is a connection that could not be made when it says so, which proves nothing was written', () => {
+    expect(
+      RpcFailed.fromConnect(new ConnectFailed('the node at x:1 could not be reached')),
+    ).toEqual(RpcFailed.refused('UNAVAILABLE', 'the node at x:1 could not be reached', true));
   });
 });
 
 describe('the time a call has left', () => {
   it('is what its timeout is less what was spent', () => {
     expect(withTimeLeft(header(10_000), 3_000)?.timeout).toMatchObject({ seconds: 7n, nanos: 0 });
-    expect(withTimeLeft(header(10_000), 3_500.5)?.timeout).toMatchObject({ seconds: 6n, nanos: 499_500_000 });
+    expect(withTimeLeft(header(10_000), 3_500.5)?.timeout).toMatchObject({
+      seconds: 6n,
+      nanos: 499_500_000,
+    });
   });
 
   it('is nothing once none is left', () => {
