@@ -5,7 +5,7 @@ import { Failure, OstrelCallError, ProtocolViolation } from './outcome.js';
 import { waits } from './time.js';
 import type { CallOptions } from './ops.js';
 import { bounded } from './testing/bounded.js';
-import { CALL_ID, accepted, decodeOf, ended, progress } from './testing/frames.js';
+import { CALL_ID, accepted, decodeOf, ended, progress, serverFrame } from './testing/frames.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   branchFrame,
@@ -22,7 +22,12 @@ import {
   serving,
   streamWorld,
 } from './testing/stream-world.js';
-import { AttachClientFrameSchema, OutcomeCode } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import {
+  AttachClientFrameSchema,
+  Executed,
+  InvokeClientFrameSchema,
+  OutcomeCode,
+} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 cleanAfterEach();
 
@@ -417,5 +422,116 @@ describe('the options of a broadcast', () => {
     await expect(w.ostrel.branches(announceOp, request, options)).rejects.toMatchObject({
       failure: { rejectReason: 'INVALID_ARGUMENT', executed: 'no' },
     });
+  });
+});
+
+describe('the violations of a broadcast', () => {
+  async function accepting() {
+    const w = await streamWorld();
+    const starting = w.ostrel.branches(announceOp, request);
+    const { stream: node } = await serving(w.peer, accepted());
+    const branches = await bounded('the branches', starting);
+    return { w, node, branches };
+  }
+
+  it('end the call, keeping what was received, where a re-attached stream sends a branch again with another outcome', async () => {
+    const { w, node, branches } = await accepting();
+    node.write(branchFrame('east', responseBytes('e')));
+    const iterator = branches[Symbol.asyncIterator]();
+    await bounded('the first', iterator.next());
+    node.finish(0);
+    const collecting = branches.collect();
+    await bounded('the wait to attach', w.manual.untilAsleep(waits.reattachBackoff, 1));
+    w.manual.advance(60_000);
+    const attach = await bounded('the attach', w.peer.nextStream());
+    attach.open();
+    attach.write(accepted());
+    attach.write(branchFrame('east', responseBytes('other')));
+
+    const collected = await bounded('the collect', collecting);
+
+    expect(violationOf(branches)).toBe('branch_changed');
+    expect(collected.decided).toBe(false);
+    expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
+  });
+
+  it('end the call where a branch carries no outcome', async () => {
+    const { node, branches } = await accepting();
+    node.write(
+      serverFrame({
+        frame: { case: 'branch', value: { group: 'east', payload: responseBytes('e') } },
+      }),
+    );
+
+    const collected = await bounded('the collect', branches.collect());
+
+    expect(violationOf(branches)).toBe('branch_without_outcome');
+    expect(collected.decided).toBe(false);
+    expect(collected.branches).toEqual([]);
+  });
+
+  it('end the call, keeping what was received, where the decision does not list a branch that was sent', async () => {
+    const { node, branches } = await accepting();
+    node.write(branchFrame('east', responseBytes('e')));
+    node.write(
+      decisionFrame(OutcomeCode.OK, responseBytes('chosen'), [
+        { group: 'west', payload: responseBytes('w') },
+      ]),
+    );
+
+    const collected = await bounded('the collect', branches.collect());
+
+    expect(violationOf(branches)).toBe('branch_not_in_final');
+    expect(collected.decided).toBe(false);
+    expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
+  });
+
+  it('end the call where the decision lists a branch that carries no outcome', async () => {
+    const { node, branches } = await accepting();
+    node.write(
+      serverFrame({
+        frame: {
+          case: 'final',
+          value: {
+            outcome: { code: OutcomeCode.OK, executed: Executed.YES },
+            payload: responseBytes('chosen'),
+            branches: [{ group: 'west', payload: responseBytes('w') }],
+          },
+        },
+      }),
+    );
+
+    const collected = await bounded('the collect', branches.collect());
+
+    expect(violationOf(branches)).toBe('branch_without_outcome');
+    expect(collected.decided).toBe(false);
+  });
+});
+
+describe('a broadcast that is followed to its decision', () => {
+  it('throws, where the caller asked for errors to be thrown, the failure the decision is', async () => {
+    const w = await streamWorld();
+    const collecting = w.ostrel.collect(announceOp, request, { throwOnError: true });
+    const { stream: node } = await serving(w.peer, accepted());
+    node.write(decisionFrame(OutcomeCode.RESPONDER_FAILED, new Uint8Array(), []));
+
+    await expect(bounded('the collect', collecting)).rejects.toMatchObject({
+      failure: { code: 'RESPONDER_FAILED' },
+    });
+  });
+
+  it('can be detached from, which tells the gateway this caller stops waiting', async () => {
+    const w = await streamWorld();
+    const starting = w.ostrel.branches(announceOp, request);
+    const { stream: node } = await serving(w.peer, accepted());
+    const branches = await bounded('the branches', starting);
+
+    const detached = branches.detach();
+
+    expect(
+      decodeOf(InvokeClientFrameSchema, await bounded('the detach', node.nextRequest())).frame.case,
+    ).toBe('detach');
+    node.finish(0);
+    await bounded('the detach', detached);
   });
 });

@@ -40,6 +40,7 @@ describe('a write that must wait for the window of its stream', () => {
     arrived.release();
     await bounded('the write to settle', writing);
     expect(settled).toBe(true);
+    await bounded('the bytes already written', connection.frames.dataWritten(wire.id, 1));
     await bounded('the whole body', arrived.untilBodyBytes(3 * WINDOW_BYTES));
     expect(connection.frames.dataBytesWritten(wire.id)).toBe(3 * WINDOW_BYTES);
   });

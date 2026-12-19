@@ -3,19 +3,19 @@ import { fromBinary, type Message } from '@bufbuild/protobuf';
 import { Failure, Interruption, failureOfCompletion, type Completion } from './outcome.js';
 import type { OpSpec } from './ops.js';
 import type { CallFailure, Result } from './result.js';
+import type { Executed } from './codes.js';
+
+/** What a decoder that failed said, whatever it threw. */
+export function reasonOf(thrown: unknown): string {
+  return thrown instanceof Error ? thrown.message : String(thrown);
+}
 
 export function failed<E>(failure: Failure): Result<never, E> {
   return { ok: false, failure: failureOfCompletion(failure) };
 }
 
-function unreadable<E>(reason: unknown, completion: Completion): Result<never, E> {
-  const executed =
-    completion.kind === 'failed'
-      ? 'unknown'
-      : completion.kind === 'declared'
-        ? completion.error.executed
-        : completion.executed;
-  return failed(Failure.interrupted(Interruption.unreadableResponse(String(reason), executed)));
+function unreadable<E>(reason: string, executed: Executed): Result<never, E> {
+  return failed(Failure.interrupted(Interruption.unreadableResponse(reason, executed)));
 }
 
 /** How a call ended without a response, as the op's own types: the error it declares, or the failure of the call. */
@@ -31,7 +31,7 @@ export function failedResultOf<Req extends Message, Res extends Message, E>(
   try {
     decoded = spec.errors.decode(error.typeName, error.payload);
   } catch (cause) {
-    return unreadable(cause instanceof Error ? cause.message : cause, completion);
+    return unreadable(reasonOf(cause), error.executed);
   }
   if (decoded === undefined) {
     return failed(
@@ -59,6 +59,6 @@ export function resultOf<Req extends Message, Res extends Message, E>(
   try {
     return { ok: true, value: fromBinary(spec.response, completion.payload) };
   } catch (error) {
-    return unreadable(error instanceof Error ? error.message : error, completion);
+    return unreadable(reasonOf(error), completion.executed);
   }
 }

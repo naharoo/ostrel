@@ -5,7 +5,7 @@ import { prepareCall, serializerOf, type CallDeps, type PreparedCall } from './c
 import { cancelCall } from './handle.js';
 import { must } from './must.js';
 import type { CallOptions, Op, OpSpec } from './ops.js';
-import { failedResultOf, resultOf } from './completion-result.js';
+import { failedResultOf, reasonOf, resultOf } from './completion-result.js';
 import {
   Failure,
   Interruption,
@@ -46,7 +46,7 @@ function brokeWith(ended: Ended): Completion {
   );
 }
 
-function beforeAcceptance(ended: Ended): Completion {
+function beforeAcceptance(ended: Ended): Extract<Completion, { kind: 'failed' }> {
   return failedWith(
     'broken' in ended
       ? Interruption.beforeAccepted(ended.broken)
@@ -178,14 +178,7 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
     try {
       return fromBinary(this.#spec.response, payload);
     } catch (error) {
-      this.#fail(
-        failedWith(
-          Interruption.unreadableResponse(
-            error instanceof Error ? error.message : String(error),
-            'unknown',
-          ),
-        ),
-      );
+      this.#fail(failedWith(Interruption.unreadableResponse(reasonOf(error), 'unknown')));
       return undefined;
     }
   }
@@ -326,7 +319,7 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
   }
 
   /** How a frame that came before the call was accepted ends it, if it does. */
-  #refusal(read: StreamRead): Completion | undefined {
+  #refusal(read: StreamRead): Extract<Completion, { kind: 'failed' }> | undefined {
     switch (read.kind) {
       case 'accepted':
         return undefined;
@@ -339,10 +332,11 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
     }
   }
 
-  #unaccepted(completion: Completion, span: CallSpan): StreamAccepted | undefined {
-    if (completion.kind === 'failed') {
-      span.failedWith(completion.failure.code);
-    }
+  #unaccepted(
+    completion: Extract<Completion, { kind: 'failed' }>,
+    span: CallSpan,
+  ): StreamAccepted | undefined {
+    span.failedWith(completion.failure.code);
     this.#fail(completion);
     return undefined;
   }
@@ -395,11 +389,9 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
     this.#notify();
   }
 
+  /** How the call ended; a consumer reads it only once nothing more can be taken, which is once the call ended. */
   #requiredEnd(): Completion {
-    if (this.#end === undefined) {
-      throw new Error('the call has not ended');
-    }
-    return this.#end;
+    return this.#end ?? failedWith(Interruption.streamLost(StreamBroken.abandoned()));
   }
 
   async #take(): Promise<Uint8Array | undefined> {
