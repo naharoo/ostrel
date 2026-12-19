@@ -1,6 +1,6 @@
 //! A driver with no SDK behind it, which proves the runner and the scripted node before a real SDK is put to
 //! them. It speaks the driver line protocol and does what a bare HTTP/2 client does when it is told to:
-//! `echo`, `fail`, `crash`, `quit`, `raw_invoke`, `raw_reset`, `raw_token` and `raw_connect`. With `--idle` it answers every
+//! `echo`, `fail`, `crash`, `quit`, `raw_invoke`, `raw_reset`, `raw_token` and `raw_connect`. With `--anonymous` it announces no SDK. With `--idle` it answers every
 //! command with a null result and does nothing, which every scenario must fail against.
 
 use std::process::ExitCode;
@@ -19,6 +19,7 @@ type Held = Arc<Mutex<Vec<(RawClient, RawStream)>>>;
 #[tokio::main]
 async fn main() -> ExitCode {
     let idle = std::env::args().any(|argument| argument == "--idle");
+    let anonymous = std::env::args().any(|argument| argument == "--anonymous");
     let (lines, mut written) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -33,7 +34,12 @@ async fn main() -> ExitCode {
             }
         }
     });
-    drop(lines.send(json!({"ready": true, "sdk": "selftest/1.0.0"}).to_string()));
+    let ready = if anonymous {
+        json!({"ready": true})
+    } else {
+        json!({"ready": true, "sdk": "ostrel-selftest/1.0.0"})
+    };
+    drop(lines.send(ready.to_string()));
     let held: Held = Held::default();
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = input.next_line().await {

@@ -87,6 +87,7 @@ selftest!(
     selftest_reset,
     selftest_connections,
     selftest_absence,
+    selftest_driver_identity,
 );
 
 #[test]
@@ -167,5 +168,27 @@ async fn a_driver_that_exits_while_a_step_waits_for_it_fails_with_how_it_ended()
     assert_eq!(
         failure_of("driver_dies").await.unwrap(),
         "step 2 (completes c1): the driver exited (exit status: 3) before it answered"
+    );
+}
+
+#[tokio::test]
+async fn a_header_that_is_not_the_identity_the_driver_announced_fails_the_step() {
+    assert_eq!(
+        failure_of("other_identity").await.unwrap(),
+        "step 2 (accept Invoke as s1): the headers: at `ostrel-sdk`: expected the value of $driver_sdk_header (\"ostrel-selftest/1.0.0\"), got \"ostrel-other/9.9.9\""
+    );
+}
+
+#[tokio::test]
+async fn a_driver_that_announces_no_sdk_is_refused_before_a_step_runs() {
+    let scenario = scenario(&selftest_directory(), "selftest_echo").unwrap();
+    let options = Options {
+        driver_command: format!("{DRIVER} --anonymous"),
+        bound: GRACE,
+    };
+    let failure = run(&scenario, &options).await.unwrap_err();
+    assert_eq!(
+        failure.message,
+        "the driver said it was ready without naming its SDK as `<name>/<version>`"
     );
 }
