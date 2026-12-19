@@ -261,6 +261,13 @@ def _json_object(body: bytes) -> dict[str, object] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+_U64_MAX = 2**64 - 1
+
+
+def _is_text_or_absent(value: object) -> bool:
+    return value is None or isinstance(value, str)
+
+
 def _issued_token(answer: EndpointAnswer) -> tuple[AccessToken, float]:
     if answer.status in _REFUSALS:
         raise _refusal(answer.body) or UnexpectedStatusError(answer.status)
@@ -270,23 +277,33 @@ def _issued_token(answer: EndpointAnswer) -> tuple[AccessToken, float]:
     if body is None:
         raise MalformedTokenResponseError(_UNREADABLE)
     token = body.get("access_token")
-    if not isinstance(token, str):
+    lifetime = body.get("expires_in")
+    if (
+        not isinstance(token, str | None)
+        or isinstance(lifetime, bool)
+        or not isinstance(lifetime, int | None)
+        or (lifetime is not None and not 0 <= lifetime <= _U64_MAX)
+    ):
+        raise MalformedTokenResponseError(_UNREADABLE)
+    if token is None:
         raise MalformedTokenResponseError(_NO_ACCESS_TOKEN)
     if not token:
         raise MalformedTokenResponseError(_EMPTY_ACCESS_TOKEN)
-    lifetime = body.get("expires_in")
-    if isinstance(lifetime, bool) or not isinstance(lifetime, int):
+    if lifetime is None:
         raise MalformedTokenResponseError(_NO_LIFETIME)
-    if lifetime <= 0:
+    if lifetime == 0:
         raise MalformedTokenResponseError(_ZERO_LIFETIME)
     return AccessToken(token), float(lifetime)
 
 
 def _refusal(body: bytes) -> RefusedError | None:
     refused = _json_object(body)
-    if refused is None or not isinstance(error := refused.get("error"), str):
+    error = None if refused is None else refused.get("error")
+    description = None if refused is None else refused.get("error_description")
+    if not (_is_text_or_absent(error) and _is_text_or_absent(description)):
         return None
-    description = refused.get("error_description")
-    if isinstance(description, str) and description:
+    if not isinstance(error, str):
+        return None
+    if description:
         return RefusedError(f"{error}: {description}")
     return RefusedError(error)
