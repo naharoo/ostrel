@@ -282,3 +282,41 @@ fn the_vocabulary_documents_what_the_scenarios_use_and_the_scenarios_use_what_it
         "documented and played by no scenario: {untested:#?}"
     );
 }
+
+/// A driver may run the commands on streams, senders and broadcasts one at a time: no scenario runs one of them while
+/// another still waits.
+#[test]
+fn no_scenario_runs_a_stream_command_while_another_one_waits() {
+    const ON_STREAMS: [&str; 11] = [
+        "open_stream",
+        "send_item",
+        "close_sender",
+        "drop_sender",
+        "next_item",
+        "stream_response",
+        "cancel_stream",
+        "next_branch",
+        "collect_broadcast",
+        "start_broadcast",
+        "attach_broadcast",
+    ];
+    let mut overlapping = Vec::new();
+    for scenario in shipped() {
+        let mut waiting: Vec<String> = Vec::new();
+        for step in &scenario.steps {
+            match &step.action {
+                Action::Command(command) if ON_STREAMS.contains(&command.cmd.as_str()) => {
+                    if !waiting.is_empty() {
+                        overlapping.push(format!("{}: {}", scenario.name, command.cmd));
+                    }
+                    if !command.wait {
+                        waiting.extend(command.id.clone());
+                    }
+                }
+                Action::Completes(completes) => waiting.retain(|id| *id != completes.command),
+                _other => {}
+            }
+        }
+    }
+    assert!(overlapping.is_empty(), "{overlapping:#?}");
+}

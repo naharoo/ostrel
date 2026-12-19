@@ -10,6 +10,8 @@ results are UTF-8; a port that cannot hold a payload as text does not belong to 
 
 - **Names.** `handle`, `stream`, `serve` and `gate` are names a scenario chooses; the driver keeps a table of them.
   Using a name before it was made, or after the command that consumes it, is `err` kind `argument`.
+- **Order.** A driver may run the commands on streams, senders and broadcasts (`open_stream` to `cancel_stream`,
+  `start_broadcast` to `collect_broadcast`) one at a time: no scenario starts one while another still waits.
 - **Enum values** (`code`, `executed`, `reject_reason`, `state`) are the upper-snake names of the proto values:
   `UNAVAILABLE`, `RESPONDER_FAILED`, `YES`, `NO`, `UNKNOWN`, `RUNNING`. A failure that carries no reject reason names
   it `UNSPECIFIED` (not the proto's `REJECT_REASON_UNSPECIFIED`).

@@ -18,13 +18,22 @@ The runner exits 0 when every scenario passed, 1 when one failed, 2 when nothing
 | `scenarios/caller/`, `scenarios/responder/` | The scenarios every port must pass. |
 | `selftest/` | Scenarios that prove the runner against a driver with no SDK; not for ports. |
 | `PROTOCOL.md` | The driver line protocol, its commands and the time seam. |
+| `vocabulary.md` | The commands of a driver and the shapes of what they answer. |
+
+### What the reference does not show
+
+- The Rust responder never writes a `SessionHalfClose` (the protocol allows it and nothing needs it). Every
+  scenario reads each frame the responder writes, so one written would fail them: a port must write none either.
+- The Rust driver builds calls with the SDK's raw `Call` and says what generated stubs would mark with `dedup`
+  (`vocabulary.md`). What code generation puts on a call, the resubmittable marking, the descriptor hash and the
+  request type name, is therefore not proven here, and each port's own generated-stub tests have to.
 
 ## A scenario
 
 ```yaml
 name: reattach_after_loss          # unique, [a-z0-9_]; the file is named after it
 summary: one line a person reads in a failure
-covers: ["§22.4 re-attach"]        # what it proves, for the coverage check
+covers: [reattach, timeout]        # free tags a person reads; nothing checks them
 driver_env: {SOME_SETTING: x}      # optional, added to the driver's environment
 steps:
   - command: {cmd: invoke, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create}}
@@ -238,6 +247,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_heartbeat_ack_that_says_gone_stops_the_handler_drops_its_result_and_frees_its_credit`: an attempt the node reports GONE is stopped as gone, no result is sent for it and its credit is granted again
 - `a_held_cancellation_is_dropped_when_the_node_says_the_attempt_is_gone`: a cancellation held for a deadline only the responder noticed is dropped, with no result, when the node reports the attempt GONE
 - `a_node_that_does_not_list_resume_gets_a_new_registration_and_the_result_it_never_acknowledged`: without the resume capability the next Hello carries no resume and a Register again, and a result the node never accepted is sent again once the registration is answered
+- `a_resumed_session_lists_a_result_the_node_never_acknowledged_and_sends_it_again_after_registered`: a result written but never acknowledged before the connection dropped is listed as in flight by the resuming Hello and is sent again once the registration is confirmed
 - `a_progress_report_over_one_hundred_percent_is_dropped`: a report the node would refuse is not written: the next frame of the attempt is its result
 - `a_progress_report_rides_on_a_heartbeat_when_the_node_lists_progress`: ctx.progress is written as a heartbeat that carries only the report, and the result follows
 - `a_registration_the_node_refuses_ends_the_responder_with_the_refusal`: a RegisterFailed ends the responder: ready and the run fail with the node's refusal

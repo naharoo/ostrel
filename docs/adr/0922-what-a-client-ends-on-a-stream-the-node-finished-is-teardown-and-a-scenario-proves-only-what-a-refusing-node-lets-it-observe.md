@@ -25,8 +25,9 @@ a scenario that claimed it flaked 6 runs in 10.
 ## Consequences
 
 - No scenario depends on whether a client ends a stream a moment before or after the node's last frame.
-- A client that half-closes where it must not is still caught: that is an unread end before the node finished, or a
-  step that reads it.
+- A client that half-closes or resets where it must not is caught only when a step reads that stream before the node
+  finishes it, or when the node has not finished it by the end of the scenario. After `finish`, `reset` or a `final`
+  frame, an end the client wrote is teardown whichever came first, and no scenario can tell a late one from an early one.
 
 ## Alternatives considered
 
