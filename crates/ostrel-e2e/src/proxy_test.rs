@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use tokio::net::TcpListener;
 
@@ -270,6 +271,103 @@ async fn read_exactly(stream: &mut TcpStream, count: usize) -> Vec<u8> {
 fn would_block(stream: &TcpStream) -> bool {
     let mut buffer = [0_u8; 8];
     matches!(stream.try_read(&mut buffer), Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+#[tokio::test]
+async fn a_delayed_relay_forwards_each_chunk_no_sooner_than_the_delay_after_it_read_it_in_each_direction() {
+    let delay = Duration::from_millis(150);
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start_delayed(vec![backend.local_addr().expect("an address")], delay)
+        .await
+        .expect("the proxy starts");
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut server = accepted_by(&backend).await;
+
+    let sent = Instant::now();
+    client.write_all(b"q").await.expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut server, 1).await, b"q");
+    assert!(
+        sent.elapsed() >= delay,
+        "a command crossed in {:?}, less than the delay",
+        sent.elapsed()
+    );
+
+    let answered = Instant::now();
+    server
+        .write_all(b"a")
+        .await
+        .expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut client, 1).await, b"a");
+    assert!(
+        answered.elapsed() >= delay,
+        "an answer crossed in {:?}, less than the delay",
+        answered.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_delayed_relay_reads_the_next_chunk_while_the_one_before_it_waits_so_that_chunks_are_delayed_alike_and_not_one_after_another()
+ {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start_delayed(
+        vec![backend.local_addr().expect("an address")],
+        Duration::from_hours(1),
+    )
+    .await
+    .expect("the proxy starts");
+    let read = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&read);
+    proxy.observe(move |_chunk| {
+        counting.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let server = accepted_by(&backend).await;
+
+    client.write_all(b"a").await.expect("the relay takes bytes");
+    until("the relay reading the first chunk", GRACE, || async {
+        (read.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await
+    .expect("the relay reads the first chunk");
+    client.write_all(b"b").await.expect("the relay takes bytes");
+    until("the relay reading the second chunk", GRACE, || async {
+        (read.load(Ordering::SeqCst) == 2).then_some(())
+    })
+    .await
+    .expect("the relay reads the second chunk while the first waits");
+
+    assert!(would_block(&server), "a chunk crossed before its delay");
+}
+
+#[tokio::test]
+async fn a_delayed_relay_delivers_every_byte_in_the_order_it_read_them_in_both_directions() {
+    let proxy = Proxy::start_delayed(vec![echo_backend().await], Duration::from_millis(5))
+        .await
+        .expect("the proxy starts");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let message: Vec<u8> = (0..4_000_u32).flat_map(u32::to_le_bytes).collect();
+    let (mut reading, mut writing) = stream.split();
+
+    let sending = async {
+        for piece in message.chunks(61) {
+            writing.write_all(piece).await.expect("the relay takes bytes");
+        }
+    };
+    let receiving = async {
+        let mut echoed = vec![0_u8; message.len()];
+        bounded("the echo", GRACE, reading.read_exact(&mut echoed))
+            .await
+            .expect("the echo arrives")
+            .expect("the stream reads");
+        echoed
+    };
+    let ((), echoed) = tokio::join!(sending, receiving);
+
+    assert_eq!(echoed, message);
 }
 
 #[tokio::test]
