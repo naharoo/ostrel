@@ -8,6 +8,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
 from ostrel.assertion import (
     KeyRejectedError,
     MissingMemberError,
@@ -17,7 +18,6 @@ from ostrel.assertion import (
     UnsupportedCurveError,
     UnsupportedKeyTypeError,
 )
-
 from support.keys import as_text, b64, ed25519_key, p256_key, rsa_key, unb64
 
 AUDIENCE = "https://ostrel.example/oauth2/token"
