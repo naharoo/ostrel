@@ -24,6 +24,7 @@ describe('a raw call', () => {
     expect(op).toBe(OP);
     expect(timeoutMs).toBe(1_500);
     expect(new TextDecoder().decode(header.payload)).toBe('hello');
+    expect(header.metadata).toEqual({ tenant: 'acme' });
     expect(header).toMatchObject({
       op: OP,
       idempotencyKey: 'k-1',
@@ -46,6 +47,7 @@ describe('a raw call', () => {
       typeName: '',
       descriptorHash: '',
     });
+    expect(header.metadata).toEqual({});
     expect(header.timeout).toBeUndefined();
     expect(timeoutMs).toBeUndefined();
     expect(keyed).toBe(false);
@@ -87,6 +89,11 @@ describe('a raw call', () => {
       'a metadata name Ostrel keeps',
       { metadata: { baggage: 'x' } },
       'the metadata name of the call is not valid: the name is one Ostrel keeps for itself and never forwards',
+    ],
+    [
+      'an empty user token',
+      { onBehalfOf: '' },
+      'the user token of the call is not valid: a user token is empty',
     ],
     [
       'a user token with whitespace',

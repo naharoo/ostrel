@@ -105,6 +105,16 @@ describe('a raw call that is started', () => {
     });
   });
 
+  it('is refused as rejected, nothing run and nothing written, where the client has no token', async () => {
+    const w = await world();
+    w.tokens.failure = TokenError.unreachable('down');
+    expect(await bounded('the start', w.client.start({ op: OP }))).toMatchObject({
+      ok: false,
+      failure: { code: 'REJECTED', rejectReason: 'UNAUTHENTICATED', executed: 'no' },
+    });
+    expect(w.peer.streamsReceived).toBe(0);
+  });
+
   it('is refused as an argument, with nothing sent, where the op does not parse', async () => {
     const w = await world();
     await expect(w.client.start({ op: 'nope' })).rejects.toThrow(
@@ -299,7 +309,10 @@ describe('what a raw client asks of the gateway about a call', () => {
     const arrived = await stream(w.peer);
     expect(
       decodeOf(CancelRequestSchema, await bounded('the request', arrived.nextRequest())),
-    ).toMatchObject({ selector: { case: 'key', value: { op: OP, idempotencyKey: 'k' } } });
+    ).toMatchObject({
+      selector: { case: 'key', value: { op: OP, idempotencyKey: 'k' } },
+      reason: 'why',
+    });
     arrived.open();
     arrived.write(statusOf(CallState.QUEUED));
     arrived.finish(0);

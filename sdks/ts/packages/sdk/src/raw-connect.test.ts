@@ -9,10 +9,7 @@ import { ManualTime } from './testing/manual-time.js';
 import { ScriptedPeer } from './testing/scripted-peer.js';
 import { waits } from './time.js';
 import type { TokenSource } from './token.js';
-import {
-  InvokeClientFrameSchema,
-  type CallHeader,
-} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import { InvokeClientFrameSchema } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -104,7 +101,10 @@ describe('the raw surface of the runtime', () => {
       InvokeClientFrameSchema,
       await bounded('the header', arrived.nextRequest()),
     );
-    expect(Array.from((frame.frame.value as CallHeader).payload)).toEqual([104]);
+    if (frame.frame.case !== 'header') {
+      throw new Error('the first frame of an Invoke is no header');
+    }
+    expect(Array.from(frame.frame.value.payload ?? [])).toEqual([104]);
   });
 
   it('draws the wait before a keyed call is submitted again from the back-off it is given', async () => {
