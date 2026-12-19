@@ -17,5 +17,5 @@ steps:
   - completes: {command: st_h1, result: {started: {call_id: c_01950000-0000-7000-8000-000000000001}}}
   - command: {cmd: cancel, as: x1, wait: false, with: {handle: h1, reason: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx}}
   - label: refused
-    completes: {command: x1, error: {kind: cancel}}
+    completes: {command: x1, error: {kind: argument}}
   - expect_none: {after: refused, stream: s1}
