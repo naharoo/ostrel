@@ -508,12 +508,17 @@ describe('what a call that is keyed knows of whether it ran, sending by sending'
     });
   });
 
-  it('is unknown where a sending the gateway answered UNAUTHENTICATED was followed by sendings never written', async () => {
-    const { client, peer } = await world();
+  it('is unknown where a sending the gateway answered UNAUTHENTICATED came before sendings that were never written, in every submission after', async () => {
+    const { client, peer, manual } = await world();
     const starting = client.start(keyed());
     (await stream(peer)).trailersOnly(16, 'expired');
     (await stream(peer)).refuse();
     (await stream(peer)).refuse();
+    for (const wait of [100, 200, 400]) {
+      await afterWaiting(manual, waits.resubmissionBackoff, wait);
+      (await stream(peer)).refuse();
+      (await stream(peer)).refuse();
+    }
     expect(failureOf(await bounded('the start', starting))).toMatchObject({
       code: 'UNAVAILABLE',
       executed: 'unknown',
@@ -927,6 +932,35 @@ describe('a call that is attached to', () => {
     const attaching = w.client.attach(CALL_ID, {});
     await accepting(w.peer, accepted({ callId: OTHER_CALL }));
     expect(failureOf(await bounded('the attach', attaching))).toMatchObject({ code: 'INTERNAL' });
+  });
+
+  it.each([
+    ['progress', progress(10, 'x'), 'progress'],
+    [
+      'a branch',
+      serverFrame({ frame: { case: 'branch', value: { group: 'g' } } }),
+      'a branch result',
+    ],
+  ])('is a violation where %s comes before the attach is accepted', async (_what, frame, said) => {
+    const w = await world();
+    const attaching = w.client.attach(CALL_ID, {});
+    await accepting(w.peer, frame);
+    expect(failureOf(await bounded('the attach', attaching))).toMatchObject({
+      code: 'INTERNAL',
+      detail: expect.stringContaining(`carried ${said} before Ostrel accepted the call`) as string,
+    });
+  });
+
+  it('is a failure of the attach where its stream closes before any frame', async () => {
+    const w = await world();
+    const attaching = w.client.attach(CALL_ID, {});
+    const arrived = await stream(w.peer);
+    arrived.open();
+    arrived.finish(0);
+    expect(await bounded('the attach', attaching)).toMatchObject({
+      ok: false,
+      failure: { executed: 'unknown' },
+    });
   });
 
   it('is refused with the status of the gateway, unknown to have run', async () => {

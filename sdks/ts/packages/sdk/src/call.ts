@@ -38,7 +38,7 @@ const DEFAULT_DEPS: CallDeps = {
 export interface PreparedCall {
   readonly op: string;
   readonly header: CallHeader;
-  /** Whether the node can tell a second submission from a new call, which is the only kind the sdk submits again. */
+  /** Whether the op delivers at least once and a key is sent, which is the only kind of call the sdk submits again. */
   readonly keyed: boolean;
   readonly timeoutMs: number | undefined;
 }
@@ -136,7 +136,9 @@ export function prepareCall<Req extends Message, Res extends Message, E>(
       clientRequestId: deps.generateRequestId(),
       typeName: spec.requestType,
     }),
-    keyed: spec.atLeastOnce === true && (spec.keying === 'generated' || spec.keying === 'request'),
+    keyed:
+      spec.atLeastOnce === true &&
+      (spec.keying === 'generated' || spec.keying === 'request' || key !== ''),
     timeoutMs,
   };
 }

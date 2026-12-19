@@ -248,13 +248,13 @@ describe('a sending answered UNAUTHENTICATED', () => {
 
 describe('a connection that could not be made', () => {
   it('is sent past on a connection of its own, which is the second dial', async () => {
-    const { gateway, peer, dialed, failDials } = await rig();
-    failDials(1);
-    const opening = gateway.invoke(header(), 'result');
-    (await bounded('the stream', peer.nextStream())).open();
+    const world = await rig();
+    world.failDials(1);
+    const opening = world.gateway.invoke(header(), 'result');
+    (await bounded('the stream', world.peer.nextStream())).open();
     await bounded('the stream', opening);
-    expect(dialed.count).toBe(2);
-    expect(peer.sessionsOpened).toBe(1);
+    expect(world.dialed.count).toBe(2);
+    expect(world.peer.sessionsOpened).toBe(1);
   });
 });
 

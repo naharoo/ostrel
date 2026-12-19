@@ -1,6 +1,6 @@
 import { create } from '@bufbuild/protobuf';
 
-import { withTimeout, isRpcFailed, type Gateway, type Opened } from './wire/gateway.js';
+import { Sendings, withTimeout, isRpcFailed, type Gateway, type Opened } from './wire/gateway.js';
 import type { PreparedCall } from './call.js';
 import { readFrame, type Read } from './conversation.js';
 import { cancelCall, CallHandle, leftMs } from './handle.js';
@@ -73,10 +73,6 @@ function brokeBeforeAcceptance(failure: Failure): boolean {
   }
 }
 
-function isNeverWrittenCause(failure: Failure): boolean {
-  return brokenBefore(failure)?.kind === 'never_written';
-}
-
 function isNoAnswer(failure: Failure): boolean {
   return brokenBefore(failure)?.kind === 'no_node_answered';
 }
@@ -132,9 +128,9 @@ export class Client {
     return this.#gateway.callStatus(create(GetCallRequestSchema, { callId, includeResult }));
   }
 
-  async #open(header: CallHeader): Promise<Started<Opened>> {
+  async #open(header: CallHeader, sendings?: Sendings): Promise<Started<Opened>> {
     try {
-      return ok(await this.#gateway.invoke(header, 'result'));
+      return ok(await this.#gateway.invoke(header, 'result', sendings));
     } catch (error) {
       return fail(must(error, isRpcFailed).beforeAccepted());
     }
@@ -203,14 +199,15 @@ export class Client {
   async #submitWithin(
     header: CallHeader,
     windowMs: number | undefined,
+    sendings: Sendings,
   ): Promise<{ answered: Started<CallHandle>; generation: number | undefined } | undefined> {
     let opened: Started<Opened>;
     if (windowMs === undefined) {
-      opened = await this.#open(header);
+      opened = await this.#open(header, sendings);
     } else {
       try {
         opened = await this.#gateway.time.timeout(waits.resubmissionWindow, windowMs, () =>
-          this.#open(header),
+          this.#open(header, sendings),
         );
       } catch (error) {
         must(error, isElapsed);
@@ -223,18 +220,15 @@ export class Client {
   }
 
   async #startKeyed(call: PreparedCall): Promise<Started<CallHandle>> {
-    const submission = { mayHaveBeenWritten: false };
-    const answered = await this.#submitKeyed(call, submission);
-    return !answered.ok && submission.mayHaveBeenWritten
+    const sendings = new Sendings();
+    const answered = await this.#submitKeyed(call, sendings);
+    return !answered.ok && sendings.mayHaveBeenWritten
       ? { ok: false, failure: answered.failure.withoutProofOfNothingWritten() }
       : answered;
   }
 
   /** Every bound is measured on the monotonic clock from the first submission. */
-  async #submitKeyed(
-    call: PreparedCall,
-    submission: { mayHaveBeenWritten: boolean },
-  ): Promise<Started<CallHandle>> {
+  async #submitKeyed(call: PreparedCall, sendings: Sendings): Promise<Started<CallHandle>> {
     const gateway = this.#gateway;
     const { time } = gateway;
     const started = time.now();
@@ -254,9 +248,9 @@ export class Client {
       try {
         submitted =
           left === undefined
-            ? await this.#submitWithin(header, windowMs)
+            ? await this.#submitWithin(header, windowMs, sendings)
             : await time.timeout(waits.callDeadline, left, () =>
-                this.#submitWithin(header, windowMs),
+                this.#submitWithin(header, windowMs, sendings),
               );
       } catch (error) {
         must(error, isElapsed);
@@ -274,7 +268,6 @@ export class Client {
       }
       const { failure } = answered;
       if (failures < SUBMISSIONS && brokeBeforeAcceptance(failure)) {
-        submission.mayHaveBeenWritten ||= !isNeverWrittenCause(failure);
         if (!isNoAnswer(failure)) {
           gateway.abandonConnection(generation);
         }

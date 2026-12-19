@@ -61,6 +61,28 @@ export interface GatewayOptions {
   readonly sdk: string;
 }
 
+/**
+ * What the sendings of one call prove: every sending that was not proven never written may have reached a node, and
+ * one still in flight is such a sending, so a call ran for all its sendings prove only while none may have been written.
+ */
+export class Sendings {
+  #unproven = false;
+  #inFlight = 0;
+
+  begin(): void {
+    this.#inFlight += 1;
+  }
+
+  end(provenNeverWritten: boolean): void {
+    this.#inFlight -= 1;
+    this.#unproven ||= !provenNeverWritten;
+  }
+
+  get mayHaveBeenWritten(): boolean {
+    return this.#unproven || this.#inFlight > 0;
+  }
+}
+
 /** An open call stream and the connection it was opened on, which is the one to give up when the stream breaks. */
 export interface Opened {
   readonly stream: CallStream;
@@ -212,6 +234,8 @@ interface Sending {
   readonly detach: Uint8Array;
   /** The timer that gives up on a node that does not answer. */
   readonly wait: Wait;
+  /** What this sending adds to the proof of what the call's sendings reached. */
+  readonly sendings?: Sendings;
 }
 
 /** One gateway listener as a client speaks to it: the rules every rpc on it follows. */
@@ -253,23 +277,29 @@ export class Gateway {
    * Opens the call's `Invoke` stream. A request proved never written is sent once more on a connection of its own,
    * while the call's own deadline leaves room, with the header it had less the time already spent.
    */
-  async invoke(header: CallHeader, following: Following): Promise<Opened> {
+  async invoke(
+    header: CallHeader,
+    following: Following,
+    sendings: Sendings = new Sendings(),
+  ): Promise<Opened> {
     const started = this.#time.now();
     const renewed = { done: false };
     try {
-      return await this.#invokeBounded(header, following, 'shared', renewed);
+      return await this.#invokeBounded(header, following, 'shared', renewed, sendings);
     } catch (error) {
       if (!(error instanceof RpcFailed) || !error.neverWritten) {
         throw error;
       }
       const left = withTimeLeft(header, this.#time.now() - started);
       if (left === undefined) {
-        throw error.asSending();
+        throw sendings.mayHaveBeenWritten ? error : error.asSending();
       }
       try {
-        return await this.#invokeBounded(left, following, 'fresh', renewed);
+        return await this.#invokeBounded(left, following, 'fresh', renewed, sendings);
       } catch (second) {
-        throw second instanceof RpcFailed ? second.asSending() : second;
+        throw second instanceof RpcFailed && !sendings.mayHaveBeenWritten
+          ? second.asSending()
+          : second;
       }
     }
   }
@@ -324,6 +354,7 @@ export class Gateway {
     following: Following,
     link: Link,
     renewed: { done: boolean },
+    sendings: Sendings,
   ): Promise<Opened> {
     await this.#token();
     const call = msOfDuration(header.timeout);
@@ -342,6 +373,7 @@ export class Gateway {
       ),
       kind: 'stream',
       wait: waits.rpcAttempt,
+      sendings,
     })) as Opened;
   }
 
@@ -447,6 +479,26 @@ export class Gateway {
       wire.end();
       return this.#answer(wire);
     }
+    const { sendings } = sending;
+    sendings?.begin();
+    try {
+      const opened = await this.#opened(sending, wire, held.generation, onClosed, abandon, signal);
+      sendings?.end(false);
+      return opened;
+    } catch (error) {
+      sendings?.end(error instanceof RpcFailed && error.neverWritten);
+      throw error;
+    }
+  }
+
+  async #opened(
+    sending: Sending,
+    wire: WireStream,
+    generation: Generation,
+    onClosed: (() => void) | undefined,
+    abandon: () => void,
+    signal: AbortSignal,
+  ): Promise<Opened> {
     const head = await wire.responded;
     if (
       head === undefined ||
@@ -464,7 +516,7 @@ export class Gateway {
         detach: sending.detach,
         ...(onClosed === undefined ? {} : { onClosed }),
       }),
-      generation: held.generation,
+      generation,
     };
   }
 
