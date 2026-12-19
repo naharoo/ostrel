@@ -1,5 +1,5 @@
 name: a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing
-summary: "when every connection the node is offered is dropped the call ends UNAVAILABLE and no frame of it reaches the node"
+summary: "when every connection the node is offered is dropped the call ends UNAVAILABLE, no frame of it reaches the node, and it was sent at most twice: the first time and once more on a new connection"
 covers: [connection_refused]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -13,4 +13,4 @@ steps:
   - connections: refuse
   - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello}}
   - completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE}}}}
-  - until: {refused: 1}
+  - counted: {refused: {$one_of: [1, 2]}}
