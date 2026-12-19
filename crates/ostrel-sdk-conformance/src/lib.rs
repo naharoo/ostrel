@@ -2,6 +2,8 @@
 
 pub mod frames;
 pub mod grpc;
+pub mod node;
 pub mod pattern;
+pub mod raw_client;
 pub mod rpc;
 pub mod scenario;
