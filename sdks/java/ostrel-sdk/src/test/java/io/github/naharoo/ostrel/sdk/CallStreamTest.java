@@ -153,12 +153,27 @@ class CallStreamTest {
   }
 
   @Test
-  void aBranchFrameOfACallThatFollowsOneResultIsABrokenProtocol() {
-    script.push(Frames.branch());
+  void aBranchFrameIsReadAsTheBranchItIsAndLeftToTheCallThatFollowsBranches() {
+    script.push(Frames.branch("east", "e"));
+
+    Read.Branch branch = assertInstanceOf(Read.Branch.class, stream.read());
+
+    assertEquals(Frames.wireBranch("east", "e"), branch.frame());
+  }
+
+  @Test
+  void aFinalFrameThatListsBranchesIsReadAsTheDecisionWithThem() {
+    script.push(
+        Frames.decided("all", Frames.wireBranch("east", "e"), Frames.wireBranch("west", "w")),
+        Frames.ok("alone"));
+
+    Read.Decided decided = assertInstanceOf(Read.Decided.class, stream.read());
+    Read.Completed alone = assertInstanceOf(Read.Completed.class, stream.read());
 
     assertEquals(
-        new Read.Violated(ProtocolViolation.unexpectedFrame(ProtocolViolation.FrameKind.BRANCH)),
-        stream.read());
+        List.of(Frames.wireBranch("east", "e"), Frames.wireBranch("west", "w")), decided.listed());
+    assertEquals("all", new String(((Completion.Response) decided.completion()).payload()));
+    assertEquals("alone", new String(((Completion.Response) alone.completion()).payload()));
   }
 
   @Test
