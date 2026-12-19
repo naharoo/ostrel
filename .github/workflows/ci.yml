@@ -140,7 +140,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just
-      - run: shellcheck -s sh -x scripts/release/*.sh scripts/sdk-versions.sh scripts/sdk-versions-test.sh
+      - run: shellcheck -s sh -x -P SCRIPTDIR scripts/release/*.sh scripts/sdk-versions.sh scripts/sdk-versions-test.sh
       - run: just release-scripts
 
   # The gate of each SDK language, at the floor its runtime declares.
