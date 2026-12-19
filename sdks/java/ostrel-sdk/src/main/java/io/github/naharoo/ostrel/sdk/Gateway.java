@@ -96,12 +96,14 @@ final class Gateway {
       }
       Optional<CallHeader> left = withTimeLeft(header, time.now().since(started));
       if (left.isEmpty()) {
-        throw first.unwritten();
+        throw renewed.answeredUnauthenticated() ? first.failed() : first.unwritten();
       }
       try {
         return invokeBounded(left.get(), following, Link.FRESH, renewed);
       } catch (AttemptFailed second) {
-        throw second.status != null && second.status.provesNeverWritten()
+        throw second.status != null
+                && second.status.provesNeverWritten()
+                && !renewed.answeredUnauthenticated()
             ? second.unwritten()
             : second.failed();
       }
@@ -272,6 +274,14 @@ final class Gateway {
   /** Whether the token of one submission was already renewed: a submission renews it once. */
   private static final class Renewal {
     private boolean renewed;
+
+    /**
+     * Whether a sending of the submission was answered UNAUTHENTICATED, which the node may have
+     * read.
+     */
+    boolean answeredUnauthenticated() {
+      return renewed;
+    }
 
     boolean take() {
       if (renewed) {
