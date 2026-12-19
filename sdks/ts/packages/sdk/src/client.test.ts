@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { Client, type Started } from './client.js';
 import { retryOf } from './handle.js';
-import { Interruption, ProtocolViolation } from './outcome.js';
+import { Failure, Interruption, ProtocolViolation, StreamBroken } from './outcome.js';
 import { RpcFailed } from './wire/gateway.js';
 import { prepareCall, type CallDeps, type PreparedCall } from './call.js';
 import type { Completion } from './outcome.js';
@@ -25,6 +25,7 @@ import { waits } from './time.js';
 import {
   AttachClientFrameSchema,
   CallStatusSchema,
+  CancelResponseSchema,
   CancelRequestSchema,
   GetCallRequestSchema,
   CallState,
@@ -68,8 +69,8 @@ interface World extends Rig {
   readonly client: Client;
 }
 
-async function world(): Promise<World> {
-  const rigged = await rig();
+async function world(options: Parameters<typeof rig>[0] = {}): Promise<World> {
+  const rigged = await rig(options);
   return { ...rigged, client: new Client(rigged.gateway) };
 }
 
@@ -99,6 +100,25 @@ async function afterWaiting(manual: ManualTime, wait: Wait, ms: number): Promise
   await bounded('the wait to be asleep', manual.untilAsleep(wait, 1));
   expect(manual.due(wait)).toEqual([manual.now() + ms]);
   manual.advance(ms);
+}
+
+/** What the stream of a call broke with, as the failure holds it apart from the words it says it in. */
+function breakOf(failure: unknown): { kind: string; code: string | undefined } {
+  if (!(failure instanceof Failure) || !(failure.interruption?.cause instanceof StreamBroken)) {
+    throw new Error('the failure was to be a break of the stream of the call');
+  }
+  return { kind: failure.interruption.cause.kind, code: failure.interruption.cause.code };
+}
+
+/** Which way the gateway broke the call protocol, as the failure holds it apart from the words it says it in. */
+function violationOf(failure: unknown): string {
+  if (
+    !(failure instanceof Failure) ||
+    !(failure.interruption?.cause instanceof ProtocolViolation)
+  ) {
+    throw new Error('the failure was to be a violation of the call protocol');
+  }
+  return failure.interruption.cause.kind;
 }
 
 function failureOf<T>(started: Started<T>): unknown {
@@ -163,6 +183,45 @@ describe('a call that is started', () => {
       detail: expect.stringContaining('completed the call before Ostrel accepted it') as string,
     });
   });
+
+  it.each([
+    ['an item', serverFrame({ frame: { case: 'item', value: {} } }), 'unexpected_frame'],
+    ['credits', serverFrame({ frame: { case: 'credits', value: {} } }), 'unexpected_frame'],
+    ['progress', progress(10, 'x'), 'before_accepted'],
+    [
+      'a branch',
+      serverFrame({ frame: { case: 'branch', value: { group: 'g' } } }),
+      'before_accepted',
+    ],
+    ['the final frame', completed(Uint8Array.from([1])), 'completed_before_accepted'],
+  ])(
+    'is the violation of its own kind where %s comes before the call is accepted',
+    async (_what, frame, kind) => {
+      const { client, peer } = await world();
+      const starting = client.start(call());
+      await accepting(peer, frame);
+      expect(violationOf(failureOf(await bounded('the start', starting)))).toBe(kind);
+    },
+  );
+
+  it.each([
+    ['an item', serverFrame({ frame: { case: 'item', value: {} } }), 'unexpected_frame'],
+    ['credits', serverFrame({ frame: { case: 'credits', value: {} } }), 'unexpected_frame'],
+    ['progress', progress(10, 'x'), 'before_accepted'],
+    [
+      'a branch',
+      serverFrame({ frame: { case: 'branch', value: { group: 'g' } } }),
+      'before_accepted',
+    ],
+  ])(
+    'is the violation of its own kind where %s comes before the attach is accepted',
+    async (_what, frame, kind) => {
+      const w = await world();
+      const attaching = w.client.attach(CALL_ID, {});
+      await accepting(w.peer, frame);
+      expect(violationOf(failureOf(await bounded('the attach', attaching)))).toBe(kind);
+    },
+  );
 
   it.each([
     ['progress', progress(10, 'x'), 'progress'],
@@ -468,7 +527,7 @@ describe('what a call that is keyed knows of whether it ran', () => {
     await refusedTwice(peer);
     const failure = failureOf(await bounded('the start', starting));
     expect(failure).toMatchObject({ code: 'UNAVAILABLE', executed: 'unknown' });
-    expect(failure).toMatchObject({ detail: expect.stringContaining('UNAVAILABLE') as string });
+    expect(breakOf(failure)).toEqual({ kind: 'rpc', code: 'UNAVAILABLE' });
     expect(peer.streamsReceived).toBe(7);
   });
 
@@ -613,6 +672,27 @@ describe('a call that is waited on', () => {
     ]);
   });
 
+  it('is accepted, and attached to again, where the head, the accepted frame and a failing status came in one write', async () => {
+    const w = await world({ relayed: true });
+    const starting = w.client.start(call());
+    const first = await stream(w.peer);
+    w.relay?.arm();
+    first.open();
+    first.write(accepted());
+    first.finish(14, 'gone');
+    const handle = runningOf(await bounded('the start', starting));
+    expect(w.relay?.releasedFrames.at(-1)).toBeGreaterThanOrEqual(3);
+    expect(handle.callId).toBe(CALL_ID);
+    const result = handle.result();
+    await afterWaiting(w.manual, waits.reattachBackoff, 100);
+    const second = await stream(w.peer);
+    expect(second.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Attach');
+    second.open();
+    second.write(accepted({ attached: true }));
+    second.write(completed(Uint8Array.from([5])));
+    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+  });
+
   it('is attached to again after the wait grows with every stream that broke', async () => {
     const w = await world();
     const { handle, first } = await running(w);
@@ -679,9 +759,7 @@ describe('a call that is waited on', () => {
     (await stream(w.peer)).trailersOnly(5, 'no such call');
     const completion = await bounded('the result', result);
     expect(completionOf(completion)).toMatchObject({ code: 'UNAVAILABLE', executed: 'unknown' });
-    expect(completionOf(completion)).toMatchObject({
-      detail: expect.stringContaining('NOT_FOUND') as string,
-    });
+    expect(breakOf(completionOf(completion))).toEqual({ kind: 'rpc', code: 'NOT_FOUND' });
   });
 
   it('ends as rejected, unknown to have run, where the token is gone for a re-attach', async () => {
@@ -805,7 +883,7 @@ describe('a call that is stopped waiting on or cancelled', () => {
       reason: 'no longer needed',
     });
     arrived.open();
-    arrived.write(statusOf(CallState.RUNNING));
+    arrived.write(cancelledOf(CallState.RUNNING));
     arrived.finish(0);
     expect(await bounded('the cancel', cancelling)).toMatchObject({
       callId: CALL_ID,
@@ -821,7 +899,7 @@ describe('a call that is stopped waiting on or cancelled', () => {
       decodeOf(CancelRequestSchema, await bounded('the request', arrived.nextRequest())).reason,
     ).toBe('');
     arrived.open();
-    arrived.write(statusOf(CallState.COMPLETED));
+    arrived.write(cancelledOf(CallState.COMPLETED));
     arrived.finish(0);
     await bounded('the cancel', cancelling);
   });
@@ -837,7 +915,7 @@ describe('a call that is stopped waiting on or cancelled', () => {
       reason: 'why',
     });
     arrived.open();
-    arrived.write(statusOf(CallState.QUEUED));
+    arrived.write(cancelledOf(CallState.QUEUED));
     arrived.finish(0);
     expect(await bounded('the cancel', cancelling)).toMatchObject({ state: 'QUEUED' });
   });
@@ -847,7 +925,7 @@ describe('a call that is stopped waiting on or cancelled', () => {
     const cancelling = w.client.cancel(CALL_ID, 'é'.repeat(length));
     const arrived = await stream(w.peer);
     arrived.open();
-    arrived.write(statusOf(CallState.RUNNING));
+    arrived.write(cancelledOf(CallState.RUNNING));
     arrived.finish(0);
     await bounded('the cancel', cancelling);
   });
@@ -995,6 +1073,11 @@ describe('a call that is attached to', () => {
     });
   });
 });
+
+/** What Cancel answers: the status of the call, one level down in a CancelResponse. */
+function cancelledOf(state: CallState): Uint8Array {
+  return encodeOf(CancelResponseSchema, { status: { callId: CALL_ID, op: ID, state } });
+}
 
 function statusOf(state: CallState): Uint8Array {
   return encodeOf(CallStatusSchema, { callId: CALL_ID, op: ID, state });

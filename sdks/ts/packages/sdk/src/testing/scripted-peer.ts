@@ -12,8 +12,8 @@ export class PeerStream {
   readonly requestRead: Promise<void>;
   /** Resolves once the peer has read the whole request body. */
   readonly requestEnded: Promise<void>;
-  /** Resolves with the code of the RST_STREAM that closed the stream, or 0 for a stream that closed without one. */
-  readonly closed: Promise<number>;
+  /** Resolves when the stream closes, with the code it was reset with. */
+  readonly closed: Promise<{ rstCode: number | undefined }>;
   readonly headers: http2.IncomingHttpHeaders;
   readonly #raw: http2.ServerHttp2Stream;
   readonly #session: http2.Http2Session | undefined;
@@ -39,7 +39,7 @@ export class PeerStream {
     });
     this.closed = new Promise((resolve) => {
       raw.once('close', () => {
-        resolve(raw.rstCode);
+        resolve({ rstCode: raw.rstCode });
       });
     });
     raw.on('data', (chunk: Buffer) => {

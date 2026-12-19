@@ -248,7 +248,7 @@ describe('a consumer that stops reading a request stream', () => {
       break;
     }
 
-    expect(await bounded('the reset', node.closed)).toBe(8);
+    expect(await bounded('the reset', node.closed)).toEqual({ rstCode: 8 });
     expect(w.peer.streamsReceived).toBe(1);
     const grant = await nextClientFrame(node);
     expect(grant.frame.case).toBe('credits');

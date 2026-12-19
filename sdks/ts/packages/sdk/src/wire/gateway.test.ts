@@ -17,6 +17,7 @@ import {
   CallHeaderSchema,
   CallState,
   CallStatusSchema,
+  CancelResponseSchema,
   CancelRequestSchema,
   GetCallRequestSchema,
   InvokeClientFrameSchema,
@@ -376,13 +377,14 @@ describe('what a gateway tells the layers above it', () => {
 });
 
 describe('a cancel and a status read', () => {
-  const status = encodeOf(CallStatusSchema, {
+  const statusFields = {
     callId: CALL_ID,
     op: 'acme.orders.v1.Orders/Create',
     state: CallState.RUNNING,
     cancelRequested: true,
     deadline: timestampFromMs(4_000_000_000_000),
-  });
+  };
+  const status = encodeOf(CallStatusSchema, statusFields);
 
   function answer(arrived: PeerStream, message: Uint8Array = status): void {
     arrived.open();
@@ -404,7 +406,7 @@ describe('a cancel and a status read', () => {
     expect(decodeOf(CancelRequestSchema, await request(arrived))).toMatchObject({
       reason: 'because',
     });
-    answer(arrived);
+    answer(arrived, encodeOf(CancelResponseSchema, { status: statusFields }));
     expect(await bounded('the snapshot', cancelling)).toMatchObject({
       callId: CALL_ID,
       state: 'RUNNING',
@@ -441,10 +443,8 @@ describe('a cancel and a status read', () => {
     const cancelling = settled(gateway.cancel(create(CancelRequestSchema, {})));
     answer(
       await bounded('the stream', peer.nextStream()),
-      encodeOf(CallStatusSchema, {
-        callId: 'nope',
-        op: 'acme.orders.v1.Orders/Create',
-        state: CallState.RUNNING,
+      encodeOf(CancelResponseSchema, {
+        status: { callId: 'nope', op: 'acme.orders.v1.Orders/Create', state: CallState.RUNNING },
       }),
     );
     expect(await bounded('the failure', cancelling)).toEqual(
@@ -459,6 +459,15 @@ describe('a cancel and a status read', () => {
     expect(await bounded('the failure', cancelling)).toMatchObject({
       failure: { kind: 'refused', code: 'INTERNAL' },
     });
+  });
+
+  it('are refused where the answer of a cancel carries no call status', async () => {
+    const { gateway, peer } = await rig();
+    const cancelling = settled(gateway.cancel(create(CancelRequestSchema, {})));
+    answer(await bounded('the stream', peer.nextStream()), encodeOf(CancelResponseSchema, {}));
+    expect(await bounded('the failure', cancelling)).toEqual(
+      RpcFailed.refused('INTERNAL', 'a cancel answered no call status', false),
+    );
   });
 
   it('are refused where the gateway answers no status at all', async () => {

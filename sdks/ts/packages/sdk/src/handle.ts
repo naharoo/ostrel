@@ -19,6 +19,7 @@ import {
   AttachHeaderSchema,
   CancelRequestSchema,
   type BranchResult,
+  type TraceContext,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import {
   RpcFailed,
@@ -116,6 +117,8 @@ export class CallHandle {
   readonly #call: AcceptedCall;
   readonly #following: Following;
   #open: Attachment | undefined;
+  /** The trace the call was made in, which every re-attach carries whatever the application is in by then. */
+  readonly #trace: TraceContext | undefined;
   #failures = 0;
   /** How many streams the call was read on, the one it was accepted on included. */
   #streams = 1;
@@ -125,9 +128,11 @@ export class CallHandle {
     gateway: Gateway,
     call: AcceptedCall,
     opened: Opened,
+    trace: TraceContext | undefined,
     following: Following = 'result',
   ) {
     this.#gateway = gateway;
+    this.#trace = trace;
     this.#call = call;
     this.#following = following;
     this.#open = { stream: opened.stream, accepted: true };
@@ -296,6 +301,7 @@ export class CallHandle {
     const header = create(AttachHeaderSchema, {
       callId: this.#call.callId,
       timeout: durationOfMs(left),
+      trace: this.#trace,
     });
     try {
       const opened = await time.timeout(waits.reattachDeadline, left, async () => {

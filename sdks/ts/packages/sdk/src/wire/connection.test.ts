@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { deferred } from '../deferred.js';
 import { bounded } from '../testing/bounded.js';
+import { FrameRecorder } from '../testing/frame-recorder.js';
 import { ScriptedPeer } from '../testing/scripted-peer.js';
 import { FrameTap } from './frame-tap.js';
 import { encodeMessage } from './grpc.js';
@@ -283,6 +284,36 @@ describe('a request the peer refused', () => {
       grpcMessage: undefined,
       httpStatus: undefined,
     });
+  });
+});
+
+describe('a request the caller gave up', () => {
+  it.each([
+    ['with nothing more to write', false],
+    ['with a message still to write', true],
+  ])('is reset CANCEL with no END_STREAM before it, %s', async (_when, pending) => {
+    const peer = await startPeer();
+    const recorder = await FrameRecorder.start(peer.port);
+    cleanups.push(() => recorder.stop());
+    const connection = await bounded(
+      'the connection to open',
+      Connection.open({ host: '127.0.0.1', port: recorder.port }),
+    );
+    cleanups.push(() => {
+      connection.close();
+    });
+    const stream = connection.request(PATH, {});
+    stream.write(encodeMessage(Uint8Array.from([1])));
+    const arrived = await bounded('the stream to arrive', peer.nextStream());
+    await bounded('the peer to read the request', arrived.requestRead);
+    if (pending) {
+      stream.write(encodeMessage(Uint8Array.from([2])));
+    }
+    stream.cancel();
+    expect(await bounded('the peer to see it close', arrived.closed)).toEqual({ rstCode: 8 });
+    const sent = recorder.firstStream();
+    expect(sent.at(-1)).toBe('RST:8');
+    expect(sent.filter((frame) => frame.endsWith('+END'))).toEqual([]);
   });
 });
 

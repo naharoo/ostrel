@@ -7,6 +7,7 @@ import { Gateway, type Tokens } from '../wire/gateway.js';
 import { Pool, type Dialer } from '../wire/pool.js';
 import { AccessToken } from '../token.js';
 import { ManualTime } from './manual-time.js';
+import { CoalescingRelay } from './coalescing-relay.js';
 import { ScriptedPeer } from './scripted-peer.js';
 
 export const cleanups: (() => Promise<void> | void)[] = [];
@@ -43,12 +44,14 @@ export interface Rig {
   readonly manual: ManualTime;
   readonly tokens: FakeTokens;
   readonly dialed: { count: number };
+  /** Present where the rig was asked to relay the peer's bytes through a relay that can coalesce them. */
+  readonly relay: CoalescingRelay | undefined;
   /** Makes the next `count` dials fail as a connection that cannot be made. */
   failDials(count: number): void;
 }
 
 function dialerTo(
-  peer: ScriptedPeer,
+  port: number,
   dialed: { count: number },
   gate?: Promise<void>,
   closed = false,
@@ -62,7 +65,7 @@ function dialerTo(
         failures.remaining -= 1;
         throw new ConnectFailed('the node could not be reached');
       }
-      const connection = await Connection.open({ host: '127.0.0.1', port: peer.port, signal });
+      const connection = await Connection.open({ host: '127.0.0.1', port, signal });
       cleanups.push(() => {
         connection.close();
       });
@@ -75,17 +78,26 @@ function dialerTo(
 }
 
 export async function rig(
-  options: { gate?: Promise<void>; attemptMs?: number; closed?: boolean } = {},
+  options: {
+    gate?: Promise<void>;
+    attemptMs?: number;
+    closed?: boolean;
+    relayed?: boolean;
+  } = {},
 ): Promise<Rig> {
   const peer = await ScriptedPeer.start();
   cleanups.push(() => peer.stop());
+  const relay = options.relayed === true ? await CoalescingRelay.start(peer.port) : undefined;
+  if (relay !== undefined) {
+    cleanups.push(() => relay.stop());
+  }
   const manual = new ManualTime();
   const tokens = new FakeTokens();
   const dialed = { count: 0 };
   const failures = { remaining: 0 };
   const bounds = { ...Bounds.DEFAULT, attemptMs: options.attemptMs ?? Bounds.DEFAULT.attemptMs };
   const pool = new Pool(
-    dialerTo(peer, dialed, options.gate, options.closed, failures),
+    dialerTo(relay?.port ?? peer.port, dialed, options.gate, options.closed, failures),
     manual.time(),
     bounds.connectMs,
   );
@@ -102,6 +114,7 @@ export async function rig(
     manual,
     tokens,
     dialed,
+    relay,
     failDials(count) {
       failures.remaining = count;
     },

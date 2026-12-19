@@ -126,15 +126,20 @@ export class Connection {
     if (this.#isGoingAway) {
       throw new ConnectionUnavailable('the connection is going away');
     }
+    const abandoning = new AbortController();
     return new WireStream(
-      this.#session.request({
-        ':method': 'POST',
-        ':path': path,
-        'content-type': 'application/grpc',
-        te: 'trailers',
-        ...headers,
-      }),
+      this.#session.request(
+        {
+          ':method': 'POST',
+          ':path': path,
+          'content-type': 'application/grpc',
+          te: 'trailers',
+          ...headers,
+        },
+        { signal: abandoning.signal },
+      ),
       this.#tap,
+      abandoning,
     );
   }
 
@@ -151,9 +156,11 @@ export class WireStream {
   /** The head of the response, or nothing when the stream closed before any. */
   readonly responded: Promise<ResponseHead | undefined>;
   readonly #raw: http2.ClientHttp2Stream;
+  readonly #abandoning: AbortController;
 
-  constructor(raw: http2.ClientHttp2Stream, tap: FrameTap) {
+  constructor(raw: http2.ClientHttp2Stream, tap: FrameTap, abandoning: AbortController) {
     this.#raw = raw;
+    this.#abandoning = abandoning;
     let grpcStatus: number | undefined;
     let grpcMessage: string | undefined;
     let httpStatus: number | undefined;
@@ -229,9 +236,13 @@ export class WireStream {
     this.#raw.resume();
   }
 
-  /** Gives the stream up: the peer is told it is cancelled, and nothing more is read of it. */
+  /**
+   * Gives the stream up: the peer is told it is cancelled, and nothing more is read of it. The stream is aborted
+   * rather than closed because closing ends the request first, and whether that END_STREAM goes out before the
+   * reset depends on whether a write is still pending.
+   */
   cancel(): void {
-    this.#raw.close(http2.constants.NGHTTP2_CANCEL);
+    this.#abandoning.abort();
   }
 
   /** The body of the response; read it to the end, since the stream does not close before. */

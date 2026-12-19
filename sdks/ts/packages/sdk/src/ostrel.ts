@@ -1,4 +1,4 @@
-import type { Message } from '@bufbuild/protobuf';
+import { create, type Message } from '@bufbuild/protobuf';
 
 import { timeoutError, prepareCall, type CallDeps } from './call.js';
 import { BroadcastRun } from './broadcast.js';
@@ -9,6 +9,7 @@ import { isCallId } from './ids.js';
 import { StreamCall } from './streaming.js';
 import { BidiStreamOf, ClientStreamOf, ServerStreamOf } from './stream-handles.js';
 import { must } from './must.js';
+import { CallSpan } from './propagation.js';
 import {
   Failure,
   Interruption,
@@ -20,6 +21,7 @@ import type { Op, OpShape, CallOptions, OpSpec } from './ops.js';
 import type { Result } from './result.js';
 import type { CallSnapshot } from './snapshot.js';
 import type { BidiStream, Branches, ClientStream, Collected, ServerStream } from './streams.js';
+import { CallHeaderSchema } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import type { Gateway } from './wire/gateway.js';
 
 /**
@@ -86,11 +88,18 @@ class OpHandle<
   readonly #accepted: AcceptedCall;
   readonly #spec: OpSpec<Req, Res, E>;
   readonly #options: O | undefined;
+  readonly #span: CallSpan | undefined;
 
-  constructor(accepted: AcceptedCall, spec: OpSpec<Req, Res, E>, options: O | undefined) {
+  constructor(
+    accepted: AcceptedCall,
+    spec: OpSpec<Req, Res, E>,
+    options: O | undefined,
+    span?: CallSpan,
+  ) {
     this.#accepted = accepted;
     this.#spec = spec;
     this.#options = options;
+    this.#span = span;
   }
 
   get callId(): string {
@@ -99,6 +108,11 @@ class OpHandle<
 
   async result(): Promise<Outcome<Res, E, O>> {
     const completion = await this.#accepted.result(this.#options?.onProgress);
+    if (completion.kind === 'declared') {
+      this.#span?.failed('the op answered with a declared error');
+    } else if (completion.kind === 'failed') {
+      this.#span?.failedWith(completion.failure.code);
+    }
     return settle(this.#options, resultOf(this.#spec, completion));
   }
 
@@ -131,11 +145,16 @@ export class Ostrel {
     request: Req,
     options?: O,
   ): Promise<Outcome<Res, E, O>> {
-    const started = await this.#started(op, request, options);
-    if (!started.ok) {
-      return settle<O, Res, E>(options, { ok: false, failure: started.failure });
+    const span = CallSpan.begin(op.spec.id);
+    try {
+      const started = await this.#started(op, request, options, span);
+      if (!started.ok) {
+        return settle<O, Res, E>(options, { ok: false, failure: started.failure });
+      }
+      return await started.value.result();
+    } finally {
+      span.end();
     }
-    return await started.value.result();
   }
 
   /** Submits the call and answers once Ostrel accepted it. */
@@ -144,7 +163,12 @@ export class Ostrel {
     request: Req,
     options?: O,
   ): Promise<StartOutcome<Res, E, O>> {
-    return settle(options, await this.#started(op, request, options));
+    const span = CallSpan.begin(op.spec.id);
+    try {
+      return settle(options, await this.#started(op, request, options, span));
+    } finally {
+      span.end();
+    }
   }
 
   /** Joins a call another stream or process started, which must be of the op. */
@@ -272,6 +296,7 @@ export class Ostrel {
     op: Op<Req, Res, E, OpShape>,
     request: Req,
     options: O | undefined,
+    span: CallSpan,
   ): Promise<Result<OpHandle<Req, Res, E, O>, E>> {
     let prepared;
     try {
@@ -279,10 +304,16 @@ export class Ostrel {
     } catch (error) {
       return failed(Failure.interrupted(must(error, isInterruption)));
     }
-    const started = await this.#client.start(prepared);
-    return started.ok
-      ? { ok: true, value: new OpHandle(started.value, op.spec, options) }
-      : failed(started.failure);
+    const started = await this.#client.start({
+      ...prepared,
+      header: create(CallHeaderSchema, { ...prepared.header, trace: span.trace() }),
+    });
+    if (!started.ok) {
+      span.failedWith(started.failure.code);
+      return failed(started.failure);
+    }
+    span.accepted(started.value.callId);
+    return { ok: true, value: new OpHandle(started.value, op.spec, options, span) };
   }
 
   #refusedAttach(callId: string, timeoutMs: number | undefined): Failure | undefined {

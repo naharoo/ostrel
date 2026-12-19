@@ -8,6 +8,7 @@ import {
   CallState,
   CallStatusSchema,
   CancelRequestSchema,
+  CancelResponseSchema,
   GetCallRequestSchema,
   type CallStatus,
   type CancelRequest,
@@ -111,8 +112,10 @@ export async function answeringCancel(peer: Rig['peer'], op: string): Promise<Ca
   arrived.open();
   arrived.write(
     toBinary(
-      CallStatusSchema,
-      create(CallStatusSchema, { callId: CALL_ID, op, state: CallState.RUNNING }),
+      CancelResponseSchema,
+      create(CancelResponseSchema, {
+        status: { callId: CALL_ID, op, state: CallState.RUNNING },
+      }),
     ),
   );
   arrived.finish(0);

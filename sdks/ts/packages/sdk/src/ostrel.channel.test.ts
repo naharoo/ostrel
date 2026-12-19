@@ -149,7 +149,7 @@ describe('a channel', () => {
       break;
     }
 
-    expect(await bounded('the reset', node.closed)).toBe(8);
+    expect(await bounded('the reset', node.closed)).toEqual({ rstCode: 8 });
     await expect(channel.send(itemMessage('late'))).rejects.toMatchObject({ kind: 'ended' });
   });
 
