@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from support.aio import async_test, bounded
-from support.manual_time import WALL_START, ManualTime
 
 from ostrel.timing import Moment, Wait
+from support.aio import async_test, bounded
+from support.manual_time import WALL_START, ManualTime
 
 HEARTBEAT = Wait("sdk-session-heartbeat")
 

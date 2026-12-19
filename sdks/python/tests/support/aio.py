@@ -1,4 +1,4 @@
-"""Runs a coroutine as a test, bounded, so that a test that waits for something that never comes fails and says so."""
+"""Runs a coroutine as a test, bounded, so that a wait that never ends fails and says what for."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ P = ParamSpec("P")
 T = TypeVar("T")
 
 GRACE = 30.0
-"""How long a test waits for a condition before it fails; never a quantity the code under test sees."""
+"""How long a test waits for a condition before it fails; the code under test never sees it."""
 
 
 async def bounded(what: str, awaitable: Awaitable[T]) -> T:

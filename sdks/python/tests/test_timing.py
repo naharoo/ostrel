@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from support.aio import async_test, bounded
-from support.manual_time import WALL_START, ManualTime
 
 from ostrel.timing import Elapsed, Moment, Time, Wait
+from support.aio import async_test, bounded
+from support.manual_time import WALL_START, ManualTime
 
 KEEPALIVE = Wait("sdk-keepalive-silence")
 
@@ -173,3 +173,13 @@ async def test_the_runtime_time_counts_moments_that_never_go_back_and_a_wall_of_
     await bounded("a sleep of no time", time.sleep(KEEPALIVE, 0.0))
     assert time.now() >= first
     assert time.wall() > WALL_START - 1.0e9
+
+
+@async_test
+async def test_a_wall_given_later_leaves_the_moments_to_the_source() -> None:
+    source = ManualTime()
+    time = Time(source).with_wall(lambda: 5.0)
+    source.advance(1.0)
+    assert (time.wall(), time.now()) == (5.0, 1.0)
+    assert time.given_wall() is not None
+    assert Time(source).given_wall() is None

@@ -1,4 +1,4 @@
-"""A time source whose moments move only when a test moves them, and that says which named waits are asleep."""
+"""A time source whose moments move only when a test moves them, and that says what is asleep."""
 
 from __future__ import annotations
 
@@ -7,9 +7,8 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from support.aio import bounded
-
 from ostrel.timing import Moment
+from support.aio import bounded
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -27,7 +26,7 @@ class _Sleeper:
 
 
 class ManualTime:
-    """The source of a `Time` a test owns: its clock stands still between the moves the test makes."""
+    """The source of a `Time` a test owns: its clock stands still between the moves of the test."""
 
     def __init__(self, *, wall_start: float = WALL_START) -> None:
         self._moment = 0.0
@@ -105,16 +104,16 @@ class _Pending:
 
     async def _run(self) -> None:
         source = self._source
-        source._started[self._wait] += 1  # noqa: SLF001
-        if self._until > source._moment:  # noqa: SLF001
+        source._started[self._wait] += 1
+        if self._until > source._moment:
             woken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             sleeper = _Sleeper(self._wait, self._until, woken)
-            source._sleepers.append(sleeper)  # noqa: SLF001
-            source._changed()  # noqa: SLF001
+            source._sleepers.append(sleeper)
+            source._changed()
             try:
                 await woken
             finally:
-                source._sleepers.remove(sleeper)  # noqa: SLF001
-                source._changed()  # noqa: SLF001
-        source._ended[self._wait] += 1  # noqa: SLF001
-        source._changed()  # noqa: SLF001
+                source._sleepers.remove(sleeper)
+                source._changed()
+        source._ended[self._wait] += 1
+        source._changed()
