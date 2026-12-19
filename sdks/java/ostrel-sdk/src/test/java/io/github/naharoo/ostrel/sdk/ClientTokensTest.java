@@ -206,16 +206,17 @@ class ClientTokensTest {
   }
 
   @Test
-  void aLifetimeThatDoesNotDivideByThreeStillRenewsAtTwoThirdsRoundedDown() throws Exception {
+  void aLifetimeThatDoesNotDivideByThreeRenewsAtAThirdTruncatedToTheNanosecondTimesTwo()
+      throws Exception {
     ManualTime clock = ManualTime.startingAt(WALL);
     Scripted source =
         new Scripted().answering(200, issued("t1", 10)).answering(200, issued("t2", 10));
     ClientTokens tokens = federated(source, clock);
 
     tokens.token();
-    clock.advance(Duration.ofSeconds(5).plusMillis(999));
+    clock.advance(Duration.ofSeconds(6).plusNanos(666_666_665));
     assertEquals("t1", tokens.token().expose());
-    clock.advance(Duration.ofMillis(1));
+    clock.advance(Duration.ofNanos(1));
     assertEquals("t2", tokens.token().expose());
   }
 
