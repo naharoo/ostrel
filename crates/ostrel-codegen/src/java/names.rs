@@ -24,7 +24,7 @@ pub(super) fn outer_class_name(source: &SourceFile) -> String {
     }
 }
 
-/// `protoc`'s conversion of a file name to a class name: every character that is no letter or digit is
+/// `protoc`'s conversion of a file or field name to a class or accessor name: every character that is no letter or digit is
 /// dropped and the letter after it, and the one after a digit, is capitalised.
 fn underscores_to_camel(name: &str) -> String {
     let mut camel = String::new();
@@ -96,9 +96,17 @@ pub(super) fn type_name(proto_name: &str) -> String {
     proto_name.to_upper_camel_case()
 }
 
+/// The field names whose accessors protoc-java ends with an underscore, because the name would collide
+/// with a method of `Object` or of the generated message base class.
+const FIELDS_WITH_SUFFIXED_ACCESSORS: [&str; 3] = ["class", "cached_size", "serialized_size"];
+
 /// The name protoc-java gives a field in its accessors: `get<Name>` and `has<Name>`.
 pub(super) fn accessor_name(proto_name: &str) -> String {
-    type_name(proto_name)
+    let mut name = underscores_to_camel(proto_name);
+    if FIELDS_WITH_SUFFIXED_ACCESSORS.contains(&proto_name) {
+        name.push('_');
+    }
+    name
 }
 
 /// The name of a method of a stub.
