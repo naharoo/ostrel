@@ -78,7 +78,7 @@ describe('the headers the connection took', () => {
     const tap = new FrameTap();
     expect(() => {
       tap.feedOutbound(Buffer.from('GET / HTTP/1.1\r\n\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx'));
-    }).toThrowError(new FrameTapError('the connection does not begin with the HTTP/2 client preface'));
+    }).toThrow(new FrameTapError('the connection does not begin with the HTTP/2 client preface'));
   });
 
   it('accepts the preface split across writes', () => {
@@ -122,7 +122,9 @@ describe('what the peer sent', () => {
 
   it('ignores the frames it does not track', () => {
     const tap = new FrameTap();
-    tap.feedInbound(Buffer.concat([frame(SETTINGS, 0), frame(HEADERS, 1), frame(0, 1, Buffer.from('x'))]));
+    tap.feedInbound(
+      Buffer.concat([frame(SETTINGS, 0), frame(HEADERS, 1), frame(0, 1, Buffer.from('x'))]),
+    );
     expect(tap.remoteReset(1)).toBeUndefined();
     expect(tap.goAway()).toBeUndefined();
   });
@@ -131,13 +133,13 @@ describe('what the peer sent', () => {
     const tap = new FrameTap();
     expect(() => {
       tap.feedInbound(frame(RST_STREAM, 1, Buffer.from([0, 0])));
-    }).toThrowError(new FrameTapError('a RST_STREAM frame carries 2 bytes, not 4'));
+    }).toThrow(new FrameTapError('a RST_STREAM frame carries 2 bytes, not 4'));
   });
 
   it('refuses a GOAWAY shorter than eight bytes', () => {
     const tap = new FrameTap();
     expect(() => {
       tap.feedInbound(frame(GOAWAY, 0, Buffer.from([0, 0, 0, 1])));
-    }).toThrowError(new FrameTapError('a GOAWAY frame carries 4 bytes, fewer than 8'));
+    }).toThrow(new FrameTapError('a GOAWAY frame carries 4 bytes, fewer than 8'));
   });
 });
