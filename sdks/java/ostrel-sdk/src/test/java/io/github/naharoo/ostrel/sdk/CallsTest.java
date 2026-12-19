@@ -205,6 +205,18 @@ class CallsTest {
   }
 
   @Test
+  void theConnectionAKeyedCallBrokeOnIsAbandonedBeforeItIsSubmittedAgain() {
+    rpcs.willInvoke(over(broken(), 1)).willInvoke(over(accepted(), 2));
+    CompletableFuture<Started> starting = starting(keyed());
+    clock.awaitPending(BACKOFF, at(Duration.ofMillis(100)));
+    clock.advance(Duration.ofMillis(100));
+
+    assertInstanceOf(Started.Running.class, Background.await(starting));
+
+    assertEquals(List.of(Optional.of(new Generation(1))), rpcs.abandoned());
+  }
+
+  @Test
   void aKeyedCallIsSubmittedFourTimesInAllWithAGrowingWaitBetweenThem() {
     for (long generation = 1; generation <= 5; generation++) {
       rpcs.willInvoke(over(broken(), generation));
