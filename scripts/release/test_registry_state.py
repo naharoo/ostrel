@@ -23,16 +23,31 @@ class StandInRegistry:
     def __init__(self, routes):
         self.routes = routes
         self.asked = []
+        self.headers = []
+        self.bodies = []
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                owner.asked.append(("GET", self.path))
-                status, body = owner.routes.get(self.path, (404, b""))
+            def answer(self, method):
+                owner.asked.append((method, self.path))
+                owner.headers.append({key.lower(): value for key, value in self.headers.items()})
+                length = int(self.headers.get("Content-Length") or 0)
+                owner.bodies.append(self.rfile.read(length) if length else b"")
+                key = self.path if method == "GET" else f"{method} {self.path}"
+                status, body = owner.routes.get(key, (404, b""))
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_GET(self):
+                self.answer("GET")
+
+            def do_POST(self):
+                self.answer("POST")
+
+            def do_DELETE(self):
+                self.answer("DELETE")
 
             def log_message(self, *arguments):
                 pass
