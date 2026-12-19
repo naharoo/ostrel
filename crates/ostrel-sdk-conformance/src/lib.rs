@@ -11,3 +11,4 @@ pub mod raw_client;
 pub mod rpc;
 pub mod runner;
 pub mod scenario;
+pub mod selection;
