@@ -28,10 +28,17 @@ function spec(change: Partial<Spec> = {}): Spec {
   };
 }
 
-const deps: CallDeps = { generateKey: () => 'generated-key', generateRequestId: () => 'request-id-1' };
+const deps: CallDeps = {
+  generateKey: () => 'generated-key',
+  generateRequestId: () => 'request-id-1',
+};
 const request = create(GetCallRequestSchema, { callId: 'c_x' });
 
-function prepare(change: Partial<Spec> = {}, options?: CallOptions, message = request): ReturnType<typeof prepareCall> {
+function prepare(
+  change: Partial<Spec> = {},
+  options?: CallOptions,
+  message = request,
+): ReturnType<typeof prepareCall> {
   return prepareCall(unaryOp(spec(change)), message, options, deps);
 }
 
@@ -41,7 +48,11 @@ function refusal(change: Partial<Spec>, options?: CallOptions, message = request
   } catch (error) {
     if (error instanceof Interruption) {
       const failure = Failure.interrupted(error);
-      expect(failure).toMatchObject({ code: 'REJECTED', rejectReason: 'INVALID_ARGUMENT', executed: 'no' });
+      expect(failure).toMatchObject({
+        code: 'REJECTED',
+        rejectReason: 'INVALID_ARGUMENT',
+        executed: 'no',
+      });
       return error.message;
     }
     throw error;
@@ -60,14 +71,17 @@ describe('the call of an op', () => {
       clientRequestId: 'request-id-1',
       onBehalfOf: '',
       idempotencyKey: '',
-      timeout: undefined,
       targetGroup: '',
       metadata: {},
-      trace: undefined,
       maxAttempts: 0,
       initialCredits: 0,
     });
-    expect([keyed, timeoutMs]).toEqual([false, undefined]);
+    expect([header.timeout, header.trace, keyed, timeoutMs]).toEqual([
+      undefined,
+      undefined,
+      false,
+      undefined,
+    ]);
   });
 
   it('carries every option the caller tightens', () => {
@@ -99,7 +113,10 @@ describe('the key of a call', () => {
   });
 
   it('is the one the caller named where the op wants a generated key', () => {
-    const { header, keyed } = prepare({ atLeastOnce: true, keying: 'generated' }, { idempotencyKey: 'mine' });
+    const { header, keyed } = prepare(
+      { atLeastOnce: true, keying: 'generated' },
+      { idempotencyKey: 'mine' },
+    );
     expect([header.idempotencyKey, keyed]).toEqual(['mine', true]);
   });
 
@@ -109,7 +126,10 @@ describe('the key of a call', () => {
   });
 
   it('is the field of the request where the op is keyed by its request, which is why the call may be submitted again', () => {
-    const keyField = { path: 'call_id', isEmpty: (message: GetCallRequest): boolean => message.callId === '' };
+    const keyField = {
+      path: 'call_id',
+      isEmpty: (message: GetCallRequest): boolean => message.callId === '',
+    };
     const { header, keyed } = prepare({ atLeastOnce: true, keying: 'request', keyField });
     expect([header.idempotencyKey, keyed]).toEqual(['', true]);
   });
@@ -121,31 +141,49 @@ describe('the key of a call', () => {
   });
 
   it('is refused where the field of the request that is the key is empty', () => {
-    const keyField = { path: 'call_id', isEmpty: (message: GetCallRequest): boolean => message.callId === '' };
-    expect(refusal({ atLeastOnce: true, keying: 'request', keyField }, undefined, create(GetCallRequestSchema, {}))).toBe(
+    const keyField = {
+      path: 'call_id',
+      isEmpty: (message: GetCallRequest): boolean => message.callId === '',
+    };
+    expect(
+      refusal(
+        { atLeastOnce: true, keying: 'request', keyField },
+        undefined,
+        create(GetCallRequestSchema, {}),
+      ),
+    ).toBe(
       `the sdk refused the request before sending it: the idempotency key field \`call_id\` of \`${ID}\` is empty`,
     );
   });
 
   it('is refused where the field of the request that is the key is empty, whatever the op does with it', () => {
-    const keyField = { path: 'call_id', isEmpty: (message: GetCallRequest): boolean => message.callId === '' };
-    expect(refusal({ keyField }, undefined, create(GetCallRequestSchema, {}))).toContain('the idempotency key field `call_id`');
-  });
-
-  it.each([
-    [undefined, 'an op that takes no key'],
-    ['request', 'an op keyed by its request'],
-  ] as const)('is refused where the caller names one for %s', (keying, _what) => {
-    expect(refusal(keying === undefined ? {} : { keying }, { idempotencyKey: 'k' })).toBe(
-      `the sdk refused the request before sending it: an idempotency key cannot be named: the op \`${ID}\` does not take its key from the call's header`,
+    const keyField = {
+      path: 'call_id',
+      isEmpty: (message: GetCallRequest): boolean => message.callId === '',
+    };
+    expect(refusal({ keyField }, undefined, create(GetCallRequestSchema, {}))).toContain(
+      'the idempotency key field `call_id`',
     );
   });
 
-  it.each(['header', 'generated'] as const)('is refused where the caller names it and names it empty for a %s key', (keying) => {
-    expect(refusal({ keying }, { idempotencyKey: '' })).toBe(
-      `the sdk refused the request before sending it: the idempotency key of \`${ID}\` is empty`,
-    );
+  const NOT_NAMEABLE = `the sdk refused the request before sending it: an idempotency key cannot be named: the op \`${ID}\` does not take its key from the call's header`;
+
+  it('is refused where the caller names one for an op that takes no key', () => {
+    expect(refusal({}, { idempotencyKey: 'k' })).toBe(NOT_NAMEABLE);
   });
+
+  it('is refused where the caller names one for an op keyed by its request', () => {
+    expect(refusal({ keying: 'request' }, { idempotencyKey: 'k' })).toBe(NOT_NAMEABLE);
+  });
+
+  it.each(['header', 'generated'] as const)(
+    'is refused where the caller names it and names it empty for a %s key',
+    (keying) => {
+      expect(refusal({ keying }, { idempotencyKey: '' })).toBe(
+        `the sdk refused the request before sending it: the idempotency key of \`${ID}\` is empty`,
+      );
+    },
+  );
 
   it('is refused for a key on an op that takes none before anything about the key being empty is said', () => {
     expect(refusal({}, { idempotencyKey: '' })).toContain('an idempotency key cannot be named');
@@ -184,14 +222,19 @@ describe('the options of a call that are refused', () => {
     );
   });
 
-  it.each([Number.POSITIVE_INFINITY, 315_576_000_000_001])('names a timeout of %s that no protobuf duration holds', (timeoutMs) => {
-    expect(refusal({}, { timeoutMs })).toBe(
-      'the sdk refused the request before sending it: the timeout of the call is not valid: a call timeout must be short enough to travel as a protobuf duration',
-    );
-  });
+  it.each([Number.POSITIVE_INFINITY, 315_576_000_000_001])(
+    'names a timeout of %s that no protobuf duration holds',
+    (timeoutMs) => {
+      expect(refusal({}, { timeoutMs })).toBe(
+        'the sdk refused the request before sending it: the timeout of the call is not valid: a call timeout must be short enough to travel as a protobuf duration',
+      );
+    },
+  );
 
   it('names a timeout of the longest protobuf duration', () => {
-    expect(prepare({}, { timeoutMs: 315_576_000_000_000 }).header.timeout).toMatchObject({ seconds: 315_576_000_000n });
+    expect(prepare({}, { timeoutMs: 315_576_000_000_000 }).header.timeout).toMatchObject({
+      seconds: 315_576_000_000n,
+    });
   });
 
   it.each([
@@ -207,9 +250,19 @@ describe('the options of a call that are refused', () => {
 
 describe('the ids of a call', () => {
   it('are made when the caller gives none: a key that is a UUID and a request id that is a UUID of version 7', () => {
-    const made = prepareCall(unaryOp(spec({ atLeastOnce: true, keying: 'generated' })), request, undefined);
-    expect(made.header.idempotencyKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(made.header.clientRequestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(prepareCall(unaryOp(spec()), request, undefined).header.clientRequestId).not.toBe(made.header.clientRequestId);
+    const made = prepareCall(
+      unaryOp(spec({ atLeastOnce: true, keying: 'generated' })),
+      request,
+      undefined,
+    );
+    expect(made.header.idempotencyKey).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(made.header.clientRequestId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(prepareCall(unaryOp(spec()), request, undefined).header.clientRequestId).not.toBe(
+      made.header.clientRequestId,
+    );
   });
 });

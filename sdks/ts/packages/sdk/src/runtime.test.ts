@@ -4,7 +4,13 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { SDK_VERSION, admission, requireRuntime, type Admission, type RuntimeAdmits } from './runtime.js';
+import {
+  SDK_VERSION,
+  admission,
+  requireRuntime,
+  type Admission,
+  type RuntimeAdmits,
+} from './runtime.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -35,7 +41,9 @@ describe('the range of runtimes a stub names', () => {
 
 describe('the runtime the sdk is', () => {
   it('has the version of its package', () => {
-    const manifest = JSON.parse(readFileSync(join(HERE, '../package.json'), 'utf8')) as { version: string };
+    const manifest = JSON.parse(readFileSync(join(HERE, '../package.json'), 'utf8')) as {
+      version: string;
+    };
     expect(SDK_VERSION).toBe(manifest.version);
   });
 
@@ -49,7 +57,9 @@ describe('the runtime the sdk is', () => {
     expect(() => {
       requireRuntime('^0.2.0');
     }).toThrow(
-      new Error(`the generated code needs another version of @naharoo/ostrel-sdk than the ${SDK_VERSION} linked: it names ^0.2.0`),
+      new Error(
+        `the generated code needs another version of @naharoo/ostrel-sdk than the ${SDK_VERSION} linked: it names ^0.2.0`,
+      ),
     );
   });
 
@@ -57,8 +67,16 @@ describe('the runtime the sdk is', () => {
     expect(() => {
       requireRuntime('0.1.0');
     }).toThrow(
-      new Error('the generated code declares no runtime range of the form ^MAJOR.MINOR.PATCH[-PRE]: it names 0.1.0'),
+      new Error(
+        'the generated code declares no runtime range of the form ^MAJOR.MINOR.PATCH[-PRE]: it names 0.1.0',
+      ),
     );
+  });
+
+  it('refuses to be linked with no version', () => {
+    expect(() => {
+      requireRuntime('^0.1.0', 'latest');
+    }).toThrow(new Error('the linked @naharoo/ostrel-sdk has no version'));
   });
 
   it('is told at the type level whether a range is admitted', () => {

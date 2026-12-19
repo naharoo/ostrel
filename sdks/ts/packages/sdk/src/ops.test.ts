@@ -4,17 +4,25 @@ import { describe, expect, it } from 'vitest';
 import {
   bytesFromBase64,
   broadcastOp,
+  channelHandler,
   channelOp,
   declared,
   handlers,
+  requestStreamHandler,
   requestStreamOp,
+  streamRequestHandler,
   streamRequestOp,
   unaryHandler,
   unaryOp,
   type DeclaredErrors,
   type OpSpec,
 } from './ops.js';
-import { CallStatusSchema, GetCallRequestSchema, type CallStatus, type GetCallRequest } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import {
+  CallStatusSchema,
+  GetCallRequestSchema,
+  type CallStatus,
+  type GetCallRequest,
+} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 const NO_ERRORS: DeclaredErrors<never> = {
   decode: () => undefined,
@@ -46,7 +54,11 @@ describe('an op', () => {
 
 describe('a declared error', () => {
   it('has no message and is not retryable unless it is made so', () => {
-    expect(declared({ type: 'X' })).toEqual({ declared: { type: 'X' }, message: undefined, retryable: false });
+    expect(declared({ type: 'X' })).toEqual({
+      declared: { type: 'X' },
+      message: undefined,
+      retryable: false,
+    });
   });
 
   it('carries the message and the retryability it was given', () => {
@@ -64,8 +76,26 @@ describe('the handlers of a contract', () => {
     const entry = unaryHandler(unaryOp(spec), run);
     const descriptors = Uint8Array.from([1, 2]);
     const bundled = handlers('sha256:00', descriptors, [entry]);
-    expect(bundled).toMatchObject({ contentHash: 'sha256:00', descriptorSet: descriptors, entries: [entry] });
+    expect(bundled).toMatchObject({
+      contentHash: 'sha256:00',
+      descriptorSet: descriptors,
+      entries: [entry],
+    });
     expect(entry).toMatchObject({ op: { spec }, run });
+  });
+});
+
+describe('the handlers of the streaming ops', () => {
+  const run = (): Promise<undefined> => Promise.resolve(undefined);
+  const reply = (): Promise<CallStatus> => Promise.resolve(create(CallStatusSchema, {}));
+
+  it('are entries that hold their op and what runs', () => {
+    const watching = requestStreamHandler(requestStreamOp(spec), run);
+    const collecting = streamRequestHandler(streamRequestOp(spec), reply);
+    const talking = channelHandler(channelOp(spec), run);
+    expect(watching).toMatchObject({ op: { shape: 'requestStream' }, run });
+    expect(collecting).toMatchObject({ op: { shape: 'streamRequest' }, run: reply });
+    expect(talking).toMatchObject({ op: { shape: 'channel' }, run });
   });
 });
 
