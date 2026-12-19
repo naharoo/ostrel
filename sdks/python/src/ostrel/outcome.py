@@ -217,6 +217,14 @@ class ProtocolViolation:
         return self.message
 
 
+class ProtocolBroken(Exception):  # noqa: N818
+    """A gateway broke the protocol of a call, which the reader of its frames cannot go on past."""
+
+    def __init__(self, violation: ProtocolViolation) -> None:
+        super().__init__(violation.message)
+        self.violation = violation
+
+
 class _Break(enum.Enum):
     RPC = "the gateway ended the call's stream {}: {}"
     NO_NODE_ANSWERED = "no node answered within the time an attempt is given"

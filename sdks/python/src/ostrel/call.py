@@ -69,6 +69,46 @@ def call_id(text: str) -> str:
     raise CallIdError(message)
 
 
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
+_DIGITS = frozenset("0123456789")
+
+
+def _is_positive_number(text: str) -> bool:
+    return bool(text) and text[0] != "0" and all(character in _DIGITS for character in text)
+
+
+def _is_major_version(segment: str) -> bool:
+    if not segment.startswith("v"):
+        return False
+    numbered = segment[1:]
+    end = 0
+    while end < len(numbered) and numbered[end] in _DIGITS:
+        end += 1
+    major, pre_release = numbered[:end], numbered[end:]
+    if not _is_positive_number(major):
+        return False
+    if not pre_release:
+        return True
+    for prefix in ("alpha", "beta"):
+        if pre_release.startswith(prefix):
+            return _is_positive_number(pre_release[len(prefix) :])
+    return False
+
+
+def is_op_id(text: str) -> bool:
+    """Whether `text` is an op id: `package.Service/Method`, its package ends in a major version."""
+    qualified, slash, method = text.partition("/")
+    package, dot, service = qualified.rpartition(".")
+    if not (slash and method and dot and package and service):
+        return False
+    if not (_IDENTIFIER.fullmatch(service) and _IDENTIFIER.fullmatch(method)):
+        return False
+    segments = package.split(".")
+    return all(_IDENTIFIER.fullmatch(segment) for segment in segments) and _is_major_version(
+        segments[-1]
+    )
+
+
 def cancel_reason(text: str) -> str:
     """`text` if it is short enough to be the reason of a cancel."""
     if len(text) > MAX_REASON_CHARACTERS:

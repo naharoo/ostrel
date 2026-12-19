@@ -6,6 +6,8 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
+
+from ostrel import waits
 from ostrel.conversation import (
     Accepted,
     Branch,
@@ -15,11 +17,9 @@ from ostrel.conversation import (
     Progress,
     StreamBroke,
 )
-from ostrel.rpc import open_call
-
-from ostrel import waits
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.outcome import ProtocolBroken, Response, RpcCode, StreamBreak, Violation
+from ostrel.rpc import open_call
 from ostrel.timing import Time
 from ostrel.transport import Connection, Target
 from support import gateway as g
@@ -303,9 +303,10 @@ async def test_every_frame_starts_the_wait_for_the_next_again() -> None:
         await bounded("the frame", node.conversation.read())
         reading = asyncio.ensure_future(node.conversation.read())
         await node.clock.until_asleep(waits.KEEPALIVE_SILENCE)
+        first = node.clock.started(waits.KEEPALIVE_SILENCE)
         node.clock.advance(29.0)
         node.send(g.keepalive())
-        await node.clock.until_started(waits.KEEPALIVE_SILENCE, 2)
+        await node.clock.until_started(waits.KEEPALIVE_SILENCE, first + 1)
         node.clock.advance(29.0)
         assert not reading.done()
         assert node.clock.asleep(waits.KEEPALIVE_SILENCE) == 1
@@ -381,3 +382,45 @@ async def test_a_conversation_closed_leaves_the_connection_it_does_not_own() -> 
         await node.conversation.aclose()
         assert node.connection.is_usable
         await node.connection.aclose()
+
+
+@async_test
+async def test_a_detach_on_a_connection_that_is_closed_is_a_detach_all_the_same() -> None:
+    async with ScriptedPeer.listen() as peer:
+        node = await opened(peer)
+        await node.connection.aclose()
+        await bounded("the detach", node.conversation.detach())
+
+
+@async_test
+async def test_a_detach_whose_stream_breaks_while_waiting_for_it_to_close_is_a_detach() -> None:
+    async with ScriptedPeer.listen() as peer:
+        clock = ManualTime()
+        time = Time(clock)
+        connection = await bounded(
+            "the connection",
+            Connection.open(Target(peer.listening.host, peer.listening.port), time=time),
+        )
+        peer_node = await peer.connection()
+        starting = asyncio.ensure_future(open_call(connection, PATH, FIRST, {}))
+        seen = await peer_node.request()
+        await seen.message()
+        seen.respond()
+        conversation = Conversation.of_invoke(
+            await bounded("the call", starting), time, generation=None
+        )
+        detaching = asyncio.ensure_future(conversation.detach())
+        await seen.message()
+        peer_node.abort()
+        await bounded("the detach", detaching)
+
+
+@async_test
+async def test_a_detach_reads_what_the_gateway_still_sends_until_it_closes_the_stream() -> None:
+    async with ScriptedPeer.listen() as peer:
+        node = await opened(peer)
+        detaching = asyncio.ensure_future(node.conversation.detach())
+        await node.seen.message()
+        node.send(g.keepalive())
+        node.seen.finish(0)
+        await bounded("the detach", detaching)

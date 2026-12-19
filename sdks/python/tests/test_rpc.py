@@ -6,10 +6,10 @@ import asyncio
 
 import h2.errors
 import pytest
-from ostrel.rpc import RpcError, open_call, read_frame, unary_call
 
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.outcome import RpcCode
+from ostrel.rpc import RpcError, open_call, read_frame, unary_call
 from ostrel.timing import Time
 from ostrel.transport import Connection, Target
 from support.aio import async_test, bounded

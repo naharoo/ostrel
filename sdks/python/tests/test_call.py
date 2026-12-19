@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 import pytest
+
 from ostrel.call import (
     CallIdError,
     CancelReasonError,
@@ -12,9 +13,8 @@ from ostrel.call import (
     cancel_reason,
     prepare,
 )
-from ostrel.ops import KeyField
-
 from ostrel.gateway.v1 import gateway_pb2 as pb
+from ostrel.ops import KeyField
 from ostrel.outcome import CallFailed, Executed, OutcomeCode, RejectReason
 from support.ops import HASH, OP, keyed_by_request, op_of
 
@@ -265,3 +265,7 @@ def test_a_cancel_reason_is_any_text_of_up_to_two_hundred_and_fifty_six_characte
         CancelReasonError, match="a cancel reason has 257 characters, more than 256"
     ):
         cancel_reason("é" * 257)
+
+
+def test_an_op_that_may_run_twice_with_no_key_to_send_is_not_sent_again() -> None:
+    assert prepare(op_of(at_least_once=True), REQUEST, {}, WALL).is_keyed is False

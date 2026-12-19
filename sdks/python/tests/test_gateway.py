@@ -7,13 +7,13 @@ from pathlib import Path
 
 import h2.errors
 import pytest
-from ostrel.backoff import ReconnectBackoff
-from ostrel.gateway_rpcs import Following, Gateway, RpcFailed
 
 from ostrel import waits
+from ostrel.backoff import ReconnectBackoff
 from ostrel.bounds import Bounds
 from ostrel.gateway.v1 import gateway_pb2 as pb
-from ostrel.outcome import RpcCode
+from ostrel.gateway_rpcs import Following, Gateway, RpcFailed
+from ostrel.outcome import CallFailed, OutcomeCode, RpcCode
 from ostrel.pool import Pool
 from ostrel.timing import Time
 from ostrel.token import AssertionEmptyError, TokenError
@@ -21,7 +21,7 @@ from ostrel.transport import Target
 from support.aio import async_test, bounded
 from support.gateway import CALL, GatewayNode
 from support.manual_time import ManualTime
-from support.peer import ScriptedPeer
+from support.peer import PeerStream, ScriptedPeer
 from support.tokens import IssuedTokens
 
 INVOKE = "/ostrel.gateway.v1.Gateway/Invoke"
@@ -328,3 +328,178 @@ async def test_the_gateway_keeps_the_time_the_bounds_and_the_backoff_it_was_made
         assert wired.gateway.bounds.attempt == 7.0
         assert wired.gateway.backoff.after(2) == 0.2
         assert wired.gateway.now() == wired.clock.wall()
+
+
+STATUS = pb.CallStatus(call_id=CALL, op="acme.orders.v1.Orders/Create", state=pb.RUNNING)
+
+
+async def answer_once(wired: Wired, reply: pb.CancelResponse | pb.CallStatus) -> PeerStream:
+    node = await wired.node()
+    seen = await bounded("the request", node.node.request())
+    await seen.message()
+    seen.respond()
+    seen.send(reply.SerializeToString())
+    seen.finish(0)
+    return seen
+
+
+@async_test
+async def test_a_cancel_answers_the_snapshot_of_the_call_it_cancelled() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        asking = asyncio.ensure_future(wired.gateway.cancel(pb.CancelRequest(call_id=CALL)))
+        seen = await answer_once(wired, pb.CancelResponse(status=STATUS))
+        assert seen.headers[":path"] == "/ostrel.gateway.v1.Gateway/Cancel"
+        assert (await bounded("the snapshot", asking)).call_id == CALL
+
+
+@async_test
+async def test_a_cancel_that_answers_no_status_is_an_internal_refusal() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        asking = asyncio.ensure_future(wired.gateway.cancel(pb.CancelRequest(call_id=CALL)))
+        await answer_once(wired, pb.CancelResponse())
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the refusal", asking)
+        assert raised.value.refusal == (RpcCode.INTERNAL, "a cancel answered no call status")
+
+
+@async_test
+async def test_the_status_of_a_call_is_read_as_a_snapshot() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        asking = asyncio.ensure_future(wired.gateway.call_status(pb.GetCallRequest(call_id=CALL)))
+        seen = await answer_once(wired, STATUS)
+        assert seen.headers[":path"] == "/ostrel.gateway.v1.Gateway/GetCall"
+        assert (await bounded("the snapshot", asking)).op == STATUS.op
+
+
+@async_test
+async def test_a_status_that_cannot_be_read_fails_with_the_violation() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        asking = asyncio.ensure_future(wired.gateway.call_status(pb.GetCallRequest(call_id=CALL)))
+        await answer_once(wired, pb.CallStatus(call_id="nope", op=STATUS.op, state=pb.RUNNING))
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the failure", asking)
+        assert raised.value.violation is not None
+        assert CallFailed.interrupted(raised.value.before_accepted()).code is OutcomeCode.INTERNAL
+
+
+@async_test
+async def test_a_read_a_gateway_refuses_is_a_refusal_and_is_asked_once() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        asking = asyncio.ensure_future(wired.gateway.call_status(pb.GetCallRequest(call_id=CALL)))
+        node = await wired.node()
+        seen = await bounded("the request", node.node.request())
+        seen.finish(RpcCode.NOT_FOUND.value, "no such call")
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the refusal", asking)
+        assert raised.value.refusal == (RpcCode.NOT_FOUND, "no such call")
+
+
+@async_test
+async def test_a_read_no_node_answers_is_asked_three_times_and_then_no_node_answered() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer, bounds=Bounds().with_attempt(2.0))
+        asking = asyncio.ensure_future(wired.gateway.call_status(pb.GetCallRequest(call_id=CALL)))
+        node = await wired.node()
+        for asked in range(1, 4):
+            await bounded("the request", node.node.request())
+            await wired.clock.until_started(waits.RPC_ATTEMPT, asked)
+            wired.clock.advance(2.0)
+            if asked < 3:
+                node = await wired.node()
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the failure", asking)
+        assert raised.value.no_node_answered
+        assert (
+            CallFailed.interrupted(raised.value.before_accepted()).code is OutcomeCode.UNAVAILABLE
+        )
+        assert wired.dials == 3
+
+
+@async_test
+async def test_a_failure_says_how_a_call_that_failed_before_it_was_accepted_ended() -> None:
+    token = RpcFailed(token_error=AssertionEmptyError(Path("/a")))
+    assert CallFailed.interrupted(token.before_accepted()).code is OutcomeCode.REJECTED
+    assert CallFailed.interrupted(token.on_attach()).code is OutcomeCode.UNAVAILABLE
+    assert token.on_attach() != token.before_accepted()
+    refusal = RpcFailed(refusal=(RpcCode.UNAVAILABLE, "down"))
+    assert refusal.on_attach() == refusal.before_accepted()
+
+
+@async_test
+async def test_a_client_asks_for_its_token_when_it_starts_and_fails_when_it_has_none() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        await bounded("the token", wired.gateway.authenticate())
+        await bounded("the token", wired.gateway.hold_token())
+        assert len(wired.issued.asked) == 1
+        broken = Wired(peer)
+        broken.issued.failure = AssertionEmptyError(Path("/a"))
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the failure", broken.gateway.hold_token())
+        assert raised.value.token_error is not None
+
+
+@async_test
+async def test_abandoning_a_connection_closes_it_so_that_the_next_call_dials_again() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        invoking = asyncio.ensure_future(wired.gateway.invoke(HEADER, Following.RESULT))
+        (await (await wired.node()).invoke()).respond()
+        conversation = await bounded("the conversation", invoking)
+        await wired.gateway.abandon(conversation.generation)
+        await wired.gateway.abandon(None)
+        again = asyncio.ensure_future(wired.gateway.invoke(HEADER, Following.RESULT))
+        (await (await wired.node()).invoke()).respond()
+        await bounded("the conversation", again)
+        assert wired.dials == 2
+
+
+@async_test
+async def test_a_token_no_header_can_carry_is_refused_and_nothing_is_sent() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        wired.issued.text = "bad\ntoken"
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the refusal", wired.gateway.invoke(HEADER, Following.RESULT))
+        assert raised.value.refusal == (
+            RpcCode.INVALID_ARGUMENT,
+            "the access token is no metadata value",
+        )
+        assert wired.dials == 0 or peer.connections_made() <= 1
+
+
+@async_test
+async def test_a_call_refused_on_a_new_connection_after_a_refused_stream_ends_and_closes_it() -> (
+    None
+):
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        invoking = asyncio.ensure_future(wired.gateway.invoke(HEADER, Following.RESULT))
+        (await (await wired.node()).invoke()).stream.reset(h2.errors.ErrorCodes.REFUSED_STREAM)
+        second = await wired.node()
+        (await second.invoke()).end(RpcCode.NOT_FOUND.value, "no such op")
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the refusal", invoking)
+        assert raised.value.refusal == (RpcCode.NOT_FOUND, "no such op")
+        await bounded("the connection to close", second.node.until_closed())
+
+
+@async_test
+async def test_a_call_that_no_node_answers_on_its_new_connection_closes_that_connection() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer, bounds=Bounds().with_attempt(2.0))
+        invoking = asyncio.ensure_future(wired.gateway.invoke(HEADER, Following.RESULT))
+        (await (await wired.node()).invoke()).stream.reset(h2.errors.ErrorCodes.REFUSED_STREAM)
+        second = await wired.node()
+        await second.invoke()
+        await wired.clock.until_started(waits.RPC_ATTEMPT, 2)
+        wired.clock.advance(2.0)
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the end of the attempt", invoking)
+        assert raised.value.no_node_answered
+        await bounded("the connection to close", second.node.until_closed())

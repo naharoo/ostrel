@@ -152,6 +152,26 @@ class CallStream:
         self._http_status = 200
         self._fields: dict[str, str] = {}
         self._signal = _Signal()
+        self._responded = False
+        self._status_in_headers = False
+
+    @property
+    def responded(self) -> bool:
+        """Whether the headers of the response arrived."""
+        return self._responded
+
+    async def until_response(self) -> None:
+        """Returns once the response headers arrived, which is when the peer has taken the call.
+
+        A response that is only a status, or that is not an HTTP 200, is awaited to its end, so
+        that its status is there. Raises what ended the call when it ended with no response.
+        """
+        while True:
+            if self._failure is not None:
+                raise self._failure
+            if self._responded and (not self._status_in_headers or self.status is not None):
+                return
+            await self._signal.wait()
 
     async def write(self, message: bytes, *, last: bool = False) -> None:
         """Writes one message, ending this side of the call with it when `last`.
@@ -198,6 +218,13 @@ class CallStream:
                 self._http_status = int(value)
             else:
                 self._fields[name] = value
+
+    def _response_started(self, event: h2.events.Event) -> None:
+        if not isinstance(event, h2.events.ResponseReceived):
+            return
+        self._responded = True
+        self._status_in_headers = "grpc-status" in self._fields or self._http_status != 200  # noqa: PLR2004
+        self._signal.notify()
 
     def _data(self, data: bytes) -> None:
         if self._finished():
@@ -503,6 +530,7 @@ class Connection:
             stream = self._streams.get(event.stream_id)
             if stream is not None:
                 stream._headers(event.headers)
+                stream._response_started(event)
         elif isinstance(event, h2.events.DataReceived):
             self._h2.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
             stream = self._streams.get(event.stream_id)

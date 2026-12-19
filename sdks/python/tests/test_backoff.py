@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import pytest
+
 from ostrel.backoff import FIRST_WINDOW, MAX_WINDOW, ReconnectBackoff
+
+
+def _note(into: list[float], window: float) -> float:
+    into.append(window)
+    return 0.0
 
 
 def test_the_window_starts_at_a_tenth_of_a_second_and_doubles_to_ten_seconds() -> None:
     windows: list[float] = []
-    backoff = ReconnectBackoff(lambda window: windows.append(window) or 0.0)
+    backoff = ReconnectBackoff(lambda window: _note(windows, window))
     for failures in range(1, 10):
         backoff.after(failures)
     assert (FIRST_WINDOW, MAX_WINDOW) == (0.1, 10.0)
@@ -17,7 +23,7 @@ def test_the_window_starts_at_a_tenth_of_a_second_and_doubles_to_ten_seconds() -
 
 def test_a_failure_count_so_large_that_the_window_overflows_is_the_longest_window() -> None:
     seen: list[float] = []
-    ReconnectBackoff(lambda window: seen.append(window) or 0.0).after(10_000)
+    ReconnectBackoff(lambda window: _note(seen, window)).after(10_000)
     assert seen == [10.0]
 
 

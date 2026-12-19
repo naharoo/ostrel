@@ -121,6 +121,11 @@ class Pool:
             self._arrivals.clear()
             await self._arrivals.wait()
 
+    async def abandon(self, generation: int | None) -> None:
+        """Closes the shared connection if it is `generation`, that no node answered on."""
+        if generation is not None and self._held is not None and self._held[0] == generation:
+            await self._held[1].aclose()
+
     async def aclose(self) -> None:
         """Closes the shared connection and refuses the requests that come after."""
         self._closed = True

@@ -20,13 +20,14 @@ class IssuedTokens:
     """A token endpoint that answers a new token to every request, or fails them all."""
 
     failure: TokenError | None = None
+    text: str | None = None
     asked: list[TokenForm] = field(default_factory=list)
 
     async def ask(self, form: TokenForm) -> EndpointAnswer:
         self.asked.append(form)
         if self.failure is not None:
             raise self.failure
-        body = {"access_token": f"tok-{len(self.asked)}", "expires_in": 900}
+        body = {"access_token": self.text or f"tok-{len(self.asked)}", "expires_in": 900}
         return EndpointAnswer(200, json.dumps(body).encode())
 
     async def read_file(self, path: Path) -> bytes:

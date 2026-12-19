@@ -86,7 +86,7 @@ def credit_frame() -> pb.InvokeServerFrame:
 def branch(group: str, code: int = pb.OK, payload: bytes = b"") -> pb.BranchResult:
     result = pb.BranchResult(group=group, payload=payload)
     result.outcome.code = code  # type: ignore[assignment]
-    result.outcome.executed = pb.YES  # type: ignore[assignment]
+    result.outcome.executed = pb.YES
     return result
 
 
