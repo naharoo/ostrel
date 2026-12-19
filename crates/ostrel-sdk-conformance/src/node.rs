@@ -231,7 +231,15 @@ impl Exchange {
             return Err(over("a token request is answered with an http status"));
         };
         if let Some(stream) = stream {
-            stream.send_trailers(trailers).map_err(over)?;
+            if let Err(error) = stream.send_trailers(trailers) {
+                let reset_by_client = matches!(
+                    stream.poll_reset(&mut Context::from_waker(std::task::Waker::noop())),
+                    Poll::Ready(Ok(_))
+                );
+                if !reset_by_client {
+                    return Err(over(error));
+                }
+            }
         } else if let Some(mut respond) = respond.take() {
             let mut head = Response::builder()
                 .status(200)

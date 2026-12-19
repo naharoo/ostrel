@@ -519,3 +519,20 @@ async fn the_end_the_node_gives_a_connection_is_not_recorded_as_a_reset_by_the_c
     );
     drop(stream);
 }
+
+#[tokio::test]
+async fn finishing_an_exchange_the_client_already_reset_is_not_an_error() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", false).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    exchange.send(b"answer").await.unwrap();
+    stream.reset(h2::Reason::CANCEL);
+    within("the message", exchange.next()).await;
+    assert_eq!(
+        within("the reset", exchange.next()).await,
+        Incoming::Reset(Some(h2::Reason::CANCEL))
+    );
+
+    exchange.finish(&GrpcStatus::new(0, "")).unwrap();
+}
