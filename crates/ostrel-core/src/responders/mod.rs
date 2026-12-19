@@ -895,7 +895,7 @@ impl<'a> ResponderSessions<'a> {
     ) -> (Result<Vec<Invocation>, RegistrationError>, ClaimOutcome) {
         let reg_id = &begun.reg_id;
         let (answer, outcome) = match Self::book_claim(held, begun, answered) {
-            Ok(Some(claimed)) => {
+            Ok(Some((claimed, uncredited))) => {
                 let outcome = Self::turn_outcome(
                     held,
                     reg_id,
@@ -903,7 +903,22 @@ impl<'a> ResponderSessions<'a> {
                     false,
                     claimed.passed_over,
                 );
-                (Ok(claimed.invocations), outcome)
+                let delivered = claimed
+                    .invocations
+                    .into_iter()
+                    .filter(|invocation| {
+                        let undelivered = uncredited.contains(&invocation.attempt_ref);
+                        if undelivered {
+                            tracing::warn!(
+                                %reg_id,
+                                call_id = %invocation.attempt_ref.call_id,
+                                "an invocation claimed for a registration that was given up and taken again has no credit of the new one; its lease ends the attempt"
+                            );
+                        }
+                        !undelivered
+                    })
+                    .collect();
+                (Ok(delivered), outcome)
             }
             Ok(None) => (
                 Ok(Vec::new()),
@@ -919,7 +934,7 @@ impl<'a> ResponderSessions<'a> {
         held: &mut SessionRegistrations,
         begun: &BegunClaim,
         answered: Result<Claimed, BackendError>,
-    ) -> Result<Option<Claimed>, RegistrationError> {
+    ) -> Result<Option<(Claimed, Vec<AttemptRef>)>, RegistrationError> {
         let reg_id = &begun.reg_id;
         let claimed = match answered {
             Ok(claimed) => claimed,
@@ -940,16 +955,17 @@ impl<'a> ResponderSessions<'a> {
                 return Err(RegistrationError::Backend(error));
             }
         };
-        held.claimed(
-            reg_id,
-            claimed
-                .invocations
-                .iter()
-                .map(|invocation| invocation.attempt_ref.clone()),
-        )
-        .map_err(RegistrationError::UnknownRegistration)?;
+        let uncredited = held
+            .claimed(
+                reg_id,
+                claimed
+                    .invocations
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.clone()),
+            )
+            .map_err(RegistrationError::UnknownRegistration)?;
         held.continue_from(reg_id, claimed.continuation.clone());
-        Ok(Some(claimed))
+        Ok(Some((claimed, uncredited)))
     }
 
     /// The message types of an op, as the revision a call was admitted under declares them. Empty where this

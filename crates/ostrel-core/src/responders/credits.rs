@@ -46,6 +46,10 @@ struct HeldRegistration {
     /// The credits the claim in flight, or the claim whose answer is unknown, asked for: the Backend may take
     /// that many for it.
     promised: u32,
+    /// The ledger `promised` came from, where the claim was made before the responder gave the registration up
+    /// and registered it again under the same id: the promise is not the new registration's, and each invocation
+    /// the claim took spends a credit the responder granted the new one.
+    promised_from: Option<Arc<UnpromisedCredits>>,
     /// The attempts the node claimed for the registration on this Session and has not seen end.
     in_flight: Vec<AttemptRef>,
     /// How many claims the Backend has answered, which numbers the next claim.
@@ -173,7 +177,8 @@ impl SessionRegistrations {
             .and_modify(|held| {
                 held.capacity = capacity;
                 if held.released {
-                    held.credits = Arc::default();
+                    let given_up = std::mem::take(&mut held.credits);
+                    held.promised_from.get_or_insert(given_up);
                 }
                 held.released = false;
             })
@@ -181,6 +186,7 @@ impl SessionRegistrations {
                 capacity,
                 credits: Arc::default(),
                 promised: 0,
+                promised_from: None,
                 in_flight: Vec::new(),
                 claims: 0,
                 unanswered: None,
@@ -332,7 +338,7 @@ impl SessionRegistrations {
         credits: u32,
     ) -> Result<Granted, UnknownRegistration> {
         let held = self.entry_mut(reg_id)?;
-        let refused = held.credits.grant(credits, held.promised, held.free());
+        let refused = held.credits.grant(credits, held.own_promise(), held.free());
         held.publish_credit();
         Ok(Granted {
             credits: held.held_credits(),
@@ -518,12 +524,15 @@ impl SessionRegistrations {
     /// Books what a claim the Backend answered took: each attempt spends a credit and counts as in flight, the
     /// credits the claim was promised and did not take are free again, and the registration's next claim takes a
     /// new claim id. What the answered claim of a registration the
-    /// responder gave up took is held by the Session as re-homed, and nothing is left of the registration.
+    /// responder gave up took is held by the Session as re-homed, and nothing is left of the registration. A claim
+    /// made before the registration was given up and taken again under the same id spends, for each attempt, a
+    /// free credit the responder granted the new registration; the attempts no credit is free for are answered,
+    /// not booked and not delivered, and their lease ends them.
     pub fn claimed(
         &mut self,
         reg_id: &RegId,
         attempts: impl IntoIterator<Item = AttemptRef>,
-    ) -> Result<(), UnknownRegistration> {
+    ) -> Result<Vec<AttemptRef>, UnknownRegistration> {
         let held = self.claim_entry_mut(reg_id)?;
         held.claims = held.claims.wrapping_add(1);
         held.unanswered = None;
@@ -532,14 +541,26 @@ impl SessionRegistrations {
             for attempt in attempts {
                 self.rebind(&attempt);
             }
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let before = held.in_flight.len();
-        held.in_flight.extend(attempts);
-        let taken = u32::try_from(held.in_flight.len() - before).unwrap_or(u32::MAX);
-        held.settle_promise(taken);
+        let mut uncredited = Vec::new();
+        if held.promised_from.is_some() {
+            for attempt in attempts {
+                if held.credits.spend_one() {
+                    held.in_flight.push(attempt);
+                } else {
+                    uncredited.push(attempt);
+                }
+            }
+            held.settle_promise(0);
+        } else {
+            let before = held.in_flight.len();
+            held.in_flight.extend(attempts);
+            let taken = u32::try_from(held.in_flight.len() - before).unwrap_or(u32::MAX);
+            held.settle_promise(taken);
+        }
         held.publish_credit();
-        Ok(())
+        Ok(uncredited)
     }
 
     /// Books an invocation the node claimed for the registration in one step with its dispatch, and handed to the
@@ -727,13 +748,26 @@ impl HeldRegistration {
         if self.credits.is_stopped() {
             return 0;
         }
-        self.credits.get().saturating_add(self.promised)
+        self.credits.get().saturating_add(self.own_promise())
     }
 
-    /// Ends the promise of the registration's claim, which took `taken` invocations.
+    /// The promise of the registration's claim, unless that claim was made before the registration was given up
+    /// and taken again.
+    fn own_promise(&self) -> u32 {
+        if self.promised_from.is_some() {
+            0
+        } else {
+            self.promised
+        }
+    }
+
+    /// Ends the promise of the registration's claim, which took `taken` invocations, on the ledger it came from.
     fn settle_promise(&mut self, taken: u32) {
-        self.credits
-            .settle(std::mem::take(&mut self.promised), taken);
+        let promised = std::mem::take(&mut self.promised);
+        match self.promised_from.take() {
+            Some(given_up) => given_up.settle(promised, taken),
+            None => self.credits.settle(promised, taken),
+        }
     }
 
     /// The capacity the attempts in flight leave free, which bounds the registration's credits.
