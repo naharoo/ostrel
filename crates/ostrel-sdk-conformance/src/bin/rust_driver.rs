@@ -7,21 +7,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ostrel_contract_fixtures::example_contract::{CONTENT_HASH, DESCRIPTOR_SET};
-use ostrel_sdk::backoff::ReconnectBackoff;
-use ostrel_sdk::identifiers::{CallId, GroupName, OpId};
 use opentelemetry::baggage::BaggageExt as _;
 use opentelemetry::trace::{
     FutureExt as _, SpanContext, SpanId, TraceContextExt as _, TraceFlags, TraceId, TraceState,
 };
 use opentelemetry::{Context, KeyValue};
+use ostrel_contract_fixtures::example_contract::{CONTENT_HASH, DESCRIPTOR_SET};
+use ostrel_sdk::backoff::ReconnectBackoff;
+use ostrel_sdk::identifiers::{CallId, GroupName, OpId};
 use ostrel_sdk::{
-    Attachment, BranchResult, BroadcastAttachment, Call, CallHandle, Collected, CallSnapshot, CallTimeout, CancelReason, Client, Completion,
-    Config, Credentials, Endpoint, Failure, ItemSender, ItemStream, MetadataName, ResponseWait,
-    StatusRead, StreamEnded, UserToken,
+    Attachment, BranchResult, BroadcastAttachment, Call, CallHandle, CallSnapshot, CallTimeout,
+    CancelReason, Client, Collected, Completion, Config, Credentials, Endpoint, Failure,
+    ItemSender, ItemStream, MetadataName, ResponseWait, StatusRead, StreamEnded, UserToken,
 };
 use ostrel_sdk::{
-    Ctx, DeclaredReply, Handled, Handler, HandlerFuture, Handlers, RawIncoming, RawSender, Ready,
+    Cancelled, Ctx, DeclaredReply, Handled, Handler, HandlerFuture, Handlers, RawIncoming,
+    RawSender, Ready,
 };
 use ostrel_sdk_conformance::manual_clock::ManualClock;
 use serde_json::{Value, json};
@@ -99,6 +100,66 @@ impl Observed {
     }
 }
 
+fn identity_of(identity: &ostrel_sdk::Identity) -> Value {
+    let attributes: serde_json::Map<String, Value> = identity
+        .attributes()
+        .map(|attributes| {
+            attributes
+                .iter()
+                .map(|(name, value)| (name.to_owned(), attribute_of(value)))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({"id": identity.id(), "labels": identity.labels(), "attributes": attributes})
+}
+
+fn attribute_of(value: &ostrel_sdk::AttributeValue) -> Value {
+    if let Some(flag) = value.as_bool() {
+        json!({"type": "bool", "value": flag})
+    } else if let Some(number) = value.as_int() {
+        json!({"type": "int", "value": number.to_string()})
+    } else if let Some(text) = value.as_str() {
+        json!({"type": "string", "value": text})
+    } else {
+        json!({"type": "string_list", "value": value.as_string_list()})
+    }
+}
+
+fn trace_seen() -> Value {
+    let context = Context::current();
+    let span = context.span();
+    let span_context = span.span_context();
+    let baggage: std::collections::BTreeMap<String, String> = context
+        .baggage()
+        .iter()
+        .map(|(key, (value, _metadata))| (key.to_string(), value.to_string()))
+        .collect();
+    json!({
+        "trace_id": span_context.is_valid().then(|| span_context.trace_id().to_string()),
+        "baggage": baggage,
+    })
+}
+
+fn why_stopped(cancelled: &Cancelled) -> Value {
+    match cancelled {
+        Cancelled::Requested { reason } => json!({"why": "requested", "reason": reason}),
+        Cancelled::DeadlinePassed => json!({"why": "deadline_passed"}),
+        Cancelled::Gone => json!({"why": "gone"}),
+        Cancelled::DrainTimeout => json!({"why": "drain_timeout"}),
+        Cancelled::StreamEnded { code, detail_code } => {
+            json!({"why": "stream_ended", "code": named(code), "detail_code": detail_code})
+        }
+        Cancelled::SessionLost => json!({"why": "session_lost"}),
+        _ => json!({"why": "unknown"}),
+    }
+}
+
+fn stopped(observed: &Observed, ctx: &Ctx, cancelled: &Cancelled) {
+    let mut report = why_stopped(cancelled);
+    report["call_id"] = json!(ctx.call_id().to_string());
+    observed.report(json!({"cancelled": report}));
+}
+
 #[expect(
     clippy::panic,
     reason = "a handler that panics is what a scenario provokes"
@@ -115,9 +176,11 @@ async fn scripted(observed: Arc<Observed>, ctx: Ctx, request: Vec<u8>) -> Handle
             "response_type": ctx.response_type(),
             "declared_errors": ctx.declared_errors(),
             "tenant": ctx.tenant(),
-            "client": ctx.client().id(),
-            "user": ctx.user().map(ostrel_sdk::Identity::id),
+            "client": identity_of(ctx.client()),
+            "user": ctx.user().map(identity_of),
             "metadata": ctx.metadata(),
+            "forwarded_token": ctx.forwarded_token().map(ostrel_sdk::ForwardedToken::expose),
+            "trace": trace_seen(),
         }
     }));
     let mut parts = text.splitn(3, ':');
@@ -126,16 +189,17 @@ async fn scripted(observed: Arc<Observed>, ctx: Ctx, request: Vec<u8>) -> Handle
             tokio::select! {
                 () = observed.passed(name) => Handled::Response(format!("released:{name}").into_bytes()),
                 cancelled = ctx.cancelled() => {
-                    observed.report(json!({"cancelled": {"call_id": ctx.call_id().to_string(), "how": named(&cancelled)}}));
+                    stopped(&observed, &ctx, &cancelled);
                     Handled::Cancelled
                 }
             }
         }
         (Some("cancel"), _, _) => {
             let cancelled = ctx.cancelled().await;
-            observed.report(json!({"cancelled": {"call_id": ctx.call_id().to_string(), "how": named(&cancelled)}}));
+            stopped(&observed, &ctx, &cancelled);
             Handled::Cancelled
         }
+        (Some("cancelled_now"), _, _) => Handled::Cancelled,
         (Some("app_error"), Some(type_name), payload) => Handled::Declared(
             DeclaredReply::new(type_name, payload.unwrap_or("").as_bytes().to_vec()).retryable(),
         ),
@@ -746,6 +810,27 @@ impl Driver {
         if let Some(labels) = command.get("labels").and_then(Value::as_object) {
             for (label, value) in labels {
                 serve = serve.label(label, value.as_str().unwrap_or(""));
+            }
+        }
+        for also in command
+            .get("and")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            let ops: Vec<String> =
+                also.get("ops")
+                    .and_then(Value::as_array)
+                    .map_or_else(Vec::new, |ops| {
+                        ops.iter()
+                            .filter_map(|op| op.as_str().map(str::to_owned))
+                            .collect()
+                    });
+            serve = serve.and_serve(handlers_of(&self.shared, &ops)?);
+            if let Some(group) = also.get("group").and_then(Value::as_str) {
+                serve = serve.group(group);
+            }
+            if let Some(capacity) = also.get("capacity").and_then(Value::as_u64) {
+                serve = serve.capacity(u32::try_from(capacity).unwrap_or(u32::MAX));
             }
         }
         let ready = serve.ready();

@@ -1,0 +1,31 @@
+name: a_node_that_does_not_list_resume_gets_a_new_registration_and_the_result_it_never_acknowledged
+summary: "without the resume capability the next Hello carries no resume and a Register again, and a result the node never accepted is sent again once the registration is answered"
+covers: [resume, result_resend]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: serve, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
+  - accept: {rpc: Session, as: ss}
+  - expect: {from: ss, frame: {hello: {protocol: ostrel.gateway.v1}}}
+  - send: {to: ss, frame: {welcome: {session_id: sess-1, node_id: n1, capabilities: [drain_ack, progress], lease_ttl: 3600s, heartbeat_interval: 5s, sdk_status: SUPPORTED}}}
+  - expect: {from: ss, frame: {register: {reg_ref: $ref, group: g1, ops: [acme.orders.v1.Orders/Create], capacity: 2}}}
+  - send: {to: ss, frame: {registered: {reg_ref: $ref, reg_id: r_01950000-0000-7000-8000-000000000001, lease_expires_at: '2030-01-01T00:00:30Z'}}}
+  - expect: {from: ss, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000001, n: 2}}}
+  - command: {cmd: ready, with: {serve: sv}, result: {ready: true}}
+  - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000001, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: gate:g}, client: {id: billing}}}}
+  - command: {cmd: release, with: {gate: g}}
+  - expect: {from: ss, frame: {result: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, payload: {$utf8: released:g}}}}
+  - hangup: {connection: 1}
+  - accept: {rpc: Session, as: s2, connection: 2}
+  - expect: {from: s2, frame: {hello: {resume: {$absent: true}}}}
+  - send: {to: s2, frame: {welcome: {session_id: sess-2, node_id: n1, capabilities: [drain_ack, progress], lease_ttl: 3600s, heartbeat_interval: 5s, sdk_status: SUPPORTED}}}
+  - expect: {from: s2, frame: {register: {reg_ref: $r2, group: g1, ops: [acme.orders.v1.Orders/Create], capacity: 2}}}
+  - send: {to: s2, frame: {registered: {reg_ref: $r2, reg_id: r_01950000-0000-7000-8000-000000000002, lease_expires_at: '2030-01-01T00:00:30Z'}}}
+  - expect: {from: s2, frame: {result: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, payload: {$utf8: released:g}}}}
+  - expect: {from: s2, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000002, n: 1}}}

@@ -1,0 +1,15 @@
+name: a_session_lists_drain_ack_progress_resume_and_streams
+summary: "the Session rpc and its Hello list the capabilities of a responder, and the rpc carries the token"
+covers: [hello, capabilities_per_rpc]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: serve, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
+  - accept: {rpc: Session, as: ss, headers: {authorization: Bearer tok-1, ostrel-capabilities: {$csv_set: [drain_ack, progress, resume, streams]}}}
+  - expect: {from: ss, frame: {hello: {capabilities: [drain_ack, progress, resume, streams], resume: {$absent: true}}}}
