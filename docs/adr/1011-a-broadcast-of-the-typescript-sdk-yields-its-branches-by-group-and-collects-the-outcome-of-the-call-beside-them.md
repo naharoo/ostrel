@@ -14,6 +14,10 @@ The generated stubs return `Promise<sdk.Branches<…>>` from `branches` and `Pro
 - `branches` rejects with `OstrelCallError` where the call fails before it is accepted, since no stream exists; `collect` answers a `Collected` with no branch and the failure as its outcome, and throws only where `throwOnError` is `true`.
 - A broadcast is submitted, followed and re-attached as a unary call is, listing `attach,broadcast,cancel_by_key,moved,progress`, so it keeps the rules of a unary call about a request proved never written. A branch repeated on one stream, a branch that changed, one the decision does not list, one that differs from the decision and one with no outcome are protocol violations, as in Rust.
 - Stopping an iteration of the branches early leaves the call followed.
+- A protocol violation of a broadcast carries a typed kind (`ProtocolViolation.kind`, such as `branch_repeated`), which the internal `Failure` keeps in `interruption.cause`. Rust (`Failure::interruption()`) and Python let a caller read it; the TypeScript public `OstrelFailure`, a plain object built by `failureOfCompletion`, drops the interruption, so TypeScript is less capable than the other ports. That is a parity gap, not a design choice.
+- `BroadcastRun.endedAs()` is a TEST-ONLY and temporary route to the internal failure. It is not on the `Branches` interface and not exported from `index.ts`; real callers do not have it. The violation tests assert the kind through the internal `Failure.interruption.cause` (not the public failure) and, beside it, the full sentence of the public `detail`.
+- Decision: the public failure will expose the interruption as Rust and Python do, additively: an optional field on `OstrelFailure` carrying the interruption kind and the typed cause kind and code, mirroring `Failure::interruption()`. The orchestrator implements it in one commit after the branches merge, red first, and removes `endedAs()` then. This branch does not add the field, since it touches `outcome.ts` and `result.ts`, which every branch touches.
+- What would change it: a spec decision that callers must not branch on violations, which is judged unlikely.
 
 ## Consequences
 

@@ -10,6 +10,7 @@ import { cleanAfterEach } from './testing/gateway-rig.js';
 import type { PeerStream } from './testing/scripted-peer.js';
 import {
   acceptedStreaming,
+  refusal,
   containing,
   creditsFrame,
   endedOk,
@@ -469,15 +470,43 @@ describe('a request stream that is not accepted', () => {
 
 describe('the options of a request stream', () => {
   it.each<readonly [string, CallOptions, string]>([
-    ['a timeout of no time', { timeoutMs: 0 }, 'a call timeout must be longer than no time at all'],
-    ['an empty user token', { onBehalfOf: '' }, 'a user token is empty'],
-    ['a metadata name that cannot be sent', { metadata: { 'Bad Name': 'v' } }, 'metadata name'],
-    ['a target group the op does not dispatch to', { targetGroup: 'g' }, 'cannot be named'],
-    ['an idempotency key the op does not take', { idempotencyKey: 'k' }, 'cannot be named'],
+    [
+      'a timeout of no time',
+      { timeoutMs: 0 },
+      refusal(
+        'the timeout of the call is not valid: a call timeout must be longer than no time at all',
+      ),
+    ],
+    [
+      'an empty user token',
+      { onBehalfOf: '' },
+      refusal('the user token of the call is not valid: a user token is empty'),
+    ],
+    [
+      'a metadata name that cannot be sent',
+      { metadata: { 'Bad Name': 'v' } },
+      refusal('the metadata name of the call is not valid: a metadata name must be lowercase'),
+    ],
+    [
+      'a target group the op does not dispatch to',
+      { targetGroup: 'g' },
+      refusal(
+        `a target group cannot be named: the op \`${WATCH}\` does not dispatch to a named group`,
+      ),
+    ],
+    [
+      'an idempotency key the op does not take',
+      { idempotencyKey: 'k' },
+      refusal(
+        `an idempotency key cannot be named: the op \`${WATCH}\` does not take its key from the call's header`,
+      ),
+    ],
     [
       'a progress observer, which a streaming call never reports to',
       { onProgress: () => undefined },
-      'reports no progress',
+      refusal(
+        `a progress observer cannot be given: a streaming call of \`${WATCH}\` reports no progress`,
+      ),
     ],
   ])('refuse %s as INVALID_ARGUMENT with nothing written', async (_what, options, detail) => {
     const w = await streamWorld();
@@ -491,7 +520,7 @@ describe('the options of a request stream', () => {
         code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: containing(detail),
+        detail,
       },
     });
     expect(w.peer.streamsReceived).toBe(0);

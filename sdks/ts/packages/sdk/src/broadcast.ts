@@ -47,6 +47,14 @@ export class BroadcastRun<Req extends Message, Res extends Message, E> implement
     return this.#handle.callId;
   }
 
+  /**
+   * TEST-ONLY and temporary: how the call ended, as the sdk holds it, with the interruption the public failure leaves out.
+   * It is on no public interface; it goes once the public failure exposes the interruption (ADR 1011).
+   */
+  endedAs(): Completion | undefined {
+    return this.#finished?.completion;
+  }
+
   async cancel(reason?: string): Promise<void> {
     await this.#handle.cancel(reason);
   }

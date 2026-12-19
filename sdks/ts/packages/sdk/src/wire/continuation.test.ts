@@ -8,6 +8,7 @@ import { ScriptedPeer } from '../testing/scripted-peer.js';
 import { CallHeaderSchema } from './gen/ostrel/gateway/v1/gateway_pb.js';
 import { Connection } from './connection.js';
 import { FrameKind } from './frame-tap.js';
+import { encodeMessage } from './grpc.js';
 
 cleanAfterEach();
 
@@ -76,7 +77,7 @@ describe('a response whose HEADERS span CONTINUATION frames', () => {
     for await (const chunk of wire.chunks()) {
       chunks.push(chunk);
     }
-    expect(Buffer.concat(chunks).length).toBeGreaterThan(0);
+    expect(Array.from(Buffer.concat(chunks))).toEqual(Array.from(encodeMessage(accepted())));
     expect(await bounded('the closure', wire.closed)).toMatchObject({ grpcStatus: 0 });
     const frames = connection.frames.framesOf(wire.id, 'inbound');
     expect(frames[0]).toBe(FrameKind.HEADERS);
@@ -95,11 +96,8 @@ describe('the frames of a connection that arrive in one chunk', () => {
     const wire = connection.request('/ostrel.gateway.v1.Gateway/Invoke', {});
     const arrived = await bounded('the stream', peer.nextStream());
 
-    wire.end();
     arrived.answerAtOnce([accepted()], 14, 'draining');
-    for await (const chunk of wire.chunks()) {
-      expect(chunk.length).toBeGreaterThan(0);
-    }
+    wire.discard();
     await bounded('the closure', wire.closed);
 
     const batches = connection.frames.inboundBatches(wire.id);

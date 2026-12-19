@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { OstrelCallError } from './outcome.js';
+import { BroadcastRun } from './broadcast.js';
+import { Failure, OstrelCallError, ProtocolViolation } from './outcome.js';
 import { waits } from './time.js';
 import type { CallOptions } from './ops.js';
 import { bounded } from './testing/bounded.js';
@@ -8,7 +9,7 @@ import { CALL_ID, accepted, decodeOf, ended, progress } from './testing/frames.j
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   branchFrame,
-  containing,
+  refusal,
   decisionFrame,
   itemMessage,
   responseBytes,
@@ -46,6 +47,19 @@ describe('a broadcast that is started', () => {
     expect(branches.callId).toBe(CALL_ID);
   });
 });
+
+/** The kind of protocol violation a broadcast ended with, as the failure holds it apart from the words it says it in. */
+function violationOf(branches: unknown): string {
+  const ended = branches instanceof BroadcastRun ? branches.endedAs() : undefined;
+  if (
+    ended?.kind !== 'failed' ||
+    !(ended.failure instanceof Failure) ||
+    !(ended.failure.interruption?.cause instanceof ProtocolViolation)
+  ) {
+    throw new Error('the broadcast was to end in a protocol violation');
+  }
+  return ended.failure.interruption.cause.kind;
+}
 
 describe('the branches of a broadcast', () => {
   it('are yielded as each ends, and the decision that lists them ends the stream', async () => {
@@ -131,8 +145,16 @@ describe('the branches of a broadcast', () => {
 
     const collected = await bounded('the collect', branches.collect());
     expect(collected.decided).toBe(false);
+    expect(violationOf(branches)).toBe('branch_differs_from_final');
     expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
-    expect(collected.outcome).toMatchObject({ ok: false, failure: { code: 'INTERNAL' } });
+    expect(collected.outcome).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'INTERNAL',
+        detail:
+          'the gateway broke the call protocol: the branch of `east` was sent as another outcome than the decision of the call lists',
+      },
+    });
   });
 
   it('end the call in a protocol violation where a branch comes twice on one stream', async () => {
@@ -146,7 +168,15 @@ describe('the branches of a broadcast', () => {
 
     const collected = await bounded('the collect', branches.collect());
     expect(collected.decided).toBe(false);
-    expect(collected.outcome).toMatchObject({ ok: false, failure: { code: 'INTERNAL' } });
+    expect(violationOf(branches)).toBe('branch_repeated');
+    expect(collected.outcome).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'INTERNAL',
+        detail:
+          'the gateway broke the call protocol: the branch of `east` came twice on one stream',
+      },
+    });
     expect(collected.branches).toHaveLength(1);
   });
 
@@ -350,9 +380,25 @@ describe('a broadcast that is cancelled', () => {
 
 describe('the options of a broadcast', () => {
   it.each<readonly [string, CallOptions, string]>([
-    ['a timeout of no time', { timeoutMs: 0 }, 'a call timeout must be longer than no time at all'],
-    ['a target group, for no group is chosen', { targetGroup: 'g' }, 'cannot be named'],
-    ['a metadata name that cannot be sent', { metadata: { 'Bad Name': 'v' } }, 'metadata name'],
+    [
+      'a timeout of no time',
+      { timeoutMs: 0 },
+      refusal(
+        'the timeout of the call is not valid: a call timeout must be longer than no time at all',
+      ),
+    ],
+    [
+      'a target group, for no group is chosen',
+      { targetGroup: 'g' },
+      refusal(
+        `a target group cannot be named: the op \`${ANNOUNCE}\` does not dispatch to a named group`,
+      ),
+    ],
+    [
+      'a metadata name that cannot be sent',
+      { metadata: { 'Bad Name': 'v' } },
+      refusal('the metadata name of the call is not valid: a metadata name must be lowercase'),
+    ],
   ])('refuse %s as INVALID_ARGUMENT with nothing written', async (_what, options, detail) => {
     const w = await streamWorld();
 
@@ -364,7 +410,7 @@ describe('the options of a broadcast', () => {
         code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: containing(detail),
+        detail,
       },
     });
     expect(w.peer.streamsReceived).toBe(0);

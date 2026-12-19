@@ -125,6 +125,11 @@ export async function nextClientFrame(stream: PeerStream): Promise<InvokeClientF
   return clientFrame(await stream.nextRequest());
 }
 
+/** The detail of a call the sdk refused before sending it, with `reason` as its cause. */
+export function refusal(reason: string): string {
+  return `the sdk refused the request before sending it: ${reason}`;
+}
+
 /** A matcher for a text that contains `text`, typed as the text it matches. */
 export function containing(text: string): string {
   return expect.stringContaining(text) as string;

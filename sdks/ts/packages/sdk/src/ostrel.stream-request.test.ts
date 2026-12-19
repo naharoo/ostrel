@@ -8,7 +8,7 @@ import { CALL_ID, completed, ended } from './testing/frames.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   acceptedStreaming,
-  containing,
+  refusal,
   creditsFrame,
   itemBytes,
   itemFrame,
@@ -381,9 +381,25 @@ describe('a stream-request that is not accepted', () => {
 
 describe('the options of a stream-request', () => {
   it.each<readonly [string, CallOptions, string]>([
-    ['a timeout of no time', { timeoutMs: 0 }, 'a call timeout must be longer than no time at all'],
-    ['a metadata name that cannot be sent', { metadata: { 'Bad Name': 'v' } }, 'metadata name'],
-    ['a progress observer', { onProgress: () => undefined }, 'reports no progress'],
+    [
+      'a timeout of no time',
+      { timeoutMs: 0 },
+      refusal(
+        'the timeout of the call is not valid: a call timeout must be longer than no time at all',
+      ),
+    ],
+    [
+      'a metadata name that cannot be sent',
+      { metadata: { 'Bad Name': 'v' } },
+      refusal('the metadata name of the call is not valid: a metadata name must be lowercase'),
+    ],
+    [
+      'a progress observer',
+      { onProgress: () => undefined },
+      refusal(
+        `a progress observer cannot be given: a streaming call of \`${SYNC}\` reports no progress`,
+      ),
+    ],
   ])('refuse %s as INVALID_ARGUMENT with nothing written', async (_what, options, detail) => {
     const w = await streamWorld();
     const stream = w.ostrel.streamRequest(syncOp, options);
@@ -394,7 +410,7 @@ describe('the options of a stream-request', () => {
         code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: containing(detail),
+        detail,
       },
     });
     expect(w.peer.streamsReceived).toBe(0);
@@ -422,7 +438,7 @@ describe('the options of a stream-request', () => {
       failure: {
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: containing('the idempotency key field `call_id` of'),
+        detail: refusal(`the idempotency key field \`call_id\` of \`${SYNC}\` is empty`),
       },
     });
     const served = await serving(w.peer, acceptedStreaming());

@@ -7,7 +7,7 @@ import { CALL_ID, ended } from './testing/frames.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   acceptedStreaming,
-  containing,
+  refusal,
   creditsFrame,
   endedOk,
   itemBytes,
@@ -186,9 +186,25 @@ describe('a channel', () => {
   });
 
   it.each<readonly [string, CallOptions, string]>([
-    ['a timeout of no time', { timeoutMs: 0 }, 'a call timeout must be longer than no time at all'],
-    ['a user token with whitespace', { onBehalfOf: 'a b' }, 'contains whitespace'],
-    ['a progress observer', { onProgress: () => undefined }, 'reports no progress'],
+    [
+      'a timeout of no time',
+      { timeoutMs: 0 },
+      refusal(
+        'the timeout of the call is not valid: a call timeout must be longer than no time at all',
+      ),
+    ],
+    [
+      'a user token with whitespace',
+      { onBehalfOf: 'a b' },
+      refusal('the user token of the call is not valid: a user token contains whitespace'),
+    ],
+    [
+      'a progress observer',
+      { onProgress: () => undefined },
+      refusal(
+        `a progress observer cannot be given: a streaming call of \`${CHAT}\` reports no progress`,
+      ),
+    ],
   ])('refuses %s as INVALID_ARGUMENT with nothing written', async (_what, options, detail) => {
     const w = await streamWorld();
     const channel = w.ostrel.channel(chatOp, options);
@@ -198,7 +214,7 @@ describe('a channel', () => {
       failure: {
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
-        detail: containing(detail),
+        detail,
       },
     });
     expect(w.peer.streamsReceived).toBe(0);
