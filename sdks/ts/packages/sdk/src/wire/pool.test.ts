@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { deferred } from '../deferred.js';
+import { deferred, type Deferred } from '../deferred.js';
 import { bounded } from '../testing/bounded.js';
 import { ManualTime } from '../testing/manual-time.js';
 import { ScriptedPeer } from '../testing/scripted-peer.js';
@@ -64,7 +64,10 @@ describe('the connection a pool shares', () => {
     const target = await peer();
     const dialer = dialerTo(target);
     const { pool } = poolOf(dialer);
-    const taken = await bounded('the connections', Promise.all([pool.connection(), pool.connection(), pool.connection()]));
+    const taken = await bounded(
+      'the connections',
+      Promise.all([pool.connection(), pool.connection(), pool.connection()]),
+    );
     expect(new Set(taken.map((t) => t.connection)).size).toBe(1);
     expect(dialer.dialed).toHaveLength(1);
     expect(target.sessionsOpened).toBe(1);
@@ -134,7 +137,7 @@ describe('the connection a pool shares', () => {
 });
 
 describe('a dial that fails', () => {
-  function failing(): Dialer & { attempts: number; gate: ReturnType<typeof deferred> } {
+  function failing(): Dialer & { attempts: number; gate: Deferred<void> } {
     const gate = deferred();
     const dialer = {
       attempts: 0,
@@ -156,7 +159,9 @@ describe('a dial that fails', () => {
     );
     dialer.gate.resolve();
     const failures = await bounded('the failures', Promise.all(waiting));
-    expect(failures).toEqual(Array(3).fill(new ConnectFailed('the node at x:1 could not be reached')));
+    expect(failures).toEqual(
+      Array(3).fill(new ConnectFailed('the node at x:1 could not be reached')),
+    );
     expect(new Set(failures).size).toBe(1);
     expect(dialer.attempts).toBe(1);
   });
@@ -188,12 +193,16 @@ describe('the bound of a connection attempt', () => {
   it('gives up a dial that is not answered, for every request waiting for it', async () => {
     const dialer = silent();
     const { pool, manual } = poolOf(dialer);
-    const waiting = [pool.connection(), pool.connection()].map((p) => p.catch((error: unknown) => error));
+    const waiting = [pool.connection(), pool.connection()].map((p) =>
+      p.catch((error: unknown) => error),
+    );
     await bounded('the bound to be asleep', manual.untilDue(waits.connect, [CONNECT_MS]));
     manual.advance(CONNECT_MS);
     const failures = await bounded('the failures', Promise.all(waiting));
     expect(failures).toEqual(
-      Array(2).fill(new ConnectFailed('the node did not answer within the bound of a connection attempt')),
+      Array(2).fill(
+        new ConnectFailed('the node did not answer within the bound of a connection attempt'),
+      ),
     );
     expect(dialer.signals).toHaveLength(1);
     expect(dialer.signals[0]?.aborted).toBe(true);
@@ -203,9 +212,12 @@ describe('the bound of a connection attempt', () => {
     const dialer = silent();
     const { pool, manual } = poolOf(dialer);
     let settled = false;
-    const waiting = pool.connection().catch(() => undefined).then(() => {
-      settled = true;
-    });
+    const waiting = pool
+      .connection()
+      .catch(() => undefined)
+      .then(() => {
+        settled = true;
+      });
     await bounded('the bound to be asleep', manual.untilDue(waits.connect, [CONNECT_MS]));
     manual.advance(CONNECT_MS - 1);
     expect(manual.asleep(waits.connect)).toBe(1);

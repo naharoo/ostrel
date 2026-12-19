@@ -93,6 +93,11 @@ export class Connection {
     return new Connection(session, tap);
   }
 
+  /** Whether a request can be made on the connection: it is neither closed nor being left by its peer. */
+  get isUsable(): boolean {
+    return !this.#isClosed && !this.#isGoingAway;
+  }
+
   /** Resolves once the peer sent a GOAWAY. */
   whenGoingAway(): Promise<void> {
     return this.#goingAway.promise;
