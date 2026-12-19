@@ -9,6 +9,14 @@ use crate::polyglot::language::Language;
 /// The line a caller prints when a stream of answers ended.
 const END: &str = "end";
 
+/// What precedes the message of the node on the line a caller prints when the node refused its call.
+pub const FAILED_PREFIX: &str = "failed: ";
+
+/// The transcript of a caller the node refused: the message the node gave, and nothing else (ADR 1043).
+pub fn refused(message: &str) -> Vec<String> {
+    vec![format!("{FAILED_PREFIX}{message}")]
+}
+
 /// What a caller fixture printed, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transcript(Vec<String>);
@@ -67,7 +75,16 @@ pub fn check(
     groups: &[String],
     seen: &Transcript,
 ) -> Result<(), Mismatch> {
-    let expected = scripted(exchange, responder, groups);
+    check_against(exchange, scripted(exchange, responder, groups), seen)
+}
+
+/// That `seen` is `expected`, where what the caller of `exchange` prints is not what an exchange scripts: the
+/// refusal of a release that no longer serves the caller's SDK.
+pub fn check_against(
+    exchange: Exchange,
+    expected: Vec<String>,
+    seen: &Transcript,
+) -> Result<(), Mismatch> {
     if seen.lines() == expected {
         return Ok(());
     }

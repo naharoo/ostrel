@@ -11,7 +11,9 @@ use ostrel_contract_fixtures::example_contract::{FeedClient, NoticesClient, Orde
 use ostrel_e2e::polyglot::exchange::{
     ANNOUNCED, CHATTED, Exchange, ORDER_ID, QUANTITY, SENT_ITEMS, SKU, WATCHED_ITEMS,
 };
+use ostrel_e2e::polyglot::expectations::FAILED_PREFIX;
 use ostrel_e2e::polyglot::fixture_args::CallerFixtureArgs;
+use ostrel_e2e::polyglot::refusal::{said_of, said_of_call};
 use ostrel_sdk::{Client, Config, Credentials, Endpoint, Stream};
 
 /// The timeout of every call of the matrix: out of reach of the matrix's own bound, so that a cell fails by
@@ -29,7 +31,7 @@ fn main() -> ExitCode {
     };
     match runtime.block_on(run(args)) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(failure) => refused(&*failure),
+        Err(failure) => failed(&*failure),
     }
 }
 
@@ -61,7 +63,7 @@ async fn request_response(client: &Client) -> Result<(), Box<dyn std::error::Err
         })
         .timeout(CALL_TIMEOUT)
         .await
-        .map_err(|failure| format!("{failure:?}"))?;
+        .map_err(|failure| said_of_call(&failure))?;
     say(&format!("response {}", answered.order_id));
     Ok(())
 }
@@ -73,7 +75,7 @@ async fn request_stream(client: &Client) -> Result<(), Box<dyn std::error::Error
         })
         .timeout(CALL_TIMEOUT)
         .await
-        .map_err(|failure| format!("{failure:?}"))?;
+        .map_err(|failure| said_of_call(&failure))?;
     while let Some(item) = next_of(&mut events).await {
         let item = item.map_err(|failure| format!("{failure:?}"))?;
         say(&format!("item {} {}", item.order_id, item.status));
@@ -88,12 +90,12 @@ async fn stream_request(client: &Client) -> Result<(), Box<dyn std::error::Error
         .timeout(CALL_TIMEOUT)
         .open()
         .await
-        .map_err(|failure| format!("{failure:?}"))?;
+        .map_err(|failure| said_of_call(&failure))?;
     for number in 0..SENT_ITEMS {
         items.send(sent(&number.to_string())).await?;
     }
     items.close()?;
-    let digest = digest.await.map_err(|failure| format!("{failure:?}"))?;
+    let digest = digest.await.map_err(|failure| said_of_call(&failure))?;
     say(&format!("digest {}", digest.events));
     Ok(())
 }
@@ -104,7 +106,7 @@ async fn channel(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
         .timeout(CALL_TIMEOUT)
         .open()
         .await
-        .map_err(|failure| format!("{failure:?}"))?;
+        .map_err(|failure| said_of_call(&failure))?;
     for status in CHATTED {
         items.send(sent(status)).await?;
     }
@@ -123,7 +125,7 @@ async fn broadcast(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
         .timeout(CALL_TIMEOUT)
         .branches()
         .await
-        .map_err(|failure| format!("{failure:?}"))?;
+        .map_err(|failure| said_of_call(&failure))?;
     let mut answered = Vec::new();
     while let Some(branch) = next_of(&mut branches).await {
         let value = match branch.result() {
@@ -167,9 +169,16 @@ fn say(line: &str) {
 
 #[expect(
     clippy::print_stderr,
-    reason = "a fixture says why it failed on the stream the matrix collects for that"
+    reason = "a fixture that has no transcript to print says why on the stream the matrix collects for that"
 )]
 fn refused(why: &dyn std::fmt::Display) -> ExitCode {
     eprintln!("{why}");
+    ExitCode::FAILURE
+}
+
+/// A call that did not complete: the last line of the transcript is what the node said about it, so that a
+/// cell of the window reads the same line whichever language the refused caller was written in.
+fn failed(failure: &(dyn std::error::Error + 'static)) -> ExitCode {
+    say(&format!("{FAILED_PREFIX}{}", said_of(failure)));
     ExitCode::FAILURE
 }

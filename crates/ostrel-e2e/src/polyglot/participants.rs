@@ -1,7 +1,7 @@
 //! Starting the fixtures of a cell: what each is given on its command line, and what a caller printed.
 
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::process::Command;
@@ -63,20 +63,25 @@ pub enum FixtureFailed {
     },
     #[error("the fixture {} did not end: {source}", fixture.display())]
     Stalled { fixture: PathBuf, source: ExitError },
-    #[error("the fixture {} exited with {status} and said: {said}", fixture.display())]
-    Ended {
-        fixture: PathBuf,
-        status: ExitStatus,
-        said: String,
-    },
+    #[error("the fixture {} did not end as an answered caller does; it said: {said}", fixture.display())]
+    Failed { fixture: PathBuf, said: String },
+}
+
+/// What a caller fixture printed, and whether it ended as an answered caller does. A caller the node refused
+/// prints the refusal and exits non-zero, which is a cell's evidence and not a broken run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub transcript: Transcript,
+    pub answered: bool,
 }
 
 /// What the caller fixture `fixture` printed on its standard output, read once it has exited and its output
-/// has ended. A fixture that fails is reported with everything it printed on either stream.
-pub async fn transcript_of(
+/// has ended, with whether it exited as an answered caller does. What it printed on its error stream is no
+/// part of the transcript, and is reported with a failure.
+pub async fn attempt_of(
     fixture: &Path,
     arguments: &[String],
-) -> Result<Transcript, FixtureFailed> {
+) -> Result<(Attempt, Vec<String>), FixtureFailed> {
     let failed = |source: std::io::Error| FixtureFailed::NotStarted {
         fixture: fixture.to_path_buf(),
         source,
@@ -113,16 +118,31 @@ pub async fn transcript_of(
         .completed_after_exit(status, GRACE)
         .await
         .map_err(|stall| stalled(ExitError::Output(stall)))?;
-    if !status.success() {
-        let mut said = printed.lines();
-        said.extend(complained.lines());
-        return Err(FixtureFailed::Ended {
-            fixture: fixture.to_path_buf(),
-            status,
-            said: said.join("\n"),
-        });
+    Ok((
+        Attempt {
+            transcript: Transcript::of(printed.lines()),
+            answered: status.success(),
+        },
+        complained.lines(),
+    ))
+}
+
+/// What the caller fixture `fixture` printed, where it ended as an answered caller does. A caller that failed
+/// is reported with everything it printed on either stream.
+pub async fn transcript_of(
+    fixture: &Path,
+    arguments: &[String],
+) -> Result<Transcript, FixtureFailed> {
+    let (attempt, complained) = attempt_of(fixture, arguments).await?;
+    if attempt.answered {
+        return Ok(attempt.transcript);
     }
-    Ok(Transcript::of(printed.lines()))
+    let mut said = attempt.transcript.lines().to_vec();
+    said.extend(complained);
+    Err(FixtureFailed::Failed {
+        fixture: fixture.to_path_buf(),
+        said: said.join("\n"),
+    })
 }
 
 #[cfg(test)]

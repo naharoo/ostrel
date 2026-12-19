@@ -200,3 +200,63 @@ fn a_mismatch_says_the_exchange_what_was_expected_and_what_was_seen() {
         "the stream-request caller printed [\"digest 2\"], not [\"digest 3\"]"
     );
 }
+
+/// The transcript of a refused caller is the node's message and nothing else, so that a cell of the window
+/// reads the same line whichever language was refused.
+#[test]
+fn the_transcript_of_a_refused_caller_is_the_message_of_the_node() {
+    assert_eq!(
+        refused("the sdk of this request is older than this release of Ostrel serves"),
+        vec!["failed: the sdk of this request is older than this release of Ostrel serves"]
+    );
+}
+
+#[test]
+fn a_refused_caller_that_printed_an_answer_instead_is_a_mismatch() {
+    let seen = Transcript::of(vec![format!("response {ORDER_ID}@ostrel-rust")]);
+
+    let checked = check_against(
+        Exchange::RequestResponse,
+        refused("the sdk of this request is older than this release of Ostrel serves"),
+        &seen,
+    );
+
+    let Err(mismatch) = checked else {
+        panic!("a caller that was answered where it had to be refused is a mismatch");
+    };
+    assert_eq!(
+        mismatch.seen,
+        vec![format!("response {ORDER_ID}@ostrel-rust")]
+    );
+}
+
+#[test]
+fn a_refused_caller_that_printed_the_refusal_is_what_the_window_expects() {
+    let seen = Transcript::of(refused(
+        "the sdk of this request is older than this release of Ostrel serves",
+    ));
+
+    assert_eq!(
+        check_against(
+            Exchange::RequestResponse,
+            refused("the sdk of this request is older than this release of Ostrel serves"),
+            &seen
+        ),
+        Ok(())
+    );
+}
+
+/// Another message is another refusal: a fixture that printed the wrong one does not pass as refused.
+#[test]
+fn a_caller_refused_for_another_reason_is_a_mismatch() {
+    let seen = Transcript::of(refused("unknown op"));
+
+    assert!(
+        check_against(
+            Exchange::RequestResponse,
+            refused("the sdk of this request is older than this release of Ostrel serves"),
+            &seen
+        )
+        .is_err()
+    );
+}

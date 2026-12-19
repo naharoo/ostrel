@@ -93,12 +93,38 @@ async fn a_caller_that_failed_is_reported_with_what_it_said_on_both_streams() {
     )
     .await;
 
-    let Err(FixtureFailed::Ended { status, said, .. }) = read else {
+    let Err(FixtureFailed::Failed { said, .. }) = read else {
         panic!("a caller that exits non-zero fails, got {read:?}");
     };
-    assert_eq!(status.code(), Some(3));
     assert!(said.contains("response one"), "{said}");
     assert!(said.contains("no responders"), "{said}");
+}
+
+/// What a cell of the window reads: a caller that was refused printed its refusal and exited non-zero, and
+/// both halves of that are facts of the attempt rather than a broken run.
+#[tokio::test]
+async fn a_caller_that_was_refused_is_an_attempt_that_printed_and_was_not_answered() {
+    let (attempt, complained) = attempt_of(
+        Path::new(SHELL),
+        &script("printf 'failed: no\\n'; printf 'the sdk\\n' >&2; exit 1"),
+    )
+    .await
+    .expect("the fixture ran");
+
+    assert_eq!(attempt.transcript.lines(), vec!["failed: no"]);
+    assert!(!attempt.answered);
+    assert_eq!(complained, vec!["the sdk"]);
+}
+
+#[tokio::test]
+async fn a_caller_that_was_answered_is_an_attempt_that_ended_well() {
+    let (attempt, complained) = attempt_of(Path::new(SHELL), &script("printf 'digest 3\\n'"))
+        .await
+        .expect("the fixture ran");
+
+    assert_eq!(attempt.transcript.lines(), vec!["digest 3"]);
+    assert!(attempt.answered);
+    assert!(complained.is_empty(), "{complained:?}");
 }
 
 #[tokio::test]

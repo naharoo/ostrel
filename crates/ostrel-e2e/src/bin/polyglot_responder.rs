@@ -15,6 +15,7 @@ use ostrel_contract_fixtures::example_contract::{
     OrdersTrackError, pb,
 };
 use ostrel_e2e::polyglot::fixture_args::ResponderFixtureArgs;
+use ostrel_e2e::polyglot::refusal::said_of;
 use ostrel_e2e::responder_process::{NOT_READY_PREFIX, READY_LINE};
 use ostrel_sdk::{Client, Config, Credentials, Ctx, Endpoint, HandlerError, Incoming, Sender};
 use tokio::signal::unix::{SignalKind, signal};
@@ -73,7 +74,7 @@ async fn run(args: ResponderFixtureArgs) -> Result<(), Box<dyn std::error::Error
     let announcing = tokio::spawn(async move {
         match ready.wait().await {
             Ok(()) => say(READY_LINE),
-            Err(not_ready) => say(&format!("{NOT_READY_PREFIX}{not_ready}")),
+            Err(not_ready) => say(&format!("{NOT_READY_PREFIX}{}", said_of(&not_ready))),
         }
     });
     let served = serving

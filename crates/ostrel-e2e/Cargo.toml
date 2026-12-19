@@ -15,6 +15,7 @@ ostrel = { path = "../ostrel", features = ["aws-kms"] }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-backend-redis = { path = "../ostrel-backend-redis", features = ["test-clock"] }
+ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
 ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
 ostrel-values = { path = "../ostrel-values" }
@@ -35,7 +36,7 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-ostrel-testkit = { path = "../ostrel-testkit", features = ["collector", "kms", "oidc"] }
+ostrel-testkit = { path = "../ostrel-testkit", features = ["collector", "kms", "node", "oidc"] }
 bytes = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
 h2 = { workspace = true }
@@ -47,7 +48,6 @@ sse-stream = { workspace = true }
 rustls = { workspace = true, features = ["ring"] }
 tokio-rustls = { workspace = true }
 ostrel-backend-memory = { path = "../ostrel-backend-memory" }
-ostrel-config = { path = "../ostrel-config" }
 ostrel-crypto = { path = "../ostrel-crypto" }
 opentelemetry = { workspace = true }
 opentelemetry-otlp = { workspace = true }
