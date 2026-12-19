@@ -22,11 +22,12 @@ from ostrel.outcome import (
     Response,
     RpcCode,
     Violation,
+    _Why,
 )
 from support import gateway as g
 from support.aio import async_test, bounded
 from support.ops import OP, item_bytes, op_of
-from support.outcomes import why
+from support.outcomes import interruption_of, violation_of, why
 from support.peer import ScriptedPeer
 from support.wired import Wired
 
@@ -194,7 +195,7 @@ async def test_a_re_attach_refused_for_good_ends_the_call_with_the_refusal(
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", waiting)
         assert raised.value.code is OutcomeCode.UNAVAILABLE
-        assert "could not re-attach" in why(raised.value)
+        assert interruption_of(raised.value).why is _Why.REATTACH
         assert code.debug_name in why(raised.value)
 
 
@@ -212,7 +213,7 @@ async def test_a_re_attach_with_no_token_ends_the_call_unauthenticated() -> None
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", waiting)
         assert raised.value.code is OutcomeCode.UNAVAILABLE
-        assert "no access token" in why(raised.value)
+        assert interruption_of(raised.value).why is _Why.ATTACH_UNAUTHENTICATED
         assert node.node.unread_requests() == 0
 
 
@@ -234,19 +235,19 @@ async def test_a_re_attach_that_cannot_be_read_ends_the_call_with_a_violation() 
 @pytest.mark.parametrize(
     ("second", "named"),
     [
-        (g.accepted, "twice"),
-        (lambda: g.accepted(g.OTHER_CALL), "another call"),
+        (g.accepted, Violation.ACCEPTED_TWICE),
+        (lambda: g.accepted(g.OTHER_CALL), Violation.ATTACHED_ANOTHER_CALL),
     ],
 )
 @async_test
 async def test_a_stream_that_accepts_a_call_twice_or_another_call_is_never_read(
-    second: object, named: str
+    second: object, named: Violation
 ) -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         starting, invocation, node = await started(wired)
         waiting = asyncio.ensure_future((await bounded("the handle", starting)).result())
-        if named == "twice":
+        if named is Violation.ACCEPTED_TWICE:
             invocation.send(second())  # type: ignore[operator]
         else:
             invocation.end(0)
@@ -256,7 +257,7 @@ async def test_a_stream_that_accepts_a_call_twice_or_another_call_is_never_read(
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", waiting)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert named in why(raised.value)
+        assert violation_of(raised.value).kind is named
 
 
 @async_test
@@ -269,7 +270,8 @@ async def test_a_branch_on_a_call_that_answers_one_result_is_a_violation() -> No
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", waiting)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert "a branch result" in why(raised.value)
+        assert violation_of(raised.value).kind is Violation.UNEXPECTED_FRAME
+        assert violation_of(raised.value).subject == "a branch result"
 
 
 @async_test
@@ -375,7 +377,7 @@ async def test_an_attach_the_gateway_answers_with_another_call_is_a_violation() 
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", attaching)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert "another call" in why(raised.value)
+        assert violation_of(raised.value).kind is Violation.ATTACHED_ANOTHER_CALL
 
 
 @async_test
@@ -396,7 +398,7 @@ async def test_an_attach_that_has_no_token_fails_as_an_attach_that_could_not_be_
         wired.issued.failure = g.empty_assertion()
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", wired.ostrel().attach(op_of(), g.CALL))
-        assert "could not attach" in why(raised.value)
+        assert interruption_of(raised.value).why is _Why.ATTACH_UNAUTHENTICATED
 
 
 @async_test

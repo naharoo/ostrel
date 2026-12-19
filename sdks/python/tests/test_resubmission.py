@@ -17,11 +17,11 @@ from ostrel import waits
 from ostrel.backoff import ReconnectBackoff
 from ostrel.bounds import Bounds
 from ostrel.gateway.v1 import gateway_pb2 as pb
-from ostrel.outcome import CallFailed, Executed, OutcomeCode
+from ostrel.outcome import CallFailed, Executed, OutcomeCode, _Break, _Why
 from support import gateway as g
 from support.aio import async_test, bounded
 from support.ops import item_bytes, keyed_op, op_of
-from support.outcomes import why
+from support.outcomes import break_of, interruption_of
 from support.peer import ScriptedPeer
 from support.wired import Wired
 
@@ -197,7 +197,7 @@ async def test_a_keyed_call_with_one_submission_possibly_written_stays_unknown()
             OutcomeCode.UNAVAILABLE,
             Executed.UNKNOWN,
         )
-        assert "no sending of the call reached a node" not in why(raised.value)
+        assert break_of(raised.value).kind is not _Break.NEVER_WRITTEN
         assert wired.dials == 7
 
 
@@ -213,7 +213,8 @@ async def test_a_gateway_that_goes_silent_before_it_accepts_is_not_submitted_to_
         wired.clock.advance(90.0)
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
-        assert "carried no frame for 90s" in why(raised.value)
+        assert break_of(raised.value).kind is _Break.SILENT
+        assert break_of(raised.value).arguments == (90,)
         assert (wired.dials, peer.connections_made()) == (1, 1)
         assert wired.clock.started(waits.RESUBMISSION_BACKOFF) == 0
 
@@ -247,7 +248,7 @@ async def test_a_stream_moved_before_accepting_is_not_submitted_again_otherwise(
         first.send(g.moved("draining"))
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
-        assert "moved it elsewhere" in why(raised.value)
+        assert break_of(raised.value).kind is _Break.MOVED
         assert wired.clock.started(waits.RESUBMISSION_BACKOFF) == 0
         assert (wired.dials, peer.connections_made()) == (1, 1)
 
@@ -313,7 +314,7 @@ async def test_a_submission_is_given_up_when_the_window_of_resubmission_closes()
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
         assert raised.value.code is OutcomeCode.UNAVAILABLE
-        assert "may have admitted it already" in why(raised.value)
+        assert interruption_of(raised.value).why is _Why.BEFORE_ACCEPTED
         assert wired.dials == 2
 
 
@@ -334,7 +335,7 @@ async def test_a_submission_the_window_cut_after_its_header_was_written_may_have
             OutcomeCode.UNAVAILABLE,
             Executed.UNKNOWN,
         )
-        assert "no sending of the call reached a node" not in why(raised.value)
+        assert break_of(raised.value).kind is not _Break.NEVER_WRITTEN
 
 
 @async_test
@@ -418,7 +419,7 @@ async def test_a_resubmission_with_no_token_ends_with_the_break_before_it() -> N
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
         assert raised.value.code is OutcomeCode.UNAVAILABLE
-        assert "may have admitted it already" in why(raised.value)
+        assert interruption_of(raised.value).why is _Why.BEFORE_ACCEPTED
         assert peer.connections_made() == 1
 
 

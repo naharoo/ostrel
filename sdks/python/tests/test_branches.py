@@ -9,11 +9,11 @@ import pytest
 
 from ostrel import waits
 from ostrel.gateway.v1 import gateway_pb2 as pb
-from ostrel.outcome import CallFailed, OutcomeCode, Response
+from ostrel.outcome import CallFailed, OutcomeCode, Response, Violation
 from support import gateway as g
 from support.aio import async_test, bounded
 from support.ops import broadcast_op, item_bytes
-from support.outcomes import why
+from support.outcomes import violation_of
 from support.peer import ScriptedPeer
 from support.wired import Wired
 
@@ -131,17 +131,17 @@ async def test_a_branch_a_new_stream_repeats_is_yielded_once() -> None:
 @pytest.mark.parametrize(
     ("script", "named"),
     [
-        ("repeated", "twice"),
-        ("changed", "another result than before"),
-        ("not-in-final", "which its final frame does not list"),
-        ("differs-from-final", "another result than its frame"),
-        ("without-outcome", "carries no outcome"),
-        ("listed-without-outcome", "carries no outcome"),
+        ("repeated", Violation.BRANCH_REPEATED),
+        ("changed", Violation.BRANCH_CHANGED),
+        ("not-in-final", Violation.BRANCH_NOT_IN_FINAL),
+        ("differs-from-final", Violation.BRANCH_DIFFERS_FROM_FINAL),
+        ("without-outcome", Violation.BRANCH_WITHOUT_OUTCOME),
+        ("listed-without-outcome", Violation.BRANCH_WITHOUT_OUTCOME),
     ],
 )
 @async_test
 async def test_a_stream_that_breaks_the_rules_of_a_broadcast_ends_it_with_the_branches_it_sent(
-    script: str, named: str
+    script: str, named: Violation
 ) -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
@@ -170,7 +170,7 @@ async def test_a_stream_that_breaks_the_rules_of_a_broadcast_ends_it_with_the_br
         collected = await bounded("the collected call", collecting)
         assert isinstance(collected.outcome, CallFailed)
         assert collected.outcome.code is OutcomeCode.INTERNAL
-        assert named in why(collected.outcome)
+        assert violation_of(collected.outcome).kind is named
         assert [branch.group for branch in collected.branches] == ["eu"]
 
 
