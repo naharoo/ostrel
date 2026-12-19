@@ -167,6 +167,8 @@ Every port passes all of them. `name`: what it pins.
 - `a_request_stream_lists_only_streams_leaves_its_grant_to_the_policy_and_grants_credit_back_per_item_taken`: a request-stream lists only streams, leaves its initial grants at zero for the policy window, and grants one item and its bytes back when the consumer takes an item
 - `a_second_unauthenticated_reaches_the_caller`: an UNAUTHENTICATED answer after one renewal is not retried or renewed again: the call ends UNAVAILABLE with the execution unknown
 - `a_send_without_credit_writes_nothing_and_fails_when_the_call_ends`: an item beyond the grant of Accepted is not written, and the send fails once the call ends
+- `an_item_waits_for_the_bytes_it_needs_and_is_written_when_a_credit_adds_them`: an item of three bytes waits while two bytes of grant are left, and is written once a credit of one more byte arrives
+- `an_item_the_byte_grant_does_not_cover_is_not_written_whatever_the_items_left`: an item of three bytes is not written when two bytes of grant are left, though items of grant are left, and the send fails when the call ends
 - `a_sender_dropped_unclosed_cancels_the_call`: an item sender dropped before it was closed writes a cancel on the stream
 - `a_state_the_sdk_does_not_know_is_a_protocol_violation_and_never_a_value`: a status with a state number this SDK does not know is refused as a protocol violation
 - `a_stream_request_numbers_its_items_from_one_waits_for_credit_and_half_closes_one_past_the_last`: a stream-request sends items 1 and 2 against a grant of two, the third only once credits arrive, and half-closes at 4
@@ -235,6 +237,8 @@ Every port passes all of them. `name`: what it pins.
 - `a_progress_report_rides_on_a_heartbeat_when_the_node_lists_progress`: ctx.progress is written as a heartbeat that carries only the report, and the result follows
 - `a_registration_the_node_refuses_ends_the_responder_with_the_refusal`: a RegisterFailed ends the responder: ready and the run fail with the node's refusal
 - `a_request_stream_handler_sends_items_from_one_against_its_credits_and_ends_with_an_empty_result`: a request-stream sends items 1 and 2 against the grant of two, item 3 once the node grants more, writes no half-close and ends with an empty result
+- `a_handlers_item_waits_for_the_bytes_it_needs_and_is_written_when_a_stream_credit_adds_them`: a handler's item of three bytes waits while two bytes of the initial grant are left, and is written once a stream credit of one more byte arrives
+- `an_item_the_byte_grant_of_a_stream_does_not_cover_is_not_written_whatever_the_items_left`: a handler's item of three bytes is not written when two bytes of the initial grant are left, and the handler is stopped by a cancel instead
 - `a_result_is_kept_until_it_is_accepted_and_its_credit_is_granted_again_after`: a result is sent once, the attempt stays listed by the heartbeat until the node accepts it, and then the freed credit is granted
 - `a_result_the_node_asks_for_again_is_sent_after_a_backoff_that_doubles_and_not_at_once`: ResultAck{retry} makes the responder wait for sdk-session-result-retry before it sends the result again, 100 ms and then 200 ms, and a result the node finally accepts is never sent again
 - `a_result_the_node_refuses_for_good_is_dropped_and_its_credit_granted_again`: ResultAck with accepted false and no retry ends the attempt: the credit is granted again and the heartbeat lists nothing
