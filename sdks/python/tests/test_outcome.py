@@ -24,6 +24,7 @@ from ostrel.outcome import (
     completion_of_final,
 )
 from ostrel.token import AssertionEmptyError
+from support.outcomes import why
 
 
 def final(
@@ -191,6 +192,29 @@ def test_a_retry_after_that_is_no_time_to_wait_is_absent_unless_it_is_zero(secon
 
 CAUSE = StreamBreak.closed()
 VIOLATION = ProtocolViolation(Violation.ACCEPTED_TWICE)
+
+
+def test_a_call_every_sending_of_which_was_never_written_was_not_executed() -> None:
+    failed = CallFailed.interrupted(
+        Interruption.before_accepted(StreamBreak.never_written("nobody home"))
+    )
+    assert (failed.code, failed.executed) == (OutcomeCode.UNAVAILABLE, Executed.NO)
+    assert failed.reject_reason is RejectReason.UNSPECIFIED
+    assert "no sending of the call reached a node: nobody home" in why(failed)
+
+
+def test_a_never_written_failure_loses_its_proof_as_an_unknown_unavailable_break() -> None:
+    proven = CallFailed.interrupted(
+        Interruption.before_accepted(StreamBreak.never_written("nobody home"))
+    )
+    unproven = proven.without_proof_of_nothing_written()
+    assert (unproven.code, unproven.executed) == (OutcomeCode.UNAVAILABLE, Executed.UNKNOWN)
+    assert "UNAVAILABLE: nobody home" in why(unproven)
+
+
+def test_a_failure_that_claims_nothing_is_the_same_without_proof_of_nothing_written() -> None:
+    failed = CallFailed.interrupted(Interruption.before_accepted(CAUSE))
+    assert failed.without_proof_of_nothing_written() is failed
 
 
 @pytest.mark.parametrize(

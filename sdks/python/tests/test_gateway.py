@@ -179,8 +179,8 @@ async def test_a_call_that_has_no_time_left_is_not_sent_again() -> None:
         wired.hold_dial.set()
         with pytest.raises(RpcFailed) as raised:
             await bounded("the failure", invoking)
-        assert raised.value.refusal is not None
-        assert raised.value.refusal[0] is RpcCode.UNAVAILABLE
+        assert raised.value.unwritten is not None
+        assert raised.value.refusal is None
         assert wired.dials == 1
 
 
@@ -220,10 +220,25 @@ async def test_a_call_that_is_proven_unwritten_twice_is_sent_no_third_time() -> 
         wired.fail_dials.extend([ConnectionRefusedError("one"), ConnectionRefusedError("two")])
         with pytest.raises(RpcFailed) as raised:
             await bounded("the failure", wired.gateway.invoke(HEADER, Following.RESULT))
-        assert raised.value.refusal is not None
-        code, message = raised.value.refusal
-        assert (code, "two" in message) == (RpcCode.UNAVAILABLE, True)
+        assert raised.value.refusal is None
+        assert raised.value.unwritten is not None
+        assert "two" in raised.value.unwritten
         assert wired.dials == 2
+
+
+@async_test
+async def test_a_call_proven_unwritten_ends_before_accepted_as_never_written() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        wired.fail_dials.extend([ConnectionRefusedError("one"), ConnectionRefusedError("two")])
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the failure", wired.gateway.invoke(HEADER, Following.RESULT))
+        cause = raised.value.before_accepted().break_before_accepted
+        assert cause is not None
+        assert cause.is_never_written
+        attached = raised.value.on_attach().break_before_accepted
+        assert attached is not None
+        assert attached.is_never_written
 
 
 @async_test

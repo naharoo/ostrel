@@ -144,8 +144,24 @@ async def test_a_call_never_written_twice_is_not_sent_a_third_time() -> None:
         wired.fail_dials.extend([ConnectionRefusedError("one"), ConnectionRefusedError("two")])
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", wired.ostrel().call(op_of(), REQUEST))
-        assert raised.value.code is OutcomeCode.UNAVAILABLE
+        assert (raised.value.code, raised.value.executed) == (OutcomeCode.UNAVAILABLE, Executed.NO)
         assert wired.dials == 2
+
+
+@async_test
+async def test_a_call_that_may_have_been_written_is_not_known_to_be_unexecuted() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        calling = asyncio.ensure_future(wired.ostrel().call(op_of(), REQUEST))
+        node = await wired.node()
+        await node.invoke()
+        node.node.abort()
+        with pytest.raises(CallFailed) as raised:
+            await bounded("the failure", calling)
+        assert (raised.value.code, raised.value.executed) == (
+            OutcomeCode.UNAVAILABLE,
+            Executed.UNKNOWN,
+        )
 
 
 @async_test
@@ -159,8 +175,32 @@ async def test_a_recognisable_call_never_written_is_sent_twice_in_each_of_its_su
             wired.clock.advance(0.1 * 2 ** (submission - 1))
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
-        assert raised.value.code is OutcomeCode.UNAVAILABLE
+        assert (raised.value.code, raised.value.executed) == (OutcomeCode.UNAVAILABLE, Executed.NO)
         assert wired.dials == 8
+
+
+@async_test
+async def test_a_recognisable_call_one_submission_of_which_may_have_been_written_stays_unknown() -> (
+    None
+):
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        calling = asyncio.ensure_future(wired.ostrel().call(keyed_op(), REQUEST))
+        node = await wired.node()
+        await node.invoke()
+        wired.fail_dials.extend(ConnectionRefusedError("no") for _ in range(10))
+        node.node.abort()
+        for submission in range(1, 4):
+            await wired.clock.until_asleep(waits.RESUBMISSION_BACKOFF)
+            wired.clock.advance(0.1 * 2 ** (submission - 1))
+        with pytest.raises(CallFailed) as raised:
+            await bounded("the failure", calling)
+        assert (raised.value.code, raised.value.executed) == (
+            OutcomeCode.UNAVAILABLE,
+            Executed.UNKNOWN,
+        )
+        assert "no sending of the call reached a node" not in why(raised.value)
+        assert wired.dials == 7
 
 
 @async_test
