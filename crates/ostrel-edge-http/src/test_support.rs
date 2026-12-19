@@ -24,8 +24,8 @@ use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::call_use_cases::Admit;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::waits::Wait;
-use ostrel_proto::identifiers::{CallId, NodeId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{CallId, NodeId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use tower::ServiceExt as _;
 
 use crate::cors::Cors;

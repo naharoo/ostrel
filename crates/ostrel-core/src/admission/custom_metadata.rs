@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use ostrel_config::{ByteSize, MetadataConfig};
+use ostrel_gateway_proto::reserved_metadata::is_reserved;
 use ostrel_proto::ostrel::internal::v1::CallMetadata;
-use ostrel_proto::reserved_metadata::is_reserved;
 
 /// A metadata entry Ostrel refuses to forward.
 #[derive(Debug, Clone, PartialEq, Eq)]

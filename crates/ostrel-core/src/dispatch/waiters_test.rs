@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{CallState, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject};
 use ostrel_backend::{Backend, ManualClock};
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
 
 use futures_util::FutureExt;
 

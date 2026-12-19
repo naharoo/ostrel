@@ -8,9 +8,9 @@ use ostrel_backend::types::{
     CallSelector, CallState, CancelRequest, ClaimId, Expired, ExpiryId, ExpirySubject, NodeInfo,
 };
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{Branch, CallId, NodeId, Ts};
-use ostrel_proto::ostrel::RetryOn;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{Branch, CallId, NodeId, Ts};
+use ostrel_gateway_proto::ostrel::RetryOn;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::attachments::{Attachment, Attachments, Finished};
@@ -538,7 +538,7 @@ async fn the_queue_reaper_selects_the_group_its_draw_names_again_and_gives_the_i
  {
     let node = Node::queued().await;
     node.advance(CLAIM_GRACE);
-    let create: ostrel_proto::identifiers::OpId = "acme.orders.v1.Orders/Create"
+    let create: ostrel_gateway_proto::identifiers::OpId = "acme.orders.v1.Orders/Create"
         .parse()
         .expect("the test op is valid");
     let info = |name: &str, registrations: u32, credits: u64| ostrel_backend::types::GroupInfo {
@@ -1610,7 +1610,7 @@ fn the_work_on_a_lost_node_runs_in_no_call_span_and_the_work_on_a_call_in_its_ow
 #[tokio::test]
 async fn the_retry_reaper_dispatches_the_attempt_a_due_retry_waited_for() {
     use ostrel_backend::types::GroupInfo;
-    use ostrel_proto::ostrel::RetryOn;
+    use ostrel_gateway_proto::ostrel::RetryOn;
 
     use crate::test_support::{op, retrying};
 

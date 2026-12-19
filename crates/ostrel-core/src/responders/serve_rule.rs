@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use ostrel_auth::authz::{AuthzDecision, AuthzDefaultRules, Denial, ServeRule};
 use ostrel_auth::cel::{CelCompiler, ClientIdentity, CompileError};
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer};
 
 /// Why a responder may not serve an op.

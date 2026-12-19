@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_auth::client::AccessTokenError;
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use super::*;
 use crate::test_support::{

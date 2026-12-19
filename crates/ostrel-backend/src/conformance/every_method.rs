@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, GroupName, NodeId, OpId,
     RegId, Ts,
 };

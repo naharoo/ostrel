@@ -9,8 +9,8 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, OutcomeCode, Progress, RejectReason, TraceContext,
 };
 
@@ -1413,8 +1413,8 @@ async fn queued_call_shaped(
     avoid_session: Option<SessionId>,
 ) -> CallId {
     use ostrel_backend::types::{DispatchSpec, NewCall, Target};
-    use ostrel_proto::ostrel::Dispatch;
-    use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+    use ostrel_gateway_proto::ostrel::Dispatch;
+    use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
     use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
     let call_id = CallId::generate();
@@ -2927,7 +2927,7 @@ async fn a_result_the_node_records_is_retried_at_the_time_the_draw_of_the_node_g
         A_QUARTER_SECOND, a_quarter_second_after, at_least_once, jittered_fully, retrying,
     };
     use ostrel_backend::types::Next;
-    use ostrel_proto::ostrel::RetryOn;
+    use ostrel_gateway_proto::ostrel::RetryOn;
 
     let mut running = running_with(fixture().await, |policy| {
         at_least_once(0)(policy);

@@ -1,6 +1,6 @@
 use bytes::Bytes;
-use ostrel_proto::canonical_descriptor_set::ContentHash;
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use super::*;
 

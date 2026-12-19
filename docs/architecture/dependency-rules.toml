@@ -4,7 +4,8 @@
 # listed under [crates], and every crate listed must exist.
 #
 # Layers, from the inside out:
-#   foundation       → proto and config; proto depends on no Ostrel crate, config only on proto
+#   foundation       → the protos and config; the gateway proto depends on no Ostrel crate, the internal records only
+#                      on it, config only on the gateway proto
 #   port             → the backend port; knows only the proto types
 #   domain           → the gateway's logic; talks to storage only through the backend port
 #   driven-adapter   → implementations of the backend port
@@ -62,30 +63,35 @@ forbidden_external = []
 
 # foundation
 
-[crates.ostrel-proto]
+[crates.ostrel-gateway-proto]
 layer = "foundation"
 may_depend_on = []
 dev_may_depend_on = []
 # Generated gateway service stubs.
 allowed_external_exceptions = ["tonic", "tonic-*"]
 
+[crates.ostrel-proto]
+layer = "foundation"
+may_depend_on = ["ostrel-gateway-proto"]
+dev_may_depend_on = []
+
 [crates.ostrel-config]
 layer = "foundation"
-may_depend_on = ["ostrel-proto"]
+may_depend_on = ["ostrel-gateway-proto"]
 dev_may_depend_on = []
 
 # port
 
 [crates.ostrel-backend]
 layer = "port"
-may_depend_on = ["ostrel-proto"]
+may_depend_on = ["ostrel-gateway-proto", "ostrel-proto"]
 dev_may_depend_on = []
 
 # domain
 
 [crates.ostrel-auth]
 layer = "domain"
-may_depend_on = ["ostrel-config", "ostrel-proto"]
+may_depend_on = ["ostrel-config", "ostrel-gateway-proto"]
 dev_may_depend_on = []
 # JWKS fetching.
 allowed_external_exceptions = ["reqwest"]
@@ -99,54 +105,54 @@ allowed_external_exceptions = ["aws-sdk-kms", "aws-config"]
 
 [crates.ostrel-registry]
 layer = "domain"
-may_depend_on = ["ostrel-config", "ostrel-proto", "ostrel-backend", "ostrel-auth"]
+may_depend_on = ["ostrel-config", "ostrel-gateway-proto", "ostrel-backend", "ostrel-auth"]
 dev_may_depend_on = []
 
 [crates.ostrel-core]
 layer = "domain"
-may_depend_on = ["ostrel-config", "ostrel-proto", "ostrel-backend", "ostrel-registry", "ostrel-auth", "ostrel-crypto"]
+may_depend_on = ["ostrel-config", "ostrel-gateway-proto", "ostrel-proto", "ostrel-backend", "ostrel-registry", "ostrel-auth", "ostrel-crypto"]
 dev_may_depend_on = []
 
 # driven adapters
 
 [crates.ostrel-backend-memory]
 layer = "driven-adapter"
-may_depend_on = ["ostrel-backend", "ostrel-proto"]
+may_depend_on = ["ostrel-backend", "ostrel-gateway-proto", "ostrel-proto"]
 dev_may_depend_on = []
 forbidden_external = ["redis", "fred", "aws-*"]
 
 [crates.ostrel-backend-redis]
 layer = "driven-adapter"
-may_depend_on = ["ostrel-backend", "ostrel-proto", "ostrel-config"]
+may_depend_on = ["ostrel-backend", "ostrel-gateway-proto", "ostrel-proto", "ostrel-config"]
 dev_may_depend_on = []
 
 # driving adapters: never ostrel-backend or a backend adapter
 
 [crates.ostrel-edge-grpc]
 layer = "driving-adapter"
-may_depend_on = ["ostrel-core", "ostrel-auth", "ostrel-registry", "ostrel-config", "ostrel-proto"]
+may_depend_on = ["ostrel-core", "ostrel-auth", "ostrel-registry", "ostrel-config", "ostrel-gateway-proto", "ostrel-proto"]
 dev_may_depend_on = ["ostrel-testkit"]
 
 [crates.ostrel-edge-http]
 layer = "driving-adapter"
-may_depend_on = ["ostrel-core", "ostrel-auth", "ostrel-registry", "ostrel-config", "ostrel-proto"]
+may_depend_on = ["ostrel-core", "ostrel-auth", "ostrel-registry", "ostrel-config", "ostrel-gateway-proto"]
 dev_may_depend_on = ["ostrel-testkit"]
 
 [crates.ostrel-control]
 layer = "driving-adapter"
-may_depend_on = ["ostrel-core", "ostrel-auth", "ostrel-registry", "ostrel-config", "ostrel-proto"]
+may_depend_on = ["ostrel-core", "ostrel-auth", "ostrel-registry", "ostrel-config", "ostrel-gateway-proto", "ostrel-proto"]
 dev_may_depend_on = ["ostrel-testkit"]
 
 # clients
 
 [crates.ostrel-sdk]
 layer = "client"
-may_depend_on = ["ostrel-proto"]
+may_depend_on = ["ostrel-gateway-proto"]
 dev_may_depend_on = ["ostrel-testkit", "ostrel-contract-fixtures"]
 
 [crates.ostrel-codegen]
 layer = "client"
-may_depend_on = ["ostrel-proto"]
+may_depend_on = ["ostrel-gateway-proto"]
 dev_may_depend_on = ["ostrel-testkit"]
 
 # composition root
@@ -154,7 +160,7 @@ dev_may_depend_on = ["ostrel-testkit"]
 [crates.ostrel]
 layer = "composition-root"
 may_depend_on = [
-    "ostrel-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
+    "ostrel-gateway-proto", "ostrel-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
     "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
     "ostrel-sdk", "ostrel-codegen",
 ]
@@ -164,13 +170,13 @@ dev_may_depend_on = ["ostrel-testkit", "ostrel-contract-fixtures"]
 
 [crates.ostrel-contract-fixtures]
 layer = "test-support"
-may_depend_on = ["ostrel-proto", "ostrel-sdk", "ostrel-codegen"]
+may_depend_on = ["ostrel-gateway-proto", "ostrel-sdk", "ostrel-codegen"]
 dev_may_depend_on = []
 
 [crates.ostrel-testkit]
 layer = "test-support"
 may_depend_on = [
-    "ostrel-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
+    "ostrel-gateway-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
     "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
     "ostrel-sdk", "ostrel-codegen", "ostrel",
 ]
@@ -179,7 +185,7 @@ dev_may_depend_on = ["ostrel-contract-fixtures"]
 [crates.ostrel-e2e]
 layer = "test-support"
 may_depend_on = [
-    "ostrel-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
+    "ostrel-gateway-proto", "ostrel-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
     "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
     "ostrel-sdk", "ostrel-codegen", "ostrel", "ostrel-contract-fixtures",
 ]
@@ -187,7 +193,7 @@ dev_may_depend_on = ["ostrel-testkit"]
 
 [crates.ostrel-bench]
 layer = "test-support"
-may_depend_on = ["ostrel-proto", "ostrel-sdk", "ostrel-contract-fixtures", "ostrel-e2e", "ostrel-backend", "ostrel-backend-redis", "ostrel-core", "ostrel-config"]
+may_depend_on = ["ostrel-gateway-proto", "ostrel-proto", "ostrel-sdk", "ostrel-contract-fixtures", "ostrel-e2e", "ostrel-backend", "ostrel-backend-redis", "ostrel-core", "ostrel-config"]
 dev_may_depend_on = []
 
 # tooling

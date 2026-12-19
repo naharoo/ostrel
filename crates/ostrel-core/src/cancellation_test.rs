@@ -7,8 +7,8 @@ use ostrel_backend::types::{
     CancelReason, CancelRequest, Channel, DedupSpec, Event, Made, NewCall, Next, SweepKind,
 };
 use ostrel_backend::{BackendError, ManualClock};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 use prost_types::value::Kind;
 
 use ostrel_auth::authz::AuthzDefaultRules;

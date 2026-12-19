@@ -11,8 +11,8 @@ use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
 };
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_proto::identifiers::{AttemptRef, CallId, RegId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, RegId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptHeartbeat, CancelAck, Deregister, ExchangePattern, GrantInvocations, Heartbeat,
     HeartbeatAck, Progress, ReAuth, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason,
     ResultAck, SessionCredits, SessionHalfClose, SessionItem,

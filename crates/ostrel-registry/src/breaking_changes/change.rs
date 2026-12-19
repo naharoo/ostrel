@@ -1,5 +1,5 @@
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::{BreakingRule, FieldCardinality, FieldType, OneofMembership};
 use crate::contract_descriptor::ElementPath;

@@ -49,7 +49,7 @@ ostrel/
 │   ├── java/                   # Gradle project: io.github.naharoo:ostrel-sdk (runtime), io.github.naharoo:ostrel-testkit (Java packages io.github.naharoo.ostrel.*)
 │   ├── ts/                     # npm workspace: @naharoo/ostrel-sdk, @naharoo/ostrel-testkit
 │   └── python/                 # pyproject: ostrel (runtime; the test kit is the `testkit` extra)
-├── proto/ostrel/               # canonical .proto sources (the gateway and options files are packaged inside ostrel-gateway-proto)
+├── proto/ostrel/               # canonical .proto sources: the gateway and options files are links to the files that live inside ostrel-gateway-proto, so that its package holds them; the internal records are here
 ├── proto/examples/             # [SD] the example contracts every language's fixtures and goldens use
 ├── deploy/examples/            # example Kubernetes manifests (§6.1)
 ├── examples/                   # end-to-end demo scripts per milestone (§31)

@@ -5,7 +5,7 @@
 use ostrel_contract_fixtures::passport_contract::Passports;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::issuer::Issuer;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptRef, OutcomeCode as WireCode, SessionClientFrame, session_server_frame,
 };
 

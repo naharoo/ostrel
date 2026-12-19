@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use ostrel_config::ConfigDuration;
-use ostrel_proto::ostrel::Quota;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::Quota;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::{PolicySnapshot, policy_snapshot};
 use ostrel_registry::op_policy::{
     EffectiveIdempotency, EffectiveOpPolicy, IdempotencyKeySource, PolicyField,

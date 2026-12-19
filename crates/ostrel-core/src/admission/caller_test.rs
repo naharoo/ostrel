@@ -11,7 +11,9 @@ use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_auth::user_auth::UserAuth;
 use ostrel_config::{CelExpression, ListenerConfig, TenancyConfig};
 
-use ostrel_proto::frame_bounds::{MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_USER_TOKEN_BYTES};
+use ostrel_gateway_proto::frame_bounds::{
+    MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_USER_TOKEN_BYTES,
+};
 
 use super::*;
 use crate::admission::CallerAuth;
@@ -23,7 +25,7 @@ use crate::test_support::{
 };
 
 fn now() -> SystemTime {
-    system_time(ostrel_proto::identifiers::Ts::try_from(LOCAL_START_MICROS).unwrap())
+    system_time(ostrel_gateway_proto::identifiers::Ts::try_from(LOCAL_START_MICROS).unwrap())
 }
 
 fn auth() -> CallerAuth {

@@ -92,7 +92,7 @@ async fn the_sweepers_of_a_node_delete_a_revision_once_the_age_the_config_sums_t
     use ostrel_backend_memory::MemoryBackend;
     use ostrel_core::jitter::IntervalJitter;
     use ostrel_core::sweepers::{SweepPass, Sweepers};
-    use ostrel_proto::identifiers::{ContractPackage, Ts};
+    use ostrel_gateway_proto::identifiers::{ContractPackage, Ts};
 
     let config = config(&format!(
         "{MINIMAL}registry:\n  retained_revisions: 1\ncaps:\n  max_timeout: 1h\n  max_result_retention: 1h\n  max_dedup_window: 1h\n"

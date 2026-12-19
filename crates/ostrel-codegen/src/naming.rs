@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use crate::contract::MessageType;
 use crate::parameters::Language;

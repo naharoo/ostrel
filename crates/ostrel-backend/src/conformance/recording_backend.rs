@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_core::Stream;
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, TraceContext};
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, TraceContext};
 
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,

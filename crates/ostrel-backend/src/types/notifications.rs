@@ -2,7 +2,7 @@ use std::fmt;
 use std::pin::Pin;
 
 use futures_core::Stream;
-use ostrel_proto::identifiers::{AttemptRef, CallId, GroupName, NodeId, OpId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, GroupName, NodeId, OpId};
 
 use super::calls::CallState;
 use super::contracts::Seq;

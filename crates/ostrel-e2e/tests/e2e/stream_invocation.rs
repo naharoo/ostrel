@@ -6,8 +6,8 @@ use ostrel_contract_fixtures::billing_contract::{self, Invoices};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::raw_client::{RawClient, call_header};
-use ostrel_proto::ostrel::StreamOptions;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::StreamOptions;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, ExchangePattern, Invocation, InvokeClientFrame, Register, StreamLimits,
     invoke_client_frame, session_server_frame,
 };
@@ -36,7 +36,7 @@ fn limits() -> StreamLimits {
     }
 }
 
-pub(crate) fn windowed(options: &mut ostrel_proto::ostrel::OpOptions) {
+pub(crate) fn windowed(options: &mut ostrel_gateway_proto::ostrel::OpOptions) {
     options.stream = Some(StreamOptions {
         window_items: Some(WINDOW_ITEMS),
         window_bytes: Some(WINDOW_BYTES),

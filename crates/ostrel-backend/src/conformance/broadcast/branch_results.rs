@@ -5,8 +5,8 @@ use crate::conformance::samples::redelivery_until;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{CallId, NodeId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::super::cancellation::{of_attempt, timers};
 use super::super::dedup::{TERMS, keyed_with};

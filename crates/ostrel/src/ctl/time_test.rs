@@ -41,7 +41,7 @@ fn the_last_second_of_the_year_9999_is_kept() {
 #[test]
 fn the_clock_is_read_as_whole_seconds_rounded_down() {
     use ostrel_backend::ManualClock;
-    use ostrel_proto::identifiers::Ts;
+    use ostrel_gateway_proto::identifiers::Ts;
 
     let clock = ManualClock::new(Ts::try_from(1_700_000_000_999_999_i64).expect("a time"));
 

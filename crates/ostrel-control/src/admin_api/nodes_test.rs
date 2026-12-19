@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use axum::http::StatusCode;
 use ostrel_core::audit::{Cursor, Page, Paged};
 use ostrel_core::membership_listing::{NodeCounts, NodeInfo, NodesAt};
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 use serde_json::json;
 
 use super::*;

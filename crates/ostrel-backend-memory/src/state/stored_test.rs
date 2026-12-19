@@ -1,5 +1,5 @@
-use ostrel_proto::identifiers::{AttemptNumber, Branch};
-use ostrel_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch};
+use ostrel_gateway_proto::ostrel::Dispatch;
 
 use super::*;
 use crate::state::test_support::{create, group, new_call, ts};
@@ -45,7 +45,7 @@ fn a_unicast_call_and_a_broadcast_before_its_dispatch_each_have_the_one_unicast_
 fn a_fail_of_a_unicast_call_by_branch_or_as_a_whole_needs_a_live_attempt() {
     let mut unicast = admitted(Dispatch::Unicast);
     let outcome = crate::state::outcomes::of_code(
-        ostrel_proto::ostrel::gateway::v1::OutcomeCode::NoResponders,
+        ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode::NoResponders,
     );
 
     assert!(

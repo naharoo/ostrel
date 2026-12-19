@@ -7,7 +7,7 @@ use ostrel_backend::types::{
     ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::identifiers::{
     AttemptRef, Branch, CallId, GroupName, GroupNameError, NodeId, OpIdError,
 };
 

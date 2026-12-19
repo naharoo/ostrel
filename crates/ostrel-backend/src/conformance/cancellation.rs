@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, NodeId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::event_stream::assert_silent;
 use super::events::{await_event, next_event};

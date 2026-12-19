@@ -4,7 +4,7 @@ use std::time::Duration;
 use cel::common::types::CelStruct;
 use cel::objects::Opaque;
 use chrono::TimeDelta;
-use ostrel_proto::identifiers::{CallId, GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId};
 use prost_reflect::Value as FieldValue;
 
 use super::super::environment::VariableSet;

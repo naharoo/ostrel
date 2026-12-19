@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{OpId, Ts};
+use ostrel_gateway_proto::identifiers::{OpId, Ts};
 
 use super::dedup::concurrently;
 use super::samples::{

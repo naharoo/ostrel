@@ -13,7 +13,7 @@ use ostrel_backend::types::{
     Channel, ContractChange, ContractChanges, Event, EventStream, RevisionNumber, Seq,
 };
 use ostrel_backend::{Backend, BackendError, Clock, instant_after};
-use ostrel_proto::identifiers::{ContractPackage, OpId};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
 
 use crate::ContractRules;
 use crate::breaking_changes::{ContractDescriptors, ReadContractError};
@@ -372,7 +372,7 @@ fn log_invalid_ops(revision: &LoadedRevision) {
 mod mod_test;
 
 /// Waits until `clock` reads `instant`; never ends for no instant, which is one past the largest time there is.
-async fn until(clock: &dyn Clock, instant: Option<ostrel_proto::identifiers::Ts>) {
+async fn until(clock: &dyn Clock, instant: Option<ostrel_gateway_proto::identifiers::Ts>) {
     match instant {
         Some(instant) => clock.sleep_until(instant).await,
         None => future::pending().await,

@@ -8,7 +8,7 @@ use std::error::Error;
 use ostrel_backend::types::ExpiryKind;
 use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, Invocation, OutcomeCode as WireCode,
     Register, ResultAck, session_client_frame, session_server_frame,
 };
@@ -184,7 +184,7 @@ struct Queued {
     session: Session,
     reg_id: String,
     handle: ostrel_sdk::CallHandle,
-    call_id: ostrel_proto::identifiers::CallId,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
     welcome_capabilities: Vec<String>,
 }
 
@@ -214,9 +214,9 @@ async fn a_call_queued_for_a_session_listing(
     })
 }
 
-fn drain() -> ostrel_proto::ostrel::gateway::v1::SessionClientFrame {
+fn drain() -> ostrel_gateway_proto::ostrel::gateway::v1::SessionClientFrame {
     frame(session_client_frame::Frame::Drain(
-        ostrel_proto::ostrel::gateway::v1::Drain {},
+        ostrel_gateway_proto::ostrel::gateway::v1::Drain {},
     ))
 }
 

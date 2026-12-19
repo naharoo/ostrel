@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime};
 
 use ostrel_auth::cel::{AttributeValue, ClientIdentity};
 use ostrel_auth::user_auth::{REFUSAL_LOG_INTERVAL, RefusalLog};
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::RejectReason;
+use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_gateway_proto::ostrel::gateway::v1::RejectReason;
 
 use super::*;
 use crate::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};

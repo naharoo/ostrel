@@ -2,7 +2,7 @@
 
 use ostrel_backend::types::{ContractDeletion, PutRevision};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{ContractPackage, OpId};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
 
 use super::{RevisionNumber, Seq};
 use crate::latest_revisions::{LatestRevisions, RevisionOpsError};

@@ -6,8 +6,8 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
-use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, OpIdError};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId, OpIdError};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_registry::latest_revisions::{LatestRevisions, OpValidity};
 use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use opentelemetry::trace::TraceContextExt as _;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallStatus, Credits, KeySelector, cancel_request, invoke_server_frame::Frame,
 };
 use tokio::time::{Instant, sleep, timeout};
@@ -466,7 +466,7 @@ async fn attaching_expecting_no_op_names_none_in_the_header() -> Result<(), Fail
 #[tokio::test(start_paused = true)]
 async fn an_attach_the_node_refused_for_another_op_reaches_the_caller_as_that_failure()
 -> Result<(), Failure> {
-    use ostrel_proto::ostrel::gateway::v1::{Final, Outcome};
+    use ostrel_gateway_proto::ostrel::gateway::v1::{Final, Outcome};
     let refusal = Frame::Final(Final {
         outcome: Some(Outcome {
             code: OutcomeCode::IdempotencyConflict.into(),
@@ -2179,8 +2179,8 @@ async fn attaching_to_a_finished_broadcast_that_failed_answers_its_branches_with
             "east",
             OutcomeCode::ResponderFailed,
         )),
-        Frame::Final(ostrel_proto::ostrel::gateway::v1::Final {
-            outcome: Some(ostrel_proto::ostrel::gateway::v1::Outcome {
+        Frame::Final(ostrel_gateway_proto::ostrel::gateway::v1::Final {
+            outcome: Some(ostrel_gateway_proto::ostrel::gateway::v1::Outcome {
                 code: OutcomeCode::ResponderFailed.into(),
                 executed: Executed::Yes.into(),
                 ..Default::default()
@@ -2475,7 +2475,7 @@ fn call_spans(
 
 /// What the header of the call a client sent says its context is: the ids of the one span of the call.
 fn names_the_span_of(
-    header: &ostrel_proto::ostrel::gateway::v1::CallHeader,
+    header: &ostrel_gateway_proto::ostrel::gateway::v1::CallHeader,
     span: &opentelemetry_sdk::trace::SpanData,
 ) {
     let trace = header.trace.as_ref().expect("the header carries a context");

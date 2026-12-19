@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use ostrel_auth::cel::{AttributeValue, Attributes};
 use ostrel_backend::types::SpanId;
-use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{
     TraceUserAttribute, TraceUserAttributes, trace_user_attribute as stored_value,
 };

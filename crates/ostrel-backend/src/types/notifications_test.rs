@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId,
 };
 

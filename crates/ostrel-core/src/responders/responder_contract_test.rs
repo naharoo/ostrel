@@ -1,5 +1,5 @@
-use ostrel_proto::canonical_descriptor_set::{CanonicalizeError, ContentHashError};
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::canonical_descriptor_set::{CanonicalizeError, ContentHashError};
+use ostrel_gateway_proto::identifiers::OpId;
 use ostrel_registry::op_policy::ClusterPolicy;
 use prost::Message as _;
 

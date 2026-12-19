@@ -13,7 +13,7 @@ use ostrel_codegen::parameters::{
 use ostrel_codegen::request::Request;
 use ostrel_codegen::rust::generate;
 use ostrel_codegen::{java, python, ts};
-use ostrel_proto::canonical_descriptor_set::canonicalize;
+use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
 
 const CONTRACT_FILE: &str = "acme/orders/v1/orders.proto";
 const PARAMETER: &str = "lang=rust,rust_messages_path=crate::pb";

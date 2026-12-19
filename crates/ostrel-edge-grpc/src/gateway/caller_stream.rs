@@ -3,7 +3,7 @@
 use ostrel_core::call_conversation::Open;
 use ostrel_core::caller_stream::StreamSink;
 use ostrel_core::stream_reader::Credits;
-use ostrel_proto::ostrel::gateway::v1::InvokeServerFrame;
+use ostrel_gateway_proto::ostrel::gateway::v1::InvokeServerFrame;
 
 use crate::gateway::frame_stream::FrameSink;
 use crate::gateway::frames::{credits_frame, item_frame};

@@ -7,7 +7,7 @@ use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::armed_waits::{Armed, BODY_READ_LABEL, TOKEN_BODY_READ_LABEL, Waits as Announced};
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::waits::{Wait, Waits};
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use super::{body_read_wait, edge_waits, edge_waits_on, http_waits_on};
 

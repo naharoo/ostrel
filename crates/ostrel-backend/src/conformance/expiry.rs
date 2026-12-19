@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{CallId, NodeId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::events::await_event;
 use super::samples::{
@@ -26,7 +26,7 @@ const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 const NODE_TTL: Duration = Duration::from_secs(15);
 const QUEUE_TTL: Duration = Duration::from_secs(5);
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> ostrel_gateway_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 
@@ -34,7 +34,10 @@ fn ids(claimed: &[Expired]) -> Vec<ExpiryId> {
     claimed.iter().map(|expired| expired.id().clone()).collect()
 }
 
-fn queue_expired(attempt: ostrel_proto::identifiers::AttemptRef, code: OutcomeCode) -> Resolve {
+fn queue_expired(
+    attempt: ostrel_gateway_proto::identifiers::AttemptRef,
+    code: OutcomeCode,
+) -> Resolve {
     Resolve {
         reason: ResolveReason::QueueExpired {
             outcome: decided(code, ""),

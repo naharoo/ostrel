@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
-use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted, AttachClientFrame, CallStatus, CancelRequest, CancelResponse, GetCallRequest,
     InvokeClientFrame, InvokeServerFrame, SessionClientFrame, SessionServerFrame,
     attach_client_frame, invoke_client_frame, invoke_server_frame, session_client_frame,

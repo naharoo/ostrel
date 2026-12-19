@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::NodeId;
+use ostrel_gateway_proto::identifiers::NodeId;
 
 use super::samples::{LEASE_TTL, group, op, registration, session};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};

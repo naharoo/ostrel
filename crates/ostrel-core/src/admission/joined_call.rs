@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::CallRecord;
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 /// The revision and the effective policy of a call as stored with it.
 #[derive(Debug, Clone, PartialEq, Eq)]

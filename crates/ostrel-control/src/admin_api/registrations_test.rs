@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use ostrel_core::audit::{Cursor, Page, Paged};
 use ostrel_core::membership_listing::{RegFilter, Registration, RegistrationInfo};
-use ostrel_proto::identifiers::{NodeId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{NodeId, OpId, Ts};
 use serde_json::json;
 
 use super::*;

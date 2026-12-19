@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::retrying::{
     SHORT_LEASE, accepted, attempt_moved, branch_of, claim_one, claimed_of, dispatch_attempt, fail,
@@ -249,7 +249,7 @@ async fn a_queue_expiry_and_a_retry_due_dispatch_sent_again<F: BackendFactory>(
 
 async fn assert_invalid<B: Backend>(
     backend: &super::FaultyBackend<B>,
-    call_id: ostrel_proto::identifiers::CallId,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
     what: &str,
     resolve: Resolve,
 ) -> Result<(), ConformanceError> {

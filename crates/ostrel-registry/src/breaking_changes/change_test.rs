@@ -1,5 +1,5 @@
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::*;
 use crate::breaking_changes::test_support::path;

@@ -7,8 +7,10 @@ use ostrel_backend::types::{
     RevisionNumber, SessionId, SpanId, Target,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, RegId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, RegId, Ts,
+};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use tokio::sync::mpsc;
 
 use super::super::mod_test::{Fixture, dispatchable, dispatcher, first, fixture, group};

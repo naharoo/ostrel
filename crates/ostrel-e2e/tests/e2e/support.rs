@@ -17,9 +17,9 @@ use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, GRACE, bounded, read_within};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::Jitter;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::Jitter;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted, AttachClientFrame, AttachHeader, BranchResult, CallStatus, CancelCall,
     Executed as WireExecuted, Final, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome,
     OutcomeCode as WireCode, attach_client_frame, invoke_client_frame, invoke_server_frame,
@@ -668,7 +668,8 @@ pub(crate) async fn until_backing_off(
 ) -> Result<(), Box<dyn Error>> {
     ostrel_e2e::wait::until("the call backing off", GRACE, || async {
         let status = recorded(cluster, 0, call_id).await.ok()?;
-        (status.state() == ostrel_proto::ostrel::gateway::v1::CallState::Backoff).then_some(())
+        (status.state() == ostrel_gateway_proto::ostrel::gateway::v1::CallState::Backoff)
+            .then_some(())
     })
     .await?;
     Ok(())
@@ -689,7 +690,8 @@ pub(crate) async fn past_the_avoiding_of_the_retry(
 ) -> Result<(), Box<dyn Error>> {
     ostrel_e2e::wait::until("the retry queued", GRACE, || async {
         let status = recorded(cluster, 0, call_id).await.ok()?;
-        (status.state() == ostrel_proto::ostrel::gateway::v1::CallState::Queued).then_some(())
+        (status.state() == ostrel_gateway_proto::ostrel::gateway::v1::CallState::Queued)
+            .then_some(())
     })
     .await?;
     cluster.advance_clock(PAST_THE_AVOIDING).await?;

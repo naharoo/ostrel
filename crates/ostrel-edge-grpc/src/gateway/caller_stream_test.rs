@@ -7,8 +7,8 @@ use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
 };
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Credits, Detach, ExchangePattern, HalfClose, InvokeClientFrame,
     InvokeServerFrame, Item, Progress, invoke_client_frame, invoke_server_frame::Frame,
 };
@@ -1075,7 +1075,7 @@ async fn a_draining_node_does_not_move_a_streaming_call_and_goes_on_forwarding_i
 
 use crate::gateway::test_support::{encoded_item, item_judge};
 use ostrel_core::stream_items::Sender;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
 
 /// A call whose caller sends items of at most 7 bytes (an `id` of 5), at most 2 in all, the first of which the
 /// header carried already.

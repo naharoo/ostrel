@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::MethodDescriptor;
 
 use super::{SemanticRule, SemanticViolation};

@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::{Dispatch, OpOptions};
+use ostrel_gateway_proto::ostrel::{Dispatch, OpOptions};
 use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor};
 
 use super::*;

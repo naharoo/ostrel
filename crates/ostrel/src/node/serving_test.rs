@@ -1469,7 +1469,7 @@ mod nagle {
 /// A clock a test moves, which stands still between its moves.
 fn a_clock() -> Arc<ostrel_backend::ManualClock> {
     Arc::new(ostrel_backend::ManualClock::new(
-        ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+        ostrel_gateway_proto::identifiers::Ts::try_from(1_800_000_000_000_000).expect("an instant"),
     ))
 }
 
@@ -1804,7 +1804,7 @@ fn kept_alive() -> Transport {
 
 fn manual() -> &'static ostrel_backend::ManualClock {
     Box::leak(Box::new(ostrel_backend::ManualClock::new(
-        ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+        ostrel_gateway_proto::identifiers::Ts::try_from(1_800_000_000_000_000).expect("an instant"),
     )))
 }
 

@@ -14,10 +14,10 @@ use ostrel_backend::types::{
     Registration, SessionId, SpanId, Target,
 };
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
-use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId, OpId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
-use ostrel_proto::ostrel::{Delivery, Dispatch};
 use tokio::task::JoinSet;
 
 use std::fmt::Write as _;
@@ -104,7 +104,7 @@ pub(crate) fn call_of(
 
 pub(crate) fn registration_of(group: &GroupName, op: &OpId, session: &SessionId) -> Registration {
     Registration {
-        reg_id: ostrel_proto::identifiers::RegId::generate(),
+        reg_id: ostrel_gateway_proto::identifiers::RegId::generate(),
         client_id: "client-a".to_owned(),
         session_id: session.clone(),
         node_id: NodeId::generate(),
@@ -401,7 +401,7 @@ pub(crate) async fn revision_sweeps(url: &str) -> Result<Vec<Row>, BenchError> {
         backend.migrate(ostrel_backend::LAYOUT_VERSION).await?;
         let mut seq = ostrel_backend::types::Seq::ZERO;
         for number in 0..contracts {
-            let package: ostrel_proto::identifiers::ContractPackage =
+            let package: ostrel_gateway_proto::identifiers::ContractPackage =
                 format!("acme.sweep{number}.v1").parse()?;
             for revision in 0..3 {
                 let content = format!("{number:06}{revision}");

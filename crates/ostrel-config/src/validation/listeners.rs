@@ -1,4 +1,4 @@
-use ostrel_proto::frame_bounds::{BOUNDED_FIELDS_BYTES, INVOCATION_FIXED_FIELDS_BYTES};
+use ostrel_gateway_proto::frame_bounds::{BOUNDED_FIELDS_BYTES, INVOCATION_FIXED_FIELDS_BYTES};
 
 use super::{Condition, Report, UniqueNames, UserTokens, ViolationKind};
 use crate::{
@@ -196,7 +196,7 @@ pub const SEALED_PAYLOAD_OVERHEAD_BYTES: u64 = 3 + 255 + 12 + 16;
 
 /// The names an op's frame carries beside its payload, at most: a contract whose op, request, response and declared
 /// error names total more is refused (`OP_NAMES_TOO_LONG`).
-const OP_NAMES_BYTES: u64 = ostrel_proto::identifiers::MAX_OP_NAMES_BYTES as u64;
+const OP_NAMES_BYTES: u64 = ostrel_gateway_proto::identifiers::MAX_OP_NAMES_BYTES as u64;
 
 /// What one custom metadata entry adds to a message beside its key and its value: the tag and the length of the
 /// entry, and the tag and the length of its key and of its value, each length of at most 2 bytes.

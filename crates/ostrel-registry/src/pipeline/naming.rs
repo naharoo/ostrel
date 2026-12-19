@@ -1,5 +1,7 @@
-use ostrel_proto::identifiers::{ContractPackage, ContractPackageError, GroupName, GroupNameError};
-use ostrel_proto::ostrel::OpOptions;
+use ostrel_gateway_proto::identifiers::{
+    ContractPackage, ContractPackageError, GroupName, GroupNameError,
+};
+use ostrel_gateway_proto::ostrel::OpOptions;
 use prost_reflect::DescriptorPool;
 
 use crate::contract_descriptor::{ElementPath, read_op_options, read_service_defaults};

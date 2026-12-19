@@ -1,6 +1,6 @@
 use ostrel_backend::types::Transition;
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, Ts};
 use redis::Value;
 
 use crate::moved::moved;

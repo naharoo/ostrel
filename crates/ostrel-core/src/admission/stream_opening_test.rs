@@ -1,5 +1,5 @@
 use ostrel_config::ByteSize;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::op_policy::{EffectiveStream, SourceLayer, Sourced, builtin_policy};
 
 use super::*;
@@ -181,7 +181,7 @@ mod sealed_first_item {
     use bytes::Bytes;
     use ostrel_backend::types::{StreamDirection, StreamItem, StreamRef};
     use ostrel_backend::{Backend, Clock};
-    use ostrel_proto::identifiers::CallId;
+    use ostrel_gateway_proto::identifiers::CallId;
 
     use super::*;
     use crate::stream_seal::ChannelPlace;
@@ -289,8 +289,8 @@ mod first_item_key_failures {
 
     use ostrel_backend::Clock;
     use ostrel_crypto::ProviderError;
-    use ostrel_proto::identifiers::CallId;
-    use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+    use ostrel_gateway_proto::identifiers::CallId;
+    use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
     use super::*;
     use crate::node_clock::NodeClock;
@@ -339,7 +339,7 @@ mod first_item_key_failures {
                 .expect("the Backend time is in range");
             ChannelPlace {
                 encrypt_payloads: true,
-                deadline: ostrel_proto::identifiers::Ts::try_from(
+                deadline: ostrel_gateway_proto::identifiers::Ts::try_from(
                     now.unix_micros() + i64::try_from(left.as_micros()).expect("fits"),
                 )
                 .expect("a deadline"),

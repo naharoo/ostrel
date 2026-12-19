@@ -16,7 +16,7 @@ const CLOCK_AT: i64 = 1_800_000_000_000_000;
 /// The clock of every Backend of these tests: it stands still, so no assertion depends on the time they run.
 fn manual_clock() -> Arc<ostrel_backend::ManualClock> {
     Arc::new(ostrel_backend::ManualClock::new(
-        ostrel_proto::identifiers::Ts::try_from(CLOCK_AT).unwrap(),
+        ostrel_gateway_proto::identifiers::Ts::try_from(CLOCK_AT).unwrap(),
     ))
 }
 
@@ -141,7 +141,7 @@ mod audit_read {
         AuditAction, AuditActor, AuditClock, AuditEntry, AuditFilter, AuditOutcome, AuditStorage,
         Cursor, Page,
     };
-    use ostrel_proto::identifiers::Ts;
+    use ostrel_gateway_proto::identifiers::Ts;
 
     use super::*;
 
@@ -307,7 +307,7 @@ mod registrations_read {
 
     use ostrel_backend::conformance::FaultyBackend;
     use ostrel_core::audit::Cursor;
-    use ostrel_proto::identifiers::{GroupName, NodeId, OpId, RegId};
+    use ostrel_gateway_proto::identifiers::{GroupName, NodeId, OpId, RegId};
 
     use super::*;
 
@@ -402,7 +402,7 @@ mod nodes_read {
     use ostrel_backend::conformance::FaultyBackend;
     use ostrel_backend::types::NodeInfo;
     use ostrel_core::audit::Cursor;
-    use ostrel_proto::identifiers::{NodeId, Ts};
+    use ostrel_gateway_proto::identifiers::{NodeId, Ts};
 
     use super::*;
 
@@ -876,7 +876,7 @@ mod revisions_read {
     use ostrel_backend::conformance::FaultyBackend;
     use ostrel_backend::types::{RevisionWrite, Seq};
     use ostrel_core::audit::Cursor;
-    use ostrel_proto::canonical_descriptor_set::ContentHash;
+    use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
 
     use super::*;
 
@@ -1152,15 +1152,15 @@ mod bindings {
         RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, Target,
     };
     use ostrel_core::call_listing::Page;
-    use ostrel_proto::identifiers::{
+    use ostrel_gateway_proto::identifiers::{
         AttemptNumber, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
     };
-    use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-    use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
-    use ostrel_proto::ostrel::gateway::v1::TraceContext;
+    use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+    use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+    use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
+    use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
     use ostrel_proto::ostrel::internal::v1::policy_snapshot;
     use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
-    use ostrel_proto::ostrel::{Delivery, Dispatch};
     use ostrel_registry::structural_diff::{ChangeKind, ElementKind};
 
     use super::*;
@@ -1190,7 +1190,8 @@ mod bindings {
             &[manifest.join(root), manifest.join("../../proto")],
         )
         .unwrap();
-        let canonical = ostrel_proto::canonical_descriptor_set::canonicalize(&compiled).unwrap();
+        let canonical =
+            ostrel_gateway_proto::canonical_descriptor_set::canonicalize(&compiled).unwrap();
         let seq = backend.contracts(Seq::ZERO).await.unwrap().seq;
         backend
             .put_revision(

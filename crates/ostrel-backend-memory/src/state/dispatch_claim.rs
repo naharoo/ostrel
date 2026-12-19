@@ -2,7 +2,7 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     CallState, Claimed, DispatchSpec, DispatchedClaim, LocalClaim, NotClaimed, Target, Transition,
 };
-use ostrel_proto::identifiers::{Branch, CallId, GroupName, OpId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName, OpId, RegId, Ts};
 
 use super::State;
 use super::calls::QueueCallError;
@@ -237,7 +237,7 @@ impl State {
         let has_room = group_has_room(&self.calls, &self.places, group, now);
         if !has_room(
             &op,
-            &ostrel_proto::identifiers::AttemptRef {
+            &ostrel_gateway_proto::identifiers::AttemptRef {
                 call_id: *call_id,
                 branch: Branch::Unicast,
                 attempt: spec.attempt,

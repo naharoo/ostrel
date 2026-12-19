@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use ostrel_proto::ostrel::gateway::v1::{AppError, Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, Outcome, OutcomeCode};
 
 use super::*;
 

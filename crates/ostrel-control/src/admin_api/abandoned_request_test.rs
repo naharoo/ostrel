@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use serde_json::json;
 
 use super::*;

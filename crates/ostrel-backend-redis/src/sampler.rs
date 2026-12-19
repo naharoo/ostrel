@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_backend::Result;
 use ostrel_backend::types::SamplerLease;
-use ostrel_proto::identifiers::NodeId;
+use ostrel_gateway_proto::identifiers::NodeId;
 use redis::Value;
 
 use crate::reply::Fields;

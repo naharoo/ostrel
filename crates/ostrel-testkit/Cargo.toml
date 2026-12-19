@@ -21,7 +21,7 @@ ostrel = { path = "../ostrel", optional = true }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-config = { path = "../ostrel-config", optional = true }
 ostrel-crypto = { path = "../ostrel-crypto", optional = true }
-ostrel-proto = { path = "../ostrel-proto" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
 ostrel-registry = { path = "../ostrel-registry", optional = true }
 ostrel-sdk = { path = "../ostrel-sdk" }
 prost = { workspace = true }

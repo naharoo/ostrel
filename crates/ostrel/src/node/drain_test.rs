@@ -19,7 +19,7 @@ use ostrel_core::node_clock::NodeClock;
 use ostrel_core::node_lease::{LEASE_TTL, NodeLease};
 use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanKind, SpanStatus};
 use ostrel_core::trace_context::TraceId;
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{NodeId, Ts};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 

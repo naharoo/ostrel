@@ -2,8 +2,8 @@
 
 use ostrel_auth::cel::{AttributeValue, Attributes};
 use ostrel_backend::types::{CallRecord, SpanId};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId, GroupName, OpId};
-use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, CallId, GroupName, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
 use tracing::Span;
 use tracing::field::{Empty, display};
 

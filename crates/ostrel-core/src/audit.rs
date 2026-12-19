@@ -9,7 +9,7 @@ use ostrel_backend::Backend;
 pub use ostrel_backend::BackendError;
 use ostrel_backend::types::{AuditEvent, audit_event};
 pub use ostrel_backend::types::{AuditFilter, Cursor, Page, Paged};
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, Ts};
 use prost_types::value::Kind;
 use prost_types::{Struct, Value};
 use tokio::sync::{mpsc, oneshot};

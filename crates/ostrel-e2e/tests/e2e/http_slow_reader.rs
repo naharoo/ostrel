@@ -15,12 +15,12 @@ use h2::client::SendRequest;
 use ostrel_contract_fixtures::billing_contract::pb::Invoice;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptRef, CancelAck, OutcomeCode, Result as WireResult, SessionItem, result as wire_result,
     session_client_frame, session_server_frame,
 };
-use ostrel_proto::ostrel::{OpOptions, StreamOptions};
+use ostrel_gateway_proto::ostrel::{OpOptions, StreamOptions};
 use prost::Message as _;
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;

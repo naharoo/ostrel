@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::str::FromStr;
 
 use ostrel_backend::types::ClaimContinuation;
-use ostrel_proto::identifiers::{GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
 
 use super::queues::{Place, Position, Positions};
 

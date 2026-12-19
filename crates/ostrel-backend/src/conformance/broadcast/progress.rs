@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::Progress;
+use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
 
 use super::super::event_stream::assert_silent;
 use super::super::events::next_event;

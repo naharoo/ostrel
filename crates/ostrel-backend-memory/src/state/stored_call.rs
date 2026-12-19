@@ -6,8 +6,10 @@ use ostrel_backend::types::{
     QueueGroup, RecordEffect, ReportId, ReportedProgress, ScheduledRetry, SessionId, SpanId,
     StoppingMark, StoredResult, UnclaimedEnd, is_sampled, sampled_trace_id,
 };
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts,
+};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
 };
 

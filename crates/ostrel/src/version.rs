@@ -1,7 +1,7 @@
 //! What `ostrel version` reports: this binary, the Gateway protocol it serves, and the SDKs it accepts.
 
 use ostrel_core::sdk_support::{SdkSupport, SdkVersion, SupportWindow};
-use ostrel_proto::ostrel::gateway::v1::gateway_server::SERVICE_NAME;
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_server::SERVICE_NAME;
 use serde_json::{Value, json};
 
 /// The name the probe of [`oldest_minor`] gives the SDK it asks about; the window reads the version only.

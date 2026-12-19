@@ -19,7 +19,7 @@ use ostrel_e2e::responder_args::ResponderArgs;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::label_number;
-use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
+use ostrel_gateway_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_sdk::{Client, Completion};
 
 use crate::support::{

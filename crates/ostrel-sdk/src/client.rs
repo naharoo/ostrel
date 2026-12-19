@@ -6,8 +6,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachHeader, BranchResult as BranchFrame, CancelRequest, GetCallRequest, KeySelector,
     cancel_request,
 };
@@ -104,7 +104,10 @@ enum Joined {
 
 impl Attachment {
     /// The same attachment whose handle, if it runs, re-attaches with the context `trace` names.
-    fn tracing(self, trace: Option<ostrel_proto::ostrel::gateway::v1::TraceContext>) -> Self {
+    fn tracing(
+        self,
+        trace: Option<ostrel_gateway_proto::ostrel::gateway::v1::TraceContext>,
+    ) -> Self {
         match self {
             Self::Running(handle) => Self::Running(handle.tracing(trace)),
             ended @ Self::Ended(_) => ended,
@@ -152,8 +155,9 @@ impl Joined {
 pub(crate) struct Opened {
     pub(crate) gateway: Arc<Gateway>,
     pub(crate) conversation: Conversation,
-    pub(crate) up:
-        tokio::sync::mpsc::UnboundedSender<ostrel_proto::ostrel::gateway::v1::InvokeClientFrame>,
+    pub(crate) up: tokio::sync::mpsc::UnboundedSender<
+        ostrel_gateway_proto::ostrel::gateway::v1::InvokeClientFrame,
+    >,
     pub(crate) call: AcceptedCall,
     /// The length of the first item the header carried, if it carried one.
     pub(crate) first_item: Option<u64>,
@@ -511,7 +515,7 @@ impl Client {
 
     async fn open_streaming_with(
         &self,
-        header: ostrel_proto::ostrel::gateway::v1::CallHeader,
+        header: ostrel_gateway_proto::ostrel::gateway::v1::CallHeader,
     ) -> Result<Opened, Failure> {
         let first_item = header
             .payload

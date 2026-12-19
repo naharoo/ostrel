@@ -4,9 +4,9 @@ use ostrel_config::{
     AuthzDefaults, BackoffDefaults, CapsConfig, CelExpression, ClusterConfig, ConfigDuration,
     GroupOverride, OpPolicyDefaults, RetryDefaults,
 };
-use ostrel_proto::identifiers::{GroupName, OpId};
-use ostrel_proto::ostrel as proto;
-use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::ostrel as proto;
+use ostrel_gateway_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
 
 use super::*;
 use crate::op_policy::{

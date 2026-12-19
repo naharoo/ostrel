@@ -1,6 +1,6 @@
 use ostrel_config::ConfigDuration;
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::group_selection::Mode as SelectionMode;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::group_selection::Mode as SelectionMode;
 
 use super::{ResolvedOp, SemanticRule, SemanticViolation};
 use crate::op_policy::{PolicyField, SourceLayer};

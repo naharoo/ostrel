@@ -6,8 +6,8 @@ use ostrel_e2e::cluster::{Cluster, ControlAnswer};
 use ostrel_e2e::node_config::CLIENT_ID;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CancelRequest, Deregister, Heartbeat, HeartbeatAck, cancel_request, session_client_frame,
     session_server_frame,
 };
@@ -352,14 +352,14 @@ async fn a_bulk_cancel_stops_at_its_cap_of_a_thousand_calls_says_more_remain_and
 
 async fn heartbeat_ack(
     session: &mut crate::session::Session,
-    attempts: Vec<ostrel_proto::ostrel::gateway::v1::AttemptRef>,
+    attempts: Vec<ostrel_gateway_proto::ostrel::gateway::v1::AttemptRef>,
 ) -> Result<HeartbeatAck, Box<dyn std::error::Error>> {
     session
         .send(frame(session_client_frame::Frame::Heartbeat(Heartbeat {
             in_flight: attempts
                 .into_iter()
                 .map(
-                    |attempt| ostrel_proto::ostrel::gateway::v1::AttemptHeartbeat {
+                    |attempt| ostrel_gateway_proto::ostrel::gateway::v1::AttemptHeartbeat {
                         r#ref: Some(attempt),
                         progress: None,
                     },

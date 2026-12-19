@@ -8,7 +8,7 @@ use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_e2e::raw_client::{RawClient, RawError, hello};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Heartbeat, ReAuth, SessionClientFrame, session_client_frame, session_server_frame,
 };
 use tonic::Code;
@@ -86,7 +86,7 @@ fn heartbeat() -> SessionClientFrame {
 }
 
 fn expiry_of(
-    welcome: &ostrel_proto::ostrel::gateway::v1::Welcome,
+    welcome: &ostrel_gateway_proto::ostrel::gateway::v1::Welcome,
 ) -> Result<SystemTime, Box<dyn std::error::Error>> {
     let expires_at = welcome
         .token_expires_at

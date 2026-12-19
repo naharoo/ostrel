@@ -2,7 +2,7 @@
 
 pub use ostrel_backend::types::{ClusterCounts, QueueGroup};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 /// The cluster's counts at one instant.
 #[derive(Debug, Clone, PartialEq, Eq)]

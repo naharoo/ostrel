@@ -14,8 +14,8 @@ use std::time::Duration;
 use ostrel_auth::client::Throttled;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{ClusterCounts, ExpiryKind, StreamDirection, SweepKind};
-use ostrel_proto::identifiers::{NodeId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{NodeId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use prometheus_client::encoding::{
     EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text, text,
 };

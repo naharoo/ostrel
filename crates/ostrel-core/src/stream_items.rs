@@ -1,7 +1,7 @@
 //! The items of a stream, judged against the policy of its op before they are appended: their size, their count
 //! in a direction and, where the op validates its items, their message.
 
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
 use ostrel_registry::schema_validation::{PayloadError, PayloadSchema};
 use prost_reflect::DynamicMessage;
 

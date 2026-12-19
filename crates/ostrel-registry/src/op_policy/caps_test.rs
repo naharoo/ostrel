@@ -1,6 +1,6 @@
 use ostrel_config::{AuthzDefaults, ByteSize, CapsConfig, ConfigDuration, OpPolicyDefaults};
-use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel as proto;
+use ostrel_gateway_proto::identifiers::GroupName;
+use ostrel_gateway_proto::ostrel as proto;
 
 use super::*;
 use crate::op_policy::{

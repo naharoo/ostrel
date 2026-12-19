@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
 use ostrel_core::call_listing::{DedupRecord, DedupRecordState};
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
 use serde_json::json;
 
 use super::*;

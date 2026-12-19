@@ -40,9 +40,9 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, OpId, Ts};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 
 use super::cancellation::{of_attempt, timers};

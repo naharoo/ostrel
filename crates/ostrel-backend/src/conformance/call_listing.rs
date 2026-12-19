@@ -1,8 +1,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::retrying::number;
 use super::samples::{
@@ -74,7 +74,7 @@ fn summary_of(
     call: &NewCall,
     admitted_at: Ts,
     state: CallState,
-    outcome: Option<ostrel_proto::ostrel::gateway::v1::Outcome>,
+    outcome: Option<ostrel_gateway_proto::ostrel::gateway::v1::Outcome>,
 ) -> CallSummary {
     CallSummary {
         call_id: call.call_id,

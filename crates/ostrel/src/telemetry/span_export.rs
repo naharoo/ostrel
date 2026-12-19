@@ -26,7 +26,7 @@ use ostrel_core::spans::{
     SpanStatus, UserValue,
 };
 use ostrel_core::trace_context::{SAMPLED, TraceId};
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{NodeId, Ts};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;

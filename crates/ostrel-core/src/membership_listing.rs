@@ -1,6 +1,6 @@
 //! The types of a membership listing, as the control plane asks for one and reads the answer.
 
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use crate::audit::Paged;
 

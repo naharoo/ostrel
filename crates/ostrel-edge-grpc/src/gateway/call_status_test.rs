@@ -3,8 +3,8 @@ use std::time::Duration;
 use ostrel_core::attachments::{
     CallLookup, CallRefused, CallState, Finished, InProgress, TtlError,
 };
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, CallState as WireState, Executed, Outcome, OutcomeCode, Progress, RejectReason,
 };
 use tonic::Code;

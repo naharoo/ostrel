@@ -1,5 +1,5 @@
 use ostrel_backend::types::RevisionNumber;
-use ostrel_proto::canonical_descriptor_set::canonicalize;
+use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
 
 use super::*;
 use crate::breaking_changes::BreakingChangeKind;

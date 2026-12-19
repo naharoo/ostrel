@@ -10,8 +10,8 @@ use ostrel_backend::types::{
     expires_at,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 
 use super::{
     FakeState, forget_completed, moved, publish_call_changed, schedule_call_entry,

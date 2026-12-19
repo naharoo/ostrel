@@ -4,8 +4,8 @@
 use ostrel_core::capabilities::{STREAMS, StreamsCapability};
 use ostrel_core::responders::{RegistrationRequest, ResumeRequest};
 use ostrel_core::sdk_support::{Sdk, SdkSupport};
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::session_client_frame::Frame;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_client_frame::Frame;
 use tonic::Status;
 
 use crate::gateway::frame_stream::{ClientFrames, next_frame};

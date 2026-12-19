@@ -4,12 +4,12 @@ use std::borrow::Cow;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ostrel_proto::ostrel::Delivery;
+use ostrel_gateway_proto::ostrel::Delivery;
 use ostrel_registry::op_policy::IdempotencyKeySource;
 use prost_reflect::{DynamicMessage, FieldDescriptor, Kind, ReflectMessage as _, Value};
 
 /// The longest a key may be once it is written, in bytes.
-pub const MAX_KEY_BYTES: usize = ostrel_proto::frame_bounds::MAX_IDEMPOTENCY_KEY_BYTES;
+pub const MAX_KEY_BYTES: usize = ostrel_gateway_proto::frame_bounds::MAX_IDEMPOTENCY_KEY_BYTES;
 
 /// A key as the Backend names a Dedup Record by it: between one and [`MAX_KEY_BYTES`] bytes of printable text.
 #[derive(Debug, Clone, PartialEq, Eq)]

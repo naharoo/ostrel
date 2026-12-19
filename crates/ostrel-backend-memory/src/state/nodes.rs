@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::NodeInfo;
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{NodeId, Ts};
 
 use super::sweep::{batch_size, count};
 

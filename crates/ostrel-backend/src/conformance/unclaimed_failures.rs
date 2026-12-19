@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{Branch, CallId, GroupName, Ts};
-use ostrel_proto::ostrel::Delivery;
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName, Ts};
+use ostrel_gateway_proto::ostrel::Delivery;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::broadcast::{broadcast_call, broadcast_to};
 use super::faulty_backend::FaultyBackend;
@@ -574,7 +574,7 @@ pub async fn f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_o
                 target: ResolveTarget::Branch {
                     call_id: call.call_id,
                     branch: Branch::Unicast,
-                    attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+                    attempt: ostrel_gateway_proto::identifiers::AttemptNumber::FIRST,
                 },
                 next: Next::Final,
             })
@@ -766,7 +766,7 @@ async fn eu_backed_off<B: Backend>(
         .await?;
     fixture.clock().set(queue_until)?;
     let expired = super::retrying::queue_expired(
-        &ostrel_proto::identifiers::AttemptRef {
+        &ostrel_gateway_proto::identifiers::AttemptRef {
             call_id: call.call_id,
             branch: Branch::Group(group("eu")),
             attempt: number(1),
@@ -931,7 +931,7 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
     factory: &F,
 ) -> Result<(), ConformanceError> {
     use super::samples::{claim_request, registration, session};
-    use ostrel_proto::identifiers::NodeId;
+    use ostrel_gateway_proto::identifiers::NodeId;
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();

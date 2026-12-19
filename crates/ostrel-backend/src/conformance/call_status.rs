@@ -1,9 +1,9 @@
 //! `call_status`: what a party waiting on a call reads of it. It is the projection of the call's record at every
 //! state, and it carries the facts a wait needs without the rest of the record.
 
-use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::broadcast::retry_branch;
 use super::move_identity::{
@@ -20,7 +20,7 @@ use super::scenarios::{app_error, ok_result, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, StatusFact};
 use crate::Backend;
 use crate::types::{CallState, CallStatus, CollectRule, Next, StatusPolicy, UnicastStatus};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 fn timeout_ms() -> u64 {
     u64::try_from(CALL_TIMEOUT.as_millis()).unwrap_or(u64::MAX)

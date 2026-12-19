@@ -8,7 +8,7 @@
 //!
 //! ```no_run
 //! use ostrel_sdk::{Attachment, Call, Client, Completion};
-//! use ostrel_proto::identifiers::OpId;
+//! use ostrel_gateway_proto::identifiers::OpId;
 //!
 //! # async fn create(request: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
 //! let ostrel = Client::from_env().await?;
@@ -108,11 +108,11 @@ pub use crate::transport::ConnectError;
 pub use futures_core::Stream;
 
 /// The content hash of a contract's descriptor set, which a call names the revision it was compiled from by.
-pub use ostrel_proto::canonical_descriptor_set::ContentHash;
+pub use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
 /// Identifies the calls, ops and groups a caller names.
-pub use ostrel_proto::identifiers;
+pub use ostrel_gateway_proto::identifiers;
 /// The checked literals a generated stub builds its op ids with.
-pub use ostrel_proto::{content_hash, op_id};
+pub use ostrel_gateway_proto::{content_hash, op_id};
 
 #[cfg(test)]
 mod manual_time;

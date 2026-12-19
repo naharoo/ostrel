@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use ostrel_auth::authz::{Denial, ServeRule};
 use ostrel_auth::cel::ClientIdentity;
 use ostrel_config::CelExpression;
-use ostrel_proto::identifiers::GroupName;
+use ostrel_gateway_proto::identifiers::GroupName;
 use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer, Sourced, builtin_policy};
 
 use super::*;

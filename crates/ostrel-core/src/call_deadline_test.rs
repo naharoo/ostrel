@@ -4,8 +4,8 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     CallState, Channel, Event, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget,
 };
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::test_backend::{FakeCall, TransitionReply};

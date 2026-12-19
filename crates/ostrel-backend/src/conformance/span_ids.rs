@@ -1,6 +1,6 @@
 //! The span ids a Backend stores: one on each call and one on each attempt, drawn by the node and kept as given.
 
-use ostrel_proto::identifiers::NodeId;
+use ostrel_gateway_proto::identifiers::NodeId;
 
 use super::dedup::{concurrently, idempotent};
 use super::samples::{
@@ -11,7 +11,7 @@ use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_st
 use crate::types::{Admission, Claimed, DispatchSpec, Made, NewCall, Next, SpanId, Target};
 use crate::{Backend, BackendError};
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> ostrel_gateway_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 
@@ -27,7 +27,7 @@ async fn queued_with_span<B: Backend>(
             &call.call_id,
             DispatchSpec {
                 target: Target::Group {
-                    branch: ostrel_proto::identifiers::Branch::Unicast,
+                    branch: ostrel_gateway_proto::identifiers::Branch::Unicast,
                     group: group(GROUP),
                     span_id: span_id(span_seed),
                 },

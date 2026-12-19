@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ostrel_backend::{Backend, BackendError, Clock, wait_on};
 use ostrel_core::armed_waits::{BACKEND_PROBE_LABEL, announced};
-use ostrel_proto::identifiers::NodeId;
+use ostrel_gateway_proto::identifiers::NodeId;
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use super::readiness::{BACKEND_FRESHNESS, Readiness, ReadinessCheck};

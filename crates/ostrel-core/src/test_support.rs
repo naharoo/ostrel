@@ -26,15 +26,15 @@ use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
     ClusterConfig, ConfigDuration, ListenerConfig, SecretRef, SecretSource,
 };
-use ostrel_proto::canonical_descriptor_set::canonicalize;
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
+use ostrel_gateway_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
 };
-use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
-use ostrel_proto::ostrel::group_selection;
+use ostrel_gateway_proto::ostrel::FILE_DESCRIPTOR_SET;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::ostrel::group_selection;
+use ostrel_gateway_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
-use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -316,7 +316,7 @@ import "ostrel/options.proto";
 
 /// A report as a heartbeat carries it, with an id that tells it from another report by its content.
 pub(crate) fn reported(
-    progress: ostrel_proto::ostrel::gateway::v1::Progress,
+    progress: ostrel_gateway_proto::ostrel::gateway::v1::Progress,
 ) -> ostrel_backend::types::ReportedProgress {
     let number =
         u64::from(progress.percent.unwrap_or(0)) * 1_000 + progress.message.len() as u64 + 1;
@@ -407,7 +407,7 @@ impl FileResolver for InlineFiles {
 /// The canonical descriptor set of the `acme.orders.v1` contract whose source after the header is `body`.
 fn orders_descriptor_set(
     body: &str,
-) -> ostrel_proto::canonical_descriptor_set::CanonicalDescriptorSet {
+) -> ostrel_gateway_proto::canonical_descriptor_set::CanonicalDescriptorSet {
     let mut resolver = ChainFileResolver::new();
     resolver.add(InlineFiles(vec![
         (ORDERS_FILE.to_owned(), format!("{ORDERS_HEADER}{body}")),

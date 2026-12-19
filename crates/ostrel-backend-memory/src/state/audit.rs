@@ -6,7 +6,7 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditEvent, AuditFilter, Cursor, Page, Paged, Retention,
 };
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use super::sweep::{batch_size, count};
 

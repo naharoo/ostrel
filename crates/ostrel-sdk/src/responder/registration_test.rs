@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{GroupName, OpId};
-use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 
 use super::*;
 use crate::responder::credits::CapacityError;

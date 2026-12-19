@@ -7,11 +7,11 @@ use ostrel_backend::types::{
     ResolveReason, ResolveTarget, Target,
 };
 use ostrel_backend::{Backend, Clock};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
-use ostrel_proto::ostrel::collect::Policy;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
+use ostrel_gateway_proto::ostrel::collect::Policy;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::{Delivery, Dispatch, RetryOn};
 use ostrel_proto::ostrel::internal::v1::{PolicySnapshot, policy_snapshot};
-use ostrel_proto::ostrel::{Delivery, Dispatch, RetryOn};
 
 use crate::dispatch::dispatchable_call::DispatchPlan;
 use crate::dispatch::{
@@ -253,7 +253,7 @@ async fn a_broadcast_takes_no_combined_step_though_a_seat_serves_one_of_its_grou
     let (sender, mut deliveries) = mpsc::channel(4);
     let _enrolment = seats.enrol(
         SeatTerms {
-            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            reg_id: ostrel_gateway_proto::identifiers::RegId::generate(),
             session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
             group: name("eu"),
             ops: vec![op(CREATE)],
@@ -975,7 +975,7 @@ async fn the_retry_of_a_branch_takes_no_combined_step_though_a_seat_serves_its_g
     let (sender, mut deliveries) = mpsc::channel(4);
     let _enrolment = seats.enrol(
         SeatTerms {
-            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            reg_id: ostrel_gateway_proto::identifiers::RegId::generate(),
             session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
             group: name("eu"),
             ops: vec![op(CREATE)],

@@ -14,6 +14,7 @@ bytes = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
 rmcp = { workspace = true }

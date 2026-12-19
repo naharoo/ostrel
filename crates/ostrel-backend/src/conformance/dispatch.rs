@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
 
 use super::events::next_event;
 use super::samples::{

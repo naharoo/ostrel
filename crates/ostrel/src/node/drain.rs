@@ -11,7 +11,7 @@ use ostrel_core::drain::Drain;
 use ostrel_core::node_clock::wait_on;
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::stream_end::interrupt_streams_after;
-use ostrel_proto::identifiers::NodeId;
+use ostrel_gateway_proto::identifiers::NodeId;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;

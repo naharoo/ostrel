@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{RevisionNumber, Seq};
 use ostrel_backend::{BackendError, ManualClock};
-use ostrel_proto::identifiers::{ContractPackage, Ts};
+use ostrel_gateway_proto::identifiers::{ContractPackage, Ts};
 use prost_reflect::DescriptorPool;
 
 use super::*;

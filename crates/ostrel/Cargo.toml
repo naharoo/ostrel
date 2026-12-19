@@ -37,6 +37,7 @@ ostrel-core = { path = "../ostrel-core" }
 ostrel-crypto = { path = "../ostrel-crypto" }
 ostrel-edge-grpc = { path = "../ostrel-edge-grpc" }
 ostrel-edge-http = { path = "../ostrel-edge-http" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
 opentelemetry = { workspace = true }

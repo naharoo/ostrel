@@ -30,8 +30,8 @@ use crate::http_support::{
 use crate::m6_acceptance::read_call;
 use crate::support::{TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, options};
 use ostrel_e2e::wait::{GRACE, bounded, until};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::CallState as WireState;
 
 const RETENTION_OF_THE_ADMITTING_NODE: Duration = Duration::from_hours(240);
 const MAX_TIMEOUT: Duration = Duration::from_hours(4);

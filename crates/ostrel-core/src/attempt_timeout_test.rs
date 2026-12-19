@@ -8,9 +8,9 @@ use ostrel_backend::types::{
     ExpirySubject, Next, Resolve, ResolveReason, ResolveTarget,
 };
 use ostrel_backend::{BackendError, Clock as _};
-use ostrel_proto::identifiers::{Branch, Ts};
-use ostrel_proto::ostrel::RetryOn;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{Branch, Ts};
+use ostrel_gateway_proto::ostrel::RetryOn;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 
 use super::*;

@@ -2,10 +2,10 @@
 
 use ostrel_core::responders::{Invocation, InvocationStream, InvocationTypes};
 use ostrel_core::trace_context::attempt_context;
-use ostrel_proto::identifiers::RegId;
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
+use ostrel_gateway_proto::identifiers::RegId;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_server_frame::Frame;
 use ostrel_proto::ostrel::internal::v1::{CallMetadata, ForwardBlob};
 use prost::Message as _;
 

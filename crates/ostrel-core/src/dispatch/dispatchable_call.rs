@@ -4,11 +4,11 @@ use ostrel_backend::types::{
     BranchRecord, CallRecord, CallState, CollectRule, GroupLimits, GroupLimitsError,
     InstancePreference, SessionId, pinned_group,
 };
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupName, GroupNameError, OpId, OpIdError, Ts,
 };
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::collect::Policy;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::collect::Policy;
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 use std::num::NonZeroU32;
 use std::time::Duration;

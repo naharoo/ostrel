@@ -3,8 +3,8 @@
 use bytes::Bytes;
 use ostrel_backend::types::{AppErrorBlob, AttemptResult};
 use ostrel_config::ByteSize;
-use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
-use ostrel_proto::ostrel::gateway::v1::AppError;
+use ostrel_gateway_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
+use ostrel_gateway_proto::ostrel::gateway::v1::AppError;
 use ostrel_registry::schema_validation::{PayloadError, PayloadSchema};
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage};

@@ -1,7 +1,7 @@
 //! The logs a node and every subcommand write.
 
 use ostrel_config::LogsConfig;
-use ostrel_proto::identifiers::{NodeId, OpId};
+use ostrel_gateway_proto::identifiers::{NodeId, OpId};
 use tracing::Subscriber;
 use tracing::subscriber::SetGlobalDefaultError;
 use tracing_subscriber::filter::LevelFilter;

@@ -4,7 +4,7 @@ use std::str::FromStr;
 use bytes::Bytes;
 use ostrel_backend::types::{ForwardedToken, SpanId};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use redis::Value;
 
@@ -118,11 +118,15 @@ impl Fields {
             .map_err(|_before_epoch| self.unexpected("a backend time", &Value::Int(micros)))
     }
 
-    pub(crate) fn attempt_number(&mut self) -> Result<ostrel_proto::identifiers::AttemptNumber> {
+    pub(crate) fn attempt_number(
+        &mut self,
+    ) -> Result<ostrel_gateway_proto::identifiers::AttemptNumber> {
         let number = self.int()?;
         u32::try_from(number)
             .ok()
-            .and_then(|number| ostrel_proto::identifiers::AttemptNumber::try_from(number).ok())
+            .and_then(|number| {
+                ostrel_gateway_proto::identifiers::AttemptNumber::try_from(number).ok()
+            })
             .ok_or_else(|| self.unexpected("an attempt number", &Value::Int(number)))
     }
 

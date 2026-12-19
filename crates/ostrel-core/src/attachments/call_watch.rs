@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Channel, Event, EventStream};
 use ostrel_backend::{Backend, Clock, wait_on};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use crate::local_call_wakes::LocalWake;
 

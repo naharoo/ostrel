@@ -9,7 +9,7 @@ use std::time::Duration;
 use ostrel_backend::types::{ClaimId, Expired, ExpiryKind, ExpirySubject};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::NodeId;
+use ostrel_gateway_proto::identifiers::NodeId;
 use tracing::{Instrument as _, Span};
 
 use crate::armed_waits::{announced, reaper_label};

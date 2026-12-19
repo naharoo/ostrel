@@ -10,9 +10,9 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     session_client_frame as client, session_server_frame as server,
 };
 use tokio::sync::Notify;
@@ -908,7 +908,7 @@ pub(crate) const WATCH: &str = "acme.orders.v1.Orders/Watch";
 pub(crate) const SYNC: &str = "acme.orders.v1.Orders/Sync";
 pub(crate) const CHAT: &str = "acme.orders.v1.Orders/Chat";
 
-fn op_id(op: &str) -> ostrel_proto::identifiers::OpId {
+fn op_id(op: &str) -> ostrel_gateway_proto::identifiers::OpId {
     op.parse().expect("the test's own op id")
 }
 

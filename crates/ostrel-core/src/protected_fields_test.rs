@@ -103,7 +103,7 @@ fn a_scenario_that_leaves_a_field_unobserved_is_a_finding() {
 mod stored_structure {
     use bytes::Bytes;
     use ostrel_backend::types::{AppErrorBlob, AttemptResult, NewCall, StoredResult, StreamItem};
-    use ostrel_proto::ostrel::gateway::v1::{AppError, BranchResult, Outcome};
+    use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, BranchResult, Outcome};
     use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
     use super::*;

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 use ostrel_backend::BackendError;
 use ostrel_backend::CLAIM_REPLAY_WINDOW;
 use ostrel_backend::types::{ClaimId, ClaimRequest, Claimed};
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 /// The claims of the last [`CLAIM_REPLAY_WINDOW`], by claim id, so a node retrying a claim after a lost reply
 /// gets the same invocations instead of new ones.

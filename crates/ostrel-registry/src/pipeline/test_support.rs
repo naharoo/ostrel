@@ -7,7 +7,7 @@ use bytes::Bytes;
 use ostrel_auth::cel::{AttributeValue, Attributes, CelCompiler, CelLimits};
 use ostrel_backend::ManualClock;
 use ostrel_config::ClusterConfig;
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use super::{ContractPipeline, ControlPrincipal, ControlRole, PushMode, PushRequest};
 use crate::ContractRules;

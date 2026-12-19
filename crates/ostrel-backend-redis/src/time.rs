@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ostrel_backend::BackendError;
 #[cfg(feature = "test-clock")]
 use ostrel_backend::Clock;
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use crate::error::RedisBackendError;
 use crate::keys::KeyPrefix;

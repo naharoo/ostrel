@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{DekId, WrappedDek};
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum DekError {

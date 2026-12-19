@@ -7,7 +7,7 @@ use ostrel_backend::types::{
     Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
     RegistrationInfo, SessionId,
 };
-use ostrel_proto::identifiers::{GroupName, NodeId, OpId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{GroupName, NodeId, OpId, RegId, Ts};
 
 use super::sweep::batch_size;
 use super::time::{TtlError, expires_at};

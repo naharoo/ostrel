@@ -4,7 +4,7 @@
 //! that the node wrote before it: an invocation the clock made due may be among them, and then it is not the next
 //! frame of the Session.
 
-use ostrel_proto::ostrel::gateway::v1::{AttemptRef, session_server_frame::Frame};
+use ostrel_gateway_proto::ostrel::gateway::v1::{AttemptRef, session_server_frame::Frame};
 
 /// The attempt of the first invocation among `written`.
 pub fn invocation_in(written: &[Frame]) -> Option<AttemptRef> {

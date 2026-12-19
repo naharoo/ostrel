@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use ostrel_backend::types::{Revision, RevisionMeta, RevisionNumber};
 use ostrel_config::ClusterConfig;
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::DescriptorPool;
 
 use super::*;

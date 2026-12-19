@@ -27,7 +27,7 @@ pub struct Capabilities {
 ## 19.3 The trait (normative signatures; Rust)
 
 ```rust
-pub struct Ts(i64);                      // backend time, unix epoch microseconds, never negative (ostrel-proto)
+pub struct Ts(i64);                      // backend time, unix epoch microseconds, never negative (ostrel-gateway-proto)
 pub struct Seq(u64);                     // global contracts change sequence: 0 before the first change, +1 per change
 pub struct RevisionNumber(NonZeroU32);   // a revision's number within its contract, starting at 1
 

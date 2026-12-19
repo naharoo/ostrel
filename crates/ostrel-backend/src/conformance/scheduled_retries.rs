@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
 use super::move_identity::responder_in;
 

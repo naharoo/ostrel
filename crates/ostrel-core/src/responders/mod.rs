@@ -35,7 +35,7 @@ use ostrel_backend::types::{
     AttemptProgress, ClaimRequest, RegRenewal, Registration, ResolveTarget, expires_at,
 };
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
-use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
 use tokio::sync::mpsc;

@@ -7,7 +7,7 @@ use ostrel_backend::types::{
     Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Next, NodeCounts, NodeInfo,
     Registration, Resolve, ResolveReason, ResolveTarget, SessionId,
 };
-use ostrel_proto::identifiers::{OpId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{OpId, RegId, Ts};
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};

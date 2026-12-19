@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::Delivery;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{CallId, NodeId, OpId, Ts};
+use ostrel_gateway_proto::ostrel::Delivery;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::dedup::{attached, concurrently, idempotent, in_flight, record};
 use super::events::await_event;

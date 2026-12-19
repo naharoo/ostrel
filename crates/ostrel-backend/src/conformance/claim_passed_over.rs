@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::identifiers::AttemptRef;
 
 use super::group_concurrency::{queued_unassigned, responder};
 use super::retrying::{ONE_MICROSECOND, create, register_responder};

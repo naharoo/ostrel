@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::SamplerLease;
 use ostrel_backend::{Backend, Clock};
-use ostrel_proto::identifiers::NodeId;
+use ostrel_gateway_proto::identifiers::NodeId;
 use tokio::sync::watch;
 
 use crate::armed_waits::{

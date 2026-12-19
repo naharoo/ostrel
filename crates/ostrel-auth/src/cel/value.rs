@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use cel::Value;
 use cel::objects::Key;
 use chrono::{DateTime, TimeDelta, Utc};
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 use prost_reflect::{DynamicMessage, MapKey, ReflectMessage, Value as FieldValue};
 
 use super::error::{EvaluationError, EvaluationFailure};

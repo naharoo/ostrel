@@ -13,7 +13,7 @@ use protox::file::{ChainFileResolver, File, FileResolver, GoogleFileResolver};
 
 use super::*;
 
-const OPTIONS_PROTO_SOURCE: &str = include_str!("../../../../proto/ostrel/options.proto");
+const OPTIONS_PROTO_SOURCE: &str = include_str!("../../proto/ostrel/options.proto");
 
 struct InlineSources(HashMap<String, String>);
 

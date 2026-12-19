@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_gateway_proto::identifiers::GroupName;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
 use ostrel_auth::client::Throttled;
 use ostrel_backend::types::{QueueGroup, StreamDirection};

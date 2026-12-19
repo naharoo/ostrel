@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Admission, NewCall, RateDecision, RateTerms};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, Ts};
 
 use crate::node_clock::NodeClock;
 use crate::quotas::applied::{AppliedQuota, local_quotas};

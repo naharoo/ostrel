@@ -2,10 +2,10 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use bytes::Bytes;
-use ostrel_proto::canonical_descriptor_set::ContentHash;
+use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
 use std::collections::BTreeSet;
 
-use ostrel_proto::identifiers::{ContractPackage, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId, Ts};
 
 /// The global contracts change sequence: 0 before the first change, advanced by one by every revision write
 /// and contract deletion.

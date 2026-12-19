@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, CallStatus, CancelRequest, GetCallRequest, cancel_request,
 };
 use tonic::Code;

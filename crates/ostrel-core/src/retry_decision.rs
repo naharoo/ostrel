@@ -3,10 +3,10 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::{Delivery, Jitter, RetryOn};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
-use ostrel_proto::ostrel::{Delivery, Jitter, RetryOn};
 
 use crate::node_clock::instant_after;
 

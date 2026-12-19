@@ -1,5 +1,5 @@
 use ostrel_backend::types::SamplerLease;
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{NodeId, Ts};
 
 /// The one sampler lease of the Backend: who holds it and until when.
 #[derive(Debug, Default)]

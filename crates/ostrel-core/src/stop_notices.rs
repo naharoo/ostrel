@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Channel, Event};
 use ostrel_backend::{Backend, BackendError, Clock};
-use ostrel_proto::identifiers::{AttemptRef, NodeId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, NodeId};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 

@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use ostrel_core::contract_diff::{BreakingEntry, RevisionDiff};
 use ostrel_core::contract_listing::RevisionNumber;
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_gateway_proto::identifiers::ContractPackage;
 use ostrel_registry::structural_diff::{ChangeKind, ElementKind, StructuralChange, StructuralDiff};
 use serde_json::json;
 

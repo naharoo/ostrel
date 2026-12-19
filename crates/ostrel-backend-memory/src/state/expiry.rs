@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::{ClaimId, Expired, ExpiryId, ExpiryKind, ExpirySubject};
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, Ts};
 
 /// The claimable expiry index, one ordered index per expiry kind.
 #[derive(Debug, Default)]

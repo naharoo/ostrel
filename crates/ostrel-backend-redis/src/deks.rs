@@ -1,6 +1,6 @@
 use ostrel_backend::types::{DekId, WrappedDek};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 use prost::Message as _;
 use redis::Value;
 

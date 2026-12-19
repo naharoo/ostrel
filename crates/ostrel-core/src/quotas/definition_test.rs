@@ -1,5 +1,5 @@
 use ostrel_config::{CelExpression, QuotaConfig, QuotaKind, QuotaMode};
-use ostrel_proto::ostrel::{Quota, quota};
+use ostrel_gateway_proto::ostrel::{Quota, quota};
 use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer, Sourced, builtin_policy};
 
 use super::*;

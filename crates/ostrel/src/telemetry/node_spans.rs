@@ -12,7 +12,7 @@ use ostrel_config::{ObservabilityConfig, SecretResolutionError, SecretSource};
 use ostrel_core::spans::{
     DroppedSpans, EndedSpans, PendingEnds, SampleRatio, SampleRatioError, SpanDetail, SpanSink,
 };
-use ostrel_proto::identifiers::NodeId;
+use ostrel_gateway_proto::identifiers::NodeId;
 
 use super::otlp::{OtlpSetupError, span_exporter};
 use super::span_export::{ExportLimits, Flushed, SpanExport, node_resource};

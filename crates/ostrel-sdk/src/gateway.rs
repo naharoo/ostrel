@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
-use ostrel_proto::ostrel::gateway::v1::InvokeClientFrame;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::InvokeClientFrame;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachHeader, CallHeader, CallStatus, CancelRequest, GetCallRequest, SessionClientFrame,
     SessionServerFrame,
 };

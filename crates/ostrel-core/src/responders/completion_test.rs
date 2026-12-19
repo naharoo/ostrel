@@ -9,9 +9,9 @@ use ostrel_backend::types::{
     ExpirySubject, NewCall, Registration, Resolve, ResolveReason, ResolveTarget, Target,
     Transition,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, RegId, Ts};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, RegId, Ts};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
@@ -26,8 +26,8 @@ use crate::test_support::{
     synced_revisions,
 };
 use ostrel_backend::types::CallState;
-use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
-use ostrel_proto::ostrel::{Delivery, Jitter, RetryOn};
+use ostrel_gateway_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
+use ostrel_gateway_proto::ostrel::{Delivery, Jitter, RetryOn};
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const OUT_OF_STOCK: &str = "acme.orders.v1.OutOfStock";
@@ -781,12 +781,12 @@ async fn a_backend_failure_no_repetition_fixes_does_not_ask_for_a_retry() {
 /// retries the outcomes of `retry_on`.
 fn retrying_call(max_attempts: u32, delivery: Delivery, retry_on: &[RetryOn]) -> NewCall {
     let mut call = new_call(max_attempts, 1024);
-    call.record.trace = Some(ostrel_proto::ostrel::gateway::v1::TraceContext {
+    call.record.trace = Some(ostrel_gateway_proto::ostrel::gateway::v1::TraceContext {
         traceparent: format!(
             "00-{}-00f067aa0ba902b7-01",
             crate::test_support::CALL_TRACE_ID
         ),
-        ..ostrel_proto::ostrel::gateway::v1::TraceContext::default()
+        ..ostrel_gateway_proto::ostrel::gateway::v1::TraceContext::default()
     });
     let policy = call
         .record
@@ -1790,7 +1790,7 @@ fn logging_payloads(log_payloads: bool) -> NewCall {
         .as_mut()
         .expect("the test call has a policy")
         .log_payloads = log_payloads;
-    call.record.trace = Some(ostrel_proto::ostrel::gateway::v1::TraceContext {
+    call.record.trace = Some(ostrel_gateway_proto::ostrel::gateway::v1::TraceContext {
         traceparent: CALLERS_TRACEPARENT.to_owned(),
         ..Default::default()
     });

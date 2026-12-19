@@ -1,6 +1,6 @@
 use std::fmt;
 
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, NodeId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId, NodeId};
 
 use super::opaque_id::ExpiryId;
 

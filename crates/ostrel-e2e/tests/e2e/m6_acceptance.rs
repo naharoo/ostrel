@@ -19,7 +19,7 @@ use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::OutcomeCode;
@@ -627,7 +627,7 @@ impl<'a> Trace<'a> {
         );
     }
 
-    fn assert_attributes(&self, call_id: ostrel_proto::identifiers::CallId) {
+    fn assert_attributes(&self, call_id: ostrel_gateway_proto::identifiers::CallId) {
         let Self {
             app,
             sdk_call,
@@ -869,8 +869,8 @@ async fn credentials_refused_on_every_surface(
         "not-a-token",
     )?;
     let refused = garbage
-        .get_call(ostrel_proto::ostrel::gateway::v1::GetCallRequest {
-            call_id: ostrel_proto::identifiers::CallId::generate().to_string(),
+        .get_call(ostrel_gateway_proto::ostrel::gateway::v1::GetCallRequest {
+            call_id: ostrel_gateway_proto::identifiers::CallId::generate().to_string(),
             ..Default::default()
         })
         .await;
@@ -923,8 +923,8 @@ async fn a_backend_error_counted(cluster: &Cluster) -> Result<(), Box<dyn std::e
     let read = bounded(
         "the read of a call failing while Redis cannot be reached",
         GRACE,
-        raw.get_call(ostrel_proto::ostrel::gateway::v1::GetCallRequest {
-            call_id: ostrel_proto::identifiers::CallId::generate().to_string(),
+        raw.get_call(ostrel_gateway_proto::ostrel::gateway::v1::GetCallRequest {
+            call_id: ostrel_gateway_proto::identifiers::CallId::generate().to_string(),
             ..Default::default()
         }),
     )
@@ -1294,7 +1294,7 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
         Answer, billing_registration, frame, grant_credits, heartbeat_acked, next_frame, open,
         order_result_frame, orders_registration, register, result_frame,
     };
-    use ostrel_proto::ostrel::gateway::v1::{
+    use ostrel_gateway_proto::ostrel::gateway::v1::{
         Deregister, session_client_frame, session_server_frame,
     };
 
@@ -1603,15 +1603,15 @@ async fn lose_the_primary_silently_and_fail_over_to(
 pub(crate) async fn read_call(
     cluster: &Cluster,
     node: usize,
-    call_id: ostrel_proto::identifiers::CallId,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
 ) -> Result<
-    Result<ostrel_proto::ostrel::gateway::v1::CallStatus, tonic::Status>,
+    Result<ostrel_gateway_proto::ostrel::gateway::v1::CallStatus, tonic::Status>,
     Box<dyn std::error::Error>,
 > {
     let read = cluster
         .raw_client(node)
         .await?
-        .get_call(ostrel_proto::ostrel::gateway::v1::GetCallRequest {
+        .get_call(ostrel_gateway_proto::ostrel::gateway::v1::GetCallRequest {
             call_id: call_id.to_string(),
             include_result: true,
             on_behalf_of: String::new(),
@@ -1630,7 +1630,7 @@ pub(crate) async fn read_call(
 /// node, since the nodes have one command connection each, and a node that needs more has not left the primary.
 pub(crate) async fn until_every_node_reads_the_replica(
     cluster: &Cluster,
-    call_id: ostrel_proto::identifiers::CallId,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
     within: Duration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for node in 0..cluster.nodes.len() {
@@ -1664,7 +1664,7 @@ pub(crate) async fn until_every_node_reads_the_replica(
 /// How the call `call_id` ends for a caller that attaches to it now.
 pub(crate) async fn attached_ending(
     client: &ostrel_sdk::Client,
-    call_id: ostrel_proto::identifiers::CallId,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
 ) -> Result<ostrel_sdk::Completion, Box<dyn std::error::Error>> {
     attached_ending_within(client, call_id, GRACE * 3).await
 }
@@ -1672,7 +1672,7 @@ pub(crate) async fn attached_ending(
 /// [`attached_ending`], waiting `within` for a call that goes on.
 pub(crate) async fn attached_ending_within(
     client: &ostrel_sdk::Client,
-    call_id: ostrel_proto::identifiers::CallId,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
     within: Duration,
 ) -> Result<ostrel_sdk::Completion, Box<dyn std::error::Error>> {
     match client.attach(call_id, None).await {
@@ -1986,7 +1986,7 @@ pub(crate) async fn probed(
     cluster: &Cluster,
     clients: &[ostrel_sdk::Client],
     node: usize,
-    call_id: ostrel_proto::identifiers::CallId,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
     probe: Probe,
     number: usize,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {

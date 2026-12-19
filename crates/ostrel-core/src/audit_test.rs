@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel_backend::ManualClock;
 use ostrel_backend::conformance::FaultyBackend;
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use super::*;
 use crate::test_backend::FakeBackend;

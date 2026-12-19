@@ -8,8 +8,8 @@ use ostrel_contract_fixtures::broadcast_contract::{Notices, pb};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number, receipt_number};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, CallStatus};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{CallState as WireState, CallStatus};
 use ostrel_sdk::{
     Attachment, BranchResult, BroadcastAttachment, Call, CallTimeout, Client, Collected,
     Completion, Executed, OutcomeCode,

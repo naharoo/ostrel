@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{ClaimId, Invocation, LocalClaim};
-use ostrel_proto::identifiers::{GroupName, NodeId, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, NodeId, OpId};
 
 use super::DispatchableCall;
 use crate::local_seats::{LocalSeats, ReservedSeat};

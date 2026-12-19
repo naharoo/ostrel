@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use ostrel_config::parse_duration;
 use ostrel_core::admission::authentication::bearer_of;
 use ostrel_core::admission::caller_options::CallOptions;
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
 
 const TIMEOUT: HeaderName = HeaderName::from_static("ostrel-timeout");
 const WAIT_FOR_RESPONDER: HeaderName = HeaderName::from_static("ostrel-wait-for-responder");

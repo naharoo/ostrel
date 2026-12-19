@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use super::contract::ContractOp;
 use super::{BreakingChange, BreakingChangeKind};

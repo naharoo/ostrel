@@ -15,8 +15,8 @@ use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::session_frames::invocation_in;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptRef, CallState as WireState, CancelRequest, Executed as WireExecuted,
     OutcomeCode as WireCode, Register, RejectReason as WireReason, Welcome, attempt_state,
     cancel_request, session_server_frame,

@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use super::*;
 use crate::breaking_changes::test_support::{contract, path};

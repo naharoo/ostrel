@@ -36,8 +36,8 @@ use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::registration_removal::RegistrationRemovals;
 use ostrel_core::stream_view::{StreamView, stream_view};
 use ostrel_core::trace_context::read_trace;
-use ostrel_proto::identifiers::{CallId, ContractPackage, NodeId, OpId, RegId};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, NodeId, OpId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, DeleteError, delete_contract};
 

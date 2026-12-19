@@ -32,9 +32,9 @@ use ostrel_backend::types::{
     RevisionNumber, SpanId, StreamDirection,
 };
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
-use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Identity, TraceContext};
-use ostrel_proto::ostrel::group_selection;
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Identity, TraceContext};
+use ostrel_gateway_proto::ostrel::group_selection;
 use ostrel_proto::ostrel::internal::v1::{
     CallMetadata, CallRecordInit, ForwardBlob, PolicySnapshot,
 };

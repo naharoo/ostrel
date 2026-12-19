@@ -7,7 +7,7 @@ use ostrel_backend::types::{
     ContractChange, ContractChanges, ContractDeletion, PutRevision, Retention, Revision,
     RevisionMeta, RevisionNumber, RevisionWrite, Seq,
 };
-use ostrel_proto::identifiers::{ContractPackage, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId, Ts};
 
 /// Contract revisions and the global contracts change sequence.
 #[derive(Debug)]

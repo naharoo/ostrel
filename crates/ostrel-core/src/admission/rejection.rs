@@ -8,10 +8,12 @@ use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
 use ostrel_auth::tenancy::TenantUnresolved;
 use ostrel_auth::token_issuers::IssuedTokenError;
-use ostrel_proto::detail_code::{FIELD_TOO_LARGE, PATTERN_UNSUPPORTED, USER_AUTH_NOT_ACCEPTED};
-use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::detail_code::{
+    FIELD_TOO_LARGE, PATTERN_UNSUPPORTED, USER_AUTH_NOT_ACCEPTED,
+};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, GroupNameError};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, QuotaLimit, RejectReason,
 };
 use ostrel_registry::op_policy::PolicyField;

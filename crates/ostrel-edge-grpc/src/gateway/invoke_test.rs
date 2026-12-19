@@ -8,8 +8,8 @@ use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{Attachment, CallRefused, Finished, Polled, Waiting};
 use ostrel_core::cancellation::CallRole;
 use ostrel_core::capabilities::StreamsCapability;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Credits, Detach, InvokeClientFrame, InvokeServerFrame, Item,
     OutcomeCode, RejectReason, TraceContext, invoke_client_frame, invoke_server_frame::Frame,
 };
@@ -496,8 +496,11 @@ async fn an_admitted_call_is_accepted_and_then_final() {
     assert!(invoke.ended().await, "the rpc completes OK after its final");
 }
 
-fn branch_of(group: &str, payload: &[u8]) -> ostrel_proto::ostrel::gateway::v1::BranchResult {
-    ostrel_proto::ostrel::gateway::v1::BranchResult {
+fn branch_of(
+    group: &str,
+    payload: &[u8],
+) -> ostrel_gateway_proto::ostrel::gateway::v1::BranchResult {
+    ostrel_gateway_proto::ostrel::gateway::v1::BranchResult {
         group: group.to_owned(),
         outcome: Some(ok_outcome()),
         payload: payload.to_vec(),
@@ -977,7 +980,7 @@ async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its
     );
 }
 
-fn accepted_of(frame: InvokeServerFrame) -> ostrel_proto::ostrel::gateway::v1::Accepted {
+fn accepted_of(frame: InvokeServerFrame) -> ostrel_gateway_proto::ostrel::gateway::v1::Accepted {
     match frame.frame {
         Some(Frame::Accepted(accepted)) => accepted,
         other => panic!("expected an accepted frame, got {other:?}"),
@@ -1063,7 +1066,7 @@ async fn a_caller_that_joined_a_call_is_sent_an_accepted_with_every_value_of_tha
 
     assert_eq!(
         accepted_of(duplicate.next_frame().await),
-        ostrel_proto::ostrel::gateway::v1::Accepted {
+        ostrel_gateway_proto::ostrel::gateway::v1::Accepted {
             call_id: call_id.to_string(),
             attached: true,
             deprecated: true,
@@ -1093,12 +1096,13 @@ async fn a_caller_that_joined_a_call_is_sent_an_accepted_with_every_value_of_tha
 
 fn reported(percent: u32, message: &str) -> ostrel_core::attachments::Reported {
     ostrel_core::attachments::Reported {
-        report: ostrel_proto::ostrel::gateway::v1::Progress {
+        report: ostrel_gateway_proto::ostrel::gateway::v1::Progress {
             percent: Some(percent),
             message: message.to_owned(),
             at: None,
         },
-        read_at: ostrel_proto::identifiers::Ts::try_from(10_000_000_i64).expect("an instant"),
+        read_at: ostrel_gateway_proto::identifiers::Ts::try_from(10_000_000_i64)
+            .expect("an instant"),
     }
 }
 
@@ -1310,10 +1314,12 @@ async fn user_attach_to(
     node: &FakeNode,
     call_id: CallId,
 ) -> (
-    FrameSink<ostrel_proto::ostrel::gateway::v1::AttachClientFrame>,
+    FrameSink<ostrel_gateway_proto::ostrel::gateway::v1::AttachClientFrame>,
     Result<FrameStream<InvokeServerFrame>, Status>,
 ) {
-    use ostrel_proto::ostrel::gateway::v1::{AttachClientFrame, AttachHeader, attach_client_frame};
+    use ostrel_gateway_proto::ostrel::gateway::v1::{
+        AttachClientFrame, AttachHeader, attach_client_frame,
+    };
     let (client, frames) = frame_channel::<AttachClientFrame>();
     client
         .send(AttachClientFrame {

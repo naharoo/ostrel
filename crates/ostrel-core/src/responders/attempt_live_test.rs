@@ -3,8 +3,8 @@ use std::sync::Arc;
 use ostrel_backend::ManualClock;
 use ostrel_backend::types::Next;
 use ostrel_backend::types::{Resolve, ResolveReason, ResolveTarget};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use super::*;
 use crate::responders::mod_test::{Running, fixture_reading, running_on};

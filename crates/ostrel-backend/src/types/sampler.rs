@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ostrel_proto::identifiers::{GroupName, NodeId, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, NodeId, OpId};
 
 use super::notifications::QueueGroup;
 

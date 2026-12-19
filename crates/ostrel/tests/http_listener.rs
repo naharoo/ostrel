@@ -10,7 +10,7 @@ use ostrel::dev::settings::DevSettings;
 use ostrel::node::StartupAbort;
 use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
 use ostrel_backend::ManualClock;
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 use tokio::sync::oneshot;
 
 type Done = Result<(), Box<dyn Error>>;

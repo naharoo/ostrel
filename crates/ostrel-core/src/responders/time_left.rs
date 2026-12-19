@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 /// What an attempt has left at `now`: the earlier of the call's deadline and the attempt's own, less `now`,
 /// and nothing once that instant has come.

@@ -16,8 +16,8 @@ use prost::Message as _;
 use ostrel_backend::types::{
     AttemptMove, CallRecord, DispatchedAttempt, Made, Moved, UnclaimedEnd,
 };
-use ostrel_proto::identifiers::{Branch, CallId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{Branch, CallId, OpId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 
 use super::pending::{InFlight, PendingEnds};
 use super::{

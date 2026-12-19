@@ -11,8 +11,8 @@ use crate::{
 const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17
     + 286
     + 2048
-    + ostrel_proto::frame_bounds::BOUNDED_FIELDS_BYTES
-    + ostrel_proto::frame_bounds::INVOCATION_FIXED_FIELDS_BYTES
+    + ostrel_gateway_proto::frame_bounds::BOUNDED_FIELDS_BYTES
+    + ostrel_gateway_proto::frame_bounds::INVOCATION_FIXED_FIELDS_BYTES
     + 8 * 1024
     + 32 * METADATA_ENTRY_FRAMING_BYTES;
 

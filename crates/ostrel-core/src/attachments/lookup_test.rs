@@ -6,9 +6,9 @@ use ostrel_backend::types::{
     BranchRecord, CallRecord, CallState, CancelMark, DecidedOutcome, DispatchedAttempt, SpanId,
     StoredResult, TtlError,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId, Ts};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, OpId, Ts};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, Executed, Outcome, OutcomeCode, Progress, RejectReason,
 };
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};

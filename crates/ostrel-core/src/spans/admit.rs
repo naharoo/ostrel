@@ -4,8 +4,10 @@
 use std::sync::Arc;
 
 use ostrel_backend::types::{CallRecord, SpanId};
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode, TraceContext};
+use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    ExchangePattern, Outcome, OutcomeCode, TraceContext,
+};
 
 use super::{
     ClientName, FinishedSpan, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanSink,

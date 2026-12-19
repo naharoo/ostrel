@@ -3,11 +3,11 @@ use std::num::NonZeroU32;
 use ostrel_backend::types::AuditFilter;
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use super::*;
 use crate::node::node_started::node_started;
-use ostrel_proto::identifiers::NodeId;
+use ostrel_gateway_proto::identifiers::NodeId;
 
 const MINIMAL: &str = "cluster:\n  name: test\nbackend:\n  kind: memory\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n";
 
@@ -59,7 +59,7 @@ async fn a_node_that_does_not_store_in_the_backend_appends_nothing() {
 async fn the_log_of_a_node_reads_the_trace_of_the_call_a_late_record_is_about() {
     use ostrel_backend::types::NewCall;
     use ostrel_core::audit::{AuditAction, AuditActor, AuditEntry, AuditOutcome, AuditStorage};
-    use ostrel_proto::identifiers::{CallId, OpId};
+    use ostrel_gateway_proto::identifiers::{CallId, OpId};
     use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
     let config = ClusterConfig::from_yaml(MINIMAL).expect("the test config parses");
@@ -90,18 +90,19 @@ async fn the_log_of_a_node_reads_the_trace_of_the_call_a_late_record_is_about() 
                     "sha256:0000000000000000000000000000000000000000000000000000000000000001"
                         .to_owned(),
                 exchange_pattern:
-                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse.into(),
+                    ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse
+                        .into(),
                 tenant: "tenant-a".to_owned(),
                 scope: "client-a".to_owned(),
                 client_id: "client-a".to_owned(),
                 policy: Some(PolicySnapshot {
-                    dispatch: ostrel_proto::ostrel::Dispatch::Unicast.into(),
-                    delivery: ostrel_proto::ostrel::Delivery::AtMostOnce.into(),
+                    dispatch: ostrel_gateway_proto::ostrel::Dispatch::Unicast.into(),
+                    delivery: ostrel_gateway_proto::ostrel::Delivery::AtMostOnce.into(),
                     timeout_ms: 60_000,
                     result_retention_ms: 86_400_000,
                     ..PolicySnapshot::default()
                 }),
-                trace: Some(ostrel_proto::ostrel::gateway::v1::TraceContext {
+                trace: Some(ostrel_gateway_proto::ostrel::gateway::v1::TraceContext {
                     traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
                         .to_owned(),
                     ..Default::default()

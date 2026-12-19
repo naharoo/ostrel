@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ostrel_backend::conformance::{FaultyBackend, InjectedFault};
 use ostrel_backend::{BackendError, Clock, ManualClock};
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use super::*;
 use crate::test_backend::{FakeBackend, FakeCall};

@@ -312,7 +312,7 @@ fn a_dev_start_refuses_a_bind_that_is_not_loopback_whoever_set_it() {
 fn an_embedded_start_refuses_a_bind_that_is_not_loopback_whoever_set_it() {
     let settings = reachable_from_the_network();
     let (embedding, _bound) = Embedding::on(Arc::new(ostrel_backend::ManualClock::new(
-        ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+        ostrel_gateway_proto::identifiers::Ts::UNIX_EPOCH,
     )));
 
     let aborted = Start::Embedded {
@@ -338,7 +338,7 @@ fn an_embedded_start_refuses_a_control_bind_that_is_not_the_one_it_was_exposed_o
         DevSettings::built_in().with_control_bind("10.0.0.1:7003".parse().expect("an address"));
     settings.config.control.bind = "10.0.0.9:7003".parse().expect("an address");
     let (embedding, _bound) = Embedding::on(Arc::new(ostrel_backend::ManualClock::new(
-        ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+        ostrel_gateway_proto::identifiers::Ts::UNIX_EPOCH,
     )));
 
     let aborted = Start::Embedded {
@@ -363,7 +363,7 @@ fn an_embedded_start_accepts_a_control_bind_that_it_was_exposed_on() {
         .with_control_bind("10.0.0.1:7003".parse().expect("an address"))
         .on_free_ports();
     let (embedding, _bound) = Embedding::on(Arc::new(ostrel_backend::ManualClock::new(
-        ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+        ostrel_gateway_proto::identifiers::Ts::UNIX_EPOCH,
     )));
 
     let checked = Start::Embedded {
@@ -398,7 +398,7 @@ fn embedded_on(
 
 fn manual_clock() -> Arc<ostrel_backend::ManualClock> {
     Arc::new(ostrel_backend::ManualClock::new(
-        ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+        ostrel_gateway_proto::identifiers::Ts::UNIX_EPOCH,
     ))
 }
 
@@ -424,7 +424,7 @@ fn an_embedded_start_reads_the_clock_of_its_embedding_and_not_the_system_s() {
 
     assert_eq!(
         start.local_clock().now(),
-        ostrel_proto::identifiers::Ts::try_from(90_000_000_i64).expect("an instant")
+        ostrel_gateway_proto::identifiers::Ts::try_from(90_000_000_i64).expect("an instant")
     );
 }
 
@@ -442,7 +442,7 @@ fn a_serve_start_and_a_dev_start_read_the_system_clock() {
     .local_clock()
     .now();
 
-    let epoch = ostrel_proto::identifiers::Ts::UNIX_EPOCH;
+    let epoch = ostrel_gateway_proto::identifiers::Ts::UNIX_EPOCH;
     assert!(serving > epoch && developing > epoch);
 }
 

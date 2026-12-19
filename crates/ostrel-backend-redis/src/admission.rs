@@ -5,9 +5,9 @@ use ostrel_backend::types::{
     sampled_trace_id,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use redis::Value;
 
 use crate::dedup::{DedupClaim, DedupWindow, hash, record_state};

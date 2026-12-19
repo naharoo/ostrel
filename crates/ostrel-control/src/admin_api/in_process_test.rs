@@ -7,7 +7,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
 use ostrel_auth::cel::Attributes;
 use ostrel_auth::control::{ControlPrincipal, ControlRole};
-use ostrel_proto::identifiers::RegId;
+use ostrel_gateway_proto::identifiers::RegId;
 use tower::ServiceExt;
 
 use super::test_support::{

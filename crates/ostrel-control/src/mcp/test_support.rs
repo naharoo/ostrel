@@ -31,7 +31,11 @@ pub(crate) fn app(setup: &Setup, reads: AdminReads, writes: AdminWrites) -> Rout
         auth: std::sync::Arc::new(control_auth()),
         now: std::sync::Arc::new(now),
         audit: std::sync::Arc::new(ostrel_core::audit::AuditLog::log_only(std::sync::Arc::new(
-            || Some(ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000).unwrap()),
+            || {
+                Some(
+                    ostrel_gateway_proto::identifiers::Ts::try_from(1_800_000_000_000_000).unwrap(),
+                )
+            },
         ))),
         failures: ostrel_core::auth_failures::AuthFailures::default(),
         source: source(1_000, &setup.networks),

@@ -3,8 +3,10 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, Ts};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, Ts,
+};
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::dedup::concurrently;
 use super::events::{await_event, next_event};
@@ -27,7 +29,7 @@ use crate::{Backend, BackendError};
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 const ANOTHER_GRACE: Duration = Duration::from_secs(5);
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> ostrel_gateway_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 
@@ -436,7 +438,7 @@ pub async fn f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a
 async fn refused_for_an_unassigned_invocation_and_announced_to_none<B: Backend>(
     backend: &FaultyBackend<B>,
     new_expiry: Ts,
-    marker_op: ostrel_proto::identifiers::OpId,
+    marker_op: ostrel_gateway_proto::identifiers::OpId,
     events: &mut EventStream,
 ) -> Result<(), ConformanceError> {
     let unassigned = new_call(&create(), conformance_start());

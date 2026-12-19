@@ -5,9 +5,9 @@
 use bytes::Bytes;
 use ostrel_backend::types::{AppErrorBlob, AttemptResult, CallRecord, CallStatus};
 use ostrel_crypto::Purpose;
-use ostrel_proto::detail_code::INVALID_RESPONSE;
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::{AppError, BranchResult, Outcome, OutcomeCode};
+use ostrel_gateway_proto::detail_code::INVALID_RESPONSE;
+use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, BranchResult, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 

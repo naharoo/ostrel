@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ostrel_proto::identifiers::Ts;
+use ostrel_gateway_proto::identifiers::Ts;
 
 use super::{BackendFactory, ConformanceError, Faults, FaultyBackend};
 use crate::{Backend, ManualClock};
