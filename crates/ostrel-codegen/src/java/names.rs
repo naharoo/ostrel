@@ -96,6 +96,11 @@ pub(super) fn type_name(proto_name: &str) -> String {
     proto_name.to_upper_camel_case()
 }
 
+/// The name protoc-java gives a field in its accessors: `get<Name>` and `has<Name>`.
+pub(super) fn accessor_name(proto_name: &str) -> String {
+    type_name(proto_name)
+}
+
 /// The name of a method of a stub.
 pub(super) fn method_name(proto_name: &str) -> String {
     proto_name.to_lower_camel_case()

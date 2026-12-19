@@ -676,7 +676,7 @@ fn empty_key(key: &KeyField) -> Option<String> {
     let mut terms: Vec<String> = Vec::new();
     let mut holder = "request".to_owned();
     for message in key.messages() {
-        let accessor = names::type_name(message);
+        let accessor = names::accessor_name(message);
         terms.push(format!("!{holder}.has{accessor}()"));
         holder = format!("{holder}.get{accessor}()");
     }
@@ -687,7 +687,7 @@ fn empty_key(key: &KeyField) -> Option<String> {
 }
 
 fn empty_leaf(holder: &str, leaf: &KeyFieldLeaf) -> Option<String> {
-    let accessor = names::type_name(leaf.name());
+    let accessor = names::accessor_name(leaf.name());
     match (leaf.kind(), leaf.has_explicit_presence()) {
         (ScalarKind::Text | ScalarKind::Bytes, _) => {
             Some(format!("{holder}.get{accessor}().isEmpty()"))

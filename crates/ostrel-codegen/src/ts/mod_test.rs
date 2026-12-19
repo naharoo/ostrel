@@ -352,6 +352,21 @@ service Orders {
 }
 
 #[test]
+fn a_key_field_is_read_through_the_property_protobuf_es_writes_for_it() {
+    for (field, emptiness) in [
+        ("orderID", "request.orderID === \"\""),
+        ("constructor", "request.constructor$ === \"\""),
+        ("foo_2bar", "request.foo2bar === \"\""),
+    ] {
+        let stub = stub_of(&format!(
+            "message M {{ string {field} = 1; }}\nservice Orders {{\n  rpc Create(M) returns (M) {{\n    option (ostrel.op) = {{ idempotency: {{key_field: \"{field}\"}} }};\n  }}\n}}\n"
+        ));
+
+        assert_declares(&stub, &format!("isEmpty: (request: pb0.M) => {emptiness},"));
+    }
+}
+
+#[test]
 fn a_key_field_of_an_op_that_is_not_delivered_at_least_once_is_checked_and_marks_nothing() {
     let stub = stub_of(
         r#"

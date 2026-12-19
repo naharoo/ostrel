@@ -355,6 +355,45 @@ service Orders {
 }
 
 #[test]
+fn a_key_field_is_read_through_the_accessor_protoc_java_writes_for_it() {
+    for (field, emptiness) in [
+        ("orderID", "request.getOrderID().isEmpty()"),
+        ("v2key", "request.getV2Key().isEmpty()"),
+        ("class", "request.getClass_().isEmpty()"),
+        ("serialized_size", "request.getSerializedSize_().isEmpty()"),
+    ] {
+        let stub = stub_of(&format!(
+            "message M {{ string {field} = 1; }}\nservice Orders {{\n  rpc Create(M) returns (M) {{\n    option (ostrel.op) = {{ idempotency: {{key_field: \"{field}\"}} }};\n  }}\n}}\n"
+        ));
+
+        assert_declares(
+            &stub,
+            &format!(".keyField(\"{field}\", request -> {emptiness});"),
+        );
+    }
+}
+
+#[test]
+fn a_key_field_inside_messages_is_read_through_the_accessors_protoc_java_writes_for_each() {
+    let stub = stub_of(
+        r#"
+message Line { string skuID = 1; }
+message M { Line orderLine = 1; }
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: {key_field: "orderLine.skuID"} };
+  }
+}
+"#,
+    );
+
+    assert_declares(
+        &stub,
+        "request -> !request.hasOrderLine() || request.getOrderLine().getSkuID().isEmpty()",
+    );
+}
+
+#[test]
 fn a_key_field_of_an_op_that_is_not_delivered_at_least_once_is_checked_and_marks_nothing() {
     let stub = stub_of(
         r#"
