@@ -18,7 +18,7 @@ ostrel/
 ├── .dockerignore               # [SD] what the image build leaves out of its context
 ├── crates/
 │   ├── ostrel/                 # the binary: clap subcommands; the composition root (only place wiring concrete adapters)
-│   ├── ostrel-gateway-proto/   # [SD] ostrel/options.proto, ostrel/gateway/v1/*.proto, generated Rust; descriptor canonicalisation and
+│   ├── ostrel-gateway-proto/   # [SD] created when the split of ostrel-proto lands in M9 (until then these live in ostrel-proto): ostrel/options.proto, ostrel/gateway/v1/*.proto, generated Rust; descriptor canonicalisation and
 │   │                           # content hash (§9.2), shared by registry, SDK and codegen; published, packages its protos inside itself
 │   ├── ostrel-proto/           # [SD] ostrel/internal/v1 records stored in the Backend, generated Rust (not published, not public API)
 │   ├── ostrel-config/          # cluster config schema, YAML loading, structural validation (§7)
@@ -49,7 +49,7 @@ ostrel/
 │   ├── java/                   # Gradle project: io.github.naharoo:ostrel-sdk (runtime), io.github.naharoo:ostrel-testkit (Java packages io.github.naharoo.ostrel.*)
 │   ├── ts/                     # npm workspace: @naharoo/ostrel-sdk, @naharoo/ostrel-testkit
 │   └── python/                 # pyproject: ostrel (runtime; the test kit is the `testkit` extra)
-├── proto/ostrel/               # canonical .proto sources (the gateway and options files are packaged inside ostrel-gateway-proto)
+├── proto/ostrel/               # canonical .proto sources (once the split of ostrel-proto lands in M9, the gateway and options files are packaged inside ostrel-gateway-proto)
 ├── proto/examples/             # [SD] the example contracts every language's fixtures and goldens use
 ├── deploy/examples/            # example Kubernetes manifests (§6.1)
 ├── examples/                   # end-to-end demo scripts per milestone (§31)
