@@ -17,7 +17,7 @@ use ostrel_sdk::backoff::ReconnectBackoff;
 use ostrel_sdk::identifiers::{CallId, GroupName, OpId};
 use ostrel_sdk::{
     Attachment, BranchResult, BroadcastAttachment, Call, CallHandle, CallSnapshot, CallTimeout,
-    CancelReason, Client, Collected, Completion, Config, Credentials, Endpoint, Failure,
+    CancelError, CancelReason, Client, Collected, Completion, Config, Credentials, Endpoint, Failure,
     ItemSender, ItemStream, MetadataName, ResponseWait, StatusRead, StreamEnded, UserToken,
 };
 use ostrel_sdk::{
@@ -652,7 +652,10 @@ impl Driver {
                     .cancel_because(command.get("reason").and_then(Value::as_str).unwrap_or(""))
                     .await;
                 self.handles.lock().await.insert(name.to_owned(), handle);
-                let snapshot = cancelled.map_err(|error| failure("cancel", error))?;
+                let snapshot = cancelled.map_err(|error| match error {
+                    CancelError::InvalidReason(refused) => failure("argument", refused),
+                    other => failure("rpc", other),
+                })?;
                 Ok(json!({"snapshot": describe_snapshot(&snapshot)}))
             }
             "detach" => {
