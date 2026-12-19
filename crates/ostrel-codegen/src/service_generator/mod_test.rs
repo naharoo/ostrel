@@ -6,7 +6,6 @@ use prost_types::{FileDescriptorSet, ServiceOptions};
 
 use super::*;
 use crate::contract::Contract;
-use crate::parameters::MessagesPath;
 use crate::request::Request;
 use crate::rust;
 use crate::test_support::{ORDERS_FILE, ORDERS_HEADER, descriptor_set_of, orders_descriptor_set};
@@ -38,15 +37,35 @@ fn appended(generator: &mut StubServiceGenerator, package: &str, buf: &str) -> S
     buf
 }
 
+/// What the plugin writes for the contract, with its `include!` of the descriptor set's file replaced by
+/// that file's declaration: the stub a build script appends to the module of the package.
 fn expected_stub(messages: &str) -> String {
     let request = Request::of(
         vec![ORDERS_FILE.to_owned()],
-        String::new(),
+        format!("lang=rust,rust_messages_path={messages}"),
         &orders_descriptor_set(ORDERS),
     );
     let contract = Contract::of_request(&request).expect("the contract reads");
-    let messages: MessagesPath = messages.parse().expect("a messages path");
-    rust::generate_inline(&contract, &messages).expect("the contract generates")
+    let parameters = format!("lang=rust,rust_messages_path={messages}")
+        .parse()
+        .expect("the parameters parse");
+    let files = rust::generate(&contract, &parameters).expect("the contract generates");
+    let [stub, descriptor] = files.as_slice() else {
+        panic!("the plugin writes a stub and a descriptor file");
+    };
+    let declaration: Vec<&str> = descriptor.content().lines().skip(3).collect();
+    let mut lines: Vec<String> = Vec::new();
+    for line in stub.content().lines() {
+        if line.starts_with("// Include it in a module of its own") {
+            continue;
+        }
+        if line.starts_with("include!(") {
+            lines.extend(declaration.iter().map(|line| (*line).to_owned()));
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    lines.join("\n") + "\n"
 }
 
 #[test]
