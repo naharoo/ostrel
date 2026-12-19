@@ -42,7 +42,8 @@ use tokio::sync::mpsc;
 
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
 pub use self::credits::{
-    ClaimRefused, GivenUpClaim, Granted, PendingClaim, SessionRegistrations, UnknownRegistration,
+    ClaimRefused, GivenUpClaim, Granted, LocalBooking, PendingClaim, SessionRegistrations,
+    UnknownRegistration,
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_stream::{InvocationStream, StreamUnreadable, place_of};

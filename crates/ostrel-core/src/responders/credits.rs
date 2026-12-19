@@ -80,6 +80,19 @@ struct UnansweredClaim {
     first_tried: Duration,
 }
 
+/// How the Session booked an invocation a seat took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum LocalBooking {
+    /// A credit of the registration paid for it, and it counts as in flight.
+    Booked,
+    /// The registration is no longer held: the Session holds the attempt as a re-homed one.
+    Rehomed,
+    /// The registration was taken again under the same id and has no free credit for it: it is not delivered,
+    /// and its lease ends the attempt.
+    Uncredited,
+}
+
 /// A claim the node stopped repeating because the Backend can no longer replay it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GivenUpClaim {
@@ -530,19 +543,30 @@ impl SessionRegistrations {
     }
 
     /// Books an invocation the node claimed for the registration in one step with its dispatch, and handed to the
-    /// Session through a seat: it spent the credit its seat took and counts as in flight, as the answer of a claim
-    /// does, but no claim of the registration was made, so the claims' numbering and a claim whose answer is
+    /// Session through a seat that spent a credit of `spent_from`: it counts as in flight, as the answer of a
+    /// claim does, but no claim of the registration was made, so the claims' numbering and a claim whose answer is
     /// unknown are left as they are. An attempt for a registration the Session gave up or never held stays with
-    /// the Session as a re-homed one, so that its heartbeat keeps the lease.
-    pub fn delivered_locally(&mut self, reg_id: &RegId, attempt: AttemptRef) {
-        match self.held.get_mut(reg_id) {
-            Some(held) if !held.released => {
-                held.credits.seated_invocation_booked();
-                held.in_flight.push(attempt);
-                held.publish_credit();
-            }
-            Some(_) | None => self.rebind(&attempt),
+    /// the Session as a re-homed one, so that its heartbeat keeps the lease. A registration given up and taken
+    /// again under the same id since has a ledger of its own, whose credits the responder granted the new
+    /// registration: the invocation spends one of them, and is not delivered where none is free.
+    pub fn delivered_locally(
+        &mut self,
+        reg_id: &RegId,
+        attempt: AttemptRef,
+        spent_from: &Arc<UnpromisedCredits>,
+    ) -> LocalBooking {
+        let Some(held) = self.held.get_mut(reg_id).filter(|held| !held.released) else {
+            self.rebind(&attempt);
+            return LocalBooking::Rehomed;
+        };
+        if Arc::ptr_eq(&held.credits, spent_from) {
+            held.credits.seated_invocation_booked();
+        } else if !held.credits.spend_one() {
+            return LocalBooking::Uncredited;
         }
+        held.in_flight.push(attempt);
+        held.publish_credit();
+        LocalBooking::Booked
     }
 
     /// Whether the Session claimed or was re-homed the attempt and has not seen it end.

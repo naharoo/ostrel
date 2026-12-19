@@ -563,6 +563,7 @@ fn fill_the_channel(seat: &Seated) -> CallId {
         .try_send(LocalDelivery {
             reg_id: seat.reg_id,
             invocation: an_invocation_of(held),
+            spent_from: UnpromisedCredits::granted(0),
         })
         .expect("the channel has room for one");
     held

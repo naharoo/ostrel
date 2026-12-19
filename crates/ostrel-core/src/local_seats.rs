@@ -92,6 +92,16 @@ impl UnpromisedCredits {
         state.stopped = true;
     }
 
+    /// Spends a credit no claim asked for on an invocation another ledger's seat took. Whether there was one.
+    pub fn spend_one(&self) -> bool {
+        let mut state = self.state();
+        if state.unpromised == 0 {
+            return false;
+        }
+        state.unpromised -= 1;
+        true
+    }
+
     /// The Session booked an invocation a seat took a credit for.
     pub fn seated_invocation_booked(&self) {
         let mut state = self.state();
@@ -139,10 +149,21 @@ impl UnpromisedCredits {
 
 /// An invocation the node claimed for a registration of one of its Sessions, which the Session delivers to its
 /// Responder.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct LocalDelivery {
     pub reg_id: RegId,
     pub invocation: Invocation,
+    /// The ledger whose credit the seat spent on it, which is the registration's only while the Session still
+    /// holds the registration it was reserved from: one given up and taken again under the same id has another.
+    pub spent_from: Arc<UnpromisedCredits>,
+}
+
+impl PartialEq for LocalDelivery {
+    fn eq(&self, other: &Self) -> bool {
+        self.reg_id == other.reg_id
+            && self.invocation == other.invocation
+            && Arc::ptr_eq(&self.spent_from, &other.spent_from)
+    }
 }
 
 /// The seat dispatch chose, with the room it holds in the seat's channel for the invocation to be claimed and
@@ -203,8 +224,13 @@ impl ReservedSeat {
             credit,
             ..
         } = self;
+        let spent_from = Arc::clone(&credit.credits);
         credit.spend();
-        let deliveries = slot.send(LocalDelivery { reg_id, invocation });
+        let deliveries = slot.send(LocalDelivery {
+            reg_id,
+            invocation,
+            spent_from,
+        });
         if deliveries.is_closed() {
             return Err(SeatClosed);
         }

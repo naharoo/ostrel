@@ -47,6 +47,18 @@ fn seat_takes_a_credit(held: &SessionRegistrations, reg_id: &RegId) -> bool {
         .take_for_seat()
 }
 
+/// Books an invocation the registration's own seat took.
+fn delivered_through_its_seat(
+    held: &mut SessionRegistrations,
+    reg_id: &RegId,
+    attempt: AttemptRef,
+) -> LocalBooking {
+    let spent_from = held
+        .seat_credits(reg_id)
+        .expect("the Session holds the registration");
+    held.delivered_locally(reg_id, attempt, &spent_from)
+}
+
 fn claimable(held: &SessionRegistrations, reg_id: &RegId) -> u32 {
     held.claimable(reg_id)
         .expect("the Session holds the registration")
@@ -184,7 +196,10 @@ fn an_attempt_delivered_locally_spends_the_credit_its_seat_took_and_counts_as_in
     let running = attempt();
     assert!(seat_takes_a_credit(&held, &reg_id));
 
-    held.delivered_locally(&reg_id, running.clone());
+    assert_eq!(
+        delivered_through_its_seat(&mut held, &reg_id, running.clone()),
+        LocalBooking::Booked
+    );
 
     assert_eq!(claimable(&held, &reg_id), 2);
     assert!(held.holds_attempt(&running));
@@ -214,7 +229,10 @@ fn an_attempt_delivered_locally_is_no_claim_so_the_claims_numbering_stays() {
         .claim_id(&session(), &reg_id)
         .expect("the Session holds it");
 
-    held.delivered_locally(&reg_id, attempt());
+    assert_eq!(
+        delivered_through_its_seat(&mut held, &reg_id, attempt()),
+        LocalBooking::Booked
+    );
 
     assert_eq!(
         held.claim_id(&session(), &reg_id)
@@ -236,7 +254,10 @@ fn an_attempt_delivered_locally_leaves_the_claim_whose_answer_is_unknown_to_be_r
     )
     .expect("the Session holds it");
 
-    held.delivered_locally(&reg_id, attempt());
+    assert_eq!(
+        delivered_through_its_seat(&mut held, &reg_id, attempt()),
+        LocalBooking::Booked
+    );
 
     assert_eq!(held.unanswered_claims(), vec![reg_id]);
 }
@@ -246,7 +267,10 @@ fn an_attempt_delivered_locally_with_no_credit_left_spends_none_and_still_counts
     let (mut held, reg_id) = holding(4);
     let running = attempt();
 
-    held.delivered_locally(&reg_id, running.clone());
+    assert_eq!(
+        delivered_through_its_seat(&mut held, &reg_id, running.clone()),
+        LocalBooking::Booked
+    );
 
     assert_eq!(claimable(&held, &reg_id), 0);
     assert!(held.holds_attempt(&running));
@@ -256,10 +280,14 @@ fn an_attempt_delivered_locally_with_no_credit_left_spends_none_and_still_counts
 fn an_attempt_delivered_locally_to_a_registration_the_session_gave_up_stays_with_the_session() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 4).expect("the Session holds it");
+    let spent_from = held.seat_credits(&reg_id).expect("the Session holds it");
     held.release(&reg_id).expect("the Session holds it");
     let running = attempt();
 
-    held.delivered_locally(&reg_id, running.clone());
+    assert_eq!(
+        held.delivered_locally(&reg_id, running.clone(), &spent_from),
+        LocalBooking::Rehomed
+    );
 
     assert!(
         held.holds_attempt(&running),
@@ -274,7 +302,14 @@ fn an_attempt_delivered_locally_to_a_registration_the_session_never_held_stays_w
     let mut held = SessionRegistrations::default();
     let running = attempt();
 
-    held.delivered_locally(&RegId::generate(), running.clone());
+    assert_eq!(
+        held.delivered_locally(
+            &RegId::generate(),
+            running.clone(),
+            &UnpromisedCredits::granted(0)
+        ),
+        LocalBooking::Rehomed
+    );
 
     assert!(held.holds_attempt(&running));
 }
@@ -1460,7 +1495,10 @@ fn a_seats_credit_counts_against_the_capacity_until_its_invocation_is_booked() {
         }),
         "the invocation on its way and the credit left fill the capacity"
     );
-    held.delivered_locally(&reg_id, attempt());
+    assert_eq!(
+        delivered_through_its_seat(&mut held, &reg_id, attempt()),
+        LocalBooking::Booked
+    );
     assert_eq!(
         held.grant_more(&reg_id, 1),
         Ok(Granted {
@@ -1512,4 +1550,71 @@ fn a_registration_taken_again_after_its_release_gives_its_seat_fresh_credits() {
         .expect("the Session holds it again");
 
     assert!(seat_takes_a_credit(&held, &reg_id));
+}
+
+/// A registration given up and taken again under the same id, whose old seat had taken a credit for an invocation
+/// still on its way: the ledger the invocation was paid from, and the Session holding the new registration with
+/// `granted` credits.
+fn taken_again_with(granted: u32) -> (SessionRegistrations, RegId, Arc<UnpromisedCredits>) {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 1).expect("the Session holds it");
+    assert!(seat_takes_a_credit(&held, &reg_id));
+    let spent_from = held.seat_credits(&reg_id).expect("the Session holds it");
+    held.release(&reg_id).expect("the Session holds it");
+    held.hold(reg_id, capacity(4));
+    if granted > 0 {
+        held.grant_more(&reg_id, granted)
+            .expect("the Session holds it again");
+    }
+    (held, reg_id, spent_from)
+}
+
+#[test]
+fn an_invocation_paid_from_the_ledger_of_a_registration_taken_again_spends_a_credit_of_the_new_one()
+{
+    let (mut held, reg_id, spent_from) = taken_again_with(2);
+    let running = attempt();
+
+    assert_eq!(
+        held.delivered_locally(&reg_id, running.clone(), &spent_from),
+        LocalBooking::Booked
+    );
+
+    assert_eq!(claimable(&held, &reg_id), 1);
+    assert!(held.holds_attempt(&running));
+    assert_eq!(
+        held.grant_more(&reg_id, 3),
+        Ok(Granted {
+            credits: 3,
+            refused: 1
+        }),
+        "the invocation holds the capacity of the new registration"
+    );
+}
+
+#[test]
+fn an_invocation_paid_from_the_ledger_of_a_registration_taken_again_without_a_free_credit_is_not_booked()
+ {
+    let (mut held, reg_id, spent_from) = taken_again_with(0);
+    let running = attempt();
+
+    assert_eq!(
+        held.delivered_locally(&reg_id, running.clone(), &spent_from),
+        LocalBooking::Uncredited
+    );
+
+    assert!(!held.holds_attempt(&running));
+    assert_eq!(claimable(&held, &reg_id), 0);
+}
+
+#[test]
+fn an_invocation_paid_from_the_ledger_of_a_registration_taken_again_takes_no_credit_a_claim_was_promised()
+ {
+    let (mut held, reg_id, spent_from) = taken_again_with(1);
+    pending(&mut held, &reg_id).expect("it has a credit");
+
+    assert_eq!(
+        held.delivered_locally(&reg_id, attempt(), &spent_from),
+        LocalBooking::Uncredited
+    );
 }

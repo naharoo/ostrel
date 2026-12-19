@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use ostrel_core::local_seats::LocalDelivery;
 use ostrel_core::responders::{
-    AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
+    AttemptState, LocalBooking, RegisterError, RegisterRefused, Registered, RegistrationError,
     RegistrationRequest, Reopened, ResultAck, Unauthenticated,
 };
 use ostrel_core::stop_notices::StopInbox;
@@ -134,17 +134,32 @@ async fn write(
     Step::go(session)
 }
 
-/// Books an invocation the node claimed for a registration of this Session, and starts opening it.
+/// Books an invocation the node claimed for a registration of this Session, and starts opening it, unless the
+/// registration it was claimed for was taken again and the new one has no credit for it.
 fn begin_local(
     service: &GatewayService,
     session: &mut Session,
     flight: &mut Flight,
     delivery: LocalDelivery,
 ) {
-    let LocalDelivery { reg_id, invocation } = delivery;
-    session
-        .registrations
-        .delivered_locally(&reg_id, invocation.attempt_ref.clone());
+    let LocalDelivery {
+        reg_id,
+        invocation,
+        spent_from,
+    } = delivery;
+    let booked = session.registrations.delivered_locally(
+        &reg_id,
+        invocation.attempt_ref.clone(),
+        &spent_from,
+    );
+    if booked == LocalBooking::Uncredited {
+        tracing::warn!(
+            %reg_id,
+            call_id = %invocation.attempt_ref.call_id,
+            "an invocation claimed for a registration that was given up and taken again has no credit of the new one; its lease ends the attempt"
+        );
+        return;
+    }
     flight.begin_opening(service, reg_id, invocation);
 }
 

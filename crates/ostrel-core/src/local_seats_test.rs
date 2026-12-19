@@ -207,12 +207,13 @@ async fn a_delivery_reaches_the_channel_of_the_seat_it_was_reserved_in_exactly()
     seat.deliver(invocation(call_id))
         .expect("the seat takes the delivery");
 
+    let delivered = deliveries
+        .recv()
+        .await
+        .expect("the delivery is in the channel");
     assert_eq!(
-        deliveries.recv().await,
-        Some(LocalDelivery {
-            reg_id: first,
-            invocation: invocation(call_id),
-        })
+        (delivered.reg_id, delivered.invocation),
+        (first, invocation(call_id))
     );
     assert!(
         other_deliveries.try_recv().is_err(),
