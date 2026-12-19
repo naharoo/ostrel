@@ -495,7 +495,10 @@ impl Validation {
                 if patterns.is_empty() {
                     return Err(misplaced(step, "a `counted` names a count"));
                 }
-                parse_patterns(step, patterns.into_iter().map(|(_name, pattern)| Some(pattern)))
+                parse_patterns(
+                    step,
+                    patterns.into_iter().map(|(_name, pattern)| Some(pattern)),
+                )
             }
             Action::ExpectNone(none) => self.absence(step, none),
             Action::Connections(mode) => {

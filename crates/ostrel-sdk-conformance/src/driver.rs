@@ -139,26 +139,22 @@ impl Driver {
                 (heard.ready || heard.closed).then(|| heard.ready.then(|| heard.sdk.clone()))
             })
             .await;
-        match announced {
-            Some(sdk) => {
-                let sdk = sdk
-                    .as_deref()
-                    .and_then(Identity::parse)
-                    .ok_or(DriverError::ReadyWithoutSdk)?;
-                Ok(Self {
-                    sdk,
-                    child,
-                    stdin,
-                    shared,
-                })
-            }
-            None => {
-                let status = child.lock().await.wait().await;
-                Err(DriverError::ExitedBeforeReady {
-                    status: status.map_or_else(|error| error.to_string(), |status| status.to_string()),
-                })
-            }
-        }
+        let Some(sdk) = announced else {
+            let status = child.lock().await.wait().await;
+            return Err(DriverError::ExitedBeforeReady {
+                status: status.map_or_else(|error| error.to_string(), |status| status.to_string()),
+            });
+        };
+        let sdk = sdk
+            .as_deref()
+            .and_then(Identity::parse)
+            .ok_or(DriverError::ReadyWithoutSdk)?;
+        Ok(Self {
+            sdk,
+            child,
+            stdin,
+            shared,
+        })
     }
 
     /// The SDK the driver announced.
@@ -284,7 +280,10 @@ async fn reading_stdout(stdout: tokio::process::ChildStdout, shared: Arc<Shared>
                 });
             }
             (None, None, None) if message.get("ready") == Some(&Value::Bool(true)) => {
-                let sdk = message.get("sdk").and_then(Value::as_str).map(str::to_owned);
+                let sdk = message
+                    .get("sdk")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 shared.update(|heard| {
                     heard.ready = true;
                     heard.sdk = sdk;

@@ -28,12 +28,20 @@ fn conformance_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdks/conformance")
 }
 
+#[expect(
+    clippy::panic,
+    reason = "a helper of the tests below: a suite that does not load fails them"
+)]
 fn shipped() -> Vec<Scenario> {
     Scenario::load_directory(&conformance_directory().join("scenarios"))
         .unwrap_or_else(|error| panic!("the shipped scenarios do not load: {error}"))
 }
 
 /// Plays every shipped scenario against `driver` and says how each ended.
+#[expect(
+    clippy::panic,
+    reason = "a helper of the tests below: a run that is lost fails them"
+)]
 async fn played_against(driver: &str, bound: Duration) -> Vec<(String, Result<(), String>)> {
     let permits = Arc::new(Semaphore::new(PLAYED_AT_ONCE));
     let mut running = JoinSet::new();
@@ -138,8 +146,13 @@ async fn no_shipped_scenario_passes_against_a_driver_that_does_nothing() {
 
 /// The commands the vocabulary and the line protocol document, each with the arguments its row lists (the
 /// arguments of "a call" included for the commands that take one).
+#[expect(
+    clippy::unwrap_used,
+    reason = "a helper of the tests below: a document that cannot be read fails them"
+)]
 fn documented_commands() -> std::collections::BTreeMap<String, BTreeSet<String>> {
-    let vocabulary = std::fs::read_to_string(conformance_directory().join("vocabulary.md")).unwrap();
+    let vocabulary =
+        std::fs::read_to_string(conformance_directory().join("vocabulary.md")).unwrap();
     let protocol = std::fs::read_to_string(conformance_directory().join("PROTOCOL.md")).unwrap();
     let identifier = |cell: &str| -> Option<String> {
         let inner = cell.trim().strip_prefix('`')?.strip_suffix('`')?;
@@ -165,7 +178,11 @@ fn documented_commands() -> std::collections::BTreeMap<String, BTreeSet<String>>
         let cells: Vec<&str> = line.trim().trim_matches('|').split('|').collect();
         if cells.first().is_some_and(|cell| cell.trim() == "Argument") {
             in_arguments = true;
-        } else if in_arguments && cells.first().is_some_and(|cell| cell.trim().starts_with("---")) {
+        } else if in_arguments
+            && cells
+                .first()
+                .is_some_and(|cell| cell.trim().starts_with("---"))
+        {
         } else if in_arguments {
             match cells.first().and_then(|cell| identifier(cell)) {
                 Some(name) if line.starts_with('|') => {
@@ -192,7 +209,9 @@ fn documented_commands() -> std::collections::BTreeMap<String, BTreeSet<String>>
                 continue;
             }
             if let Some(name) = cells.first().and_then(|cell| identifier(cell)) {
-                let mut arguments = cells.get(1).map(|cell| backticked(cell)).unwrap_or_default();
+                let mut arguments = cells
+                    .get(1)
+                    .map_or_else(BTreeSet::new, |cell| backticked(cell));
                 if cells.get(1).is_some_and(|cell| cell.contains("a call")) {
                     arguments.extend(call_arguments.iter().cloned());
                 }
@@ -223,8 +242,7 @@ fn the_vocabulary_documents_what_the_scenarios_use_and_the_scenarios_use_what_it
                 .with
                 .as_ref()
                 .and_then(|with| with.as_object())
-                .map(|with| with.keys().cloned().collect::<Vec<_>>())
-                .unwrap_or_default();
+                .map_or_else(Vec::new, |with| with.keys().cloned().collect::<Vec<_>>());
             for key in keys {
                 if key != "trace" && !allowed.contains(&key) {
                     undocumented.push(format!(
@@ -236,7 +254,10 @@ fn the_vocabulary_documents_what_the_scenarios_use_and_the_scenarios_use_what_it
             }
         }
     }
-    assert!(undocumented.is_empty(), "not in the vocabulary: {undocumented:#?}");
+    assert!(
+        undocumented.is_empty(),
+        "not in the vocabulary: {undocumented:#?}"
+    );
 
     let mut untested = Vec::new();
     for (command, arguments) in &documented {
@@ -251,7 +272,7 @@ fn the_vocabulary_documents_what_the_scenarios_use_and_the_scenarios_use_what_it
             let is_call_argument = documented
                 .get("call")
                 .is_some_and(|keys| keys.contains(argument));
-            if !seen.contains(argument) && !(is_call_argument && by_any_call_command) {
+            if !(seen.contains(argument) || is_call_argument && by_any_call_command) {
                 untested.push(format!("the argument `{argument}` of `{command}`"));
             }
         }
