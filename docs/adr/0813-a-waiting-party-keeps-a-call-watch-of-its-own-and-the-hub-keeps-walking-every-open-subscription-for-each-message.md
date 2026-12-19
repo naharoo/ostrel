@@ -21,8 +21,8 @@ What M8 measured ([`benchmarks/m8.md`](../benchmarks/m8.md), "The call watch" an
   delivery to 1 000 parties, p50, 95.8 and 103.2 ms before M8 against 73.2 and 74.1 ms after, a result; to 100
   parties 14.1 and 12.3 against 10.9 and 10.3 ms; the open of the watch within noise (1 000 parties: 74.4 and
   66.4 ms before, 68.5 and 63.1 after).
-- `--only connections --connections 8000`, after the fix of ADR 0827: 8 000 held in three runs of three, the last result 3.4,
-  3.7 and 4.2 s after the release, with 804 to 995 pub/sub channels.
+- `--only connections --connections 8000` on the shipped code (`a369bc67`): 8 000 held in three runs of three, the
+  last result 3.8, 3.5 and 3.6 s after the release, with 812 to 854 pub/sub channels.
 
 Not measured: the time of one `subscribe` at 64 in flight, with 8 000 held, or on the connection of 1 001 streams.
 
@@ -30,7 +30,7 @@ Not measured: the time of one `subscribe` at 64 in flight, with 8 000 held, or o
 
 - A party keeps a call watch of its own, and the hub keeps handing each message to the open subscriptions by walking
   them all. No index of the subscriptions by channel is built: the measurements above give delivery to 1 000 parties
-  in about 73 ms and the release of 8 000 held calls in about 4 s, and none of them shows which share of either the
+  in about 73 ms and the release of 8 000 held calls in under 4 s, and none of them shows which share of either the
   walk is, so nothing measured says what an index would save.
 - The three latencies the row asked for are not taken. A party no longer waits for its subscription (ADR 0646), so the
   time of a `subscribe` reaches a call only through the delivery and the release measured above.
