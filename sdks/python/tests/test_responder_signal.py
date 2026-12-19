@@ -23,3 +23,10 @@ async def test_a_wait_that_began_first_is_ended_by_the_notification() -> None:
     signal.notify()
     signal.notify()
     await bounded("the wake", waiting)
+
+
+def test_a_signal_says_whether_it_holds_a_notification_nobody_waited_for() -> None:
+    signal = Signal()
+    assert not signal.is_notified()
+    signal.notify()
+    assert signal.is_notified()
