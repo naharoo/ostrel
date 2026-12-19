@@ -12,10 +12,14 @@ export class PeerStream {
   readonly requestRead: Promise<void>;
   /** Resolves once the peer has read the whole request body. */
   readonly requestEnded: Promise<void>;
+  /** Resolves with the code of the RST_STREAM that closed the stream, or 0 for a stream that closed without one. */
+  readonly closed: Promise<number>;
   readonly headers: http2.IncomingHttpHeaders;
   readonly #raw: http2.ServerHttp2Stream;
   readonly #arrived: Uint8Array[] = [];
   readonly #asking: ((message: Uint8Array) => void)[] = [];
+  readonly #bodyWaiters: { readonly atLeast: number; readonly resolve: () => void }[] = [];
+  #bodyBytes = 0;
 
   constructor(raw: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders = {}) {
     this.#raw = raw;
@@ -31,8 +35,21 @@ export class PeerStream {
         resolve();
       });
     });
+    this.closed = new Promise((resolve) => {
+      raw.once('close', () => {
+        resolve(raw.rstCode);
+      });
+    });
     raw.on('data', (chunk: Buffer) => {
       firstByte();
+      this.#bodyBytes += chunk.length;
+      for (const waiter of this.#bodyWaiters.splice(0)) {
+        if (this.#bodyBytes >= waiter.atLeast) {
+          waiter.resolve();
+        } else {
+          this.#bodyWaiters.push(waiter);
+        }
+      }
       for (const message of reader.push(chunk)) {
         const asking = this.#asking.shift();
         if (asking === undefined) {
@@ -55,12 +72,44 @@ export class PeerStream {
     });
   }
 
-  /** Answers the headers of a response whose messages and status follow. */
-  open(): void {
+  /** Stops reading the request body, so that the window of the stream is not opened again. */
+  hold(): void {
+    this.#raw.pause();
+  }
+
+  /** Reads the request body again. */
+  release(): void {
+    this.#raw.resume();
+  }
+
+  /** Resolves once the peer has read `atLeast` bytes of the request body, framing included. */
+  untilBodyBytes(atLeast: number): Promise<void> {
+    if (this.#bodyBytes >= atLeast) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.#bodyWaiters.push({ atLeast, resolve });
+    });
+  }
+
+  /** Answers the headers of a response whose messages and status follow; `extra` adds headers to it. */
+  open(extra: Readonly<Record<string, string>> = {}): void {
     this.#raw.respond(
-      { ':status': 200, 'content-type': 'application/grpc' },
+      { ':status': 200, 'content-type': 'application/grpc', ...extra },
       { waitForTrailers: true },
     );
+  }
+
+  /**
+   * Answers the headers, every message and the status in one go, which a node that has the whole answer at hand
+   * writes as one batch of frames.
+   */
+  answerAtOnce(messages: readonly Uint8Array[], grpcStatus: number, grpcMessage?: string): void {
+    this.open();
+    for (const message of messages) {
+      this.write(message);
+    }
+    this.finish(grpcStatus, grpcMessage);
   }
 
   write(message: Uint8Array): void {
