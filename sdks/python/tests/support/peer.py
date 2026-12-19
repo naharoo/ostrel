@@ -86,6 +86,10 @@ class PeerStream:
                 raise AssertionError(message)
             await bounded("a message of the client", self._signal.wait())
 
+    def unread(self) -> int:
+        """How many bytes the client wrote that no test read."""
+        return len(self._buffer)
+
     async def reset_by_client(self) -> h2.errors.ErrorCodes:
         """The code the client reset the stream with, waiting for the reset."""
         while self._reset_by_client is None:
