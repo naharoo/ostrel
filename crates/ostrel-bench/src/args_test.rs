@@ -21,6 +21,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             only: Vec::new(),
             calls: 2_000,
             poll_ms: None,
+            heartbeat_ms: None,
             watch_connections: 20,
             runs: 5,
             connections: 20_000,
@@ -47,6 +48,8 @@ fn every_flag_sets_its_option() {
         "50",
         "--poll-ms",
         "5",
+        "--heartbeat-ms",
+        "1000",
         "--watch-connections",
         "1",
         "--runs",
@@ -69,6 +72,7 @@ fn every_flag_sets_its_option() {
             only: vec!["unary".to_owned(), "retry".to_owned()],
             calls: 50,
             poll_ms: Some(5),
+            heartbeat_ms: Some(1000),
             watch_connections: 1,
             runs: 3,
             connections: 400,
@@ -139,6 +143,22 @@ fn a_poll_interval_that_is_not_a_number_is_refused() {
             value: "fast".to_owned()
         })
     );
+}
+
+#[test]
+fn a_heartbeat_interval_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--heartbeat-ms", "often"]),
+        Err(ArgsError::NotANumber {
+            flag: "--heartbeat-ms",
+            value: "often".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_heartbeat_interval_of_zero_is_refused() {
+    assert_eq!(parse(&["--heartbeat-ms", "0"]), Err(ArgsError::NoHeartbeat));
 }
 
 #[test]
