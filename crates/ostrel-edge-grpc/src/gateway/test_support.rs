@@ -1086,6 +1086,38 @@ impl FakeNode {
         }
     }
 
+    /// Resolves once the Session has begun `count` claims in all that asked the Backend for invocations: the
+    /// claims it began with nothing to ask are not counted. What each asked for is recorded in [`Asked::claims`].
+    pub(crate) async fn until_claims_asking(&self, count: usize) {
+        let asking = |asked: &Asked| -> Vec<PendingClaim> {
+            asked
+                .claims
+                .iter()
+                .filter_map(|(_reg_id, pending)| pending.clone())
+                .collect()
+        };
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if asking(&self.asked()).len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            let asked = asking(&self.asked());
+            panic!(
+                "the Session made {count} claims that asked for invocations, but only {asked:?}"
+            );
+        }
+    }
+
     /// Resolves once the Session has asked for the recording of `count` results in all.
     pub(crate) async fn until_completions(&self, count: usize) {
         let waiting = async {
@@ -1827,8 +1859,8 @@ impl FakeNode {
                 .ok()
                 .flatten();
             node.asked().claimed.push(reg_id);
-            node.asked_something.notify_waiters();
             node.asked().claims.push((reg_id, pending.clone()));
+            node.asked_something.notify_waiters();
             if pending.is_none() {
                 session
                     .registrations

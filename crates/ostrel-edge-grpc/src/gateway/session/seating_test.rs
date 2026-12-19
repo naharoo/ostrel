@@ -614,3 +614,79 @@ async fn a_session_whose_token_ran_out_takes_no_more_claims_while_a_step_is_stil
         Some(wire_attempt(&attempt))
     );
 }
+
+/// The largest number of invocations each claim the Session began asked the Backend for, in order.
+fn claims_asked_for(node: &FakeNode) -> Vec<u32> {
+    node.asked()
+        .claims
+        .iter()
+        .filter_map(|(_reg_id, pending)| pending.as_ref().map(|pending| pending.max.get()))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_seat_of_a_registration_the_responder_granted_no_credit_takes_no_claim() {
+    let node = FakeNode::new();
+    let mut session = registered_session(&node).await;
+    after_every_frame_sent_so_far(&mut session).await;
+
+    assert!(
+        reserve_orders(&node).is_none(),
+        "an invocation claimed for the seat would reach a responder that granted no credit for it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_seat_takes_no_credit_that_a_claim_in_flight_asked_for() {
+    let node = FakeNode::new();
+    let _claims = node.will_hold_the_claims();
+    let mut session = registered_session(&node).await;
+    session.send(grant(2)).await;
+    node.until_claims_asking(1).await;
+    assert_eq!(claims_asked_for(&node), vec![2]);
+
+    assert!(
+        reserve_orders(&node).is_none(),
+        "the claim in flight may take both credits, so an invocation claimed for the seat would be a third"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_asks_for_no_credit_that_a_seat_took_for_an_invocation_on_its_way() {
+    let node = FakeNode::new();
+    let claims = node.will_hold_the_claims();
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_claims_asking(1).await;
+    session.send(grant(1)).await;
+    after_every_frame_sent_so_far(&mut session).await;
+    let _on_its_way =
+        reserve_orders(&node).expect("the credit granted after the claim began is free");
+
+    claims.open_one();
+    node.until_claims_asking(2).await;
+
+    assert_eq!(
+        claims_asked_for(&node),
+        vec![1, 1],
+        "of the two credits, the seat holds one for the invocation on its way"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_credit_a_seat_took_for_a_call_it_did_not_claim_is_claimed_with_again() {
+    let node = FakeNode::new();
+    let claims = node.will_hold_the_claims();
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_claims_asking(1).await;
+    session.send(grant(1)).await;
+    after_every_frame_sent_so_far(&mut session).await;
+    let declined = reserve_orders(&node).expect("the credit granted after the claim began is free");
+
+    drop(declined);
+    claims.open_one();
+    node.until_claims_asking(2).await;
+
+    assert_eq!(claims_asked_for(&node), vec![1, 2]);
+}
