@@ -26,6 +26,16 @@ Where 0963 and 0952 disagree the runtime changes, in one direction: **0952 and 0
 
 Everything else of 0963 stands: the blocking `call` safe on virtual threads, `CallException` unchecked, the key-field seam as a predicate, and the single read of `Op.targetsGroup()`.
 
+## Obligations of the stages still to come
+
+Where the Rust runtime puts a `BTreeSet` or `BTreeMap` on the wire, the order is part of the contract and the Java runtime reproduces it explicitly; a hash-based collection never feeds the wire.
+
+- **The ops of a registration** go in the order of `OpId`'s `Ord`, which compares the package as a whole string, then the service, then the method. A sort by the whole `package.Service/Method` string and a sort by the three components differ where one is a prefix of another (`a.b.v1.Svc` and `a.b.v1.Svc2`, the packages `a.b` and `a.bc`), so the comparator is built from the components, and its test uses three or more ids that are neither sorted nor reversed and include such a prefix pair. Removing the sort, reversing it and changing the comparator are each a mutation the test must kill; swapping the container alone proves nothing.
+- **The labels, the attributes and the metadata** a responder sends are ordered by the whole name, the order of the `BTreeMap<String, _>` they come from. The metadata of a call header already is (`CallRequestTest` pins it with names that are prefixes of one another).
+- **An item sent again** after a break reuses the bytes it was first serialised to, because the node recognises a repeated `(seq, payload_hash)` by the bytes it receives and a serialisation of a map field is not byte-stable across runs.
+
+The protobuf maps of the Gateway proto are not signed, MACed or hashed as serialised by any SDK: the node hashes its own deterministic re-encoding of a request for dedup, and computes the hash of a descriptor set itself. The order of a proto map on the wire is therefore not a contract; the orders above are the ones the SDK chooses and the harness can see.
+
 ## Consequences
 
 A stub compiles against the runtime as 0952 describes it. 0963 stays as the record of the first surface.

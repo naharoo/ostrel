@@ -7,8 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedInputStream;
 import io.github.naharoo.ostrel.sdk.wire.CallHeader;
+import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
@@ -33,6 +37,54 @@ class CallRequestTest {
     assertEquals("", header.getDescriptorHash());
     assertEquals("", header.getTypeName());
     assertEquals(0, header.getMaxAttempts());
+  }
+
+  private static List<String> metadataNamesInWireOrder(CallHeader header) throws IOException {
+    int metadataField = CallHeader.getDescriptor().findFieldByName("metadata").getNumber();
+    CodedInputStream input = CodedInputStream.newInstance(header.toByteArray());
+    List<String> names = new ArrayList<>();
+    for (int tag = input.readTag(); tag != 0; tag = input.readTag()) {
+      if (tag >>> 3 != metadataField) {
+        input.skipField(tag);
+        continue;
+      }
+      CodedInputStream entry = CodedInputStream.newInstance(input.readByteArray());
+      for (int inner = entry.readTag(); inner != 0; inner = entry.readTag()) {
+        if (inner >>> 3 == 1) {
+          names.add(entry.readString());
+        } else {
+          entry.skipField(inner);
+        }
+      }
+    }
+    return names;
+  }
+
+  private static final List<String> NEITHER_SORTED_NOR_REVERSED =
+      List.of("x-b", "x-a-b", "x-ab", "x-a", "x-c");
+  private static final List<String> BY_WHOLE_NAME = List.of("x-a", "x-a-b", "x-ab", "x-b", "x-c");
+
+  @Test
+  void theMetadataOfAHeaderIsWrittenInTheOrderOfTheWholeNamesWhateverOrderItWasGivenIn()
+      throws IOException {
+    CallRequest request = CallRequest.of(OP, new byte[0]);
+    for (String name : NEITHER_SORTED_NOR_REVERSED) {
+      request.metadata(name, "v");
+    }
+
+    assertEquals(BY_WHOLE_NAME, metadataNamesInWireOrder(request.header()));
+  }
+
+  @Test
+  void theMetadataOfTheOptionsOfACallIsWrittenInTheOrderOfTheWholeNames() throws IOException {
+    CallOptions.Builder options = CallOptions.builder();
+    for (String name : NEITHER_SORTED_NOR_REVERSED) {
+      options.metadata(name, "v");
+    }
+
+    CallHeader header = CallRequest.of(OP, new byte[0], options.build()).header();
+
+    assertEquals(BY_WHOLE_NAME, metadataNamesInWireOrder(header));
   }
 
   @Test
