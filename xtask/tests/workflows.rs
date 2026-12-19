@@ -9,11 +9,14 @@ use serde_json::Value;
 
 const RELEASE: &str = include_str!("../../.github/workflows/release.yml");
 
-const PUSH_OF_A_TAG: [&str; 2] = ["github.event_name == 'push'", "github.ref_type == 'tag'"];
+/// The only condition under which a job may hold a secret, an environment or a write: compared as a whole after
+/// the braces and the spacing of the expression are dropped, so that `a || b` and `a && b || true` are not it.
+const THE_TAG: &str = "github.event_name == 'push' && github.ref_type == 'tag'";
 
 /// What a step may run only in a job that the push of a tag alone starts.
-const WRITES: [&str; 8] = [
+const WRITES: [&str; 11] = [
     ".sh publish",
+    ".sh validate",
     "cargo publish",
     "npm publish",
     "twine upload",
@@ -21,10 +24,40 @@ const WRITES: [&str; 8] = [
     "gh release create",
     "--push",
     "gh-action-pypi-publish",
+    "build-push-action",
+    "docker/login-action",
 ];
 
 /// The jobs that publish, in the order a failed release is repaired in: each needs the one before.
-const PUBLISHING_ORDER: [&str; 5] = ["image", "crates-io", "maven-central", "npm", "pypi"];
+const PUBLISHING_ORDER: [&str; 5] = ["image", "pypi", "npm", "crates-io", "maven-central"];
+
+/// The jobs that hold the secrets or the permissions of a release, each of which asks the reviewer of the
+/// environment `release` for a click.
+const IN_THE_ENVIRONMENT: [&str; 7] = [
+    "preflight",
+    "maven-validate",
+    "image",
+    "pypi",
+    "npm",
+    "crates-io",
+    "maven-central",
+];
+
+/// The jobs that mint a token: PyPI, npm and crates.io take the OIDC token of the job and nothing else, and the
+/// preflight offers it to the last two without publishing.
+const MINTING: [&str; 4] = ["crates-io", "npm", "preflight", "pypi"];
+
+/// The only secrets a release names, all of Maven Central: it has no trusted publishing. The other registries
+/// have it, and a stored token of theirs would be a fallback that works unseen.
+const SECRETS_OF_A_RELEASE: [&str; 4] = [
+    "CENTRAL_PORTAL_USERNAME",
+    "CENTRAL_PORTAL_PASSWORD",
+    "MAVEN_SIGNING_KEY",
+    "MAVEN_SIGNING_PASSWORD",
+];
+
+/// What a release checks and uploads before it publishes anything: the image needs both.
+const BEFORE_ANYTHING_PUBLISHES: [&str; 2] = ["preflight", "maven-validate"];
 
 type Jobs = BTreeMap<String, Value>;
 
@@ -40,9 +73,18 @@ fn jobs_of(yaml: &str) -> Result<(Value, Jobs), Box<dyn Error>> {
     Ok((workflow, jobs))
 }
 
-fn is_gated(job: &Value) -> bool {
+fn the_condition_of(job: &Value) -> String {
     let condition = job.get("if").and_then(Value::as_str).unwrap_or_default();
-    PUSH_OF_A_TAG.iter().all(|part| condition.contains(part))
+    condition
+        .replace("${{", " ")
+        .replace("}}", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_gated(job: &Value) -> bool {
+    the_condition_of(job) == THE_TAG
 }
 
 fn steps(job: &Value) -> impl Iterator<Item = &Value> {
@@ -52,15 +94,43 @@ fn steps(job: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
+fn is_identifier_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
+}
+
+/// Whether the text names the `secrets` context in any way (`secrets.X`, `secrets['X']`, `toJSON(secrets)`, a
+/// `secrets:` key) other than the token of the workflow itself.
+fn names_a_secret(text: &str) -> bool {
+    text.match_indices("secrets").any(|(start, word)| {
+        let before = text.get(..start).and_then(|head| head.chars().next_back());
+        let rest = text.get(start + word.len()..).unwrap_or_default();
+        let is_a_word = !before.is_some_and(is_identifier_character)
+            && !rest.chars().next().is_some_and(is_identifier_character);
+        let is_the_token = rest
+            .strip_prefix(".GITHUB_TOKEN")
+            .is_some_and(|after| !after.chars().next().is_some_and(is_identifier_character));
+        is_a_word && !is_the_token
+    })
+}
+
 fn mentions_a_secret(value: &Value) -> bool {
     match value {
-        Value::String(text) => text
-            .split("secrets.")
-            .skip(1)
-            .any(|rest| !rest.starts_with("GITHUB_TOKEN")),
+        Value::String(text) => names_a_secret(text),
         Value::Array(items) => items.iter().any(mentions_a_secret),
-        Value::Object(fields) => fields.values().any(mentions_a_secret),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, field)| names_a_secret(key) || mentions_a_secret(field)),
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// A permission given as one word (`write-all`, `read-all`) cannot be read scope by scope, so it counts as a
+/// grant; so does `write` for a scope of any name.
+fn grants_a_write(permissions: Option<&Value>) -> bool {
+    match permissions {
+        Some(Value::String(_)) => true,
+        Some(Value::Object(scopes)) => scopes.values().any(|level| level == "write"),
+        Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_)) | None => false,
     }
 }
 
@@ -72,10 +142,9 @@ fn permission(job: &Value, name: &str) -> Option<String> {
 }
 
 fn writes_somewhere(job: &Value) -> bool {
-    let grants_write = ["contents", "packages", "id-token", "deployments", "actions"]
-        .iter()
-        .any(|name| permission(job, name).as_deref() == Some("write"));
-    job.get("environment").is_some() || grants_write || mentions_a_secret(job)
+    job.get("environment").is_some()
+        || grants_a_write(job.get("permissions"))
+        || mentions_a_secret(job)
 }
 
 fn runs_a_write(job: &Value) -> Option<String> {
@@ -89,15 +158,32 @@ fn runs_a_write(job: &Value) -> Option<String> {
     })
 }
 
-/// Every way the workflow lets something write to a registry, take a secret or mint a token on a run that is not
-/// the push of a version tag.
-fn violations(yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
+/// What holds of every workflow of the repository: nothing that holds an environment, a secret or a write
+/// permission, or runs a write, is anything but a job the push of a version tag alone starts; the workflow
+/// itself names no secret and grants no write; no job calls a workflow this test cannot read; and the jobs
+/// named in `may_mint` are the only ones that mint a token.
+fn violations_of_any_workflow_that_may_mint(
+    yaml: &str,
+    may_mint: &[&str],
+) -> Result<Vec<String>, Box<dyn Error>> {
     let (workflow, jobs) = jobs_of(yaml)?;
     let mut found = Vec::new();
-    if workflow.get("permissions") != Some(&Value::Object(serde_json::Map::new())) {
-        found.push("the workflow does not start with `permissions: {}`".to_owned());
+    if grants_a_write(workflow.get("permissions")) {
+        found.push("the workflow grants a write permission at its top".to_owned());
+    }
+    let outside_the_jobs = workflow.as_object().map(|fields| {
+        fields
+            .iter()
+            .filter(|(key, _)| key.as_str() != "jobs")
+            .any(|(key, field)| names_a_secret(key) || mentions_a_secret(field))
+    });
+    if outside_the_jobs == Some(true) {
+        found.push("the workflow names a secret outside its jobs".to_owned());
     }
     for (name, job) in &jobs {
+        if job.get("uses").is_some() {
+            found.push(format!("{name}: calls a workflow the test cannot read"));
+        }
         if is_gated(job) {
             continue;
         }
@@ -117,23 +203,77 @@ fn violations(yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
         .filter(|(_, job)| permission(job, "id-token").as_deref() == Some("write"))
         .map(|(name, _)| name.as_str())
         .collect();
-    if minting != ["pypi"] {
+    if minting != may_mint {
         found.push(format!(
-            "only pypi may mint a token (id-token: write), and these do: {minting:?}"
+            "only {may_mint:?} may mint a token (id-token: write), and these do: {minting:?}"
         ));
     }
+    Ok(found)
+}
+
+fn violations_of_any_workflow(yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    violations_of_any_workflow_that_may_mint(yaml, &[])
+}
+
+fn needs_of(jobs: &Jobs, name: &str) -> String {
+    jobs.get(name)
+        .and_then(|job| job.get("needs"))
+        .map_or_else(String::new, ToString::to_string)
+}
+
+/// The names after `secrets.` in the text, in order, the token of the workflow aside.
+fn secrets_named(text: &str) -> Vec<String> {
+    text.split("secrets.")
+        .skip(1)
+        .map(|rest| {
+            rest.chars()
+                .take_while(|character| is_identifier_character(*character))
+                .collect::<String>()
+        })
+        .filter(|name| name != "GITHUB_TOKEN")
+        .collect()
+}
+
+/// Every way the release workflow lets something write to a registry, take a secret or mint a token on a run that
+/// is not the push of a version tag, and every way it lets a publication happen out of order or unreviewed.
+fn violations(yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let (workflow, jobs) = jobs_of(yaml)?;
+    let mut found = Vec::new();
+    if workflow.get("permissions") != Some(&Value::Object(serde_json::Map::new())) {
+        found.push("the workflow does not start with `permissions: {}`".to_owned());
+    }
+    found.extend(violations_of_any_workflow_that_may_mint(yaml, &MINTING)?);
+    for name in secrets_named(yaml) {
+        if !SECRETS_OF_A_RELEASE.contains(&name.as_str()) {
+            found.push(format!(
+                "the workflow names the secret {name}, and a release holds only those of Maven Central"
+            ));
+        }
+    }
     for (before, after) in PUBLISHING_ORDER.iter().zip(PUBLISHING_ORDER.iter().skip(1)) {
-        let needs = jobs
-            .get(*after)
-            .and_then(|job| job.get("needs"))
-            .map_or_else(String::new, ToString::to_string);
-        if !needs.contains(&format!("\"{before}\"")) {
+        if !needs_of(&jobs, after).contains(&format!("\"{before}\"")) {
             found.push(format!("{after} does not need {before}"));
         }
     }
-    for name in PUBLISHING_ORDER {
-        if !jobs.get(name).is_some_and(is_gated) {
+    for before in BEFORE_ANYTHING_PUBLISHES {
+        if !needs_of(&jobs, "image").contains(&format!("\"{before}\"")) {
+            found.push(format!("image does not need {before}"));
+        }
+    }
+    if !needs_of(&jobs, "maven-validate").contains("\"preflight\"") {
+        found.push("maven-validate does not need preflight".to_owned());
+    }
+    for name in IN_THE_ENVIRONMENT {
+        let job = jobs.get(name);
+        if !job.is_some_and(is_gated) {
             found.push(format!("{name}: is not gated on the push of a tag"));
+        }
+        if job
+            .and_then(|job| job.get("environment"))
+            .and_then(Value::as_str)
+            != Some("release")
+        {
+            found.push(format!("{name}: does not run in the environment `release`"));
         }
     }
     Ok(found)
@@ -154,37 +294,58 @@ fn the_release_workflow_can_be_run_by_hand() {
 const GOOD: &str = r"
 permissions: {}
 jobs:
+  preflight:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    environment: release
+    permissions: { contents: read, id-token: write }
+    steps:
+      - run: scripts/release/preflight.sh check
+        env: { CENTRAL_PASSWORD: '${{ secrets.CENTRAL_PORTAL_PASSWORD }}' }
+  maven-validate:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: preflight
+    environment: release
+    steps:
+      - run: scripts/release/publish-maven.sh validate dir
+        env: { OSTREL_SIGNING_KEY: '${{ secrets.MAVEN_SIGNING_KEY }}' }
   image:
     if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [preflight, maven-validate]
+    environment: release
     permissions: { packages: write }
     steps:
       - run: scripts/release/publish-image.sh publish
-  crates-io:
+  pypi:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: image
     environment: release
+    permissions: { id-token: write }
     steps:
+      - uses: pypa/gh-action-pypi-publish@0123456789abcdef0123456789abcdef01234567
+  npm:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: pypi
+    environment: release
+    permissions: { id-token: write }
+    steps:
+      - run: scripts/release/publish-npm.sh publish dir
+  crates-io:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: npm
+    environment: release
+    permissions: { id-token: write }
+    steps:
+      - id: auth
+        uses: rust-lang/crates-io-auth-action@0123456789abcdef0123456789abcdef01234567
       - run: scripts/release/publish-crates.sh publish dir
-        env: { CARGO_REGISTRY_TOKEN: '${{ secrets.CARGO_REGISTRY_TOKEN }}' }
+        env: { CARGO_REGISTRY_TOKEN: '${{ steps.auth.outputs.token }}' }
   maven-central:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: crates-io
     environment: release
     steps:
       - run: scripts/release/publish-maven.sh publish dir
-  npm:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: maven-central
-    environment: release
-    steps:
-      - run: scripts/release/publish-npm.sh publish dir
-  pypi:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: npm
-    environment: release
-    permissions: { id-token: write }
-    steps:
-      - uses: pypa/gh-action-pypi-publish@release/v1
+        env: { CENTRAL_PASSWORD: '${{ secrets.CENTRAL_PORTAL_PASSWORD }}' }
   package-crates:
     permissions: { contents: read }
     steps:
@@ -249,7 +410,7 @@ fn a_gate_that_a_tag_alone_would_pass_is_not_a_gate() -> Result<(), Box<dyn Erro
 fn a_dry_run_job_that_takes_a_secret_is_reported() -> Result<(), Box<dyn Error>> {
     let yaml = GOOD.replace(
         "      - run: scripts/release/build-crates.sh dir",
-        "      - run: scripts/release/build-crates.sh dir\n        env: { TOKEN: '${{ secrets.NPM_TOKEN }}' }",
+        "      - run: scripts/release/build-crates.sh dir\n        env: { TOKEN: '${{ secrets.MAVEN_SIGNING_KEY }}' }",
     );
 
     assert_eq!(
@@ -308,7 +469,7 @@ fn a_job_other_than_pypi_that_mints_a_token_is_reported() -> Result<(), Box<dyn 
         violations(&yaml)?,
         [
             "package-crates: holds an environment, a write permission or a secret and is not gated on the push of a tag",
-            "only pypi may mint a token (id-token: write), and these do: [\"package-crates\", \"pypi\"]",
+            "only [\"crates-io\", \"npm\", \"preflight\", \"pypi\"] may mint a token (id-token: write), and these do: [\"crates-io\", \"npm\", \"package-crates\", \"preflight\", \"pypi\"]",
         ]
     );
     Ok(())
@@ -327,24 +488,24 @@ fn a_workflow_whose_permissions_are_not_empty_is_reported() -> Result<(), Box<dy
 
 #[test]
 fn registries_are_published_to_in_a_fixed_order() -> Result<(), Box<dyn Error>> {
-    let yaml = GOOD.replace("    needs: maven-central\n", "    needs: image\n");
+    let yaml = GOOD.replace("    needs: pypi\n", "    needs: image\n");
 
-    assert_eq!(violations(&yaml)?, ["npm does not need maven-central"]);
+    assert_eq!(violations(&yaml)?, ["npm does not need pypi"]);
     Ok(())
 }
 
 /// The jobs that carry a release out; each runs on every push of a version tag, whatever changed since the last one.
-const RELEASING: [&str; 7] = [
+const RELEASING: [&str; 9] = [
+    "preflight",
+    "maven-validate",
     "image",
+    "pypi",
+    "npm",
     "crates-io",
     "maven-central",
-    "npm",
-    "pypi",
     "release",
     "published",
 ];
-
-const THE_TAG: &str = "github.event_name == 'push' && github.ref_type == 'tag'";
 
 /// The one step that may be conditional in a releasing job: the one that skips a rerun of a version a registry
 /// already holds with the very same files.
@@ -396,7 +557,7 @@ fn release_model_violations(yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
             found.push(format!("{name}: is not a job of the workflow"));
             continue;
         };
-        if job.get("if").and_then(Value::as_str) != Some(THE_TAG) {
+        if the_condition_of(job) != THE_TAG {
             found.push(format!(
                 "{name}: runs on more than the push of a tag, or on less"
             ));
@@ -423,16 +584,18 @@ on:
   pull_request:
   workflow_dispatch:
 jobs:
-  image: { if: &tag "github.event_name == 'push' && github.ref_type == 'tag'", steps: [{ run: a }] }
-  crates-io: { if: *tag, steps: [{ run: a }] }
-  maven-central: { if: *tag, steps: [{ run: a }] }
-  npm: { if: *tag, steps: [{ run: a }] }
+  preflight: { if: &tag "github.event_name == 'push' && github.ref_type == 'tag'", steps: [{ run: a }] }
+  maven-validate: { if: *tag, steps: [{ run: a }] }
+  image: { if: *tag, steps: [{ run: a }] }
   pypi:
     if: *tag
     steps:
       - run: a
       - if: steps.decision.outputs.skip != 'true'
         uses: x
+  npm: { if: *tag, steps: [{ run: a }] }
+  crates-io: { if: *tag, steps: [{ run: a }] }
+  maven-central: { if: *tag, steps: [{ run: a }] }
   release: { if: *tag, steps: [{ run: a }] }
   published: { if: *tag, steps: [{ run: a }] }
 "#;
@@ -545,6 +708,275 @@ fn a_release_without_one_of_its_jobs_is_reported() -> Result<(), Box<dyn Error>>
     assert_eq!(
         release_model_violations(&yaml)?,
         ["published: is not a job of the workflow"]
+    );
+    Ok(())
+}
+
+const UNGATED_JOB_HOLDS_A_PRIVILEGE: &str = "package-crates: holds an environment, a write permission or a secret and is not gated on the push of a tag";
+
+fn in_the_dry_run_job(extra: &str) -> String {
+    GOOD.replace(
+        "      - run: scripts/release/build-crates.sh dir",
+        &format!("      - run: scripts/release/build-crates.sh dir\n{extra}"),
+    )
+}
+
+#[test]
+fn a_gate_that_ors_the_push_with_the_tag_is_not_a_gate() -> Result<(), Box<dyn Error>> {
+    for condition in [
+        "github.event_name == 'push' || github.ref_type == 'tag'",
+        "github.event_name == 'push' && github.ref_type == 'tag' || true",
+        "github.event_name == 'push' && github.ref_type == 'tag' || always()",
+        "!cancelled() && github.event_name == 'push' && github.ref_type == 'tag'",
+    ] {
+        let yaml = GOOD.replace(
+            "  npm:\n    if: github.event_name == 'push' && github.ref_type == 'tag'",
+            &format!("  npm:\n    if: \"{condition}\""),
+        );
+
+        assert_eq!(
+            violations(&yaml)?,
+            [
+                "npm: holds an environment, a write permission or a secret and is not gated on the push of a tag",
+                "npm: runs `.sh publish` and is not gated on the push of a tag",
+                "npm: is not gated on the push of a tag",
+            ],
+            "{condition}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_gate_written_with_the_expression_braces_and_other_spacing_is_still_the_gate()
+-> Result<(), Box<dyn Error>> {
+    let yaml = GOOD.replace(
+        "  npm:\n    if: github.event_name == 'push' && github.ref_type == 'tag'",
+        "  npm:\n    if: ${{  github.event_name == 'push'   &&  github.ref_type == 'tag' }}",
+    );
+
+    assert_eq!(violations(&yaml)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn permissions_given_as_one_word_are_reported() -> Result<(), Box<dyn Error>> {
+    for word in ["write-all", "read-all"] {
+        let yaml = GOOD.replace(
+            "  package-crates:\n    permissions: { contents: read }",
+            &format!("  package-crates:\n    permissions: {word}"),
+        );
+
+        assert_eq!(
+            violations(&yaml)?,
+            [UNGATED_JOB_HOLDS_A_PRIVILEGE],
+            "{word}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_write_scope_of_any_name_is_reported() -> Result<(), Box<dyn Error>> {
+    for scope in [
+        "attestations",
+        "pull-requests",
+        "issues",
+        "statuses",
+        "checks",
+        "pages",
+        "security-events",
+        "discussions",
+    ] {
+        let yaml = GOOD.replace(
+            "  package-crates:\n    permissions: { contents: read }",
+            &format!("  package-crates:\n    permissions: {{ contents: read, {scope}: write }}"),
+        );
+
+        assert_eq!(
+            violations(&yaml)?,
+            [UNGATED_JOB_HOLDS_A_PRIVILEGE],
+            "{scope}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_secret_named_in_a_way_other_than_a_dotted_name_is_reported() -> Result<(), Box<dyn Error>> {
+    for reference in [
+        "${{ secrets['MAVEN_SIGNING_KEY'] }}",
+        "${{ secrets[ 'MAVEN_SIGNING_KEY' ] }}",
+        "${{ toJSON(secrets) }}",
+        "${{ format('{0}', secrets) }}",
+        "${{ secrets.MAVEN_SIGNING_KEY }}",
+    ] {
+        let yaml = in_the_dry_run_job(&format!("        env: {{ T: \"{reference}\" }}"));
+
+        assert_eq!(
+            violations(&yaml)?,
+            [UNGATED_JOB_HOLDS_A_PRIVILEGE],
+            "{reference}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_secret_named_at_the_top_of_the_workflow_is_reported() -> Result<(), Box<dyn Error>> {
+    let yaml = GOOD.replace(
+        "permissions: {}\n",
+        "permissions: {}\nenv:\n  T: ${{ secrets.MAVEN_SIGNING_KEY }}\n",
+    );
+
+    assert_eq!(
+        violations(&yaml)?,
+        ["the workflow names a secret outside its jobs"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_job_that_calls_a_workflow_is_reported_with_or_without_inherited_secrets()
+-> Result<(), Box<dyn Error>> {
+    let called = GOOD.replace(
+        "  package-crates:\n    permissions: { contents: read }\n    steps:\n      - run: scripts/release/build-crates.sh dir\n",
+        "  package-crates:\n    uses: ./.github/workflows/other.yml\n",
+    );
+    assert_eq!(
+        violations(&called)?,
+        ["package-crates: calls a workflow the test cannot read"]
+    );
+
+    let inherited = called.replace(
+        "    uses: ./.github/workflows/other.yml\n",
+        "    uses: ./.github/workflows/other.yml\n    secrets: inherit\n",
+    );
+    assert_eq!(
+        violations(&inherited)?,
+        [
+            "package-crates: calls a workflow the test cannot read",
+            UNGATED_JOB_HOLDS_A_PRIVILEGE,
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_build_push_action_is_a_write() -> Result<(), Box<dyn Error>> {
+    let yaml = in_the_dry_run_job(
+        "      - uses: docker/build-push-action@v6\n        with: { push: true }",
+    );
+
+    assert_eq!(
+        violations(&yaml)?,
+        ["package-crates: runs `build-push-action` and is not gated on the push of a tag"]
+    );
+    Ok(())
+}
+
+#[test]
+fn every_workflow_of_the_repository_keeps_the_rules() -> Result<(), Box<dyn Error>> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows");
+    let mut checked = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "yml") {
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            let yaml = std::fs::read_to_string(&path)?;
+            let found = if name == "release.yml" {
+                violations(&yaml)?
+            } else {
+                violations_of_any_workflow(&yaml)?
+            };
+            assert_eq!(found, Vec::<String>::new(), "{name}");
+            checked.push(name);
+        }
+    }
+    assert!(
+        checked.contains(&"release.yml".to_owned()) && checked.contains(&"ci.yml".to_owned()),
+        "{checked:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_image_that_does_not_wait_for_the_checks_before_it_is_reported() -> Result<(), Box<dyn Error>>
+{
+    let yaml = GOOD.replace(
+        "    needs: [preflight, maven-validate]\n",
+        "    needs: [preflight]\n",
+    );
+    assert_eq!(violations(&yaml)?, ["image does not need maven-validate"]);
+
+    let yaml = GOOD.replace(
+        "    needs: [preflight, maven-validate]\n",
+        "    needs: [maven-validate]\n",
+    );
+    assert_eq!(violations(&yaml)?, ["image does not need preflight"]);
+
+    let yaml = GOOD.replace("    needs: preflight\n", "    needs: []\n");
+    assert_eq!(
+        violations(&yaml)?,
+        ["maven-validate does not need preflight"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_publishing_job_outside_the_release_environment_is_reported() -> Result<(), Box<dyn Error>> {
+    for job in IN_THE_ENVIRONMENT {
+        let from = format!("  {job}:\n");
+        let at = GOOD.find(&from).ok_or("job not in GOOD")?;
+        let rest = GOOD.get(at..).ok_or("bad slice")?;
+        let without = rest.replacen("    environment: release\n", "", 1);
+        let yaml = format!("{}{without}", GOOD.get(..at).ok_or("bad slice")?);
+
+        let found = violations(&yaml)?;
+
+        assert!(
+            found.contains(&format!("{job}: does not run in the environment `release`")),
+            "{job}: {found:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stored_token_of_a_registry_with_trusted_publishing_is_reported() -> Result<(), Box<dyn Error>> {
+    for secret in ["CARGO_REGISTRY_TOKEN", "NPM_TOKEN"] {
+        let yaml = GOOD.replace(
+            "      - run: scripts/release/publish-npm.sh publish dir",
+            &format!(
+                "      - run: scripts/release/publish-npm.sh publish dir\n        env: {{ T: '${{{{ secrets.{secret} }}}}' }}"
+            ),
+        );
+
+        assert_eq!(
+            violations(&yaml)?,
+            [format!(
+                "the workflow names the secret {secret}, and a release holds only those of Maven Central"
+            )]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_token_of_the_crates_action_is_not_a_secret_and_a_job_that_mints_without_the_action_is_reported()
+-> Result<(), Box<dyn Error>> {
+    let yaml = GOOD.replace(
+        "    permissions: { id-token: write }\n    steps:\n      - id: auth",
+        "    permissions: { contents: read }\n    steps:\n      - id: auth",
+    );
+
+    assert_eq!(
+        violations(&yaml)?,
+        [
+            "only [\"crates-io\", \"npm\", \"preflight\", \"pypi\"] may mint a token (id-token: write), and these do: [\"npm\", \"preflight\", \"pypi\"]"
+        ]
     );
     Ok(())
 }
