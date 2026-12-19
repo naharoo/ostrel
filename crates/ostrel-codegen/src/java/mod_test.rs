@@ -869,7 +869,8 @@ fn a_message_in_a_package_that_starts_with_a_name_an_expression_of_the_stub_decl
 }
 
 #[test]
-fn a_message_in_a_package_that_starts_with_a_name_in_scope_in_the_stub_package_is_refused_in_a_signature_too() {
+fn a_message_in_a_package_that_starts_with_a_name_in_scope_in_the_stub_package_is_refused_in_a_signature_too()
+ {
     let two_services = |package: &str| {
         format!(
             "option java_package = \"{package}\";\nmessage M {{}}\nservice Orders {{ rpc Go(M) returns (M); }}\nservice Billing {{ rpc Pay(M) returns (M); }}"
