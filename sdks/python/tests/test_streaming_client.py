@@ -428,6 +428,23 @@ async def test_closing_the_stream_ends_the_response_and_wakes_a_waiting_send() -
 
 
 @async_test
+async def test_the_response_of_a_stream_request_can_be_awaited_more_than_once() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+
+        answered = wired.ostrel().stream_request(upload_op())
+        opening = await opened(answered, wired, granting(1, 10))
+        together = asyncio.gather(answered.completion(), answered.completion())
+        opening.invocation.send(g.final(payload=wire(b"done")))
+
+        first, second = await bounded("the two waits", together)
+        assert first == second == Response(wire(b"done"))
+        assert await bounded("a third wait", answered.completion()) == first
+        assert await bounded("the result", answered.result()) == message(b"done")
+        assert await bounded("the result again", answered.result()) == message(b"done")
+
+
+@async_test
 async def test_the_response_of_a_stream_request_is_what_the_call_ended_with() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
