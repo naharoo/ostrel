@@ -35,6 +35,7 @@ export const waits = {
   reconnectDeadline: Wait.named('sdk-reconnect-deadline'),
   handlerDeadline: Wait.named('sdk-handler-deadline'),
   sessionOpen: Wait.named('sdk-session-open'),
+  sessionWelcome: Wait.named('sdk-session-welcome'),
 } as const;
 
 /** A timer that was given up on because its wait came first. */

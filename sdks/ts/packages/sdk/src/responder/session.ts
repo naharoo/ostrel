@@ -8,7 +8,7 @@ import {
 } from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import type { SessionBroken } from '../wire/session-stream.js';
 import { SessionEnd } from '../wire/session-stream.js';
-import { waits, type Time } from '../time.js';
+import { isElapsed, waits, type Time } from '../time.js';
 import { must } from '../must.js';
 import { isTokenError, type AccessToken, type TokenError } from '../token.js';
 import type { Tokens } from '../wire/gateway.js';
@@ -66,7 +66,9 @@ export type Broken =
   | { readonly kind: 'closed' }
   | { readonly kind: 'silent'; readonly withoutAFrameMs: number }
   | { readonly kind: 'stalled' }
-  | { readonly kind: 'registration_lost' };
+  | { readonly kind: 'registration_lost' }
+  /** The node opened the session and sent no Welcome within the wait. */
+  | { readonly kind: 'no_welcome'; readonly waitedMs: number };
 
 export function describeBroken(broken: Broken): string {
   switch (broken.kind) {
@@ -80,6 +82,8 @@ export function describeBroken(broken: Broken): string {
       return 'the node stopped reading the session';
     case 'registration_lost':
       return 'the node no longer holds the registration';
+    case 'no_welcome':
+      return `the node opened the session and sent no Welcome within ${String(Math.floor(broken.waitedMs / 1000))}s`;
   }
 }
 
@@ -150,6 +154,8 @@ export interface ResponderDeps {
   readonly time: Time;
   readonly tokens: Tokens;
   readonly log: Log;
+  /** How long a session the node opened may go without its Welcome. */
+  readonly welcomeWaitMs: number;
 }
 
 function isToken(token: AccessToken | TokenError): token is AccessToken {
@@ -161,6 +167,7 @@ export class Responder {
   readonly #time: Time;
   readonly #tokens: Tokens;
   readonly #log: Log;
+  readonly #welcomeWaitMs: number;
   readonly #registrations: Registrations;
   readonly #attempts: Attempts;
   #previous: PreviousSession | undefined;
@@ -173,6 +180,7 @@ export class Responder {
     this.#time = deps.time;
     this.#tokens = deps.tokens;
     this.#log = deps.log;
+    this.#welcomeWaitMs = deps.welcomeWaitMs;
     this.#registrations = registrations;
     this.#ready = ready;
     this.#attempts = new Attempts(deps.time, deps.log);
@@ -272,7 +280,19 @@ export class Responder {
     resuming: boolean,
     shutdown: Shutdown,
   ): Promise<Ended> {
-    const first = await this.#nextEvent(inbox);
+    let first: Event;
+    try {
+      first = await this.#time.timeout(waits.sessionWelcome, this.#welcomeWaitMs, () =>
+        this.#nextEvent(inbox),
+      );
+    } catch (error) {
+      must(error, isElapsed);
+      this.#wake.cancelWait();
+      throw new Exit({
+        kind: 'broken',
+        broken: { kind: 'no_welcome', waitedMs: this.#welcomeWaitMs },
+      });
+    }
     if (first.kind === 'end') {
       throw new Exit({ kind: 'broken', broken: first.broken });
     }

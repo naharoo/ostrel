@@ -199,7 +199,12 @@ export class Serve {
     const deps = this.#deps;
     const stopping = new Shutdown(shutdown, registrations.longestDrainTimeoutMs(), deps.time);
     const responder = new Responder(
-      { time: deps.time, tokens: deps.tokens, log: deps.log ?? consoleLog },
+      {
+        time: deps.time,
+        tokens: deps.tokens,
+        log: deps.log ?? consoleLog,
+        welcomeWaitMs: deps.bounds.sessionOpenCapMs,
+      },
       registrations,
       ready,
     );
