@@ -428,6 +428,8 @@ fn op_declaration(service: &Service, op: &Op, messages: &Messages, source: &mut 
                 } else if op.key_field().is_some() {
                     source.line("keying: \"request\",");
                 }
+            } else if op.takes_key_from_header() {
+                source.line("keying: \"header\",");
             }
             if let Some((key, terms)) = op
                 .key_field()

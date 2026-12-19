@@ -909,6 +909,7 @@ const ledgerNoteOp = sdk.unaryOp({
   request: pb0.TotalSchema,
   response: pb0.TotalSchema,
   errors: ledgerNoteErrors,
+  keying: "header",
 });
 
 const ledgerCountOp = sdk.unaryOp({

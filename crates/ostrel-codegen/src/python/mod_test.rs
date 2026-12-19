@@ -450,7 +450,7 @@ service Orders {
 
 #[test]
 fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_marked_as_a_header_key_otherwise()
-{
+ {
     let stub = stub_of(
         r"
 message M {}

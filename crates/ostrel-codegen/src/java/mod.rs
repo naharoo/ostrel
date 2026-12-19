@@ -746,6 +746,8 @@ fn modifiers_of(op: &Op) -> Vec<String> {
         } else if op.key_field().is_some() {
             modifiers.push(".keyedByRequest()".to_owned());
         }
+    } else if op.takes_key_from_header() {
+        modifiers.push(".keyedByHeader()".to_owned());
     }
     if let Some((key, empty)) = op
         .key_field()
