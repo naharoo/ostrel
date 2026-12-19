@@ -321,6 +321,25 @@ class OstrelTest {
   }
 
   @Test
+  void aCallThatNeverReachedANodeSaysItDidNotRunAndAnIdleCancelSaysNothingOfIt() {
+    rpcs.willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 1))
+        .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 2))
+        .willCancel(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 3))
+        .willCancel(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 4))
+        .willCancel(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 5));
+
+    CallException call =
+        assertThrows(
+            CallException.class,
+            () -> ostrel.call(echo(), StringValue.of("p"), CallOptions.none()));
+    CallException cancel =
+        assertThrows(CallException.class, () -> ostrel.cancel(CallId.parse(Frames.CALL), "r"));
+
+    assertEquals(Executed.NO, call.executed());
+    assertEquals(Executed.UNKNOWN, cancel.executed());
+  }
+
+  @Test
   void anAttachmentFollowsACallByItsIdAndNamesTheOpItExpects() {
     rpcs.willAttach(answering(Frames.ok(text("late"))));
 

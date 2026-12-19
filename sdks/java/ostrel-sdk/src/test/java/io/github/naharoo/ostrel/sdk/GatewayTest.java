@@ -135,7 +135,7 @@ class GatewayTest {
     failFirstInvoke(ScriptedRpcs.NEVER_WRITTEN);
 
     RpcFailed failed = Background.await(invoking);
-    assertEquals(RpcFailed.Kind.REFUSED, failed.kind());
+    assertEquals(RpcFailed.Kind.UNWRITTEN, failed.kind());
     assertEquals(RpcCode.UNAVAILABLE, failed.code());
     assertEquals(1, rpcs.invokes().size());
   }
@@ -156,9 +156,34 @@ class GatewayTest {
 
     RpcFailed failed = invokeFails(header());
 
-    assertEquals(RpcFailed.Kind.REFUSED, failed.kind());
+    assertEquals(RpcFailed.Kind.UNWRITTEN, failed.kind());
     assertEquals(RpcCode.UNAVAILABLE, failed.code());
     assertEquals(2, rpcs.invokes().size());
+    assertEquals(
+        new Interruption.BeforeAccepted(
+            new StreamBroken.NeverWritten(RpcCode.UNAVAILABLE, "connection refused")),
+        failed.beforeAccepted());
+  }
+
+  @Test
+  void aSendingProvedUnwrittenFollowedByOneThatMayHaveBeenWrittenIsRefusedNotUnwritten() {
+    rpcs.willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 1))
+        .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.MAY_BE_WRITTEN, 2));
+
+    RpcFailed failed = invokeFails(header());
+
+    assertEquals(RpcFailed.Kind.REFUSED, failed.kind());
+    assertEquals(2, rpcs.invokes().size());
+  }
+
+  @Test
+  void anUnwrittenSendingSaysNothingOfAnAttachedCallsExecution() {
+    RpcFailed failed = RpcFailed.unwritten(ScriptedRpcs.NEVER_WRITTEN);
+
+    assertEquals(
+        new Interruption.BeforeAccepted(
+            new StreamBroken.Rpc(RpcCode.UNAVAILABLE, "connection refused")),
+        failed.onAttach());
   }
 
   @Test

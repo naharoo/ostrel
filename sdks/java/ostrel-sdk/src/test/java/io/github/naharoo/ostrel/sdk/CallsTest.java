@@ -163,6 +163,59 @@ class CallsTest {
     assertEquals(1, rpcs.invokes().size());
   }
 
+  private static final Interruption UNWRITTEN =
+      new Interruption.BeforeAccepted(
+          new StreamBroken.NeverWritten(RpcCode.UNAVAILABLE, "connection refused"));
+
+  @Test
+  void aCallEverySendingOfWhichWasProvedUnwrittenNeverRanWhateverTheCallIs() {
+    for (CallRequest call : List.of(unkeyed(), keyed(), unkeyed().idempotencyKey("k"))) {
+      ScriptedRpcs scripted = new ScriptedRpcs();
+      scripted
+          .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 1))
+          .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 2))
+          .willInvoke(over(accepted(), 3));
+      Calls local = callsOver(scripted);
+
+      Failure failure =
+          failureOf(Background.await(Background.run(() -> local.start(call, Following.RESULT))));
+
+      assertEquals(Optional.of(UNWRITTEN), failure.interruption());
+      assertEquals(OutcomeCode.UNAVAILABLE, failure.code());
+      assertEquals(Executed.NO, failure.executed());
+      assertEquals(2, scripted.invokes().size());
+    }
+  }
+
+  @Test
+  void aCallWhoseSecondSendingMayHaveBeenWrittenIsNotKnownToHaveNotRun() {
+    rpcs.willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 1))
+        .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.MAY_BE_WRITTEN, 2));
+
+    Failure failure = failureOf(Background.await(starting(unkeyed())));
+
+    assertEquals(Executed.UNKNOWN, failure.executed());
+  }
+
+  @Test
+  void
+      aKeyedCallWhoseEarlierSubmissionMayHaveBeenWrittenIsNotKnownToHaveNotRunWhateverComesAfter() {
+    rpcs.willInvoke(over(broken(), 1))
+        .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 2))
+        .willInvoke(ScriptedRpcs.failed(ScriptedRpcs.NEVER_WRITTEN, 3));
+    CompletableFuture<Started> starting = starting(keyed());
+    clock.awaitPending(BACKOFF, at(Duration.ofMillis(100)));
+
+    clock.advance(Duration.ofMillis(100));
+
+    Failure failure = failureOf(Background.await(starting));
+    assertEquals(
+        Optional.of(new Interruption.BeforeAccepted(new StreamBroken.Closed())),
+        failure.interruption());
+    assertEquals(Executed.UNKNOWN, failure.executed());
+    assertEquals(3, rpcs.invokes().size());
+  }
+
   @Test
   void aCallerWithNoTokenNeverRanItsCall() {
     source.failWith(TokenException.endpointUnreachable("down"));

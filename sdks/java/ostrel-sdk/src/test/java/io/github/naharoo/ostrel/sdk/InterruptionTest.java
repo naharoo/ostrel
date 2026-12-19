@@ -41,6 +41,18 @@ class InterruptionTest {
   }
 
   @Test
+  void aRequestProvedNeverWrittenEndsUnavailableAndSaysTheCallDidNotRun() {
+    expect(
+        new Interruption.BeforeAccepted(
+            new StreamBroken.NeverWritten(RpcCode.UNAVAILABLE, "connection refused")),
+        OutcomeCode.UNAVAILABLE,
+        Executed.NO,
+        RejectReason.UNSPECIFIED,
+        "",
+        "the request never reached a node, so the call cannot have run: no byte of the request was written, the rpc ended UNAVAILABLE: connection refused");
+  }
+
+  @Test
   void everyBreakNamesItsOwnLevel() {
     assertEquals(
         "the gateway ended the call's stream UNAVAILABLE: draining",
