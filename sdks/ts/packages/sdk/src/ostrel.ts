@@ -161,7 +161,7 @@ class OpHandle<
     if (completion.kind === 'declared') {
       this.#span?.failed('the op answered with a declared error');
     } else if (completion.kind === 'failed') {
-      this.#span?.failed(`the call failed with ${completion.failure.code}`);
+      this.#span?.failedWith(completion.failure.code);
     }
     return settle(this.#options, resultOf(this.#spec, completion));
   }
@@ -323,7 +323,7 @@ export class Ostrel {
       header: create(CallHeaderSchema, { ...prepared.header, trace: span.trace() }),
     });
     if (!started.ok) {
-      span.failed(`the call failed with ${started.failure.code}`);
+      span.failedWith(started.failure.code);
       return failed(started.failure);
     }
     span.accepted(started.value.callId);

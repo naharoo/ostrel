@@ -51,6 +51,11 @@ export class CallSpan {
     this.#span.setStatus({ code: SpanStatusCode.ERROR, message: description });
   }
 
+  /** Marks the call as failed with the code, named as Rust names it in the same words. */
+  failedWith(code: string): void {
+    this.failed(`the call failed with ${debugNameOf(code)}`);
+  }
+
   end(): void {
     this.#span.end();
   }
@@ -117,4 +122,12 @@ function percentEncoded(text: string): string {
         : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
   }
   return encoded;
+}
+
+/** What Rust's `Debug` prints for an outcome code, the variant of the generated enum: `NO_RESPONDERS` is `NoResponders`. */
+function debugNameOf(code: string): string {
+  return code
+    .split('_')
+    .map((word) => word.charAt(0) + word.slice(1).toLowerCase())
+    .join('');
 }
