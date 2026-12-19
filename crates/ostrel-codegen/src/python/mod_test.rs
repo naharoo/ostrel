@@ -539,7 +539,12 @@ service Notices {
     assert_declares(&stub, "_sdk.BroadcastOp[");
     assert_does_not_declare(&stub, "start_announce");
     assert_does_not_declare(&stub, "attach_announce");
-    assert_does_not_declare(&stub, "    async def announce(\n");
+    let client = stub
+        .split("class NoticesClient")
+        .nth(1)
+        .and_then(|rest| rest.split("\nclass ").next())
+        .expect("the stub has the client");
+    assert_does_not_declare(client, "    async def announce(");
 }
 
 #[test]

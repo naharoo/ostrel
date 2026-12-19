@@ -232,6 +232,10 @@ fn the_shared_vectors_every_runtime_checks_give_the_answers_of_this_one() {
             "malformed_runtime" => MalformedRuntime,
             other => panic!("unknown expectation {other:?}"),
         };
-        assert_eq!(admission(required, runtime), expected, "{required:?} {runtime:?}");
+        assert_eq!(
+            admission(required, runtime),
+            expected,
+            "{required:?} {runtime:?}"
+        );
     }
 }
