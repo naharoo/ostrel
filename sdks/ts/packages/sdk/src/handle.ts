@@ -17,6 +17,7 @@ import { isTransient } from './wire/grpc.js';
 import {
   AttachHeaderSchema,
   CancelRequestSchema,
+  type TraceContext,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { RpcFailed, isRpcFailed, type Gateway, type Opened } from './wire/gateway.js';
 
@@ -97,11 +98,19 @@ export class CallHandle {
   readonly #gateway: Gateway;
   readonly #call: AcceptedCall;
   #open: Attachment | undefined;
+  /** The trace the call was made in, which every re-attach carries whatever the application is in by then. */
+  readonly #trace: TraceContext | undefined;
   #failures = 0;
   #lastReported: ProgressReport | undefined;
 
-  constructor(gateway: Gateway, call: AcceptedCall, opened: Opened) {
+  constructor(
+    gateway: Gateway,
+    call: AcceptedCall,
+    opened: Opened,
+    trace: TraceContext | undefined,
+  ) {
     this.#gateway = gateway;
+    this.#trace = trace;
     this.#call = call;
     this.#open = { stream: opened.stream, accepted: true };
   }
@@ -224,6 +233,7 @@ export class CallHandle {
     const header = create(AttachHeaderSchema, {
       callId: this.#call.callId,
       timeout: durationOfMs(left),
+      trace: this.#trace,
     });
     try {
       const opened = await time.timeout(waits.reattachDeadline, left, async () => {

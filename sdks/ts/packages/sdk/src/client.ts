@@ -15,11 +15,13 @@ import {
 import type { CallSnapshot } from './snapshot.js';
 import { isElapsed, waits } from './time.js';
 import { must } from './must.js';
+import { currentTrace } from './propagation.js';
 import { isStreamEnded } from './wire/call-stream.js';
 import {
   AttachHeaderSchema,
   GetCallRequestSchema,
   type CallHeader,
+  type TraceContext,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 /** How many times a call with a key is submitted in all, the first time and every one after a break before acceptance. */
@@ -103,6 +105,7 @@ export class Client {
       callId,
       expectedOp: options.expectedOp ?? '',
       timeout: options.timeoutMs === undefined ? undefined : durationOfMs(options.timeoutMs),
+      trace: currentTrace(),
     });
     let opened: Opened;
     try {
@@ -110,7 +113,7 @@ export class Client {
     } catch (error) {
       return fail(must(error, isRpcFailed).onAttach());
     }
-    return this.#joinedTo(opened, callId);
+    return this.#joinedTo(opened, callId, header.trace);
   }
 
   /** Asks Ostrel to stop the call, for every party waiting on it, and answers where it stands afterwards. */
@@ -138,7 +141,7 @@ export class Client {
 
   async #submit(header: CallHeader): Promise<Started<CallHandle>> {
     const opened = await this.#open(header);
-    return opened.ok ? this.#accepted(opened.value) : opened;
+    return opened.ok ? this.#accepted(opened.value, header.trace) : opened;
   }
 
   /** The first frame of a stream, or why the stream carries none. */
@@ -154,7 +157,7 @@ export class Client {
   }
 
   /** The handle of the call a stream accepted, or how the call ended before that. */
-  async #accepted(opened: Opened): Promise<Started<CallHandle>> {
+  async #accepted(opened: Opened, trace: TraceContext | undefined): Promise<Started<CallHandle>> {
     const first = await this.#first(opened);
     if (!first.ok) {
       return first;
@@ -162,7 +165,7 @@ export class Client {
     const read = first.value;
     switch (read.kind) {
       case 'accepted':
-        return ok(new CallHandle(this.#gateway, read.call, opened));
+        return ok(new CallHandle(this.#gateway, read.call, opened, trace));
       case 'completed':
         return read.completion.kind === 'failed'
           ? { ok: false, failure: read.completion.failure }
@@ -175,7 +178,11 @@ export class Client {
   }
 
   /** The first frame of a stream that was to join `callId`: the accepted call, or how the call had already ended. */
-  async #joinedTo(opened: Opened, callId: string): Promise<Started<Attachment>> {
+  async #joinedTo(
+    opened: Opened,
+    callId: string,
+    trace: TraceContext | undefined,
+  ): Promise<Started<Attachment>> {
     const first = await this.#first(opened);
     if (!first.ok) {
       return first;
@@ -184,7 +191,7 @@ export class Client {
     switch (read.kind) {
       case 'accepted':
         return read.call.callId === callId
-          ? ok({ running: true, handle: new CallHandle(this.#gateway, read.call, opened) })
+          ? ok({ running: true, handle: new CallHandle(this.#gateway, read.call, opened, trace) })
           : fail(Interruption.protocol(ProtocolViolation.attachedAnotherCall(read.call.callId)));
       case 'completed':
         return ok({ running: false, completion: read.completion });
@@ -215,7 +222,10 @@ export class Client {
       }
     }
     return opened.ok
-      ? { answered: await this.#accepted(opened.value), generation: opened.value.generation }
+      ? {
+          answered: await this.#accepted(opened.value, header.trace),
+          generation: opened.value.generation,
+        }
       : { answered: opened, generation: undefined };
   }
 
