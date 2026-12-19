@@ -213,3 +213,25 @@ fn a_release_at_the_upper_bound_is_outside_even_with_build_metadata() {
         );
     }
 }
+
+#[test]
+fn the_shared_vectors_every_runtime_checks_give_the_answers_of_this_one() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../sdks/conformance/vectors/runtime-range.json"
+    ))
+    .expect("the vectors are JSON");
+    let cases = vectors["cases"].as_array().expect("the vectors have cases");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let required = case["required"].as_str().expect("a required range");
+        let runtime = case["runtime"].as_str().expect("a runtime version");
+        let expected = match case["expected"].as_str().expect("an expectation") {
+            "admitted" => Admitted,
+            "outside" => Outside,
+            "malformed_range" => MalformedRange,
+            "malformed_runtime" => MalformedRuntime,
+            other => panic!("unknown expectation {other:?}"),
+        };
+        assert_eq!(admission(required, runtime), expected, "{required:?} {runtime:?}");
+    }
+}
