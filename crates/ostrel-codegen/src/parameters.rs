@@ -19,6 +19,7 @@ const LANGUAGE_PARAMETERS: [(&str, Language); 4] = [
 
 /// A language a generator writes stubs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Language {
     Rust,
     Java,
@@ -214,6 +215,7 @@ impl JavaStubParameters {
 
 /// How a TypeScript stub ends the module names it imports the message modules by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TsImportExtension {
     /// `./orders_pb.js`, which Node's ES modules and `tsc`'s `nodenext` resolution read.
     Js,
@@ -307,6 +309,7 @@ impl PythonStubParameters {
 
 /// The parameters of one invocation, of the language it asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StubParameters {
     Rust(RustStubParameters),
     Java(JavaStubParameters),
@@ -421,7 +424,7 @@ typed_parameters!(JavaStubParameters, Java, Language::Java);
 typed_parameters!(TsStubParameters, TypeScript, Language::TypeScript);
 typed_parameters!(PythonStubParameters, Python, Language::Python);
 
-fn is_identifier(segment: &str, extra: impl Fn(char) -> bool) -> bool {
+pub(crate) fn is_identifier(segment: &str, extra: impl Fn(char) -> bool) -> bool {
     let mut characters = segment.chars();
     characters
         .next()

@@ -35,6 +35,16 @@ pub enum NameError {
         element: String,
     },
     #[error(
+        "`{element}` generates the {} name `{name}`, which is no identifier of {}",
+        language.display_name(),
+        language.display_name()
+    )]
+    NotAnIdentifier {
+        language: Language,
+        name: String,
+        element: String,
+    },
+    #[error(
         "`{element}` generates the {} item `{name}`, which every stub of this plugin already uses",
         language.display_name()
     )]

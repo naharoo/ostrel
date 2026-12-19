@@ -41,6 +41,7 @@ pub struct SourceFile {
     java_outer_classname: Option<String>,
     java_multiple_files: bool,
     top_level_names: Vec<String>,
+    nested_module_owners: Vec<String>,
     type_count: usize,
 }
 
@@ -102,7 +103,62 @@ pub struct MessageType {
 pub struct KeyField {
     path: String,
     messages: Vec<String>,
+    places: Vec<FieldPlace>,
     leaf: KeyFieldLeaf,
+}
+
+/// Where a field sits in its message, which the emitters read the accessors of the language's own generator by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldPlace {
+    number: i32,
+    oneof: Option<String>,
+    repeated_siblings: Vec<String>,
+}
+
+impl FieldPlace {
+    pub fn number(&self) -> i32 {
+        self.number
+    }
+
+    /// The proto name of the `oneof` the field is a member of, none for a field that is in no `oneof` and for
+    /// a proto3 `optional`, which protobuf models as a `oneof` of its own that no language shows.
+    pub fn oneof(&self) -> Option<&str> {
+        self.oneof.as_deref()
+    }
+
+    /// The proto names of the message's repeated fields and maps, whose accessors (`<name>List`,
+    /// `<name>Count`) a singular field of another name can clash with.
+    pub fn repeated_siblings(&self) -> &[String] {
+        &self.repeated_siblings
+    }
+
+    #[cfg(test)]
+    pub(crate) fn beside(number: i32, repeated_siblings: &[&str]) -> Self {
+        Self {
+            number,
+            oneof: None,
+            repeated_siblings: repeated_siblings
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        }
+    }
+
+    fn of(field: &FieldDescriptor) -> Self {
+        Self {
+            number: i32::try_from(field.number()).unwrap_or_default(),
+            oneof: field
+                .containing_oneof()
+                .filter(|oneof| !oneof.is_synthetic())
+                .map(|oneof| oneof.name().to_owned()),
+            repeated_siblings: field
+                .parent_message()
+                .fields()
+                .filter(|sibling| sibling.is_list() || sibling.is_map())
+                .map(|sibling| sibling.name().to_owned())
+                .collect(),
+        }
+    }
 }
 
 /// The field holding an idempotency key.
@@ -111,6 +167,7 @@ pub struct KeyFieldLeaf {
     name: String,
     kind: ScalarKind,
     explicit_presence: bool,
+    place: FieldPlace,
 }
 
 /// The kinds of field an idempotency key may be held in, each empty in its own way.
@@ -296,8 +353,15 @@ impl SourceFile {
             java_outer_classname: None,
             java_multiple_files: false,
             top_level_names: Vec::new(),
+            nested_module_owners: Vec::new(),
             type_count: 0,
         }
+    }
+
+    /// The names of the top-level messages for which `prost` writes a module beside the message: those with
+    /// a nested message or enum that is no map entry, or a `oneof` that is no proto3 `optional`.
+    pub(crate) fn messages_with_a_nested_module(&self) -> &[String] {
+        &self.nested_module_owners
     }
 
     /// The names of the file's messages then its enums: the types protoc writes a class for.
@@ -458,6 +522,11 @@ impl KeyField {
         &self.messages
     }
 
+    /// Where each of `messages` sits in its message, in the same order.
+    pub fn places(&self) -> &[FieldPlace] {
+        &self.places
+    }
+
     pub fn leaf(&self) -> &KeyFieldLeaf {
         &self.leaf
     }
@@ -477,6 +546,15 @@ impl KeyFieldLeaf {
 
     pub fn kind(&self) -> ScalarKind {
         self.kind
+    }
+
+    pub fn place(&self) -> &FieldPlace {
+        &self.place
+    }
+
+    /// The proto name of the `oneof` the field is a member of, if any.
+    pub fn oneof(&self) -> Option<&str> {
+        self.place.oneof()
     }
 
     /// Whether the field tells an absent key from an empty one, as an `optional` field does.
@@ -514,6 +592,12 @@ fn source_file_of(file: &FileDescriptor) -> SourceFile {
         .chain(proto.enum_type.iter().filter_map(|item| item.name.clone()))
         .collect();
     let type_count = types.len();
+    let nested_module_owners = proto
+        .message_type
+        .iter()
+        .filter(|message| has_a_nested_module(message))
+        .filter_map(|message| message.name.clone())
+        .collect();
     SourceFile {
         name: file.name().to_owned(),
         java_package: options.java_package.filter(|package| !package.is_empty()),
@@ -528,8 +612,25 @@ fn source_file_of(file: &FileDescriptor) -> SourceFile {
                     .filter_map(|service| service.name.clone()),
             )
             .collect(),
+        nested_module_owners,
         type_count,
     }
+}
+
+fn has_a_nested_module(message: &prost_types::DescriptorProto) -> bool {
+    let real_oneofs = message.oneof_decl.len()
+        - message
+            .field
+            .iter()
+            .filter(|field| field.proto3_optional())
+            .count();
+    message.nested_type.iter().any(|nested| {
+        !nested
+            .options
+            .as_ref()
+            .is_some_and(prost_types::MessageOptions::map_entry)
+    }) || !message.enum_type.is_empty()
+        || real_oneofs > 0
 }
 
 /// The descriptors of the files the request names to generate, in the order it names them.
@@ -760,19 +861,23 @@ fn resolve_key_field(path: &str, request: &MessageDescriptor) -> Result<KeyField
     }
     let (through, leaf_name) = path.rsplit_once('.').unwrap_or(("", path));
     let mut messages = Vec::new();
+    let mut places = Vec::new();
     let mut holder = request.clone();
     for segment in through.split('.').filter(|segment| !segment.is_empty()) {
-        let Kind::Message(nested) = singular_field(&holder, segment)?.kind() else {
+        let field = singular_field(&holder, segment)?;
+        let Kind::Message(nested) = field.kind() else {
             return Err(KeyFieldError::NotAMessage {
                 field: segment.to_owned(),
             });
         };
         messages.push(segment.to_owned());
+        places.push(FieldPlace::of(&field));
         holder = nested;
     }
     Ok(KeyField {
         path: path.to_owned(),
         messages,
+        places,
         leaf: leaf_of(&singular_field(&holder, leaf_name)?)?,
     })
 }
@@ -821,6 +926,7 @@ fn leaf_of(field: &FieldDescriptor) -> Result<KeyFieldLeaf, KeyFieldError> {
         name: field.name().to_owned(),
         kind,
         explicit_presence: field.supports_presence(),
+        place: FieldPlace::of(field),
     })
 }
 
