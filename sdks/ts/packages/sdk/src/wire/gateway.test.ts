@@ -22,7 +22,7 @@ import {
   InvokeClientFrameSchema,
   type CallHeader,
 } from './gen/ostrel/gateway/v1/gateway_pb.js';
-import { RpcFailed, withTimeLeft } from './gateway.js';
+import { RpcFailed, withTimeLeft, withTimeout } from './gateway.js';
 
 cleanAfterEach();
 
@@ -321,6 +321,31 @@ describe('the attachment to a call', () => {
   });
 });
 
+describe('an attach that names its own wait', () => {
+  it('is given up on after the bound it names, on the wait it names', async () => {
+    const { gateway, peer, manual } = await rig();
+    const attaching = settled(
+      gateway.attach(create(AttachHeaderSchema, { callId: CALL_ID }), 'result', 2_000, waits.reattachAttempt),
+    );
+    await bounded('the stream', peer.nextStream());
+    await bounded('the bound to be asleep', manual.untilDue(waits.reattachAttempt, [2_000]));
+    expect(manual.asleep(waits.rpcAttempt)).toBe(0);
+    manual.advance(2_000);
+    expect(await bounded('the failure', attaching)).toEqual(RpcFailed.noNodeAnswered());
+  });
+});
+
+describe('what a gateway tells the layers above it', () => {
+  it('is the time, the bounds and the backoff it was given, and the wall clock', async () => {
+    const { gateway, manual } = await rig();
+    manual.setWall(5_000);
+    expect(gateway.wallMs()).toBe(5_000);
+    expect(gateway.time.now()).toBe(manual.now());
+    expect(gateway.bounds.attemptMs).toBe(10_000);
+    expect(gateway.backoff.after(3)).toBe(400);
+  });
+});
+
 describe('a cancel and a status read', () => {
   const status = encodeOf(CallStatusSchema, {
     callId: CALL_ID,
@@ -520,6 +545,14 @@ describe('the failure of an rpc', () => {
     expect(
       RpcFailed.fromConnect(new ConnectFailed('the node at x:1 could not be reached')),
     ).toEqual(RpcFailed.refused('UNAVAILABLE', 'the node at x:1 could not be reached', true));
+  });
+});
+
+describe('the header with the time a call has left', () => {
+  it('is the header with that timeout, whatever it had', () => {
+    expect(withTimeout(header(10_000), 2_500.5).timeout).toMatchObject({ seconds: 2n, nanos: 500_000_000 });
+    expect(withTimeout(header(), 1_000).timeout).toMatchObject({ seconds: 1n, nanos: 0 });
+    expect(withTimeout(header(), 1_999.9999999).timeout).toMatchObject({ seconds: 2n, nanos: 0 });
   });
 });
 
