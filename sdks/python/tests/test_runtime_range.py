@@ -72,7 +72,7 @@ def test_a_runtime_without_a_version_fails_with_the_error_of_the_runtime(
 
 
 def golden_check(required: str) -> str:
-    """The lines of the golden stub that declare its range and check it, with `required` in place."""
+    """The lines of the golden stub that declare and check its range, with `required` in place."""
     lines = GOLDEN.read_text(encoding="utf-8").splitlines()
     declared = next(line for line in lines if line.startswith("REQUIRED_RUNTIME"))
     check = next(line for line in lines if line.startswith("_sdk.require_runtime("))
@@ -86,3 +86,19 @@ def test_the_check_the_golden_stub_makes_admits_the_runtime_it_was_generated_for
 def test_a_golden_stub_edited_to_need_ninety_nine_fails_at_its_import() -> None:
     with pytest.raises(IncompatibleRuntimeError, match="needs another version"):
         exec(compile(golden_check("^99.0.0"), "golden", "exec"), {})  # noqa: S102
+
+
+@pytest.mark.parametrize(
+    ("required", "runtime", "expected"),
+    [
+        ("^18446744073709551615.0.0", "18446744073709551615.0.0", Admission.ADMITTED),
+        ("^18446744073709551616.0.0", "1.0.0", Admission.MALFORMED_RANGE),
+        ("^1.0.0", "18446744073709551616.0.0", Admission.MALFORMED_RUNTIME),
+        ("^1.0.0-2", "1.0.0-01", Admission.ADMITTED),
+        ("^1.0.0-01", "1.0.0-2", Admission.OUTSIDE),
+    ],
+)
+def test_a_number_beyond_sixty_four_bits_is_no_version_and_numeric_identifiers_go_by_length_first(
+    required: str, runtime: str, expected: Admission
+) -> None:
+    assert admission(required, runtime) is expected
