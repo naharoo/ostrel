@@ -1,6 +1,6 @@
 """What every rpc of the SDK says about itself: its token, the SDK and the features it uses.
 
-The `Hello` of a responder says the same as the metadata of its `Session` rpc, as the node reads both.
+The `Hello` of a responder says what the metadata of its `Session` rpc says.
 """
 
 from __future__ import annotations
