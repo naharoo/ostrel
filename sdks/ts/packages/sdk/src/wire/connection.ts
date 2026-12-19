@@ -86,9 +86,6 @@ export class Connection {
         fail();
       });
       target.signal?.addEventListener('abort', fail, { once: true });
-      if (target.signal?.aborted === true) {
-        fail();
-      }
     });
     return new Connection(session, tap);
   }
@@ -199,15 +196,10 @@ function dial(target: Target, address: string, givenUp: () => ConnectFailed): Pr
 function tapped(socket: net.Socket, tap: FrameTap): Duplex {
   const duplex: Duplex = new Duplex({
     read() {
-      socket.resume();
+      // the session reads eagerly, and HTTP/2 flow control bounds what the peer may send
     },
     write(chunk: Buffer, _encoding, done) {
-      try {
-        tap.feedOutbound(chunk);
-      } catch (error) {
-        done(error as Error);
-        return;
-      }
+      tap.feedOutbound(chunk);
       socket.write(chunk, done);
     },
     final(done) {
@@ -225,9 +217,7 @@ function tapped(socket: net.Socket, tap: FrameTap): Duplex {
       duplex.destroy(error as Error);
       return;
     }
-    if (!duplex.push(chunk)) {
-      socket.pause();
-    }
+    duplex.push(chunk);
   });
   socket.on('end', () => {
     duplex.push(null);

@@ -109,7 +109,9 @@ describe('a connection that could not be made', () => {
     const held: net.Socket[] = [];
     const server = net.createServer((socket) => {
       held.push(socket);
-      accepted.resolve();
+      socket.on('data', () => {
+        accepted.resolve();
+      });
     });
     await new Promise<void>((resolve) => {
       server.listen(0, '127.0.0.1', resolve);
@@ -186,6 +188,63 @@ describe('a connection that was given up or broken', () => {
     const closure = await closing(stream);
     expect(closure.neverWritten).toBe(false);
     expect(closure.remoteReset).toBe(false);
+  });
+});
+
+describe('a connection the peer ended', () => {
+  it.each([
+    ['closes its side', (socket: net.Socket): void => void socket.end()],
+    ['resets the socket', (socket: net.Socket): void => void socket.resetAndDestroy()],
+  ])(
+    'proves nothing for a request in flight when the peer %s after reading it',
+    async (_how, end) => {
+      const settings = Buffer.from([0, 0, 0, 4, 0, 0, 0, 0, 0]);
+      const read = deferred();
+      const connected = deferred<net.Socket>();
+      const sockets: net.Socket[] = [];
+      const server = net.createServer((socket) => {
+        sockets.push(socket);
+        connected.resolve(socket);
+        socket.on('error', () => undefined);
+        socket.write(settings);
+        const requests = new FrameTap();
+        socket.on('data', (chunk) => {
+          requests.feedOutbound(chunk);
+          if (requests.wroteHeaders(1)) {
+            read.resolve();
+          }
+        });
+      });
+      await new Promise<void>((resolve) => {
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      cleanups.push(() => {
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+        server.close();
+      });
+      const { port } = server.address() as net.AddressInfo;
+      const connection = await bounded(
+        'the connection to open',
+        Connection.open({ host: '127.0.0.1', port }),
+      );
+      const stream = send(connection);
+      await bounded('the peer to read the request', read.promise);
+      end(await connected.promise);
+      expect((await closing(stream)).neverWritten).toBe(false);
+    },
+  );
+});
+
+describe('a request the connection closed before it had a stream', () => {
+  it('is never written when the connection is closed straight after the request was made', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = send(connection);
+    connection.close();
+    expect(await closing(stream)).toMatchObject({ neverWritten: true, remoteReset: false });
+    expect(peer.streamsReceived).toBe(0);
   });
 });
 

@@ -48,10 +48,13 @@ describe('the manual time', () => {
   it('does not count a sleeper whose signal was aborted, and does not wake it as ended', async () => {
     const manual = new ManualTime();
     const stop = new AbortController();
-    const outcome = manual.time().sleep(TEST_WAIT, 100, stop.signal).then(
-      () => 'ended',
-      () => 'aborted',
-    );
+    const outcome = manual
+      .time()
+      .sleep(TEST_WAIT, 100, stop.signal)
+      .then(
+        () => 'ended',
+        () => 'aborted',
+      );
     expect(manual.asleep(TEST_WAIT)).toBe(1);
     stop.abort();
     expect(manual.asleep(TEST_WAIT)).toBe(0);
@@ -127,11 +130,16 @@ describe('a timeout', () => {
 
   it('does not fail one tick before the limit', async () => {
     const manual = new ManualTime();
-    const running = manual.time().timeout(TEST_WAIT, 100, () => new Promise<string>((r) => {
-      setImmediate(() => {
-        r('late');
-      });
-    }));
+    const running = manual.time().timeout(
+      TEST_WAIT,
+      100,
+      () =>
+        new Promise<string>((r) => {
+          setImmediate(() => {
+            r('late');
+          });
+        }),
+    );
     manual.advance(99);
     expect(await bounded('the work', running)).toBe('late');
   });
@@ -148,6 +156,13 @@ describe('a timeout', () => {
 });
 
 describe('the runtime time', () => {
+  it('fails an aborted sleep with a reason that is no error as a plain error', async () => {
+    const stop = new AbortController();
+    const sleeping = RUNTIME_TIME.sleep(TEST_WAIT, 3_600_000, stop.signal).catch((e: unknown) => e);
+    stop.abort('enough');
+    expect(await bounded('the sleep', sleeping)).toEqual(new Error('the wait was aborted'));
+  });
+
   it('reads a monotonic moment that does not go back', () => {
     const first = RUNTIME_TIME.now();
     expect(RUNTIME_TIME.now()).toBeGreaterThanOrEqual(first);
@@ -169,7 +184,9 @@ describe('the runtime time', () => {
   });
 
   it('fails a sleep whose signal was aborted before it began', async () => {
-    const failure = await RUNTIME_TIME.sleep(TEST_WAIT, 100, AbortSignal.abort()).catch((e: unknown) => e);
+    const failure = await RUNTIME_TIME.sleep(TEST_WAIT, 100, AbortSignal.abort()).catch(
+      (e: unknown) => e,
+    );
     expect(failure).toBeInstanceOf(Error);
   });
 });
