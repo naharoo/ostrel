@@ -19,7 +19,14 @@ from typing import TYPE_CHECKING
 from opentelemetry import trace
 
 from ostrel.propagation import handling, in_handling
-from ostrel.responder.cancelled import DeadlinePassed, DrainTimeout, Gone, Requested, StreamEnded
+from ostrel.responder.cancelled import (
+    DeadlinePassed,
+    DrainTimeout,
+    Gone,
+    Requested,
+    SessionLost,
+    StreamEnded,
+)
 from ostrel.responder.ctx import Ctx, ProgressSlot
 from ostrel.responder.handled import (
     CancelReported,
@@ -28,9 +35,11 @@ from ostrel.responder.handled import (
     Response,
     Undeclared,
 )
+from ostrel.responder.pattern import StreamKind
 from ostrel.responder.reported import Failed, Reported, reported_of
 from ostrel.responder.signal import Signal
 from ostrel.responder.stop import Stop
+from ostrel.responder.stream import Port, RawIncoming, RawSender
 from ostrel.timing import Moment
 from ostrel.waits import HANDLER_DEADLINE
 
@@ -44,6 +53,7 @@ if TYPE_CHECKING:
     from ostrel.responder.frames import Invoked
     from ostrel.responder.handlers import Handler
     from ostrel.responder.ids import AttemptRef
+    from ostrel.responder.stream import Outbound
     from ostrel.timing import Time
 
 PROGRESS_GAP = 1.0
@@ -106,6 +116,8 @@ class _Entry:
     progress: ProgressSlot
     phase: _Phase
     task: asyncio.Task[Handled] | None = None
+    port: Port | None = None
+    """The channels of a streaming attempt."""
     last_progress_sent: Moment | None = None
     cancel_asked: bool = False
     """Whether the node asked the attempt to stop, which the handler's stop reason may not say when
@@ -192,13 +204,22 @@ class Attempts:
         attempt = invoked.details.attempt
         if attempt in self._running:
             raise AttemptsError(attempt)
-        if invoked.stream is not None or handler.stream_kind is not None:
+        stream = invoked.stream
+        if (None if stream is None else stream.kind) != handler.stream_kind:
             self.report_unrunnable(attempt, Failed.WRONG_PATTERN)
             return
         entry = self._entry(_Phase.RUNNING)
         ctx = Ctx(invoked.details, entry.stop, entry.progress)
         context = handling(invoked.op, attempt.call_id, invoked.trace, self._tracer)
         run = functools.partial(handler.run, ctx, invoked.payload)
+        if stream is not None:
+            request, first_item = invoked.payload, None
+            if stream.kind is not StreamKind.REQUEST_STREAM:
+                request = b""
+                first_item = invoked.payload if stream.first_item_carried else None
+            port = Port(stream, first_item, entry.stop, self._progress_wake)
+            entry.port = port
+            run = functools.partial(handler.run, ctx, request, RawIncoming(port), RawSender(port))
         task = asyncio.ensure_future(
             _run_until_deadline(
                 in_handling(context, run, failure_of), entry.stop, invoked.time_left, self._time
@@ -208,6 +229,57 @@ class Attempts:
         self._tasks[task] = attempt
         task.add_done_callback(lambda _task: self._ended.notify())
         self._running[attempt] = entry
+
+    def _port_of(self, attempt: AttemptRef) -> Port | None:
+        entry = self._running.get(attempt)
+        port = None if entry is None else entry.port
+        if port is None:
+            _LOG.debug("a frame of a stream came for an attempt that has no stream")
+        return port
+
+    def stream_item(self, attempt: AttemptRef, seq: int, payload: bytes) -> None:
+        """An item the caller sent on the stream of an attempt."""
+        port = self._port_of(attempt)
+        if port is not None:
+            port.item(seq, payload)
+
+    def stream_credits(self, attempt: AttemptRef, items: int, size: int) -> None:
+        """What the caller granted the stream of an attempt."""
+        port = self._port_of(attempt)
+        if port is not None:
+            port.credits(items, size)
+
+    def stream_half_close(self, attempt: AttemptRef, seq: int) -> None:
+        """The caller sent nothing more on the stream of an attempt."""
+        port = self._port_of(attempt)
+        if port is not None:
+            port.half_close(seq)
+
+    def _ports(self) -> list[tuple[AttemptRef, Port]]:
+        """The streaming attempts, in a stable order."""
+        ports = [(attempt, entry.port) for attempt, entry in self._running.items() if entry.port]
+        return sorted(ports, key=lambda held: _order(held[0]))
+
+    def take_stream_frames(self, room: int) -> list[tuple[AttemptRef, Outbound]]:
+        """At most `room` stream frames the attempts owe the node, each attempt's in the order they
+        are due."""
+        due: list[tuple[AttemptRef, Outbound]] = []
+        for attempt, port in self._ports():
+            due.extend((attempt, frame) for frame in port.take_outbound(room - len(due)))
+        return due
+
+    def has_stream_backlog(self) -> bool:
+        """Whether stream frames wait to be written."""
+        return any(port.has_outbound() for _attempt, port in self._ports())
+
+    def abort_streams(self) -> None:
+        """The Session that carried the streams is lost: their handlers are stopped, their
+        channels closed and their attempts forgotten, so that none is resumed or heard of
+        again."""
+        for attempt, _port in self._ports():
+            entry = self._running.pop(attempt)
+            entry.stop.set(SessionLost())
+            self._release(entry)
 
     def report_unrunnable(self, attempt: AttemptRef, failed: Failed) -> None:
         """Records an attempt no handler can run, as the failure it is, to be reported like any
@@ -283,6 +355,8 @@ class Attempts:
         """The results to send now, each of which then waits for its acknowledgement."""
         due: list[tuple[AttemptRef, Reported]] = []
         for attempt, entry in self._running.items():
+            if entry.port is not None and entry.port.has_outbound():
+                continue
             if (
                 entry.phase is _Phase.REPORTED
                 and entry.delivery is _Delivery.DUE
@@ -361,6 +435,10 @@ class Attempts:
         if entry is None:
             return
         entry.stop.set(Gone())
+        self._release(entry)
+
+    def _release(self, entry: _Entry) -> None:
+        """Lets the handler of an attempt that is forgotten finish into nothing."""
         task = entry.task
         if task is not None and task in self._tasks:
             del self._tasks[task]

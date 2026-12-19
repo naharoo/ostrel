@@ -11,18 +11,20 @@ from ostrel.responder.adapters import (
     request_stream_handler,
     stream_request_handler,
 )
+from ostrel.responder.cancelled import Gone
 from ostrel.responder.handled import CancelReported, DeclaredReply, Response, Undeclared
 from ostrel.responder.handler_error import HandlerCancelled, UndeclaredError
 from ostrel.responder.pattern import StreamKind
+from ostrel.responder.stream import IncomingError, IncomingFault, ItemSendError, SendFault
 from support.aio import async_test
 from support.ctx_kit import made
 from support.ops import HASH, OutOfStockError
 from support.stream_kit import opened
 
 if TYPE_CHECKING:
-    from ostrel.responder.stream import Incoming, Sender
-
     from ostrel.responder.ctx import Ctx
+    from ostrel.responder.handlers import Handler
+    from ostrel.responder.stream import Incoming, Sender
 
 WATCH = "acme.orders.v1.Feed/Watch"
 SYNC = "acme.orders.v1.Feed/Sync"
@@ -170,9 +172,32 @@ async def test_the_errors_a_streaming_handler_raises_end_as_they_do_for_a_unary_
 NOTHING = "nothing worked"
 
 
-def handler_of_kind(kind: StreamKind, method: object):  # noqa: ANN201
+def handler_of_kind(kind: StreamKind, method: object) -> Handler:
     if kind is StreamKind.REQUEST_STREAM:
         return request_stream_handler(RequestStreamOp(**plain(WATCH)), method)  # type: ignore[arg-type]
     if kind is StreamKind.STREAM_REQUEST:
         return stream_request_handler(StreamRequestOp(**plain(SYNC)), method)  # type: ignore[arg-type]
     return channel_handler(ChannelOp(**plain(CHAT)), method)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        IncomingError(IncomingFault.STOPPED, cancelled=Gone()),
+        IncomingError(IncomingFault.OUT_OF_ORDER, expected=1, got=2),
+        ItemSendError(SendFault.STOPPED, cancelled=Gone()),
+    ],
+)
+@async_test
+async def test_a_stream_error_the_handler_lets_through_is_a_panic_not_an_answer(
+    error: Exception,
+) -> None:
+    ends = opened(StreamKind.CHANNEL, encoded(b"x"), 1, 1)
+
+    async def failing(*_args: object) -> pb.Item:
+        raise error
+
+    with pytest.raises(type(error)):
+        await handler_of_kind(StreamKind.CHANNEL, failing).run(
+            made()[0], b"", ends.incoming(), ends.sender()
+        )

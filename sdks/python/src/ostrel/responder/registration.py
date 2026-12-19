@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from ostrel.call import group_fault, is_op_id
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.responder.credits import Capacity, CapacityError
-from ostrel.responder.handlers import contract_of, op_key
+from ostrel.responder.handlers import contract_of
 from ostrel.responder.labels import InstanceLabels, InstanceLabelsError
 
 if TYPE_CHECKING:
@@ -109,11 +109,7 @@ class Registration:
             raise _fail(
                 RegistrationFault.CAPACITY, f"the capacity is no capacity: {error}"
             ) from None
-        ops = (
-            sorted(handlers.ops(), key=op_key)
-            if draft.only is None
-            else _narrowed(draft.only, handlers)
-        )
+        ops = list(handlers.ops()) if draft.only is None else _narrowed(draft.only, handlers)
         contract = contract_of(ops[0])
         for op in ops:
             if contract_of(op) != contract:
@@ -153,8 +149,8 @@ class Registration:
 
 
 def _narrowed(only: list[str], handlers: Handlers) -> list[str]:
-    """The ops `only` names, which must each have a handler and be named once, in op id order:
-    the order of `op_key` (package, service, method), which is the order Rust's `OpId` sorts by."""
+    """The ops `only` names, which must each have a handler and be named once, in the order the
+    handlers list their ops: op id order, which is the order Rust's `OpId` sorts by."""
     if not only:
         raise _fail(RegistrationFault.OPS_EMPTY, "`only` names no op")
     ops: list[str] = []
@@ -166,4 +162,4 @@ def _narrowed(only: list[str], handlers: Handlers) -> list[str]:
         if op in ops:
             raise _fail(RegistrationFault.OP_LISTED_TWICE, f"`only` names the op `{op}` twice")
         ops.append(op)
-    return sorted(ops, key=op_key)
+    return [op for op in handlers.ops() if op in ops]

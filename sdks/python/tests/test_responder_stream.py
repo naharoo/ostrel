@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+import weakref
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from google.protobuf.message import DecodeError
+
+from ostrel.outcome import OutcomeCode
+from ostrel.responder.cancelled import Gone, SessionLost, StreamEnded
+from ostrel.responder.pattern import StreamKind
 from ostrel.responder.stream import (
     Incoming,
     IncomingError,
@@ -16,10 +21,6 @@ from ostrel.responder.stream import (
     Sender,
     SendFault,
 )
-
-from ostrel.outcome import OutcomeCode
-from ostrel.responder.cancelled import Gone, SessionLost, StreamEnded
-from ostrel.responder.pattern import StreamKind
 from support.aio import async_test, bounded, eventually
 from support.stream_kit import opened
 
@@ -414,7 +415,7 @@ async def test_a_send_that_waits_is_woken_by_the_stop_and_writes_nothing() -> No
 @async_test
 async def test_a_typed_sender_encodes_the_item_it_is_given() -> None:
     ends = opened(StreamKind.REQUEST_STREAM, None, 1, 100)
-    sender = Sender(ends.sender(), lambda text: text.upper().encode())
+    sender: Sender[str] = Sender(ends.sender(), lambda text: text.upper().encode())
 
     await sender.send("shout")
 
@@ -506,4 +507,111 @@ async def test_an_item_past_the_items_the_op_allows_is_refused_and_does_not_coun
             await sender.send(payload)
         refusals.append((caught.value.fault, caught.value.limit))
 
-    assert refusals == [(SendFault.TOO_MANY_ITEMS, 2)]
+    assert refusals == [(SendFault.TOO_MANY_ITEMS, 2), (SendFault.TOO_MANY_ITEMS, 2)]
+
+
+@async_test
+async def test_what_comes_after_the_error_that_ends_the_items_is_ignored() -> None:
+    ends = opened(StreamKind.CHANNEL, None, 1, 1)
+    incoming = ends.incoming()
+    ends.port.item(2, b"gap")
+    ends.port.item(1, b"in order, but too late")
+    ends.port.half_close(1)
+
+    error = await failure(incoming)
+
+    assert (error.fault, error.expected, error.got) == (IncomingFault.OUT_OF_ORDER, 1, 2)
+    assert await text(incoming) is None
+
+
+@async_test
+async def test_what_comes_after_the_end_of_the_items_is_ignored() -> None:
+    ends = opened(StreamKind.CHANNEL, None, 1, 1)
+    incoming = ends.incoming()
+    ends.port.half_close(1)
+    assert await text(incoming) is None
+
+    ends.port.item(1, b"late")
+    ends.port.half_close(7)
+
+    assert await text(incoming) is None
+    assert ends.port.take_outbound(10) == []
+
+
+@async_test
+async def test_a_half_close_with_another_number_than_the_first_ends_the_items_with_an_error() -> (
+    None
+):
+    ends = opened(StreamKind.CHANNEL, None, 1, 1)
+    incoming = ends.incoming()
+    ends.port.half_close(1)
+    ends.port.half_close(2)
+
+    error = await failure(incoming)
+
+    assert error.fault is IncomingFault.ITEM_AFTER_HALF_CLOSE
+
+
+@async_test
+async def test_a_half_close_after_a_violation_does_not_replace_it() -> None:
+    ends = opened(StreamKind.CHANNEL, None, 1, 1)
+    incoming = ends.incoming()
+    ends.port.item(3, b"gap")
+    ends.port.half_close(9)
+
+    error = await failure(incoming)
+
+    assert (error.fault, error.expected, error.got) == (IncomingFault.OUT_OF_ORDER, 1, 3)
+
+
+@async_test
+async def test_a_read_that_is_cancelled_while_it_waits_leaves_nothing_waiting() -> None:
+    ends = opened(StreamKind.CHANNEL, None, 1, 1)
+    reading = asyncio.ensure_future(text(ends.incoming()))
+    await eventually("the read to wait", lambda: ends.port.waiting == 1)
+
+    reading.cancel()
+    await asyncio.wait({reading})
+
+    assert ends.port.waiting == 0
+
+
+def waiting_for_a_stop() -> bool:
+    return any(
+        getattr(task.get_coro(), "__qualname__", "") == "Stop.wait" and not task.done()
+        for task in asyncio.all_tasks()
+    )
+
+
+@async_test
+async def test_a_read_that_was_woken_by_an_item_leaves_no_task_waiting_for_the_stop() -> None:
+    ends = opened(StreamKind.CHANNEL, None, 1, 1)
+    reading = asyncio.ensure_future(text(ends.incoming()))
+    await eventually("the read to wait for the stop", waiting_for_a_stop)
+    ends.port.item(1, b"x")
+    await bounded("the item", reading)
+
+    await eventually("the wait for the stop to end", lambda: not waiting_for_a_stop())
+
+
+class Held(bytearray):
+    """A payload a test can watch the release of."""
+
+
+@async_test
+async def test_a_stopped_attempt_lets_go_of_the_items_it_held() -> None:
+    # CPython frees an object the moment its last reference goes, so nothing here waits for a
+    # collector, and nothing asserts about reference cycles.
+    ends = opened(StreamKind.STREAM_REQUEST, None, 0, 0)
+    incoming = ends.incoming()
+    held = Held(b"held")
+    watch = weakref.ref(held)
+    ends.port.item(1, cast("bytes", held))
+    del held
+    assert watch() is not None
+    ends.stop_with(Gone())
+
+    error = await failure(incoming)
+
+    assert error.fault is IncomingFault.STOPPED
+    assert watch() is None

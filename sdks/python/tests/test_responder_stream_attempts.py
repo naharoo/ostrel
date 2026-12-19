@@ -6,6 +6,14 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from opentelemetry import trace
+
+from ostrel.outcome import OutcomeCode
+from ostrel.responder.attempts import Attempts
+from ostrel.responder.cancelled import SessionLost, StreamEnded
+from ostrel.responder.handled import CancelReported, Response
+from ostrel.responder.handlers import Handler
+from ostrel.responder.pattern import StreamKind
+from ostrel.responder.reported import Failed
 from ostrel.responder.stream import (
     IncomingError,
     IncomingFault,
@@ -14,18 +22,11 @@ from ostrel.responder.stream import (
     OutboundItem,
     SendFault,
 )
-
-from ostrel.outcome import OutcomeCode
-from ostrel.responder.attempts import Attempts
-from ostrel.responder.cancelled import SessionLost, StreamEnded
-from ostrel.responder.handled import CancelReported, Response
-from ostrel.responder.pattern import StreamKind
-from ostrel.responder.reported import Failed
 from ostrel.timing import Time
 from ostrel.waits import HANDLER_DEADLINE
 from support import session_frames as s
 from support.aio import async_test, bounded, eventually
-from support.attempt_kit import FIRST, OP, SECOND, THIRD, Gate, handler_of, invoked
+from support.attempt_kit import FIRST, OP, SECOND, STREAM_OP, THIRD, Gate, handler_of, invoked
 from support.manual_time import ManualTime
 from support.stream_kit import (
     channel_of,
@@ -37,12 +38,12 @@ from support.stream_kit import (
 
 if TYPE_CHECKING:
     import pytest
-    from ostrel.responder.stream import RawIncoming, RawSender
 
     from ostrel.responder.ctx import Ctx
     from ostrel.responder.handled import Handled
     from ostrel.responder.ids import AttemptRef
     from ostrel.responder.reported import Reported
+    from ostrel.responder.stream import RawIncoming, RawSender
 
 
 def made() -> tuple[Attempts, ManualTime]:
@@ -332,3 +333,81 @@ async def test_the_end_of_a_stream_counts_as_the_node_asking_for_the_stop_so_a_h
     attempts.stop(FIRST, StreamEnded(OutcomeCode.STREAM_INTERRUPTED, ""))
 
     assert due(attempts) == [(FIRST, CancelReported())]
+
+
+@async_test
+async def test_what_a_stream_handler_sends_wakes_the_session_through_the_attempts_signal() -> None:
+    attempts, _source = made()
+
+    async def watch(_ctx: Ctx, request: bytes, out: RawSender) -> Handled:
+        await out.send(request)
+        return Response(b"")
+
+    assert attempts.progress_wake().is_notified() is False
+    attempts.start(
+        stream_invoked(s.CALL, StreamKind.REQUEST_STREAM, b"r", 1, 10), request_streaming(watch)
+    )
+    await finished(attempts)
+
+    assert attempts.progress_wake().is_notified() is True
+
+
+@async_test
+async def test_a_stream_of_items_is_given_no_request_and_a_request_stream_its_request() -> None:
+    attempts, _source = made()
+    seen: list[tuple[str, bytes]] = []
+
+    async def channel(_ctx: Ctx, request: bytes, _items: RawIncoming, _out: RawSender) -> Handled:
+        seen.append(("channel", request))
+        return Response(b"")
+
+    async def watch(_ctx: Ctx, request: bytes, _items: RawIncoming, _out: RawSender) -> Handled:
+        seen.append(("watch", request))
+        return Response(b"")
+
+    attempts.start(
+        stream_invoked(s.CALL, StreamKind.CHANNEL, b"first item", 1, 1),
+        Handler.channel(STREAM_OP, channel),
+    )
+    attempts.start(
+        stream_invoked(s.OTHER_CALL, StreamKind.REQUEST_STREAM, b"the request", 1, 1),
+        Handler.request_stream(STREAM_OP, watch),
+    )
+    await finished(attempts)
+    await finished(attempts)
+
+    assert sorted(seen) == [("channel", b""), ("watch", b"the request")]
+
+
+@async_test
+async def test_the_handlers_of_aborted_streams_are_kept_until_they_finish() -> None:
+    attempts, _source = made()
+    gate = Gate()
+    attempts.start(stream_invoked(s.CALL, StreamKind.CHANNEL, None, 1, 1), shouting())
+    attempts.start(invoked(call=s.OTHER_CALL), gate.handler())
+
+    attempts.abort_streams()
+
+    assert len(attempts._orphans) == 1
+    await eventually("the aborted handler to end", lambda: attempts._orphans == set())
+
+
+@async_test
+async def test_the_room_given_is_shared_by_the_attempts_not_given_to_each() -> None:
+    attempts, _source = made()
+
+    async def three(_ctx: Ctx, _request: bytes, out: RawSender) -> Handled:
+        for payload in (b"x", b"y", b"z"):
+            await out.send(payload)
+        return Response(b"")
+
+    for call in (s.CALL, s.OTHER_CALL):
+        attempts.start(
+            stream_invoked(call, StreamKind.REQUEST_STREAM, b"r", 3, 10), request_streaming(three)
+        )
+    await finished(attempts)
+    await finished(attempts)
+
+    assert len(attempts.take_stream_frames(4)) == 4
+    assert len(attempts.take_stream_frames(4)) == 2
+    assert attempts.take_stream_frames(0) == []
