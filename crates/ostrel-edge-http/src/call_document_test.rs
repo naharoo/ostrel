@@ -1,5 +1,5 @@
 use ostrel_core::call_revision::{CallTelling, TellingRefused};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, BranchResult, CallState, CallStatus, Executed, Outcome, OutcomeCode, Progress,
     RejectReason,
 };

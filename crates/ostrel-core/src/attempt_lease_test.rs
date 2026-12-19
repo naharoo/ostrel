@@ -7,8 +7,9 @@ use ostrel_backend::types::{
     AttemptResult, CallState, ExpiryId, ExpiryKind, ExpirySubject, Next, Resolve, ResolveReason,
     ResolveTarget,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::Ts;
 
 use ostrel_backend::Clock as _;
 
@@ -21,7 +22,7 @@ use crate::test_support::{
     A_QUARTER_SECOND, BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH,
     a_quarter_second_after, at_least_once, jittered_fully, retrying,
 };
-use ostrel_proto::ostrel::RetryOn;
+use ostrel_gateway_proto::ostrel::RetryOn;
 
 /// A call whose timeout outlives the lease of the attempt the fixture's responder claimed, so only the lease
 /// runs out.

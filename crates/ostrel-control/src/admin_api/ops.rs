@@ -11,9 +11,9 @@ use axum::extract::Request;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::call_listing::{Cursor, Page};
-use ostrel_proto::identifiers::OpId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::{Quota, RetryOn};
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::{Quota, RetryOn};
 use ostrel_registry::op_policy::{
     EffectiveOpPolicy, IdempotencyKeySource, PolicyField, SourceLayer, Sourced,
 };
@@ -108,13 +108,13 @@ fn quota(quota: &Quota) -> Value {
     } = quota;
     json!({
         "name": name,
-        "kind": ostrel_proto::ostrel::quota::Kind::try_from(*kind)
+        "kind": ostrel_gateway_proto::ostrel::quota::Kind::try_from(*kind)
             .map_or_else(|_unknown| format!("UNKNOWN_{kind}"), |kind| kind.as_str_name().to_owned()),
         "key": key,
         "ratePerSecond": rate_per_second,
         "burst": burst,
         "maxInFlight": max_in_flight,
-        "mode": ostrel_proto::ostrel::quota::Mode::try_from(*mode)
+        "mode": ostrel_gateway_proto::ostrel::quota::Mode::try_from(*mode)
             .map_or_else(|_unknown| format!("UNKNOWN_{mode}"), |mode| mode.as_str_name().to_owned()),
     })
 }

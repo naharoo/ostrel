@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_gateway_proto::identifiers::ContractPackage;
 use prost_reflect::prost::Message;
 use prost_reflect::{
     Cardinality, DescriptorPool, DynamicMessage, EnumDescriptor, FieldDescriptor, Kind,

@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use ostrel_backend::types::{DedupRecord, DedupRecordState, DedupSpec, DedupTerms, dedup_hash};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use redis::Value;
 
 use crate::reply::Fields;
@@ -176,8 +176,8 @@ impl From<DedupWindow> for BackendError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the dedup window of call {call_id} from {from} ends beyond the backend time range")]
 pub(crate) struct DedupWindow {
-    pub(crate) call_id: ostrel_proto::identifiers::CallId,
-    pub(crate) from: ostrel_proto::identifiers::Ts,
+    pub(crate) call_id: ostrel_gateway_proto::identifiers::CallId,
+    pub(crate) from: ostrel_values::Ts,
 }
 
 #[cfg(test)]

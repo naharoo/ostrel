@@ -25,7 +25,7 @@ use ostrel_e2e::http_client::{HttpAnswer, JSON, Request, at, booking, booking_js
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header, hello_listing};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted, AttemptRef, CallHeader, ExchangePattern, GrantInvocations, Invocation,
     InvokeClientFrame, InvokeServerFrame, OutcomeCode, Register, Result as WireResult,
     SessionClientFrame, SessionItem, SessionServerFrame, invoke_client_frame, invoke_server_frame,

@@ -1,7 +1,7 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::ExpiryKind;
 pub use ostrel_backend::types::UnsupportedFeature;
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_gateway_proto::identifiers::ContractPackage;
 use redis::{ErrorKind, RedisError, ServerErrorKind};
 
 use crate::tls::CertificateProblem;

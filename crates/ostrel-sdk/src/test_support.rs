@@ -10,8 +10,8 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted, AppError, AttachHeader, BranchResult, CallHeader, CallStatus, CancelRequest, Final,
     GetCallRequest, InvokeClientFrame, InvokeServerFrame, Keepalive, Moved, Outcome, Progress,
     invoke_client_frame, invoke_server_frame,

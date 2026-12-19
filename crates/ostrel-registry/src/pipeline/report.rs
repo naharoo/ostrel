@@ -1,6 +1,6 @@
 use ostrel_backend::types::{RevisionNumber, Seq};
-use ostrel_proto::canonical_descriptor_set::ContentHash;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use crate::breaking_changes::BreakingChange;
 use crate::schema_validation::IgnoredValidateRule;

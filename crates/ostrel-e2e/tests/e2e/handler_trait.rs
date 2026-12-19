@@ -17,7 +17,7 @@ use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, CARRIER, REFUSAL_MESSAGE, RETRY_MESSAGE};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode,
     cancel_request,
 };

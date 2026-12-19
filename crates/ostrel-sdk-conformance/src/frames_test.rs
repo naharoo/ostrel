@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, Final, InvokeClientFrame, InvokeServerFrame, Item, Outcome, OutcomeCode,
     invoke_client_frame, invoke_server_frame,
 };

@@ -3,8 +3,8 @@ use std::time::Duration;
 use ostrel_config::{OtlpConfig, OtlpProtocol};
 use ostrel_core::spans::{FinishedSpan, SpanKind, SpanStatus};
 use ostrel_core::trace_context::TraceId;
-use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_testkit::collector::Collector;
+use ostrel_values::{NodeId, Ts};
 
 use super::*;
 use crate::telemetry::span_export::{ExportLimits, Flushed, SpanExport, node_resource};

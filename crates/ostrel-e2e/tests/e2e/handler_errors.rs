@@ -8,7 +8,7 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::{Behaviour, CARRIER, label_number};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, CallStatus, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::{Client, Completion, Executed, OutcomeCode};

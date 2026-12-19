@@ -9,6 +9,7 @@ use super::prefixed_id::CallId;
 pub struct AttemptNumber(NonZeroU32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum AttemptNumberError {
     #[error("attempt numbers start at 1")]
     Zero,

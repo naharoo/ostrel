@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::MAX_OP_NAMES_BYTES;
+use ostrel_gateway_proto::identifiers::MAX_OP_NAMES_BYTES;
 
 use super::*;
 use crate::contract_descriptor::test_support::orders_pool;

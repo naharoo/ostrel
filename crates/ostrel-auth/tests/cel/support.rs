@@ -5,7 +5,7 @@ use std::time::Duration;
 use ostrel_auth::cel::{
     AttributeValue, Attributes, CelCompiler, CelLimits, ClientIdentity, RequestSchema,
 };
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
 use protox::Compiler;
 use protox::file::{ChainFileResolver, File, FileResolver, GoogleFileResolver};

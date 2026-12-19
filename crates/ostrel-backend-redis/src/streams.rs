@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef, StreamState};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use redis::Value;
 
 use crate::error::RedisBackendError;

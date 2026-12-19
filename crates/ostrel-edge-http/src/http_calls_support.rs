@@ -21,8 +21,8 @@ use ostrel_core::call_use_cases::{
 };
 use ostrel_core::drain::Drain;
 use ostrel_core::waits::Wait;
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::Ts;
 use tokio::sync::{Notify, oneshot};
 
 use crate::http_calls::{HttpCalls, HttpCallsSettings, HttpWaits, ReadTelling, TellingOf};

@@ -17,6 +17,8 @@ bytes = { workspace = true }
 futures-core = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-config = { path = "../ostrel-config" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+ostrel-values = { path = "../ostrel-values" }
 ostrel-proto = { path = "../ostrel-proto" }
 prost = { workspace = true }
 redis = { workspace = true }

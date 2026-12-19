@@ -1,5 +1,5 @@
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use crate::contract_descriptor::test_support::{orders_pool, package};
 use crate::contract_ops::{ContractOp, read_contract_ops};

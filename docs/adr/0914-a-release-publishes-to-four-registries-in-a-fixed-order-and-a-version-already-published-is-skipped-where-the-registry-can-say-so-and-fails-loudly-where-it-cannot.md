@@ -9,10 +9,10 @@
 
 ## Decision
 
-The publish jobs run in a fixed order: the crates, then Maven Central, then npm, then PyPI, then the post-publish check. Each job first asks its registry whether the version exists. Where the registry can say so and the package has the checksum of the artefact built in this run, a version already published **with the same checksum is skipped**, so a rerun repairs a split release; a version that exists with another checksum, or an answer the job cannot read, **fails loudly**. Where a registry cannot say (Maven Central's staging before a release is published, for instance), the job fails loudly and the repair by hand is written in [`docs/guide/operations.md`](../guide/operations.md).
+The publish jobs run in ascending order of irreversibility, after a preflight, in the order and for the reasons [1021](1021-a-publication-is-built-and-its-contents-are-checked-against-the-release-before-it-is-sent-and-the-checks-reach-no-registry.md) gives: image, PyPI, npm, crates.io, Maven Central, then the post-publish check. Each job first asks its registry whether the version exists. Where the registry can say so and the package has the checksum of the artefact the release checked, a version already published **with the same checksum is skipped**; a version that exists with another checksum, or an answer the job cannot read, **fails loudly**.
 
-A rerun finishes a split release only when every package already published is skipped as above. When a registry refuses it (a version published with another checksum, a staging repository that cannot be reused), the repair is **a version bump and a new tag**: a version a registry took is never reused, and `require-free-image-tag.sh` already refuses the image of a version that exists.
+How a failed release is repaired is written once, in [`docs/guide/operations.md`](../guide/operations.md#repairing-a-failed-release): re-run the failed jobs, never all of them, and bump the version only when the fix needs a commit.
 
 ## Consequences
 
-A split release is either repaired by a rerun that skips what is done or stopped with a message that says what to do by hand. The maintainer is told, before the first tag, that a failed release costs a version number ([`docs/milestones/M9.md`](../milestones/M9.md)).
+A split release is either completed by re-running its failed jobs, which skip what is done, or stopped with a message that says what differs. The maintainer is told, before the first tag, that a release always costs a version number across all five targets ([`docs/milestones/M9.md`](../milestones/M9.md)).

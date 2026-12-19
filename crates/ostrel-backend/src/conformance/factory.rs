@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use crate::{Backend, BoxError, ManualClock};
 

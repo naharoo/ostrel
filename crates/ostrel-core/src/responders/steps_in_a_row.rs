@@ -1,7 +1,7 @@
 //! The use cases of a Session as one call each, which tests drive: the steps of the product in a row, on a
 //! registrations value the test holds.
 
-use ostrel_proto::identifiers::{AttemptRef, RegId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, RegId};
 
 use super::{
     BackendError, Invocation, LeaseState, RegistrationError, ReportedResult, ResponderInstance,

@@ -1,5 +1,5 @@
 use ostrel_backend::types::{Capabilities, QueueGroup};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 use crate::test_support::{group, op};

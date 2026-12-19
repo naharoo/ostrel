@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::Outcome;
 
 use super::*;
 use ostrel_backend::types::{AppErrorBlobError, Completion};

@@ -7,9 +7,9 @@ use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::invoke_server_frame::Frame;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::invoke_server_frame::Frame;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted as AcceptedFrame, BranchResult as BranchFrame, Credits, InvokeServerFrame, Item,
     Progress as ProgressFrame,
 };

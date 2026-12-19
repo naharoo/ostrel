@@ -9,7 +9,9 @@ use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::wait::{GRACE, read_within, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::{Deregister, invoke_server_frame, session_client_frame};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    Deregister, invoke_server_frame, session_client_frame,
+};
 use serde_json::{Value, json};
 
 use crate::session::{Answer, billing_registration, frame, open, register};
@@ -247,7 +249,7 @@ async fn a_revision_that_removes_an_rpc_a_responder_serves_is_rejected_until_the
     let mut session = open(&cluster.raw_client(1).await?).await?;
     let Answer::Registered(registered) = register(
         &mut session,
-        ostrel_proto::ostrel::gateway::v1::Register {
+        ostrel_gateway_proto::ostrel::gateway::v1::Register {
             ops: vec![archive.to_owned()],
             descriptor_set: additive.descriptor_set.clone(),
             descriptor_hash: additive.content_hash.clone(),
@@ -323,8 +325,8 @@ async fn a_call_keeps_the_revision_it_was_admitted_under_while_a_new_one_is_push
         finished
             .outcome
             .as_ref()
-            .map(ostrel_proto::ostrel::gateway::v1::Outcome::code),
-        Some(ostrel_proto::ostrel::gateway::v1::OutcomeCode::Ok)
+            .map(ostrel_gateway_proto::ostrel::gateway::v1::Outcome::code),
+        Some(ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode::Ok)
     );
     Ok(())
 }
@@ -332,7 +334,7 @@ async fn a_call_keeps_the_revision_it_was_admitted_under_while_a_new_one_is_push
 async fn accepted_revision<Out>(
     stream: &mut ostrel_e2e::raw_client::RawStream<
         Out,
-        ostrel_proto::ostrel::gateway::v1::InvokeServerFrame,
+        ostrel_gateway_proto::ostrel::gateway::v1::InvokeServerFrame,
     >,
 ) -> Result<u32, Box<dyn std::error::Error>> {
     read_within::<_, Box<dyn std::error::Error>>("the Accepted frame of a call", GRACE, async {

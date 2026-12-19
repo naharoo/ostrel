@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::bounds::Bounds;
-use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallStatus, CancelResponse, InvokeServerFrame, Item, Outcome, SessionClientFrame,
     SessionServerFrame, Welcome, cancel_request, invoke_server_frame, session_client_frame,
     session_server_frame,
@@ -2302,7 +2302,7 @@ async fn a_dialer_gives_up_on_a_node_that_accepts_and_never_speaks_after_the_con
 // ---- the channel
 
 use crate::channel::OwnedChannel;
-use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 
 fn channel_to(endpoint: &str, authority: Option<&[u8]>) -> OwnedChannel {
     OwnedChannel::new(dialer(endpoint, authority))
@@ -2523,7 +2523,7 @@ async fn a_stream_the_gateway_opened_names_the_connection_it_was_opened_on() {
 
     let opened = gateway
         .invoke(
-            ostrel_proto::ostrel::gateway::v1::CallHeader::default(),
+            ostrel_gateway_proto::ostrel::gateway::v1::CallHeader::default(),
             crate::gateway::Following::Result,
         )
         .await
@@ -2611,7 +2611,7 @@ async fn a_dial_that_runs_out_its_own_bound_inside_the_bound_of_an_attempt_ends_
         tokio::spawn(async move {
             gateway
                 .invoke(
-                    ostrel_proto::ostrel::gateway::v1::CallHeader::default(),
+                    ostrel_gateway_proto::ostrel::gateway::v1::CallHeader::default(),
                     crate::gateway::Following::Result,
                 )
                 .await

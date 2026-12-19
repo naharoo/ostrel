@@ -1,9 +1,9 @@
 use axum::body::to_bytes;
 use axum::http::header::WWW_AUTHENTICATE;
-use ostrel_proto::detail_code::{
+use ostrel_gateway_proto::detail_code::{
     ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED, METHOD_NOT_ALLOWED, PATTERN_UNSUPPORTED,
 };
-use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, Executed, OutcomeCode, RejectReason};
 use serde_json::json;
 
 use super::*;

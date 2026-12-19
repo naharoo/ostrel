@@ -7,7 +7,7 @@ use ostrel_auth::cel::{
     RequestSchema, Variables,
 };
 use ostrel_config::CelExpression;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use ostrel_registry::op_policy::{
     EffectiveOpPolicy, IdempotencyKeySource, PolicyField, SourceLayer, Sourced, builtin_policy,
 };

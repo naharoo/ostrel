@@ -8,7 +8,8 @@ use axum::Json;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::call_listing::{DedupRecord, DedupRecordState};
-use ostrel_proto::identifiers::{OpId, Ts};
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_values::Ts;
 use serde::Serialize;
 
 use super::AdminApiState;

@@ -7,8 +7,8 @@ use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::Attached;
 use ostrel_core::call_log::{CallLogContext, LogTrace};
 use ostrel_core::cancellation::CallRole;
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, InvokeServerFrame, attach_client_frame,
 };
 use tonic::Status;

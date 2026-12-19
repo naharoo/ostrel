@@ -11,7 +11,7 @@ use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::{RawClient, RawError};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
+use ostrel_gateway_proto::ostrel::gateway::v1::GetCallRequest;
 use ostrel_sdk::{
     Client as SdkClient, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
 };
@@ -185,7 +185,7 @@ async fn a_connection_past_max_connections_is_refused_and_the_connections_alread
     let granted = cluster.raw_client(0).await?;
     let first = RawClient::with_token(&limited, granted.token())?;
     let unknown = || GetCallRequest {
-        call_id: ostrel_proto::identifiers::CallId::generate().to_string(),
+        call_id: ostrel_gateway_proto::identifiers::CallId::generate().to_string(),
         ..GetCallRequest::default()
     };
     let before = first.get_call(unknown()).await;

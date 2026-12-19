@@ -1,5 +1,5 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ostrel_proto::ostrel::Delivery;
+use ostrel_gateway_proto::ostrel::Delivery;
 use ostrel_registry::op_policy::IdempotencyKeySource;
 use proptest::prelude::*;
 use prost_reflect::{DynamicMessage, Value};

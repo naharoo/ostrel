@@ -2,8 +2,8 @@
 //! visibility label an op exposes.
 
 use ostrel_config::{ListenerConfig, ListenerKind};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 /// A label an op exposes that no Listener can serve it on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

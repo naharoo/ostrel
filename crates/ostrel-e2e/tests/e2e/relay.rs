@@ -4,8 +4,8 @@ use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     GetCallRequest, InvokeClientFrame, InvokeServerFrame, invoke_client_frame, invoke_server_frame,
 };
 use prost::Message as _;

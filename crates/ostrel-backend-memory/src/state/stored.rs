@@ -4,8 +4,9 @@ use ostrel_backend::types::{
     AttemptRecord, CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Moved,
     NewCall, Next, StoredResult,
 };
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName};
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Outcome};
+use ostrel_values::Ts;
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::CallSnapshot;
@@ -35,7 +36,7 @@ pub(crate) enum Seen {
 
 impl Stored {
     pub(crate) fn admit(call: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
-        if snapshot.dispatch == ostrel_proto::ostrel::Dispatch::Broadcast {
+        if snapshot.dispatch == ostrel_gateway_proto::ostrel::Dispatch::Broadcast {
             Self::Broadcast(Box::new(StoredBroadcast::new(call, snapshot, now)))
         } else {
             Self::Unicast(Box::new(StoredCall::new(call, snapshot, now)))

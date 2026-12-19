@@ -3,13 +3,13 @@
 //! What it reads: every `pub` item of a source file (not `pub(crate)`): a function by its signature, a struct
 //! by its public fields, an enum and a trait whole, a type alias, a constant and a re-export. A name is
 //! foreign when it is a path of `tonic`, `prost`, `prost_types`, `h2` or `hyper`, a type of the generated
-//! wire messages (`ostrel_proto::ostrel::...`), or a type the file imports from one of them. What it does
+//! wire messages (`ostrel_gateway_proto::ostrel::...`), or a type the file imports from one of them. What it does
 //! not read: the impls of a trait, whose methods have no `pub`, and items a macro expands to.
 
 use std::path::{Path, PathBuf};
 
 const FOREIGN_CRATES: [&str; 5] = ["tonic", "prost", "prost_types", "h2", "hyper"];
-const GENERATED_WIRE: &str = "ostrel_proto::ostrel::";
+const GENERATED_WIRE: &str = "ostrel_gateway_proto::ostrel::";
 
 /// A public item of a source file that names a foreign type.
 #[derive(Debug, PartialEq, Eq)]
@@ -399,7 +399,8 @@ mod scanner_test {
 
     #[test]
     fn a_generated_wire_message_is_foreign() {
-        let source = "pub use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};\n";
+        let source =
+            "pub use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};\n";
 
         assert_eq!(items_named(source).len(), 1);
     }
@@ -413,7 +414,7 @@ mod scanner_test {
 
     #[test]
     fn a_type_the_file_imports_from_the_generated_wire_is_foreign() {
-        let source = "use ostrel_proto::ostrel::gateway::v1::{Outcome as WireOutcome, Final};\n\npub struct Holder {\n    pub outcome: WireOutcome,\n}\n";
+        let source = "use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome as WireOutcome, Final};\n\npub struct Holder {\n    pub outcome: WireOutcome,\n}\n";
 
         assert_eq!(
             items_named(source),
@@ -430,28 +431,28 @@ mod scanner_test {
 
     #[test]
     fn a_variant_named_like_an_imported_foreign_type_is_not_a_use_of_it() {
-        let source = "use ostrel_proto::ostrel::gateway::v1::{Final, Outcome};\n\npub enum Kind {\n    Final,\n    Outcome(u8),\n}\n";
+        let source = "use ostrel_gateway_proto::ostrel::gateway::v1::{Final, Outcome};\n\npub enum Kind {\n    Final,\n    Outcome(u8),\n}\n";
 
         assert_eq!(items_named(source), Vec::<String>::new());
     }
 
     #[test]
     fn a_type_the_sdk_defines_beside_an_import_renamed_away_is_not_foreign() {
-        let source = "use ostrel_proto::ostrel::gateway::v1::BranchResult as WireBranchResult;\n\npub struct BranchResult {\n    pub group: String,\n}\n";
+        let source = "use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult as WireBranchResult;\n\npub struct BranchResult {\n    pub group: String,\n}\n";
 
         assert_eq!(items_named(source), Vec::<String>::new());
     }
 
     #[test]
     fn the_name_an_import_is_given_is_foreign() {
-        let source = "use ostrel_proto::ostrel::gateway::v1::BranchResult as WireBranchResult;\n\npub fn branch() -> WireBranchResult {\n    todo()\n}\n";
+        let source = "use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult as WireBranchResult;\n\npub fn branch() -> WireBranchResult {\n    todo()\n}\n";
 
         assert_eq!(items_named(source), ["pub fn branch() -> WireBranchResult"]);
     }
 
     #[test]
     fn a_module_an_import_is_given_a_name_is_a_foreign_path() {
-        let source = "use ostrel_proto::ostrel::gateway::v1 as wire;\n\npub fn reason() -> wire::RejectReason {\n    todo()\n}\n";
+        let source = "use ostrel_gateway_proto::ostrel::gateway::v1 as wire;\n\npub fn reason() -> wire::RejectReason {\n    todo()\n}\n";
 
         assert_eq!(
             items_named(source),

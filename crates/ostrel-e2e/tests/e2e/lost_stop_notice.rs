@@ -12,7 +12,7 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{CancelReason, Completion, OutcomeCode};
 
 use ostrel_e2e::stop_notice;
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use crate::support::{
     LONGEST_CALL, Test, accepted, cluster_with, create_call, on_a_manual_clock,

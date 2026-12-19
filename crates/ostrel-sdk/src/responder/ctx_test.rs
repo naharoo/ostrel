@@ -77,9 +77,9 @@ fn a_context_of_a_call_with_no_key_no_user_and_no_token_says_so() {
 fn an_identity_tells_its_id_its_labels_and_its_attributes() {
     let attributes = HashMap::from([(
         "team".to_owned(),
-        ostrel_proto::ostrel::gateway::v1::AttributeValue {
+        ostrel_gateway_proto::ostrel::gateway::v1::AttributeValue {
             kind: Some(
-                ostrel_proto::ostrel::gateway::v1::attribute_value::Kind::StringValue(
+                ostrel_gateway_proto::ostrel::gateway::v1::attribute_value::Kind::StringValue(
                     "billing".to_owned(),
                 ),
             ),

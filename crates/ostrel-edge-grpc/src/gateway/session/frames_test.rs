@@ -1,7 +1,7 @@
 use ostrel_core::responders::{RegisterRefused, ResultAck};
 use ostrel_core::sdk_support::SdkSupport;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     GoAway, HeartbeatAck, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, SdkStatus,
     Welcome, attempt_state, session_server_frame::Frame,
 };

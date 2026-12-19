@@ -14,14 +14,10 @@ fn v7_uuid() -> Uuid {
 fn generate_produces_uuid_v7_with_kind_prefix() {
     let call_id = CallId::generate();
     let reg_id = RegId::generate();
-    let node_id = NodeId::generate();
-    let dek_id = DekId::generate();
 
     assert_eq!(call_id.as_uuid().get_version_num(), 7);
     assert!(call_id.to_string().starts_with("c_"));
     assert!(reg_id.to_string().starts_with("r_"));
-    assert!(node_id.to_string().starts_with("n_"));
-    assert!(dek_id.to_string().starts_with("d_"));
 }
 
 #[test]
@@ -46,14 +42,6 @@ fn parse_accepts_each_kind_with_its_own_prefix() {
         format!("r_{V7_TEXT}").parse::<RegId>().unwrap().as_uuid(),
         v7_uuid()
     );
-    assert_eq!(
-        format!("n_{V7_TEXT}").parse::<NodeId>().unwrap().as_uuid(),
-        v7_uuid()
-    );
-    assert_eq!(
-        format!("d_{V7_TEXT}").parse::<DekId>().unwrap().as_uuid(),
-        v7_uuid()
-    );
 }
 
 #[test]
@@ -65,14 +53,6 @@ fn parse_rejects_prefix_of_another_kind() {
     assert_eq!(
         format!("c_{V7_TEXT}").parse::<RegId>(),
         Err(IdError::WrongPrefix { expected: "r_" })
-    );
-    assert_eq!(
-        format!("d_{V7_TEXT}").parse::<NodeId>(),
-        Err(IdError::WrongPrefix { expected: "n_" })
-    );
-    assert_eq!(
-        format!("n_{V7_TEXT}").parse::<DekId>(),
-        Err(IdError::WrongPrefix { expected: "d_" })
     );
 }
 
@@ -291,20 +271,6 @@ proptest! {
         let reg_id = RegId::try_from(uuid).unwrap();
 
         prop_assert_eq!(reg_id.to_string().parse::<RegId>(), Ok(reg_id));
-    }
-
-    #[test]
-    fn node_id_parse_of_display_is_identity(uuid in any_v7_uuid()) {
-        let node_id = NodeId::try_from(uuid).unwrap();
-
-        prop_assert_eq!(node_id.to_string().parse::<NodeId>(), Ok(node_id));
-    }
-
-    #[test]
-    fn dek_id_parse_of_display_is_identity(uuid in any_v7_uuid()) {
-        let dek_id = DekId::try_from(uuid).unwrap();
-
-        prop_assert_eq!(dek_id.to_string().parse::<DekId>(), Ok(dek_id));
     }
 
     #[test]

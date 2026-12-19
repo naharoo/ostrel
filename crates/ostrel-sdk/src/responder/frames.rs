@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::{Duration, SystemTime};
 
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, OpId, RegId};
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::session_client_frame as client;
-use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, OpId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_client_frame as client;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_server_frame::Frame;
 
 use crate::client::{RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
 use crate::codes::{OutcomeCode, RejectReason};

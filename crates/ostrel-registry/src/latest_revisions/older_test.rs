@@ -1,5 +1,5 @@
 use ostrel_backend::types::RevisionNumber;
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_gateway_proto::identifiers::ContractPackage;
 
 use super::*;
 use crate::contract_descriptor::test_support::package;

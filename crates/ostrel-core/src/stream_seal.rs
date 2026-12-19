@@ -3,7 +3,8 @@
 use bytes::Bytes;
 use ostrel_backend::types::StreamDirection;
 use ostrel_crypto::Purpose;
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_values::Ts;
 
 use crate::key_retry::retried_for_a_key;
 use crate::node_clock::NodeClock;

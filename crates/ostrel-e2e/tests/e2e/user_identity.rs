@@ -6,7 +6,7 @@ use std::error::Error;
 use ostrel_contract_fixtures::passport_contract::{Passports, pb};
 use ostrel_e2e::issuer::{Issuer, now_seconds};
 use ostrel_e2e::raw_client::{RawClient, call_header};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Executed as WireExecuted, OutcomeCode as WireCode, RejectReason as WireReason,
     session_server_frame,
 };

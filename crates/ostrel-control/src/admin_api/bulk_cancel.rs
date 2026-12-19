@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::AuditLog;
 use ostrel_core::call_listing::CallFilter;
 use ostrel_core::cancellation::CancelReason;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use serde::Serialize;
 use serde_json::{Map, Value};
 

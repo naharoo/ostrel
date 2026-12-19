@@ -4,8 +4,8 @@ use ostrel_backend::types::{
     CallState, Channel, ClaimId, Event, ExpiryId, ExpiryKind, ExpirySubject, Next, Resolve,
     ResolveReason, ResolveTarget, StreamDirection, StreamItem, StreamRef,
 };
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
@@ -430,7 +430,8 @@ async fn a_node_with_no_streams_interrupts_none_when_its_grace_ends() {
 fn too_large() -> Outcome {
     Outcome {
         code: OutcomeCode::Rejected.into(),
-        reject_reason: ostrel_proto::ostrel::gateway::v1::RejectReason::PayloadTooLarge.into(),
+        reject_reason: ostrel_gateway_proto::ostrel::gateway::v1::RejectReason::PayloadTooLarge
+            .into(),
         detail: "an item is over the limit".to_owned(),
         ..Outcome::default()
     }

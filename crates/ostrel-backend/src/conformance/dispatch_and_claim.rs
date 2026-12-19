@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::{NodeId, Ts};
 
 use super::dedup::concurrently;
 use super::events::next_event;
@@ -652,7 +653,7 @@ async fn refuse_a_broadcast_call<B: Backend>(
 ) -> Result<(), ConformanceError> {
     let mut broadcast = new_call(create, backend.now().await?);
     if let Some(policy) = broadcast.record.policy.as_mut() {
-        policy.dispatch = ostrel_proto::ostrel::Dispatch::Broadcast.into();
+        policy.dispatch = ostrel_gateway_proto::ostrel::Dispatch::Broadcast.into();
     }
     backend.admit(broadcast.clone()).await?;
     let refused = backend

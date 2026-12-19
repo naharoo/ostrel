@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_backend::ManualClock;
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 

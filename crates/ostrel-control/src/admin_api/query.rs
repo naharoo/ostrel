@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use axum::extract::Query as AxumQuery;
 use axum::http::Uri;
 use ostrel_core::audit::{Cursor, Page};
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 const DEFAULT_LIMIT: NonZeroU32 = NonZeroU32::MIN.saturating_add(49);
 const MAX_LIMIT: u32 = 500;

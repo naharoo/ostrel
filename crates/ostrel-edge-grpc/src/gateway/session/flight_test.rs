@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_core::responders::ReportedResult;
-use ostrel_proto::identifiers::{CallId, RegId};
+use ostrel_gateway_proto::identifiers::{CallId, RegId};
 
 use super::*;
 use crate::gateway::session::use_cases::Session;

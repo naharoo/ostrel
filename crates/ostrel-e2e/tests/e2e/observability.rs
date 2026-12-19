@@ -12,7 +12,7 @@ use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::call_header;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     GrantInvocations, InvokeClientFrame, TraceContext, invoke_client_frame, session_client_frame,
     session_server_frame,
 };

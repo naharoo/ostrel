@@ -12,11 +12,12 @@ use ostrel_core::call_listing::{
     AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, CollectRule, DecidedOutcome,
     DispatchedAttempt, ForwardedToken, SessionId, SpanId, StoppingMark,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, NodeId, RegId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, BranchResult, Executed, Outcome, OutcomeCode, Progress, TraceContext,
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use ostrel_values::{NodeId, Ts};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -139,8 +140,8 @@ pub(crate) fn record() -> CallRecord {
             contract: "acme.orders.v1".to_owned(),
             revision: 4,
             content_hash: "sha256:abc".to_owned(),
-            exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse
-                as i32,
+            exchange_pattern:
+                ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse as i32,
             tenant: "acme".to_owned(),
             scope: "billing-ui".to_owned(),
             client_id: "billing-ui".to_owned(),

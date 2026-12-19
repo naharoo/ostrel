@@ -1,9 +1,9 @@
 //! The contract a responder's `Register` carries, and its compatibility with the latest revision.
 
-use ostrel_proto::canonical_descriptor_set::{
+use ostrel_gateway_proto::canonical_descriptor_set::{
     CanonicalizeError, ContentHash, ContentHashError, canonicalize,
 };
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_gateway_proto::identifiers::ContractPackage;
 use ostrel_registry::breaking_changes::{ContractDescriptors, ReadContractError};
 use ostrel_registry::op_policy::ClusterPolicy;
 use prost_reflect::DescriptorPool;

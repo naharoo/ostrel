@@ -1,6 +1,6 @@
 use ostrel_config::ListenerConfig;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_request};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_request};
 use tonic::{Code, Request};
 
 use super::*;

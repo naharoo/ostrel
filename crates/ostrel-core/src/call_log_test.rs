@@ -520,7 +520,8 @@ fn admitted_call() -> AdmittedCall {
         deprecated: false,
         selection: crate::dispatch::GroupSelection::Any,
         group_limits: ostrel_backend::types::GroupLimits::default(),
-        exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+        exchange_pattern:
+            ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
         up_window: None,
         up_judge: None,
         log_trace: None,
@@ -529,6 +530,6 @@ fn admitted_call() -> AdmittedCall {
     }
 }
 
-fn ts(micros: i64) -> ostrel_proto::identifiers::Ts {
-    ostrel_proto::identifiers::Ts::try_from(micros).expect("a timestamp")
+fn ts(micros: i64) -> ostrel_values::Ts {
+    ostrel_values::Ts::try_from(micros).expect("a timestamp")
 }

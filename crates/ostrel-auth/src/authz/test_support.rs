@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use ostrel_proto::identifiers::{CallId, GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId};
 
 use crate::cel::{CallIdentity, CallerIdentity, CelCompiler, CelLimits, ClientIdentity};
 

@@ -28,8 +28,8 @@ use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded, read_within, until};
 use ostrel_e2e::warehouse::{Behaviour, notice_gate, notice_order, receipt_number};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, CallHeader, CallState as WireState, Executed as WireExecuted, Final,
     InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
     invoke_server_frame,

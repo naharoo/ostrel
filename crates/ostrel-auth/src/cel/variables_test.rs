@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::super::test_support::{empty, order};
 use super::*;

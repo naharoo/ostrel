@@ -1,8 +1,8 @@
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::state::test_support::{

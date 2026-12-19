@@ -1,0 +1,294 @@
+syntax = "proto3";
+package ostrel.gateway.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+service Gateway {
+  rpc Invoke(stream InvokeClientFrame) returns (stream InvokeServerFrame);
+  rpc Attach(stream AttachClientFrame) returns (stream InvokeServerFrame);
+  rpc Cancel(CancelRequest) returns (CancelResponse);
+  rpc GetCall(GetCallRequest) returns (CallStatus);
+  rpc Session(stream SessionClientFrame) returns (stream SessionServerFrame);
+}
+
+// ───────────────────────────── common ─────────────────────────────
+enum ExchangePattern {
+  EXCHANGE_PATTERN_UNSPECIFIED = 0;
+  REQUEST_RESPONSE = 1; REQUEST_STREAM = 2; STREAM_REQUEST = 3; CHANNEL = 4;
+}
+enum OutcomeCode {
+  OUTCOME_CODE_UNSPECIFIED = 0;
+  OK = 1; APP_ERROR = 2; REJECTED = 3; THROTTLED = 4; OVERLOADED = 5; NO_RESPONDERS = 6;
+  UNAVAILABLE = 7; RESPONDER_LOST = 8; RESPONDER_FAILED = 9; DEADLINE_EXCEEDED = 10; CANCELLED = 11;
+  STREAM_INTERRUPTED = 12; INCOMPLETE = 13; IDEMPOTENCY_CONFLICT = 14; RESULT_EXPIRED = 15; INTERNAL = 16;
+}
+enum Executed { EXECUTED_UNSPECIFIED = 0; NO = 1; YES = 2; UNKNOWN = 3; }
+enum RejectReason {
+  REJECT_REASON_UNSPECIFIED = 0;
+  UNAUTHENTICATED = 1; PERMISSION_DENIED = 2; INVALID_ARGUMENT = 3; NOT_FOUND = 4;
+  PAYLOAD_TOO_LARGE = 5; UNSUPPORTED = 6; POLICY_INVALID = 7; INCOMPATIBLE_CONTRACT = 8; SDK_UNSUPPORTED = 9;
+}
+message AppError { string type = 1; bytes payload = 2; bool retryable = 3; string message = 4; }
+message Outcome {
+  OutcomeCode code = 1; Executed executed = 2; RejectReason reject_reason = 3; AppError app_error = 4;
+  string detail = 5; string detail_code = 6; uint32 attempts = 7;
+  google.protobuf.Duration retry_after = 8; string call_id = 9;
+  QuotaLimit quota_limit = 10;   // THROTTLED by a quota: which one and what it allows
+}
+// The terms of a quota that refused a call, for a caller's RateLimit headers: `limit` calls (a rate quota's burst, a
+// concurrency quota's maximum in flight) and the `window` a rate quota takes to refill that burst; no window for a
+// concurrency quota.
+message QuotaLimit { string quota = 1; uint32 limit = 2; google.protobuf.Duration window = 3; }
+message TraceContext { string traceparent = 1; string tracestate = 2; string baggage = 3; }
+message Item { uint64 seq = 1; bytes payload = 2; }
+message Credits { uint32 items = 1; uint64 bytes = 2; }           // additive grant
+message Progress { optional uint32 percent = 1; string message = 2; google.protobuf.Timestamp at = 3; }
+message BranchResult { string group = 1; Outcome outcome = 2; bytes payload = 3; }
+
+// ───────────────────────────── callers ─────────────────────────────
+message InvokeClientFrame {
+  oneof frame {
+    CallHeader header = 1;       // MUST be the first frame, exactly once
+    Item item = 2;               // caller → responder items (STREAM_REQUEST, CHANNEL)
+    Credits credits = 3;         // caller grants for responder → caller items
+    HalfClose half_close = 4;
+    CancelCall cancel = 5;
+    Detach detach = 6;
+  }
+}
+message CallHeader {
+  string op = 1;                                     // OpId
+  optional bytes payload = 2;                        // request (REQUEST_RESPONSE/REQUEST_STREAM); optional item #1 otherwise
+  string on_behalf_of = 3;                           // raw user JWT, optional
+  string idempotency_key = 4;                        // key_header mode
+  google.protobuf.Duration timeout = 5;              // tighten only
+  google.protobuf.Duration wait_for_responder = 6;   // tighten only
+  uint32 max_attempts = 7;                           // tighten only (0 = policy)
+  string target_group = 8;                           // TARGETED only
+  map<string, string> metadata = 9;                  // allow-listed prefixes
+  TraceContext trace = 10;
+  uint32 initial_credits = 11;                       // initial grant for responder → caller items, in items (0 = policy window_items; capped by it)
+  string descriptor_hash = 12;                       // caller's compiled contract hash (diagnostics)
+  string client_request_id = 13;                     // SDK-generated per logical call (logs)
+  string type_name = 14;                             // fully-qualified request message type; if set, MUST match the op's
+                                                     // request type (else REJECTED/INVALID_ARGUMENT)
+  uint64 initial_credit_bytes = 15;                  // initial grant for responder → caller items, in bytes (0 = policy window_bytes; capped by it)
+}
+message HalfClose { uint64 seq = 1; }                // seq of the END marker: one past the last item the caller sent on `up`
+message CancelCall { string reason = 1; }
+message Detach {}
+
+message InvokeServerFrame {
+  oneof frame {
+    Accepted accepted = 1;       // first server frame after admission (absent when the call ends at admission: REJECTED/THROTTLED/IDEMPOTENCY_CONFLICT/RESULT_EXPIRED/UNAVAILABLE/INTERNAL → Final directly)
+    Item item = 2;               // responder → caller items
+    Credits credits = 3;         // grants for caller → responder items
+    Progress progress = 4;       // the call's last reported progress; only to a caller that lists the progress capability
+    BranchResult branch = 5;     // broadcast, one per branch of Final (as it ends, the rest at the decision), before Final; only to a caller that lists the
+                                 // broadcast capability
+    Final final = 6;             // last frame
+    Moved moved = 7;             // node draining (request-response only): after Accepted, re-attach elsewhere; before Accepted it is a
+                                 // break before acceptance: the SDK resubmits only a call its contract marks resubmittable, never another
+    Keepalive keepalive = 8;     // every invoke_keepalive_interval
+  }
+}
+message Keepalive {}
+message Accepted {
+  string call_id = 1;
+  bool attached = 2;                                  // joined an existing call by its idempotency key (dedup), or by Attach
+  bool deprecated = 3;
+  uint32 revision = 4;
+  google.protobuf.Timestamp deadline = 5;             // this attachment's deadline
+  google.protobuf.Duration effective_timeout = 6;
+  uint32 effective_max_attempts = 7;
+  google.protobuf.Duration effective_wait_for_responder = 8;
+  google.protobuf.Duration keepalive_interval = 9;    // the invoke_keepalive_interval of the node: the caller reads a stream as broken after
+                                                      // 3 consecutive missed keepalives; unset = the SDK default
+  uint32 up_credits = 10;                             // the initial grant of `up` in items the caller counts its items against; 0 where the call has no `up`, and in the Accepted of an attach
+  uint64 up_credit_bytes = 11;                        // the same grant in bytes
+}
+message Final { Outcome outcome = 1; bytes payload = 2; repeated BranchResult branches = 3; }
+message Moved { string reason = 1; }
+
+message AttachClientFrame {
+  oneof frame { AttachHeader header = 1; CancelCall cancel = 2; Detach detach = 3; }
+}
+message AttachHeader {
+  string call_id = 1;
+  google.protobuf.Duration timeout = 2;               // attachment deadline (tightened to op timeout)
+  TraceContext trace = 3;
+  string on_behalf_of = 4;                            // optional; the creating client may always attach
+  string expected_op = 5;                             // optional: the op the party expects the call to be of; empty expects none
+}
+
+message CancelRequest {
+  oneof selector { string call_id = 1; KeySelector key = 2; }
+  string reason = 3;
+  string on_behalf_of = 4;
+}
+// Cancels the call the live Dedup Record of (op, the caller's scope, key) names. NOT_FOUND in the answer means that no call this
+// party may cancel holds the key in its scope now: the key is unused, or held in another scope, or held by a call whose cancel rule
+// refuses the party; the answer does not say which, and a caller must not read it as "the call has ended" (a cancel of an unclaimed
+// call completes it and releases its record, so the same cancel sent again finds none). The call this caller cancelled is read by the
+// call_id its first answer carried (CancelResponse.status.call_id), never by the key again.
+// Served to a caller that lists the cancel_by_key capability; any other is answered UNIMPLEMENTED.
+message KeySelector { string op = 1; string idempotency_key = 2; }
+message CancelResponse { CallStatus status = 1; }
+
+message GetCallRequest { string call_id = 1; bool include_result = 2; string on_behalf_of = 3; }
+enum CallState {
+  CALL_STATE_UNSPECIFIED = 0; ADMITTED = 1; WAITING = 2; QUEUED = 3; RUNNING = 4; BACKOFF = 5; COMPLETED = 6;
+}
+message CallStatus {
+  string call_id = 1; string op = 2; CallState state = 3; bool cancel_requested = 4;
+  google.protobuf.Timestamp deadline = 5; Progress progress = 6;
+  Outcome outcome = 7; bytes payload = 8; repeated BranchResult branches = 9;
+}
+
+// ───────────────────────────── responders ─────────────────────────────
+message AttemptRef { string call_id = 1; string branch = 2; uint32 attempt = 3; }
+
+message SessionClientFrame {
+  oneof frame {
+    Hello hello = 1;                     // MUST be first
+    Register register = 2;
+    Deregister deregister = 3;
+    GrantInvocations grant = 4;
+    Heartbeat heartbeat = 5;
+    Result result = 6;
+    SessionItem item = 7;                // responder → caller stream item
+    SessionCredits stream_credits = 8;   // responder grants for caller → responder items
+    SessionHalfClose half_close = 9;
+    ReAuth reauth = 10;
+    Drain drain = 11;
+  }
+}
+message Hello {
+  string sdk = 1;                        // "ostrel-rust" | "ostrel-java" | "ostrel-ts" | "ostrel-python"
+  string sdk_version = 2;                // semver
+  string protocol = 3;                   // "ostrel.gateway.v1"
+  repeated string capabilities = 4;      // SDK capability names
+  reserved 5;
+  reserved "instance_labels";
+  Resume resume = 6;
+}
+message Resume { string previous_session_id = 1; repeated Register registrations = 2; repeated AttemptRef in_flight = 3; }
+message Register {
+  string reg_ref = 1;                    // client-chosen correlation id
+  string reg_id = 2;                     // set on resume
+  string group = 3;
+  repeated string ops = 4;
+  uint32 capacity = 5;
+  bytes descriptor_set = 6;              // canonical FileDescriptorSet of the ONE contract all `ops` belong to
+  string descriptor_hash = 7;
+  map<string, string> labels = 8;        // the labels of this registration, and the only place labels travel
+}
+message Deregister { string reg_id = 1; }
+message GrantInvocations { string reg_id = 1; uint32 n = 2; }   // additive
+message Heartbeat {
+  reserved 2;
+  reserved "regs";
+  repeated AttemptHeartbeat in_flight = 1;
+}
+message AttemptHeartbeat { AttemptRef ref = 1; Progress progress = 2; }   // progress optional (set only on ctx.progress)
+message Result {
+  AttemptRef ref = 1;
+  oneof result { bytes payload = 2; AppError app_error = 3; Failure failure = 4; CancelAck cancelled = 5; }
+}
+message Failure { string detail = 1; string detail_code = 2; }
+message CancelAck {}
+message SessionItem { AttemptRef ref = 1; uint64 seq = 2; bytes payload = 3; }
+message SessionCredits { AttemptRef ref = 1; uint32 items = 2; uint64 bytes = 3; }
+message SessionHalfClose { AttemptRef ref = 1; uint64 seq = 2; }   // seq of the END marker: one past the last item the sender sent on that channel
+message ReAuth { string access_token = 1; }
+// The responder grants no more credits and starts to close. The responder keeps running its handlers and reporting their results as
+// always. On a Session without drain_ack nothing answers Drain, and an invocation the node had claimed before it read Drain can still
+// arrive and runs if the responder is still open; the responder closes when its handlers end or its drain timeout runs out. On a
+// Session whose node listed drain_ack, closing the Session waits for Drained (bounded by the same drain timeout), and until Drained
+// the responder still accepts and runs any Invocation it is sent.
+message Drain {}
+// The node's answer to Drain, sent only to a Session whose Hello and Welcome both list the drain_ack capability: every invocation the
+// node sent before it is on the Session and no invocation follows it, so the responder may finish what it holds and close. Once a node
+// reads Drain it starts no new claim for that Session; a claim it began before it whose answer is unknown is repeated within the claim
+// replay window, and every invocation it had claimed for the Session, what such a repeat returns included, is sent before Drained.
+message Drained {}
+
+message SessionServerFrame {
+  oneof frame {
+    Welcome welcome = 1;
+    Registered registered = 2;
+    RegisterFailed register_failed = 3;
+    Invocation invocation = 4;
+    HeartbeatAck heartbeat_ack = 5;
+    ResultAck result_ack = 6;
+    CancelInvocation cancel = 7;
+    SessionItem item = 8;                  // caller → responder items
+    SessionCredits stream_credits = 9;     // grants for responder → caller items
+    SessionHalfClose half_close = 10;      // caller half-closed
+    StreamEnd stream_end = 11;             // stream terminated by Ostrel (cancel, interrupt, deadline, idle)
+    ReAuthOk reauth_ok = 12;
+    GoAway go_away = 13;
+    Drained drained = 14;                  // answers Drain
+  }
+}
+message Welcome {
+  string session_id = 1; string node_id = 2; repeated string capabilities = 3;
+  google.protobuf.Duration lease_ttl = 4; google.protobuf.Duration heartbeat_interval = 5;
+  google.protobuf.Timestamp token_expires_at = 6;
+  SdkStatus sdk_status = 7;                // SUPPORTED | DEPRECATED (warn) ; unsupported → session closed
+  repeated AttemptRef gone = 8;            // resumed attempts that are no longer valid
+}
+enum SdkStatus { SDK_STATUS_UNSPECIFIED = 0; SUPPORTED = 1; DEPRECATED = 2; }
+message Registered { string reg_ref = 1; string reg_id = 2; google.protobuf.Timestamp lease_expires_at = 3; }
+message RegisterFailed { string reg_ref = 1; RejectReason reason = 2; repeated string violations = 3; }
+message Invocation {
+  AttemptRef ref = 1;
+  string op = 2;
+  uint32 revision = 3;
+  ExchangePattern exchange_pattern = 4;
+  google.protobuf.Timestamp deadline = 5;
+  uint32 attempt = 6;
+  string idempotency_key = 7;
+  optional bytes payload = 8;
+  map<string, string> metadata = 9;
+  TraceContext trace = 10;                 // context of Ostrel's attempt span
+  Identity client = 11;
+  Identity user = 12;                      // empty if no on-behalf-of identity
+  string tenant = 13;
+  string forwarded_token = 14;             // only if op has forward_token: true
+  uint32 initial_credits = 15;             // initial grant for responder → caller items, in items
+  google.protobuf.Timestamp lease_expires_at = 16;
+  repeated string declared_errors = 17;
+  google.protobuf.Duration progress_interval = 18;   // unset = no progress requirement
+  google.protobuf.Timestamp attempt_deadline = 19;   // claimed_at + attempt_timeout, unset if none
+  string request_type = 20;                          // fully-qualified request message type
+  string response_type = 21;                         // fully-qualified response message type
+  StreamLimits stream = 22;                          // streaming ops only
+  string reg_id = 23;                                // the registration the attempt was claimed through
+  google.protobuf.Duration time_left = 24;           // what the attempt has left when the node hands this frame to the connection; unset where the node could not read Backend time
+  uint64 initial_credit_bytes = 25;                  // initial grant for responder → caller items, in bytes
+}
+message StreamLimits { uint32 window_items = 1; uint64 window_bytes = 2; uint64 max_item_bytes = 3; uint64 max_items = 4; }
+message Identity {
+  string id = 1;
+  reserved 2;
+  map<string, string> labels = 3;
+  map<string, AttributeValue> attributes = 4;   // a user's attributes, each keeping its type: a 64-bit integer stays exact
+}
+message AttributeValue {
+  oneof kind { string string_value = 1; bool bool_value = 2; sint64 int_value = 3; StringList string_list_value = 4; }
+}
+message StringList { repeated string values = 1; }
+message HeartbeatAck { repeated RegState registrations = 1; repeated AttemptState attempts = 2; }
+message RegState { string reg_id = 1; bool live = 2; google.protobuf.Timestamp lease_expires_at = 3; }
+message AttemptState {
+  AttemptRef ref = 1;
+  enum State { STATE_UNSPECIFIED = 0; RUNNING = 1; CANCEL_REQUESTED = 2; GONE = 3; }
+  State state = 2; string cancel_reason = 3;
+}
+message ResultAck { AttemptRef ref = 1; bool accepted = 2; bool retry = 3; }
+message CancelInvocation { AttemptRef ref = 1; string reason = 2; }
+message StreamEnd { AttemptRef ref = 1; Outcome outcome = 2; }
+message ReAuthOk { google.protobuf.Timestamp expires_at = 1; }
+message GoAway { string reason = 1; google.protobuf.Duration reconnect_after = 2; }

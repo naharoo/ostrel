@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 
 use super::*;
 

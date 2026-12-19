@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ostrel_auth::cel::{Attributes, ClientIdentity};
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::call_log::{CallLogContext, record_outcome};
-use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
-use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
 use serde_json::{Value, json};
 
 use super::*;

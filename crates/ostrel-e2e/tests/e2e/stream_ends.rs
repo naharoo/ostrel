@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CancelAck, CancelCall, Credits, Detach, Executed, Outcome, OutcomeCode, Result as WireResult,
     SessionClientFrame, SessionCredits, invoke_client_frame, invoke_server_frame,
     result as wire_result, session_client_frame, session_server_frame,
@@ -492,7 +492,7 @@ async fn a_caller_whose_item_is_over_the_limit_has_its_call_rejected(placement: 
 
     stream
         .caller_sends(invoke_client_frame::Frame::Item(
-            ostrel_proto::ostrel::gateway::v1::Item {
+            ostrel_gateway_proto::ostrel::gateway::v1::Item {
                 seq: 2,
                 payload: oversized(),
             },
@@ -508,7 +508,7 @@ async fn a_caller_whose_item_is_over_the_limit_has_its_call_rejected(placement: 
         (outcome.code(), outcome.reject_reason(), outcome.executed()),
         (
             OutcomeCode::Rejected,
-            ostrel_proto::ostrel::gateway::v1::RejectReason::PayloadTooLarge,
+            ostrel_gateway_proto::ostrel::gateway::v1::RejectReason::PayloadTooLarge,
             Executed::Unknown
         )
     );
@@ -539,7 +539,7 @@ async fn a_responder_whose_item_is_over_the_limit_has_its_call_failed(
 
     stream
         .responder_sends(session_client_frame::Frame::Item(
-            ostrel_proto::ostrel::gateway::v1::SessionItem {
+            ostrel_gateway_proto::ostrel::gateway::v1::SessionItem {
                 r#ref: Some(stream.attempt.clone()),
                 seq: 1,
                 payload: oversized(),

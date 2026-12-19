@@ -9,11 +9,11 @@ use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode,
 };
-use ostrel_proto::ostrel::{Dispatch, GroupSelection, OpOptions, group_selection};
+use ostrel_gateway_proto::ostrel::{Dispatch, GroupSelection, OpOptions, group_selection};
 
 use crate::broadcast::{cluster_of_groups, cluster_of_groups_with, notice_header, until_started};
 use crate::support::{Test, accepted_frame, broadcast_final_of, final_of, options, triple};

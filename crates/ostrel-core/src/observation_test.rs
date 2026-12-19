@@ -2,8 +2,8 @@ use ostrel_backend::types::{
     AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, LedTo, Made, Moved,
     Transition,
 };
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::Outcome;
 
 use super::*;
 

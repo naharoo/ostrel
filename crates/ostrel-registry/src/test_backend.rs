@@ -24,11 +24,12 @@ use ostrel_backend::types::{
     StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
-use ostrel_proto::canonical_descriptor_set::canonicalize;
-use ostrel_proto::identifiers::{
-    AttemptRef, CallId, ContractPackage, DekId, GroupName, NodeId, OpId, RegId, Ts,
+use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
+use ostrel_gateway_proto::identifiers::{
+    AttemptRef, CallId, ContractPackage, GroupName, OpId, RegId,
 };
-use ostrel_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_values::{DekId, NodeId, Ts};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
 
 use super::*;
 

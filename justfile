@@ -182,8 +182,37 @@ sdk-versions:
     scripts/sdk-versions-test.sh
     scripts/sdk-versions.sh
 
-# Every gate: the Rust workspace's, each language's, and the version line of the SDKs
-ready-all: ready ready-java ready-ts ready-python sdk-versions
+# The scripts that publish, and the checks of what they publish, against stand-ins for every registry: the case of
+# each script is what it sends, in what order, and that nothing is sent without the push of a version tag. Reaches
+# no network.
+release-scripts:
+    scripts/release/publish-test.sh
+    python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
+
+# The dry run of the publications that need no Docker, into target/release-dry-run: each package is built as its
+# registry would hold it, what is inside is checked against what the release promises, and each is installed into a
+# clean consumer. Needs cargo, JDK 21, Node 22, Python 3.11 and gpg; sends nothing anywhere and signs the Maven
+# artefacts with a key made for the run.
+release-dry-run:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/release-dry-run"
+    scripts/release/build-crates.sh "$out/crates"
+    scripts/release/package-maven.sh "$out/maven"
+    scripts/release/install-maven.sh "$out/maven"
+    scripts/release/build-npm.sh "$out/npm"
+    scripts/release/install-npm.sh "$out/npm"
+    scripts/release/build-python.sh "$out/python"
+    scripts/release/install-python.sh "$out/python"
+
+# The dry run of the image publication (run `just dist` first; needs Docker with buildx and QEMU for arm64): both
+# architectures built into an OCI archive in target/release-dry-run/image, whose platforms, labels and user are
+# checked. Pushes nothing.
+release-dry-run-image:
+    scripts/release/build-image.sh "${CARGO_TARGET_DIR:-target}/release-dry-run/image"
+
+# Every gate: the Rust workspace's, each language's, the version line of the SDKs and the publishing scripts
+ready-all: ready ready-java ready-ts ready-python sdk-versions release-scripts
 
 # Everything CI runs
 ci: ready e2e demo

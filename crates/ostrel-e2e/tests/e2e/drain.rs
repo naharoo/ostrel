@@ -12,9 +12,9 @@ use tokio::net::TcpStream;
 use ostrel_contract_fixtures::example_contract::pb::CreateOrderResponse;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode as WireCode;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode as WireCode;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     InvokeClientFrame, InvokeServerFrame, invoke_server_frame,
 };
 use ostrel_sdk::Completion;

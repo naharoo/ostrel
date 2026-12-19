@@ -1,5 +1,5 @@
 use ostrel_config::ClusterConfig;
-use ostrel_proto::ostrel::{Quota, quota};
+use ostrel_gateway_proto::ostrel::{Quota, quota};
 
 use super::*;
 use crate::op_policy::{EffectiveOpPolicy, builtin_policy};

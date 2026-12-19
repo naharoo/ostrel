@@ -7,8 +7,8 @@
 
 mod names;
 
-use ostrel_proto::identifiers::OpId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use crate::contract::{Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service};
 use crate::parameters::{MessagesPath, RustStubParameters};

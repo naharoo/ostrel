@@ -18,14 +18,15 @@ use ostrel_backend::types::{
     StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
-use ostrel_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, OpId, RegId,
 };
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, Progress, TraceContext,
 };
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_values::{DekId, NodeId, Ts};
 
 use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
@@ -4180,11 +4181,11 @@ fn broadcast_call() -> NewCall {
     call
 }
 
-fn eu() -> ostrel_proto::identifiers::GroupName {
+fn eu() -> ostrel_gateway_proto::identifiers::GroupName {
     "eu".parse().unwrap()
 }
 
-fn us() -> ostrel_proto::identifiers::GroupName {
+fn us() -> ostrel_gateway_proto::identifiers::GroupName {
     "us".parse().unwrap()
 }
 
@@ -4200,7 +4201,7 @@ fn broadcast_spec(queue_expires_at: Ts) -> DispatchSpec {
 
 fn branch_ref(
     call_id: CallId,
-    group: &ostrel_proto::identifiers::GroupName,
+    group: &ostrel_gateway_proto::identifiers::GroupName,
     attempt: u32,
 ) -> AttemptRef {
     AttemptRef {
@@ -4219,7 +4220,7 @@ fn queue_entry(backend: &FakeBackend, attempt: &AttemptRef) -> Option<Ts> {
 fn retry_entry(
     backend: &FakeBackend,
     call_id: CallId,
-    group: &ostrel_proto::identifiers::GroupName,
+    group: &ostrel_gateway_proto::identifiers::GroupName,
 ) -> Option<Ts> {
     backend
         .expiry_entry(
@@ -4235,7 +4236,7 @@ fn retry_entry(
 async fn branch_of(
     backend: &FakeBackend,
     call_id: CallId,
-    group: &ostrel_proto::identifiers::GroupName,
+    group: &ostrel_gateway_proto::identifiers::GroupName,
 ) -> BranchRecord {
     let record = backend.call(&call_id).await.unwrap().unwrap();
     record
@@ -4607,7 +4608,7 @@ async fn the_fake_answers_stale_to_a_branch_dispatch_of_another_attempt_or_of_a_
     let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
     let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
     let branch_dispatch =
-        |group: ostrel_proto::identifiers::GroupName, attempt: u32| DispatchSpec {
+        |group: ostrel_gateway_proto::identifiers::GroupName, attempt: u32| DispatchSpec {
             target: Target::Group {
                 span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 branch: Branch::Group(group.clone()),
@@ -4665,7 +4666,7 @@ async fn the_fake_refuses_a_branch_dispatch_to_a_group_other_than_the_branchs_ow
 
 fn fail_branch(
     call_id: CallId,
-    group: &ostrel_proto::identifiers::GroupName,
+    group: &ostrel_gateway_proto::identifiers::GroupName,
     next: Next,
 ) -> Resolve {
     Resolve {
@@ -5029,11 +5030,15 @@ async fn claimed_broadcast(tweak: impl FnOnce(&mut PolicySnapshot)) -> ClaimedBr
 }
 
 impl ClaimedBroadcast {
-    async fn branch(&self, group: &ostrel_proto::identifiers::GroupName) -> BranchRecord {
+    async fn branch(&self, group: &ostrel_gateway_proto::identifiers::GroupName) -> BranchRecord {
         branch_of(&self.backend, self.call.call_id, group).await
     }
 
-    fn attempt(&self, group: &ostrel_proto::identifiers::GroupName, number: u32) -> AttemptRef {
+    fn attempt(
+        &self,
+        group: &ostrel_gateway_proto::identifiers::GroupName,
+        number: u32,
+    ) -> AttemptRef {
         branch_ref(self.call.call_id, group, number)
     }
 
@@ -5282,11 +5287,11 @@ async fn the_fake_does_not_claim_the_invocation_of_a_branch_for_another_group_or
     );
 }
 
-fn eu_group() -> ostrel_proto::identifiers::GroupName {
+fn eu_group() -> ostrel_gateway_proto::identifiers::GroupName {
     eu()
 }
 
-fn us_group() -> ostrel_proto::identifiers::GroupName {
+fn us_group() -> ostrel_gateway_proto::identifiers::GroupName {
     us()
 }
 
@@ -5759,7 +5764,7 @@ async fn the_fake_answers_stale_to_the_failure_of_a_branch_that_names_another_at
     let backend = FakeBackend::new(Arc::clone(&clock));
     let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
     let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
-    let named = |group: &ostrel_proto::identifiers::GroupName, attempt: u32| Resolve {
+    let named = |group: &ostrel_gateway_proto::identifiers::GroupName, attempt: u32| Resolve {
         reason: ResolveReason::Fail {
             outcome: no_responders(),
         },
@@ -5791,8 +5796,8 @@ fn branch_result(
     group: &str,
     outcome: Option<Outcome>,
     payload: &[u8],
-) -> ostrel_proto::ostrel::gateway::v1::BranchResult {
-    ostrel_proto::ostrel::gateway::v1::BranchResult {
+) -> ostrel_gateway_proto::ostrel::gateway::v1::BranchResult {
+    ostrel_gateway_proto::ostrel::gateway::v1::BranchResult {
         group: group.to_owned(),
         outcome,
         payload: payload.to_vec(),
@@ -5801,7 +5806,7 @@ fn branch_result(
 
 async fn ended_outcome(
     fleet: &ClaimedBroadcast,
-    group: &ostrel_proto::identifiers::GroupName,
+    group: &ostrel_gateway_proto::identifiers::GroupName,
 ) -> Option<Outcome> {
     fleet.branch(group).await.outcome
 }
@@ -6104,7 +6109,7 @@ mod broadcast_decision {
 
     use ostrel_backend::types::{AttemptResult, DecidedOutcome, Next};
     use ostrel_backend::{Backend, BackendError};
-    use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+    use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
     use crate::test_support::{BroadcastFixture, CallSettings};
 

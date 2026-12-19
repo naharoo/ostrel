@@ -5,10 +5,10 @@ use ostrel_config::{
     DurationError, GroupSelectionDefaults, IdempotencyDefaults, OpPolicyDefaults, RetryDefaults,
     StreamDefaults,
 };
-use ostrel_proto::ostrel as proto;
-use ostrel_proto::ostrel::collect::Policy as CollectPolicy;
-use ostrel_proto::ostrel::group_selection::Mode as GroupSelectionMode;
-use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, JsonUnknownFields, RetryOn};
+use ostrel_gateway_proto::ostrel as proto;
+use ostrel_gateway_proto::ostrel::collect::Policy as CollectPolicy;
+use ostrel_gateway_proto::ostrel::group_selection::Mode as GroupSelectionMode;
+use ostrel_gateway_proto::ostrel::{Delivery, Dispatch, Jitter, JsonUnknownFields, RetryOn};
 use proto::{collect, group_selection, idempotency, quota};
 
 use super::*;

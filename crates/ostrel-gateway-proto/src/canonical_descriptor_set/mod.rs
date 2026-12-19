@@ -34,6 +34,7 @@ impl CanonicalDescriptorSet {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CanonicalizeError {
     #[error("descriptor set does not decode as a google.protobuf.FileDescriptorSet")]
     Decode(#[source] prost::DecodeError),

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_values::NodeId;
 
 use super::*;
 

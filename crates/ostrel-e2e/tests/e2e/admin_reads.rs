@@ -8,7 +8,7 @@ use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::Register;
+use ostrel_gateway_proto::ostrel::gateway::v1::Register;
 use reqwest::Method;
 use serde_json::{Value, json};
 

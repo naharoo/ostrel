@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use ostrel_backend::types::{ForwardedToken, Invocation, RevisionNumber};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 
 use super::*;
 use crate::state::test_support::{attempt, claim_request, create, registration, ts};

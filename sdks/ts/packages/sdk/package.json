@@ -3,6 +3,20 @@
   "version": "0.1.0",
   "description": "The TypeScript SDK of Ostrel, an RPC gateway.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/naharoo/ostrel.git",
+    "directory": "sdks/ts/packages/sdk"
+  },
+  "homepage": "https://github.com/naharoo/ostrel/tree/master/sdks/ts",
+  "bugs": {
+    "url": "https://github.com/naharoo/ostrel/issues"
+  },
+  "keywords": [
+    "ostrel",
+    "rpc",
+    "grpc"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -14,7 +28,10 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/**/*.map",
+    "!dist/**/*.tsbuildinfo"
   ],
   "publishConfig": {
     "access": "public"

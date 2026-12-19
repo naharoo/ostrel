@@ -1,4 +1,4 @@
-use ostrel_proto::canonical_descriptor_set::canonicalize;
+use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
 use prost_reflect::DescriptorPool;
 use prost_reflect::prost::Message as _;
 use prost_reflect::prost_types::FileDescriptorSet;

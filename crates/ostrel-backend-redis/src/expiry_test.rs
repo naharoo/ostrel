@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 use super::*;
 

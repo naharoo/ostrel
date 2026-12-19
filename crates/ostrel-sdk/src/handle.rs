@@ -12,9 +12,9 @@ use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachHeader, BranchResult as WireBranch, CancelRequest, Final, cancel_request,
 };
 

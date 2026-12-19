@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::{CallFilter, CallState, CallSummary, Cursor, Page, Paged, StateFilter};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use redis::Value;
 
 use crate::call_record::{CALL_STATES, call_state, state_name};

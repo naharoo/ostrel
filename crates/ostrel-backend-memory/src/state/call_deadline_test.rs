@@ -4,8 +4,8 @@ use ostrel_backend::types::{
     CallMove, CallState, Event, ExpiryKind, LedTo, Made, Moved, Next, Resolve, ResolveReason,
     ResolveTarget, Transition,
 };
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use ostrel_backend::types::Channel;
 
@@ -45,7 +45,7 @@ fn the_deadline_completes_an_admitted_call_removes_its_entries_and_publishes() {
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:
-                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
                 admitted_at: ts(0),
                 left: CallState::Admitted,
                 entered: CallState::Completed,

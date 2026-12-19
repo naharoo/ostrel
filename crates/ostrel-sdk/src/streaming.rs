@@ -8,9 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::invoke_client_frame::Frame;
-use ostrel_proto::ostrel::gateway::v1::{CancelCall, Credits, HalfClose, InvokeClientFrame, Item};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::invoke_client_frame::Frame;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    CancelCall, Credits, HalfClose, InvokeClientFrame, Item,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 

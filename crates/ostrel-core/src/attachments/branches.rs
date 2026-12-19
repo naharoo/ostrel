@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Progress};
+use ostrel_values::Ts;
 
 use crate::backend_read::read_once_more;
 use crate::sealed_result::{Opening, ResultHome, open_branch};

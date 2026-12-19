@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use ostrel_config::ConfigDuration;
-use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel::group_selection;
+use ostrel_gateway_proto::identifiers::GroupName;
+use ostrel_gateway_proto::ostrel::group_selection;
 use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer, Sourced};
 
 use crate::admission::rejection::Rejection;

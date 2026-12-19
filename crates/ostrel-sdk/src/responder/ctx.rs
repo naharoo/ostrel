@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId};
-use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 use tokio::sync::{Notify, watch};
 
 use crate::codes::OutcomeCode;

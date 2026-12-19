@@ -9,11 +9,11 @@ use ostrel_backend::types::{
     ResolveTarget,
 };
 use ostrel_backend::{Clock, ManualClock};
-use ostrel_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, GroupNameError, NodeId, OpId, OpIdError,
-    Ts,
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, GroupNameError, OpId, OpIdError,
 };
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
+use ostrel_values::{NodeId, Ts};
 
 use super::*;
 use crate::admission::caller::CallerAuth;
@@ -1110,7 +1110,7 @@ fn long_call() -> crate::test_support::CallSettings {
 #[tokio::test]
 async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() {
     use crate::test_support::{CallFixture, retrying};
-    use ostrel_proto::ostrel::RetryOn;
+    use ostrel_gateway_proto::ostrel::RetryOn;
 
     let fixture = CallFixture::queued_with(long_call(), retrying(2, &[RetryOn::Overloaded])).await;
     fixture
@@ -1159,7 +1159,7 @@ async fn an_unclaimed_invocation_is_retried_at_the_time_the_injected_draw_gives(
     use crate::test_support::{
         A_QUARTER_SECOND, CallFixture, a_quarter_second_after, jittered_fully, retrying,
     };
-    use ostrel_proto::ostrel::RetryOn;
+    use ostrel_gateway_proto::ostrel::RetryOn;
 
     let fixture = CallFixture::queued_with(long_call(), |policy| {
         retrying(2, &[RetryOn::Overloaded])(policy);
@@ -1204,7 +1204,7 @@ async fn an_unclaimed_invocation_is_retried_at_the_time_the_injected_draw_gives(
 #[tokio::test]
 async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
     use crate::test_support::{CallFixture, retrying};
-    use ostrel_proto::ostrel::RetryOn;
+    use ostrel_gateway_proto::ostrel::RetryOn;
 
     let fixture = CallFixture::queued_with(long_call(), retrying(2, &[RetryOn::Throttled])).await;
     fixture
@@ -1237,7 +1237,7 @@ mod arming {
     use super::*;
     use crate::dispatch::retry_timers::{ArmedRetry, retry_timers};
     use crate::test_support::{CallFixture, retrying};
-    use ostrel_proto::ostrel::RetryOn;
+    use ostrel_gateway_proto::ostrel::RetryOn;
 
     async fn overloaded_and_retrying() -> (CallFixture, ExpiryId) {
         let fixture =
