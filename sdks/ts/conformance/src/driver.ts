@@ -17,6 +17,7 @@ import {
 } from '@naharoo/ostrel-sdk/raw';
 
 import { DriverClock } from './clock.js';
+import { TraceArgumentError, inTrace } from './trace.js';
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Arguments = Readonly<Record<string, unknown>>;
@@ -192,6 +193,20 @@ export class Driver {
   }
 
   async run(cmd: string, args: Arguments): Promise<Json> {
+    const named = args['trace'];
+    if (named === undefined) {
+      return await this.#dispatch(cmd, args);
+    }
+    let dispatching: Promise<Json>;
+    try {
+      dispatching = inTrace(named, () => this.#dispatch(cmd, args));
+    } catch (error) {
+      throw error instanceof TraceArgumentError ? argument(error.message) : error;
+    }
+    return await dispatching;
+  }
+
+  async #dispatch(cmd: string, args: Arguments): Promise<Json> {
     switch (cmd) {
       case 'advance':
         return { now_ms: await this.#clock.advance(number(args, 'ms')) };

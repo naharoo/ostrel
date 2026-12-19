@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { bounded } from '../testing/bounded.js';
 import { accepted, completed, keepalive, progress, serverFrame } from '../testing/frames.js';
+import { FrameRecorder } from '../testing/frame-recorder.js';
 import { ManualTime } from '../testing/manual-time.js';
 import { ScriptedPeer, type PeerStream } from '../testing/scripted-peer.js';
 import { ProtocolViolation, StreamBroken } from '../outcome.js';
@@ -25,14 +26,18 @@ interface Opened {
   readonly peer: PeerStream;
   readonly manual: ManualTime;
   readonly closed: { count: number };
+  /** What the client sent on the stream, read from the frames on the wire. */
+  readonly recorder: FrameRecorder;
 }
 
 async function open(limit = LIMIT): Promise<Opened> {
   const server = await ScriptedPeer.start();
   cleanups.push(() => server.stop());
+  const recorder = await FrameRecorder.start(server.port);
+  cleanups.push(() => recorder.stop());
   const connection = await bounded(
     'the connection',
-    Connection.open({ host: '127.0.0.1', port: server.port }),
+    Connection.open({ host: '127.0.0.1', port: recorder.port }),
   );
   cleanups.push(() => {
     connection.close();
@@ -52,7 +57,7 @@ async function open(limit = LIMIT): Promise<Opened> {
       closed.count += 1;
     },
   });
-  return { stream, peer, manual, closed };
+  return { stream, peer, manual, closed, recorder };
 }
 
 async function endOf(read: Promise<unknown>): Promise<StreamEnded> {
@@ -207,6 +212,33 @@ describe('the silence of a call stream', () => {
     await bounded('the silence', manual.untilDue(waits.keepaliveSilence, [90_000]));
     manual.advance(90_000);
     await waiting;
+  });
+});
+
+describe('a call stream the caller gives up', () => {
+  it('is reset CANCEL with no END_STREAM before it where the gateway was silent for three intervals', async () => {
+    const { stream, peer, manual, recorder } = await open();
+    stream.keepaliveEveryMs(1_000);
+    const waiting = endOf(stream.next());
+    await bounded('the silence to be asleep', manual.untilDue(waits.keepaliveSilence, [3_000]));
+    manual.advance(3_000);
+    await waiting;
+    expect(await bounded('the peer to see it close', peer.closed)).toEqual({ rstCode: 8 });
+    expect(recorder.firstStream()).toEqual(['HEADERS', 'DATA', 'RST:8']);
+  });
+
+  it('is reset CANCEL with no END_STREAM before it where the grace of a detach passed', async () => {
+    const { stream, peer, manual, recorder } = await open();
+    const detaching = stream.detach();
+    await bounded(
+      'the detach frame',
+      peer.nextRequest().then(() => peer.nextRequest()),
+    );
+    await bounded('the grace to be asleep', manual.untilDue(waits.detachGrace, [5_000]));
+    manual.advance(5_000);
+    await bounded('the detach', detaching);
+    expect(await bounded('the peer to see it close', peer.closed)).toEqual({ rstCode: 8 });
+    expect(recorder.firstStream()).toEqual(['HEADERS', 'DATA', 'DATA', 'RST:8']);
   });
 });
 
