@@ -148,6 +148,57 @@ fn a_package_without_an_op_is_left_alone() {
     );
 }
 
+fn two_packages_in_one_build() -> Vec<u8> {
+    descriptor_set_of(&[
+        (ORDERS_FILE, &format!("{ORDERS_HEADER}{ORDERS}")),
+        (TYPES_FILE, TYPES),
+    ])
+}
+
+fn hash_declared_by(stub: &str) -> &str {
+    let line = stub
+        .lines()
+        .find(|line| line.starts_with("pub const CONTENT_HASH: &str = "))
+        .expect("the stub declares its content hash");
+    line.trim_start_matches("pub const CONTENT_HASH: &str = \"")
+        .trim_end_matches("\";")
+}
+
+#[test]
+fn the_content_hash_of_a_stub_is_the_one_the_plugin_and_the_registry_know_when_the_build_compiles_other_packages_too()
+ {
+    let plugin_shaped = Request::of(
+        vec![ORDERS_FILE.to_owned()],
+        String::new(),
+        &orders_descriptor_set(ORDERS),
+    );
+    let known = Contract::of_request(&plugin_shaped).expect("the contract reads");
+
+    let written = appended(
+        &mut generator_of(two_packages_in_one_build(), "self"),
+        PACKAGE,
+        "",
+    );
+
+    assert_eq!(
+        hash_declared_by(&written),
+        known.descriptor_set().content_hash().as_str()
+    );
+}
+
+#[test]
+fn a_stub_is_the_same_text_whether_or_not_the_build_compiles_other_packages() {
+    let alone = appended(&mut orders_generator("self"), PACKAGE, "");
+
+    let among_others = appended(
+        &mut generator_of(two_packages_in_one_build(), "self"),
+        PACKAGE,
+        "",
+    );
+
+    assert_eq!(among_others, alone);
+}
+
 #[test]
 fn a_descriptor_set_that_does_not_decode_is_a_compile_error() {
     let written = appended(&mut generator_of(vec![0xff, 0xff], "self"), PACKAGE, "");
