@@ -121,7 +121,7 @@ def result_of(op: Op[Req, Resp, Err], completion: Completion) -> Resp:
         raise completion
     if isinstance(completion, Response):
         return _decoded(op.response, completion.payload, "the response", Executed.YES)
-    raise _error_of(op, completion)
+    raise error_of(op, completion)
 
 
 def _decoded(kind: type[Resp], payload: bytes, what: str, executed: Executed) -> Resp:
@@ -132,7 +132,9 @@ def _decoded(kind: type[Resp], payload: bytes, what: str, executed: Executed) ->
         raise CallFailed.interrupted(Interruption.unreadable_response(reason, executed)) from error
 
 
-def _error_of(op: Op[Req, Resp, Err], reported: ReportedError) -> Exception:
+def error_of(op: Op[Req, Resp, Err], reported: ReportedError) -> Exception:
+    """The exception a responder's error is for a caller of `op`: the error the op declares, or
+    an undeclared one."""
     for declared in op.errors:
         if declared.type_name == reported.type_name:
             payload = _decoded(

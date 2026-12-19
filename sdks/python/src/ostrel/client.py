@@ -22,7 +22,7 @@ from ostrel.conversation import (
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.gateway_rpcs import Following, Gateway, RpcFailed
 from ostrel.handle import Branches, CallHandle, Collected, collected_of, whole_microseconds
-from ostrel.ops import Op, result_of
+from ostrel.ops import ChannelOp, Op, RequestStreamOp, StreamRequestOp, result_of
 from ostrel.outcome import (
     CallFailed,
     Completion,
@@ -34,6 +34,7 @@ from ostrel.outcome import (
     Violation,
 )
 from ostrel.pool import AuthorityReloader, Pool
+from ostrel.streaming import BidiStream, ClientStream, ServerStream, streaming_call
 from ostrel.timing import Elapsed, Moment, Time
 from ostrel.token import ClientTokens, TokenError
 from ostrel.token_http import token_source
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from ostrel.conversation import Conversation
     from ostrel.snapshot import CallSnapshot
 
+Req = TypeVar("Req", bound=Message)
 Resp = TypeVar("Resp", bound=Message)
 SUBMISSIONS = 4
 """How many times a call that can be recognised is submitted in all."""
@@ -219,6 +221,42 @@ class Ostrel:
         except CallFailed as failure:
             return Collected(op, failure, [])
         return await branches.collect(options.get("on_progress"))
+
+    def request_stream(
+        self,
+        op: RequestStreamOp[Any, Resp, Any],
+        request: Message,
+        **options: Unpack[CallOptions],
+    ) -> ServerStream[Resp]:
+        """A request-stream of `request`, read as its items. The call opens on the first use of the
+        stream, is sent once and is never recovered."""
+        call = streaming_call(op, "request_stream", request, options, self._gateway.now())
+        return ServerStream(self._gateway, op, call)
+
+    def stream_request(
+        self,
+        op: StreamRequestOp[Req, Resp, Any],
+        *,
+        first: Req | None = None,
+        **options: Unpack[CallOptions],
+    ) -> ClientStream[Req, Resp]:
+        """A stream-request, whose items the caller sends, `first` of them in the header of the
+        call. The call opens on the first use of the stream, is sent once and is never
+        recovered."""
+        call = streaming_call(op, "stream_request", first, options, self._gateway.now())
+        return ClientStream(self._gateway, op, call)
+
+    def channel(
+        self,
+        op: ChannelOp[Req, Resp, Any],
+        *,
+        first: Req | None = None,
+        **options: Unpack[CallOptions],
+    ) -> BidiStream[Req, Resp]:
+        """A channel, whose items go both ways, `first` of the caller's in the header of the call.
+        The call opens on the first use of the stream, is sent once and is never recovered."""
+        call = streaming_call(op, "channel", first, options, self._gateway.now())
+        return BidiStream(self._gateway, op, call)
 
     async def attach(
         self,

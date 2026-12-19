@@ -45,10 +45,15 @@ class _Signal:
             if not waiter.done():
                 waiter.set_result(None)
 
-    async def wait(self) -> None:
+    def waiter(self) -> asyncio.Future[None]:
+        """A future the next `notify` resolves, registered now: a wait that is registered inside a
+        task the caller starts later can miss a notify that lands in between."""
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._waiters.append(waiter)
-        await waiter
+        return waiter
+
+    async def wait(self) -> None:
+        await self.waiter()
 
 
 class PeerStream:
@@ -84,12 +89,16 @@ class PeerStream:
             if self._ended:
                 message = "the client ended its side of the stream before another message"
                 raise AssertionError(message)
-            await bounded("a message of the client", self._signal.wait())
+            await bounded("a message of the client", self._signal.waiter())
+
+    def unread(self) -> int:
+        """How many bytes the client wrote that no test read."""
+        return len(self._buffer)
 
     async def reset_by_client(self) -> h2.errors.ErrorCodes:
         """The code the client reset the stream with, waiting for the reset."""
         while self._reset_by_client is None:
-            await bounded("the client to reset the stream", self._signal.wait())
+            await bounded("the client to reset the stream", self._signal.waiter())
         return self._reset_by_client
 
     def _reset_received(self, code: h2.errors.ErrorCodes) -> None:
@@ -99,7 +108,7 @@ class PeerStream:
     async def half_closed(self) -> None:
         """Returns once the client ended its side of the stream."""
         while not self._ended:
-            await bounded("the client to end its side", self._signal.wait())
+            await bounded("the client to end its side", self._signal.waiter())
 
     def respond(self) -> None:
         """Sends the response headers, once."""

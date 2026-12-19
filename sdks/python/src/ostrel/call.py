@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NoReturn, TypedDict
 
 from google.protobuf.duration_pb2 import Duration
@@ -137,11 +137,11 @@ class Call:
     """One call, ready to be submitted, as often as the SDK may submit it."""
 
     op: str
-    request: bytes
+    request: bytes | None
     request_type: str
     descriptor_hash: str
     client_request_id: str
-    on_behalf_of: str = ""
+    on_behalf_of: str = field(default="", repr=False)
     timeout: float | None = None
     target_group: str = ""
     metadata: tuple[tuple[str, str], ...] = ()
@@ -233,13 +233,17 @@ def _metadata_name(name: str) -> str:
     _refuse(f"the metadata name of the call is not valid: {reason}")
 
 
-def prepare(op: Op[Any, Any, Any], request: Message, options: CallOptions, wall: float) -> Call:
+def prepare(
+    op: Op[Any, Any, Any], request: Message | None, options: CallOptions, wall: float
+) -> Call:
     """The call of `op` with `request` and `options`, or the failure of a call no one can make.
+
+    No `request` is the opening of a stream-request or a channel, whose header carries no payload.
 
     Every refusal is `REJECTED` with `INVALID_ARGUMENT` and executed `NO`, made before anything
     reaches the wire.
     """
-    if op.key_field is not None and op.key_field.is_empty(request):
+    if request is not None and op.key_field is not None and op.key_field.is_empty(request):
         _refuse(f"the idempotency key field `{op.key_field.path}` of `{op.id}` is empty")
     key = options.get("idempotency_key")
     if key is not None and op.keying not in ("header", "generated"):
@@ -256,7 +260,7 @@ def prepare(op: Op[Any, Any, Any], request: Message, options: CallOptions, wall:
         elif op.key_field is not None:
             keyed = True
     return assemble(
-        request.SerializeToString(),
+        None if request is None else request.SerializeToString(),
         contract=(op.id, op.request_type_name, op.content_hash),
         options=options,
         wall=wall,
@@ -265,7 +269,7 @@ def prepare(op: Op[Any, Any, Any], request: Message, options: CallOptions, wall:
 
 
 def assemble(
-    request: bytes,
+    request: bytes | None,
     *,
     contract: tuple[str, str, str],
     options: CallOptions,

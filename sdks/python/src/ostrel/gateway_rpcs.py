@@ -44,6 +44,7 @@ class Following(enum.Enum):
 
     RESULT = metadata.CAPABILITIES
     BRANCHES = metadata.BROADCAST_CAPABILITIES
+    STREAMS = metadata.STREAM_CAPABILITIES
 
 
 class RpcFailed(Exception):  # noqa: N818
@@ -177,6 +178,14 @@ class Gateway:
                 return await self._invoke(remaining, following, renewed, fresh=True)
             except _Attempt as second:
                 raise second.failed_sending(proves=not renewed.done) from None
+
+    async def invoke_streaming(self, header: pb.CallHeader) -> Conversation:
+        """Opens the Invoke of a streaming call, which is sent once and never again: the token is
+        renewed once if the gateway refuses it, and no other failure is tried past."""
+        try:
+            return await self._invoke(header, Following.STREAMS, _Renewed(), fresh=False)
+        except _Attempt as failure:
+            raise failure.failed() from None
 
     async def attach(
         self, header: pb.AttachHeader, following: Following, *, bound: float | None = None
