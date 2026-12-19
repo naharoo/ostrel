@@ -75,6 +75,7 @@ mod m7_ctl_login;
 mod m7_mcp;
 mod m7_roles;
 mod m7_ui;
+mod m8_acceptance;
 mod m8_chained_wakes;
 mod m8_connection_break;
 mod m8_failover;
