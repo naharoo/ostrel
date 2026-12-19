@@ -17,7 +17,8 @@ fail() {
 }
 
 # A tree whose workspace and SDK manifests all declare the versions given: workspace, java, ts root, ts sdk,
-# ts testkit, python.
+# ts testkit, python, and optionally the version of the SDK the ts testkit depends on (the workspace's when
+# omitted).
 fixture() {
     root="$work/$1"
     mkdir -p "$root/scripts" "$root/sdks/java" "$root/sdks/ts/packages/sdk" "$root/sdks/ts/packages/testkit" "$root/sdks/python"
@@ -26,7 +27,7 @@ fixture() {
     printf 'group=io.github.naharoo\nversion=%s\n' "$3" > "$root/sdks/java/gradle.properties"
     printf '{\n  "name": "ostrel-sdks",\n  "version": "%s",\n  "private": true\n}\n' "$4" > "$root/sdks/ts/package.json"
     printf '{\n  "name": "@naharoo/ostrel-sdk",\n  "version": "%s"\n}\n' "$5" > "$root/sdks/ts/packages/sdk/package.json"
-    printf '{\n  "name": "@naharoo/ostrel-testkit",\n  "version": "%s"\n}\n' "$6" > "$root/sdks/ts/packages/testkit/package.json"
+    printf '{\n  "name": "@naharoo/ostrel-testkit",\n  "version": "%s",\n  "dependencies": {\n    "@naharoo/ostrel-sdk": "%s"\n  }\n}\n' "$6" "${8:-$2}" > "$root/sdks/ts/packages/testkit/package.json"
     printf '[project]\nname = "ostrel"\nversion = "%s"\n' "$7" > "$root/sdks/python/pyproject.toml"
 }
 
@@ -79,6 +80,15 @@ check prerelease_agrees 0 "sdk-versions: every SDK manifest is at 0.2.0-rc.1"
 
 fixture prerelease_differs 0.2.0-rc.1 0.2.0-rc.1 0.2.0 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1
 check prerelease_differs 1 "sdk-versions: sdks/ts/package.json is 0.2.0, the workspace is 0.2.0-rc.1"
+
+fixture testkit_depends_on_any_sdk 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 '*'
+check testkit_depends_on_any_sdk 1 "sdk-versions: sdks/ts/packages/testkit/package.json depends on @naharoo/ostrel-sdk *, the workspace is 0.1.0"
+
+fixture testkit_depends_on_another_sdk 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.0.9
+check testkit_depends_on_another_sdk 1 "sdk-versions: sdks/ts/packages/testkit/package.json depends on @naharoo/ostrel-sdk 0.0.9, the workspace is 0.1.0"
+
+fixture testkit_depends_on_a_range 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 '^0.1.0'
+check testkit_depends_on_a_range 1 "sdk-versions: sdks/ts/packages/testkit/package.json depends on @naharoo/ostrel-sdk ^0.1.0, the workspace is 0.1.0"
 
 fixture missing_manifest 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
 rm "$work/missing_manifest/sdks/python/pyproject.toml"
