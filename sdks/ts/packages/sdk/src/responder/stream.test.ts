@@ -19,11 +19,7 @@ function start(kind: StreamKind, changes: Partial<StreamStart> = {}): StreamStar
   };
 }
 
-function made(
-  kind: StreamKind,
-  changes: Partial<StreamStart> = {},
-  first: Uint8Array | undefined = undefined,
-) {
+function made(kind: StreamKind, changes: Partial<StreamStart> = {}, first?: Uint8Array) {
   const stop = new Stop();
   const wakes = { count: 0 };
   const log = recordingLog();

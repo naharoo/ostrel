@@ -9,6 +9,7 @@ import {
   ExchangePattern,
   HeartbeatSchema,
   InvocationSchema,
+  type Invocation,
   OutcomeCode,
   RegisterSchema,
   RejectReason,
@@ -62,25 +63,23 @@ const welcomeInit = {
   gone: [WIRE_ATTEMPT],
 } satisfies MessageInitShape<typeof WelcomeSchema>;
 
-function invocation(changes: MessageInitShape<typeof InvocationSchema> = {}) {
-  return server({
-    frame: {
-      case: 'invocation',
-      value: {
-        ref: WIRE_ATTEMPT,
-        op: 'acme.v1.Orders/Create',
-        exchangePattern: ExchangePattern.REQUEST_RESPONSE,
-        deadline: timestampFromMs(1_700_000_005_000),
-        payload: Uint8Array.from([9]),
-        client: { id: 'client-1', labels: { team: 'a' } },
-        regId: REG,
-        ...changes,
-      },
-    },
-  });
+type InvocationInit = Exclude<MessageInitShape<typeof InvocationSchema>, Invocation>;
+
+function invocation(changes: InvocationInit = {}) {
+  const value: InvocationInit = {
+    ref: WIRE_ATTEMPT,
+    op: 'acme.v1.Orders/Create',
+    exchangePattern: ExchangePattern.REQUEST_RESPONSE,
+    deadline: timestampFromMs(1_700_000_005_000),
+    payload: Uint8Array.from([9]),
+    client: { id: 'client-1', labels: { team: 'a' } },
+    regId: REG,
+    ...changes,
+  };
+  return server({ frame: { case: 'invocation', value: create(InvocationSchema, value) } });
 }
 
-function invoked(changes: MessageInitShape<typeof InvocationSchema> = {}): Invoked {
+function invoked(changes: InvocationInit = {}): Invoked {
   const result = served(invocation(changes));
   if (result.kind !== 'invocation') {
     throw new Error(`the frame was read as ${result.kind}`);
@@ -88,7 +87,7 @@ function invoked(changes: MessageInitShape<typeof InvocationSchema> = {}): Invok
   return result.invoked;
 }
 
-function unreadable(changes: MessageInitShape<typeof InvocationSchema>) {
+function unreadable(changes: InvocationInit) {
   const result = served(invocation(changes));
   if (result.kind !== 'unreadable_invocation') {
     throw new Error(`the frame was read as ${result.kind}`);
@@ -215,7 +214,7 @@ describe('the first frame of a session', () => {
       'the session names `x//1`, which is no attempt',
     ],
   ] satisfies [MessageInitShape<typeof WelcomeSchema>, string][])(
-    'is refused when the Welcome is %j',
+    'is refused when the Welcome is case %#',
     (changes, why) => {
       expect(() =>
         firstWelcome(server({ frame: { case: 'welcome', value: { ...welcomeInit, ...changes } } })),
@@ -565,7 +564,7 @@ describe('an invocation, read', () => {
       'the invocation of a request-stream carries no request',
     ],
   ] satisfies [MessageInitShape<typeof InvocationSchema>, typeof ATTEMPT | undefined, string][])(
-    'is unreadable, and names the attempt it can still fail, for %j',
+    'is unreadable, and names the attempt it can still fail, for case %#',
     (changes, attempt, fault) => {
       const result = unreadable(changes);
       expect(result.attempt).toEqual(attempt);

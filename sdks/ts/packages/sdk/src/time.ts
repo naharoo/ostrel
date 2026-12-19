@@ -25,6 +25,16 @@ export const waits = {
   reattachAttempt: Wait.named('sdk-reattach-attempt'),
   connect: Wait.named('sdk-connect'),
   authorityReload: Wait.named('sdk-authority-reload'),
+  sessionHeartbeat: Wait.named('sdk-session-heartbeat'),
+  sessionLease: Wait.named('sdk-session-lease'),
+  progress: Wait.named('sdk-progress'),
+  resultRetry: Wait.named('sdk-result-retry'),
+  drain: Wait.named('sdk-drain'),
+  settle: Wait.named('sdk-settle'),
+  reconnectBackoff: Wait.named('sdk-reconnect-backoff'),
+  reconnectDeadline: Wait.named('sdk-reconnect-deadline'),
+  handlerDeadline: Wait.named('sdk-handler-deadline'),
+  sessionOpen: Wait.named('sdk-session-open'),
 } as const;
 
 /** A timer that was given up on because its wait came first. */
