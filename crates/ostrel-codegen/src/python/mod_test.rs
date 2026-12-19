@@ -66,14 +66,80 @@ fn a_contract_generates_one_module_in_the_package_of_its_messages() {
 }
 
 #[test]
-fn the_python_package_parameter_places_the_stub_and_names_where_the_messages_are_imported_from() {
-    let files = try_generate(ONE_OP, "lang=python,python_package=gen.acme").expect("generates");
+fn the_python_package_parameter_is_a_root_the_message_modules_and_the_stub_are_under() {
+    let files = try_generate(ONE_OP, "lang=python,python_package=gen").expect("generates");
 
-    assert_eq!(files[0].name(), "gen/acme/orders_ostrel.py");
+    assert_eq!(files[0].name(), "gen/acme/orders/v1/orders_ostrel.py");
     assert_declares(
         files[0].content(),
-        "from gen.acme import orders_pb2 as _pb0\n",
+        "from gen.acme.orders.v1 import orders_pb2 as _pb0\n",
     );
+}
+
+const ITEM_HEADER: &str = "syntax = \"proto3\";\npackage acme.orders.v1;\n";
+
+fn stub_of_files(files: &[(&str, &str)], parameter: &str) -> Vec<GeneratedFile> {
+    let contract = Contract::of_request(&request_of(files, parameter)).expect("the contract reads");
+    generate(&contract, &parameters_of(parameter)).expect("the contract generates")
+}
+
+#[test]
+fn a_package_spread_over_directories_imports_each_module_from_the_directory_of_its_file() {
+    let orders = format!(
+        "{ORDERS_HEADER}import \"acme/orders/v1/types/item.proto\";\nmessage CreateOrderResponse {{}}\nservice Orders {{ rpc Create(Item) returns (CreateOrderResponse); }}\n"
+    );
+    let item = format!("{ITEM_HEADER}message Item {{}}\n");
+
+    let files = stub_of_files(
+        &[(ORDERS_FILE, &orders), ("acme/orders/v1/types/item.proto", &item)],
+        PARAMETER,
+    );
+
+    assert_declares(files[0].content(), "from acme.orders.v1 import orders_pb2 as _pb");
+    assert_declares(
+        files[0].content(),
+        "from acme.orders.v1.types import item_pb2 as _pb",
+    );
+}
+
+#[test]
+fn two_files_of_one_stem_in_two_directories_are_two_modules() {
+    let orders = format!(
+        "{ORDERS_HEADER}import \"acme/orders/v1/legacy/orders.proto\";\nmessage CreateOrderResponse {{}}\nservice Orders {{ rpc Create(Item) returns (CreateOrderResponse); }}\n"
+    );
+    let legacy = format!("{ITEM_HEADER}message Item {{}}\n");
+
+    let files = stub_of_files(
+        &[(ORDERS_FILE, &orders), ("acme/orders/v1/legacy/orders.proto", &legacy)],
+        PARAMETER,
+    );
+
+    assert_declares(files[0].content(), "from acme.orders.v1 import orders_pb2 as _pb");
+    assert_declares(
+        files[0].content(),
+        "from acme.orders.v1.legacy import orders_pb2 as _pb",
+    );
+}
+
+#[test]
+fn a_file_that_is_not_under_the_path_of_its_protobuf_package_is_imported_from_where_it_is() {
+    let source = format!("{ORDERS_HEADER}{ONE_OP}");
+
+    let files = stub_of_files(&[("api/orders.proto", &source)], PARAMETER);
+
+    assert_eq!(files[0].name(), "api/orders_ostrel.py");
+    assert_declares(files[0].content(), "from api import orders_pb2 as _pb0\n");
+}
+
+#[test]
+fn a_file_at_the_root_is_imported_as_a_top_level_module() {
+    let source = format!("{ORDERS_HEADER}{ONE_OP}");
+
+    let files = stub_of_files(&[("orders.proto", &source)], PARAMETER);
+
+    assert_eq!(files[0].name(), "orders_ostrel.py");
+    assert_declares(files[0].content(), "import orders_pb2 as _pb0\n");
+    assert_does_not_declare(files[0].content(), "from  import");
 }
 
 #[test]
