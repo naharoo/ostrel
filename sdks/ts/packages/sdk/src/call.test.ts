@@ -134,6 +134,25 @@ describe('the key of a call', () => {
     expect([header.idempotencyKey, keyed]).toEqual(['', true]);
   });
 
+  it('is a reason to submit a call again where the op delivers at least once and a key is named or sent', () => {
+    expect(prepare({ atLeastOnce: true, keying: 'header' }, { idempotencyKey: 'k' }).keyed).toBe(
+      true,
+    );
+    expect(prepare({ atLeastOnce: true, keying: 'generated' }, { idempotencyKey: 'k' }).keyed).toBe(
+      true,
+    );
+    const keyField = {
+      path: 'call_id',
+      isEmpty: (message: GetCallRequest): boolean => message.callId === '',
+    };
+    expect(prepare({ atLeastOnce: true, keying: 'request', keyField }).keyed).toBe(true);
+  });
+
+  it('is no reason to submit a call again where the op delivers at least once and no key is named', () => {
+    expect(prepare({ atLeastOnce: true, keying: 'header' }).keyed).toBe(false);
+    expect(prepare({ atLeastOnce: true }).keyed).toBe(false);
+  });
+
   it('is no reason to submit a call again unless the op delivers at least once', () => {
     expect(prepare({ keying: 'generated' }).keyed).toBe(false);
     expect(prepare({ keying: 'header' }, { idempotencyKey: 'k' }).keyed).toBe(false);

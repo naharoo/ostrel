@@ -2,7 +2,7 @@ import { afterEach } from 'vitest';
 
 import { ReconnectBackoff } from '../backoff.js';
 import { Bounds } from '../bounds.js';
-import { Connection } from '../wire/connection.js';
+import { ConnectFailed, Connection } from '../wire/connection.js';
 import { Gateway, type Tokens } from '../wire/gateway.js';
 import { Pool, type Dialer } from '../wire/pool.js';
 import { AccessToken } from '../token.js';
@@ -43,6 +43,8 @@ export interface Rig {
   readonly manual: ManualTime;
   readonly tokens: FakeTokens;
   readonly dialed: { count: number };
+  /** Makes the next `count` dials fail as a connection that cannot be made. */
+  failDials(count: number): void;
 }
 
 function dialerTo(
@@ -50,11 +52,16 @@ function dialerTo(
   dialed: { count: number },
   gate?: Promise<void>,
   closed = false,
+  failures: { remaining: number } = { remaining: 0 },
 ): Dialer {
   return {
     async dial(signal) {
       dialed.count += 1;
       await gate;
+      if (failures.remaining > 0) {
+        failures.remaining -= 1;
+        throw new ConnectFailed('the node could not be reached');
+      }
       const connection = await Connection.open({ host: '127.0.0.1', port: peer.port, signal });
       cleanups.push(() => {
         connection.close();
@@ -75,9 +82,10 @@ export async function rig(
   const manual = new ManualTime();
   const tokens = new FakeTokens();
   const dialed = { count: 0 };
+  const failures = { remaining: 0 };
   const bounds = { ...Bounds.DEFAULT, attemptMs: options.attemptMs ?? Bounds.DEFAULT.attemptMs };
   const pool = new Pool(
-    dialerTo(peer, dialed, options.gate, options.closed),
+    dialerTo(peer, dialed, options.gate, options.closed, failures),
     manual.time(),
     bounds.connectMs,
   );
@@ -94,5 +102,8 @@ export async function rig(
     manual,
     tokens,
     dialed,
+    failDials(count) {
+      failures.remaining = count;
+    },
   };
 }

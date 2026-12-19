@@ -234,6 +234,30 @@ describe('a connection given up', () => {
   });
 });
 
+describe('a sending answered UNAUTHENTICATED', () => {
+  it('is a sending that may have been written, so sendings never written after it do not make the call unwritten', async () => {
+    const { gateway, peer } = await rig();
+    const opening = settled(gateway.invoke(header(), 'result'));
+    (await bounded('the first', peer.nextStream())).trailersOnly(16, 'expired');
+    (await bounded('the renewed', peer.nextStream())).refuse();
+    (await bounded('the resent', peer.nextStream())).refuse();
+    const failure = (await bounded('the failure', opening)) as RpcFailed;
+    expect(failure.failure.kind).toBe('refused');
+  });
+});
+
+describe('a connection that could not be made', () => {
+  it('is sent past on a connection of its own, which is the second dial', async () => {
+    const { gateway, peer, dialed, failDials } = await rig();
+    failDials(1);
+    const opening = gateway.invoke(header(), 'result');
+    (await bounded('the stream', peer.nextStream())).open();
+    await bounded('the stream', opening);
+    expect(dialed.count).toBe(2);
+    expect(peer.sessionsOpened).toBe(1);
+  });
+});
+
 describe('a node that accepted the connection and does not answer', () => {
   it('is given up on after the bound of an attempt, with its connection', async () => {
     const { gateway, peer, manual, dialed } = await rig();

@@ -238,11 +238,19 @@ describe('a call that is not keyed', () => {
     expect(peer.streamsReceived).toBe(2);
   });
 
-  it('is not submitted again where it is named a key, which is no reason for the node to know it', async () => {
+  it('is not submitted again where the op does not deliver at least once, whatever key is named', async () => {
     const { client, peer } = await world();
-    const starting = client.start(
-      call({ idempotencyKey: 'mine' }, { atLeastOnce: true, keying: 'header' }),
-    );
+    const starting = client.start(call({ idempotencyKey: 'mine' }, { keying: 'header' }));
+    const arrived = await stream(peer);
+    arrived.open();
+    arrived.finish(0);
+    await bounded('the start', starting);
+    expect(peer.streamsReceived).toBe(1);
+  });
+
+  it('is not submitted again where the op delivers at least once but no key is named or made', async () => {
+    const { client, peer } = await world();
+    const starting = client.start(call(undefined, { atLeastOnce: true, keying: 'header' }));
     const arrived = await stream(peer);
     arrived.open();
     arrived.finish(0);
@@ -252,6 +260,21 @@ describe('a call that is not keyed', () => {
 });
 
 describe('a call that is keyed', () => {
+  it('is submitted again with the key the caller named where the op delivers at least once and takes its key from the header', async () => {
+    const { client, peer, manual } = await world();
+    const starting = client.start(
+      call({ idempotencyKey: 'mine' }, { atLeastOnce: true, keying: 'header' }),
+    );
+    const first = await stream(peer);
+    first.open();
+    expect(await invokeHeader(first)).toMatchObject({ idempotencyKey: 'mine' });
+    first.finish(0);
+    await afterWaiting(manual, waits.resubmissionBackoff, 100);
+    const second = await accepting(peer);
+    expect(await invokeHeader(second)).toMatchObject({ idempotencyKey: 'mine' });
+    expect(runningOf(await bounded('the start', starting)).callId).toBe(CALL_ID);
+  });
+
   it('is submitted again with the same key after a stream that closed before it was accepted, with the time it has left', async () => {
     const { client, peer, manual } = await world();
     const starting = client.start(keyed({ timeoutMs: 30_000 }));
@@ -465,6 +488,58 @@ describe('what a call that is keyed knows of whether it ran', () => {
       code: 'UNAVAILABLE',
       executed: 'unknown',
     });
+  });
+});
+
+describe('what a call that is keyed knows of whether it ran, sending by sending', () => {
+  it('is unknown where a submission the window of resubmission cut had its header written, though every sending before was never written', async () => {
+    const { client, peer, manual } = await world();
+    const starting = client.start(keyed());
+    (await stream(peer)).refuse();
+    (await stream(peer)).refuse();
+    await afterWaiting(manual, waits.resubmissionBackoff, 100);
+    const cut = await stream(peer);
+    await bounded('the header', cut.requestRead);
+    await bounded('the window to be asleep', manual.untilDue(waits.resubmissionWindow, [60_000]));
+    manual.advance(59_900);
+    expect(failureOf(await bounded('the start', starting))).toMatchObject({
+      code: 'UNAVAILABLE',
+      executed: 'unknown',
+    });
+  });
+
+  it('is unknown where a sending the gateway answered UNAUTHENTICATED was followed by sendings never written', async () => {
+    const { client, peer } = await world();
+    const starting = client.start(keyed());
+    (await stream(peer)).trailersOnly(16, 'expired');
+    (await stream(peer)).refuse();
+    (await stream(peer)).refuse();
+    expect(failureOf(await bounded('the start', starting))).toMatchObject({
+      code: 'UNAVAILABLE',
+      executed: 'unknown',
+    });
+  });
+
+  it('is unknown, for a call that is not keyed too, after a sending answered UNAUTHENTICATED and sendings never written', async () => {
+    const { client, peer } = await world();
+    const starting = client.start(call());
+    (await stream(peer)).trailersOnly(16, 'expired');
+    (await stream(peer)).refuse();
+    (await stream(peer)).refuse();
+    expect(failureOf(await bounded('the start', starting))).toMatchObject({
+      code: 'UNAVAILABLE',
+      executed: 'unknown',
+    });
+  });
+
+  it('is sent again after a connection that could not be made, and that sending counts toward none of the submissions', async () => {
+    const w = await world();
+    w.failDials(1);
+    const starting = w.client.start(keyed());
+    await accepting(w.peer);
+    expect(runningOf(await bounded('the start', starting)).callId).toBe(CALL_ID);
+    expect(w.dialed.count).toBe(2);
+    expect(w.manual.started(waits.resubmissionBackoff)).toBe(0);
   });
 });
 
