@@ -70,7 +70,10 @@ fn example_files() -> Result<Vec<GeneratedFile>, Box<dyn Error>> {
 /// The request `protoc` sends for the example contract, with `ostrel/options.proto` and the well-known
 /// types resolved from the repository.
 fn example_request() -> Result<Request, Box<dyn Error>> {
-    let mut compiler = protox::Compiler::new([crate_path("contracts"), crate_path("../../proto")])?;
+    let mut compiler = protox::Compiler::new([
+        crate_path("../../proto/examples"),
+        crate_path("../../proto"),
+    ])?;
     compiler
         .include_imports(true)
         .include_source_info(true)

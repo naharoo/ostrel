@@ -9,7 +9,7 @@ The shared example contracts (`acme.orders.v1` and its siblings) were in `crates
 
 ## Decision
 
-The contracts, and the ones kept to show a revision of them (`contracts_next`), move to **`proto/examples/`**, beside `proto/ostrel/`, keeping their relative layout (`proto/examples/acme/orders/v1/orders.proto`, and the other directories as they were). `ostrel-contract-fixtures/build.rs`, the codegen goldens test and every other reader name the new path; the stale comment in the fixtures' build script that says a Broadcast op is refused goes with the move, since codegen emits Broadcast and streaming stubs. The move changes no byte of any contract, so no content hash changes and every existing test passes unchanged.
+The contracts, move to **`proto/examples/`**, beside `proto/ostrel/`, keeping their relative layout (`proto/examples/acme/orders/v1/orders.proto`, and the other directories as they were); the ones kept to show a next revision of them (`contracts_next`) move to **`proto/examples-next/`**, a root of their own so that a contract and its next revision never share an import root. `ostrel-contract-fixtures/build.rs`, the codegen goldens test and every other reader name the new path; the stale comment in the fixtures' build script that says a Broadcast op is refused goes with the move, since codegen emits Broadcast and streaming stubs. The move changes no byte of any contract, so no content hash changes and every existing test passes unchanged.
 
 ## Consequences
 

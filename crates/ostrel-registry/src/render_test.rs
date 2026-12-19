@@ -189,17 +189,14 @@ fn what_is_printed_compiles_to_the_descriptor_it_was_printed_from() {
 #[test]
 fn every_example_contract_and_its_next_revision_prints_and_compiles_back_to_an_equal_descriptor() {
     let mut checked = 0;
-    for (directory, listing) in [
-        ("contracts", "contracts"),
-        ("contracts_next", "contracts_next"),
-    ] {
-        let root = manifest(&format!("../ostrel-codegen/{listing}"));
+    for directory in ["examples", "examples-next"] {
+        let root = manifest(&format!("../../proto/{directory}"));
         let mut files = Vec::new();
         collect_protos(&root, &root, &mut files);
         for file in files {
             let resolvers = |dir: &str| {
                 vec![IncludeFileResolver::new(manifest(&format!(
-                    "../ostrel-codegen/{dir}"
+                    "../../proto/{dir}"
                 )))]
             };
             let mut chain = ChainFileResolver::new();

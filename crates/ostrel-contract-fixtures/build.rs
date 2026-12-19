@@ -20,9 +20,9 @@ const CONTRACT_FILES: [&str; 4] = [
 ];
 const BROADCAST_FILE: &str = "acme/broadcast/v1/broadcast.proto";
 const FORMS_FILE: &str = "acme/forms/v1/forms.proto";
-const CONTRACTS: &str = "../ostrel-codegen/contracts";
+const CONTRACTS: &str = "../../proto/examples";
 /// The next revision of the contracts that have one, under the same file names.
-const NEXT_REVISIONS: &str = "../ostrel-codegen/contracts_next";
+const NEXT_REVISIONS: &str = "../../proto/examples-next";
 const OSTREL_PROTO: &str = "../../proto";
 const MESSAGES_PATH: &str = "pb";
 
@@ -40,8 +40,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// A contract the generator refuses (a Broadcast op) is compiled for its messages and its canonical descriptor
-/// set, and its stub is not generated.
+/// A contract that is compiled for its messages and its canonical descriptor set only, its stub not generated.
 fn describe_messages_only(
     out_dir: &PathBuf,
     contract_file: &str,
