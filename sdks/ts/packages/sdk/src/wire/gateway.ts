@@ -272,6 +272,23 @@ export class Gateway {
     return this.#backoff;
   }
 
+  /** What a responder opens its Session with: the connections, tokens, time and bounds of this gateway. */
+  get sessionLink(): {
+    readonly pool: Pool;
+    readonly tokens: Tokens;
+    readonly time: Time;
+    readonly bounds: Bounds;
+    readonly sdk: string;
+  } {
+    return {
+      pool: this.#pool,
+      tokens: this.#tokens,
+      time: this.#time,
+      bounds: this.#bounds,
+      sdk: this.#sdk,
+    };
+  }
+
   /** The wall clock, in milliseconds, which the deadline of an accepted call is read against. */
   wallMs(): number {
     return this.#time.wallMs();

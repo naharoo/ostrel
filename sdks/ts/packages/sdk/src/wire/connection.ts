@@ -210,8 +210,16 @@ export class WireStream {
     return this.#raw.id ?? 0;
   }
 
-  write(bytes: Uint8Array): void {
-    this.#raw.write(bytes);
+  /** Writes the bytes; `flushed` is called once the connection has taken them. */
+  write(bytes: Uint8Array, flushed?: () => void): void {
+    this.#raw.write(
+      bytes,
+      flushed === undefined
+        ? undefined
+        : () => {
+            flushed();
+          },
+    );
   }
 
   /**
