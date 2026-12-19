@@ -2598,6 +2598,80 @@ fn claim_sizes(node: &FakeNode) -> Vec<Option<u32>> {
         .collect()
 }
 
+/// The seat of the registration takes its one credit, as the node's dispatch does before its combined step.
+fn seat_takes_the_credit(node: &FakeNode) -> ostrel_core::local_seats::ReservedSeat {
+    node.seats()
+        .reserve(
+            &"acme.orders.v1.Orders/Create".parse().expect("an op id"),
+            &"orders".parse().expect("a group name"),
+        )
+        .expect("the seat has room and the registration's one credit")
+}
+
+/// The combined step degraded to a plain dispatch, whose notification reached the Session while the seat still
+/// held the one credit: the wake found nothing to claim with. The credit the seat gives back must make the
+/// registration claim, or the call waits for the claim tick, which is out of reach here.
+#[tokio::test(start_paused = true)]
+async fn a_wake_that_found_the_only_credit_held_by_a_seat_is_claimed_for_once_the_seat_gives_it_back()
+ {
+    let node = node_that_claims_on_wakes();
+    let (_session, calls) = credited_session(&node, reg_id(), "orders").await;
+    node.until_claims_booked(2).await;
+    let reserved = seat_takes_the_credit(&node);
+    calls.queue();
+    node.until_claims(3).await;
+    assert_eq!(
+        claim_sizes(&node),
+        vec![Some(1), Some(1), None],
+        "the wake finds the credit held by the seat"
+    );
+
+    drop(reserved);
+    node.until_claims(4).await;
+
+    assert_eq!(claim_sizes(&node), vec![Some(1), Some(1), None, Some(1)]);
+}
+
+/// The order the other way round: the seat gives its credit back before the wake arrives, and the wake claims
+/// with it. The credit given back makes one claim of its own as well, which finds the queue as the wake does.
+#[tokio::test(start_paused = true)]
+async fn a_credit_a_seat_gave_back_before_the_wake_arrived_is_claimed_with_by_the_wake() {
+    let node = node_that_claims_on_wakes();
+    let (_session, calls) = credited_session(&node, reg_id(), "orders").await;
+    node.until_claims_booked(2).await;
+    drop(seat_takes_the_credit(&node));
+    node.until_claims_booked(3).await;
+
+    calls.queue();
+    node.until_claims(4).await;
+
+    assert_eq!(claim_sizes(&node), vec![Some(1), Some(1), Some(1), Some(1)]);
+}
+
+/// A seat that delivered spent the credit: no claim follows it, and the wake that found the credit held is passed
+/// on, which the registration's next grant answers.
+#[tokio::test(start_paused = true)]
+async fn a_credit_a_seat_spent_makes_no_claim_of_its_own() {
+    let node = node_that_claims_on_wakes();
+    let (mut session, _calls) = credited_session(&node, reg_id(), "orders").await;
+    node.until_claims_booked(2).await;
+    seat_takes_the_credit(&node)
+        .deliver(claimed(attempt_of(CallId::generate())))
+        .expect("the Session reads its deliveries");
+    let Some(Server::Invocation(_)) = session.next_frame().await.frame else {
+        panic!("the invocation the seat took");
+    };
+
+    session.send(grant(1)).await;
+    node.until_claims(3).await;
+
+    assert_eq!(
+        claim_sizes(&node),
+        vec![Some(1), Some(1), Some(1)],
+        "the next claim is the grant's: the delivery made none"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_wake_and_a_grant_that_are_ready_together_are_taken_in_that_order_the_wake_first() {
     let node = node_that_claims_on_wakes();

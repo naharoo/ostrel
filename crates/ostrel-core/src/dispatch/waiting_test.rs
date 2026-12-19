@@ -1239,3 +1239,55 @@ async fn a_call_that_prefers_labels_is_queued_for_any_group_with_its_preference(
         Some(preference)
     );
 }
+
+/// A waiting call is never claimed in the combined step, which claims only an admitted call: a seat of the node
+/// would only lend its credit to a step bound to degrade, and its Session would be woken for nothing.
+#[tokio::test]
+async fn a_waiting_call_takes_no_combined_step_though_a_seat_of_the_node_serves_its_group() {
+    use crate::local_seats::{LocalSeats, SeatTerms, UnpromisedCredits};
+    use ostrel_backend::types::SessionId;
+    use ostrel_proto::identifiers::RegId;
+
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+    let seats = LocalSeats::new();
+    let credits = UnpromisedCredits::granted(1);
+    let (sender, mut deliveries) = tokio::sync::mpsc::channel(4);
+    let _enrolment = seats.enrol(
+        SeatTerms {
+            reg_id: RegId::generate(),
+            session_id: SessionId::try_from("session-here").expect("the session id is not empty"),
+            group: "eu".parse().expect("the group name is valid"),
+            ops: vec![PATIENT.parse().expect("the op is valid")],
+            credits: Arc::clone(&credits),
+        },
+        sender,
+    );
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatching_locally(&seats, Duration::from_secs(30))
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
+        .await
+        .expect("the waiting call is dispatched");
+
+    assert_eq!(dispatched, queued_in_eu(&fixture));
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::DispatchAndClaim { .. })),
+        "no combined step was sent"
+    );
+    assert_eq!(credits.get(), 1);
+    assert!(deliveries.try_recv().is_err());
+}
