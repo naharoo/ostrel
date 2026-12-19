@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
 use tokio::net::TcpListener;
 
@@ -273,40 +272,41 @@ fn would_block(stream: &TcpStream) -> bool {
     matches!(stream.try_read(&mut buffer), Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock)
 }
 
-#[tokio::test]
-async fn a_delayed_relay_forwards_each_chunk_no_sooner_than_the_delay_after_it_read_it_in_each_direction()
- {
-    let delay = Duration::from_millis(150);
-    let backend = TcpListener::bind("127.0.0.1:0")
+/// Whether the first thing `stream` reads is its end: the bytes a peer wrote before it closed come ahead of the
+/// close.
+async fn ends_with_nothing_read(stream: &mut TcpStream) -> bool {
+    let mut buffer = [0_u8; 8];
+    let read = bounded("the close", GRACE, stream.read(&mut buffer))
         .await
-        .expect("a port is free");
-    let proxy = Proxy::start_delayed(vec![backend.local_addr().expect("an address")], delay)
-        .await
-        .expect("the proxy starts");
-    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
-    let mut server = accepted_by(&backend).await;
-
-    let sent = Instant::now();
-    client.write_all(b"q").await.expect("the relay takes bytes");
-    assert_eq!(read_exactly(&mut server, 1).await, b"q");
-    assert!(
-        sent.elapsed() >= delay,
-        "a command crossed in {:?}, less than the delay",
-        sent.elapsed()
-    );
-
-    let answered = Instant::now();
-    server.write_all(b"a").await.expect("the relay takes bytes");
-    assert_eq!(read_exactly(&mut client, 1).await, b"a");
-    assert!(
-        answered.elapsed() >= delay,
-        "an answer crossed in {:?}, less than the delay",
-        answered.elapsed()
-    );
+        .expect("the connection ends");
+    matches!(read, Ok(0) | Err(_))
 }
 
 #[tokio::test]
-async fn a_delayed_relay_reads_the_next_chunk_while_the_one_before_it_waits_so_that_chunks_are_delayed_alike_and_not_one_after_another()
+async fn a_delayed_relay_forwards_a_chunk_in_each_direction() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start_delayed(
+        vec![backend.local_addr().expect("an address")],
+        Duration::from_millis(1),
+    )
+    .await
+    .expect("the proxy starts");
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut server = accepted_by(&backend).await;
+
+    client.write_all(b"q").await.expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut server, 1).await, b"q");
+    server.write_all(b"a").await.expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut client, 1).await, b"a");
+}
+
+/// The relay writes a chunk it read before it reads the next one unless it delays it, so once it read the second
+/// chunk the first was written or queued; the cut that follows closes the backend's connection after whatever was
+/// written on it.
+#[tokio::test]
+async fn a_delayed_relay_reads_the_next_chunk_while_the_one_before_it_waits_and_writes_neither_before_its_delay()
  {
     let backend = TcpListener::bind("127.0.0.1:0")
         .await
@@ -323,7 +323,7 @@ async fn a_delayed_relay_reads_the_next_chunk_while_the_one_before_it_waits_so_t
         counting.fetch_add(1, Ordering::SeqCst);
     });
     let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
-    let server = accepted_by(&backend).await;
+    let mut server = accepted_by(&backend).await;
 
     client.write_all(b"a").await.expect("the relay takes bytes");
     until("the relay reading the first chunk", GRACE, || async {
@@ -337,8 +337,12 @@ async fn a_delayed_relay_reads_the_next_chunk_while_the_one_before_it_waits_so_t
     })
     .await
     .expect("the relay reads the second chunk while the first waits");
+    proxy.cut_connections();
 
-    assert!(would_block(&server), "a chunk crossed before its delay");
+    assert!(
+        ends_with_nothing_read(&mut server).await,
+        "a chunk crossed before its delay"
+    );
 }
 
 #[tokio::test]

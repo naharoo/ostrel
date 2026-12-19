@@ -488,14 +488,15 @@ enum Toward {
     Client,
 }
 
-/// Where the chunks of one direction of a connection are written: at once, or after the link's delay.
+/// Where the chunks of one direction of a connection are written: at once, or after the link's delay. A cut
+/// loses the delayed chunks still on their way, as a cut link does.
 enum Output {
     Direct(OwnedWriteHalf),
     Delayed(mpsc::UnboundedSender<(Instant, Vec<u8>)>),
 }
 
 impl Output {
-    fn new(to: OwnedWriteHalf, delay: Duration) -> Self {
+    fn new(to: OwnedWriteHalf, delay: Duration, mut cut: watch::Receiver<u64>) -> Self {
         if delay.is_zero() {
             return Self::Direct(to);
         }
@@ -503,7 +504,10 @@ impl Output {
         tokio::spawn(async move {
             let mut to = to;
             while let Some((due, chunk)) = waiting.recv().await {
-                tokio::time::sleep_until(due).await;
+                tokio::select! {
+                    () = tokio::time::sleep_until(due) => {}
+                    _changed = cut.changed() => return,
+                }
                 if to.write_all(&chunk).await.is_err() {
                     return;
                 }
@@ -529,7 +533,7 @@ async fn pump(
     gate: Option<Arc<StreamGate>>,
     born: u64,
 ) {
-    let mut to = Output::new(to, state.delay);
+    let mut to = Output::new(to, state.delay, state.cut.subscribe());
     let mut buffer = vec![0_u8; CHUNK];
     loop {
         let Ok(read) = from.read(&mut buffer).await else {
