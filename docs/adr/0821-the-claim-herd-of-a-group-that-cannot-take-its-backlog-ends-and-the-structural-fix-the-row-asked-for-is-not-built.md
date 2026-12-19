@@ -8,20 +8,29 @@
 [ADR 0652](0652-a-group-whose-registrations-cannot-take-a-backlog-claims-it-again-without-end.md) found that ten or more
 registrations of one group behind a backlog that none of them may take claim again without end, and left a structural
 fix open. M8 changed the claim and the wake (see [the benchmark](../benchmarks/m8.md)); the same rig (`--only herd`,
-three runs of each cell, 120 s, Redis on 2 CPUs, the node before M8 at `4f1541cb` and after) was run on both.
+Redis on 2 CPUs, the node before M8 at `4f1541cb` and after) was run on both: three runs of 10 s of every cell, and
+three runs of 120 s of the cell of 300 passed-over invocations and ten registrations. The after side was measured on
+the tree before the fixes of [ADR 0827](0827-a-seat-claims-only-with-a-credit-it-took-from-its-registration-and-a-claim-in-flight-holds-the-credits-it-asked-for.md)
+and not measured again.
 
 ## Measurement
 
-With 300 or 1000 passed-over invocations and ten registrations, started by the first claim of a credited
-registration (claim scripts in the first 10 s, then each later 10 s, three runs):
+Every run is started by the first claim of a credited registration. The 10 s runs, three of each cell, median
+[min-max] of the claim scripts Redis ran in the run, and the chains still running at its end:
 
-| | before M8 | after M8 |
+| 10 s runs | before M8 | after M8 |
 |---|---|---|
-| 300 passed over, 10 registrations | 8113 [8085-8145] in the first 10 s, 7600 to 7900 in each of the twelve windows; 2 chains running at the end | 4 in the first 10 s and 0 in every later one; no chain running |
-| 1000 passed over, 10 registrations | 5209 [5145-5221] in the first 10 s; 9 to 10 chains running at the end | 3 to 4 in total; no chain running |
-| 100 registrations, 1000 passed over | 5281 [5273-5337]; 99 to 100 chains running | no chain running |
+| 300 passed over, 10 registrations | 8113 [8085-8145] scripts, 4037 to 4066 chains begun; 2 running at the end of each | 4 scripts, all in the first second, 2 chains begun; none running |
+| 300 passed over, 100 registrations | 7976 [7955-7977] scripts; 1 to 2 running | 4 scripts, 2 chains; none running |
+| 1000 passed over, 10 registrations | 5209 [5145-5221] scripts, 1285 to 1304 chains; 9 to 10 running | 16 scripts, all in the first second, 4 chains begun; none running |
+| 1000 passed over, 100 registrations | 5281 [5273-5337] scripts; 99 to 100 running | 16 scripts, 4 chains; none running |
 
-Redis spent 116 s of script time in 120 s on the before side (one core's worth) and about 20 ms on the after side.
+The 120 s runs, three per side, of 300 passed over and ten registrations: before M8, 7484 to 8015 claim scripts in
+each of the twelve 10 s windows, 92 219 to 94 387 in all, and 1 to 2 chains running at the end; after M8, 4 scripts
+in the first window and none in the eleven after it, with no chain running.
+
+Redis spent 116.0 to 116.3 s of script time in the 120 s runs on the before side (one core's worth) and 5 to 9 ms on
+the after side.
 The claim script's own cost per skipped invocation is unchanged (`--only claim`, five runs, two series each side:
 10 000 skipped invocations 89.9 [87.1-97.0] and 88.7 [86.3-92.1] ms before, 91.2 [89.9-96.4] and 88.3 [87.9-89.1]
 after: within noise).

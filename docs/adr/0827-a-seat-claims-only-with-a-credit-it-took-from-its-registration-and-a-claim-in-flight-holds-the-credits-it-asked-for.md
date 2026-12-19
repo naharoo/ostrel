@@ -19,11 +19,22 @@
 - `LocalSeats::reserve` takes a credit with the slot: a seat with room and no credit is passed over, as a full one is. A reservation dropped unused (the step only dispatched, or failed) gives the credit back, unless the responder's credits stopped; one that delivered has spent it. The Session books the delivery without spending a second credit.
 - A claim the Session begins is promised every unpromised credit it asks for (`pending_claim`), which the seat cannot take while the claim is in flight or its answer is unknown. Its answer settles the promise in one step: what it took is spent, the rest is free again. A claim the Backend proves not made, and one given up past its replay window, give back their whole promise.
 - What a registration advertises, and what makes it claim on a wake or continue, is what it holds unspent: the unpromised credits and the promised ones. A grant is bounded by the capacity left by the attempts in flight, the promise and the credits seats took for invocations not yet booked. A registration given up, and every registration of a responder that drains, stop their ledger: no credit is held or given back after that, and a registration taken again after it was given up starts a new one.
+- A credit a reservation gives back wakes its registration, which claims as if a call had been queued for it: the step
+  that gave it back has queued the call (or failed), and the wake of that call may have reached the registration while
+  the seat held its only credit and been passed on or dropped. A credit spent, or given back to a stopped ledger, wakes
+  no one.
+- A delivery names the ledger its seat spent from. A registration given up and taken again under the same id has a new
+  ledger, whose credits the responder granted the new registration: an invocation a seat of the old one took spends a
+  free credit of the new ledger, and where none is free it is not delivered and its lease ends the attempt. A
+  registration no longer held keeps the attempt as a re-homed one, as before.
+- A call whose record is `WAITING` takes no combined step: the Backend claims only an admitted call in it, so the step
+  could only degrade to a plain `dispatch`, and it would hold a seat's credit meanwhile. The dispatcher of the waiting
+  calls dispatches plainly.
 - The Backend's check in `dispatch_and_claim` stays as it is: an approximate second refusal, never the guarantee.
 
 ## Consequences
 
-An invocation the node hands a Responder, by a claim or by a seat, is one the Responder granted a credit for, whatever the order of claims, combined steps, deliveries and heartbeats. A combined step is not tried while the registration's credits are all promised to a claim in flight: such a call is dispatched plainly and claimed by the next claim, which the hit rate counts as remote. Tests in `ostrel-edge-grpc` hold a claim open and a reservation open to pin both orders; tests in `ostrel-core` pin the ledger.
+An invocation the node hands a Responder, by a claim or by a seat, is one the Responder granted a credit for, whatever the order of claims, combined steps, deliveries and heartbeats. A combined step is not tried while the registration's credits are all promised to a claim in flight: such a call is dispatched plainly and claimed by the next claim, which the hit rate counts as remote. Tests in `ostrel-edge-grpc` hold a claim open and a reservation open to pin both orders, hold a give-back on either side of the wake of the call it queued, and hold a reservation across a deregister and a register of the same id; tests in `ostrel-core` pin the ledger and the waiting call's plain dispatch. A scenario that needs a call claimed in the combined step admits it once its registration's claims have settled with every credit held by the seat (`Cluster::until_claims_settled`).
 
 ## Alternatives considered
 

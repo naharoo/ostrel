@@ -11,7 +11,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M4 — Users, tenancy and a hardened gRPC edge | [M4.md](M4.md) | Delivered |
 | M5 — The HTTP edge | [M5.md](M5.md) | Delivered |
 | M6 — Operations | [M6.md](M6.md) | Delivered |
-| M7 — Security and the UI | [M7.md](M7.md) | At assembly: all four work packages are merged on `wp/m7`; the milestone's gate and pull request are left |
+| M7 — Security and the UI | [M7.md](M7.md) | Delivered |
 | M8 — Same-node locality | [M8.md](M8.md) | At assembly: every work package is built on `wp/m8`; the milestone's gate and pull request are left |
 | M9 — Polyglot SDKs | decomposed when M8 is accepted | Not started |
 
