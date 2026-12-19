@@ -101,15 +101,15 @@ impl Observed {
 }
 
 fn identity_of(identity: &ostrel_sdk::Identity) -> Value {
-    let attributes: serde_json::Map<String, Value> = identity
-        .attributes()
-        .map(|attributes| {
-            attributes
-                .iter()
-                .map(|(name, value)| (name.to_owned(), attribute_of(value)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let attributes: serde_json::Map<String, Value> =
+        identity
+            .attributes()
+            .map_or_else(serde_json::Map::new, |attributes| {
+                attributes
+                    .iter()
+                    .map(|(name, value)| (name.to_owned(), attribute_of(value)))
+                    .collect()
+            });
     json!({"id": identity.id(), "labels": identity.labels(), "attributes": attributes})
 }
 
@@ -155,8 +155,11 @@ fn why_stopped(cancelled: &Cancelled) -> Value {
 }
 
 fn stopped(observed: &Observed, ctx: &Ctx, cancelled: &Cancelled) {
-    let mut report = why_stopped(cancelled);
-    report["call_id"] = json!(ctx.call_id().to_string());
+    let mut report = serde_json::Map::new();
+    report.insert("call_id".to_owned(), json!(ctx.call_id().to_string()));
+    if let Value::Object(why) = why_stopped(cancelled) {
+        report.extend(why);
+    }
     observed.report(json!({"cancelled": report}));
 }
 
@@ -257,7 +260,10 @@ fn handlers_of(observed: &Arc<Observed>, ops: &[String]) -> Result<Handlers, Val
 fn incoming_failed(observed: &Observed, error: &IncomingError) {
     observed.report(match error {
         IncomingError::Stopped(cancelled) => json!({"incoming_stopped": why_stopped(cancelled)}),
-        other => json!({"incoming_failed": other.to_string()}),
+        other @ (IncomingError::Undecodable(_)
+        | IncomingError::OutOfOrder { .. }
+        | IncomingError::ItemAfterHalfClose
+        | _) => json!({"incoming_failed": other.to_string()}),
     });
 }
 
