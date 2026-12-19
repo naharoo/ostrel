@@ -24,7 +24,7 @@ http = { workspace = true }
 hyper = { workspace = true, features = ["client", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 opentelemetry = { workspace = true }
-ostrel-gateway-proto = { version = "0.1.0", path = "../ostrel-gateway-proto" }
+ostrel-gateway-proto = { version = "=0.1.0", path = "../ostrel-gateway-proto" }
 prost-types = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

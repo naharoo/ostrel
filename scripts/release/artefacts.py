@@ -144,29 +144,12 @@ def _manifest_problems(label, manifest, name, version, published):
             if "path" in spec:
                 problems.append(f"{label}: dependency {dependency} names a path")
             requirement = spec.get("version", "")
-            if not _takes(requirement, version):
+            if requirement != f"={version}":
                 problems.append(
-                    f"{label}: depends on {dependency} {requirement.lstrip('^=')}, "
-                    f"which does not take version {version}"
+                    f"{label}: depends on {dependency} {requirement}, "
+                    f"which is not the exact requirement ={version}"
                 )
     return problems
-
-
-def _takes(requirement, version):
-    """True when a caret or exact requirement of a 0.x or later version takes exactly this version."""
-    base = requirement.lstrip("^=~ ")
-    if not SEMVER.match(base):
-        return False
-    wanted, actual = _numbers(base), _numbers(version)
-    if wanted == actual:
-        return True
-    if requirement.startswith("="):
-        return False
-    if wanted[0] != actual[0]:
-        return False
-    if wanted[0] == 0:
-        return wanted[1] == actual[1] and (wanted[1] != 0 or wanted[2] == actual[2]) and actual >= wanted
-    return actual >= wanted
 
 
 def _numbers(version):

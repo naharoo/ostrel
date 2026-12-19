@@ -60,6 +60,14 @@ for crate in ostrel-gateway-proto ostrel-sdk ostrel-codegen; do
     fi
     [ "$crate" = ostrel-gateway-proto ] && continue
     version=$(sed -n 's/^ostrel-gateway-proto = {.*version = "\([^"]*\)".*}$/\1/p' "$manifest" | head -n 1)
+    case $version in
+        =*) version=${version#=} ;;
+        ?*)
+            echo "sdk-versions: $manifest depends on ostrel-gateway-proto $version, which is not the exact requirement =$workspace" >&2
+            failed=1
+            continue
+            ;;
+    esac
     if [ -z "$version" ]; then
         echo "sdk-versions: $manifest declares no version of ostrel-gateway-proto" >&2
         failed=1

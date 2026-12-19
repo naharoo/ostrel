@@ -234,23 +234,51 @@ class CratesTest(unittest.TestCase):
         good_crates(self.directory)
         cargo = manifest(
             "ostrel-sdk",
-            dependencies='ostrel-gateway-proto = { version = "0.2.0" }\n',
+            dependencies='ostrel-gateway-proto = { version = "=0.2.0" }\n',
         )
         write_crate(self.directory, "ostrel-sdk", cargo=cargo)
 
         self.assertEqual(
             self.check(),
             [
-                "ostrel-sdk-0.1.0.crate: depends on ostrel-gateway-proto 0.2.0, "
-                "which does not take version 0.1.0"
+                "ostrel-sdk-0.1.0.crate: depends on ostrel-gateway-proto =0.2.0, "
+                "which is not the exact requirement =0.1.0"
             ],
         )
+
+    def test_a_dependency_that_is_not_pinned_to_the_exact_version_is_reported(self):
+        for requirement in ("0.1.0", "^0.1.0", "~0.1.0", ">=0.1.0", "0.1", "*"):
+            with self.subTest(requirement=requirement):
+                good_crates(self.directory)
+                cargo = manifest(
+                    "ostrel-sdk",
+                    dependencies=f'ostrel-gateway-proto = {{ version = "{requirement}" }}\n',
+                )
+                write_crate(self.directory, "ostrel-sdk", cargo=cargo)
+
+                self.assertEqual(
+                    self.check(),
+                    [
+                        f"ostrel-sdk-0.1.0.crate: depends on ostrel-gateway-proto {requirement}, "
+                        "which is not the exact requirement =0.1.0"
+                    ],
+                )
+
+    def test_a_dependency_pinned_to_the_exact_version_has_no_problem(self):
+        good_crates(self.directory)
+        cargo = manifest(
+            "ostrel-sdk",
+            dependencies='ostrel-gateway-proto = { version = "=0.1.0" }\n',
+        )
+        write_crate(self.directory, "ostrel-sdk", cargo=cargo)
+
+        self.assertEqual(self.check(), [])
 
     def test_a_dependency_that_still_names_a_path_is_reported(self):
         good_crates(self.directory)
         cargo = manifest(
             "ostrel-sdk",
-            dependencies='ostrel-gateway-proto = { version = "0.1.0", path = "../x" }\n',
+            dependencies='ostrel-gateway-proto = { version = "=0.1.0", path = "../x" }\n',
         )
         write_crate(self.directory, "ostrel-sdk", cargo=cargo)
 
