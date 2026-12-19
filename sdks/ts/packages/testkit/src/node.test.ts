@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { containerRunArguments } from './launch.js';
 import { NodeStartError, OstrelNode, TestkitSeamError } from './node.js';
 import { fakeDirectory, type FakeDirectory } from './testing/fake-node.js';
 
@@ -91,6 +92,27 @@ describe('a node started from a local binary', () => {
     );
   });
 
+  it('is not started where the binary is ended by a signal first, and says which', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'killed');
+    await expect(OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel } })).rejects.toThrow(
+      new NodeStartError(
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it exited with signal SIGKILL before it answered: `,
+      ),
+    );
+  });
+
+  it('takes its source from the environment of the process where none is given', async () => {
+    const fake = fakeDirectory();
+    vi.stubEnv('OSTREL_BIN', fake.ostrel);
+    cleanups.push(() => {
+      vi.unstubAllEnvs();
+    });
+    const node = await OstrelNode.start();
+    cleanups.push(() => node.stop());
+    expect(node.source).toMatchObject({ kind: 'binary', path: fake.ostrel });
+  });
+
   it('is not started where the binary does not exist', async () => {
     await expect(
       OstrelNode.start({ environment: { OSTREL_BIN: '/nonexistent/ostrel' } }),
@@ -158,11 +180,23 @@ describe('a node started from an image', () => {
     const name = calls[0]?.[4] ?? '';
     expect(name).toMatch(/^ostrel-testkit-[0-9a-f]{12}$/u);
     expect(calls).toEqual([
-      expect.arrayContaining(['run', '--detach', 'ostrel:0.1.0', 'dev']),
+      containerRunArguments('ostrel:0.1.0', name),
       ['port', name, '7700/tcp'],
       ['port', name, '7790/tcp'],
       ['rm', '--force', name],
     ]);
+  });
+
+  it('runs the docker on the path where none is given', async () => {
+    const fake = fakeDirectory();
+    await published(fake);
+    vi.stubEnv('PATH', `${fake.directory}:${process.env['PATH'] ?? ''}`);
+    cleanups.push(() => {
+      vi.unstubAllEnvs();
+    });
+    const node = await OstrelNode.start({ environment: { OSTREL_IMAGE: 'ostrel:0.1.0' } });
+    await node.stop();
+    expect((fake.record('docker-calls') as string[][])[0]?.[0]).toBe('run');
   });
 
   it('is not started where docker cannot run the image, and says what docker said', async () => {
@@ -171,7 +205,7 @@ describe('a node started from an image', () => {
     await expect(
       OstrelNode.start({ environment: { OSTREL_IMAGE: 'nope:1' }, docker: fake.docker }),
     ).rejects.toThrow(
-      /the node could not be started from OSTREL_IMAGE=nope:1: .*pull access denied/u,
+      /the node could not be started from OSTREL_IMAGE=nope:1: [^]*pull access denied/u,
     );
   });
 

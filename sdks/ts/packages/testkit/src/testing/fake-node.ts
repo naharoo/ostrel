@@ -23,6 +23,9 @@ if (mode === 'exit') {
   console.error('boom: the node cannot start');
   process.exit(3);
 }
+if (mode === 'killed') {
+  process.kill(process.pid, 'SIGKILL');
+}
 if (mode !== 'silent') {
   const body = (request) => new Promise((resolve) => {
     const chunks = [];
