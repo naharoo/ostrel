@@ -156,3 +156,12 @@ pub(crate) fn stub_of(files: &[GeneratedFile]) -> &str {
         .map(GeneratedFile::content)
         .expect("a contract generates a stub")
 }
+
+/// The same request with its files in the opposite order, which no answer may depend on.
+pub(crate) fn reversed_request_of(files: &[(&str, &str)], parameter: &str) -> Request {
+    Request::of(
+        files.iter().map(|(name, _)| (*name).to_owned()).collect(),
+        parameter.to_owned(),
+        &reversed(&descriptor_set_of(files)),
+    )
+}

@@ -122,6 +122,69 @@ service Orders {
 }
 
 #[test]
+fn a_java_request_is_answered_with_the_java_files_of_its_contract() {
+    let response = response_to(&request_with("lang=java,java_package=io.acme.orders"));
+
+    assert_eq!(response.error, None);
+    let names: Vec<&str> = response.file.iter().map(File::name).collect();
+    assert_eq!(
+        names,
+        [
+            "io/acme/orders/Orders.java",
+            "io/acme/orders/AcmeOrdersV1Descriptor.java"
+        ]
+    );
+    assert!(
+        response.file[0]
+            .content()
+            .contains("public final class Orders {"),
+        "{}",
+        response.file[0].content()
+    );
+}
+
+#[test]
+fn a_java_request_that_names_no_package_is_reported_in_the_response() {
+    let response = response_to(&request_with("lang=java"));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "the file `acme/orders/v1/orders.proto` sets no `java_package` option, so the parameter \
+             `java_package` is required"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
+fn a_contract_the_plugin_cannot_write_in_java_is_reported_in_the_response() {
+    let response = response_to(&encoded_request_of(
+        &[ORDERS_FILE],
+        "lang=java,java_package=io.acme.orders",
+        &orders_descriptor_set(
+            r"
+message M {}
+service Orders {
+  rpc Default(M) returns (M);
+}
+",
+        ),
+    ));
+
+    assert_eq!(
+        response.error,
+        Some(
+            "`acme.orders.v1.Orders/Default` generates the Java identifier `default`, which is a \
+             keyword of Java"
+                .to_owned()
+        )
+    );
+    assert_eq!(response.file, []);
+}
+
+#[test]
 fn a_request_that_does_not_decode_is_no_response_at_all() {
     let error = respond(b"\xff\xff\xff\xff").expect_err("the request does not decode");
 

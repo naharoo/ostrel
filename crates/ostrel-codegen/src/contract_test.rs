@@ -1256,3 +1256,91 @@ fn a_service_whose_name_is_no_protobuf_identifier_is_no_op() {
         })
     );
 }
+
+#[test]
+fn a_contract_knows_the_file_that_declares_each_message_it_names() {
+    let contract = contract_of(ONE_OP);
+
+    let op = &contract.services()[0].ops()[0];
+    assert_eq!(op.request_type().file(), ORDERS_FILE);
+    assert_eq!(op.response_type().file(), ORDERS_FILE);
+}
+
+#[test]
+fn a_message_of_a_second_file_of_the_package_knows_its_own_file() {
+    let request = request_of(
+        &[
+            (
+                "acme/orders/v1/orders.proto",
+                &format!(
+                    "{ORDERS_HEADER}import \"acme/orders/v1/types.proto\";\n\
+                     service Orders {{ rpc Create(Item) returns (Item); }}"
+                ),
+            ),
+            (
+                "acme/orders/v1/types.proto",
+                "syntax = \"proto3\"; package acme.orders.v1; message Item {}",
+            ),
+        ],
+        PARAMETER,
+    );
+
+    let contract = Contract::of_request(&request).expect("the contract reads");
+
+    let op = &contract.services()[0].ops()[0];
+    assert_eq!(op.request_type().file(), "acme/orders/v1/types.proto");
+}
+
+#[test]
+fn a_source_file_carries_the_java_options_protoc_reads_to_place_its_messages() {
+    let contract = contract_of(
+        r#"
+option java_package = "io.acme.orders";
+option java_outer_classname = "OrdersProto";
+option java_multiple_files = true;
+message M {}
+enum Colour { COLOUR_UNSPECIFIED = 0; }
+service Orders { rpc Create(M) returns (M); }
+"#,
+    );
+
+    let source = &contract.sources()[0];
+    assert_eq!(source.name(), ORDERS_FILE);
+    assert_eq!(source.java_package(), Some("io.acme.orders"));
+    assert_eq!(source.java_outer_classname(), Some("OrdersProto"));
+    assert!(source.java_multiple_files());
+    assert_eq!(source.top_level_names(), ["M", "Colour", "Orders"]);
+}
+
+#[test]
+fn a_source_file_without_java_options_has_none() {
+    let contract = contract_of(ONE_OP);
+
+    let source = &contract.sources()[0];
+    assert_eq!(source.java_package(), None);
+    assert_eq!(source.java_outer_classname(), None);
+    assert!(!source.java_multiple_files());
+}
+
+#[test]
+fn an_empty_java_package_option_is_no_package() {
+    let contract = contract_of("option java_package = \"\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }");
+
+    assert_eq!(contract.sources()[0].java_package(), None);
+}
+
+#[test]
+fn only_the_files_of_the_contract_package_are_its_sources() {
+    let request = request_of(
+        &[(
+            ORDERS_FILE,
+            &format!("{ORDERS_HEADER}message M {{}}\nservice Orders {{ rpc Create(M) returns (M); }}"),
+        )],
+        PARAMETER,
+    );
+
+    let contract = Contract::of_request(&request).expect("the contract reads");
+
+    let names: Vec<&str> = contract.sources().iter().map(SourceFile::name).collect();
+    assert_eq!(names, [ORDERS_FILE]);
+}

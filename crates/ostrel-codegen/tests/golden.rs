@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ostrel_codegen::contract::Contract;
-use ostrel_codegen::parameters::RustStubParameters;
+use ostrel_codegen::java;
+use ostrel_codegen::parameters::{JavaStubParameters, RustStubParameters};
 use ostrel_codegen::request::Request;
 use ostrel_codegen::rust::{GeneratedFile, generate};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -14,6 +15,8 @@ use ostrel_proto::canonical_descriptor_set::canonicalize;
 const CONTRACT_FILE: &str = "acme/orders/v1/orders.proto";
 const PARAMETER: &str = "lang=rust,rust_messages_path=crate::pb";
 const GOLDEN_STUB: &str = "tests/golden/acme.orders.v1.ostrel.rs";
+const JAVA_PARAMETER: &str = "lang=java,java_package=io.acme.orders";
+const JAVA_GOLDEN_DIRECTORY: &str = "tests/golden/java";
 const UPDATE: &str = "OSTREL_UPDATE_GOLDEN";
 
 #[test]
@@ -26,7 +29,7 @@ fn the_example_contract_generates_the_golden_stub() {
     }
     let expected = fs::read_to_string(&golden).expect("the golden stub is readable");
 
-    assert_same_source(generated, &expected);
+    assert_same_source(generated, &expected, GOLDEN_STUB);
 }
 
 #[test]
@@ -70,6 +73,10 @@ fn example_files() -> Result<Vec<GeneratedFile>, Box<dyn Error>> {
 /// The request `protoc` sends for the example contract, with `ostrel/options.proto` and the well-known
 /// types resolved from the repository.
 fn example_request() -> Result<Request, Box<dyn Error>> {
+    example_request_with(PARAMETER)
+}
+
+fn example_request_with(parameter: &str) -> Result<Request, Box<dyn Error>> {
     let mut compiler = protox::Compiler::new([
         crate_path("../../proto/examples"),
         crate_path("../../proto"),
@@ -80,7 +87,7 @@ fn example_request() -> Result<Request, Box<dyn Error>> {
         .open_file(CONTRACT_FILE)?;
     Ok(Request::of(
         vec![CONTRACT_FILE.to_owned()],
-        PARAMETER.to_owned(),
+        parameter.to_owned(),
         &compiler.encode_file_descriptor_set(),
     ))
 }
@@ -91,12 +98,12 @@ fn crate_path(relative: &str) -> PathBuf {
 
 /// Fails on the first line that differs, so a reviewer reads one line instead of two files.
 #[track_caller]
-fn assert_same_source(generated: &str, expected: &str) {
+fn assert_same_source(generated: &str, expected: &str, golden: &str) {
     for (line, (left, right)) in generated.lines().zip(expected.lines()).enumerate() {
         assert_eq!(
             left,
             right,
-            "line {} of the generated stub differs from {GOLDEN_STUB}; run with {UPDATE}=1 to \
+            "line {} of the generated stub differs from {golden}; run with {UPDATE}=1 to \
              accept the generator's output",
             line + 1
         );
@@ -104,8 +111,69 @@ fn assert_same_source(generated: &str, expected: &str) {
     assert_eq!(
         generated.lines().count(),
         expected.lines().count(),
-        "the generated stub and {GOLDEN_STUB} are of different length; run with {UPDATE}=1 to \
+        "the generated stub and {golden} are of different length; run with {UPDATE}=1 to \
          accept the generator's output"
     );
     assert_eq!(generated, expected);
+}
+
+#[test]
+fn the_example_contract_generates_the_golden_java_stubs() {
+    let files = example_java_files().expect("the example contract generates");
+    let directory = crate_path(JAVA_GOLDEN_DIRECTORY);
+    if std::env::var_os(UPDATE).is_some() {
+        for file in &files {
+            let path = directory.join(file.name());
+            fs::create_dir_all(path.parent().expect("a golden has a directory"))
+                .expect("the golden directory is creatable");
+            fs::write(&path, file.content()).expect("the golden is writable");
+        }
+    }
+
+    for file in &files {
+        let golden = directory.join(file.name());
+        let expected = fs::read_to_string(&golden)
+            .unwrap_or_else(|error| panic!("{} is unreadable: {error}", golden.display()));
+        assert_same_source(file.content(), &expected, file.name());
+    }
+    assert_eq!(
+        golden_names(&directory),
+        {
+            let mut names: Vec<String> =
+                files.iter().map(|file| file.name().to_owned()).collect();
+            names.sort();
+            names
+        },
+        "the golden directory holds a file the generator no longer writes"
+    );
+}
+
+fn example_java_files() -> Result<Vec<ostrel_codegen::generated::GeneratedFile>, Box<dyn Error>> {
+    let parameters: JavaStubParameters = JAVA_PARAMETER.parse()?;
+    let request = example_request_with(JAVA_PARAMETER)?;
+    let contract = Contract::of_request(&request)?;
+    Ok(java::generate(&contract, &parameters)?)
+}
+
+/// The names, relative to `directory`, of every file under it.
+fn golden_names(directory: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).expect("the golden directory is readable") {
+            let path = entry.expect("a directory entry reads").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                names.push(
+                    path.strip_prefix(directory)
+                        .expect("a golden is under its directory")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    names.sort();
+    names
 }
