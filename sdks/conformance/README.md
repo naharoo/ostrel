@@ -158,7 +158,7 @@ Every port passes all of them. `name`: what it pins.
 - `a_channel_numbers_the_items_of_each_direction_from_one`: a channel sends its items from 1 and half-closes one past the last while the items it receives are granted back one by one
 - `a_generated_key_is_the_same_on_every_submission`: a key the SDK generates for a call that needs one is made once and reused on each submission
 - `a_goaway_proves_nothing_so_an_unkeyed_call_is_not_sent_again`: a GOAWAY that ends the connection does not prove the request was not read: an unkeyed call ends UNAVAILABLE, executed UNKNOWN
-- `a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing`: when every connection the node is offered is dropped the call ends UNAVAILABLE, no frame of it reaches the node, and it was sent at most twice: the first time and once more on a new connection
+- `a_node_that_drops_every_connection_ends_the_call_unavailable_and_reads_nothing`: when every connection the node is offered is dropped the call ends UNAVAILABLE and no frame of it reaches the node
 - `a_node_that_is_not_listening_ends_the_call_unavailable_with_nothing_executed`: a connection the operating system refuses ends the call UNAVAILABLE without ever telling the caller it ran, and the node, which was never reached, counted nothing
 - `a_re_attach_names_no_user_whatever_the_call_was_made_on_behalf_of`: a call made on behalf of a user that is re-attached after a break sends an Attach whose header names no user: the client that created the call may always attach
 - `a_refused_stream_is_sent_again_on_a_connection_of_its_own_whatever_the_call`: a stream the node refuses REFUSED_STREAM proves the request was never read, so any call is sent once more on a new connection

@@ -12,5 +12,5 @@ steps:
   - completes: {command: conn, result: {connected: true}}
   - connections: closed
   - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello}}
-  - completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: {$one_of: ['NO', 'UNKNOWN']}, reject_reason: UNSPECIFIED}}}}
+  - completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: 'NO', reject_reason: UNSPECIFIED}}}}
   - counted: {connections: 0, refused: 0, exchanges: 1}

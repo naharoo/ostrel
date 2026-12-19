@@ -18,5 +18,5 @@ steps:
   - expect: {from: s2, frame: {header: {op: acme.orders.v1.Orders/Create}}}
   - reset: {stream: s2, code: REFUSED_STREAM}
   - label: ended
-    completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: {$one_of: ['NO', 'UNKNOWN']}}}}}
+    completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: 'NO'}}}}
   - expect_none: {after: ended, rpc: Invoke}
