@@ -1,0 +1,61 @@
+// A contract whose idempotency keys sit in the places the example contract has none: a field in a oneof, a key
+// path through a message that is a member of a oneof, and a field beside a repeated one of a clashing name. Its
+// TypeScript stub is a golden that tests/ts-check type-checks.
+
+syntax = "proto3";
+
+package acme.keys.v1;
+
+import "ostrel/options.proto";
+
+message Leaf {
+  string id = 1;
+}
+
+message InOneof {
+  oneof choice {
+    string order_id = 1;
+    uint32 number = 2;
+  }
+}
+
+message InNamedLikeAnObject {
+  oneof constructor {
+    bytes token_id = 1;
+    string other = 2;
+  }
+}
+
+message ThroughOneof {
+  oneof via {
+    Leaf leaf = 1;
+    string other = 2;
+  }
+}
+
+message DeepThroughOneof {
+  oneof to_string {
+    ThroughOneof inner = 1;
+    string other = 2;
+  }
+}
+
+message Ack {}
+
+service Keys {
+  rpc InOneofText(InOneof) returns (Ack) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id" } };
+  }
+  rpc InOneofNumber(InOneof) returns (Ack) {
+    option (ostrel.op) = { idempotency: { key_field: "number" } };
+  }
+  rpc InObjectNamedOneof(InNamedLikeAnObject) returns (Ack) {
+    option (ostrel.op) = { idempotency: { key_field: "token_id" } };
+  }
+  rpc ThroughAOneofMessage(ThroughOneof) returns (Ack) {
+    option (ostrel.op) = { idempotency: { key_field: "leaf.id" } };
+  }
+  rpc DeepThroughOneofMessages(DeepThroughOneof) returns (Ack) {
+    option (ostrel.op) = { idempotency: { key_field: "inner.leaf.id" } };
+  }
+}

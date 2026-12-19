@@ -22,6 +22,8 @@ const JAVA_PARAMETER: &str = "lang=java,java_package=io.acme.orders";
 const JAVA_GOLDEN_DIRECTORY: &str = "tests/golden/java";
 const TS_PARAMETER: &str = "lang=ts";
 const TS_GOLDEN_DIRECTORY: &str = "tests/golden/ts";
+const KEYS_FILE: &str = "acme/keys/v1/keys.proto";
+const KEYS_TS_GOLDEN_DIRECTORY: &str = "tests/golden/ts-keys";
 const PYTHON_PARAMETER: &str = "lang=python";
 const PYTHON_GOLDEN_DIRECTORY: &str = "tests/golden/python";
 const UPDATE: &str = "OSTREL_UPDATE_GOLDEN";
@@ -202,4 +204,22 @@ fn example_python_files() -> Result<Vec<GeneratedFile>, Box<dyn Error>> {
     let parameters: PythonStubParameters = PYTHON_PARAMETER.parse()?;
     let contract = Contract::of_request(&example_request_with(PYTHON_PARAMETER)?)?;
     Ok(python::generate(&contract, &parameters)?)
+}
+
+#[test]
+fn the_contract_with_keys_in_oneofs_generates_the_golden_typescript_stub() -> Result<(), Box<dyn Error>> {
+    let parameters: TsStubParameters = TS_PARAMETER.parse()?;
+    let mut compiler = protox::Compiler::new([crate_path("tests/fixtures"), crate_path("../../proto")])?;
+    compiler
+        .include_imports(true)
+        .include_source_info(true)
+        .open_file(KEYS_FILE)?;
+    let request = Request::of(
+        vec![KEYS_FILE.to_owned()],
+        TS_PARAMETER.to_owned(),
+        &compiler.encode_file_descriptor_set(),
+    );
+    let contract = Contract::of_request(&request)?;
+
+    assert_golden_directory(&ts::generate(&contract, &parameters)?, KEYS_TS_GOLDEN_DIRECTORY)
 }
