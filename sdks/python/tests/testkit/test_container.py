@@ -15,7 +15,6 @@ from ostrel.testkit import (
     ContainerStartError,
     Endpoints,
     NodeSource,
-    NodeStartError,
     SourceKind,
     docker_reachable,
     log_strategy,
@@ -205,7 +204,11 @@ def test_a_start_that_timed_out_says_so() -> None:
     with pytest.raises(ContainerStartError) as raised:
         starter(containers).start(IMAGE)
 
-    assert (raised.value.error, raised.value.detail, raised.value.output) == ("TimeoutError", "", "")
+    assert (raised.value.error, raised.value.detail, raised.value.output) == (
+        "TimeoutError",
+        "",
+        "",
+    )
     assert raised.value.reason == "TimeoutError"
 
 

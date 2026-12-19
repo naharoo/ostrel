@@ -19,7 +19,6 @@ from ostrel.testkit import (
     Endpoints,
     ExitedBeforeReadyError,
     NodeSource,
-    NodeStartError,
     NotReadyInTimeError,
     PortsNotNamedError,
     SourceKind,

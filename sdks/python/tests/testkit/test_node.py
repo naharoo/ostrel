@@ -141,9 +141,11 @@ def test_a_node_that_cannot_be_started_says_which_source_it_tried_and_why_and_tr
         )
 
     assert raised.value.cause is failing.failure
-    assert raised.value.source.kind is (SourceKind.BINARY if by_binary else (
-        SourceKind.IMAGE if "OSTREL_IMAGE" in environment else SourceKind.RELEASED_IMAGE
-    ))
+    assert raised.value.source.kind is (
+        SourceKind.BINARY
+        if by_binary
+        else (SourceKind.IMAGE if "OSTREL_IMAGE" in environment else SourceKind.RELEASED_IMAGE)
+    )
 
     assert str(raised.value) == (
         f"no ostrel node could be started from {tried}: Docker is not running\n"

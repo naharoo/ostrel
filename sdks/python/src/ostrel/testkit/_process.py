@@ -13,7 +13,13 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Protocol, cast
 
 from ostrel.testkit._source import SourceKind
-from ostrel.testkit._starting import Endpoints, NodeStartError
+from ostrel.testkit._starting import (
+    BinaryNotRunnableError,
+    Endpoints,
+    ExitedBeforeReadyError,
+    NotReadyInTimeError,
+    PortsNotNamedError,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -195,8 +201,7 @@ class BinaryStarter:
             process = self._spawn(argv)
         except OSError as error:
             shutil.rmtree(directory, ignore_errors=True)
-            message = f"the binary cannot be run: {error}"
-            raise NodeStartError(message) from error
+            raise BinaryNotRunnableError(error) from error
         lines: queue.Queue[str | None] = queue.Queue()
         reader = threading.Thread(target=_pump, args=(process.stdout, lines), daemon=True)
         reader.start()
@@ -217,27 +222,15 @@ class BinaryStarter:
             try:
                 line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
             except queue.Empty:
-                message = (
-                    f"it did not say it was ready within {self._ready_within} s; "
-                    f"its output so far:\n{_joined(output)}"
-                )
-                raise NodeStartError(message) from None
+                raise NotReadyInTimeError(self._ready_within, _joined(output)) from None
             if line is None:
                 status = process.wait(self._stop_within)
-                message = (
-                    f"it exited with status {status} before it said it was ready; "
-                    f"its output:\n{_joined(output)}"
-                )
-                raise NodeStartError(message)
+                raise ExitedBeforeReadyError(status, _joined(output))
             output.append(line.rstrip("\n"))
             if ports.note(line):
                 break
         if ports.data is None or ports.control is None:
-            message = (
-                "it said it was ready without naming the ports it bound for the listener "
-                f"`{DATA_LISTENER}` and the control port; its output:\n{_joined(output)}"
-            )
-            raise NodeStartError(message)
+            raise PortsNotNamedError(DATA_LISTENER, _joined(output))
         return Endpoints(LOOPBACK, ports.data, ports.control)
 
 

@@ -12,7 +12,7 @@ from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy, WaitStrategy
 
 from ostrel.testkit._source import SourceKind
-from ostrel.testkit._starting import Endpoints, NodeStartError
+from ostrel.testkit._starting import ContainerStartError, Endpoints
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -117,19 +117,11 @@ class ContainerStarter:
                 container.get_exposed_port(CONTROL_PORT),
             )
         except _FAILURES as error:
-            reason = _reason(error)
             output = _output(container)
             with contextlib.suppress(*_FAILURES):
                 container.stop()
-            raise NodeStartError(
-                f"{reason}; its output:\n{output}" if output else reason
-            ) from error
+            raise ContainerStartError(type(error).__name__, str(error), output) from error
         return RunningContainer(container, endpoints)
-
-
-def _reason(error: Exception) -> str:
-    name = type(error).__name__
-    return f"{name}: {error}" if str(error) else name
 
 
 def _output(container: Container) -> str:

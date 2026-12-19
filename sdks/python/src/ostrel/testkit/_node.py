@@ -32,18 +32,22 @@ DEFAULT_CLIENT_ID = "ostrel-testkit"
 """The client a test is, unless it names another: a dev node takes any id, with any secret."""
 
 
+DEFAULT_SECRET = "ostrel-testkit-secret"  # noqa: S105
+"""The secret a test client sends; a dev node takes any."""
+
+
 class NodeUnavailableError(Exception):
     """No node could be started from the source the environment chose."""
 
-    def __init__(self, source: NodeSource, reason: str) -> None:
+    def __init__(self, source: NodeSource, cause: NodeStartError) -> None:
         super().__init__(
-            f"no ostrel node could be started from {source.describe()}: {reason}\n"
+            f"no ostrel node could be started from {source.describe()}: {cause.reason}\n"
             "the kit takes its node from `OSTREL_BIN`, else `OSTREL_IMAGE`, else the released "
             f"image `{RELEASED_IMAGE}:<the version of the SDK>`, and falls back to none of the "
             "others"
         )
         self.source = source
-        self.reason = reason
+        self.cause = cause
 
 
 @dataclass(frozen=True)
@@ -77,7 +81,7 @@ class OstrelNode:
         authority = f"[{host}]" if ":" in host else host
         endpoint = Endpoint.parse(f"http://{authority}:{self.endpoints.data_port}")
         credentials = ClientSecretCredentials(
-            ClientId.parse(client_id), ClientSecret(DEFAULT_CLIENT_ID)
+            ClientId.parse(client_id), ClientSecret(DEFAULT_SECRET)
         )
         return Config.new(endpoint, credentials)
 
@@ -118,5 +122,5 @@ def start_node(
     try:
         running = starter.start(source)
     except NodeStartError as failure:
-        raise NodeUnavailableError(source, failure.reason) from failure
+        raise NodeUnavailableError(source, failure) from failure
     return OstrelNode(source, running, post)
