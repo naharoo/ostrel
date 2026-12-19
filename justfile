@@ -69,6 +69,10 @@ sdk-conformance lang *args:
     cargo build --locked --package ostrel-sdk-conformance --bins
     "$target/debug/ostrel-sdk-conformance" run --driver "$driver" --scenarios sdks/conformance/scenarios --junit "$target/sdk-conformance-{{lang}}.xml" {{args}}
 
+# The example tests of the Python test kit against the image of this commit (the script builds it unless OSTREL_IMAGE or OSTREL_BIN is set)
+example-tests-python:
+    sdks/python/scripts/example-tests.sh
+
 # API docs, rustdoc warnings denied
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
