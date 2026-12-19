@@ -199,7 +199,9 @@ fn a_file_whose_directory_or_name_is_no_python_identifier_is_refused() {
             generate(&contract, &parameters_of(PARAMETER))
                 .expect_err("the name is refused")
                 .to_string(),
-            format!("`{path}` generates the Python name `{name}`, which is no identifier of Python"),
+            format!(
+                "`{path}` generates the Python name `{name}`, which is no identifier of Python"
+            ),
             "{path}"
         );
     }
@@ -209,11 +211,18 @@ fn a_file_whose_directory_or_name_is_no_python_identifier_is_refused() {
 fn a_dashed_directory_or_file_name_is_an_identifier_once_the_generator_has_made_it_one() {
     let source = format!("{ORDERS_HEADER}{ONE_OP}");
 
-    for path in ["acme/my-dir/v1/orders.proto", "acme/orders/v1/my-file.proto", "acme/x-1/orders.proto"] {
+    for path in [
+        "acme/my-dir/v1/orders.proto",
+        "acme/orders/v1/my-file.proto",
+        "acme/x-1/orders.proto",
+    ] {
         let contract =
             Contract::of_request(&request_of(&[(path, &source)], PARAMETER)).expect("it reads");
 
-        assert!(generate(&contract, &parameters_of(PARAMETER)).is_ok(), "{path}");
+        assert!(
+            generate(&contract, &parameters_of(PARAMETER)).is_ok(),
+            "{path}"
+        );
     }
 }
 
