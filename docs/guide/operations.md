@@ -87,6 +87,10 @@ With the `static` key provider the master keys are the entries of the document t
 
 The first two steps are run by a scenario with calls open throughout (`a_master_key_is_rotated_by_two_rolling_restarts_with_calls_open_throughout`): after the second restart of one node, a call it accepts is sealed under a data key wrapped by the new key and the old key wraps nothing new, and a node still on the first document opens that call. The third step is not run by a scenario. A tenant key of the `aws-kms` provider is rotated at the key service, which the data keys' cache follows within `crypto.payload_encryption.dek_cache.ttl`.
 
+## What payload encryption leaves in a node's memory
+
+A node caches the plaintext data key of each scope and clears its own copy when the key is evicted. The AWS SDK that the KMS provider uses returns the key in a response buffer (`Blob`) that this code cannot clear, so the key may stay in the freed heap of a node until that memory is overwritten, as in any process that holds a decrypted secret. The Backend never holds a data key in the clear; only the memory of a node does. An operator whose threat model includes reading a node's freed heap treats the node's memory as holding data keys.
+
 ## What a release contains
 
 A tag `vX.Y.Z` that is on `master` and equals the workspace version publishes:
@@ -99,3 +103,8 @@ A tag `vX.Y.Z` that is on `master` and equals the workspace version publishes:
 ## What an idle node costs
 
 On the benchmark machine (a laptop's Docker VM, 12 CPUs), the release image with Redis, one listener and nothing calling it used a median of 28 to 30 MiB (two runs) and 0.3 % of one CPU, in 13 to 14 processes and threads, and its memory stood over a minute. About 21 MiB of that is `mimalloc`, which the musl binary uses: the same node read 7.4 MiB with musl's own allocator, which costs it half or more of its throughput under load. These are the cost of its Redis connections and housekeeping, not a sizing: a node under load is measured by `just bench`. The binaries are 27 MB (aarch64) and 31 MB (x86_64); the image is 29.6 MB.
+
+## Before a release is tagged
+
+- Run the scenarios against a real Keycloak, which CI does not run: `OSTREL_E2E_KEYCLOAK=1 just e2e -E 'test(/^m8_keycloak::/)'` (they start the issuer in a container).
+- The publishing steps of `release.yml` (the login to `ghcr.io`, `require-free-image-tag.sh`, the multi-arch push, `gh release create`) run only on a tag; everything before them is run by every pull request. The first tag is therefore the first run of those steps, and a fix that run asks for is a fix of the workflow.

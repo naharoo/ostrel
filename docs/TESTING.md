@@ -141,3 +141,5 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD":/work -w 
 ```
 
 While iterating, narrow to one test with nextest's filter: `cargo nextest run -p ostrel-core admission_` (and check that more than zero tests ran).
+
+Nextest is the only supported runner: every recipe above runs it, and each test then has a process of its own. The tests that read the registry of announced loops (`Waits::process()`: the loops a manual clock is moved for) are exact only there, because two nodes of one process write the same slot of that registry; under `cargo test` at many threads they stall in their waits ([ADR 0812](adr/0812-tests-that-read-the-registry-of-announced-loops-run-under-nextest-which-is-the-repository-s-only-supported-runner.md)).
