@@ -1,12 +1,17 @@
 import { create } from '@bufbuild/protobuf';
+import { timestampFromMs } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
 
-import { acceptedOf, progressOf, readFrame, type Read } from './conversation.js';
+import { acceptedOf, progressOf, readFrame, readOf, type Read } from './conversation.js';
 import { ProtocolViolation, StreamBroken } from './outcome.js';
 import { bounded } from './testing/bounded.js';
 import { CALL_ID, accepted, completed, progress, serverFrame } from './testing/frames.js';
 import { cleanAfterEach, rig } from './testing/gateway-rig.js';
-import { CallHeaderSchema, AcceptedSchema } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import {
+  CallHeaderSchema,
+  AcceptedSchema,
+  InvokeServerFrameSchema,
+} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { StreamEnded } from './wire/call-stream.js';
 import { waits } from './time.js';
 import type { PeerStream } from './testing/scripted-peer.js';
@@ -20,7 +25,10 @@ async function opened(): Promise<{
   manual: import('./testing/manual-time.js').ManualTime;
 }> {
   const { gateway, peer, manual } = await rig();
-  const opening = gateway.invoke(create(CallHeaderSchema, { op: 'acme.orders.v1.Orders/Create' }), 'result');
+  const opening = gateway.invoke(
+    create(CallHeaderSchema, { op: 'acme.orders.v1.Orders/Create' }),
+    'result',
+  );
   const arrived = await bounded('the stream', peer.nextStream());
   arrived.open();
   const { stream } = await bounded('the stream', opening);
@@ -36,15 +44,26 @@ async function reading(frame: Uint8Array): Promise<Read> {
 async function endedBy(frame: Uint8Array): Promise<unknown> {
   const { stream, arrived } = await opened();
   arrived.write(frame);
-  return bounded('the frame', readFrame(stream).catch((error: unknown) => (error as StreamEnded).ended));
+  return bounded(
+    'the frame',
+    readFrame(stream).catch((error: unknown) => (error as StreamEnded).ended),
+  );
 }
 
 describe('the call Ostrel accepted', () => {
   it('is the call, its deadline and what the node said of it', async () => {
-    const read = await reading(accepted({ deadlineMs: 1_700_000_000_500, attached: true, keepaliveMs: 5_000 }));
+    const read = await reading(
+      accepted({ deadlineMs: 1_700_000_000_500, attached: true, keepaliveMs: 5_000 }),
+    );
     expect(read).toEqual({
       kind: 'accepted',
-      call: { callId: CALL_ID, deadlineMs: 1_700_000_000_500, attached: true, deprecated: false, keepaliveMs: 5_000 },
+      call: {
+        callId: CALL_ID,
+        deadlineMs: 1_700_000_000_500,
+        attached: true,
+        deprecated: false,
+        keepaliveMs: 5_000,
+      },
     });
   });
 
@@ -55,16 +74,19 @@ describe('the call Ostrel accepted', () => {
     [1_000, 1_000],
     [3_600_000, 3_600_000],
     [7_200_000, 3_600_000],
-  ])('keeps the keepalive the node names, %s ms, between the shortest and the longest: %s', async (named, kept) => {
-    const read = await reading(accepted(named === undefined ? {} : { keepaliveMs: named }));
-    expect(read).toMatchObject({ call: { keepaliveMs: kept } });
-  });
+  ])(
+    'keeps the keepalive the node names, %s ms, between the shortest and the longest: %s',
+    async (named, kept) => {
+      const read = await reading(accepted(named === undefined ? {} : { keepaliveMs: named }));
+      expect(read).toMatchObject({ call: { keepaliveMs: kept } });
+    },
+  );
 
   it('is marked deprecated when the node says the op is', async () => {
     const frame = serverFrame({
       frame: {
         case: 'accepted',
-        value: { ...create(AcceptedSchema, { callId: CALL_ID, deprecated: true }), deadline: { seconds: 4_000_000_000n, nanos: 0 } },
+        value: { callId: CALL_ID, deprecated: true, deadline: timestampFromMs(4_000_000_000_000) },
       },
     });
     expect(await reading(frame)).toMatchObject({ call: { deprecated: true } });
@@ -88,11 +110,16 @@ describe('the call Ostrel accepted', () => {
 
   it('is a violation where it names no deadline', async () => {
     const frame = serverFrame({ frame: { case: 'accepted', value: { callId: CALL_ID } } });
-    expect(await endedBy(frame)).toEqual({ violation: ProtocolViolation.acceptedWithoutDeadline() });
+    expect(await endedBy(frame)).toEqual({
+      violation: ProtocolViolation.acceptedWithoutDeadline(),
+    });
   });
 
   it('is a violation where the deadline is no time', () => {
-    const far = create(AcceptedSchema, { callId: CALL_ID, deadline: { seconds: 9_000_000_000_000n, nanos: 0 } });
+    const far = create(AcceptedSchema, {
+      callId: CALL_ID,
+      deadline: { seconds: 9_000_000_000_000n, nanos: 0 },
+    });
     expect(() => acceptedOf(far)).toThrow(ProtocolViolation.acceptedDeadlineNotATime());
   });
 });
@@ -111,29 +138,49 @@ describe('the progress of a call', () => {
 
   it('carries when the node recorded it', async () => {
     const frame = serverFrame({
-      frame: { case: 'progress', value: { message: 'x', at: { seconds: 1_700_000_000n, nanos: 500_000_000 } } },
+      frame: {
+        case: 'progress',
+        value: { message: 'x', at: { seconds: 1_700_000_000n, nanos: 500_000_000 } },
+      },
     });
     expect(await reading(frame)).toMatchObject({ report: { atMs: 1_700_000_000_500 } });
   });
 
   it('is a violation above a hundred percent', async () => {
-    expect(await endedBy(progress(101, 'x'))).toEqual({ violation: ProtocolViolation.progressOutOfRange(101) });
-    expect(() => progressOf({ percent: 101, message: '' } as never)).toThrow(ProtocolViolation.progressOutOfRange(101));
+    expect(await endedBy(progress(101, 'x'))).toEqual({
+      violation: ProtocolViolation.progressOutOfRange(101),
+    });
+    expect(() => progressOf({ percent: 101, message: '' } as never)).toThrow(
+      ProtocolViolation.progressOutOfRange(101),
+    );
+  });
+});
+
+describe('a frame that carries nothing', () => {
+  it('is a violation, whatever stream it came from', () => {
+    expect(() =>
+      readOf(create(InvokeServerFrameSchema, {}), { keepaliveEveryMs: () => undefined }),
+    ).toThrow(new StreamEnded({ violation: ProtocolViolation.emptyFrame() }));
   });
 });
 
 describe('the end of a call', () => {
   it('is how the call ended', async () => {
-    expect(await reading(completed(Uint8Array.from([7])))).toEqual({
+    const read = await reading(completed(Uint8Array.from([7])));
+    expect(read).toMatchObject({
       kind: 'completed',
-      completion: { kind: 'response', payload: Uint8Array.from([7]), executed: 'yes' },
+      completion: { kind: 'response', executed: 'yes' },
     });
+    const { completion } = read as Extract<Read, { kind: 'completed' }>;
+    expect([...(completion as { payload: Uint8Array }).payload]).toEqual([7]);
   });
 });
 
 describe('a frame a request-response call is not sent', () => {
   it('is a branch, which the caller that follows the result leaves to the one that follows branches', async () => {
-    expect(await reading(serverFrame({ frame: { case: 'branch', value: { group: 'g' } } }))).toEqual({ kind: 'branch' });
+    expect(
+      await reading(serverFrame({ frame: { case: 'branch', value: { group: 'g' } } })),
+    ).toEqual({ kind: 'branch' });
   });
 
   it.each([
