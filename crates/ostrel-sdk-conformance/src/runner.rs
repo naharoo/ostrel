@@ -164,6 +164,9 @@ impl Play<'_> {
             Action::Send(send) => {
                 let exchange = self.exchange(&send.to)?;
                 let bytes = self.encoded(&exchange, &send.frame)?;
+                if send.frame.get("final").is_some() {
+                    exchange.last_frame_sent();
+                }
                 exchange
                     .send(&bytes)
                     .await
@@ -414,7 +417,12 @@ impl Play<'_> {
             .map_err(|error| Failure::new(format!("{LAST}: {error}")))?;
         self.waited(self.node.until_quiet())
             .await
-            .map_err(|reason| Failure::new(format!("{LAST}: {reason}")))?;
+            .map_err(|reason| {
+                Failure::new(format!(
+                    "{LAST}: {reason}; {} connections are still open",
+                    self.node.counters().live
+                ))
+            })?;
         if let Some(first) = self.node.unclaimed().first() {
             return Err(Failure::new(format!(
                 "{LAST}: the client opened what no step accepted: {:?} on connection {}",

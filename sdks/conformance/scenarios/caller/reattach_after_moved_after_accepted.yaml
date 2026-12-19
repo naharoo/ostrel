@@ -1,5 +1,5 @@
 name: reattach_after_moved_after_accepted
-summary: a Moved after Accepted ends the stream and the call is re-attached by its id
+summary: "a Moved after Accepted ends the stream and the call is re-attached by its id"
 covers: [reattach, moved]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -17,11 +17,9 @@ steps:
   - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - send: {to: s1, frame: {moved: {reason: draining}}}
   - finish: {stream: s1}
-  - expect: {from: s1, end: half_close}
   - accept: {rpc: Attach, as: a1}
   - expect: {from: a1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$le: 30s}}}}
   - send: {to: a1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - send: {to: a1, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
   - finish: {stream: a1}
-  - expect: {from: a1, end: half_close}
   - completes: {command: c1, result: {completion: {response: done}}}

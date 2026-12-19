@@ -1,5 +1,5 @@
 name: call_is_accepted_and_answered
-summary: a request-response call opens an Invoke with the SDK identity, the token and the capabilities of a caller, and ends with the response of the Final frame
+summary: "a request-response call opens an Invoke with the SDK identity, the token and the capabilities of a caller, and ends with the response of the Final frame"
 covers: [call_header, sdk_identity, capabilities_per_rpc, token]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -22,5 +22,4 @@ steps:
   - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
   - finish: {stream: s1}
-  - expect: {from: s1, end: half_close}
   - completes: {command: c1, result: {completion: {response: done}}}

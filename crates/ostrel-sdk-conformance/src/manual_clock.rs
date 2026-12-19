@@ -20,7 +20,7 @@ pub struct Waits {
 }
 
 /// The wall time a clock starts at, 2030-01-01T00:00:00Z, so a scenario names the deadlines it sends.
-const WALL_START: Duration = Duration::from_secs(1_893_456_000);
+const WALL_START: Duration = Duration::from_hours(525_960);
 
 struct Sleeper {
     id: u64,

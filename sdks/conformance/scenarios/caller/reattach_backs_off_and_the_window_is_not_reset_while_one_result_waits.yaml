@@ -1,5 +1,5 @@
 name: reattach_backs_off_and_the_window_is_not_reset_while_one_result_waits
-summary: each re-attach waits within a window that doubles with every break, and a re-attach that was accepted does not reset it
+summary: "each re-attach waits within a window that doubles with every break, and a re-attach that was accepted does not reset it"
 covers: [reattach, backoff]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -16,7 +16,6 @@ steps:
   - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create}}}
   - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - finish: {stream: s1, status: UNAVAILABLE}
-  - expect: {from: s1, end: half_close}
   - command: {cmd: asleep, as: z_first, wait: false, with: {wait: sdk-reattach-backoff, count: 1}}
   - label: first
     completes: {command: z_first}
@@ -28,7 +27,6 @@ steps:
   - expect: {from: a1, frame: {header: {call_id: c_01950000-0000-7000-8000-000000000001, timeout: {$le: 30s}}}}
   - send: {to: a1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - finish: {stream: a1, status: UNAVAILABLE}
-  - expect: {from: a1, end: half_close}
   - command: {cmd: asleep, as: z_second, wait: false, with: {wait: sdk-reattach-backoff, count: 1}}
   - label: second
     completes: {command: z_second}
@@ -40,5 +38,4 @@ steps:
   - send: {to: a2, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - send: {to: a2, frame: {final: {outcome: {code: OK, executed: 'YES'}, payload: {$utf8: done}}}}
   - finish: {stream: a2}
-  - expect: {from: a2, end: half_close}
   - completes: {command: c1, result: {completion: {response: done}}}

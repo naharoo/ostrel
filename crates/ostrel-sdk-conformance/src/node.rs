@@ -17,7 +17,7 @@ use http::{HeaderMap, HeaderValue, Request, Response};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
 use crate::grpc::{self, Decoder};
@@ -177,7 +177,7 @@ impl Exchange {
         {
             return;
         }
-        if matches!(incoming, Incoming::Reset(_)) && *locked(&self.finished) {
+        if is_an_end && *locked(&self.finished) {
             return;
         }
         locked(&self.inbox).push_back(incoming);
@@ -256,8 +256,16 @@ impl Exchange {
         Ok(())
     }
 
+    /// Says that what the node wrote is the last frame of the answer, so what the client does to the stream from
+    /// now on is its teardown and not conversation.
+    pub fn last_frame_sent(&self) {
+        *locked(&self.finished) = true;
+        self.outbound_changed.notify_waiters();
+    }
+
     /// Resets the stream with `reason`.
     pub fn reset(&self, reason: Reason) {
+        *locked(&self.finished) = true;
         if let Outbound::H2 { respond, stream } = &mut *locked(&self.outbound) {
             if let Some(stream) = stream {
                 stream.send_reset(reason);
@@ -265,7 +273,6 @@ impl Exchange {
                 respond.send_reset(reason);
             }
         }
-        *locked(&self.finished) = true;
     }
 
     /// Answers a token request.
@@ -568,8 +575,10 @@ async fn accepting_gateway(shared: Arc<Shared>, listener: TcpListener) {
             continue;
         };
         let served = Arc::clone(&shared);
+        let (gone_signal, gone) = watch::channel(false);
         shared.spawn(async move {
-            serving_connection(&served, tcp, id, control).await;
+            serving_connection(&served, tcp, id, control, gone).await;
+            gone_signal.send_modify(|gone| *gone = true);
             served.update(|state| state.counters.live -= 1);
         });
     }
@@ -580,6 +589,7 @@ async fn serving_connection(
     tcp: TcpStream,
     id: u64,
     mut control: mpsc::UnboundedReceiver<Control>,
+    gone: watch::Receiver<bool>,
 ) {
     let severed = Arc::new(AtomicBool::new(false));
     let Ok(mut connection) = server::handshake(tcp).await else {
@@ -588,7 +598,7 @@ async fn serving_connection(
     loop {
         tokio::select! {
             accepted = connection.accept() => match accepted {
-                Some(Ok((request, respond))) => open_exchange(shared, id, &severed, request, respond),
+                Some(Ok((request, respond))) => open_exchange(shared, id, &severed, &gone, request, respond),
                 Some(Err(_)) | None => return,
             },
             command = control.recv() => match command {
@@ -624,6 +634,7 @@ fn open_exchange(
     shared: &Arc<Shared>,
     connection: u64,
     severed: &Arc<AtomicBool>,
+    gone: &watch::Receiver<bool>,
     request: Request<RecvStream>,
     mut respond: SendResponse<Bytes>,
 ) {
@@ -654,13 +665,18 @@ fn open_exchange(
     shared.register(&exchange);
     shared.update(|state| state.readers += 1);
     let reading = Arc::clone(shared);
+    let gone = gone.clone();
     shared.spawn(async move {
-        reading_request(exchange, body).await;
+        reading_request(exchange, body, gone).await;
         reading.update(|state| state.readers -= 1);
     });
 }
 
-async fn reading_request(exchange: Arc<Exchange>, mut body: RecvStream) {
+async fn reading_request(
+    exchange: Arc<Exchange>,
+    mut body: RecvStream,
+    mut gone: watch::Receiver<bool>,
+) {
     let mut decoder = Decoder::default();
     let mut ended = false;
     let mut watching_reset = true;
@@ -716,6 +732,10 @@ async fn reading_request(exchange: Arc<Exchange>, mut body: RecvStream) {
                 }
             },
             () = &mut outbound_changed => {}
+            _ = gone.wait_for(|gone| *gone) => {
+                drain(&exchange, &mut body, &mut decoder);
+                return;
+            }
         }
     }
 }
@@ -842,3 +862,16 @@ fn form_decoded(text: &str) -> String {
 #[cfg(test)]
 #[path = "node_test.rs"]
 mod node_test;
+
+/// Reads what the client sent that the connection had already delivered, once the connection is gone.
+fn drain(exchange: &Exchange, body: &mut RecvStream, decoder: &mut Decoder) {
+    let mut context = Context::from_waker(std::task::Waker::noop());
+    while let Poll::Ready(Some(Ok(chunk))) = body.poll_data(&mut context) {
+        drop(body.flow_control().release_capacity(chunk.len()));
+        if let Ok(messages) = decoder.push(&chunk) {
+            for message in messages {
+                exchange.push(Incoming::Message(message));
+            }
+        }
+    }
+}

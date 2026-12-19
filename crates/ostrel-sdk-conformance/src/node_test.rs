@@ -536,3 +536,63 @@ async fn finishing_an_exchange_the_client_already_reset_is_not_an_error() {
 
     exchange.finish(&GrpcStatus::new(0, "")).unwrap();
 }
+
+#[tokio::test]
+async fn an_answered_exchange_whose_client_never_ended_it_does_not_keep_the_node_from_being_quiet()
+{
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", false).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    within("the frame", exchange.until_unread(1)).await;
+    exchange.finish(&GrpcStatus::new(14, "gone")).unwrap();
+    node.closing();
+
+    client.close();
+
+    within("the end of the run", node.until_quiet()).await;
+    drop(stream);
+}
+
+#[tokio::test]
+async fn what_a_client_ends_after_the_last_frame_of_the_node_is_not_conversation() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", false).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    exchange.send(b"final").await.unwrap();
+    exchange.last_frame_sent();
+
+    stream.half_close().unwrap();
+    let mut fence = client.open(Rpc::Invoke, &[]).await.unwrap();
+    fence.send_message(b"fence", false).unwrap();
+    let after = within("the fence", node.accept(Rpc::Invoke)).await;
+    within("the fence message", after.until_unread(1)).await;
+    node.hang_up(exchange.connection()).unwrap();
+
+    within("the end of the run", node.until_quiet()).await;
+    assert_eq!(
+        exchange.unread(),
+        vec![Incoming::Message(Bytes::from_static(b"hello"))]
+    );
+    drop((stream, fence));
+}
+
+#[tokio::test]
+async fn a_reset_the_node_sent_is_not_recorded_as_a_reset_by_the_client() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", false).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    within("the frame", exchange.until_unread(1)).await;
+
+    exchange.reset(h2::Reason::REFUSED_STREAM);
+    assert!(within("the answer", stream.head()).await.is_err());
+    node.hang_up(exchange.connection()).unwrap();
+
+    within("the end of the run", node.until_quiet()).await;
+    assert_eq!(
+        exchange.unread(),
+        vec![Incoming::Message(Bytes::from_static(b"hello"))]
+    );
+}

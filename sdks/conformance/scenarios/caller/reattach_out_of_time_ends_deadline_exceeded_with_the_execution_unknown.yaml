@@ -1,5 +1,5 @@
 name: reattach_out_of_time_ends_deadline_exceeded_with_the_execution_unknown
-summary: a call that cannot be re-attached before its deadline ends DEADLINE_EXCEEDED, executed UNKNOWN
+summary: "a call that cannot be re-attached before its deadline ends DEADLINE_EXCEEDED, executed UNKNOWN"
 covers: [reattach, deadline]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -16,7 +16,6 @@ steps:
   - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create}}}
   - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
   - finish: {stream: s1, status: UNAVAILABLE}
-  - expect: {from: s1, end: half_close}
   - command: {cmd: asleep, as: z_sleeping, wait: false, with: {wait: sdk-reattach-backoff, count: 1}}
   - label: sleeping
     completes: {command: z_sleeping}

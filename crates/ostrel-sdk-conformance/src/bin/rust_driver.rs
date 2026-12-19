@@ -241,6 +241,16 @@ impl Driver {
                 self.draw.store(draw.to_bits(), Ordering::SeqCst);
                 Ok(json!({"draw": draw}))
             }
+            "call" | "start" | "attach" | "result" | "cancel" | "detach" | "cancel_call"
+            | "cancel_by_key" | "status" => self.calls(name, command).await,
+            "open_stream" | "send_item" | "close_sender" | "drop_sender" | "next_item"
+            | "stream_response" => self.streams(name, command).await,
+            other => Err(failure("unknown_command", other)),
+        }
+    }
+
+    async fn calls(&self, name: &str, command: &Value) -> Reply {
+        match name {
             "call" => {
                 let completion = self.client()?.call(call_of(command)?).await;
                 Ok(json!({"completion": describe_completion(&completion)}))
@@ -306,6 +316,12 @@ impl Driver {
                     .map_err(|error| failure("rpc", error))?;
                 Ok(json!({"snapshot": describe_snapshot(&snapshot)}))
             }
+            other => Err(failure("unknown_command", other)),
+        }
+    }
+
+    async fn streams(&self, name: &str, command: &Value) -> Reply {
+        match name {
             "open_stream" => self.open_stream(command).await,
             "send_item" => {
                 let mut senders = self.senders.lock().await;

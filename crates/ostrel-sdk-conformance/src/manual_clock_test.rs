@@ -120,7 +120,7 @@ async fn a_wait_that_ended_before_the_last_advance_does_not_settle_the_next_ques
 #[test]
 fn the_wall_starts_at_a_time_a_scenario_can_name_and_moves_with_the_advance() {
     let clock = ManualClock::new();
-    let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_893_456_000);
+    let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_hours(525_960);
     assert_eq!(clock.wall(), start);
     clock.advance(Duration::from_secs(30));
     assert_eq!(clock.wall(), start + Duration::from_secs(30));
