@@ -52,6 +52,14 @@ pub(crate) async fn cluster_serving_contracts(nodes: usize) -> Result<Cluster, B
     cluster_with(options(nodes)).await
 }
 
+/// As [`cluster_serving_contracts`], with nodes that claim for a registration only when asked, so that a
+/// scenario can wait for every registration's seat to hold its credits before it admits a call.
+pub(crate) async fn cluster_claiming_only_when_asked(
+    nodes: usize,
+) -> Result<Cluster, Box<dyn Error>> {
+    cluster_with(options(nodes).claiming_only_when_asked()).await
+}
+
 pub(crate) async fn cluster_with(options: ClusterOptions) -> Result<Cluster, Box<dyn Error>> {
     with_contracts(Cluster::start(options).await?).await
 }

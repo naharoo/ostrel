@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use ostrel_contract_fixtures::billing_contract::{self, Invoices};
 use ostrel_contract_fixtures::example_contract;
-use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::cluster::{ClaimsSettled, Cluster, ClusterOptions};
 use ostrel_e2e::metrics::{parse, sum};
 use ostrel_e2e::wait::GRACE;
 use ostrel_sdk::{Attachment, Call, CallHandle, CallTimeout, Client, Completion, StatusRead};
@@ -42,14 +42,20 @@ type Failure = Box<dyn Error>;
 async fn main() -> Result<(), Failure> {
     let cluster = started_cluster().await?;
     say(
-        "starting a Responder of eight credits on node 1, more than the demo calls, so that no call meets a credit that has not come back yet",
+        "starting a Responder of eight credits on node 1, which claims for it only when asked: a grant, a wake",
     );
     let responder = cluster.responder(SERVING, "warehouse", CREDITS)?;
     let local_caller = cluster.client(SERVING).await?;
     let remote_caller = cluster.client(ADMITTING).await?;
     responder.until_ready(GRACE).await?;
-    cluster.until_serving(&local_caller).await?;
     cluster.until_credits_advertised(Invoices::ISSUE, 1).await?;
+    let settled = cluster
+        .until_claims_settled(SERVING, Invoices::ISSUE, CREDITS, &ClaimsSettled::default())
+        .await?;
+    cluster.until_serving(&local_caller).await?;
+    let mut settled = cluster
+        .until_claims_settled(SERVING, Invoices::ISSUE, CREDITS, &settled)
+        .await?;
 
     let started_1 = dispatched(&cluster, SERVING).await?;
     let started_0 = dispatched(&cluster, ADMITTING).await?;
@@ -62,6 +68,9 @@ async fn main() -> Result<(), Failure> {
         let invoice = invoice_of(handle).await?;
         say(&format!("  {order}: {call_id}, invoice {invoice}"));
         first.get_or_insert((call_id, invoice));
+        settled = cluster
+            .until_claims_settled(SERVING, Invoices::ISSUE, CREDITS, &settled)
+            .await?;
     }
     let (local_id, local_invoice) = first.ok_or("no call was made")?;
     let node_1 = dispatched(&cluster, SERVING).await?.since(&started_1);
@@ -168,7 +177,8 @@ async fn started_cluster() -> Result<Cluster, Failure> {
         path_text(&target.join("ostrel-e2e-node"))?,
         path_text(&target.join("ostrel-e2e-responder"))?,
         2,
-    );
+    )
+    .claiming_only_when_asked();
     let cluster = Cluster::start(options).await?;
     for (package, descriptor_set) in [
         (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),

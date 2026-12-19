@@ -2,13 +2,15 @@
 //! its dispatch, and a Session that stopped taking calls is no longer handed any.
 
 use ostrel_contract_fixtures::billing_contract::Invoices;
+use ostrel_e2e::cluster::ClaimsSettled;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::metrics;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 
 use crate::support::{
-    LONG_CALL, Test, accepted, cluster_serving_contracts, invoice_of, issue_call,
+    LONG_CALL, Test, accepted, cluster_claiming_only_when_asked, cluster_serving_contracts,
+    invoice_of, issue_call,
 };
 
 /// What a node counted of the calls it dispatched for `Invoices/Issue`: those it handed to a Session of its own
@@ -28,11 +30,14 @@ async fn dispatched(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_to_a_group_registered_on_its_own_node_is_dispatched_locally_and_completes() -> Test
 {
-    let cluster = cluster_serving_contracts(1).await?;
+    let cluster = cluster_claiming_only_when_asked(1).await?;
     let responder = cluster.responder(0, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     responder.until_ready(GRACE).await?;
     cluster.until_credits_advertised(Invoices::ISSUE, 1).await?;
+    cluster
+        .until_claims_settled(0, Invoices::ISSUE, 2, &ClaimsSettled::default())
+        .await?;
 
     let handle = accepted(&caller, issue_call("o-local", LONG_CALL)?).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;

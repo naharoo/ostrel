@@ -15,7 +15,7 @@ use std::error::Error;
 
 use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_contract_fixtures::example_contract::Orders;
-use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::cluster::{CLAIMS_SETTLED, Cluster, ClusterOptions};
 use ostrel_e2e::interference::{CLAIM_ANSWER, Interventions};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, bounded, until};
@@ -25,10 +25,6 @@ use crate::support::{
     LONG_CALL, Test, accepted, cluster_with, invoice_of, issue_call, on_a_manual_clock,
     until_logged, with_tokens_out_of_reach_of_the_clock,
 };
-
-/// What the node says when a registration is idle among its wakes.
-const NOTHING_MORE_TO_CLAIM: &str =
-    "a registration's claim ended with nothing more wanted for it and its queue watch open";
 
 const ADMITTING: usize = 0;
 const SERVING: usize = 1;
@@ -139,7 +135,7 @@ impl Rig {
                     .cluster
                     .node(SERVING)
                     .logs
-                    .times_said(NOTHING_MORE_TO_CLAIM, "reg_id", reg_id)
+                    .times_said(CLAIMS_SETTLED, "reg_id", reg_id)
                     >= times)
                     .then_some(())
             },

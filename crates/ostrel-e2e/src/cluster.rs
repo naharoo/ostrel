@@ -81,7 +81,42 @@ impl ClusterOptions {
             server: Server::default(),
         }
     }
+
+    /// The nodes claim for a registration only when something asks them to (a grant, a wake, an opened queue
+    /// watch), never at a claim tick, and say at debug level when a registration's claims settled, which
+    /// [`Cluster::until_claims_settled`] waits for.
+    #[must_use]
+    pub fn claiming_only_when_asked(mut self) -> Self {
+        self.timing.poll_interval = CLAIM_TICKS_OUT_OF_REACH;
+        self.extra.log_level = Some("debug".to_owned());
+        self
+    }
 }
+
+/// A claim tick no scenario lives to see.
+const CLAIM_TICKS_OUT_OF_REACH: Duration = Duration::from_hours(24);
+
+/// What a node says, at debug level, when a registration's claim ended with nothing more wanted for it and its
+/// queue watch open, with the credits its seat holds then (`unpromised`).
+pub const CLAIMS_SETTLED: &str =
+    "a registration's claim ended with nothing more wanted for it and its queue watch open";
+
+/// The credits held by the seat of `reg_id` each time `lines` say its claims settled, in order.
+fn settled_lines(lines: &[String], reg_id: &str) -> Vec<Option<u64>> {
+    lines
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| {
+            line.get("msg").and_then(Value::as_str) == Some(CLAIMS_SETTLED)
+                && line.get("reg_id").and_then(Value::as_str) == Some(reg_id)
+        })
+        .map(|line| line.get("unpromised").and_then(Value::as_u64))
+        .collect()
+}
+
+/// How many times a node said each registration's claims settled, by registration id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaimsSettled(BTreeMap<String, usize>);
 
 /// Why a cluster did not come up, or a step of a scenario did not hold.
 #[derive(Debug, thiserror::Error)]
@@ -1751,6 +1786,42 @@ impl Cluster {
                 "{stalled}; the Backend lists the registrations {seen} for {op}, and {registrations} live registrations were to be listed, one advertising a credit"
             )))
         })
+    }
+
+    /// Waits until `node` said, after the lines `since` counts, that the claims of every registration of `op`
+    /// settled with `unpromised` credits held by its seat, and answers the lines it said, which the next wait
+    /// starts from. A registration claims only when asked, and holds `unpromised` credits only once its
+    /// responder granted back every credit an ended attempt freed: from that line on no claim of it is in flight
+    /// or owed, and its seat holds every credit, until a call takes one. Needs
+    /// [`ClusterOptions::claiming_only_when_asked`].
+    pub async fn until_claims_settled(
+        &self,
+        node: usize,
+        op: &str,
+        unpromised: u32,
+        since: &ClaimsSettled,
+    ) -> Result<ClaimsSettled, ClusterError> {
+        let mut settled = BTreeMap::new();
+        for reg_id in self.redis.registered_ids(op).await? {
+            let before = since.0.get(&reg_id).copied().unwrap_or(0);
+            let logs = &self.node(node).logs;
+            let said = until("the claims of a registration settling", GRACE, || async {
+                let said = settled_lines(&logs.lines(), &reg_id);
+                said.iter()
+                    .skip(before)
+                    .any(|held| *held == Some(u64::from(unpromised)))
+                    .then_some(said.len())
+            })
+            .await
+            .map_err(|stalled| {
+                let said = settled_lines(&logs.lines(), &reg_id);
+                ClusterError::Io(std::io::Error::other(format!(
+                    "{stalled}; registration {reg_id} of {op} on node {node} settled with {said:?} credits held, the first {before} of them before, and was to settle with {unpromised}"
+                )))
+            })?;
+            settled.insert(reg_id, said);
+        }
+        Ok(ClaimsSettled(settled))
     }
 
     /// A control token of the cluster's admin.
