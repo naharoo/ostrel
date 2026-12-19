@@ -316,11 +316,7 @@ enum Placement {
 fn stub_source_with(contract: &Contract, messages: &MessagesPath, placement: Placement) -> String {
     let descriptor = match placement {
         Placement::OwnFile => vec![format!("include!({:?});", descriptor_file(contract))],
-        Placement::Inline => descriptor_source(contract)
-            .lines()
-            .skip(DESCRIPTOR_COMMENT_LINES)
-            .map(str::to_owned)
-            .collect(),
+        Placement::Inline => descriptor_body(contract),
     };
     let mut blocks = vec![
         header(contract, placement),
@@ -402,9 +398,6 @@ fn header(contract: &Contract, placement: Placement) -> Vec<String> {
     }
     lines
 }
-
-/// The lines a descriptor set's file opens with, which the stub's own header and hash already say.
-const DESCRIPTOR_COMMENT_LINES: usize = 3;
 
 fn imports(contract: &Contract) -> Vec<String> {
     let mut lines: Vec<String> = STD_IMPORTS
@@ -2249,6 +2242,16 @@ fn descriptor_source(contract: &Contract) -> String {
         ),
         format!("// {}", contract.descriptor_set().content_hash()),
         String::new(),
+    ];
+    lines.extend(descriptor_body(contract));
+    let mut source = lines.join("\n");
+    source.push('\n');
+    source
+}
+
+/// The declaration of the descriptor set, which the stub's own header and hash introduce when it holds it.
+fn descriptor_body(contract: &Contract) -> Vec<String> {
+    let mut lines = vec![
         format!(
             "/// The canonical descriptor set of the contract `{}` this stub was generated from, which",
             contract.package()
@@ -2266,9 +2269,7 @@ fn descriptor_source(contract: &Contract) -> String {
         };
         lines.push(format!("    {}{end}", Escaped(chunk)));
     }
-    let mut source = lines.join("\n");
-    source.push('\n');
-    source
+    lines
 }
 
 /// How many bytes of the descriptor set one line of the stub carries.
