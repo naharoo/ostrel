@@ -855,7 +855,9 @@ fn contract_in_package_with_an_error(package: &str) -> String {
 
 #[test]
 fn a_message_in_a_package_that_starts_with_a_name_an_expression_of_the_stub_declares_is_refused() {
-    for name in ["payload", "typeName", "Ops", "Client", "Handler", "CallId", "Math"] {
+    for name in [
+        "payload", "typeName", "Ops", "Client", "Handler", "CallId", "Math",
+    ] {
         assert_eq!(
             error_of(&contract_in_package_with_an_error(&format!("{name}.x.v1"))),
             format!(
@@ -867,7 +869,8 @@ fn a_message_in_a_package_that_starts_with_a_name_an_expression_of_the_stub_decl
 }
 
 #[test]
-fn a_message_in_a_package_that_starts_with_a_name_no_expression_of_the_stub_declares_is_not_refused() {
+fn a_message_in_a_package_that_starts_with_a_name_no_expression_of_the_stub_declares_is_not_refused()
+ {
     for package in [
         "com.acme.orders.v1",
         "google.x.v1",
