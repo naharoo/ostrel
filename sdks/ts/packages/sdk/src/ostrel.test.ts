@@ -7,7 +7,15 @@ import { broadcastOp, channelOp, requestStreamOp, streamRequestOp, unaryOp } fro
 import type { CallDeps } from './call.js';
 import type { CallOptions, DeclaredErrors, OpSpec } from './ops.js';
 import { bounded } from './testing/bounded.js';
-import { CALL_ID, accepted, completed, decodeOf, ended, progress, serverFrame } from './testing/frames.js';
+import {
+  CALL_ID,
+  accepted,
+  completed,
+  decodeOf,
+  ended,
+  progress,
+  serverFrame,
+} from './testing/frames.js';
 import { cleanAfterEach, rig, type Rig } from './testing/gateway-rig.js';
 import type { PeerStream } from './testing/scripted-peer.js';
 import {
@@ -24,7 +32,10 @@ import {
 
 cleanAfterEach();
 
-type Declared = { readonly type: 'Gone'; readonly error: GetCallRequest };
+interface Declared {
+  readonly type: 'Gone';
+  readonly error: GetCallRequest;
+}
 
 const ERRORS: DeclaredErrors<Declared> = {
   decode(typeName, payload) {
@@ -32,7 +43,10 @@ const ERRORS: DeclaredErrors<Declared> = {
       ? { type: 'Gone', error: fromBinary(GetCallRequestSchema, payload) }
       : undefined;
   },
-  encode: (error) => ({ typeName: 'acme.Gone', payload: toBinary(GetCallRequestSchema, error.error) }),
+  encode: (error) => ({
+    typeName: 'acme.Gone',
+    payload: toBinary(GetCallRequestSchema, error.error),
+  }),
 };
 
 const ID = 'acme.orders.v1.Orders/Create';
@@ -89,11 +103,13 @@ describe('a call that ends with a response', () => {
     expect(outcome.value).toMatchObject({ callId: CALL_ID, op: ID });
   });
 
-  it.each([undefined, false, null] as const)('is the same where throwOnError is %s', async (flag) => {
-    const w = await world();
-    const options = flag === null ? {} : { throwOnError: flag };
-    expect(await answered(w, completed(statusBytes), options)).toMatchObject({ ok: true });
-  });
+  it.each<readonly [CallOptions]>([[{}], [{ throwOnError: false }]])(
+    'is the same where the options are %j',
+    async (options) => {
+      const w = await world();
+      expect(await answered(w, completed(statusBytes), options)).toMatchObject({ ok: true });
+    },
+  );
 
   it('is the response itself where the caller asked for it to throw', async () => {
     const w = await world();
@@ -127,7 +143,10 @@ describe('a call that ends with an error its op declares', () => {
             executed: Executed.YES,
             appError: {
               type: 'acme.Gone',
-              payload: toBinary(GetCallRequestSchema, create(GetCallRequestSchema, { callId: 'x' })),
+              payload: toBinary(
+                GetCallRequestSchema,
+                create(GetCallRequestSchema, { callId: 'x' }),
+              ),
               message,
               retryable,
             },
@@ -163,7 +182,9 @@ describe('a call that ends with an error its op declares', () => {
     );
     expect(thrown).toBeInstanceOf(OstrelCallError);
     expect((thrown as OstrelCallError).failure).toMatchObject({ kind: 'declared' });
-    expect((thrown as OstrelCallError).message).toBe('the op reported an error it declares: none left');
+    expect((thrown as OstrelCallError).message).toBe(
+      'the op reported an error it declares: none left',
+    );
   });
 
   it('is a failure of the responder, which ran, where the error is none the op declares', async () => {
@@ -182,7 +203,12 @@ describe('a call that ends with an error its op declares', () => {
     });
     expect(await answered(w, frame)).toMatchObject({
       ok: false,
-      failure: { kind: 'ostrel', code: 'RESPONDER_FAILED', executed: 'yes', detailCode: 'UNDECLARED_ERROR' },
+      failure: {
+        kind: 'ostrel',
+        code: 'RESPONDER_FAILED',
+        executed: 'yes',
+        detailCode: 'UNDECLARED_ERROR',
+      },
     });
   });
 
@@ -202,7 +228,12 @@ describe('a call that ends with an error its op declares', () => {
     });
     expect(await answered(w, frame)).toMatchObject({
       ok: false,
-      failure: { kind: 'ostrel', code: 'INTERNAL', executed: 'yes', detailCode: 'INVALID_RESPONSE' },
+      failure: {
+        kind: 'ostrel',
+        code: 'INTERNAL',
+        executed: 'yes',
+        detailCode: 'INVALID_RESPONSE',
+      },
     });
   });
 });
@@ -210,7 +241,10 @@ describe('a call that ends with an error its op declares', () => {
 describe('a call that ends without a response', () => {
   it('is the failure the outcome carries, in every field of it', async () => {
     const w = await world();
-    const outcome = await answered(w, finalOf(OutcomeCode.THROTTLED, { retryAfter: { seconds: 2n } }));
+    const outcome = await answered(
+      w,
+      finalOf(OutcomeCode.THROTTLED, { retryAfter: { seconds: 2n } }),
+    );
     expect(outcome).toMatchObject({
       ok: false,
       failure: { kind: 'ostrel', code: 'THROTTLED', retryAfterMs: 2_000 },
@@ -233,7 +267,12 @@ describe('a call that ends without a response', () => {
     const w = await world();
     expect(await answered(w, completed(Uint8Array.from([0xff, 0xff, 0xff])))).toMatchObject({
       ok: false,
-      failure: { kind: 'ostrel', code: 'INTERNAL', executed: 'yes', detailCode: 'INVALID_RESPONSE' },
+      failure: {
+        kind: 'ostrel',
+        code: 'INTERNAL',
+        executed: 'yes',
+        detailCode: 'INVALID_RESPONSE',
+      },
     });
   });
 });
@@ -241,7 +280,11 @@ describe('a call that ends without a response', () => {
 describe('a call that is refused before anything is sent', () => {
   it.each([
     ['a key named for an op that takes none from the header', {}, { idempotencyKey: 'k' }],
-    ['a key named for an op keyed by its request', { keying: 'request' as const }, { idempotencyKey: 'k' }],
+    [
+      'a key named for an op keyed by its request',
+      { keying: 'request' as const },
+      { idempotencyKey: 'k' },
+    ],
     ['a key that is empty', { keying: 'header' as const }, { idempotencyKey: '' }],
     ['a target group for an op with none', {}, { targetGroup: 'billing' }],
   ])('is refused for %s, as rejected and not run', async (_what, change, options) => {
@@ -249,14 +292,21 @@ describe('a call that is refused before anything is sent', () => {
     const outcome = await w.ostrel.call(opOf(change), request, options);
     expect(outcome).toMatchObject({
       ok: false,
-      failure: { kind: 'ostrel', code: 'REJECTED', rejectReason: 'INVALID_ARGUMENT', executed: 'no' },
+      failure: {
+        kind: 'ostrel',
+        code: 'REJECTED',
+        rejectReason: 'INVALID_ARGUMENT',
+        executed: 'no',
+      },
     });
     expect(w.peer.streamsReceived).toBe(0);
   });
 
   it('is thrown as the same failure where the caller asked for it to throw', async () => {
     const w = await world();
-    await expect(w.ostrel.call(opOf(), request, { targetGroup: 'x', throwOnError: true })).rejects.toMatchObject({
+    await expect(
+      w.ostrel.call(opOf(), request, { targetGroup: 'x', throwOnError: true }),
+    ).rejects.toMatchObject({
       failure: { code: 'REJECTED', rejectReason: 'INVALID_ARGUMENT', executed: 'no' },
     });
   });
@@ -267,7 +317,10 @@ describe('a call that is started', () => {
     const w = await world();
     const starting = w.ostrel.start(opOf(), request);
     const arrived = await accepting(w.peer);
-    const started = (await bounded('the start', starting)) as { ok: true; value: CallHandle<CallStatus, Declared, CallOptions> };
+    const started = (await bounded('the start', starting)) as {
+      ok: true;
+      value: CallHandle<CallStatus, Declared, CallOptions>;
+    };
     expect(started.value.callId).toBe(CALL_ID);
     const result = started.value.result();
     arrived.write(completed(statusBytes));
@@ -286,7 +339,9 @@ describe('a call that is started', () => {
 
   it('is a failure where the call ended before it was accepted, thrown where the caller asked', async () => {
     const w = await world();
-    const starting = w.ostrel.start(opOf(), request, { throwOnError: true }).catch((error: unknown) => error);
+    const starting = w.ostrel
+      .start(opOf(), request, { throwOnError: true })
+      .catch((error: unknown) => error);
     const arrived = await bounded('the stream', w.peer.nextStream());
     arrived.open();
     arrived.write(finalOf(OutcomeCode.THROTTLED));
@@ -297,17 +352,25 @@ describe('a call that is started', () => {
     const w = await world();
     const starting = w.ostrel.start(opOf(), request);
     const first = await accepting(w.peer);
-    const started = (await bounded('the start', starting)) as { value: CallHandle<CallStatus, Declared, CallOptions> };
+    const started = (await bounded('the start', starting)) as {
+      value: CallHandle<CallStatus, Declared, CallOptions>;
+    };
     const detached = started.value.detach();
     await bounded('the header', first.nextRequest());
-    expect(decodeOf(InvokeClientFrameSchema, await bounded('the detach', first.nextRequest())).frame.case).toBe('detach');
+    expect(
+      decodeOf(InvokeClientFrameSchema, await bounded('the detach', first.nextRequest())).frame
+        .case,
+    ).toBe('detach');
     first.finish(0);
     await bounded('the detach', detached);
     const cancelling = started.value.cancel('why');
     const arrived = await bounded('the cancel', w.peer.nextStream());
     arrived.open();
     arrived.write(
-      toBinary(CallStatusSchema, create(CallStatusSchema, { callId: CALL_ID, op: ID, state: CallState.RUNNING })),
+      toBinary(
+        CallStatusSchema,
+        create(CallStatusSchema, { callId: CALL_ID, op: ID, state: CallState.RUNNING }),
+      ),
     );
     arrived.finish(0);
     expect(await bounded('the snapshot', cancelling)).toMatchObject({ state: 'RUNNING' });
@@ -319,11 +382,20 @@ describe('a call that is attached to', () => {
     const w = await world();
     const attaching = w.ostrel.attach(opOf(), CALL_ID);
     const arrived = await bounded('the stream', w.peer.nextStream());
-    const frame = decodeOf(AttachClientFrameSchema, await bounded('the header', arrived.nextRequest()));
-    expect(frame.frame).toMatchObject({ case: 'header', value: { callId: CALL_ID, expectedOp: ID } });
+    const frame = decodeOf(
+      AttachClientFrameSchema,
+      await bounded('the header', arrived.nextRequest()),
+    );
+    expect(frame.frame).toMatchObject({
+      case: 'header',
+      value: { callId: CALL_ID, expectedOp: ID },
+    });
     arrived.open();
     arrived.write(accepted());
-    const attached = (await bounded('the attach', attaching)) as { ok: true; value: { running: true; handle: { callId: string } } };
+    const attached = (await bounded('the attach', attaching)) as {
+      ok: true;
+      value: { running: true; handle: { callId: string } };
+    };
     expect(attached.value).toMatchObject({ running: true, handle: { callId: CALL_ID } });
   });
 
@@ -364,13 +436,53 @@ describe('a call that is attached to', () => {
   });
 });
 
+describe('what is asked of Ostrel besides a call', () => {
+  it('is an attach the gateway refuses, which is a failure of the attach', async () => {
+    const w = await world();
+    const attaching = w.ostrel.attach(opOf(), CALL_ID);
+    (await bounded('the stream', w.peer.nextStream())).trailersOnly(5, 'no such call');
+    expect(await bounded('the attach', attaching)).toMatchObject({
+      ok: false,
+      failure: { code: 'UNAVAILABLE', executed: 'unknown' },
+    });
+  });
+
+  it('is a cancel by id and a status read, each answering where the call stands', async () => {
+    const w = await world();
+    const cancelling = w.ostrel.cancel(CALL_ID, 'why');
+    const first = await bounded('the cancel', w.peer.nextStream());
+    first.open();
+    first.write(
+      toBinary(
+        CallStatusSchema,
+        create(CallStatusSchema, { callId: CALL_ID, op: ID, state: CallState.RUNNING }),
+      ),
+    );
+    first.finish(0);
+    expect(await bounded('the snapshot', cancelling)).toMatchObject({ state: 'RUNNING' });
+    const reading = w.ostrel.callStatus(CALL_ID);
+    const second = await bounded('the read', w.peer.nextStream());
+    second.open();
+    second.write(
+      toBinary(
+        CallStatusSchema,
+        create(CallStatusSchema, { callId: CALL_ID, op: ID, state: CallState.COMPLETED }),
+      ),
+    );
+    second.finish(0);
+    expect(await bounded('the snapshot', reading)).toMatchObject({ state: 'COMPLETED' });
+  });
+});
+
 describe('the shapes of an op that this runtime does not call yet', () => {
   it.each([
     ['broadcast', (o: Ostrel) => o.branches(broadcastOp(spec()), request)],
     ['broadcast collected', (o: Ostrel) => o.collect(broadcastOp(spec()), request)],
   ])('is refused as %s, loudly', async (_what, run) => {
     const w = await world();
-    await expect(run(w.ostrel)).rejects.toThrow(/is not built in this version/);
+    await expect(run(w.ostrel)).rejects.toThrow(
+      /`acme.orders.v1.Orders\/Create`, is not built in this version/,
+    );
   });
 
   it.each([
@@ -379,7 +491,9 @@ describe('the shapes of an op that this runtime does not call yet', () => {
     ['a channel', (o: Ostrel) => o.channel(channelOp(spec()))],
   ])('is refused as %s, loudly', async (_what, run) => {
     const w = await world();
-    expect(() => run(w.ostrel)).toThrow(/is not built in this version/);
+    expect(() => run(w.ostrel)).toThrow(
+      /`acme.orders.v1.Orders\/Create`, is not built in this version/,
+    );
   });
 });
 

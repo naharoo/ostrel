@@ -475,6 +475,11 @@ export class Failure implements FailureFields {
   }
 }
 
+/** Whether the error is the refusal or break the sdk ends a call with. */
+export function isInterruption(error: unknown): error is Interruption {
+  return error instanceof Interruption;
+}
+
 /** An error an op declares, as the responder reported it. */
 export interface DeclaredError {
   readonly typeName: string;

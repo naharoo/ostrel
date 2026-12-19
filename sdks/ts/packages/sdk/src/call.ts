@@ -43,6 +43,16 @@ export interface PreparedCall {
   readonly timeoutMs: number | undefined;
 }
 
+/** Why a timeout of `ms` milliseconds cannot be sent, if it cannot. */
+export function timeoutError(ms: number): string | undefined {
+  if (!(ms > 0)) {
+    return 'a call timeout must be longer than no time at all';
+  }
+  return ms > MAX_TIMEOUT_MS
+    ? 'a call timeout must be short enough to travel as a protobuf duration'
+    : undefined;
+}
+
 function refuse(detail: string): never {
   throw Interruption.invalidRequest(detail);
 }
@@ -88,15 +98,9 @@ export function prepareCall<Req extends Message, Res extends Message, E>(
   }
   const timeoutMs = options?.timeoutMs;
   if (timeoutMs !== undefined) {
-    if (!(timeoutMs > 0)) {
-      refuse(
-        'the timeout of the call is not valid: a call timeout must be longer than no time at all',
-      );
-    }
-    if (timeoutMs > MAX_TIMEOUT_MS) {
-      refuse(
-        'the timeout of the call is not valid: a call timeout must be short enough to travel as a protobuf duration',
-      );
+    const why = timeoutError(timeoutMs);
+    if (why !== undefined) {
+      refuse(`the timeout of the call is not valid: ${why}`);
     }
   }
   const group = options?.targetGroup;
