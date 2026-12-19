@@ -244,16 +244,8 @@ def prepare(op: Op[Any, Any, Any], request: Message, options: CallOptions, wall:
     key = options.get("idempotency_key")
     if key is not None and op.keying not in ("header", "generated"):
         _refuse(f"the op `{op.id}` takes no idempotency key in the header of a call")
-    on_behalf_of = _user_token(options["on_behalf_of"]) if "on_behalf_of" in options else ""
-    timeout = timeout_of(options["timeout"]) if "timeout" in options else None
-    group = ""
-    if "target_group" in options:
-        if not op.targets_group:
-            _refuse(f"the op `{op.id}` takes no target group")
-        group = _group(options["target_group"])
-    metadata = tuple(
-        (_metadata_name(name), value) for name, value in options.get("metadata", {}).items()
-    )
+    if "target_group" in options and not op.targets_group:
+        _refuse(f"the op `{op.id}` takes no target group")
     if key == "":
         _refuse(f"the idempotency key of `{op.id}` is empty")
     keyed = False
@@ -263,16 +255,44 @@ def prepare(op: Op[Any, Any, Any], request: Message, options: CallOptions, wall:
             keyed = True
         elif op.key_field is not None:
             keyed = True
+    return assemble(
+        request.SerializeToString(),
+        contract=(op.id, op.request_type_name, op.content_hash),
+        options=options,
+        wall=wall,
+        keying=(key or "", keyed),
+    )
+
+
+def assemble(
+    request: bytes,
+    *,
+    contract: tuple[str, str, str],
+    options: CallOptions,
+    wall: float,
+    keying: tuple[str, bool],
+) -> Call:
+    """The call with the bytes of its request, which a stub makes from the contract and a program
+    that holds no stub makes itself: `contract` is the op, the request type name and the
+    descriptor hash, `keying` the idempotency key the header carries and whether the call may be
+    submitted again. Every option is checked here."""
+    op_id, request_type, descriptor_hash = contract
+    on_behalf_of = _user_token(options["on_behalf_of"]) if "on_behalf_of" in options else ""
+    timeout = timeout_of(options["timeout"]) if "timeout" in options else None
+    group = _group(options["target_group"]) if "target_group" in options else ""
+    metadata = tuple(
+        (_metadata_name(name), value) for name, value in options.get("metadata", {}).items()
+    )
     return Call(
-        op=op.id,
-        request=request.SerializeToString(),
-        request_type=op.request_type_name,
-        descriptor_hash=op.content_hash,
+        op=op_id,
+        request=request,
+        request_type=request_type,
+        descriptor_hash=descriptor_hash,
         client_request_id=request_id(wall),
         on_behalf_of=on_behalf_of,
         timeout=timeout,
         target_group=group,
         metadata=metadata,
-        idempotency_key=key or "",
-        is_keyed=keyed,
+        idempotency_key=keying[0],
+        is_keyed=keying[1],
     )

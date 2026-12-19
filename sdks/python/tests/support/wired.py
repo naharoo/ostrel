@@ -5,10 +5,9 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from ostrel.client import Ostrel
-
 from ostrel.backoff import ReconnectBackoff
 from ostrel.bounds import Bounds
+from ostrel.client import Ostrel
 from ostrel.gateway_rpcs import Gateway
 from ostrel.pool import Pool
 from ostrel.timing import Time
