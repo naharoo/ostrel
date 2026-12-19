@@ -14,3 +14,21 @@ Every pull request, push to master and run by hand builds each package as its re
 ## Consequences
 
 The dry run cannot prove a registry's acceptance: names, namespaces, credentials and policy are first tried by the tag. A failed release costs a version number.
+
+## Build tools fetched at release time
+
+[ADR 0027](0027-licensing-and-dependency-policy.md) lists the licences a dependency of the product may have. The packaging scripts also fetch tools that are never linked into a crate, package or image and never shipped to a user: they run on the release runner and in the dry run, and none holds a secret. Their declared licences, read from the registries' metadata for the versions the scripts resolve (`build` 1.6.1, `twine` 7.0.0, `hatchling` 1.33.0) and from the Gradle 9.9.4 distribution:
+
+| Tool | Licence |
+|---|---|
+| `build` | MIT |
+| `twine` | Apache-2.0 |
+| `hatchling` (the build backend) | MIT |
+| Gradle `maven-publish` and `signing` | Apache-2.0: core plugins bundled in the Gradle distribution, not downloaded; `signing` uses the BouncyCastle `bcpg` and `bcprov` jars of that distribution (MIT-style) |
+
+They bring their own dependencies, installed in a throwaway virtual environment. All are MIT, BSD, Apache-2.0 or ISC-style except three that are not on the permissive list of 0027 and are named here rather than passed over:
+
+- `certifi` (through `requests`, through `twine`) and `pathspec` (through `hatchling`) are **MPL-2.0**, a file-level copyleft. They are used unmodified as installed, and nothing of them is distributed, so its source-offer terms are not engaged.
+- `docutils` (through `readme-renderer`, through `twine`) is declared public domain, BSD-2-Clause, the Python licence and GPL-3.0. The only GPL file in it is an Emacs editor file (`tools/editors/emacs/rst.el`) that is not in the installed package.
+
+The reasoning is that the policy protects what Ostrel ships and what a user must comply with, and a tool that is not in any artefact does neither. This is a decision for the packaging scripts only: a tool that became part of a published artefact would fall under 0027 again, and the artefact checks would show it. `cargo-deny`, the Java licence check and the npm lockfile are unchanged and still cover the dependencies of the product.
