@@ -12,6 +12,7 @@ from testcontainers.core.wait_strategies import LogMessageWaitStrategy, WaitStra
 
 from ostrel.testkit import (
     ContainerStarter,
+    ContainerStartError,
     Endpoints,
     NodeSource,
     NodeStartError,
@@ -155,9 +156,14 @@ def test_a_container_that_fails_to_start_reports_the_error_and_its_logs_and_is_r
         FakeContainer("", start_error=RuntimeError("Container exited (status: exited)"))
     )
 
-    with pytest.raises(NodeStartError) as raised:
+    with pytest.raises(ContainerStartError) as raised:
         starter(containers).start(IMAGE)
 
+    assert (raised.value.error, raised.value.detail, raised.value.output) == (
+        "RuntimeError",
+        "Container exited (status: exited)",
+        "out\nerr",
+    )
     assert raised.value.reason == (
         "RuntimeError: Container exited (status: exited); its output:\nout\nerr"
     )
@@ -174,9 +180,10 @@ def test_a_docker_daemon_that_cannot_be_reached_fails_with_what_docker_said() ->
         )
     )
 
-    with pytest.raises(NodeStartError) as raised:
+    with pytest.raises(ContainerStartError) as raised:
         starter(containers).start(IMAGE)
 
+    assert (raised.value.error, raised.value.output) == ("DockerException", "")
     assert raised.value.reason == "DockerException: Error while fetching server API version"
     assert containers.made[0].stopped == 1
 
@@ -184,9 +191,10 @@ def test_a_docker_daemon_that_cannot_be_reached_fails_with_what_docker_said() ->
 def test_a_port_docker_did_not_map_fails_and_removes_the_container() -> None:
     containers = FakeContainers(FakeContainer("", ports={7700: 41000}))
 
-    with pytest.raises(NodeStartError) as raised:
+    with pytest.raises(ContainerStartError) as raised:
         starter(containers).start(IMAGE)
 
+    assert (raised.value.error, raised.value.detail) == ("NoSuchPortExposed", "7790")
     assert raised.value.reason == "NoSuchPortExposed: 7790; its output:\nout\nerr"
     assert containers.made[0].stopped == 1
 
@@ -194,9 +202,10 @@ def test_a_port_docker_did_not_map_fails_and_removes_the_container() -> None:
 def test_a_start_that_timed_out_says_so() -> None:
     containers = FakeContainers(FakeContainer("", start_error=TimeoutError(), logs=(b"", b"")))
 
-    with pytest.raises(NodeStartError) as raised:
+    with pytest.raises(ContainerStartError) as raised:
         starter(containers).start(IMAGE)
 
+    assert (raised.value.error, raised.value.detail, raised.value.output) == ("TimeoutError", "", "")
     assert raised.value.reason == "TimeoutError"
 
 
