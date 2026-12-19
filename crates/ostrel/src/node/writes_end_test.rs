@@ -6,7 +6,7 @@ use ostrel_backend::types::{AuditFilter, Page};
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::audit::AuditClock;
-use ostrel_gateway_proto::identifiers::{NodeId, Ts};
+use ostrel_values::{NodeId, Ts};
 
 use super::*;
 

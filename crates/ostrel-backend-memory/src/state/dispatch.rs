@@ -1,7 +1,8 @@
 use ostrel_backend::types::{
     CallState, Channel, DispatchSpec, Event, ExpiryKind, Target, Transition,
 };
-use ostrel_gateway_proto::identifiers::{Branch, CallId, Ts};
+use ostrel_gateway_proto::identifiers::{Branch, CallId};
+use ostrel_values::Ts;
 
 use super::State;
 use super::calls::QueueCallError;

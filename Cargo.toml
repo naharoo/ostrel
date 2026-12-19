@@ -22,6 +22,7 @@ default-members = [
     "crates/ostrel-registry",
     "crates/ostrel-sdk",
     "crates/ostrel-testkit",
+    "crates/ostrel-values",
     "xtask",
 ]
 

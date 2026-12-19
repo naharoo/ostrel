@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{CallId, NodeId};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::NodeId;
 
 use super::events::await_event;
 use super::samples::{

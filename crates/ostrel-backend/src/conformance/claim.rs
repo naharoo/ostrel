@@ -2,8 +2,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, OpId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId, OpId, RegId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::{NodeId, Ts};
 
 use super::events::next_event;
 use super::samples::{

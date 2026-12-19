@@ -7,11 +7,12 @@ use ostrel_backend::types::{
     Next, QueueGroup, RecordEffect, SpanId, StoredResult, is_sampled, sampled_trace_id,
 };
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId,
 };
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
 };
+use ostrel_values::Ts;
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::CallSnapshot;

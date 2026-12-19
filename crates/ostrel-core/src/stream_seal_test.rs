@@ -5,7 +5,8 @@ use bytes::Bytes;
 use ostrel_backend::Clock as _;
 use ostrel_backend::types::StreamDirection;
 use ostrel_crypto::{ProviderError, Purpose};
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::node_clock::NodeClock;

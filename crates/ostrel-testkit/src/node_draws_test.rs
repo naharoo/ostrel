@@ -19,9 +19,10 @@ use ostrel_core::armed_waits::{
     ATTACHMENT_POLL_LABEL, KEEPALIVE_LABEL, RETRY_TIMER_KIND, SESSION_CLAIM_LABEL, Waits,
     reaper_label,
 };
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::{Jitter, RetryOn};
 use ostrel_sdk::{Ctx, HandlerError};
+use ostrel_values::Ts;
 
 use super::*;
 use crate::stall::within;

@@ -3,10 +3,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostrel_config::ListenerKind;
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, Executed, Outcome, OutcomeCode, Progress, RejectReason,
 };
+use ostrel_values::Ts;
 
 use super::*;
 use crate::attachments::CallRefused;

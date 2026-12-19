@@ -2,7 +2,8 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     CallState, Claimed, DispatchSpec, DispatchedClaim, LocalClaim, NotClaimed, Target, Transition,
 };
-use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName, OpId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName, OpId, RegId};
+use ostrel_values::Ts;
 
 use super::State;
 use super::calls::QueueCallError;

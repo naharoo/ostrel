@@ -5,7 +5,7 @@ use std::time::Duration;
 use ostrel_backend::conformance::FaultyBackend;
 use ostrel_backend::{ManualClock, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::node::readiness::ReadinessCheck;

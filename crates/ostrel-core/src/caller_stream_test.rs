@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
-use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::admission::AdmittedCall;

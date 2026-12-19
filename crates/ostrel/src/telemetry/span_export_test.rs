@@ -16,8 +16,9 @@ use ostrel_core::spans::{
 use ostrel_core::trace_context::TraceId;
 
 use crate::version;
-use ostrel_gateway_proto::identifiers::{CallId, NodeId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+use ostrel_values::{NodeId, Ts};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
 

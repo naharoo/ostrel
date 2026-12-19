@@ -4,11 +4,11 @@
 use std::fmt;
 
 use ostrel_auth::cel::Attributes;
-use ostrel_gateway_proto::frame_bounds::{
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_values::frame_bounds::{
     MAX_BAGGAGE_BYTES, MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_TRACEPARENT_BYTES,
     MAX_TRACESTATE_BYTES, MAX_USER_TOKEN_BYTES,
 };
-use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
 use prost::Message as _;
 
 use crate::admission::user_identity::identity_message;

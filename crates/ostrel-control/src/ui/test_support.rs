@@ -15,8 +15,8 @@ use ostrel_auth::control::{ControlAuth, SessionKey};
 use ostrel_auth::token_issuers::TokenIssuers;
 use ostrel_config::{CelExpression, ConfigDuration, ControlRoles, SigningAlgorithm, TokenIssuer};
 use ostrel_core::audit::AuditLog;
-use ostrel_gateway_proto::identifiers::Ts;
 use ostrel_testkit::oidc::{FakeOidcIssuer, OidcClient};
+use ostrel_values::Ts;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -169,7 +169,7 @@ pub(crate) fn quiet_reads() -> crate::admin_api::AdminReads {
     use ostrel_core::audit::Paged;
     use ostrel_core::live_counts::{ClusterCounts, LiveCounts};
     use ostrel_core::membership_listing::NodesAt;
-    use ostrel_gateway_proto::identifiers::Ts;
+    use ostrel_values::Ts;
     let at = || Ts::try_from(1_800_000_000_000_000).unwrap();
     crate::admin_api::AdminReads {
         counts: scripted_read(move || {

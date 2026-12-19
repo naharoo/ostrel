@@ -17,9 +17,9 @@ use ostrel_core::node_clock::NodeClock;
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::sweepers::SWEPT;
-use ostrel_gateway_proto::identifiers::{NodeId, Ts};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_values::{NodeId, Ts};
 
 use super::drain::Switch;
 use super::metered_backend::MeteredBackend;

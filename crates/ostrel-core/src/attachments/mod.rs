@@ -19,8 +19,9 @@ use bytes::Bytes;
 use ostrel_backend::Backend;
 use ostrel_backend::types::CallRecord;
 use ostrel_config::{HousekeepingConfig, ListenerConfig};
-use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::Outcome;
+use ostrel_values::Ts;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
 pub use self::branches::{Polled, Reported};

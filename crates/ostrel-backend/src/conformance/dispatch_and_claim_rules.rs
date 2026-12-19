@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{NodeId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_values::{NodeId, Ts};
 
 use super::scenarios::CLAIM_TTL;
 

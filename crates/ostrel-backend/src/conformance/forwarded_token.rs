@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_values::Ts;
 
 use super::dedup::{attached, conflicting, idempotent, in_flight};
 use super::retrying::{

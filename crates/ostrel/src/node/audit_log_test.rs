@@ -3,11 +3,11 @@ use std::num::NonZeroU32;
 use ostrel_backend::types::AuditFilter;
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::node::node_started::node_started;
-use ostrel_gateway_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 const MINIMAL: &str = "cluster:\n  name: test\nbackend:\n  kind: memory\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n";
 

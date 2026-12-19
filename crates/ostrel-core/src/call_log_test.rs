@@ -530,6 +530,6 @@ fn admitted_call() -> AdmittedCall {
     }
 }
 
-fn ts(micros: i64) -> ostrel_gateway_proto::identifiers::Ts {
-    ostrel_gateway_proto::identifiers::Ts::try_from(micros).expect("a timestamp")
+fn ts(micros: i64) -> ostrel_values::Ts {
+    ostrel_values::Ts::try_from(micros).expect("a timestamp")
 }

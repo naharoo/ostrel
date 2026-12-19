@@ -9,7 +9,7 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{Method, Request, StatusCode};
 use ostrel_config::{CanonicalConfig, ClusterConfig, SecretSource};
 use ostrel_core::audit::AuditLog;
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 

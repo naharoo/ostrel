@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{CallState, Event, ExpirySubject, Registration};
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use ostrel_backend::types::{Channel, NewCall};
 

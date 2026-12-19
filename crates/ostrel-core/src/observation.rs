@@ -11,8 +11,9 @@ use std::time::Duration;
 use ostrel_backend::types::{
     AttemptMove, CallMove, CancelResult, Completion, LedTo, Made, Moved, Transition,
 };
-use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_values::Ts;
 
 use crate::node_clock::BackendTimeOutOfRange;
 

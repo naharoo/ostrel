@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
 use ostrel_backend::{Clock, ManualClock, instant_after, wait_on};
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 

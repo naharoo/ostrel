@@ -68,7 +68,7 @@ impl ClaimId {
     /// A new id that no other claim has, for a claim nobody repeats or releases.
     #[must_use]
     pub fn generate() -> Self {
-        Self(ostrel_gateway_proto::identifiers::NodeId::generate().to_string())
+        Self(ostrel_values::NodeId::generate().to_string())
     }
 }
 

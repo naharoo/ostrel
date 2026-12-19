@@ -1,5 +1,5 @@
-use ostrel_gateway_proto::identifiers::Ts;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::Ts;
 
 use super::*;
 use crate::error::RedisBackendError;

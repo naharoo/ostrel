@@ -1,5 +1,6 @@
 use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, InstancePreference};
-use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId};
+use ostrel_values::{NodeId, Ts};
 
 use super::State;
 use super::expiry::{attempt_entry, branch_entry, call_entry};

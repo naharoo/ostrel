@@ -16,8 +16,9 @@ use ostrel_core::cancellation::CancelResult;
 use ostrel_core::responders::BackendError;
 use ostrel_core::stream_reader::{Batch, ReadFailed, StreamItem};
 use ostrel_core::stream_writer::WriteRefused;
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode, Progress};
+use ostrel_values::Ts;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 

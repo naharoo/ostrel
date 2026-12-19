@@ -3,10 +3,11 @@ use std::time::Duration;
 use ostrel_core::attachments::{
     CallLookup, CallRefused, CallState, Finished, InProgress, TtlError,
 };
-use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, CallState as WireState, Executed, Outcome, OutcomeCode, Progress, RejectReason,
 };
+use ostrel_values::Ts;
 use tonic::Code;
 
 use crate::gateway::frames::timestamp;

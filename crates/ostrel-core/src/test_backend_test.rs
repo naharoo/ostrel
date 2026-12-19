@@ -19,13 +19,14 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, OpId, RegId,
 };
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, Progress, TraceContext,
 };
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_values::{DekId, NodeId, Ts};
 
 use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,

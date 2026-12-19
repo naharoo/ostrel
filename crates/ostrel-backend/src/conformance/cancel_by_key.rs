@@ -3,9 +3,10 @@
 
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{CallId, NodeId, OpId};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::NodeId;
 
 use super::dedup::{KEY, SCOPE, TERMS, concurrently, idempotent, in_flight, keyed_with, record};
 use super::event_stream::{assert_injector_discards, assert_silent, heartbeat};

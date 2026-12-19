@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{BranchRecord, CallRecord, Next};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_gateway_proto::ostrel::{Delivery, RetryOn};
+use ostrel_values::Ts;
 
 use ostrel_backend::Clock as _;
 

@@ -1,6 +1,7 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall, check_time_range};
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_values::Ts;
 
 use super::State;
 use super::call_snapshot::CallSnapshot;

@@ -1202,7 +1202,7 @@ async fn backend_holding_a_registration() -> Result<DecorateBackend, Box<dyn Err
             reg_id: ostrel_gateway_proto::identifiers::RegId::generate(),
             client_id: "orders-app".to_owned(),
             session_id: ostrel_backend::types::SessionId::try_from("session-1")?,
-            node_id: ostrel_gateway_proto::identifiers::NodeId::generate(),
+            node_id: ostrel_values::NodeId::generate(),
             group: "blue".parse()?,
             ops: vec!["acme.orders.v1.Orders/Create".parse()?],
             capacity: 4,

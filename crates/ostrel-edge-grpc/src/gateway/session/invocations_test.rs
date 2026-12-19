@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use ostrel_core::responders::{ForwardedToken, InvocationStream, InvocationTypes};
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Identity, TraceContext, session_server_frame::Frame,
 };
+use ostrel_values::Ts;
 use prost_types::Timestamp;
 
 use super::*;

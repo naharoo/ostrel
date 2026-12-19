@@ -11,11 +11,12 @@ use ostrel_backend::types::{
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, QuotaLimit, RejectReason, TraceContext,
 };
 use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_values::{NodeId, Ts};
 use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
@@ -403,7 +404,7 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             "a trace context over its bound",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.trace.baggage =
-                    "b".repeat(ostrel_gateway_proto::frame_bounds::MAX_BAGGAGE_BYTES + 1);
+                    "b".repeat(ostrel_values::frame_bounds::MAX_BAGGAGE_BYTES + 1);
             }),
             Outcome {
                 detail_code: "FIELD_TOO_LARGE".to_owned(),
@@ -412,8 +413,8 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
                     RejectReason::InvalidArgument,
                     &format!(
                         "the baggage is {} bytes, over the limit of {} bytes",
-                        ostrel_gateway_proto::frame_bounds::MAX_BAGGAGE_BYTES + 1,
-                        ostrel_gateway_proto::frame_bounds::MAX_BAGGAGE_BYTES
+                        ostrel_values::frame_bounds::MAX_BAGGAGE_BYTES + 1,
+                        ostrel_values::frame_bounds::MAX_BAGGAGE_BYTES
                     ),
                 )
             },
@@ -3671,7 +3672,7 @@ async fn a_local_share_the_node_cannot_enforce_ends_the_call_policy_invalid_and_
             .backend
             .node_heartbeat(
                 &ostrel_backend::types::NodeInfo {
-                    node_id: ostrel_gateway_proto::identifiers::NodeId::generate(),
+                    node_id: ostrel_values::NodeId::generate(),
                     version: "test".to_owned(),
                     started_at: fixture.clock.backend_now().unwrap(),
                     counts: None,

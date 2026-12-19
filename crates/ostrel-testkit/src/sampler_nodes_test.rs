@@ -16,7 +16,7 @@ use ostrel_backend::types::SamplerLease;
 use ostrel_backend::{Backend, Clock, ManualClock, SystemClock};
 use ostrel_core::armed_waits::{CLUSTER_SAMPLER_LABEL, Waits};
 use ostrel_core::cluster_sampler::{SAMPLE_INTERVAL, SAMPLER_LEASE_TTL};
-use ostrel_gateway_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::stall::within;

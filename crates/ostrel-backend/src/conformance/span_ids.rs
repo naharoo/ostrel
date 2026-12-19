@@ -1,6 +1,6 @@
 //! The span ids a Backend stores: one on each call and one on each attempt, drawn by the node and kept as given.
 
-use ostrel_gateway_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 use super::dedup::{concurrently, idempotent};
 use super::samples::{

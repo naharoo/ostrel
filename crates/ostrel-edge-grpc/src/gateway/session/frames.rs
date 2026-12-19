@@ -8,9 +8,10 @@ use ostrel_core::responders::{
     SessionTerms,
 };
 use ostrel_core::sdk_support::SdkSupport;
-use ostrel_gateway_proto::identifiers::{AttemptRef, NodeId, RegId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, RegId};
 use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 use ostrel_gateway_proto::ostrel::gateway::v1::session_server_frame::Frame;
+use ostrel_values::NodeId;
 use prost_types::Timestamp;
 
 use crate::gateway::frames::{DRAINING, timestamp, wire_duration};

@@ -5,10 +5,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
-use ostrel_gateway_proto::identifiers::{
-    AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
-};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
 use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_values::{DekId, NodeId, Ts};
 
 use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery, PassOf};
 use crate::types::{

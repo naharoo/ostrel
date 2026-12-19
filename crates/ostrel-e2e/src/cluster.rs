@@ -47,7 +47,7 @@ use crate::shared_clock::{
     CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError, FileClock,
 };
 use crate::wait::{GRACE, Stalled, bounded, until};
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 /// The environment variable the CLI reads its control token from.
 const CONTROL_TOKEN_VAR: &str = "OSTREL_TOKEN";

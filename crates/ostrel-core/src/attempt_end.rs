@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{CallRecord, Next};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_gateway_proto::ostrel::Delivery;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_values::Ts;
 
 use crate::retry_decision::{
     ATTEMPT_TIMEOUT, BackoffDraw, PROGRESS_TIMEOUT, RetryQuery, RetryRule, retry_at,

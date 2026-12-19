@@ -1,0 +1,21 @@
+[package]
+name = "ostrel-values"
+description = "The values the Ostrel server crates share and the published protocol does not carry: Backend time, node and DEK identifiers, and the bounds of a call's frame fields"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+prost-types = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

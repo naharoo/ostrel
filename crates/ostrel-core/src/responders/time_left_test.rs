@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::time_left;
 

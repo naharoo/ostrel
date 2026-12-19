@@ -3,7 +3,7 @@ use std::future::ready;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::conformance::recording_backend::RecordingBackend;

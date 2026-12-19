@@ -10,8 +10,9 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
-use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, NodeId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::admission::caller::CallerAuth;

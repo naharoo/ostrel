@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{GroupName, NodeId, OpId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
+use ostrel_values::{NodeId, Ts};
 
 use super::opaque_id::SessionId;
 

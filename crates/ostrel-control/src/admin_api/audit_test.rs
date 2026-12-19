@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ostrel_core::audit::AuditClock;
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::admin_api::test_support::CapturedLog;

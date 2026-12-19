@@ -5,10 +5,11 @@ use std::time::Duration;
 use ostrel_core::admission::{AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, Credits, Executed, Item, Outcome, OutcomeCode,
 };
+use ostrel_values::Ts;
 
 use super::*;
 

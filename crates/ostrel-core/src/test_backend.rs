@@ -56,9 +56,9 @@ mod streams;
 #[path = "test_backend_test.rs"]
 mod test_backend_test;
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, GroupName, NodeId, OpId,
-    RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, GroupName, OpId, RegId,
 };
+use ostrel_values::{DekId, NodeId, Ts};
 
 /// How long an invocation that avoids a Session is kept from it.
 const AVOIDING: Duration = Duration::from_secs(1);

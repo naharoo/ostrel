@@ -11,13 +11,14 @@ use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
 };
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptHeartbeat, CancelAck, Deregister, ExchangePattern, GrantInvocations, Heartbeat,
     HeartbeatAck, Progress, ReAuth, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason,
     ResultAck, SessionCredits, SessionHalfClose, SessionItem,
     session_client_frame::Frame as Client, session_server_frame::Frame as Server,
 };
+use ostrel_values::Ts;
 use prost_types::Timestamp;
 use tokio::time::Instant;
 use tonic::Code;

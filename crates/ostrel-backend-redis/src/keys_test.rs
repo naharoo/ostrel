@@ -1,5 +1,5 @@
 use ostrel_backend::types::{Channel, QueueGroup};
-use ostrel_gateway_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 use super::*;
 

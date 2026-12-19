@@ -6,7 +6,7 @@ use ostrel_auth::user_auth::{REFUSAL_LOG_INTERVAL, UserAuth};
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::node_clock::{NodeClock, system_time};
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use ostrel_backend::Sleep;
 

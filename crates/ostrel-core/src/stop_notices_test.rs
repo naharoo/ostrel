@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Channel, Event};
 use ostrel_backend::{Clock, ManualClock};
-use ostrel_gateway_proto::identifiers::Ts;
-use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_values::NodeId;
+use ostrel_values::Ts;
 use tokio::task::JoinHandle;
 
 use super::*;

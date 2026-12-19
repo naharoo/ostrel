@@ -842,7 +842,7 @@ async fn report_of_branch(fleet: &BroadcastFixture, group: &str, progress: Optio
         .progress(&[AttemptProgress {
             attempt_ref: fleet.attempt(group, 1),
             session_id: BroadcastFixture::session(group),
-            node_id: ostrel_gateway_proto::identifiers::NodeId::generate(),
+            node_id: ostrel_values::NodeId::generate(),
             lease_ttl: Duration::from_secs(60),
             progress: progress.map(reported),
         }])

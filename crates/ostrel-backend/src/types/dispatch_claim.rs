@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{NodeId, RegId};
+use ostrel_gateway_proto::identifiers::RegId;
+use ostrel_values::NodeId;
 
 use super::calls::{ClaimRequest, Invocation, Transition};
 use super::moved::Moved;

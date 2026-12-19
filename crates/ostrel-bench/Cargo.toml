@@ -16,6 +16,7 @@ ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }
 ostrel-e2e = { path = "../ostrel-e2e" }
 ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+ostrel-values = { path = "../ostrel-values" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-sdk = { path = "../ostrel-sdk" }
 ostrel-contract-fixtures = { path = "../ostrel-contract-fixtures" }

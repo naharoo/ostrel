@@ -15,6 +15,7 @@ ostrel-auth = { path = "../ostrel-auth" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }
 ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+ostrel-values = { path = "../ostrel-values" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
 rmcp = { workspace = true }

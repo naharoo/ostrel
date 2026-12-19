@@ -17,10 +17,9 @@ use ostrel_backend::types::{
     SweepKind, Target, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
-use ostrel_gateway_proto::identifiers::{
-    AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
-};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
 use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_values::{DekId, NodeId, Ts};
 
 /// The record behind `lock`, whether or not a test that failed held it.
 fn recorded<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {

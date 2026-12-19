@@ -8,10 +8,11 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend as _, Clock as _, ManualClock};
 use ostrel_crypto::{ProviderError, Purpose};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Outcome, OutcomeCode, TraceContext,
 };
+use ostrel_values::Ts;
 
 use super::*;
 use crate::payload_seal::{PayloadSeal, Place};

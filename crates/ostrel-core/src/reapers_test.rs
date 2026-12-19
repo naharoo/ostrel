@@ -8,9 +8,10 @@ use ostrel_backend::types::{
     CallSelector, CallState, CancelRequest, ClaimId, Expired, ExpiryId, ExpirySubject, NodeInfo,
 };
 use ostrel_config::HousekeepingConfig;
-use ostrel_gateway_proto::identifiers::{Branch, CallId, NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{Branch, CallId};
 use ostrel_gateway_proto::ostrel::RetryOn;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::{NodeId, Ts};
 
 use super::*;
 use crate::attachments::{Attachment, Attachments, Finished};

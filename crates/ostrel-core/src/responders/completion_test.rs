@@ -9,10 +9,11 @@ use ostrel_backend::types::{
     ExpirySubject, NewCall, Registration, Resolve, ResolveReason, ResolveTarget, Target,
     Transition,
 };
-use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
+use ostrel_values::{NodeId, Ts};
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 

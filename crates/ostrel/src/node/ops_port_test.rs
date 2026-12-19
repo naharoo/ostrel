@@ -5,7 +5,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_core::metrics::BuildInfo;
-use ostrel_gateway_proto::identifiers::{NodeId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_values::{NodeId, Ts};
 use tower::ServiceExt as _;
 
 use super::*;

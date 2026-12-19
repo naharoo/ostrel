@@ -8,11 +8,12 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
-use ostrel_gateway_proto::identifiers::{Branch, CallId, Ts};
+use ostrel_gateway_proto::identifiers::{Branch, CallId};
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason,
 };
+use ostrel_values::Ts;
 
 use super::*;
 use crate::test_support::reported;

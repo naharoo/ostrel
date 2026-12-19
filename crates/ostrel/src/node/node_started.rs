@@ -6,7 +6,7 @@ use std::time::Duration;
 use ostrel_backend::types::Retention;
 use ostrel_config::{CanonicalConfig, ClusterConfig};
 use ostrel_core::audit::{AuditAction, AuditActor, AuditEntry, AuditOutcome, AuditStorage};
-use ostrel_gateway_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 const SURFACE: &str = "node";
 

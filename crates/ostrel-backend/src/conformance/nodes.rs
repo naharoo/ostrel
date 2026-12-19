@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 use super::samples::{group, later, nobody, node, op, registration, session, subjects};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
@@ -86,7 +86,7 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
 }
 
 /// What `nodes()` answers of `node` whose lease ends at `ends_at`, the counts being those of `node`.
-fn listed(node: &NodeInfo, ends_at: ostrel_gateway_proto::identifiers::Ts) -> NodeInfo {
+fn listed(node: &NodeInfo, ends_at: ostrel_values::Ts) -> NodeInfo {
     NodeInfo {
         lease_ends_at: Some(ends_at),
         ..node.clone()

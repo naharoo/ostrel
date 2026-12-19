@@ -7,11 +7,12 @@ use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{CallRecord, CallStatus, StoredResult, UnicastStatus};
 use ostrel_gateway_proto::detail_code::PATTERN_UNSUPPORTED;
-use ostrel_gateway_proto::identifiers::{CallId, OpId, OpIdError, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId, OpIdError};
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress, RejectReason,
 };
+use ostrel_values::Ts;
 
 pub use ostrel_backend::types::{CallState, TtlError};
 

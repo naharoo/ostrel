@@ -177,7 +177,7 @@ impl From<DedupWindow> for BackendError {
 #[error("the dedup window of call {call_id} from {from} ends beyond the backend time range")]
 pub(crate) struct DedupWindow {
     pub(crate) call_id: ostrel_gateway_proto::identifiers::CallId,
-    pub(crate) from: ostrel_gateway_proto::identifiers::Ts,
+    pub(crate) from: ostrel_values::Ts,
 }
 
 #[cfg(test)]

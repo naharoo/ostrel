@@ -12,10 +12,11 @@ use std::time::Duration;
 
 use ostrel_backend::types::NewCall;
 use ostrel_config::SecretSource;
-use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_values::Ts;
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair, KeyUsagePurpose};
 use redis::aio::MultiplexedConnection;
 use testcontainers::core::{IntoContainerPort, WaitFor};

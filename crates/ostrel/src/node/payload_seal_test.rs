@@ -14,7 +14,7 @@ use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::payload_seal::Place;
 use ostrel_crypto::{Envelope, Purpose};
-use ostrel_gateway_proto::identifiers::{NodeId, Ts};
+use ostrel_values::{NodeId, Ts};
 use serde_json::json;
 
 use super::*;

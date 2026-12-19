@@ -17,6 +17,7 @@ ostrel-backend = { path = "../ostrel-backend" }
 ostrel-backend-redis = { path = "../ostrel-backend-redis", features = ["test-clock"] }
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
 ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+ostrel-values = { path = "../ostrel-values" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-sdk = { path = "../ostrel-sdk", features = ["test-hooks"] }
 ostrel-contract-fixtures = { path = "../ostrel-contract-fixtures" }

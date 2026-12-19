@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::Ts;
 
 use super::broadcast::{broadcast_to, retry_branch};
 use super::move_identity::{

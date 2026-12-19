@@ -5,11 +5,12 @@ use ostrel_backend::types::{
     InstancePreference, SessionId, pinned_group,
 };
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, Branch, CallId, GroupName, GroupNameError, OpId, OpIdError, Ts,
+    AttemptNumber, Branch, CallId, GroupName, GroupNameError, OpId, OpIdError,
 };
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::collect::Policy;
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
+use ostrel_values::Ts;
 use std::num::NonZeroU32;
 use std::time::Duration;
 

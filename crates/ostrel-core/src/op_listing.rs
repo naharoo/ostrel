@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use ostrel_backend::types::{GroupInfo, Page, Paged, RevisionNumber};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_gateway_proto::identifiers::{ContractPackage, NodeId, OpId};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision};
 use ostrel_registry::op_policy::EffectiveOpPolicy;
+use ostrel_values::NodeId;
 
 use crate::key_paging::page_by_key;
 

@@ -664,8 +664,9 @@ mod sealed_first_item {
         CallState, Next, Resolve, ResolveReason, ResolveTarget, StreamItem,
     };
     use ostrel_crypto::{ProviderError, Purpose};
-    use ostrel_gateway_proto::identifiers::{AttemptRef, Ts};
+    use ostrel_gateway_proto::identifiers::AttemptRef;
     use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+    use ostrel_values::Ts;
     use std::sync::Arc;
 
     use super::*;

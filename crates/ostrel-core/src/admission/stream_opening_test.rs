@@ -339,7 +339,7 @@ mod first_item_key_failures {
                 .expect("the Backend time is in range");
             ChannelPlace {
                 encrypt_payloads: true,
-                deadline: ostrel_gateway_proto::identifiers::Ts::try_from(
+                deadline: ostrel_values::Ts::try_from(
                     now.unix_micros() + i64::try_from(left.as_micros()).expect("fits"),
                 )
                 .expect("a deadline"),

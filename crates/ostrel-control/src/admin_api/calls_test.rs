@@ -11,10 +11,11 @@ use ostrel_core::audit::AuditLog;
 use ostrel_core::call_listing::{
     CallFilter, CallState, CallSummary, Cursor, Page, Paged, StateFilter,
 };
-use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, Executed, Outcome, OutcomeCode, RejectReason,
 };
+use ostrel_values::Ts;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 

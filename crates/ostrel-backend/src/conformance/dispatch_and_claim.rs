@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{CallId, NodeId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::{NodeId, Ts};
 
 use super::dedup::concurrently;
 use super::events::next_event;

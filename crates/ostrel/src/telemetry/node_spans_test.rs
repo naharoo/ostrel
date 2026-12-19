@@ -9,9 +9,10 @@ use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved};
 use ostrel_config::{ObservabilityConfig, OtlpConfig, OtlpProtocol, SecretRef, SecretSource};
 use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanDetail, SpanKind, SpanStatus};
 use ostrel_core::trace_context::TraceId;
-use ostrel_gateway_proto::identifiers::{NodeId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::OpId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome};
 use ostrel_testkit::collector::Collector;
+use ostrel_values::{NodeId, Ts};
 use tokio::time::Instant;
 
 use super::*;

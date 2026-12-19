@@ -20,14 +20,14 @@ use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::RawClient;
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_gateway_proto::frame_bounds::{
-    MAX_BAGGAGE_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_TENANT_BYTES, MAX_TRACEPARENT_BYTES,
-    MAX_TRACESTATE_BYTES, MAX_USER_TOKEN_BYTES,
-};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     OutcomeCode as WireCode, TraceContext, session_server_frame,
 };
 use ostrel_sdk::{Client, Completion, Ctx, Executed, HandlerError, OutcomeCode, RejectReason};
+use ostrel_values::frame_bounds::{
+    MAX_BAGGAGE_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_TENANT_BYTES, MAX_TRACEPARENT_BYTES,
+    MAX_TRACESTATE_BYTES, MAX_USER_TOKEN_BYTES,
+};
 use prost::Message as _;
 use tokio::sync::oneshot;
 

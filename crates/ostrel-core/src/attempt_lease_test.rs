@@ -7,8 +7,9 @@ use ostrel_backend::types::{
     AttemptResult, CallState, ExpiryId, ExpiryKind, ExpirySubject, Next, Resolve, ResolveReason,
     ResolveTarget,
 };
-use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::Ts;
 
 use ostrel_backend::Clock as _;
 

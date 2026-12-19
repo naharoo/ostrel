@@ -26,9 +26,10 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
 use ostrel_gateway_proto::identifiers::{
-    AttemptRef, CallId, ContractPackage, DekId, GroupName, NodeId, OpId, RegId, Ts,
+    AttemptRef, CallId, ContractPackage, GroupName, OpId, RegId,
 };
 use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_values::{DekId, NodeId, Ts};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 

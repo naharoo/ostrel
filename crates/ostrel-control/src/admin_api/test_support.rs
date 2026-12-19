@@ -520,7 +520,7 @@ pub(crate) fn app_with_check(
         push,
         now: Arc::new(now),
         audit: Arc::new(ostrel_core::audit::AuditLog::log_only(Arc::new(|| {
-            Some(ostrel_gateway_proto::identifiers::Ts::try_from(1_800_000_000_000_000).unwrap())
+            Some(ostrel_values::Ts::try_from(1_800_000_000_000_000).unwrap())
         }))),
         reads,
         writes,

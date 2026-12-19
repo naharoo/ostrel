@@ -1,8 +1,9 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_values::Ts;
 
 use super::events::next_event;
 use super::samples::{

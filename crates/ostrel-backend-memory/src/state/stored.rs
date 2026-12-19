@@ -4,8 +4,9 @@ use ostrel_backend::types::{
     AttemptRecord, CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Moved,
     NewCall, Next, StoredResult,
 };
-use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName};
 use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Outcome};
+use ostrel_values::Ts;
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::CallSnapshot;

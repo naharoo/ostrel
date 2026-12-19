@@ -10,8 +10,9 @@ use ostrel_backend::types::{
     StreamItem, StreamRef, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, check_layout};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_values::NodeId;
 use redis::AsyncCommands;
 
 use super::*;
@@ -2278,7 +2279,7 @@ mod test_clock {
     use std::time::Duration;
 
     use ostrel_backend::ManualClock;
-    use ostrel_gateway_proto::identifiers::Ts;
+    use ostrel_values::Ts;
 
     use super::*;
 
@@ -2545,7 +2546,7 @@ mod test_clock {
             .unwrap()
     }
 
-    fn at(micros: i64) -> ostrel_gateway_proto::identifiers::Ts {
+    fn at(micros: i64) -> ostrel_values::Ts {
         Ts::try_from(micros).unwrap()
     }
 
@@ -3719,7 +3720,7 @@ mod injected_time_of_several_clocks {
     use std::sync::Arc;
 
     use ostrel_backend::{Backend as _, ManualClock};
-    use ostrel_gateway_proto::identifiers::Ts;
+    use ostrel_values::Ts;
 
     use super::PREFIX;
     use crate::RedisBackend;

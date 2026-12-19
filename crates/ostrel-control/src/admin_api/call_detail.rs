@@ -15,11 +15,12 @@ use ostrel_core::call_listing::{
     DispatchedAttempt, StoppingMark,
 };
 use ostrel_core::stream_view::{ChannelView, StreamView};
-use ostrel_gateway_proto::identifiers::{Branch, CallId, Ts};
+use ostrel_gateway_proto::identifiers::{Branch, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Progress, TraceContext,
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use ostrel_values::Ts;
 use serde::Serialize;
 
 use super::AdminApiState;

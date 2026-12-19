@@ -9,10 +9,11 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, OutcomeCode, Progress, RejectReason, TraceContext,
 };
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::responders::credits::{Granted, UnknownRegistration};

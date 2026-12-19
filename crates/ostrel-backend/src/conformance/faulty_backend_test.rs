@@ -2,7 +2,8 @@ use std::future::poll_fn;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{NodeId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::RegId;
+use ostrel_values::{NodeId, Ts};
 
 use super::*;
 use crate::conformance::recording_backend::{RECORDING_CAPABILITIES, RecordingBackend};

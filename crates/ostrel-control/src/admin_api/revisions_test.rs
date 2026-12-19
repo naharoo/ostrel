@@ -3,8 +3,9 @@ use std::num::NonZeroU32;
 use axum::http::StatusCode;
 use ostrel_core::audit::{Cursor, Page, Paged};
 use ostrel_core::contract_listing::{ContractOp, ContractView, RevisionMeta, RevisionNumber};
-use ostrel_gateway_proto::identifiers::{ContractPackage, Ts};
+use ostrel_gateway_proto::identifiers::ContractPackage;
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::Ts;
 use serde_json::json;
 
 use super::*;

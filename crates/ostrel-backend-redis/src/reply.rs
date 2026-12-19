@@ -4,8 +4,8 @@ use std::str::FromStr;
 use bytes::Bytes;
 use ostrel_backend::types::{ForwardedToken, SpanId};
 use ostrel_backend::{BackendError, Result};
-use ostrel_gateway_proto::identifiers::Ts;
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use ostrel_values::Ts;
 use redis::Value;
 
 use crate::error::RedisBackendError;

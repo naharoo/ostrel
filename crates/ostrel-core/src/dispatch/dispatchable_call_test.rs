@@ -8,11 +8,12 @@ use ostrel_backend::types::{
     SessionId,
 };
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, Branch, CallId, GroupNameError, NodeId, OpIdError, RegId,
+    AttemptNumber, Branch, CallId, GroupNameError, OpIdError, RegId,
 };
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::admission::AdmittedCall;

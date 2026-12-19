@@ -15,13 +15,16 @@ pub struct PrefixedId<K> {
     kind: PhantomData<K>,
 }
 
-/// The kind of a [`PrefixedId`]: its text prefix and its type name.
+/// The kind of a [`PrefixedId`]: its text prefix and its type name. Only Ostrel's own crates define kinds.
 pub trait IdKind: sealed::Sealed {
     const PREFIX: &'static str;
     const TYPE_NAME: &'static str;
 }
 
-mod sealed {
+/// What keeps a kind of identifier a matter of Ostrel's own crates: not part of the API, and not covered by its
+/// versioning.
+#[doc(hidden)]
+pub mod sealed {
     pub trait Sealed {}
 }
 
@@ -55,19 +58,6 @@ id_kind!(
     "r_",
     "Identifies a registration: `r_` + UUID version 7, chosen by the node."
 );
-id_kind!(
-    NodeKind,
-    NodeId,
-    "n_",
-    "Identifies a node: `n_` + UUID version 7, generated at startup."
-);
-id_kind!(
-    DekKind,
-    DekId,
-    "d_",
-    "Identifies a wrapped DEK in the Backend: `d_` + UUID version 7."
-);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum IdError {
     #[error("identifier is empty")]

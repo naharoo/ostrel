@@ -58,6 +58,7 @@ pub mod snapshot;
 mod stream_credit;
 mod streaming;
 #[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
 pub mod test_hooks;
 pub mod time;
 pub mod token;
@@ -109,8 +110,13 @@ pub use futures_core::Stream;
 
 /// The content hash of a contract's descriptor set, which a call names the revision it was compiled from by.
 pub use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
-/// Identifies the calls, ops and groups a caller names.
-pub use ostrel_gateway_proto::identifiers;
+/// The identifiers a caller or a responder names, and the errors of building them.
+pub mod identifiers {
+    pub use ostrel_gateway_proto::identifiers::{
+        AttemptNumber, AttemptNumberError, AttemptRef, Branch, CallId, ContractPackage,
+        ContractPackageError, GroupName, GroupNameError, IdError, OpId, OpIdError, RegId,
+    };
+}
 /// The checked literals a generated stub builds its op ids with.
 pub use ostrel_gateway_proto::{content_hash, op_id};
 

@@ -7,9 +7,10 @@ use ostrel_backend::types::{
     ResolveTarget, Target,
 };
 use ostrel_backend::{Backend, ManualClock};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_values::Ts;
 
 use super::super::mod_test::{
     Fixture, dispatchable, dispatcher, first, fixture_with_clocks, group, housekeeping,

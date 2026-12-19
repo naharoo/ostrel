@@ -5,7 +5,8 @@ use bytes::Bytes;
 use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
 use std::collections::BTreeSet;
 
-use ostrel_gateway_proto::identifiers::{ContractPackage, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
+use ostrel_values::Ts;
 
 /// The global contracts change sequence: 0 before the first change, advanced by one by every revision write
 /// and contract deletion.

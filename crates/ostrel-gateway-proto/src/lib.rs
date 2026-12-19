@@ -2,7 +2,6 @@
 
 pub mod canonical_descriptor_set;
 pub mod detail_code;
-pub mod frame_bounds;
 pub mod identifiers;
 mod literals;
 pub mod op_options;

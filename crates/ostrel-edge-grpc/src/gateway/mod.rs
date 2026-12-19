@@ -29,12 +29,13 @@ use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_core::capabilities::{STREAMS, StreamsCapability};
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
-use ostrel_gateway_proto::identifiers::{CallId, NodeId};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachClientFrame, CallStatus, CancelRequest, CancelResponse, GetCallRequest,
     InvokeClientFrame, InvokeServerFrame, SessionClientFrame, SessionServerFrame, cancel_request,
 };
+use ostrel_values::NodeId;
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status, Streaming};
 

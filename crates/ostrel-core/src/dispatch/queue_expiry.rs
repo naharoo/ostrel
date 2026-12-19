@@ -8,8 +8,9 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_gateway_proto::identifiers::{
-    AttemptRef, Branch, CallId, GroupName, GroupNameError, NodeId, OpIdError,
+    AttemptRef, Branch, CallId, GroupName, GroupNameError, OpIdError,
 };
+use ostrel_values::NodeId;
 
 use super::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 use super::op_of;

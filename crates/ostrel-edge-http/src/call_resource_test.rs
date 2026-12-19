@@ -43,8 +43,7 @@ fn moved() -> Moved {
             op: OP.parse().expect("an op id"),
             exchange_pattern:
                 ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
-            admitted_at: ostrel_gateway_proto::identifiers::Ts::try_from(1_800_000_000_000_000)
-                .expect("an instant"),
+            admitted_at: ostrel_values::Ts::try_from(1_800_000_000_000_000).expect("an instant"),
             left: BackendCallState::Running,
             entered: BackendCallState::Running,
             outcome: None,

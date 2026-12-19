@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{AttemptRef, NodeId};
+use ostrel_gateway_proto::identifiers::AttemptRef;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::NodeId;
 
 use super::faults::InjectedFault;
 use super::samples::{

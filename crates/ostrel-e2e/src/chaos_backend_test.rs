@@ -9,9 +9,8 @@ use std::time::Duration;
 use ostrel_backend::types::{ClaimContinuation, ClaimId, ExpiryKind, NodeInfo, Seq};
 use ostrel_backend::{Backend, BackendError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, Ts,
-};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
+use ostrel_values::{NodeId, Ts};
 
 use super::*;
 

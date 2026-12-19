@@ -23,10 +23,9 @@ use ostrel_core::observation::{
     measure_moved, moved_by_cancel, moved_by_completion, moved_by_transition,
 };
 use ostrel_core::spans::{EndedSpans, SpanDetail};
-use ostrel_gateway_proto::identifiers::{
-    AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
-};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
 use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_values::{DekId, NodeId, Ts};
 use tokio::time::Instant;
 
 use crate::telemetry::node_spans::NodeSpans;

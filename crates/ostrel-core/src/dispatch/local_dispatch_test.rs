@@ -8,9 +8,10 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, RegId,
 };
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_values::Ts;
 use tokio::sync::mpsc;
 
 use super::super::mod_test::{Fixture, dispatchable, dispatcher, first, fixture, group};

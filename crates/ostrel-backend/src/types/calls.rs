@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, RegId,
 };
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, BranchResult, ExchangePattern, Outcome, Progress, TraceContext,
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use ostrel_values::{NodeId, Ts};
 use prost::Message as _;
 
 use super::admission::{Ttl, TtlError};

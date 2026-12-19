@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, GroupName, NodeId, OpId,
-    RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, GroupName, OpId, RegId,
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use ostrel_values::{DekId, NodeId, Ts};
 
 use super::samples::span_id;
 use crate::types::{

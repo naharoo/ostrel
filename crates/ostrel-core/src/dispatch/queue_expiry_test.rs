@@ -10,10 +10,10 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, GroupNameError, NodeId, OpId, OpIdError,
-    Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, GroupNameError, OpId, OpIdError,
 };
 use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
+use ostrel_values::{NodeId, Ts};
 
 use super::*;
 use crate::admission::caller::CallerAuth;

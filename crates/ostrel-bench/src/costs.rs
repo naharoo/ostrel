@@ -14,10 +14,11 @@ use ostrel_backend::types::{
     Registration, SessionId, SpanId, Target,
 };
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_values::{NodeId, Ts};
 use tokio::task::JoinSet;
 
 use std::fmt::Write as _;

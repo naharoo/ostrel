@@ -3,10 +3,9 @@
 
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, Ts,
-};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_values::{NodeId, Ts};
 
 use super::dedup::concurrently;
 use super::events::{await_event, next_event};

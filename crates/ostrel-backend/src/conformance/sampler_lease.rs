@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 use super::dedup::concurrently;
 use super::{BackendFactory, ConformanceError, ConformanceFixture};

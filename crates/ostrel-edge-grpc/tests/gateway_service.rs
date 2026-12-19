@@ -48,7 +48,7 @@ use ostrel_core::stream_reader::{Batch, Forward};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, BranchResult, CallHeader, CancelRequest, Executed,
     GetCallRequest, Hello, InvokeClientFrame, InvokeServerFrame, Item, Outcome, OutcomeCode,
@@ -56,6 +56,7 @@ use ostrel_gateway_proto::ostrel::gateway::v1::{
     cancel_request, invoke_client_frame, invoke_server_frame, session_client_frame,
     session_server_frame,
 };
+use ostrel_values::Ts;
 use tonic::Code;
 use tower::ServiceExt as _;
 

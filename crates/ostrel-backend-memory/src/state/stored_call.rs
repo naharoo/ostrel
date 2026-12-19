@@ -6,12 +6,11 @@ use ostrel_backend::types::{
     QueueGroup, RecordEffect, ReportId, ReportedProgress, ScheduledRetry, SessionId, SpanId,
     StoppingMark, StoredResult, UnclaimedEnd, is_sampled, sampled_trace_id,
 };
-use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts,
-};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
 };
+use ostrel_values::{NodeId, Ts};
 
 use super::call_effects::{CallEffects, CancelNotice, Enqueue, StoppedAttempt};
 use super::call_snapshot::CallSnapshot;

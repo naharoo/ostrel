@@ -16,7 +16,7 @@ const CLOCK_AT: i64 = 1_800_000_000_000_000;
 /// The clock of every Backend of these tests: it stands still, so no assertion depends on the time they run.
 fn manual_clock() -> Arc<ostrel_backend::ManualClock> {
     Arc::new(ostrel_backend::ManualClock::new(
-        ostrel_gateway_proto::identifiers::Ts::try_from(CLOCK_AT).unwrap(),
+        ostrel_values::Ts::try_from(CLOCK_AT).unwrap(),
     ))
 }
 
@@ -141,7 +141,7 @@ mod audit_read {
         AuditAction, AuditActor, AuditClock, AuditEntry, AuditFilter, AuditOutcome, AuditStorage,
         Cursor, Page,
     };
-    use ostrel_gateway_proto::identifiers::Ts;
+    use ostrel_values::Ts;
 
     use super::*;
 
@@ -307,7 +307,8 @@ mod registrations_read {
 
     use ostrel_backend::conformance::FaultyBackend;
     use ostrel_core::audit::Cursor;
-    use ostrel_gateway_proto::identifiers::{GroupName, NodeId, OpId, RegId};
+    use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
+    use ostrel_values::NodeId;
 
     use super::*;
 
@@ -402,7 +403,7 @@ mod nodes_read {
     use ostrel_backend::conformance::FaultyBackend;
     use ostrel_backend::types::NodeInfo;
     use ostrel_core::audit::Cursor;
-    use ostrel_gateway_proto::identifiers::{NodeId, Ts};
+    use ostrel_values::{NodeId, Ts};
 
     use super::*;
 
@@ -1153,7 +1154,7 @@ mod bindings {
     };
     use ostrel_core::call_listing::Page;
     use ostrel_gateway_proto::identifiers::{
-        AttemptNumber, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
+        AttemptNumber, Branch, CallId, GroupName, OpId, RegId,
     };
     use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
     use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
@@ -1162,6 +1163,7 @@ mod bindings {
     use ostrel_proto::ostrel::internal::v1::policy_snapshot;
     use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
     use ostrel_registry::structural_diff::{ChangeKind, ElementKind};
+    use ostrel_values::{NodeId, Ts};
 
     use super::*;
 

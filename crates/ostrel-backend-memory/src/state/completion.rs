@@ -1,6 +1,7 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{AppErrorBlobError, AttemptResult, Completion, Next, NextError};
-use ostrel_gateway_proto::identifiers::{AttemptRef, Ts};
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_values::Ts;
 
 use super::State;
 use super::outcomes::ReportedResult;

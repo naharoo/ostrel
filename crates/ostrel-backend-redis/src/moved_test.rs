@@ -1,10 +1,11 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, LedTo, Made};
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId,
 };
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use ostrel_values::Ts;
 use prost::Message;
 use redis::Value;
 

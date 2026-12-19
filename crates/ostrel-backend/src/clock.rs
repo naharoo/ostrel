@@ -5,7 +5,7 @@ use std::sync::{LazyLock, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 /// A wait for an instant of a clock, handed out by [`Clock::sleep_until`].
 pub type Sleep<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;

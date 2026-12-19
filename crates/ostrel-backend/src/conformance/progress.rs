@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
+use ostrel_values::{NodeId, Ts};
 
 use super::FaultyBackend;
 use super::event_stream::assert_silent;

@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
+use ostrel_values::Ts;
 
 use super::*;
 use crate::attachments::{CallState, Standing, TtlError};

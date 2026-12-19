@@ -12,7 +12,7 @@ use ostrel::dev::settings::DevSettings;
 use ostrel::node::embedding::{Embedding, dev_embedded};
 use ostrel_backend::{Clock, ManualClock, Sleep, instant_after};
 use ostrel_config::ConfigDuration;
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, oneshot};

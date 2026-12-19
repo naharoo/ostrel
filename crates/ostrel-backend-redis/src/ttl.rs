@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::check_time_range;
 use ostrel_backend::{BackendError, Result};
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use crate::reply::Fields;
 

@@ -4,7 +4,7 @@
 use axum::http::StatusCode;
 use ostrel_core::audit::Paged;
 use ostrel_core::call_listing::CancelMark;
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use serde_json::json;
 
 use super::pages_test::{CALL, everything, page_as, unary};

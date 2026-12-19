@@ -21,6 +21,7 @@ ostrel/
 │   ├── ostrel-gateway-proto/   # [SD] ostrel/options.proto, ostrel/gateway/v1/*.proto, generated Rust; descriptor canonicalisation and
 │   │                           # content hash (§9.2), shared by registry, SDK and codegen; published, packages its protos inside itself
 │   ├── ostrel-proto/           # [SD] ostrel/internal/v1 records stored in the Backend, generated Rust (not published, not public API)
+│   ├── ostrel-values/          # [SD] Ts (Backend time), NodeId, DekId and the frame-field bounds: shared by the server crates, never published
 │   ├── ostrel-config/          # cluster config schema, YAML loading, structural validation (§7)
 │   ├── ostrel-backend/         # Backend trait, types, capabilities, Clock, conformance test suite (as a lib)
 │   ├── ostrel-auth/            # authorization server, resource server, JWKS cache, CEL env, attributes

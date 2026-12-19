@@ -4,8 +4,8 @@ use bytes::Bytes;
 use ostrel_backend::types::{CallState, RevisionMeta, RevisionNumber, RevisionWrite, Seq};
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_gateway_proto::canonical_descriptor_set::{ContentHash, canonicalize};
-use ostrel_gateway_proto::identifiers::Ts;
 use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
+use ostrel_values::Ts;
 
 use super::*;
 use crate::breaking_changes::{

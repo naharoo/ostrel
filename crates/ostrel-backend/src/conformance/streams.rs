@@ -8,11 +8,12 @@ pub use self::forwarded_token::f352_a_forwarded_token_is_deleted_when_a_stream_r
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_gateway_proto::identifiers::{CallId, NodeId, OpId};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason,
 };
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
+use ostrel_values::NodeId;
 
 use super::event_stream::heartbeat;
 use super::events::{await_event, next_event};
@@ -55,10 +56,7 @@ fn chat() -> OpId {
     clippy::expect_used,
     reason = "a sample call always has a policy snapshot"
 )]
-fn streaming_call(
-    pattern: ExchangePattern,
-    admitted_at: ostrel_gateway_proto::identifiers::Ts,
-) -> NewCall {
+fn streaming_call(pattern: ExchangePattern, admitted_at: ostrel_values::Ts) -> NewCall {
     let mut call = new_call(&chat(), admitted_at);
     call.deadline = later(admitted_at, CALL_DEADLINE);
     call.record.exchange_pattern = pattern.into();
@@ -1057,10 +1055,7 @@ pub async fn f64_stream_activity_is_published_for_each_direction_on_the_channel_
 }
 
 /// A new call of a streaming op whose caller's stream is held by `caller_node`.
-fn streaming_call_from(
-    caller_node: NodeId,
-    admitted_at: ostrel_gateway_proto::identifiers::Ts,
-) -> NewCall {
+fn streaming_call_from(caller_node: NodeId, admitted_at: ostrel_values::Ts) -> NewCall {
     let mut call = streaming_call(ExchangePattern::Channel, admitted_at);
     call.record.caller_node = caller_node.to_string();
     call

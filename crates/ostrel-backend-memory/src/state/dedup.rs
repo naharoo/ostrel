@@ -4,7 +4,8 @@ use std::num::NonZeroU32;
 use ostrel_backend::types::{
     Admission, DedupRecord, DedupRecordState, DedupSpec, Made, NewCall, RecordEffect, dedup_hash,
 };
-use ostrel_gateway_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_values::Ts;
 
 use super::calls::AdmitCallError;
 use super::sweep::{batch_size, count};

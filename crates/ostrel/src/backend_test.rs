@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::{BackendConfig, BackendKind, ClusterConfig, SecretSource};
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 

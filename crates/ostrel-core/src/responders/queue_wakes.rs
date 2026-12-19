@@ -11,7 +11,8 @@ use std::time::Duration;
 use futures_core::Stream;
 use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup};
 use ostrel_backend::{Backend, Clock, ManualClock, Sleep};
-use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId, Ts};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
+use ostrel_values::Ts;
 
 use super::queue_watch::{QueueWatch, Reopened};
 use crate::armed_waits::{QUEUE_WAKE_HOLD_LABEL, announced};

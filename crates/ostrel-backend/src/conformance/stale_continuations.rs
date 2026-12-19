@@ -105,7 +105,7 @@ impl Continuation {
         self,
         backend: &B,
         attempt: &AttemptRef,
-        deadline: ostrel_gateway_proto::identifiers::Ts,
+        deadline: ostrel_values::Ts,
     ) -> Result<bool, ConformanceError> {
         let at = later(conformance_start(), BACKOFF);
         match self {

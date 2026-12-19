@@ -3,9 +3,10 @@
 
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName, Ts};
+use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::Delivery;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::Ts;
 
 use super::broadcast::{broadcast_call, broadcast_to};
 use super::faulty_backend::FaultyBackend;
@@ -931,7 +932,7 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
     factory: &F,
 ) -> Result<(), ConformanceError> {
     use super::samples::{claim_request, registration, session};
-    use ostrel_gateway_proto::identifiers::NodeId;
+    use ostrel_values::NodeId;
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();

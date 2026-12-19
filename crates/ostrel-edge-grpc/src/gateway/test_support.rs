@@ -44,7 +44,7 @@ use ostrel_core::stop_notices::StopNotices;
 use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, RegId,
 };
 use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 use ostrel_gateway_proto::ostrel::gateway::v1::{
@@ -52,6 +52,7 @@ use ostrel_gateway_proto::ostrel::gateway::v1::{
     SessionClientFrame, SessionServerFrame, TraceContext, session_client_frame,
 };
 use ostrel_proto::ostrel::internal::v1::{CallMetadata, ForwardBlob};
+use ostrel_values::{NodeId, Ts};
 use prost::Message as _;
 use prost::bytes::Bytes;
 use tonic::metadata::MetadataMap;

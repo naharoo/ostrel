@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, NodeId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode};
+use ostrel_values::{NodeId, Ts};
 use prost::Message as _;
 
 use super::samples::{

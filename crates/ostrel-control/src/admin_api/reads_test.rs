@@ -7,7 +7,7 @@ use axum::extract::ConnectInfo;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{Method, Request, StatusCode};
 use ostrel_core::audit::{AuditFilter, AuditLog, AuditRecord, Cursor, Page, Paged};
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 

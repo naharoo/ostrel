@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_core::armed_waits::Waits;
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use crate::armed_loops::Answer;
 use crate::probe;

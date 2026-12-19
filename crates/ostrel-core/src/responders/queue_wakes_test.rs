@@ -73,7 +73,7 @@ impl Node {
         let enrollment = self.wakes.enroll(reg(id), &group(group_name), &ops);
         let subscriptions = Subscriptions::of_node(
             self.backend.capabilities(),
-            ostrel_gateway_proto::identifiers::NodeId::generate(),
+            ostrel_values::NodeId::generate(),
         );
         let channels: Vec<Channel> = ops
             .iter()
@@ -681,10 +681,8 @@ async fn the_watch_of_a_registration_reads_the_wake_the_node_gave_it() {
     let wakes = Arc::new(QueueWakes::new(Arc::clone(&clock) as Arc<dyn Clock>));
     let backend = FakeBackend::new(clock);
     backend.notifying();
-    let subscriptions = Subscriptions::of_node(
-        backend.capabilities(),
-        ostrel_gateway_proto::identifiers::NodeId::generate(),
-    );
+    let subscriptions =
+        Subscriptions::of_node(backend.capabilities(), ostrel_values::NodeId::generate());
     let mut watch =
         QueueWatch::of_registration(&subscriptions, reg(R1), &group("eu"), &[op(CREATE)]);
     watch.enroll_in(&wakes);

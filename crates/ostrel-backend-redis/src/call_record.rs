@@ -7,8 +7,8 @@ use ostrel_backend::types::{
     DedupRef, DispatchedAttempt, ScheduledRetry, SessionId, StoppingMark, UnclaimedEnd,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_gateway_proto::identifiers::Ts;
 use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Progress};
+use ostrel_values::Ts;
 use redis::Value;
 
 use crate::outcomes::{call_outcome, read_outcome};

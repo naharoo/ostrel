@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::Ts;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::Ts;
 
 use super::{
     Fleet, SECOND, app_error, branch, broadcast_call, conformance_start, deadline_of, earlier,

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use prost_types::value::Kind;
 use prost_types::{Struct, Value};
 

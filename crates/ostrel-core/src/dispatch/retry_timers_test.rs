@@ -7,10 +7,11 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId,
 };
 use ostrel_gateway_proto::ostrel::RetryOn;
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_values::Ts;
 use std::sync::Arc;
 
 use super::*;

@@ -12,11 +12,12 @@ use ostrel_backend::types::{
     SessionId, Target, quota_key_hash,
 };
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, RegId,
 };
 use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, ExchangePattern, TraceContext};
 use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
+use ostrel_values::{NodeId, Ts};
 use prost::Message as _;
 
 use super::State;

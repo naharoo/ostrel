@@ -3,7 +3,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::{Admission, QuotaTerms, RateDecision};
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_values::Ts;
 
 use super::sweep::{batch_size, count};
 

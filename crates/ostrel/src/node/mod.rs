@@ -82,10 +82,10 @@ use ostrel_core::sweepers::{SWEPT, Sweepers};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_edge_http::oauth::OAuthRoutes;
-use ostrel_gateway_proto::identifiers::NodeId;
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
+use ostrel_values::NodeId;
 
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Housekeeping, Stopper, StreamsEnd, Switch, drain};

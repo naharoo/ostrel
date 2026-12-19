@@ -31,11 +31,12 @@ use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::responders::{AskedHeartbeat, SessionRegistrations, SessionToken};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
+use ostrel_values::{NodeId, Ts};
 
 use ostrel_core::open_count::OpenCount;
 

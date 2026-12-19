@@ -8,8 +8,9 @@ use ostrel_core::audit::{AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallState, CallSummary, CollectRule, Cursor};
 use ostrel_core::live_counts::{ClusterCounts, LiveCounts, QueueGroup};
 use ostrel_core::stream_view::{ChannelView, StreamView};
-use ostrel_gateway_proto::identifiers::{Branch, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{Branch, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::Ts;
 
 use super::test_support::*;
 use crate::admin_api::test_support::{scripted_read, unreachable_writes};

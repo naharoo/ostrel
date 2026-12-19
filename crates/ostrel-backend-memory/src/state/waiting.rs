@@ -1,6 +1,7 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{CallState, ExpiryKind, Transition, check_time_range};
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_values::Ts;
 
 use super::State;
 use super::expiry::call_entry;

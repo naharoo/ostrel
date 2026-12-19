@@ -28,7 +28,7 @@ use ostrel_config::{
 };
 use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
 use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, RegId,
 };
 use ostrel_gateway_proto::ostrel::FILE_DESCRIPTOR_SET;
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
@@ -38,6 +38,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
+use ostrel_values::{NodeId, Ts};
 use protox::Compiler;
 use protox::file::{
     ChainFileResolver, DescriptorSetFileResolver, File, FileResolver, GoogleFileResolver,

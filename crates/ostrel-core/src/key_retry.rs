@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use crate::admission::admit_retry::{ADMIT_TRY_FLOOR, BACKOFF_FLOOR};
 use crate::node_clock::{NodeClock, instant_after};

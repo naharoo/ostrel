@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Admission, DedupRecordState, NewCall};
 use ostrel_backend::{Backend, BackendError, Clock};
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::Delivery;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
+use ostrel_values::Ts;
 
 use crate::node_clock::instant_after;
 use crate::quotas::local::LocalAdmitError;

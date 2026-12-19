@@ -5,8 +5,8 @@ use ostrel_backend::types::{
     AttemptResult, CallSelector, CallState, CancelRequest, Channel, DedupSpec, Event, NewCall,
     Next, NodeInfo, SweepKind,
 };
-use ostrel_gateway_proto::identifiers::{NodeId, Ts};
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_values::{NodeId, Ts};
 
 use crate::state::State;
 use crate::state::test_support::{

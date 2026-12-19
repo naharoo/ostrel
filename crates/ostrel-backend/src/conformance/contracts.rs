@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{ContractPackage, NodeId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
+use ostrel_values::{NodeId, Ts};
 
 use super::events::next_event;
 use super::samples::{

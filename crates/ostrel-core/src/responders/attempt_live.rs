@@ -2,7 +2,8 @@
 
 use ostrel_backend::Backend;
 use ostrel_backend::types::CallRecord;
-use ostrel_gateway_proto::identifiers::{AttemptRef, Ts};
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_values::Ts;
 
 /// Whether the Backend still lets `attempt` run: it has not ended and its lease has not run out at the Backend's
 /// own time. Once either has happened the Backend may hand the call to another attempt, so an invocation of this

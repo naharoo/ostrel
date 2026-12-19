@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::Ts;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::Ts;
 
 use super::retrying::{
     SHORT_LEASE, accepted, attempt_moved, branch_of, claim_one, claimed_of, dispatch_attempt, fail,

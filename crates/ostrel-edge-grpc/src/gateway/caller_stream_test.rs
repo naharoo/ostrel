@@ -7,11 +7,12 @@ use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
 };
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_gateway_proto::identifiers::{CallId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Credits, Detach, ExchangePattern, HalfClose, InvokeClientFrame,
     InvokeServerFrame, Item, Progress, invoke_client_frame, invoke_server_frame::Frame,
 };
+use ostrel_values::Ts;
 use std::time::Duration;
 use tonic::{Code, Status};
 

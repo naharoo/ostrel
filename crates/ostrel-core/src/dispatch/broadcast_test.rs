@@ -7,11 +7,12 @@ use ostrel_backend::types::{
     ResolveReason, ResolveTarget, Target,
 };
 use ostrel_backend::{Backend, Clock};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::collect::Policy;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_gateway_proto::ostrel::{Delivery, Dispatch, RetryOn};
 use ostrel_proto::ostrel::internal::v1::{PolicySnapshot, policy_snapshot};
+use ostrel_values::Ts;
 
 use crate::dispatch::dispatchable_call::DispatchPlan;
 use crate::dispatch::{

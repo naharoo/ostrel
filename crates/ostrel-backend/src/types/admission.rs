@@ -1,8 +1,9 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::{CallId, GroupName, GroupNameError, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, GroupNameError, OpId};
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::Ts;
 
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 

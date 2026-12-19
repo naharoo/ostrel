@@ -5,7 +5,8 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, CallState, ClaimRequest, Claimed, ExpiryKind, Invocation, Registration,
 };
-use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId};
+use ostrel_values::Ts;
 
 use super::State;
 use super::calls::CallsState;

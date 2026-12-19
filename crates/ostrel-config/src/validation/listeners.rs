@@ -1,4 +1,4 @@
-use ostrel_gateway_proto::frame_bounds::{BOUNDED_FIELDS_BYTES, INVOCATION_FIXED_FIELDS_BYTES};
+use ostrel_values::frame_bounds::{BOUNDED_FIELDS_BYTES, INVOCATION_FIXED_FIELDS_BYTES};
 
 use super::{Condition, Report, UniqueNames, UserTokens, ViolationKind};
 use crate::{

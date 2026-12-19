@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 pub(crate) use ostrel_backend::types::{TtlError, expires_at};
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 /// The latest Backend time handed out, which keeps Backend time non-decreasing even when the clock steps back.
 #[derive(Debug, Default)]

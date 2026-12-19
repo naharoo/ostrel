@@ -1101,8 +1101,7 @@ fn reported(percent: u32, message: &str) -> ostrel_core::attachments::Reported {
             message: message.to_owned(),
             at: None,
         },
-        read_at: ostrel_gateway_proto::identifiers::Ts::try_from(10_000_000_i64)
-            .expect("an instant"),
+        read_at: ostrel_values::Ts::try_from(10_000_000_i64).expect("an instant"),
     }
 }
 

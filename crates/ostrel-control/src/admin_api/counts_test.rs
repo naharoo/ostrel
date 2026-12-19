@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use axum::Router;
 use axum::http::StatusCode;
 use ostrel_core::live_counts::{ClusterCounts, LiveCounts, QueueGroup};
-use ostrel_gateway_proto::identifiers::{GroupName, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
+use ostrel_values::Ts;
 use serde_json::json;
 
 use super::*;

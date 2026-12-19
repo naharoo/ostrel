@@ -4,8 +4,9 @@ use ostrel_backend::types::{
     ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_gateway_proto::identifiers::{CallId, NodeId};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::Outcome;
+use ostrel_values::NodeId;
 
 use crate::armed_waits::{STREAM_DRAIN_GRACE_LABEL, announced};
 

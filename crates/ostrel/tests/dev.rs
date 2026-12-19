@@ -1101,7 +1101,7 @@ const KEEPALIVE_OPTIONS_NAME: &str = "socket2::TcpKeepalive";
 
 /// The crates the `ostrel` binary links, directly or through another, which could bind a port. Every crate
 /// the workspace holds is either here or in `NOT_LINKED_BY_THE_NODE`, so a new crate must be placed.
-const LINKED_BY_THE_NODE: [&str; 14] = [
+const LINKED_BY_THE_NODE: [&str; 15] = [
     "ostrel",
     "ostrel-auth",
     "ostrel-backend",
@@ -1116,6 +1116,7 @@ const LINKED_BY_THE_NODE: [&str; 14] = [
     "ostrel-gateway-proto",
     "ostrel-proto",
     "ostrel-registry",
+    "ostrel-values",
 ];
 
 /// The crates the binary does not link: the HTTP edge the node does not serve yet, the client SDK, the benchmark harness and the

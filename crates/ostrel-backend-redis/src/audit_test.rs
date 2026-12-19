@@ -4,7 +4,7 @@ use std::time::Duration;
 use super::*;
 use crate::error::RedisBackendError;
 use ostrel_backend::types::{AuditEvent, AuditFilter, Cursor, Page};
-use ostrel_gateway_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 const RETENTION: Duration = Duration::from_secs(3_600);
 

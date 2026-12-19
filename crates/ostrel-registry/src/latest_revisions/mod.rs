@@ -372,7 +372,7 @@ fn log_invalid_ops(revision: &LoadedRevision) {
 mod mod_test;
 
 /// Waits until `clock` reads `instant`; never ends for no instant, which is one past the largest time there is.
-async fn until(clock: &dyn Clock, instant: Option<ostrel_gateway_proto::identifiers::Ts>) {
+async fn until(clock: &dyn Clock, instant: Option<ostrel_values::Ts>) {
     match instant {
         Some(instant) => clock.sleep_until(instant).await,
         None => future::pending().await,
