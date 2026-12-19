@@ -187,6 +187,7 @@ sdk-versions:
 # no network.
 release-scripts:
     scripts/release/publish-test.sh
+    scripts/release/check-published-test.sh
     python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
 
 # The dry run of the publications that need no Docker, into target/release-dry-run: each package is built as its
