@@ -135,7 +135,6 @@ async fn finish_ends_the_stream_with_the_status_and_message_in_trailers() {
 
     exchange
         .finish(&GrpcStatus::new(14, "the node is going"))
-        .await
         .unwrap();
 
     within("the head", stream.head()).await.unwrap();
@@ -164,7 +163,6 @@ async fn finish_before_any_message_is_one_trailers_only_response() {
 
     exchange
         .finish(&GrpcStatus::new(5, "no such call"))
-        .await
         .unwrap();
 
     let head = within("the head", stream.head()).await.unwrap();
@@ -302,9 +300,9 @@ async fn a_node_that_refuses_connections_counts_them_and_serves_none() {
     let node = Node::start().await.unwrap();
     node.connections(ConnectionMode::Refuse);
 
-    let attempt = RawClient::connect(&node.grpc_address()).await;
-    assert!(attempt.is_err());
+    let client = RawClient::connect(&node.grpc_address()).await.unwrap();
     within("the refusal", node.until(|counters| counters.refused == 1)).await;
+    assert!(within("the connection", client.closed()).await.is_err());
     assert_eq!(
         node.counters(),
         Counters {
@@ -366,14 +364,10 @@ async fn a_token_request_is_read_as_its_form_and_answered_with_the_status_and_bo
         serde_json::from_slice::<serde_json::Value>(&request).unwrap(),
         serde_json::json!({"form": {"grant_type": "client_credentials", "scope": "a b c"}})
     );
-    assert_eq!(
-        within("the end", exchange.next()).await,
-        Incoming::HalfClose
-    );
+    assert_eq!(exchange.unread(), Vec::new());
 
     exchange
         .reply_http(200, r#"{"access_token":"t","expires_in":300}"#)
-        .await
         .unwrap();
 
     let mut answer = Vec::new();
@@ -434,7 +428,11 @@ async fn what_nobody_accepted_or_read_is_what_the_node_reports_as_unconsumed() {
     );
     let mut stray = client.open(Rpc::GetCall, &[]).await.unwrap();
     stray.send_message(b"stray", true).unwrap();
-    within("the stray to arrive", node.until(|counters| counters.exchanges == 2)).await;
+    within(
+        "the stray to arrive",
+        node.until(|counters| counters.exchanges == 2),
+    )
+    .await;
     within("the unread to arrive", exchange.until_unread(1)).await;
 
     assert_eq!(

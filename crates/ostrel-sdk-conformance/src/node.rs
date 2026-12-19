@@ -2,12 +2,24 @@
 //! scenario says instead of what a node would. It decides nothing: every frame it writes is one a scenario
 //! wrote, and every frame a client wrote is kept, in order, until a scenario reads it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::future::{Future, poll_fn};
 use std::io;
-use std::sync::Arc;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
+use h2::server::{self, SendResponse};
+use h2::{Reason, RecvStream, SendStream};
+use http::{HeaderMap, HeaderValue, Request, Response};
+use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::task::AbortHandle;
 
+use crate::grpc::{self, Decoder};
 use crate::rpc::Rpc;
 use crate::scenario::ConnectionMode;
 
@@ -16,7 +28,9 @@ use crate::scenario::ConnectionMode;
 pub enum NodeError {
     #[error("the node has seen no connection {0}")]
     UnknownConnection(u64),
-    #[error("the exchange is over: {0}")]
+    #[error("the connection {0} is closed already")]
+    ConnectionClosed(u64),
+    #[error("the exchange cannot be answered so: {0}")]
     Over(String),
 }
 
@@ -25,7 +39,7 @@ pub enum NodeError {
 pub enum Incoming {
     Message(Bytes),
     HalfClose,
-    Reset(Option<h2::Reason>),
+    Reset(Option<Reason>),
     Violation(String),
 }
 
@@ -43,13 +57,28 @@ impl GrpcStatus {
             message: message.to_owned(),
         }
     }
+
+    fn headers(&self) -> Result<HeaderMap, NodeError> {
+        let mut headers = HeaderMap::new();
+        headers.insert("grpc-status", HeaderValue::from(self.code));
+        if !self.message.is_empty() {
+            let encoded = utf8_percent_encode(&self.message, GRPC_MESSAGE).to_string();
+            headers.insert(
+                "grpc-message",
+                HeaderValue::from_str(&encoded).map_err(over)?,
+            );
+        }
+        Ok(headers)
+    }
 }
+
+const GRPC_MESSAGE: &AsciiSet = &CONTROLS.add(b'%');
 
 /// How the node closes a connection with a `GOAWAY`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GoAway {
     Graceful,
-    Abrupt(h2::Reason),
+    Abrupt(Reason),
 }
 
 /// What the node counts, which a scenario waits on.
@@ -61,14 +90,59 @@ pub struct Counters {
     pub exchanges: u64,
 }
 
+#[derive(Debug)]
+struct HttpReply {
+    status: u16,
+    body: String,
+}
+
+enum Outbound {
+    H2 {
+        respond: Option<SendResponse<Bytes>>,
+        stream: Option<SendStream<Bytes>>,
+    },
+    Http(Option<oneshot::Sender<HttpReply>>),
+}
+
+fn over(error: impl std::fmt::Display) -> NodeError {
+    NodeError::Over(error.to_string())
+}
+
 /// One rpc a client opened.
 pub struct Exchange {
     rpc: Rpc,
     connection: u64,
     headers: BTreeMap<String, String>,
+    inbox: Mutex<VecDeque<Incoming>>,
+    arrived: Notify,
+    outbound: Mutex<Outbound>,
+    outbound_changed: Notify,
+    finished: Mutex<bool>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Exchange {
+    fn new(
+        rpc: Rpc,
+        connection: u64,
+        headers: BTreeMap<String, String>,
+        outbound: Outbound,
+    ) -> Self {
+        Self {
+            rpc,
+            connection,
+            headers,
+            inbox: Mutex::new(VecDeque::new()),
+            arrived: Notify::new(),
+            outbound: Mutex::new(outbound),
+            outbound_changed: Notify::new(),
+            finished: Mutex::new(false),
+        }
+    }
+
     pub fn rpc(&self) -> Rpc {
         self.rpc
     }
@@ -81,90 +155,624 @@ impl Exchange {
         self.headers.get(name).map(String::as_str)
     }
 
-    pub async fn next(&self) -> Incoming {
-        Incoming::Violation(String::new())
+    pub fn headers(&self) -> &BTreeMap<String, String> {
+        &self.headers
     }
 
+    /// What the client sent that nobody read yet.
     pub fn unread(&self) -> Vec<Incoming> {
-        Vec::new()
+        locked(&self.inbox).iter().cloned().collect()
     }
 
+    fn push(&self, incoming: Incoming) {
+        if matches!(incoming, Incoming::Reset(_)) && *locked(&self.finished) {
+            return;
+        }
+        locked(&self.inbox).push_back(incoming);
+        self.arrived.notify_waiters();
+    }
+
+    /// The next thing the client sent, waiting for it.
+    pub async fn next(&self) -> Incoming {
+        loop {
+            let arrived = self.arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if let Some(incoming) = locked(&self.inbox).pop_front() {
+                return incoming;
+            }
+            arrived.await;
+        }
+    }
+
+    /// Completes once at least `count` things the client sent wait to be read.
     pub async fn until_unread(&self, count: usize) {
-        let _ = count;
+        loop {
+            let arrived = self.arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if locked(&self.inbox).len() >= count {
+                return;
+            }
+            arrived.await;
+        }
     }
 
+    /// Writes one message of the answer, with the head before the first.
     pub async fn send(&self, message: &[u8]) -> Result<(), NodeError> {
-        let _ = message;
-        Err(NodeError::Over(String::new()))
+        self.ensure_head()?;
+        let mut remaining = grpc::frame(message);
+        while !remaining.is_empty() {
+            let granted = poll_fn(|cx| self.poll_capacity(cx, remaining.len())).await?;
+            let chunk = remaining.split_to(granted.min(remaining.len()));
+            self.with_stream(|stream| stream.send_data(chunk, false).map_err(over))?;
+        }
+        Ok(())
     }
 
-    pub async fn finish(&self, status: &GrpcStatus) -> Result<(), NodeError> {
-        let _ = status;
-        Err(NodeError::Over(String::new()))
+    /// Ends the answer with `status`: trailers after the messages, or the whole answer in one head when nothing
+    /// was written.
+    pub fn finish(&self, status: &GrpcStatus) -> Result<(), NodeError> {
+        let trailers = status.headers()?;
+        let mut outbound = locked(&self.outbound);
+        let Outbound::H2 { respond, stream } = &mut *outbound else {
+            return Err(over("a token request is answered with an http status"));
+        };
+        if let Some(stream) = stream {
+            stream.send_trailers(trailers).map_err(over)?;
+        } else if let Some(mut respond) = respond.take() {
+            let mut head = Response::builder()
+                .status(200)
+                .header("content-type", "application/grpc")
+                .body(())
+                .map_err(over)?;
+            head.headers_mut().extend(trailers);
+            respond.send_response(head, true).map_err(over)?;
+        } else {
+            return Err(over("the exchange was reset"));
+        }
+        drop(outbound);
+        *locked(&self.finished) = true;
+        Ok(())
     }
 
-    pub fn reset(&self, reason: h2::Reason) {
-        let _ = reason;
+    /// Resets the stream with `reason`.
+    pub fn reset(&self, reason: Reason) {
+        if let Outbound::H2 { respond, stream } = &mut *locked(&self.outbound) {
+            if let Some(stream) = stream {
+                stream.send_reset(reason);
+            } else if let Some(respond) = respond {
+                respond.send_reset(reason);
+            }
+        }
+        *locked(&self.finished) = true;
     }
 
-    pub async fn reply_http(&self, status: u16, body: &str) -> Result<(), NodeError> {
-        let _ = (status, body);
-        Err(NodeError::Over(String::new()))
+    /// Answers a token request.
+    pub fn reply_http(&self, status: u16, body: &str) -> Result<(), NodeError> {
+        let Outbound::Http(reply) = &mut *locked(&self.outbound) else {
+            return Err(over("a gateway rpc is answered with messages"));
+        };
+        let reply = reply
+            .take()
+            .ok_or_else(|| over("the request was answered already"))?;
+        reply
+            .send(HttpReply {
+                status,
+                body: body.to_owned(),
+            })
+            .map_err(|_unread| over("the client went away"))
+    }
+
+    fn ensure_head(&self) -> Result<(), NodeError> {
+        let mut outbound = locked(&self.outbound);
+        let Outbound::H2 { respond, stream } = &mut *outbound else {
+            return Err(over("a token request is answered with an http status"));
+        };
+        if stream.is_some() {
+            return Ok(());
+        }
+        let mut respond = respond
+            .take()
+            .ok_or_else(|| over("the exchange was reset"))?;
+        let head = Response::builder()
+            .status(200)
+            .header("content-type", "application/grpc")
+            .body(())
+            .map_err(over)?;
+        *stream = Some(respond.send_response(head, false).map_err(over)?);
+        drop(outbound);
+        self.outbound_changed.notify_one();
+        Ok(())
+    }
+
+    fn with_stream<T>(
+        &self,
+        act: impl FnOnce(&mut SendStream<Bytes>) -> Result<T, NodeError>,
+    ) -> Result<T, NodeError> {
+        match &mut *locked(&self.outbound) {
+            Outbound::H2 {
+                stream: Some(stream),
+                ..
+            } => act(stream),
+            Outbound::H2 { stream: None, .. } | Outbound::Http(_) => Err(over("no answer is open")),
+        }
+    }
+
+    fn poll_capacity(&self, cx: &mut Context<'_>, wanted: usize) -> Poll<Result<usize, NodeError>> {
+        let mut outbound = locked(&self.outbound);
+        let Outbound::H2 {
+            stream: Some(stream),
+            ..
+        } = &mut *outbound
+        else {
+            return Poll::Ready(Err(over("no answer is open")));
+        };
+        stream.reserve_capacity(wanted);
+        if stream.capacity() > 0 {
+            return Poll::Ready(Ok(stream.capacity()));
+        }
+        match stream.poll_capacity(cx) {
+            Poll::Ready(Some(Ok(granted))) => Poll::Ready(Ok(granted)),
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Err(over(error))),
+            Poll::Ready(None) => Poll::Ready(Err(over("the stream is closed"))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_reset(&self, cx: &mut Context<'_>) -> Poll<Result<Reason, h2::Error>> {
+        match &mut *locked(&self.outbound) {
+            Outbound::H2 {
+                stream: Some(stream),
+                ..
+            } => stream.poll_reset(cx),
+            Outbound::H2 {
+                respond: Some(respond),
+                ..
+            } => respond.poll_reset(cx),
+            Outbound::H2 { .. } | Outbound::Http(_) => Poll::Pending,
+        }
+    }
+}
+
+enum Control {
+    GoAway(GoAway),
+    HangUp,
+}
+
+struct State {
+    mode: ConnectionMode,
+    counters: Counters,
+    next_connection: u64,
+    next_token_connection: u64,
+    control: HashMap<u64, mpsc::UnboundedSender<Control>>,
+    pending: BTreeMap<Rpc, VecDeque<Arc<Exchange>>>,
+    strays: Vec<String>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Notify,
+    tasks: Mutex<Vec<AbortHandle>>,
+}
+
+impl Shared {
+    fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let changed = change(&mut locked(&self.state));
+        self.changed.notify_waiters();
+        changed
+    }
+
+    async fn wait<T>(&self, mut take: impl FnMut(&mut State) -> Option<T>) -> T {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if let Some(found) = take(&mut locked(&self.state)) {
+                return found;
+            }
+            changed.await;
+        }
+    }
+
+    fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+        locked(&self.tasks).push(tokio::spawn(work).abort_handle());
+    }
+
+    fn register(&self, exchange: &Arc<Exchange>) {
+        self.update(|state| {
+            state.counters.exchanges += 1;
+            state
+                .pending
+                .entry(exchange.rpc)
+                .or_default()
+                .push_back(Arc::clone(exchange));
+        });
     }
 }
 
 /// The scripted node.
-pub struct Node;
+pub struct Node {
+    shared: Arc<Shared>,
+    grpc: SocketAddr,
+    token: SocketAddr,
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        for task in locked(&self.shared.tasks).drain(..) {
+            task.abort();
+        }
+    }
+}
 
 impl Node {
+    /// Starts a node on two ports of its own, one for the gateway and one for the token endpoint.
     pub async fn start() -> io::Result<Self> {
-        Err(io::Error::other("not implemented"))
+        let grpc = TcpListener::bind("127.0.0.1:0").await?;
+        let token = TcpListener::bind("127.0.0.1:0").await?;
+        let node = Self {
+            grpc: grpc.local_addr()?,
+            token: token.local_addr()?,
+            shared: Arc::new(Shared {
+                state: Mutex::new(State {
+                    mode: ConnectionMode::Accept,
+                    counters: Counters {
+                        connections: 0,
+                        refused: 0,
+                        live: 0,
+                        exchanges: 0,
+                    },
+                    next_connection: 0,
+                    next_token_connection: 0,
+                    control: HashMap::new(),
+                    pending: BTreeMap::new(),
+                    strays: Vec::new(),
+                }),
+                changed: Notify::new(),
+                tasks: Mutex::new(Vec::new()),
+            }),
+        };
+        node.shared
+            .spawn(accepting_gateway(Arc::clone(&node.shared), grpc));
+        node.shared
+            .spawn(accepting_tokens(Arc::clone(&node.shared), token));
+        Ok(node)
     }
 
+    /// `host:port` of the gateway.
     pub fn grpc_address(&self) -> String {
-        String::new()
+        self.grpc.to_string()
     }
 
+    /// `host:port` of the token endpoint.
     pub fn token_address(&self) -> String {
-        String::new()
+        self.token.to_string()
     }
 
+    /// The next rpc of the kind a scenario did not accept yet, waiting for it.
     pub async fn accept(&self, rpc: Rpc) -> Arc<Exchange> {
-        let _ = rpc;
-        std::future::pending().await
+        self.shared
+            .wait(|state| state.pending.get_mut(&rpc).and_then(VecDeque::pop_front))
+            .await
     }
 
+    /// Whether the node takes the connections it is offered from now on.
     pub fn connections(&self, mode: ConnectionMode) {
-        let _ = mode;
+        self.shared.update(|state| state.mode = mode);
     }
 
     pub fn counters(&self) -> Counters {
-        Counters {
-            connections: 0,
-            refused: 0,
-            live: 0,
-            exchanges: 0,
+        locked(&self.shared.state).counters
+    }
+
+    /// Completes once `condition` holds of the counters.
+    pub async fn until(&self, condition: impl Fn(&Counters) -> bool) {
+        self.shared
+            .wait(|state| condition(&state.counters).then_some(()))
+            .await;
+    }
+
+    /// Sends a `GOAWAY` on a connection.
+    pub fn go_away(&self, connection: u64, how: GoAway) -> Result<(), NodeError> {
+        self.control(connection, Control::GoAway(how))
+    }
+
+    /// Drops a connection without a word.
+    pub fn hang_up(&self, connection: u64) -> Result<(), NodeError> {
+        self.control(connection, Control::HangUp)
+    }
+
+    fn control(&self, connection: u64, command: Control) -> Result<(), NodeError> {
+        let state = locked(&self.shared.state);
+        let sender = state
+            .control
+            .get(&connection)
+            .ok_or(NodeError::UnknownConnection(connection))?;
+        sender
+            .send(command)
+            .map_err(|_closed| NodeError::ConnectionClosed(connection))
+    }
+
+    /// The exchanges no scenario accepted.
+    pub fn unclaimed(&self) -> Vec<Arc<Exchange>> {
+        locked(&self.shared.state)
+            .pending
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// The paths a client opened that the node does not serve.
+    pub fn strays(&self) -> Vec<String> {
+        locked(&self.shared.state).strays.clone()
+    }
+}
+
+async fn accepting_gateway(shared: Arc<Shared>, listener: TcpListener) {
+    while let Ok((tcp, _peer)) = listener.accept().await {
+        drop(tcp.set_nodelay(true));
+        let admitted = shared.update(|state| match state.mode {
+            ConnectionMode::Refuse => {
+                state.counters.refused += 1;
+                None
+            }
+            ConnectionMode::Accept => {
+                state.next_connection += 1;
+                let id = state.next_connection;
+                state.counters.connections += 1;
+                state.counters.live += 1;
+                let (sender, receiver) = mpsc::unbounded_channel();
+                state.control.insert(id, sender);
+                Some((id, receiver))
+            }
+        });
+        let Some((id, control)) = admitted else {
+            continue;
+        };
+        let served = Arc::clone(&shared);
+        shared.spawn(async move {
+            serving_connection(&served, tcp, id, control).await;
+            served.update(|state| state.counters.live -= 1);
+        });
+    }
+}
+
+async fn serving_connection(
+    shared: &Arc<Shared>,
+    tcp: TcpStream,
+    id: u64,
+    mut control: mpsc::UnboundedReceiver<Control>,
+) {
+    let Ok(mut connection) = server::handshake(tcp).await else {
+        return;
+    };
+    loop {
+        tokio::select! {
+            accepted = connection.accept() => match accepted {
+                Some(Ok((request, respond))) => open_exchange(shared, id, request, respond),
+                Some(Err(_)) | None => return,
+            },
+            command = control.recv() => match command {
+                Some(Control::GoAway(GoAway::Graceful)) => connection.graceful_shutdown(),
+                Some(Control::GoAway(GoAway::Abrupt(reason))) => connection.abrupt_shutdown(reason),
+                Some(Control::HangUp) | None => return,
+            },
         }
     }
+}
 
-    pub async fn until(&self, condition: impl Fn(&Counters) -> bool) {
-        let _ = condition;
-        std::future::pending::<()>().await;
+fn flatten(headers: &HeaderMap) -> BTreeMap<String, String> {
+    let mut flat: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in headers {
+        let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        flat.entry(name.as_str().to_owned())
+            .and_modify(|joined| {
+                joined.push_str(", ");
+                joined.push_str(&text);
+            })
+            .or_insert(text);
     }
+    flat
+}
 
-    pub fn go_away(&self, connection: u64, how: GoAway) -> Result<(), NodeError> {
-        let _ = (connection, how);
-        Err(NodeError::Over(String::new()))
+fn open_exchange(
+    shared: &Arc<Shared>,
+    connection: u64,
+    request: Request<RecvStream>,
+    mut respond: SendResponse<Bytes>,
+) {
+    let (parts, body) = request.into_parts();
+    let path = parts.uri.path().to_owned();
+    let Some(rpc) = Rpc::from_path(&path) else {
+        shared.update(|state| state.strays.push(path));
+        respond.send_reset(Reason::REFUSED_STREAM);
+        return;
+    };
+    let mut headers = flatten(&parts.headers);
+    headers.insert(":path".to_owned(), parts.uri.path().to_owned());
+    headers.insert(":method".to_owned(), parts.method.to_string());
+    if let Some(authority) = parts.uri.authority() {
+        headers.insert(":authority".to_owned(), authority.to_string());
     }
+    let exchange = Arc::new(Exchange::new(
+        rpc,
+        connection,
+        headers,
+        Outbound::H2 {
+            respond: Some(respond),
+            stream: None,
+        },
+    ));
+    shared.register(&exchange);
+    shared.spawn(reading_request(exchange, body));
+}
 
-    pub fn hang_up(&self, connection: u64) -> Result<(), NodeError> {
-        let _ = connection;
-        Err(NodeError::Over(String::new()))
+async fn reading_request(exchange: Arc<Exchange>, mut body: RecvStream) {
+    let mut decoder = Decoder::default();
+    let mut ended = false;
+    let mut watching_reset = true;
+    loop {
+        tokio::select! {
+            biased;
+            reset = poll_fn(|cx| exchange.poll_reset(cx)), if watching_reset => match reset {
+                Ok(reason) => {
+                    exchange.push(Incoming::Reset(Some(reason)));
+                    return;
+                }
+                Err(_) => watching_reset = false,
+            },
+            data = body.data(), if !ended => match data {
+                Some(Ok(chunk)) => {
+                    drop(body.flow_control().release_capacity(chunk.len()));
+                    match decoder.push(&chunk) {
+                        Ok(messages) => messages
+                            .into_iter()
+                            .for_each(|message| exchange.push(Incoming::Message(message))),
+                        Err(error) => {
+                            exchange.push(Incoming::Violation(error.to_string()));
+                            return;
+                        }
+                    }
+                }
+                Some(Err(error)) => {
+                    exchange.push(Incoming::Reset(error.reason()));
+                    return;
+                }
+                None => {
+                    ended = true;
+                    if !decoder.is_between_messages() {
+                        exchange.push(Incoming::Violation(
+                            "the stream ended inside a message".to_owned(),
+                        ));
+                        return;
+                    }
+                    if exchange.rpc.is_streaming() {
+                        exchange.push(Incoming::HalfClose);
+                    }
+                }
+            },
+            () = exchange.outbound_changed.notified() => {}
+        }
     }
+}
 
-    pub fn unclaimed(&self) -> Vec<Arc<Exchange>> {
-        Vec::new()
+async fn accepting_tokens(shared: Arc<Shared>, listener: TcpListener) {
+    while let Ok((tcp, _peer)) = listener.accept().await {
+        let connection = shared.update(|state| {
+            state.next_token_connection += 1;
+            state.next_token_connection
+        });
+        let served = Arc::clone(&shared);
+        shared.spawn(async move { serving_tokens(&served, tcp, connection).await });
     }
+}
+
+struct HttpRequest {
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+async fn serving_tokens(shared: &Arc<Shared>, mut tcp: TcpStream, connection: u64) {
+    let mut buffer = BytesMut::new();
+    while let Some(request) = read_http_request(&mut tcp, &mut buffer).await {
+        let (reply, answer) = oneshot::channel();
+        let exchange = Arc::new(Exchange::new(
+            Rpc::Token,
+            connection,
+            request.headers,
+            Outbound::Http(Some(reply)),
+        ));
+        exchange.push(Incoming::Message(Bytes::from(token_body(
+            exchange.header("content-type"),
+            &request.body,
+        ))));
+        shared.register(&exchange);
+        let Ok(reply) = answer.await else {
+            return;
+        };
+        let reason = http::StatusCode::from_u16(reply.status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+            .unwrap_or("");
+        let response = format!(
+            "HTTP/1.1 {} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: keep-alive\r\n\r\n{}",
+            reply.status,
+            reply.body.len(),
+            reply.body
+        );
+        if tcp.write_all(response.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn read_http_request(tcp: &mut TcpStream, buffer: &mut BytesMut) -> Option<HttpRequest> {
+    loop {
+        if let Some(head_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(buffer.get(..head_end)?).into_owned();
+            let mut lines = head.split("\r\n");
+            let mut request_line = lines.next()?.split_whitespace();
+            let method = request_line.next()?.to_owned();
+            let target = request_line.next()?.to_owned();
+            let mut headers = BTreeMap::new();
+            for line in lines {
+                let (name, value) = line.split_once(':')?;
+                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+            }
+            let length: usize = headers
+                .get("content-length")
+                .and_then(|length| length.parse().ok())
+                .unwrap_or(0);
+            let body_start = head_end + 4;
+            while buffer.len() < body_start + length {
+                if tcp.read_buf(buffer).await.ok()? == 0 {
+                    return None;
+                }
+            }
+            let body = buffer.get(body_start..body_start + length)?.to_vec();
+            drop(buffer.split_to(body_start + length));
+            headers.insert(":method".to_owned(), method);
+            headers.insert(":path".to_owned(), target);
+            return Some(HttpRequest { headers, body });
+        }
+        if tcp.read_buf(buffer).await.ok()? == 0 {
+            return None;
+        }
+    }
+}
+
+fn token_body(content_type: Option<&str>, body: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(body);
+    let read = if content_type.is_some_and(|kind| kind.contains("x-www-form-urlencoded")) {
+        let form: serde_json::Map<String, serde_json::Value> = text
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (
+                    form_decoded(name),
+                    serde_json::Value::String(form_decoded(value)),
+                )
+            })
+            .collect();
+        serde_json::json!({ "form": form })
+    } else if content_type.is_some_and(|kind| kind.contains("application/json")) {
+        serde_json::from_str::<serde_json::Value>(&text).map_or_else(
+            |_| serde_json::json!({ "raw": text }),
+            |json| serde_json::json!({ "json": json }),
+        )
+    } else {
+        serde_json::json!({ "raw": text })
+    };
+    read.to_string().into_bytes()
+}
+
+fn form_decoded(text: &str) -> String {
+    percent_decode_str(&text.replace('+', " "))
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]

@@ -151,7 +151,7 @@ impl RawStream {
             return Err(RawError::Io(io::Error::other("the head was not read")));
         };
         let trailers = body.trailers().await?;
-        Ok(trailers.map(|map| flatten(&map)).unwrap_or_default())
+        Ok(trailers.map_or_else(BTreeMap::new, |map| flatten(&map)))
     }
 }
 
