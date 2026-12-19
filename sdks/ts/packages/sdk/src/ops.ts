@@ -126,7 +126,8 @@ export function unaryHandler<Req extends Message, Res extends Message, E>(
 
 export function requestStreamHandler<Req extends Message, Res extends Message, E>(
   op: Op<Req, Res, E, 'requestStream'>,
-  run: (ctx: Ctx, request: Req, out: Sender<Res>) => Promise<undefined | Declared<E>>,
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- a stub's handler returns `void`, which `undefined` does not accept
+  run: (ctx: Ctx, request: Req, out: Sender<Res>) => Promise<void | Declared<E>>,
 ): HandlerEntry<'requestStream'> {
   return entryOf('requestStream', op, run);
 }
@@ -140,7 +141,8 @@ export function streamRequestHandler<Req extends Message, Res extends Message, E
 
 export function channelHandler<Req extends Message, Res extends Message, E>(
   op: Op<Req, Res, E, 'channel'>,
-  run: (ctx: Ctx, items: Incoming<Req>, out: Sender<Res>) => Promise<undefined | Declared<E>>,
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- a stub's handler returns `void`, which `undefined` does not accept
+  run: (ctx: Ctx, items: Incoming<Req>, out: Sender<Res>) => Promise<void | Declared<E>>,
 ): HandlerEntry<'channel'> {
   return entryOf('channel', op, run);
 }

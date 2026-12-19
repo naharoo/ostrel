@@ -86,7 +86,9 @@ describe('the handlers of a contract', () => {
 });
 
 describe('the handlers of the streaming ops', () => {
-  const run = (): Promise<undefined> => Promise.resolve(undefined);
+  const run = async (): Promise<void> => {
+    // a handler that sends its items and answers nothing
+  };
   const reply = (): Promise<CallStatus> => Promise.resolve(create(CallStatusSchema, {}));
 
   it('are entries that hold their op and what runs', () => {

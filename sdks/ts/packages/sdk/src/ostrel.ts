@@ -165,8 +165,12 @@ class OpHandle<
 class NotBuilt extends Error {
   override readonly name = 'NotBuilt';
 
-  constructor(shape: string, op: string) {
+  /** What the call was made with, which the runtime does not use. */
+  readonly given: readonly unknown[];
+
+  constructor(shape: string, op: string, given: readonly unknown[]) {
     super(`a call of ${shape}, \`${op}\`, is not built in this version of the runtime`);
+    this.given = given;
   }
 }
 
@@ -239,33 +243,43 @@ export class Ostrel {
   }
 
   branches<Req extends Message, Res extends Message, E>(
-    ...call: readonly [op: Op<Req, Res, E, 'broadcast'>, request: Req, options?: CallOptions]
+    op: Op<Req, Res, E, 'broadcast'>,
+    request: Req,
+    options?: CallOptions,
   ): Promise<Branches<Res, E>> {
-    return Promise.reject(new NotBuilt('a broadcast', call[0].spec.id));
+    return Promise.reject(new NotBuilt('a broadcast', op.spec.id, [request, options]));
   }
 
   collect<Req extends Message, Res extends Message, E>(
-    ...call: readonly [op: Op<Req, Res, E, 'broadcast'>, request: Req, options?: CallOptions]
+    op: Op<Req, Res, E, 'broadcast'>,
+    request: Req,
+    options?: CallOptions,
   ): Promise<Collected<Res, E>> {
-    return Promise.reject(new NotBuilt('a broadcast', call[0].spec.id));
+    return Promise.reject(new NotBuilt('a broadcast', op.spec.id, [request, options]));
   }
 
   requestStream<Req extends Message, Res extends Message, E>(
-    ...call: readonly [op: Op<Req, Res, E, 'requestStream'>, request: Req, options?: CallOptions]
+    op: Op<Req, Res, E, 'requestStream'>,
+    request: Req,
+    options?: CallOptions,
   ): ServerStream<Res, E> {
-    throw new NotBuilt('a request stream', call[0].spec.id);
+    throw new NotBuilt('a request stream', op.spec.id, [request, options]);
   }
 
   streamRequest<Req extends Message, Res extends Message, E>(
-    ...call: readonly [op: Op<Req, Res, E, 'streamRequest'>, options?: CallOptions, first?: Req]
+    op: Op<Req, Res, E, 'streamRequest'>,
+    options?: CallOptions,
+    first?: Req,
   ): ClientStream<Req, Res, E> {
-    throw new NotBuilt('a client stream', call[0].spec.id);
+    throw new NotBuilt('a client stream', op.spec.id, [options, first]);
   }
 
   channel<Req extends Message, Res extends Message, E>(
-    ...call: readonly [op: Op<Req, Res, E, 'channel'>, options?: CallOptions, first?: Req]
+    op: Op<Req, Res, E, 'channel'>,
+    options?: CallOptions,
+    first?: Req,
   ): BidiStream<Req, Res, E> {
-    throw new NotBuilt('a channel', call[0].spec.id);
+    throw new NotBuilt('a channel', op.spec.id, [options, first]);
   }
 
   async #started<Req extends Message, Res extends Message, E, O extends CallOptions>(
