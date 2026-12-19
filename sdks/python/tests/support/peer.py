@@ -19,6 +19,7 @@ import h2.errors
 import h2.events
 import h2.exceptions
 import h2.settings
+import hyperframe.frame
 
 from support.aio import bounded
 
@@ -183,11 +184,9 @@ class PeerConnection:
         self._flush()
 
     def goaway(self, last_stream_id: int = 0) -> None:
-        """Sends GOAWAY, which closes nothing by itself."""
-        self._h2.close_connection(
-            error_code=h2.errors.ErrorCodes.NO_ERROR, last_stream_id=last_stream_id
-        )
-        self._flush()
+        """Sends GOAWAY, which closes nothing by itself and leaves the peer free to answer."""
+        frame = hyperframe.frame.GoAwayFrame(0, last_stream_id=last_stream_id, error_code=0)
+        self._writer.write(frame.serialize())
 
     def close(self) -> None:
         """Closes the connection the way a peer that went away does."""
