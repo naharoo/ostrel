@@ -1,0 +1,202 @@
+import { readFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { NodeStartError, OstrelNode, TestkitSeamError } from './node.js';
+import { fakeDirectory, type FakeDirectory } from './testing/fake-node.js';
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await cleanup();
+  }
+});
+
+async function started(fake: FakeDirectory, options: { readyWithinMs?: number } = {}) {
+  const node = await OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel }, ...options });
+  cleanups.push(() => node.stop());
+  return node;
+}
+
+const isRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+describe('a node started from a local binary', () => {
+  it('is the dev node on ports of its own, ready once its control port answers', async () => {
+    const fake = fakeDirectory();
+    const node = await started(fake);
+    expect(node.source).toMatchObject({ kind: 'binary', path: fake.ostrel });
+    expect(node.endpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(node.controlUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(node.endpoint).not.toBe(node.controlUrl);
+    const args = fake.record('args')[0] as string[];
+    expect(args.slice(0, 1)).toEqual(['--config']);
+    expect(args.slice(2)).toEqual(['dev']);
+  });
+
+  it('takes a contract through its control port', async () => {
+    const fake = fakeDirectory();
+    const node = await started(fake);
+    await node.push({ package: 'acme.orders.v1', descriptorSet: Uint8Array.of(1, 2, 3) });
+    expect(fake.record('seen')).toEqual([
+      {
+        push: { package: 'acme.orders.v1', descriptor_set: 'AQID', force: false },
+        authorization: 'Bearer dev',
+      },
+    ]);
+  });
+
+  it('gives a client that is connected as the client it is told to be, with its first token fetched', async () => {
+    const fake = fakeDirectory();
+    const node = await started(fake);
+    const client = await node.client({ clientId: 'billing' });
+    expect(client).toBeDefined();
+    const [seen] = fake.record('seen') as [{ token: string }];
+    expect(new URLSearchParams(seen.token).get('client_id')).toBe('billing');
+  });
+
+  it('gives a client that is the client dev where it is told nothing', async () => {
+    const fake = fakeDirectory();
+    const node = await started(fake);
+    await node.client();
+    const [seen] = fake.record('seen') as [{ token: string }];
+    expect(new URLSearchParams(seen.token).get('client_id')).toBe('dev');
+  });
+
+  it('is gone when it is stopped, and stopping it again is no error', async () => {
+    const fake = fakeDirectory();
+    const node = await started(fake);
+    const processId = Number(readFileSync(`${fake.directory}/pid`, 'utf8'));
+    expect(isRunning(processId)).toBe(true);
+    await node.stop();
+    expect(isRunning(processId)).toBe(false);
+    await node.stop();
+  });
+
+  it('is not started where the binary exits first, and says what it printed', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'exit');
+    await expect(OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel } })).rejects.toThrow(
+      new NodeStartError(
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it exited with code 3 before it answered: boom: the node cannot start`,
+      ),
+    );
+  });
+
+  it('is not started where the binary does not exist', async () => {
+    await expect(
+      OstrelNode.start({ environment: { OSTREL_BIN: '/nonexistent/ostrel' } }),
+    ).rejects.toThrow(
+      /the node could not be started from OSTREL_BIN=\/nonexistent\/ostrel: .*ENOENT/u,
+    );
+  });
+
+  it('is not started where the control port does not answer within the time it is given', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'silent');
+    await expect(
+      OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 }),
+    ).rejects.toThrow(
+      new NodeStartError(
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: its control port did not answer GET /api/v1/contracts with 200 within 400 ms`,
+      ),
+    );
+  });
+
+  it('refuses to be a responder until the runtime has one, and says so', async () => {
+    const fake = fakeDirectory();
+    const node = await started(fake);
+    await expect(node.responder()).rejects.toThrow(
+      new TestkitSeamError('a responder is not wired into this test kit: the runtime has none yet'),
+    );
+  });
+});
+
+describe('a node started from an image', () => {
+  async function published(fake: FakeDirectory): Promise<{ data: number; control: number }> {
+    const servers: Server[] = [];
+    const listening = async (): Promise<number> => {
+      const server = createServer((request, response) => {
+        response.statusCode = request.url === '/api/v1/contracts' ? 200 : 404;
+        response.end('{"items":[]}');
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      servers.push(server);
+      return (server.address() as AddressInfo).port;
+    };
+    const ports = { data: await listening(), control: await listening() };
+    cleanups.push(async () => {
+      for (const server of servers) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+    fake.set('ports', JSON.stringify({ '7700/tcp': ports.data, '7790/tcp': ports.control }));
+    return ports;
+  }
+
+  it('is the container docker was asked to run, found on the ports docker published, and removed when stopped', async () => {
+    const fake = fakeDirectory();
+    const ports = await published(fake);
+    const node = await OstrelNode.start({
+      environment: { OSTREL_IMAGE: 'ostrel:0.1.0' },
+      docker: fake.docker,
+    });
+    expect(node.source).toMatchObject({ kind: 'image', reference: 'ostrel:0.1.0' });
+    expect(node.endpoint).toBe(`http://127.0.0.1:${String(ports.data)}`);
+    expect(node.controlUrl).toBe(`http://127.0.0.1:${String(ports.control)}`);
+    await node.stop();
+    await node.stop();
+    const calls = fake.record('docker-calls') as string[][];
+    const name = calls[0]?.[4] ?? '';
+    expect(name).toMatch(/^ostrel-testkit-[0-9a-f]{12}$/u);
+    expect(calls).toEqual([
+      expect.arrayContaining(['run', '--detach', 'ostrel:0.1.0', 'dev']),
+      ['port', name, '7700/tcp'],
+      ['port', name, '7790/tcp'],
+      ['rm', '--force', name],
+    ]);
+  });
+
+  it('is not started where docker cannot run the image, and says what docker said', async () => {
+    const fake = fakeDirectory();
+    fake.set('run-fails', '');
+    await expect(
+      OstrelNode.start({ environment: { OSTREL_IMAGE: 'nope:1' }, docker: fake.docker }),
+    ).rejects.toThrow(
+      /the node could not be started from OSTREL_IMAGE=nope:1: .*pull access denied/u,
+    );
+  });
+
+  it('is not started where docker is not there', async () => {
+    await expect(
+      OstrelNode.start({
+        environment: { OSTREL_IMAGE: 'nope:1' },
+        docker: '/nonexistent/docker',
+      }),
+    ).rejects.toThrow(/the node could not be started from OSTREL_IMAGE=nope:1: .*ENOENT/u);
+  });
+
+  it('is removed again where its ports never answer', async () => {
+    const fake = fakeDirectory();
+    fake.set('ports', JSON.stringify({ '7700/tcp': 1, '7790/tcp': 1 }));
+    await expect(
+      OstrelNode.start({
+        environment: { OSTREL_IMAGE: 'ostrel:0.1.0' },
+        docker: fake.docker,
+        readyWithinMs: 300,
+      }),
+    ).rejects.toThrow(
+      /its control port did not answer GET \/api\/v1\/contracts with 200 within 300 ms/u,
+    );
+    const calls = fake.record('docker-calls') as string[][];
+    expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[4]]);
+  });
+});
