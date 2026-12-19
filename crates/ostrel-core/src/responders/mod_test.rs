@@ -6525,3 +6525,30 @@ async fn a_result_the_backend_could_not_record_leaves_its_attempt_running_in_the
         "a result to be sent again is still the Session's attempt"
     );
 }
+
+#[tokio::test]
+async fn a_claim_answered_after_its_registration_was_given_up_and_taken_again_delivers_nothing_the_new_one_has_no_credit_for()
+ {
+    let (fixture, mut held, reg_id) = registered_behind(0, 2).await;
+    let begun = with_sessions!(&fixture, |sessions| {
+        sessions
+            .begin_claim(&fixture.instance, &mut held, &reg_id)
+            .expect("the Session holds the registration")
+            .expect("the registration has credits to claim with")
+    });
+    held.release(&reg_id).expect("the Session holds it");
+    held.hold(
+        reg_id,
+        Capacity::new(2, &CapsConfig::default()).expect("within the cap"),
+    );
+    let answered = with_sessions!(&fixture, |sessions| { sessions.ask_claim(&begun).await });
+
+    let invocations = ResponderSessions::finish_claim(&mut held, &begun, answered)
+        .expect("the registration is held again");
+
+    assert!(
+        invocations.is_empty(),
+        "the responder granted the new registration nothing: {invocations:?}"
+    );
+    assert_eq!(held.unanswered_claims(), Vec::<RegId>::new());
+}
