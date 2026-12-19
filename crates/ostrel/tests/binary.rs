@@ -325,6 +325,74 @@ fn a_dev_node_prints_its_banner_first_and_drains_on_sigterm_and_exits_zero() -> 
     Ok(())
 }
 
+/// What a dev node started with `flags` wrote on stderr before it drained on `SIGTERM`.
+fn banner_of_dev_node_started_with(name: &str, flags: &[&str]) -> Result<String, Box<dyn Error>> {
+    let path = config_file(name, &dev_yaml())?;
+    let mut node = RunningNode(
+        Command::new(OSTREL)
+            .args(["--config", &path.display().to_string(), "dev"])
+            .args(flags)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?,
+    );
+    let logged = logged_lines(node.0.stdout.take().ok_or("the node's stdout was piped")?);
+    let ready = ops_port_when_ready(&logged).is_some();
+    let signalled = Command::new("kill")
+        .args(["-TERM", &node.0.id().to_string()])
+        .status()?;
+    let exit = exit_within(&mut node.0, Duration::from_secs(60))?;
+    assert!(ready, "the node never became ready");
+    assert!(signalled.success(), "the node was sent SIGTERM");
+    assert_eq!(exit.map(|status| status.code()), Some(Some(0)));
+    let mut stderr = String::new();
+    node.0
+        .stderr
+        .take()
+        .ok_or("the node's stderr was piped")?
+        .read_to_string(&mut stderr)?;
+    Ok(stderr)
+}
+
+#[test]
+fn a_dev_node_started_with_the_data_bind_flag_says_on_stderr_that_the_data_port_is_open() -> Ok {
+    let stderr =
+        banner_of_dev_node_started_with("binary-dev-data-bind", &["--data-bind", "0.0.0.0:0"])?;
+
+    assert!(
+        stderr.contains(
+            "THE DATA PORT IS OPEN TO THE NETWORK: `--data-bind` put the gRPC Listener `internal` on\n  0.0.0.0:0,"
+        ),
+        "the banner names the flag, the Listener and the address: {stderr}"
+    );
+    assert!(
+        !stderr.contains("THE CONTROL PORT IS OPEN"),
+        "the control port was not asked for: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_dev_node_started_with_the_control_bind_flag_says_on_stderr_that_the_control_port_is_open() -> Ok
+{
+    let stderr = banner_of_dev_node_started_with(
+        "binary-dev-control-bind",
+        &["--control-bind", "0.0.0.0:0"],
+    )?;
+
+    assert!(
+        stderr.contains(
+            "THE CONTROL PORT IS OPEN TO THE NETWORK: `--control-bind` put it on\n  0.0.0.0:0,"
+        ),
+        "the banner names the flag and the address: {stderr}"
+    );
+    assert!(
+        !stderr.contains("THE DATA PORT IS OPEN"),
+        "the data port was not asked for: {stderr}"
+    );
+    Ok(())
+}
+
 /// The ports a node logged that it bound by the time it said it is ready, which it says within a minute.
 struct BoundPorts {
     ops: u16,
