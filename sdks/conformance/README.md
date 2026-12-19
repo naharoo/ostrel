@@ -222,6 +222,8 @@ Every port passes all of them. `name`: what it pins.
 - `a_declared_error_is_reported_as_an_app_error_with_its_retryable_flag`: a handler that answers with a declared error has it written as an AppError with its type, payload and retryable flag
 - `a_drained_the_responder_never_asked_for_is_a_violation`: Drained on a Session that was not asked to drain ends the responder
 - `a_goaway_makes_the_responder_reconnect_after_the_wait_it_names_and_resume`: after GoAway{reconnect_after: 2s} the responder opens no Session until the clock reaches that wait, then resumes the Session it had
+- `a_node_that_says_nothing_for_the_lease_ttl_is_left_and_the_session_resumed`: a node that sends no frame for the lease ttl is left: the heartbeats go on until then, and the session is opened again with a resume
+- `an_invocation_with_no_time_left_is_never_stopped_by_a_deadline`: an invocation that names no time left starts no deadline timer, and its handler runs on however far the clock goes until it answers
 - `a_half_close_that_is_not_one_past_the_last_item_is_refused_to_the_handler`: a half-close whose sequence is not the one after the last item the node sent stops the handler's reading with an error
 - `a_handler_sees_the_call_the_node_describes_and_a_64_bit_attribute_exactly`: the context of a handler carries the call id, key, types, declared errors, tenant, identities with typed attributes, metadata, forwarded token and the trace of the invocation
 - `a_handler_that_outlives_the_drain_timeout_is_failed_drain_timeout`: after the drain timeout the running handler is stopped and its attempt reported RESPONDER_FAILED/DRAIN_TIMEOUT, then the registration is given up
