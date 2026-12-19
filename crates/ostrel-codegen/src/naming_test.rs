@@ -109,7 +109,7 @@ fn two_declared_errors_that_become_one_variant_are_refused() {
         message("acme.orders.v1.Failed"),
     ];
 
-    let error = check_variants(Language::Java, &op("acme.orders.v1.Orders/Create"), &declared, |m| {
+    let error = check_variants(&op("acme.orders.v1.Orders/Create"), &declared, |m| {
         m.nesting().last().cloned().unwrap_or_default()
     })
     .expect_err("the variants clash");
@@ -125,7 +125,7 @@ fn declared_errors_with_distinct_variants_are_accepted() {
     let declared = [message("acme.orders.v1.A"), message("acme.orders.v1.B")];
 
     assert_eq!(
-        check_variants(Language::Java, &op("acme.orders.v1.Orders/Create"), &declared, |m| {
+        check_variants(&op("acme.orders.v1.Orders/Create"), &declared, |m| {
             m.nesting().last().cloned().unwrap_or_default()
         }),
         Ok(())

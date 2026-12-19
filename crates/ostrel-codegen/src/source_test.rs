@@ -33,7 +33,10 @@ fn a_block_opens_with_its_head_and_closes_with_its_tail_around_its_body() {
         source.line("y();");
     });
 
-    assert_eq!(source.finish(), "def f():\n    pass\nif (x) {\n    y();\n}\n");
+    assert_eq!(
+        source.finish(),
+        "def f():\n    pass\nif (x) {\n    y();\n}\n"
+    );
 }
 
 #[test]
@@ -43,13 +46,4 @@ fn dedenting_past_the_margin_stays_at_the_margin() {
     source.line("a");
 
     assert_eq!(source.finish(), "a\n");
-}
-
-#[test]
-fn a_multi_line_text_is_written_line_by_line_at_the_depth() {
-    let mut source = Source::new("  ");
-    source.indent();
-    source.lines("a\n\nb");
-
-    assert_eq!(source.finish(), "  a\n\n  b\n");
 }

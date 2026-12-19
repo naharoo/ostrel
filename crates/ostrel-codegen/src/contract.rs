@@ -28,7 +28,20 @@ use crate::request::Request;
 pub struct Contract {
     package: ContractPackage,
     services: Vec<Service>,
+    sources: Vec<SourceFile>,
     descriptor_set: CanonicalDescriptorSet,
+}
+
+/// A `.proto` file of the contract's package, with what the generators of the message types read from it
+/// to place those types: where a stub finds the messages its ops name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    name: String,
+    java_package: Option<String>,
+    java_outer_classname: Option<String>,
+    java_multiple_files: bool,
+    top_level_names: Vec<String>,
+    type_count: usize,
 }
 
 /// One protobuf `service` of a contract.
@@ -55,6 +68,18 @@ pub struct Op {
     pattern: ExchangePattern,
 }
 
+/// The five shapes a stub gives an op: how its caller starts it and how its responder serves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// One request, one response.
+    Unary,
+    /// One request dispatched to every group, a response from each.
+    Broadcast,
+    RequestStream,
+    StreamRequest,
+    Channel,
+}
+
 /// Whether an op that reads its key from the call's header requires one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeaderKey {
@@ -68,6 +93,7 @@ enum HeaderKey {
 pub struct MessageType {
     full_name: String,
     nesting: Vec<String>,
+    source: SourceFile,
 }
 
 /// The idempotency key field of an op: the singular message fields that lead to the key, and the key.
@@ -204,6 +230,7 @@ impl Contract {
             return Err(ContractError::NoOps { package });
         }
         Ok(Self {
+            sources: sources_of(&pool, &package),
             package,
             services: services
                 .into_iter()
@@ -224,6 +251,56 @@ impl Contract {
 
     pub fn descriptor_set(&self) -> &CanonicalDescriptorSet {
         &self.descriptor_set
+    }
+
+    /// Every file of the contract's package the request carries, whether or not it is generated: a message
+    /// an op names may be declared in any of them.
+    pub fn sources(&self) -> &[SourceFile] {
+        &self.sources
+    }
+}
+
+impl SourceFile {
+    /// The path of the file as the request names it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The `java_package` option, which is none where the file sets none or sets it empty.
+    pub fn java_package(&self) -> Option<&str> {
+        self.java_package.as_deref()
+    }
+
+    pub fn java_outer_classname(&self) -> Option<&str> {
+        self.java_outer_classname.as_deref()
+    }
+
+    pub fn java_multiple_files(&self) -> bool {
+        self.java_multiple_files
+    }
+
+    /// The names of the file's messages, enums and services, in that order.
+    pub fn top_level_names(&self) -> &[String] {
+        &self.top_level_names
+    }
+
+    #[cfg(test)]
+    fn bare(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            java_package: None,
+            java_outer_classname: None,
+            java_multiple_files: false,
+            top_level_names: Vec::new(),
+            type_count: 0,
+        }
+    }
+
+    /// The names of the file's messages then its enums: the types protoc writes a class for.
+    pub fn top_level_types(&self) -> &[String] {
+        self.top_level_names
+            .get(..self.type_count)
+            .unwrap_or_default()
     }
 }
 
@@ -291,6 +368,19 @@ impl Op {
         self.pattern
     }
 
+    /// The shape the stub of the op takes.
+    pub fn shape(&self) -> Shape {
+        match self.exchange_pattern() {
+            ExchangePattern::RequestResponse | ExchangePattern::Unspecified if self.broadcast => {
+                Shape::Broadcast
+            }
+            ExchangePattern::RequestResponse | ExchangePattern::Unspecified => Shape::Unary,
+            ExchangePattern::RequestStream => Shape::RequestStream,
+            ExchangePattern::StreamRequest => Shape::StreamRequest,
+            ExchangePattern::Channel => Shape::Channel,
+        }
+    }
+
     /// Whether the op is one of the three streaming patterns.
     pub fn is_streaming(&self) -> bool {
         !matches!(self.exchange_pattern(), ExchangePattern::RequestResponse)
@@ -317,15 +407,38 @@ impl MessageType {
         &self.nesting
     }
 
+    /// The name of the `.proto` file that declares the type.
+    pub fn file(&self) -> &str {
+        self.source.name()
+    }
+
+    /// The file that declares the type, with the options its message generators read.
+    pub fn source(&self) -> &SourceFile {
+        &self.source
+    }
+
     /// The type as the stub of `package` names it, or nothing when it belongs to another package.
     fn of(message: &MessageDescriptor, package: &ContractPackage) -> Option<Self> {
-        let relative = message
-            .full_name()
-            .strip_prefix(package.as_str())?
-            .strip_prefix('.')?;
+        Self::in_file(
+            message.full_name(),
+            package.as_str(),
+            source_file_of(&message.parent_file()),
+        )
+    }
+
+    /// A type of `package` declared in a file that sets no option, for the tests of what names a type.
+    #[cfg(test)]
+    pub(crate) fn named(full_name: &str, package: &str, file: &str) -> Self {
+        Self::in_file(full_name, package, SourceFile::bare(file))
+            .unwrap_or_else(|| panic!("`{full_name}` is no type of the package `{package}`"))
+    }
+
+    fn in_file(full_name: &str, package: &str, source: SourceFile) -> Option<Self> {
+        let relative = full_name.strip_prefix(package)?.strip_prefix('.')?;
         Some(Self {
-            full_name: message.full_name().to_owned(),
+            full_name: full_name.to_owned(),
             nesting: relative.split('.').map(str::to_owned).collect(),
+            source,
         })
     }
 }
@@ -372,6 +485,46 @@ impl KeyFieldLeaf {
             (self.kind, self.explicit_presence),
             (ScalarKind::Integer, false)
         )
+    }
+}
+
+/// The files of the pool that declare `package`, by name, so that no answer depends on the order the
+/// request lists its descriptors in.
+fn sources_of(pool: &DescriptorPool, package: &ContractPackage) -> Vec<SourceFile> {
+    let mut sources: Vec<SourceFile> = pool
+        .files()
+        .filter(|file| file.package_name() == package.as_str())
+        .map(|file| source_file_of(&file))
+        .collect();
+    sources.sort_by(|left, right| left.name.cmp(&right.name));
+    sources
+}
+
+fn source_file_of(file: &FileDescriptor) -> SourceFile {
+    let proto = file.file_descriptor_proto();
+    let options = proto.options.clone().unwrap_or_default();
+    let types: Vec<String> = proto
+        .message_type
+        .iter()
+        .filter_map(|message| message.name.clone())
+        .chain(proto.enum_type.iter().filter_map(|item| item.name.clone()))
+        .collect();
+    let type_count = types.len();
+    SourceFile {
+        name: file.name().to_owned(),
+        java_package: options.java_package.filter(|package| !package.is_empty()),
+        java_outer_classname: options.java_outer_classname.filter(|name| !name.is_empty()),
+        java_multiple_files: options.java_multiple_files.unwrap_or(false),
+        top_level_names: types
+            .into_iter()
+            .chain(
+                proto
+                    .service
+                    .iter()
+                    .filter_map(|service| service.name.clone()),
+            )
+            .collect(),
+        type_count,
     }
 }
 

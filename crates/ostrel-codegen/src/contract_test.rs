@@ -1324,7 +1324,9 @@ fn a_source_file_without_java_options_has_none() {
 
 #[test]
 fn an_empty_java_package_option_is_no_package() {
-    let contract = contract_of("option java_package = \"\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }");
+    let contract = contract_of(
+        "option java_package = \"\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }",
+    );
 
     assert_eq!(contract.sources()[0].java_package(), None);
 }
@@ -1334,7 +1336,9 @@ fn only_the_files_of_the_contract_package_are_its_sources() {
     let request = request_of(
         &[(
             ORDERS_FILE,
-            &format!("{ORDERS_HEADER}message M {{}}\nservice Orders {{ rpc Create(M) returns (M); }}"),
+            &format!(
+                "{ORDERS_HEADER}message M {{}}\nservice Orders {{ rpc Create(M) returns (M); }}"
+            ),
         )],
         PARAMETER,
     );
@@ -1343,4 +1347,32 @@ fn only_the_files_of_the_contract_package_are_its_sources() {
 
     let names: Vec<&str> = contract.sources().iter().map(SourceFile::name).collect();
     assert_eq!(names, [ORDERS_FILE]);
+}
+
+#[test]
+fn every_op_has_the_shape_its_pattern_and_dispatch_give_it() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+  rpc Announce(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+  rpc Watch(M) returns (stream M) { option (ostrel.op) = { retry: {max_attempts: 1} }; }
+  rpc Sync(stream M) returns (M) { option (ostrel.op) = { retry: {max_attempts: 1} }; }
+  rpc Chat(stream M) returns (stream M) { option (ostrel.op) = { retry: {max_attempts: 1} }; }
+}
+",
+    );
+
+    let shapes: Vec<Shape> = contract.services()[0].ops().iter().map(Op::shape).collect();
+    assert_eq!(
+        shapes,
+        [
+            Shape::Unary,
+            Shape::Broadcast,
+            Shape::RequestStream,
+            Shape::StreamRequest,
+            Shape::Channel
+        ]
+    );
 }

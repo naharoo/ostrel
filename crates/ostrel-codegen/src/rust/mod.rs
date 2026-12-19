@@ -13,23 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use crate::contract::{Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service};
 use crate::parameters::{MessagesPath, RustStubParameters};
 
-/// One file of the plugin's response.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GeneratedFile {
-    name: String,
-    content: String,
-}
-
-impl GeneratedFile {
-    /// The path of the file, relative to the output directory `protoc` was given.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn content(&self) -> &str {
-        &self.content
-    }
-}
+pub use crate::generated::GeneratedFile;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RustStubError {
@@ -168,14 +152,11 @@ pub fn generate(
 ) -> Result<Vec<GeneratedFile>, RustStubError> {
     check_names(contract)?;
     Ok(vec![
-        GeneratedFile {
-            name: stub_file(contract),
-            content: stub_source(contract, parameters.messages_path()),
-        },
-        GeneratedFile {
-            name: descriptor_file(contract),
-            content: descriptor_source(contract),
-        },
+        GeneratedFile::new(
+            stub_file(contract),
+            stub_source(contract, parameters.messages_path()),
+        ),
+        GeneratedFile::new(descriptor_file(contract), descriptor_source(contract)),
     ])
 }
 

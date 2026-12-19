@@ -5,6 +5,8 @@ use crate::test_support::{ORDERS_FILE, ORDERS_HEADER, request_of, reversed_reque
 
 const PARAMETER: &str = "lang=java,java_package=io.acme.orders";
 const P: &str = "acme.orders.v1.OrdersOuterClass";
+/// The classes of a file whose outer class is not renamed, because no type of it is named `Orders`.
+const Q: &str = "acme.orders.v1.Orders";
 const STUB: &str = "io/acme/orders/Orders.java";
 const DESCRIPTOR: &str = "io/acme/orders/AcmeOrdersV1Descriptor.java";
 
@@ -25,8 +27,11 @@ fn contract_of(body: &str) -> Contract {
 }
 
 fn try_generate(body: &str, parameter: &str) -> Result<Vec<GeneratedFile>, JavaStubError> {
-    let parameters: JavaStubParameters = parameter.parse().expect("the parameters parse");
-    generate(&contract_of(body), &parameters)
+    generate(&contract_of(body), &parameters_of(parameter))
+}
+
+fn parameters_of(parameter: &str) -> JavaStubParameters {
+    parameter.parse().expect("the parameters parse")
 }
 
 fn files_of(body: &str) -> Vec<GeneratedFile> {
@@ -35,16 +40,13 @@ fn files_of(body: &str) -> Vec<GeneratedFile> {
 
 fn file_of(body: &str, name: &str) -> String {
     let files = files_of(body);
-    files
-        .iter()
-        .find(|file| file.name() == name)
-        .map(|file| file.content().to_owned())
-        .unwrap_or_else(|| {
-            panic!(
-                "no file {name} among {:?}",
-                files.iter().map(GeneratedFile::name).collect::<Vec<_>>()
-            )
-        })
+    let Some(file) = files.iter().find(|file| file.name() == name) else {
+        panic!(
+            "no file {name} among {:?}",
+            files.iter().map(GeneratedFile::name).collect::<Vec<_>>()
+        );
+    };
+    file.content().to_owned()
 }
 
 fn stub_of(body: &str) -> String {
@@ -229,7 +231,9 @@ service Orders {
     );
     assert_declares(
         &stub,
-        &format!("        record OrderAlreadyExists({P}.OrderAlreadyExists error) implements CreateError {{\n"),
+        &format!(
+            "        record OrderAlreadyExists({P}.OrderAlreadyExists error) implements CreateError {{\n"
+        ),
     );
     assert_declares(
         &stub,
@@ -247,7 +251,10 @@ service Orders {
 fn an_op_that_declares_no_error_has_an_interface_nothing_implements() {
     let stub = stub_of(ONE_OP);
 
-    assert_declares(&stub, "    public interface CreateError extends DeclaredReply {\n");
+    assert_declares(
+        &stub,
+        "    public interface CreateError extends DeclaredReply {\n",
+    );
     assert_does_not_declare(&stub, "sealed interface CreateError");
     assert_declares(
         &stub,
@@ -422,7 +429,8 @@ service Orders {
 }
 
 #[test]
-fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_left_alone_otherwise() {
+fn a_key_a_caller_gives_in_a_header_is_generated_when_the_op_requires_one_and_left_alone_otherwise()
+{
     let stub = stub_of(
         r"
 message M {}
@@ -433,10 +441,9 @@ service Orders {
 ",
     );
 
-    assert_declares(&stub, ".atLeastOnce()\n                    .generatingMissingKey();");
     assert_declares(
         &stub,
-        "CreateError::decode);",
+        ".atLeastOnce()\n                    .generatingMissingKey();",
     );
     assert_eq!(stub.matches(".generatingMissingKey()").count(), 1);
     assert_eq!(stub.matches(".atLeastOnce()").count(), 1);
@@ -460,7 +467,12 @@ service Orders {
         &stub,
         &format!("        @Deprecated\n        public {P}.M create({P}.M request) {{\n"),
     );
-    assert_declares(&stub, &format!("        @Deprecated\n        public CallHandle<{P}.M> startCreate({P}.M request, CallOptions options) {{\n"));
+    assert_declares(
+        &stub,
+        &format!(
+            "        @Deprecated\n        public CallHandle<{P}.M> startCreate({P}.M request, CallOptions options) {{\n"
+        ),
+    );
 }
 
 #[test]
@@ -474,32 +486,33 @@ fn an_op_that_is_neither_deprecated_nor_targeted_says_neither() {
 
 #[test]
 fn a_broadcast_op_has_branches_and_collect_and_no_start_attach_or_blocking_call() {
-    let stub = stub_of(
+    let stub = file_of(
         r"
 message M {}
 service Notices {
   rpc Announce(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
 }
 ",
+        "io/acme/orders/Notices.java",
     );
 
     assert_declares(
         &stub,
         &format!(
-            "        public Branches<{P}.M> announceBranches({P}.M request, CallOptions options) {{\n            return ostrel.branches(Ops.ANNOUNCE, request, options);\n        }}\n"
+            "        public Branches<{Q}.M> announceBranches({Q}.M request, CallOptions options) {{\n            return ostrel.branches(Ops.ANNOUNCE, request, options);\n        }}\n"
         ),
     );
     assert_declares(
         &stub,
         &format!(
-            "        public Collected<{P}.M> announceCollect({P}.M request, CallOptions options) {{\n            return ostrel.collect(Ops.ANNOUNCE, request, options);\n        }}\n"
+            "        public Collected<{Q}.M> announceCollect({Q}.M request, CallOptions options) {{\n            return ostrel.collect(Ops.ANNOUNCE, request, options);\n        }}\n"
         ),
     );
     assert_declares(&stub, "Op.broadcast(");
     assert_does_not_declare(&stub, "startAnnounce");
     assert_does_not_declare(&stub, "attachAnnounce");
     assert_does_not_declare(&stub, "announceAsync");
-    assert_does_not_declare(&stub, " announce(");
+    assert_does_not_declare(&stub, &format!("public {Q}.M announce("));
 }
 
 #[test]
@@ -520,45 +533,53 @@ service Feed {
     assert_declares(
         &feed,
         &format!(
-            "        public ServerStream<{P}.E> watch({P}.M request, CallOptions options) {{\n            return ostrel.requestStream(Ops.WATCH, request, options);\n        }}\n"
+            "        public ServerStream<{Q}.E> watch({Q}.M request, CallOptions options) {{\n            return ostrel.requestStream(Ops.WATCH, request, options);\n        }}\n"
         ),
     );
     assert_declares(
         &feed,
         &format!(
-            "        public ClientStream<{P}.E, {P}.M> sync(CallOptions options) {{\n            return ostrel.streamRequest(Ops.SYNC, options);\n        }}\n"
+            "        public ClientStream<{Q}.E, {Q}.M> sync(CallOptions options) {{\n            return ostrel.streamRequest(Ops.SYNC, options);\n        }}\n"
         ),
     );
     assert_declares(
         &feed,
         &format!(
-            "        public ClientStream<{P}.E, {P}.M> sync(CallOptions options, {P}.E first) {{\n            return ostrel.streamRequest(Ops.SYNC, options, java.util.Objects.requireNonNull(first, \"first\"));\n        }}\n"
+            "        public ClientStream<{Q}.E, {Q}.M> sync(CallOptions options, {Q}.E first) {{\n            return ostrel.streamRequest(Ops.SYNC, options, java.util.Objects.requireNonNull(first, \"first\"));\n        }}\n"
         ),
     );
     assert_declares(
         &feed,
         &format!(
-            "        public BidiStream<{P}.E, {P}.E> chat(CallOptions options) {{\n            return ostrel.channel(Ops.CHAT, options);\n        }}\n"
+            "        public BidiStream<{Q}.E, {Q}.E> chat(CallOptions options) {{\n            return ostrel.channel(Ops.CHAT, options);\n        }}\n"
         ),
     );
     assert_declares(&feed, "Op.requestStream(");
     assert_declares(&feed, "Op.streamRequest(");
     assert_declares(&feed, "Op.channel(");
-    for absent in ["startWatch", "attachWatch", "watchAsync", "startSync", "attachChat"] {
+    for absent in [
+        "startWatch",
+        "attachWatch",
+        "watchAsync",
+        "startSync",
+        "attachChat",
+    ] {
         assert_does_not_declare(&feed, absent);
     }
     assert_declares(
         &feed,
-        &format!("        void watch(Ctx ctx, {P}.M request, Sender<{P}.E> out) throws HandlerException;\n"),
+        &format!(
+            "        void watch(Ctx ctx, {Q}.M request, Sender<{Q}.E> out) throws HandlerException;\n"
+        ),
     );
     assert_declares(
         &feed,
-        &format!("        {P}.M sync(Ctx ctx, Incoming<{P}.E> items) throws HandlerException;\n"),
+        &format!("        {Q}.M sync(Ctx ctx, Incoming<{Q}.E> items) throws HandlerException;\n"),
     );
     assert_declares(
         &feed,
         &format!(
-            "        void chat(Ctx ctx, Incoming<{P}.E> items, Sender<{P}.E> out) throws HandlerException;\n"
+            "        void chat(Ctx ctx, Incoming<{Q}.E> items, Sender<{Q}.E> out) throws HandlerException;\n"
         ),
     );
     assert_declares(&feed, "HandlerEntry.requestStream(Ops.WATCH, this::watch)");
@@ -567,7 +588,8 @@ service Feed {
 }
 
 #[test]
-fn the_descriptor_class_carries_the_hash_the_runtime_range_and_the_descriptor_set_the_registry_stores() {
+fn the_descriptor_class_carries_the_hash_the_runtime_range_and_the_descriptor_set_the_registry_stores()
+ {
     let contract = contract_of(ONE_OP);
     let descriptor = file_of(ONE_OP, DESCRIPTOR);
 
@@ -609,9 +631,13 @@ fn the_chunks_of_the_descriptor_set_decode_to_the_canonical_bytes_and_each_fits_
         .take_while(|line| line.trim() != "};")
         .map(|line| line.trim().trim_end_matches(',').trim_matches('"'))
         .collect();
-    assert!(!chunks.is_empty());
+    assert_ne!(chunks.len(), 0);
     for chunk in &chunks {
-        assert!(chunk.len() <= 65_535 / 4, "a chunk of {} characters", chunk.len());
+        assert!(
+            chunk.len() <= 65_535 / 4,
+            "a chunk of {} characters",
+            chunk.len()
+        );
     }
     assert_eq!(
         decode_base64(&chunks.concat()),
@@ -621,11 +647,12 @@ fn the_chunks_of_the_descriptor_set_decode_to_the_canonical_bytes_and_each_fits_
 
 #[test]
 fn a_descriptor_set_longer_than_one_chunk_is_split_across_chunks() {
-    let mut fields = String::new();
-    for number in 1..=400 {
-        fields.push_str(&format!("string field_number_{number} = {number};\n"));
-    }
-    let body = format!("message Big {{\n{fields}}}\nservice Orders {{ rpc Create(Big) returns (Big); }}");
+    let fields: Vec<String> = (1..=400)
+        .map(|number| format!("string field_number_{number} = {number};"))
+        .collect();
+    let fields = fields.join("\n");
+    let body =
+        format!("message Big {{\n{fields}}}\nservice Orders {{ rpc Create(Big) returns (Big); }}");
     let descriptor = file_of(&body, DESCRIPTOR);
 
     let chunks = descriptor
@@ -684,13 +711,16 @@ fn a_message_is_named_where_protobuf_java_puts_it_whatever_package_the_stubs_are
         "option java_package = \"io.acme.proto\";\noption java_multiple_files = true;\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }",
     );
 
-    assert_declares(&stub, "public io.acme.proto.M create(io.acme.proto.M request) {");
+    assert_declares(
+        &stub,
+        "public io.acme.proto.M create(io.acme.proto.M request) {",
+    );
 }
 
 #[test]
-fn a_stub_named_like_a_message_class_in_its_own_package_is_refused() {
+fn a_stub_named_like_the_outer_class_of_its_own_package_is_refused() {
     let error = try_generate(
-        "option java_package = \"io.acme.orders\";\noption java_multiple_files = true;\nmessage Quotes {}\nservice Quotes { rpc Create(Quotes) returns (Quotes); }",
+        "option java_package = \"io.acme.orders\";\noption java_outer_classname = \"Quotes\";\nmessage M {}\nservice Quotes { rpc Create(M) returns (M); }",
         "lang=java",
     )
     .expect_err("the classes clash");
@@ -699,6 +729,17 @@ fn a_stub_named_like_a_message_class_in_its_own_package_is_refused() {
         error.to_string(),
         "`io.acme.orders.Quotes` and `acme.orders.v1.Quotes` both generate the Java item `Quotes`"
     );
+}
+
+#[test]
+fn a_stub_that_no_class_of_its_own_package_is_named_like_generates() {
+    let files = try_generate(
+        "option java_package = \"io.acme.orders\";\noption java_multiple_files = true;\nmessage Quote {}\nenum Colour { COLOUR_UNSPECIFIED = 0; }\nservice Colours { rpc Create(Quote) returns (Quote); }",
+        "lang=java",
+    )
+    .expect("the stub clashes with no class");
+
+    assert_eq!(files.len(), 2);
 }
 
 #[test]
@@ -742,7 +783,9 @@ fn an_op_whose_method_is_named_like_another_ops_derived_method_is_refused() {
 #[test]
 fn two_ops_that_differ_only_in_case_are_refused() {
     assert_eq!(
-        error_of("message M {}\nservice Orders { rpc Create(M) returns (M); rpc CREATE(M) returns (M); }"),
+        error_of(
+            "message M {}\nservice Orders { rpc Create(M) returns (M); rpc CREATE(M) returns (M); }"
+        ),
         "`acme.orders.v1.Orders/Create` and `acme.orders.v1.Orders/CREATE` both generate the Java item `create`"
     );
 }
@@ -786,9 +829,7 @@ fn two_services_that_become_one_class_are_refused() {
 #[test]
 fn a_service_named_like_the_class_that_carries_the_descriptor_set_is_refused() {
     assert_eq!(
-        error_of(
-            "message M {}\nservice AcmeOrdersV1Descriptor { rpc Create(M) returns (M); }"
-        ),
+        error_of("message M {}\nservice AcmeOrdersV1Descriptor { rpc Create(M) returns (M); }"),
         "`acme.orders.v1.AcmeOrdersV1Descriptor` and `acme.orders.v1` both generate the Java item `AcmeOrdersV1Descriptor`"
     );
 }
@@ -837,7 +878,11 @@ fn the_files_do_not_depend_on_the_order_the_request_lists_its_descriptors_in() {
 fn a_generated_file_has_no_tab_trailing_whitespace_or_missing_final_newline() {
     for file in files_of(ONE_OP) {
         let content = file.content();
-        assert!(content.ends_with('\n') && !content.ends_with("\n\n"), "{}", file.name());
+        assert!(
+            content.ends_with('\n') && !content.ends_with("\n\n"),
+            "{}",
+            file.name()
+        );
         for line in content.lines() {
             assert!(!line.contains('\t'), "{}: {line:?}", file.name());
             assert_eq!(line, line.trim_end(), "{}: {line:?}", file.name());

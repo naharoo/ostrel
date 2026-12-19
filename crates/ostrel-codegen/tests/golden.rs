@@ -137,10 +137,9 @@ fn the_example_contract_generates_the_golden_java_stubs() {
         assert_same_source(file.content(), &expected, file.name());
     }
     assert_eq!(
-        golden_names(&directory),
+        golden_names(&directory).expect("the golden directory is readable"),
         {
-            let mut names: Vec<String> =
-                files.iter().map(|file| file.name().to_owned()).collect();
+            let mut names: Vec<String> = files.iter().map(|file| file.name().to_owned()).collect();
             names.sort();
             names
         },
@@ -148,7 +147,7 @@ fn the_example_contract_generates_the_golden_java_stubs() {
     );
 }
 
-fn example_java_files() -> Result<Vec<ostrel_codegen::generated::GeneratedFile>, Box<dyn Error>> {
+fn example_java_files() -> Result<Vec<GeneratedFile>, Box<dyn Error>> {
     let parameters: JavaStubParameters = JAVA_PARAMETER.parse()?;
     let request = example_request_with(JAVA_PARAMETER)?;
     let contract = Contract::of_request(&request)?;
@@ -156,24 +155,19 @@ fn example_java_files() -> Result<Vec<ostrel_codegen::generated::GeneratedFile>,
 }
 
 /// The names, relative to `directory`, of every file under it.
-fn golden_names(directory: &Path) -> Vec<String> {
+fn golden_names(directory: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let mut names = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
     while let Some(next) = pending.pop() {
-        for entry in fs::read_dir(&next).expect("the golden directory is readable") {
-            let path = entry.expect("a directory entry reads").path();
+        for entry in fs::read_dir(&next)? {
+            let path = entry?.path();
             if path.is_dir() {
                 pending.push(path);
             } else {
-                names.push(
-                    path.strip_prefix(directory)
-                        .expect("a golden is under its directory")
-                        .to_string_lossy()
-                        .into_owned(),
-                );
+                names.push(path.strip_prefix(directory)?.to_string_lossy().into_owned());
             }
         }
     }
     names.sort();
-    names
+    Ok(names)
 }

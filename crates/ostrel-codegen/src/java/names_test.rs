@@ -58,10 +58,7 @@ fn a_message_is_named_through_the_package_of_the_file_and_its_outer_class() {
     let contract = contract_of(ORDERS_FILE, SERVICE);
     let request = contract.services()[0].ops()[0].request_type();
 
-    assert_eq!(
-        message_class(&contract, request),
-        "acme.orders.v1.Orders.M"
-    );
+    assert_eq!(message_class(&contract, request), "acme.orders.v1.Orders.M");
 }
 
 #[test]
@@ -72,10 +69,7 @@ fn the_java_package_option_replaces_the_protobuf_package() {
     );
     let request = contract.services()[0].ops()[0].request_type();
 
-    assert_eq!(
-        message_class(&contract, request),
-        "io.acme.orders.Orders.M"
-    );
+    assert_eq!(message_class(&contract, request), "io.acme.orders.Orders.M");
 }
 
 #[test]
@@ -108,7 +102,8 @@ fn a_nested_message_is_named_through_every_message_it_is_nested_in() {
 }
 
 #[test]
-fn the_top_level_classes_protoc_writes_are_the_outer_class_and_with_multiple_files_the_messages_and_enums() {
+fn the_top_level_classes_protoc_writes_are_the_outer_class_and_with_multiple_files_the_messages_and_enums()
+ {
     let plain = contract_of(ORDERS_FILE, SERVICE);
     let multiple = contract_of(
         ORDERS_FILE,

@@ -191,7 +191,10 @@ fn a_java_invocation_may_name_the_package_of_its_stubs_and_has_a_default_without
         .expect("the parameters parse");
     let unnamed: JavaStubParameters = "lang=java".parse().expect("the parameters parse");
 
-    assert_eq!(named.package().map(JavaPackage::as_str), Some("io.acme.orders"));
+    assert_eq!(
+        named.package().map(JavaPackage::as_str),
+        Some("io.acme.orders")
+    );
     assert_eq!(unnamed.package(), None);
 }
 
@@ -362,11 +365,7 @@ fn a_parameter_of_another_language_contradicts_java_typescript_and_python() {
             TS_IMPORT_EXTENSION,
             Language::TypeScript,
         ),
-        (
-            "lang=ts,java_package=io.acme",
-            JAVA_PACKAGE,
-            Language::Java,
-        ),
+        ("lang=ts,java_package=io.acme", JAVA_PACKAGE, Language::Java),
         (
             "lang=ts,python_package=acme",
             PYTHON_PACKAGE,

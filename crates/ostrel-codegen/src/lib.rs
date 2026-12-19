@@ -6,11 +6,17 @@
 //! [`plugin::respond`] is the whole plugin: bytes of a request in, bytes of one `CodeGeneratorResponse`
 //! out. Nothing else may ever reach stdout, so no part of this crate prints.
 
+mod base64;
 pub mod contract;
+pub mod generated;
+pub mod java;
+mod keywords;
+mod naming;
 pub mod parameters;
 pub mod plugin;
 pub mod request;
 pub mod rust;
+mod source;
 
 #[cfg(test)]
 mod test_support;
