@@ -1,6 +1,7 @@
 //! Rules `protoc` enforces and the pure-Rust compiler this workspace builds with does not: a `.proto` of
 //! `proto/` that only `protox` accepts cannot be compiled by any other SDK or user of the published files.
 
+use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,12 +11,12 @@ fn proto_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proto")
 }
 
-fn proto_files_under(directory: &Path) -> Vec<String> {
+fn proto_files_under(directory: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let mut found = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
     while let Some(next) = pending.pop() {
-        for entry in fs::read_dir(&next).expect("a readable proto directory") {
-            let path = entry.expect("a directory entry").path();
+        for entry in fs::read_dir(&next)? {
+            let path = entry?.path();
             if path.is_dir() {
                 pending.push(path);
             } else if path
@@ -28,25 +29,20 @@ fn proto_files_under(directory: &Path) -> Vec<String> {
     }
     found
         .into_iter()
-        .map(|path| {
-            path.strip_prefix(directory)
-                .expect("a file under its directory")
-                .to_string_lossy()
-                .into_owned()
-        })
+        .map(|path| Ok(path.strip_prefix(directory)?.to_string_lossy().into_owned()))
         .collect()
 }
 
-fn compiled(include: &[PathBuf], files: &[String]) -> Vec<FileDescriptorProto> {
-    let mut compiler = protox::Compiler::new(include).expect("the include directories exist");
-    compiler
-        .include_imports(false)
-        .open_files(files)
-        .expect("the protos compile");
-    compiler.file_descriptor_set().file
+fn compiled(
+    include: &[PathBuf],
+    files: &[String],
+) -> Result<Vec<FileDescriptorProto>, Box<dyn Error>> {
+    let mut compiler = protox::Compiler::new(include)?;
+    compiler.include_imports(false).open_files(files)?;
+    Ok(compiler.file_descriptor_set().file)
 }
 
-fn every_proto_of_the_tree() -> Vec<FileDescriptorProto> {
+fn every_proto_of_the_tree() -> Result<Vec<FileDescriptorProto>, Box<dyn Error>> {
     let root = proto_root();
     let mut files = Vec::new();
     for (directory, include) in [
@@ -57,7 +53,7 @@ fn every_proto_of_the_tree() -> Vec<FileDescriptorProto> {
             vec![root.join("examples-next"), root.clone()],
         ),
     ] {
-        let names: Vec<String> = proto_files_under(&root.join(directory))
+        let names: Vec<String> = proto_files_under(&root.join(directory))?
             .into_iter()
             .map(|name| {
                 if directory == "ostrel" {
@@ -67,9 +63,9 @@ fn every_proto_of_the_tree() -> Vec<FileDescriptorProto> {
                 }
             })
             .collect();
-        files.extend(compiled(&include, &names));
+        files.extend(compiled(&include, &names)?);
     }
-    files
+    Ok(files)
 }
 
 fn message_violations(path: &str, message: &DescriptorProto, found: &mut Vec<String>) {
@@ -131,9 +127,9 @@ fn enum_violations(path: &str, enumeration: &EnumDescriptorProto, found: &mut Ve
 }
 
 #[test]
-fn no_proto_declares_a_name_or_a_number_it_reserves() {
+fn no_proto_declares_a_name_or_a_number_it_reserves() -> Result<(), Box<dyn Error>> {
     let mut found = Vec::new();
-    for file in every_proto_of_the_tree() {
+    for file in every_proto_of_the_tree()? {
         for message in &file.message_type {
             message_violations(file.name(), message, &mut found);
         }
@@ -143,4 +139,5 @@ fn no_proto_declares_a_name_or_a_number_it_reserves() {
     }
 
     assert_eq!(found, Vec::<String>::new());
+    Ok(())
 }
