@@ -3,8 +3,9 @@
 //! package that declares an op to the module `prost` writes for the package.
 //!
 //! `prost_build::Service` carries no `(ostrel.op)` option, so the generator is configured with the
-//! encoded descriptor set the build compiled, which keeps every option, and reads the contract from it
-//! as the plugin does. A stub is of a whole contract, so it is written when the package is finalized and
+//! encoded descriptor set the build compiled, which keeps every option, and reads the contract from the
+//! files of the package and what they import, as the plugin does: the stub embeds the set the registry
+//! knows the contract by, whatever else the build compiles. A stub is of a whole contract, so it is written when the package is finalized and
 //! never for a service alone. A contract the stub cannot be written for becomes a `compile_error!` in the
 //! module, because a service generator cannot fail any other way.
 
@@ -13,7 +14,7 @@ use prost_reflect::DescriptorPool;
 
 use crate::contract::{Contract, ContractError};
 use crate::parameters::MessagesPath;
-use crate::request::Request;
+use crate::request::{self, Request};
 use crate::rust;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +48,9 @@ impl StubServiceGenerator {
                 "the descriptor set holds no file of the package `{package}`"
             ));
         }
-        let request = Request::of(files, String::new(), &self.descriptor_set);
+        let closure = request::closure_of(&pool, &self.descriptor_set, &files)
+            .map_err(|error| format!("the descriptor set does not decode: {error}"))?;
+        let request = Request::of(files, String::new(), &closure);
         let contract = match Contract::of_request(&request) {
             Ok(contract) => contract,
             Err(ContractError::NoOps { .. }) => return Ok(None),

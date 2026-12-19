@@ -9,9 +9,9 @@
 
 ## Decision
 
-`ostrel_codegen::service_generator::StubServiceGenerator::new(descriptor_set, messages)` is the generator. It is configured with the encoded `FileDescriptorSet` the build compiled (which keeps every option) and the path the stub reaches the messages through, `MessagesPath::this_module()` (`self`) when `prost` writes them into the module the stub is appended to.
+`ostrel_codegen::service_generator::StubServiceGenerator::new(descriptor_set, messages)` is the generator. It is configured with the encoded `FileDescriptorSet` the build compiled (which keeps every option; a build may compile several packages) and the path the stub reaches the messages through, `MessagesPath::this_module()` (`self`) when `prost` writes them into the module the stub is appended to.
 
-- `generate` and `finalize` write nothing. `finalize_package(package, buf)` reads the contract of the package from the set as the plugin does and appends the Rust stub to `buf`, the module `prost` wrote for the package's messages.
+- `generate` and `finalize` write nothing. `finalize_package(package, buf)` reads the contract of the package from the files of the package and their transitive imports only, which is what `protoc` puts in a plugin's request and what `ostrel contract push` uploads, so the stub's content hash and descriptor set are the registry's whatever else the build compiles, and appends the Rust stub to `buf`, the module `prost` wrote for the package's messages.
 - The descriptor set is part of the appended text, where the plugin's stub includes a file next to it (`rust::generate_inline`).
 - A package of the set that declares no op is left alone. A contract the stub cannot be written for, a set that does not link, or a package the set lacks, appends `compile_error!("<the refusal the plugin would answer>");`, so the build fails at the module with the plugin's own message, and a generator that cannot return an error does not panic.
 
