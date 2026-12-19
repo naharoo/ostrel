@@ -10,7 +10,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "tsc --build && tsc -p packages/sdk && tsc -p packages/testkit",
+    "build": "tsc --build && tsc -p packages/sdk && tsc -p packages/testkit && tsc -p conformance/tsconfig.build.json",
     "lint": "eslint --max-warnings 0 .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

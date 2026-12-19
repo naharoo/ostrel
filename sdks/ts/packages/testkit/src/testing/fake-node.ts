@@ -1,0 +1,114 @@
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+/** The program a fake `ostrel` is: it reads the ports of its config and serves what a test kit asks of a dev node. */
+const FAKE_OSTREL = `#!/usr/bin/env node
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+
+const args = process.argv.slice(2);
+const config = fs.readFileSync(args[args.indexOf('--config') + 1], 'utf8');
+const portOf = (pattern) => Number(pattern.exec(config)[1]);
+const data = portOf(/kind: grpc\\n    bind: 127\\.0\\.0\\.1:(\\d+)/);
+const control = portOf(/control:\\n  bind: 127\\.0\\.0\\.1:(\\d+)/);
+const directory = path.dirname(process.argv[1]);
+const log = (what) => fs.appendFileSync(path.join(directory, 'seen'), JSON.stringify(what) + '\\n');
+
+fs.writeFileSync(path.join(directory, 'pid'), String(process.pid));
+fs.writeFileSync(path.join(directory, 'args'), JSON.stringify(args));
+const mode = fs.existsSync(path.join(directory, 'mode')) ? fs.readFileSync(path.join(directory, 'mode'), 'utf8') : '';
+if (mode === 'exit') {
+  console.error('boom: the node cannot start');
+  process.exit(3);
+}
+if (mode === 'killed') {
+  process.kill(process.pid, 'SIGKILL');
+}
+if (mode !== 'silent') {
+  const body = (request) => new Promise((resolve) => {
+    const chunks = [];
+    request.on('data', (chunk) => chunks.push(chunk));
+    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+  http.createServer(async (request, response) => {
+    if (request.method === 'GET' && request.url === '/api/v1/contracts') {
+      response.end('{"items":[]}');
+    } else if (request.method === 'POST' && request.url === '/api/v1/contracts:push') {
+      log({ push: JSON.parse(await body(request)), authorization: request.headers.authorization });
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ ok: true, revision: 1 }));
+    } else {
+      response.statusCode = 404;
+      response.end();
+    }
+  }).listen(control, '127.0.0.1');
+  http.createServer(async (request, response) => {
+    if (request.method === 'POST' && request.url === '/oauth2/token') {
+      log({ token: await body(request) });
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ access_token: 'dev-token', token_type: 'Bearer', expires_in: 300 }));
+    } else {
+      response.statusCode = 404;
+      response.end();
+    }
+  }).listen(data, '127.0.0.1');
+}
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => undefined, 1 << 30);
+`;
+
+/** The program a fake `docker` is: it records what it was asked and answers as a docker that published a node. */
+const FAKE_DOCKER = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+
+const args = process.argv.slice(2);
+const directory = path.dirname(process.argv[1]);
+fs.appendFileSync(path.join(directory, 'docker-calls'), JSON.stringify(args) + '\\n');
+if (args[0] === 'run') {
+  if (fs.existsSync(path.join(directory, 'run-fails'))) {
+    console.error('docker: Error response from daemon: pull access denied');
+    process.exit(125);
+  }
+  console.log('0123456789abcdef');
+} else if (args[0] === 'port') {
+  const ports = JSON.parse(fs.readFileSync(path.join(directory, 'ports'), 'utf8'));
+  console.log('127.0.0.1:' + ports[args[2]]);
+  console.log('[::]:' + ports[args[2]]);
+}
+`;
+
+export interface FakeDirectory {
+  readonly directory: string;
+  readonly ostrel: string;
+  readonly docker: string;
+  /** What the fake wrote to its record: one parsed JSON value per line. */
+  record(file: string): unknown[];
+  set(file: string, contents: string): void;
+}
+
+/** A directory holding a fake `ostrel` and a fake `docker`, and the files they record into. */
+export function fakeDirectory(): FakeDirectory {
+  const directory = mkdtempSync(join(tmpdir(), 'ostrel-testkit-fake-'));
+  const ostrel = join(directory, 'ostrel');
+  const docker = join(directory, 'docker');
+  writeFileSync(ostrel, FAKE_OSTREL);
+  writeFileSync(docker, FAKE_DOCKER);
+  chmodSync(ostrel, 0o755);
+  chmodSync(docker, 0o755);
+  return {
+    directory,
+    ostrel,
+    docker,
+    record: (file) =>
+      readFileSync(join(directory, file), 'utf8')
+        .split('\n')
+        .filter((line) => line !== '')
+        .map((line) => JSON.parse(line) as unknown),
+    set: (file, contents) => {
+      writeFileSync(join(directory, file), contents);
+    },
+  };
+}
