@@ -10,8 +10,10 @@ class OutcomeEnumsTest {
   void everyWireOutcomeCodeHasTheNamedCodeHereAndTheUnspecifiedOneHasNone() {
     for (io.github.naharoo.ostrel.sdk.wire.OutcomeCode wire :
         io.github.naharoo.ostrel.sdk.wire.OutcomeCode.values()) {
-      if (wire == io.github.naharoo.ostrel.sdk.wire.OutcomeCode.OUTCOME_CODE_UNSPECIFIED
-          || wire == io.github.naharoo.ostrel.sdk.wire.OutcomeCode.UNRECOGNIZED) {
+      if (wire == io.github.naharoo.ostrel.sdk.wire.OutcomeCode.UNRECOGNIZED) {
+        continue;
+      }
+      if (wire == io.github.naharoo.ostrel.sdk.wire.OutcomeCode.OUTCOME_CODE_UNSPECIFIED) {
         assertEquals(Optional.empty(), OutcomeCode.fromWire(wire.getNumber()), wire.name());
       } else {
         assertEquals(
