@@ -503,3 +503,21 @@ async def test_a_call_that_no_node_answers_on_its_new_connection_closes_that_con
             await bounded("the end of the attempt", invoking)
         assert raised.value.no_node_answered
         await bounded("the connection to close", second.node.until_closed())
+
+
+@async_test
+async def test_a_read_whose_token_is_refused_renews_it_once_and_asks_again() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        asking = asyncio.ensure_future(wired.gateway.call_status(pb.GetCallRequest(call_id=CALL)))
+        node = await wired.node()
+        first = await bounded("the request", node.node.request())
+        assert first.headers["authorization"] == "Bearer tok-1"
+        first.finish(RpcCode.UNAUTHENTICATED.value, "expired")
+        second = await bounded("the request", node.node.request())
+        assert second.headers["authorization"] == "Bearer tok-2"
+        await second.message()
+        second.respond()
+        second.send(STATUS.SerializeToString())
+        second.finish(0)
+        assert (await bounded("the snapshot", asking)).call_id == CALL
