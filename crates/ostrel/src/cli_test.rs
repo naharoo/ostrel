@@ -37,7 +37,10 @@ fn every_log_level_names_its_filter() {
 fn dev_is_a_subcommand_of_its_own() {
     let cli = Cli::try_parse_from(["ostrel", "dev"]).expect("dev parses");
 
-    assert!(matches!(cli.command, Command::Dev { control_bind: None }));
+    assert!(matches!(cli.command, Command::Dev {
+            control_bind: None,
+            data_bind: None
+        }));
 }
 
 #[test]
@@ -74,7 +77,7 @@ fn dev_takes_a_control_bind() {
     let cli = Cli::try_parse_from(["ostrel", "dev", "--control-bind", "0.0.0.0:7791"])
         .expect("dev parses");
 
-    let Command::Dev { control_bind } = cli.command else {
+    let Command::Dev { control_bind, .. } = cli.command else {
         panic!("a dev command");
     };
     assert_eq!(
@@ -100,6 +103,40 @@ fn a_control_bind_that_is_no_address_is_refused_with_why() {
 #[test]
 fn serve_takes_no_control_bind() {
     let refused = Cli::try_parse_from(["ostrel", "serve", "--control-bind", "0.0.0.0:7791"])
+        .expect_err("serve takes no such flag")
+        .kind();
+
+    assert_eq!(refused, clap::error::ErrorKind::UnknownArgument);
+}
+
+#[test]
+fn dev_takes_a_data_bind() {
+    let cli = Cli::try_parse_from(["ostrel", "dev", "--data-bind", "0.0.0.0:7701"])
+        .expect("dev parses");
+
+    let Command::Dev { data_bind, .. } = cli.command else {
+        panic!("a dev command");
+    };
+    assert_eq!(data_bind, Some("0.0.0.0:7701".parse().expect("an address")));
+}
+
+#[test]
+fn a_data_bind_that_is_no_address_is_refused_with_why() {
+    let refused =
+        Cli::try_parse_from(["ostrel", "dev", "--data-bind", "7701"]).expect_err("no host");
+
+    assert_eq!(refused.kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(
+        refused
+            .to_string()
+            .contains("`7701` has no port; expected host:port"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn serve_takes_no_data_bind() {
+    let refused = Cli::try_parse_from(["ostrel", "serve", "--data-bind", "0.0.0.0:7701"])
         .expect_err("serve takes no such flag")
         .kind();
 
