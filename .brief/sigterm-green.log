@@ -1,0 +1,12 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.2, pytest-9.2.0, pluggy-1.7.0 -- /work/sdks/python/.venv/bin/python
+rootdir: /work/sdks/python
+configfile: pyproject.toml
+plugins: cov-7.1.0
+collecting ... collected 2 items
+
+tests/test_matrix_signals.py::test_a_sigterm_becomes_the_shutdown_a_responder_fixture_is_run_until PASSED [ 50%]
+tests/test_matrix_signals.py::test_a_second_sigterm_while_the_responder_drains_asks_for_nothing_more PASSED [100%]
+
+============================== 2 passed in 0.13s ===============================
+PYTEST-EXIT 0

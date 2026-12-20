@@ -1,0 +1,56 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.2, pytest-9.2.0, pluggy-1.7.0 -- /work/sdks/python/.venv/bin/python
+rootdir: /work/sdks/python
+configfile: pyproject.toml
+plugins: cov-7.1.0
+collecting ... collected 2 items
+
+tests/test_matrix_signals.py::test_a_sigterm_becomes_the_shutdown_a_responder_fixture_is_run_until PASSED [ 50%]
+tests/test_matrix_signals.py::test_a_second_sigterm_while_the_responder_drains_asks_for_nothing_more FAILED [100%]
+
+=================================== FAILURES ===================================
+____ test_a_second_sigterm_while_the_responder_drains_asks_for_nothing_more ____
+
+    @async_test
+    async def test_a_second_sigterm_while_the_responder_drains_asks_for_nothing_more() -> None:
+        with signals_of_this_process() as signals:
+            async with ScriptedPeer.listen() as peer:
+                wired = Wired(peer)
+                serve = responder(wired)
+                stopping = stop_on_sigterm(asyncio.get_running_loop())
+                running = asyncio.ensure_future(serve.run_until(stopping))
+                node = await welcomed_and_registered(wired)
+    
+                signal.raise_signal(signal.SIGTERM)
+                await which_came_first(
+                    "the drain the signal asks for", node.next_of("drain"), signals.fell_back
+                )
+                signal.raise_signal(signal.SIGTERM)
+    
+                node.send(s.drained())
+                node.end()
+                await bounded("the responder to end", running)
+    
+        # Both signals were taken by the responder's handler, and the second one's callback ran before
+        # the drain was answered — so the absence below is read only after the opposite had its chance.
+        # A handler that completed its stop twice reports an InvalidStateError here, while the responder
+        # would still have drained once and every other assertion would pass.
+        assert signals.fallback == [], "the fallback took a signal the responder should have"
+>       assert signals.reported == [], f"the second signal was not ignored: {signals.reported}"
+E       AssertionError: the second signal was not ignored: [{'message': 'Exception in callback stop_on_sigterm.<locals>.stop() at /work/sdks/python/fixtures/matrix/signals.py:17', 'exception': InvalidStateError('invalid state'), 'handle': <Handle stop_on_sigterm.<locals>.stop() at /work/sdks/python/fixtures/matrix/signals.py:17>}]
+E       assert [{'message': ...gnals.py:17>}] == []
+E         
+E         Left contains one more item: {'message': 'Exception in callback stop_on_sigterm.<locals>.stop() at /work/sdks/python/fixtures/matrix/signals.py:17'...invalid state'), 'handle': <Handle stop_on_sigterm.<locals>.stop() at /work/sdks/python/fixtures/matrix/signals.py:17>}
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E         - []
+E         + [
+E         +     {...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+tests/test_matrix_signals.py:150: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_matrix_signals.py::test_a_second_sigterm_while_the_responder_drains_asks_for_nothing_more
+========================= 1 failed, 1 passed in 0.12s ==========================
+PYTEST-EXIT 1

@@ -13,7 +13,6 @@ nothing else; it drains and exits on `SIGTERM`.
 from __future__ import annotations
 
 import asyncio
-import signal
 import sys
 from typing import TYPE_CHECKING
 
@@ -34,6 +33,7 @@ import ostrel
 from matrix.arguments import ResponderArguments, UnusableArgumentsError
 from matrix.refusal import said_of_serving
 from matrix.script import CAPACITY, DRAIN_TIMEOUT, NOT_READY_PREFIX, READY
+from matrix.signals import stop_on_sigterm
 
 if TYPE_CHECKING:
     from ostrel import Ctx, Incoming, Sender
@@ -137,15 +137,7 @@ async def _serve(arguments: ResponderArguments) -> None:
             .drain_timeout(DRAIN_TIMEOUT)
         )
         ready = serving.ready()
-        loop = asyncio.get_running_loop()
-        stopping: asyncio.Future[None] = loop.create_future()
-
-        def stop() -> None:
-            """A second `SIGTERM` while the responder drains asks for nothing more."""
-            if not stopping.done():
-                stopping.set_result(None)
-
-        loop.add_signal_handler(signal.SIGTERM, stop)
+        stopping = stop_on_sigterm(asyncio.get_running_loop())
         announcing = asyncio.ensure_future(_announce(ready))
         try:
             await serving.run_until(stopping)
