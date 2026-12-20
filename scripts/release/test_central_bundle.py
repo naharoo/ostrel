@@ -53,6 +53,39 @@ class BundleTest(unittest.TestCase):
 
         self.assertEqual(self.names(), ["io/github/naharoo/ostrel-sdk/0.1.0/a.pom"])
 
+    def test_gradles_index_of_the_staging_repository_is_not_part_of_the_deployment(self):
+        """`maven-metadata.xml` is how we stage, not what a consumer resolves: Central keeps its own metadata
+        for the coordinates it serves. Nothing signs it, and Sonatype's own plugin deletes it before bundling.
+        """
+        self.stage("io/github/naharoo/ostrel-sdk/0.1.0/ostrel-sdk-0.1.0.pom")
+        self.stage("io/github/naharoo/ostrel-sdk/maven-metadata.xml")
+        self.stage("io/github/naharoo/ostrel-sdk/maven-metadata.xml.sha512")
+        self.stage("io/github/naharoo/ostrel-testkit/maven-metadata.xml")
+
+        central_bundle.build(self.staging, "io.github.naharoo", self.bundle)
+
+        self.assertEqual(self.names(), ["io/github/naharoo/ostrel-sdk/0.1.0/ostrel-sdk-0.1.0.pom"])
+
+    def test_a_staging_repository_of_nothing_but_the_index_is_refused(self):
+        self.stage("io/github/naharoo/ostrel-sdk/maven-metadata.xml")
+
+        with self.assertRaises(central_bundle.NothingToBundle):
+            central_bundle.build(self.staging, "io.github.naharoo", self.bundle)
+
+    def test_what_the_deployment_holds_can_be_listed_without_writing_it(self):
+        self.stage("io/github/naharoo/ostrel-sdk/0.1.0/a.pom")
+        self.stage("io/github/naharoo/ostrel-sdk/maven-metadata.xml")
+        output = io.StringIO()
+
+        status = central_bundle.main(
+            ["--list", str(self.staging), "io.github.naharoo"], output, io.StringIO()
+        )
+
+        self.assertEqual(
+            (status, output.getvalue()), (0, "io/github/naharoo/ostrel-sdk/0.1.0/a.pom\n")
+        )
+        self.assertFalse(self.bundle.exists())
+
     def test_the_same_staging_repository_gives_the_same_bytes_whenever_it_is_bundled(self):
         self.stage("io/github/naharoo/ostrel-sdk/0.1.0/a.pom", b"content")
         again = self.root / "again.zip"
