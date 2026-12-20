@@ -1,7 +1,9 @@
 # M9 — four SDKs, and the instruments that could not fail
 
-> **Draft.** Placeholders marked **[PENDING]** wait on `wp/m9d` and on the maintainer's push. Every claim below
-> names the tip it was verified at; claims made by reading say so in the sentence that makes them.
+> **125 scenarios × 4 ports = 500 plays, 0 failures** — every one from a fresh `git archive` rather than a working
+> tree. Beside them: `just ready` **16000 of 16000**, `just e2e` **1569 of 1569**, and each port's own gate green.
+> Every claim below names the tip it was verified at and how the run read the tree; claims made by reading say so in
+> the sentence that makes them. The only figures still open are CI's, which starts when this is pushed.
 
 ## The finding this branch is actually about
 
@@ -240,7 +242,7 @@ removable by construction*, which is the better of the two every time.
 | Conformance suite, TypeScript driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
 | Conformance suite, Python driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
 | Conformance suite, Java driver | **125 played, 0 failed** | `eea8c2f0c`, run on the merged tip |
-| Cross-language matrix | **[PENDING: restate on the merged tip]** | — |
+| Cross-language matrix, inside `just e2e` | **1569 tests run, 1569 passed, 0 skipped** — the Rust and Python cells play every exchange; the Java and TypeScript cells are **declared register gaps** that report themselves and end | `e6112631e`, from the archive |
 | `xtask` workflow tests | 50 of 50; 134 of 134 for the package | `efc4ce405` |
 | Conformance suite, Python driver, after the eager-arming change | **125 played, 0 failed**, no scenario touched | `20c0e9b05` — **not quotable for the merged tip, see below** |
 | Conformance suite, Python driver, after the eager **ask** | **125 played, 0 failed**, and the `began: 2` scenario **15 plays, 15 passed** (was 0 of 15) | `e6112631e` |
@@ -262,9 +264,17 @@ container does ship a `protoc` at `/opt/protoc/bin/protoc`, printed rather than 
 own anyway** — `protoc-4.28.3-linux-aarch_64.exe` and `protoc-gen-grpc-java-1.86.0-linux-aarch_64.exe` downloaded into
 the fresh Gradle home — so the system one is irrelevant to the result.
 
-**Per port, how many times each suite was played:** TypeScript and Python each played the 125 scenarios twice after
-the last change to their drivers, and once more after the `Executed` fix — **[PENDING: final tally on the merged
-tip]**. Rust and Java **[PENDING — 9d]**.
+**Per port, how many times the conformance suite was played, counting only runs this report can name a tip for:**
+
+| Port | Plays of the 125 | Where |
+|---|---|---|
+| **Python** | **6** full suites, plus **15 single-scenario plays** of `began: 2` and 15 more before the fix | `701c3bb68`, `20c0e9b05` ×2, `e6112631e`, `3fa1ade6a`, and the archive at `b715020c7` |
+| **Rust** | **3** | the interim gate, the archive at `e6112631e`, and `just ready`'s own cargo run each time |
+| **Java** | **3** | `eea8c2f0c` (this branch), the interim gate, the archive at `e6112631e` |
+| **TypeScript** | **4** | `701c3bb68` ×2, after the `Executed` fix, and the archive at `e6112631e` |
+
+The number that matters is the last column's last entry in each row: **all four ports played the whole suite from the
+archive of one commit, and all four reported `125 played, 0 failed`.**
 
 **On that 633, because the number has a trap in it.** `ostrel-codegen` keeps **thirteen** tests behind an optional
 feature — `prost-build = ["dep:prost-build"]`, its `service_generator` module gated at `lib.rs:20`, with `docs.rs`
@@ -461,8 +471,10 @@ the step it is asked for, against an answer that needs one step: the answer must
 is the whole of the docstring's claim, and the sentence about *not starting a wait for an answer that needs no
 waiting* is the only part retracted.
 
-**[PENDING: both tests are written and unrun; the fix, the replay and the ADR follow the maintainer's interim gate,
-because if Java fails the same scenario the red is the wrong red.]**
+**Delivered.** The red was `began == 0` where 1 was required; the guarantee test passed before the change and after
+it, which is what allowed the docstring's claim to be split rather than traded. After the fix: the scenario **15
+plays, 15 passed** (was 0 of 15), the Python suite **125 played, 0 failed**, `ready-python` exit 0 — and the whole of
+it replayed from the archive at `b715020c7`: **1666 passed, 125 played, 0 failed**. Recorded as **ADR 1051**.
 
 #### The clause the fix nearly broke, in both halves
 
@@ -577,7 +589,8 @@ of 6 with a poorly-earned 5 of 6 would discard exactly the distinction that make
 Together, not scattered, because each one is a sentence a reader might otherwise take for coverage:
 
 1. **No job of this branch has ever run on GitHub.** Every gate quoted above ran locally in the dev image. CI is
-   **[PENDING: the maintainer's push]**.
+   **CI starts with the push of this branch**; until a run exists, every figure here is a local one, however it read
+   the tree.
 2. **The publication path has met only stand-ins**, beyond `npm publish --dry-run`. Packages are built as their
    registries would hold them, their contents checked, and each installed into a clean consumer that **loads** it —
    no consumer of any language **calls an operation** from an installed package.
@@ -743,8 +756,20 @@ with the merge and does. Its generated licence report at `6719232ee`, checked by
 entries**: 37 Apache-2.0, one BSD-3 (`protobuf-java`, which the Maven consumer check was fixed in anticipation of)
 and one MIT (`animal-sniffer-annotations`), with `dependenciesWithoutAllowedLicenses: []`. Build and test only:
 `junit-bom` 6.1.3, `error_prone_core` 2.54.0, JaCoCo 0.8.16, google-java-format 2.0.0 — **none of which the gate
-checks**, per the limit above. **[PENDING — the direct additions to list for approval, with their reasons, once the
-merge makes them readable here.]**
+checks**, per the limit above.
+
+**The direct declarations, for approval** (`sdks/java/gradle/libs.versions.toml`, resolved through BOMs so one
+version governs each family):
+
+| Dependency | Version | Why |
+|---|---|---|
+| `com.google.protobuf:protobuf-java` | 4.28.3 | the runtime of the generated wire messages; `api`, because the stubs are part of the SDK's surface |
+| `io.grpc:grpc-netty`, `grpc-stub`, `grpc-protobuf` | 1.86.0 via `grpc-bom` | the gRPC transport, and the `ClientStreamTracer` that says whether a request's headers reached the transport — the reason Java keeps grpc-java (ADR 0960) |
+| `io.netty:netty-codec-http2`, `netty-handler`, `netty-transport` | 4.2.22.Final via `netty-bom` | the HTTP/2 under grpc-netty, pinned as a family so one version governs |
+| `io.opentelemetry:opentelemetry-api` | 1.69.1 via `opentelemetry-bom` | the trace context the SDK propagates; **API only**, so a host supplies the implementation, as in the other three ports |
+
+Test and build only, beside the four above: `opentelemetry-sdk` and `-sdk-testing`, and the netty modules again for
+the test fixtures.
 
 Every licence is permitted by `deny.toml` and by each language's own licence check — the Rust, TypeScript and Python
 ones now refusing to pass on an empty set, and the Java one covering the runtime classpath only.
