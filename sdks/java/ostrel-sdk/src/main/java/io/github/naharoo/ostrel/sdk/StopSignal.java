@@ -13,7 +13,22 @@ import java.util.concurrent.locks.ReentrantLock;
 final class StopSignal {
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition stopped = lock.newCondition();
+  private final java.util.List<Runnable> listeners = new java.util.ArrayList<>();
   private Cancelled why;
+
+  /** Runs {@code listener} when the attempt is stopped, at once if it was. */
+  void whenStopped(Runnable listener) {
+    lock.lock();
+    try {
+      if (why == null) {
+        listeners.add(listener);
+        return;
+      }
+    } finally {
+      lock.unlock();
+    }
+    listener.run();
+  }
 
   /**
    * Stops the attempt for a reason, unless it was stopped already.
@@ -21,6 +36,7 @@ final class StopSignal {
    * @return whether this reason is the one the handler keeps
    */
   boolean stopWith(Cancelled reason) {
+    java.util.List<Runnable> toRun;
     lock.lock();
     try {
       if (why != null) {
@@ -28,10 +44,13 @@ final class StopSignal {
       }
       why = reason;
       stopped.signalAll();
-      return true;
+      toRun = java.util.List.copyOf(listeners);
+      listeners.clear();
     } finally {
       lock.unlock();
     }
+    toRun.forEach(Runnable::run);
+    return true;
   }
 
   Optional<Cancelled> why() {
