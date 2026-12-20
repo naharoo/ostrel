@@ -207,6 +207,12 @@ into two kinds, which is cheap to say and is the difference between a number and
 - **Tip-exact**, built from a fresh `git archive` into a clean directory with no `.git` in it at all: the **Java cold
   build** at `6719232ee` and the **authoritative gate** at `e6112631e`. A figure of this kind and a commit are the
   same claim.
+- **Obtainable only from a processed tree** — a third case, found by the authoritative gate and strictly worse than
+  the second, because it is not about which tip a figure belongs to but about **whether the tree had been prepared**.
+  **Every green `ready-python` quoted in this document before `3fa1ade6a` is of this kind**, including
+  `1665 passed, every file fully covered`: those numbers are true of the tree they ran on and **could not have been
+  obtained from a clean one**. The defect and its fix are below; the figures are left in place with this label rather
+  than deleted, because a figure with a known provenance is worth more than a gap.
 - **Live-worktree**, which is every other figure here. The build container mounts the working tree, so a run that
   spans a commit belongs to no single tip: the interim diagnostic gate demonstrably ran across `915b5fd63` through
   `4317a6153`. Those numbers are true of a tree that existed, and naming one tip for them is a convention rather than
@@ -222,7 +228,14 @@ removable by construction*, which is the better of the two every time.
 | TypeScript gate, from cold (`npm run ready`) | **exit 0** — 1836 unit, 33 conformance-driver, 6 check, 2 golden tests; licences over 2 shipped packages | `efc4ce405` for `sdks/ts/**` |
 | Python gate, from cold (`./ready.sh`) | **exit 0** — 1657 passed, coverage 100% over 66 files | `efc4ce405` for `sdks/python/**` |
 | Python gate, after the `began` and eager-arming changes | **exit 0** — 1663 passed, coverage 100% over 66 files | `20c0e9b05` |
-| **The authoritative gate**: `just ready-all`, `just e2e`, `just demo`, from a fresh `git archive` of 3962 files | **[PENDING: the maintainer's run]** — tip-exact by construction | `e6112631e` |
+| **The authoritative gate**, from a fresh `git archive` of 3962 files — tip-exact by construction | `just ready` **16000 tests run, 16000 passed, 0 skipped** plus `1746 passed`; `advisories ok, bans ok, licenses ok, sources ok`; nothing unused | `e6112631e` |
+| `just e2e` from the archive | **1569 tests run, 1569 passed, 0 skipped** — **the first tip-exact end-to-end figure this branch has had** | `e6112631e` |
+| `just demo` from the archive | exit 0 | `e6112631e` |
+| `ready-java` **cold**, on the retry | `BUILD SUCCESSFUL in 2m 29s`, 49 tasks, **43 executed** | `e6112631e` |
+| `ready-ts` from the archive | **1836 + 33 + 6 tests passed** across 85 files | `e6112631e` |
+| `sdk-versions`, `release-scripts` | exit 0 | `e6112631e` |
+| **All four conformance legs from the archive** — rust, java, ts and python | **125 played, 0 failed** each | `e6112631e` |
+| `ready-python` from the archive | **failed**: three generated files judged by the formatter — fixed at `3fa1ade6a`, below | `e6112631e` |
 | Rust gate (`just ready`) | **exit 0** in its own `CARGO_TARGET_DIR` | `251843db7` |
 | Conformance suite, TypeScript driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
 | Conformance suite, Python driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
@@ -231,7 +244,8 @@ removable by construction*, which is the better of the two every time.
 | `xtask` workflow tests | 50 of 50; 134 of 134 for the package | `efc4ce405` |
 | Conformance suite, Python driver, after the eager-arming change | **125 played, 0 failed**, no scenario touched | `20c0e9b05` — **not quotable for the merged tip, see below** |
 | Conformance suite, Python driver, after the eager **ask** | **125 played, 0 failed**, and the `began: 2` scenario **15 plays, 15 passed** (was 0 of 15) | `e6112631e` |
-| Python gate, after the eager ask | **exit 0** — 1665 passed, every file fully covered, 66 of them | `e6112631e` |
+| Python gate, after the eager ask | **exit 0** — 1665 passed, every file fully covered, 66 of them | `e6112631e`, **warm only — see the archive finding** |
+| Python gate, from a deleted and rebuilt `fixtures/generated` | **exit 0** — 1666 passed, 201 source files, every file fully covered, 66 of them | `3fa1ade6a` |
 | `ostrel-codegen` + `ostrel-sdk-conformance` | **633 tests collected**, with `--all-features` | `99d0db2f1`, checked by the maintainer |
 | Rust `just ready` | **16000 tests run: 16000 passed, 0 skipped** in 312 s, plus `1746 tests run: 1746 passed` | `7531512fd`–`b31e4f198`, checked by the maintainer; **15898 at the earlier `5d0c6ac17`** |
 | `ready-java` | `BUILD SUCCESSFUL in 1m 50s`, 49 tasks, 3 executed and 46 up to date | same run — **evidence only because the cold build proved those tasks from nothing** |
@@ -577,10 +591,14 @@ Together, not scattered, because each one is a sentence a reader might otherwise
    wire ordering read in full across eight rules and three ports with no divergence. Read, at `2453c0c34`.
 7. **Five earlier "absent" claims were re-checked and all held** — but the honest verdict is that *they held by luck
    until they were checked*.
-8. **The Java cold build is not hermetic.** It passes from a clean tree, but it requires `gradlePluginPortal()` and
-   `mavenCentral()` and downloads its own protoc. **An offline or mirrored build was never tested**, and the earlier
-   cold attempt's network failure was called transient and **never diagnosed** — so what is proven is "builds cold
-   with a network", not "builds cold".
+8. **The Java cold build is not hermetic, and its network dependence is now a documented fragility rather than a
+   transient.** It passes from a clean tree, but it requires `gradlePluginPortal()` and `mavenCentral()` and
+   downloads its own protoc; **an offline or mirrored build was never tested.** Two cold attempts have now died the
+   same way — the second with `Could not download durian-core-1.2.0.jar … Remote host terminated the handshake` at
+   `repo.maven.apache.org`, *after* it had already pulled `gradle-9.9.4-bin.zip` from `plugins.gradle.org`. **Two
+   failures of one shape retire the word transient**, and the retry passing on both occasions is what shows it to be
+   the network rather than the build. What is proven is "builds cold with a working network", and a cold Java build
+   is **a step that can fail for reasons the repository does not control**.
 9. **The Java licence gate covers `runtimeClasspath` only**, as the retraction above sets out: build and test
    dependencies are unchecked, and the case for them is an argument rather than a check.
 10. **Python's eager arming is proven by the suite and the unit tests, not by a consumer.** 125 scenarios and 1663
@@ -994,6 +1012,49 @@ mechanism here that makes a figure and a commit the same claim. The authoritativ
 the tip recorded before and after and both agents read-only throughout.
 
 
+
+## The defect only an archive could find
+
+`ready-python` **failed from the archive and passed in the worktree**, on three files `protoc` had just emitted:
+
+```
+unformatted: File would be reformatted
+  --> fixtures/generated/acme/orders/v1/orders_pb2.pyi:4:20
+3 files would be reformatted, 199 files already formatted
+```
+
+`ready.sh` generates `fixtures/generated/**` and then runs `ruff format --check` over the package. The directory is
+untracked and `protoc` does not write ruff-formatted code, so the check was judging freshly generated output.
+
+**The first explanation was that the worktree was warm** — that an earlier run had already reformatted those files in
+place. **That is not the cause, and the measurement says so**: deleting `fixtures/generated`, regenerating it and
+running the check in the worktree **passes**. The discriminator is elsewhere:
+
+| How the tree is read | Result |
+|---|---|
+| In the worktree, freshly generated | `199 files already formatted` |
+| The same tree, `--no-respect-gitignore` | **`3 files would be reformatted`** — the archive's failure exactly |
+
+**Ruff reads `.gitignore` only where it finds a repository.** `fixtures/generated` was excluded by
+`sdks/python/fixtures/.gitignore`, so the exclusion held everywhere there was a `.git` and **disappeared in the one
+kind of build whose figures name a commit exactly.** *An exclusion inherited from version control is an exclusion
+that does not exist in an archive* — and warmth, the explanation that fitted the symptom, was ruled out by
+regenerating rather than by argument.
+
+The fix is the repository's own principle applied to the directory it missed, not a new one: `pyproject.toml:89`
+already says *"the generated code is not judged, as the wire modules of the package are not"*, and both ruff's
+`extend-exclude` and mypy's `acme.*` override already embody it. `fixtures/generated` is now **named** there, with a
+test that reads the destinations out of `build-fixtures.sh` rather than listing them and **refuses to pass if it
+finds none**, so a second generated tree cannot be added without the formatter being told.
+
+**Verified after, from a deleted and rebuilt `fixtures/generated`:** `ready-python` **exit 0 — 1666 passed, 201
+source files, every file fully covered, 66 of them**; the same tree read as an archive reads it, **`200 files already
+formatted`, `All checks passed`**; Python conformance **125 played, 0 failed**.
+
+**This is the clearest argument in the report for the archive.** A warm gate had passed this check on every run of
+the milestone, on four ports, and it was wrong about one of them — not by a little: *`ready-python` could not pass
+from a clean tree at all.* The Java cold build had already proved the same property for Java and found nothing, which
+is what made this one legible rather than suspicious.
 
 ## One check that earned its keep
 
