@@ -1,4 +1,5 @@
 import { create } from '@bufbuild/protobuf';
+import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
 
 import { Client, type Started } from './client.js';
@@ -18,12 +19,14 @@ import {
   progress,
   serverFrame,
 } from './testing/frames.js';
+import { endedBy } from './testing/failures.js';
 import { cleanAfterEach, rig, type Rig } from './testing/gateway-rig.js';
 import type { ManualTime } from './testing/manual-time.js';
 import type { PeerStream } from './testing/scripted-peer.js';
 import { waits } from './time.js';
 import {
   AttachClientFrameSchema,
+  AttachHeaderSchema,
   CallStatusSchema,
   CancelResponseSchema,
   CancelRequestSchema,
@@ -146,6 +149,8 @@ function completionOf(completion: Completion): unknown {
   return completion.kind === 'failed' ? completion.failure : completion;
 }
 
+const NEVER_REACHED = 'the connection ended before the node answered';
+
 describe('a call that is started', () => {
   it('is the handle of the call once Ostrel accepted it', async () => {
     const { client, peer } = await world();
@@ -167,9 +172,19 @@ describe('a call that is started', () => {
     arrived.open();
     arrived.write(ended(OutcomeCode.THROTTLED, { retryAfter: { seconds: 2n } }));
     const started = await bounded('the start', starting);
-    expect(started).toMatchObject({
+    expect(started).toEqual({
       ok: false,
-      failure: { code: 'THROTTLED', retryAfterMs: 2_000 },
+      failure: {
+        code: 'THROTTLED',
+        executed: 'unknown',
+        rejectReason: undefined,
+        detail: '',
+        detailCode: '',
+        attempts: 0,
+        retryAfterMs: 2_000,
+        quotaLimit: undefined,
+        interruption: undefined,
+      },
     });
   });
 
@@ -177,11 +192,13 @@ describe('a call that is started', () => {
     const { client, peer } = await world();
     const starting = client.start(call());
     await accepting(peer, completed(Uint8Array.from([1])));
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'INTERNAL',
-      executed: 'unknown',
-      detail: expect.stringContaining('completed the call before Ostrel accepted it') as string,
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(
+        Interruption.protocol(ProtocolViolation.completedBeforeAccepted()),
+        'INTERNAL',
+        'unknown',
+      ),
+    );
   });
 
   it.each([
@@ -224,38 +241,49 @@ describe('a call that is started', () => {
   );
 
   it.each([
-    ['progress', progress(10, 'x'), 'progress'],
+    ['progress', progress(10, 'x'), ProtocolViolation.beforeAccepted('progress')],
     [
       'a branch',
       serverFrame({ frame: { case: 'branch', value: { group: 'g' } } }),
-      'a branch result',
+      ProtocolViolation.beforeAccepted('a branch result'),
     ],
-  ])('is a violation where %s comes before the call is accepted', async (_what, frame, said) => {
-    const { client, peer } = await world();
-    const starting = client.start(call());
-    await accepting(peer, frame);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'INTERNAL',
-      detail: expect.stringContaining(`carried ${said} before Ostrel accepted the call`) as string,
-    });
-  });
+  ])(
+    'is a violation where %s comes before the call is accepted',
+    async (_what, frame, violation) => {
+      const { client, peer } = await world();
+      const starting = client.start(call());
+      await accepting(peer, frame);
+      expect(failureOf(await bounded('the start', starting))).toEqual(
+        endedBy(Interruption.protocol(violation), 'INTERNAL', 'unknown'),
+      );
+    },
+  );
 
   it('is a violation where the accepted frame holds no call', async () => {
     const { client, peer } = await world();
     const starting = client.start(call());
     await accepting(peer, accepted({ callId: 'nope' }));
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({ code: 'INTERNAL' });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(
+        Interruption.protocol(ProtocolViolation.acceptedNotACallId('nope')),
+        'INTERNAL',
+        'unknown',
+      ),
+    );
   });
 
   it('is refused as rejected, nothing run, where the client has no token', async () => {
     const { client, peer, tokens } = await world();
     tokens.failure = TokenError.unreachable('down');
     const failure = failureOf(await bounded('the start', client.start(call())));
-    expect(failure).toMatchObject({
-      code: 'REJECTED',
-      rejectReason: 'UNAUTHENTICATED',
-      executed: 'no',
-    });
+    expect(failure).toEqual(
+      endedBy(
+        Interruption.unauthenticated(TokenError.unreachable('down')),
+        'REJECTED',
+        'no',
+        'UNAUTHENTICATED',
+      ),
+    );
     expect(peer.streamsReceived).toBe(0);
   });
 });
@@ -267,10 +295,9 @@ describe('a call that is not keyed', () => {
     const arrived = await stream(peer);
     arrived.open();
     arrived.finish(0);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(Interruption.beforeAccepted(StreamBroken.closed()), 'UNAVAILABLE', 'unknown'),
+    );
     expect(peer.streamsReceived).toBe(1);
   });
 
@@ -278,10 +305,13 @@ describe('a call that is not keyed', () => {
     const { client, peer } = await world();
     const starting = client.start(call());
     (await stream(peer)).trailersOnly(14, 'draining');
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.rpc('UNAVAILABLE', 'draining')),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
     expect(peer.streamsReceived).toBe(1);
   });
 
@@ -290,10 +320,13 @@ describe('a call that is not keyed', () => {
     const starting = client.start(call());
     (await stream(peer)).refuse();
     (await stream(peer)).refuse();
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'no',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.neverWritten(NEVER_REACHED)),
+        'UNAVAILABLE',
+        'no',
+      ),
+    );
     expect(peer.streamsReceived).toBe(2);
   });
 
@@ -348,7 +381,7 @@ describe('a call that is keyed', () => {
     const second = await accepting(peer);
     const header = await invokeHeader(second);
     expect(header).toMatchObject({ idempotencyKey: 'key-1', clientRequestId: 'request-1' });
-    expect(header.timeout).toMatchObject({ seconds: 29n, nanos: 900_000_000 });
+    expect(header.timeout).toEqual(create(DurationSchema, { seconds: 29n, nanos: 900_000_000 }));
     expect(runningOf(await bounded('the start', starting)).callId).toBe(CALL_ID);
     expect(peer.sessionsOpened).toBe(2);
   });
@@ -380,11 +413,9 @@ describe('a call that is keyed', () => {
     const last = await stream(peer);
     last.open();
     last.finish(0);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-      detail: expect.stringContaining('without a final frame') as string,
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(Interruption.beforeAccepted(StreamBroken.closed()), 'UNAVAILABLE', 'unknown'),
+    );
     expect(peer.streamsReceived).toBe(4);
     expect(manual.started(waits.resubmissionBackoff)).toBe(3);
   });
@@ -411,10 +442,9 @@ describe('a call that is keyed', () => {
     arrived.open();
     await bounded('the silence to be asleep', manual.untilDue(waits.keepaliveSilence, [90_000]));
     manual.advance(90_000);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(Interruption.beforeAccepted(StreamBroken.silent(90_000)), 'UNAVAILABLE', 'unknown'),
+    );
     expect(peer.streamsReceived).toBe(1);
   });
 
@@ -426,10 +456,9 @@ describe('a call that is keyed', () => {
     arrived.finish(0);
     await bounded('the backoff to be asleep', manual.untilAsleep(waits.resubmissionBackoff, 1));
     manual.advance(60_000);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(Interruption.beforeAccepted(StreamBroken.closed()), 'UNAVAILABLE', 'unknown'),
+    );
     expect(peer.streamsReceived).toBe(1);
   });
 
@@ -442,9 +471,9 @@ describe('a call that is keyed', () => {
     arrived.finish(0);
     await bounded('the backoff to be asleep', manual.untilDue(waits.resubmissionBackoff, [50]));
     manual.advance(50);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'DEADLINE_EXCEEDED',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(Interruption.deadlinePassed(), 'DEADLINE_EXCEEDED', 'unknown'),
+    );
     expect(peer.streamsReceived).toBe(1);
   });
 
@@ -454,10 +483,9 @@ describe('a call that is keyed', () => {
     await stream(peer);
     await bounded('the deadline to be asleep', manual.untilDue(waits.callDeadline, [2_000]));
     manual.advance(2_000);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'DEADLINE_EXCEEDED',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(Interruption.deadlinePassed(), 'DEADLINE_EXCEEDED', 'unknown'),
+    );
   });
 
   it('ends as the break it had where its token is gone for the submission that follows it', async () => {
@@ -469,10 +497,9 @@ describe('a call that is keyed', () => {
     await bounded('the backoff to be asleep', manual.untilAsleep(waits.resubmissionBackoff, 1));
     tokens.failure = TokenError.unreachable('down');
     manual.advance(100);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(Interruption.beforeAccepted(StreamBroken.closed()), 'UNAVAILABLE', 'unknown'),
+    );
   });
 
   it('is waited for, in its second submission, no longer than the window of a minute', async () => {
@@ -485,10 +512,9 @@ describe('a call that is keyed', () => {
     await stream(peer);
     await bounded('the window to be asleep', manual.untilDue(waits.resubmissionWindow, [60_000]));
     manual.advance(59_900);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(Interruption.beforeAccepted(StreamBroken.closed()), 'UNAVAILABLE', 'unknown'),
+    );
   });
 });
 
@@ -506,10 +532,13 @@ describe('what a call that is keyed knows of whether it ran', () => {
       await afterWaiting(manual, waits.resubmissionBackoff, wait);
     }
     await refusedTwice(peer);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'no',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.neverWritten(NEVER_REACHED)),
+        'UNAVAILABLE',
+        'no',
+      ),
+    );
     expect(peer.streamsReceived).toBe(8);
   });
 
@@ -526,7 +555,13 @@ describe('what a call that is keyed knows of whether it ran', () => {
     await afterWaiting(manual, waits.resubmissionBackoff, 400);
     await refusedTwice(peer);
     const failure = failureOf(await bounded('the start', starting));
-    expect(failure).toMatchObject({ code: 'UNAVAILABLE', executed: 'unknown' });
+    expect(failure).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.rpc('UNAVAILABLE', NEVER_REACHED)),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
     expect(breakOf(failure)).toEqual({ kind: 'rpc', code: 'UNAVAILABLE' });
     expect(peer.streamsReceived).toBe(7);
   });
@@ -543,10 +578,13 @@ describe('what a call that is keyed knows of whether it ran', () => {
     await refusedTwice(peer);
     await afterWaiting(manual, waits.resubmissionBackoff, 400);
     await refusedTwice(peer);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.rpc('UNAVAILABLE', NEVER_REACHED)),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
   });
 });
 
@@ -561,10 +599,13 @@ describe('what a call that is keyed knows of whether it ran, sending by sending'
     await bounded('the header', cut.requestRead);
     await bounded('the window to be asleep', manual.untilDue(waits.resubmissionWindow, [60_000]));
     manual.advance(59_900);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.rpc('UNAVAILABLE', NEVER_REACHED)),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
   });
 
   it('is unknown where a sending the gateway answered UNAUTHENTICATED came before sendings that were never written, in every submission after', async () => {
@@ -578,10 +619,13 @@ describe('what a call that is keyed knows of whether it ran, sending by sending'
       (await stream(peer)).refuse();
       (await stream(peer)).refuse();
     }
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.rpc('UNAVAILABLE', NEVER_REACHED)),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
   });
 
   it('is unknown, for a call that is not keyed too, after a sending answered UNAUTHENTICATED and sendings never written', async () => {
@@ -590,10 +634,13 @@ describe('what a call that is keyed knows of whether it ran, sending by sending'
     (await stream(peer)).trailersOnly(16, 'expired');
     (await stream(peer)).refuse();
     (await stream(peer)).refuse();
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.rpc('UNAVAILABLE', NEVER_REACHED)),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
   });
 
   it('is sent again after a connection that could not be made, and that sending counts toward none of the submissions', async () => {
@@ -625,7 +672,11 @@ describe('a call that is waited on', () => {
     first.write(progress(10, 'a'));
     first.write(completed(Uint8Array.from([5])));
     const completion = await bounded('the result', result);
-    expect(completion).toMatchObject({ kind: 'response', executed: 'yes' });
+    expect(completion).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
     expect(reports).toEqual([
       { percent: 10, message: 'a', atMs: undefined },
       { percent: 20, message: 'a', atMs: undefined },
@@ -639,7 +690,11 @@ describe('a call that is waited on', () => {
     const result = handle.result();
     first.write(progress(10, 'a'));
     first.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+    expect(await bounded('the result', result)).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
   });
 
   it('is attached to again with what it has left where its stream broke, and is followed from there', async () => {
@@ -656,16 +711,24 @@ describe('a call that is waited on', () => {
       AttachClientFrameSchema,
       await bounded('the header', second.nextRequest()),
     );
-    expect(attach.frame).toMatchObject({
+    expect(attach.frame).toEqual({
       case: 'header',
-      value: { callId: CALL_ID, timeout: { seconds: 59n, nanos: 900_000_000 }, expectedOp: '' },
+      value: create(AttachHeaderSchema, {
+        callId: CALL_ID,
+        timeout: { seconds: 59n, nanos: 900_000_000 },
+        expectedOp: '',
+      }),
     });
     second.open();
     second.write(accepted({ attached: true, deadlineMs: w.manual.wallMs() + 59_900 }));
     second.write(progress(10, 'a'));
     second.write(progress(30, 'b'));
     second.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+    expect(await bounded('the result', result)).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
     expect(reports).toEqual([
       { percent: 10, message: 'a', atMs: undefined },
       { percent: 30, message: 'b', atMs: undefined },
@@ -690,7 +753,11 @@ describe('a call that is waited on', () => {
     second.open();
     second.write(accepted({ attached: true }));
     second.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+    expect(await bounded('the result', result)).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
   });
 
   it('is attached to again after the wait grows with every stream that broke', async () => {
@@ -706,7 +773,11 @@ describe('a call that is waited on', () => {
     await afterWaiting(w.manual, waits.reattachBackoff, 200);
     const third = await accepting(w.peer);
     third.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+    expect(await bounded('the result', result)).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
   });
 
   it('is attached to again where a re-attach is refused with a status a later try may pass', async () => {
@@ -719,7 +790,11 @@ describe('a call that is waited on', () => {
     await afterWaiting(w.manual, waits.reattachBackoff, 200);
     const third = await accepting(w.peer);
     third.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+    expect(await bounded('the result', result)).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
   });
 
   it('is attached to again where a re-attach is never written', async () => {
@@ -732,7 +807,11 @@ describe('a call that is waited on', () => {
     await afterWaiting(w.manual, waits.reattachBackoff, 200);
     const third = await accepting(w.peer);
     third.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+    expect(await bounded('the result', result)).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
   });
 
   it('is attached to again where no node answered a re-attach within the bound of an attempt', async () => {
@@ -747,7 +826,11 @@ describe('a call that is waited on', () => {
     await afterWaiting(w.manual, waits.reattachBackoff, 200);
     const third = await accepting(w.peer);
     third.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+    expect(await bounded('the result', result)).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
   });
 
   it('ends as unavailable, unknown to have run, where a re-attach is refused with a status that is final', async () => {
@@ -758,7 +841,13 @@ describe('a call that is waited on', () => {
     await afterWaiting(w.manual, waits.reattachBackoff, 100);
     (await stream(w.peer)).trailersOnly(5, 'no such call');
     const completion = await bounded('the result', result);
-    expect(completionOf(completion)).toMatchObject({ code: 'UNAVAILABLE', executed: 'unknown' });
+    expect(completionOf(completion)).toEqual(
+      endedBy(
+        Interruption.reattach(StreamBroken.rpc('NOT_FOUND', 'no such call')),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
     expect(breakOf(completionOf(completion))).toEqual({ kind: 'rpc', code: 'NOT_FOUND' });
   });
 
@@ -770,10 +859,13 @@ describe('a call that is waited on', () => {
     await afterWaiting(w.manual, waits.reattachBackoff, 100);
     w.tokens.failure = TokenError.unreachable('down');
     const completion = await bounded('the result', result);
-    expect(completionOf(completion)).toMatchObject({ code: 'UNAVAILABLE', executed: 'unknown' });
-    expect(completionOf(completion)).toMatchObject({
-      detail: expect.stringContaining('no access token') as string,
-    });
+    expect(completionOf(completion)).toEqual(
+      endedBy(
+        Interruption.attachUnauthenticated(TokenError.unreachable('down')),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
   });
 
   it('ends as its deadline where it has none left to re-attach with', async () => {
@@ -785,10 +877,9 @@ describe('a call that is waited on', () => {
     first.finish(14);
     await bounded('the backoff to be asleep', w.manual.untilAsleep(waits.reattachBackoff, 1));
     w.manual.advance(100);
-    expect(completionOf(await bounded('the result', result))).toMatchObject({
-      code: 'DEADLINE_EXCEEDED',
-      executed: 'unknown',
-    });
+    expect(completionOf(await bounded('the result', result))).toEqual(
+      endedBy(Interruption.deadlinePassed(), 'DEADLINE_EXCEEDED', 'unknown'),
+    );
     expect(w.peer.streamsReceived).toBe(1);
   });
 
@@ -805,24 +896,20 @@ describe('a call that is waited on', () => {
       w.manual.untilDue(waits.reattachDeadline, [w.manual.now() + 4_900]),
     );
     w.manual.advance(4_900);
-    expect(completionOf(await bounded('the result', result))).toMatchObject({
-      code: 'DEADLINE_EXCEEDED',
-    });
+    expect(completionOf(await bounded('the result', result))).toEqual(
+      endedBy(Interruption.deadlinePassed(), 'DEADLINE_EXCEEDED', 'unknown'),
+    );
   });
 
-  it.each([['the call accepted twice on its stream', 'accepted the call twice']])(
-    'ends as a violation where it is %s',
-    async (_what, said) => {
-      const w = await world();
-      const { handle, first } = await running(w);
-      const result = handle.result();
-      first.write(accepted());
-      expect(completionOf(await bounded('the result', result))).toMatchObject({
-        code: 'INTERNAL',
-        detail: expect.stringContaining(said) as string,
-      });
-    },
-  );
+  it('ends as a violation where it is the call accepted twice on its stream', async () => {
+    const w = await world();
+    const { handle, first } = await running(w);
+    const result = handle.result();
+    first.write(accepted());
+    expect(completionOf(await bounded('the result', result))).toEqual(
+      endedBy(Interruption.protocol(ProtocolViolation.acceptedTwice()), 'INTERNAL', 'unknown'),
+    );
+  });
 
   it('ends as a violation where a re-attach answers with another call', async () => {
     const w = await world();
@@ -831,12 +918,13 @@ describe('a call that is waited on', () => {
     first.finish(14);
     await afterWaiting(w.manual, waits.reattachBackoff, 100);
     await accepting(w.peer, accepted({ callId: OTHER_CALL }));
-    expect(completionOf(await bounded('the result', result))).toMatchObject({
-      code: 'INTERNAL',
-      detail: expect.stringContaining(
-        `attached the caller to \`${OTHER_CALL}\`, which is another call`,
-      ) as string,
-    });
+    expect(completionOf(await bounded('the result', result))).toEqual(
+      endedBy(
+        Interruption.protocol(ProtocolViolation.attachedAnotherCall(OTHER_CALL)),
+        'INTERNAL',
+        'unknown',
+      ),
+    );
   });
 
   it('ends as a violation where a branch comes on a stream that follows one result', async () => {
@@ -844,10 +932,13 @@ describe('a call that is waited on', () => {
     const { handle, first } = await running(w);
     const result = handle.result();
     first.write(serverFrame({ frame: { case: 'branch', value: { group: 'g' } } }));
-    expect(completionOf(await bounded('the result', result))).toMatchObject({
-      code: 'INTERNAL',
-      detail: expect.stringContaining('a branch result') as string,
-    });
+    expect(completionOf(await bounded('the result', result))).toEqual(
+      endedBy(
+        Interruption.protocol(ProtocolViolation.unexpectedFrame('a branch result')),
+        'INTERNAL',
+        'unknown',
+      ),
+    );
   });
 });
 
@@ -878,16 +969,22 @@ describe('a call that is stopped waiting on or cancelled', () => {
     expect(arrived.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Cancel');
     expect(
       decodeOf(CancelRequestSchema, await bounded('the request', arrived.nextRequest())),
-    ).toMatchObject({
-      selector: { case: 'callId', value: CALL_ID },
-      reason: 'no longer needed',
-    });
+    ).toEqual(
+      create(CancelRequestSchema, {
+        selector: { case: 'callId', value: CALL_ID },
+        reason: 'no longer needed',
+      }),
+    );
     arrived.open();
     arrived.write(cancelledOf(CallState.RUNNING));
     arrived.finish(0);
-    expect(await bounded('the cancel', cancelling)).toMatchObject({
+    expect(await bounded('the cancel', cancelling)).toEqual({
       callId: CALL_ID,
+      op: ID,
       state: 'RUNNING',
+      cancelRequested: false,
+      deadlineMs: undefined,
+      completion: undefined,
     });
   });
 
@@ -910,14 +1007,23 @@ describe('a call that is stopped waiting on or cancelled', () => {
     const arrived = await stream(w.peer);
     expect(
       decodeOf(CancelRequestSchema, await bounded('the request', arrived.nextRequest())),
-    ).toMatchObject({
-      selector: { case: 'key', value: { op: ID, idempotencyKey: 'order-7' } },
-      reason: 'why',
-    });
+    ).toEqual(
+      create(CancelRequestSchema, {
+        selector: { case: 'key', value: { op: ID, idempotencyKey: 'order-7' } },
+        reason: 'why',
+      }),
+    );
     arrived.open();
     arrived.write(cancelledOf(CallState.QUEUED));
     arrived.finish(0);
-    expect(await bounded('the cancel', cancelling)).toMatchObject({ state: 'QUEUED' });
+    expect(await bounded('the cancel', cancelling)).toEqual({
+      callId: CALL_ID,
+      op: ID,
+      state: 'QUEUED',
+      cancelRequested: false,
+      deadlineMs: undefined,
+      completion: undefined,
+    });
   });
 
   it.each([256, 1])('is cancelled with a reason of %s characters', async (length) => {
@@ -946,14 +1052,18 @@ describe('a call that is stopped waiting on or cancelled', () => {
     expect(arrived.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/GetCall');
     expect(
       decodeOf(GetCallRequestSchema, await bounded('the request', arrived.nextRequest())),
-    ).toMatchObject({
-      callId: CALL_ID,
-      includeResult: true,
-    });
+    ).toEqual(create(GetCallRequestSchema, { callId: CALL_ID, includeResult: true }));
     arrived.open();
     arrived.write(statusOf(CallState.COMPLETED));
     arrived.finish(0);
-    expect(await bounded('the status', reading)).toMatchObject({ state: 'COMPLETED' });
+    expect(await bounded('the status', reading)).toEqual({
+      callId: CALL_ID,
+      op: ID,
+      state: 'COMPLETED',
+      cancelRequested: false,
+      deadlineMs: undefined,
+      completion: undefined,
+    });
   });
 });
 
@@ -966,9 +1076,13 @@ describe('a call that is attached to', () => {
       AttachClientFrameSchema,
       await bounded('the header', arrived.nextRequest()),
     );
-    expect(frame.frame).toMatchObject({
+    expect(frame.frame).toEqual({
       case: 'header',
-      value: { callId: CALL_ID, expectedOp: ID, timeout: { seconds: 20n, nanos: 0 } },
+      value: create(AttachHeaderSchema, {
+        callId: CALL_ID,
+        expectedOp: ID,
+        timeout: { seconds: 20n, nanos: 0 },
+      }),
     });
     arrived.open();
     arrived.write(accepted({ attached: true }));
@@ -986,8 +1100,10 @@ describe('a call that is attached to', () => {
       AttachClientFrameSchema,
       await bounded('the header', arrived.nextRequest()),
     );
-    expect(frame.frame).toMatchObject({ case: 'header', value: { expectedOp: '' } });
-    expect((frame.frame.value as { timeout: unknown }).timeout).toBeUndefined();
+    expect(frame.frame).toEqual({
+      case: 'header',
+      value: create(AttachHeaderSchema, { callId: CALL_ID, expectedOp: '' }),
+    });
     arrived.open();
     arrived.write(accepted());
     await bounded('the attach', attaching);
@@ -999,9 +1115,12 @@ describe('a call that is attached to', () => {
     const arrived = await stream(w.peer);
     arrived.open();
     arrived.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the attach', attaching)).toMatchObject({
+    expect(await bounded('the attach', attaching)).toEqual({
       ok: true,
-      value: { running: false, completion: { kind: 'response' } },
+      value: {
+        running: false,
+        completion: { kind: 'response', payload: Buffer.from([5]), executed: 'yes' },
+      },
     });
   });
 
@@ -1009,25 +1128,33 @@ describe('a call that is attached to', () => {
     const w = await world();
     const attaching = w.client.attach(CALL_ID, {});
     await accepting(w.peer, accepted({ callId: OTHER_CALL }));
-    expect(failureOf(await bounded('the attach', attaching))).toMatchObject({ code: 'INTERNAL' });
+    expect(failureOf(await bounded('the attach', attaching))).toEqual(
+      endedBy(
+        Interruption.protocol(ProtocolViolation.attachedAnotherCall(OTHER_CALL)),
+        'INTERNAL',
+        'unknown',
+      ),
+    );
   });
 
   it.each([
-    ['progress', progress(10, 'x'), 'progress'],
+    ['progress', progress(10, 'x'), ProtocolViolation.beforeAccepted('progress')],
     [
       'a branch',
       serverFrame({ frame: { case: 'branch', value: { group: 'g' } } }),
-      'a branch result',
+      ProtocolViolation.beforeAccepted('a branch result'),
     ],
-  ])('is a violation where %s comes before the attach is accepted', async (_what, frame, said) => {
-    const w = await world();
-    const attaching = w.client.attach(CALL_ID, {});
-    await accepting(w.peer, frame);
-    expect(failureOf(await bounded('the attach', attaching))).toMatchObject({
-      code: 'INTERNAL',
-      detail: expect.stringContaining(`carried ${said} before Ostrel accepted the call`) as string,
-    });
-  });
+  ])(
+    'is a violation where %s comes before the attach is accepted',
+    async (_what, frame, violation) => {
+      const w = await world();
+      const attaching = w.client.attach(CALL_ID, {});
+      await accepting(w.peer, frame);
+      expect(failureOf(await bounded('the attach', attaching))).toEqual(
+        endedBy(Interruption.protocol(violation), 'INTERNAL', 'unknown'),
+      );
+    },
+  );
 
   it('is a failure of the attach where its stream closes before any frame', async () => {
     const w = await world();
@@ -1035,9 +1162,13 @@ describe('a call that is attached to', () => {
     const arrived = await stream(w.peer);
     arrived.open();
     arrived.finish(0);
-    expect(await bounded('the attach', attaching)).toMatchObject({
+    expect(await bounded('the attach', attaching)).toEqual({
       ok: false,
-      failure: { executed: 'unknown' },
+      failure: endedBy(
+        Interruption.beforeAccepted(StreamBroken.closed()),
+        'UNAVAILABLE',
+        'unknown',
+      ),
     });
   });
 
@@ -1045,19 +1176,25 @@ describe('a call that is attached to', () => {
     const w = await world();
     const attaching = w.client.attach(CALL_ID, {});
     (await stream(w.peer)).trailersOnly(5, 'no such call');
-    expect(failureOf(await bounded('the attach', attaching))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the attach', attaching))).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.rpc('NOT_FOUND', 'no such call')),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
   });
 
   it('is refused as rejected where the client has no token', async () => {
     const w = await world();
     w.tokens.failure = TokenError.unreachable('down');
-    expect(failureOf(await bounded('the attach', w.client.attach(CALL_ID, {})))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the attach', w.client.attach(CALL_ID, {})))).toEqual(
+      endedBy(
+        Interruption.attachUnauthenticated(TokenError.unreachable('down')),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
   });
 
   it('is given up on after the bound of an attempt, as a call no node answered', async () => {
@@ -1066,11 +1203,9 @@ describe('a call that is attached to', () => {
     await stream(w.peer);
     await bounded('the attempt to be asleep', w.manual.untilDue(waits.rpcAttempt, [10_000]));
     w.manual.advance(10_000);
-    expect(failureOf(await bounded('the attach', attaching))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-      detail: expect.stringContaining('no node answered') as string,
-    });
+    expect(failureOf(await bounded('the attach', attaching))).toEqual(
+      endedBy(Interruption.beforeAccepted(StreamBroken.noNodeAnswered()), 'UNAVAILABLE', 'unknown'),
+    );
   });
 });
 
@@ -1090,10 +1225,17 @@ describe('what ends a call stream the caller follows', () => {
     const arrived = await stream(peer);
     arrived.open();
     arrived.write(Uint8Array.from([0xff, 0xff, 0xff]));
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
+    const failure = failureOf(await bounded('the start', starting));
+    expect(failure).toEqual({
+      ...endedBy(
+        Interruption.beforeAccepted(StreamBroken.rpc('INTERNAL', '')),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+      detail: expect.any(String) as string,
+      interruption: expect.any(Interruption) as Interruption,
     });
+    expect(breakOf(failure)).toEqual({ kind: 'rpc', code: 'INTERNAL' });
   });
 
   it('is a stream that carries a message that is no frame, which ends the wait as a break to attach again from', async () => {
@@ -1105,7 +1247,11 @@ describe('what ends a call stream the caller follows', () => {
     await afterWaiting(w.manual, waits.reattachBackoff, 100);
     const second = await accepting(w.peer);
     second.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+    expect(await bounded('the result', result)).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
   });
 
   it('is a stream the keyed submission gave up on because the window closed while it opened, ending as the deadline where no break came before', async () => {
@@ -1118,10 +1264,9 @@ describe('what ends a call stream the caller follows', () => {
     await stream(peer);
     await bounded('the window to be asleep', manual.untilDue(waits.resubmissionWindow, [60_000]));
     manual.advance(60_000);
-    expect(failureOf(await bounded('the start', starting))).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-    });
+    expect(failureOf(await bounded('the start', starting))).toEqual(
+      endedBy(Interruption.beforeAccepted(StreamBroken.noNodeAnswered()), 'UNAVAILABLE', 'unknown'),
+    );
   });
 });
 
@@ -1130,10 +1275,7 @@ describe('a call whose time is gone before anything is sent', () => {
     const { client, peer } = await world();
     expect(
       failureOf(await bounded('the start', client.start(keyed({ timeoutMs: 0.0005 })))),
-    ).toMatchObject({
-      code: 'DEADLINE_EXCEEDED',
-      executed: 'unknown',
-    });
+    ).toEqual(endedBy(Interruption.deadlinePassed(), 'DEADLINE_EXCEEDED', 'unknown'));
     expect(peer.streamsReceived).toBe(0);
   });
 
@@ -1143,9 +1285,9 @@ describe('a call whose time is gone before anything is sent', () => {
     const first = await accepting(w.peer, accepted({ deadlineMs: w.manual.wallMs() }));
     const result = runningOf(await bounded('the start', starting)).result();
     first.finish(14);
-    expect(completionOf(await bounded('the result', result))).toMatchObject({
-      code: 'DEADLINE_EXCEEDED',
-    });
+    expect(completionOf(await bounded('the result', result))).toEqual(
+      endedBy(Interruption.deadlinePassed(), 'DEADLINE_EXCEEDED', 'unknown'),
+    );
     expect(w.peer.streamsReceived).toBe(1);
   });
 });
@@ -1182,6 +1324,10 @@ describe('a client that follows the streams of a call', () => {
     second.open();
     second.write(accepted({ attached: true }));
     second.write(completed(Uint8Array.from([5])));
-    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
+    expect(await bounded('the result', result)).toEqual({
+      kind: 'response',
+      payload: Buffer.from([5]),
+      executed: 'yes',
+    });
   });
 });

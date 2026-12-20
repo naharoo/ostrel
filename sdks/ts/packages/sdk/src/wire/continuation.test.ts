@@ -72,13 +72,20 @@ describe('a response whose HEADERS span CONTINUATION frames', () => {
     arrived.finish(0);
 
     const head = await bounded('the head', wire.responded);
-    expect(head).toMatchObject({ httpStatus: 200 });
+    expect(head).toEqual({ grpcStatus: undefined, grpcMessage: undefined, httpStatus: 200 });
     const chunks: Buffer[] = [];
     for await (const chunk of wire.chunks()) {
       chunks.push(chunk);
     }
     expect(Array.from(Buffer.concat(chunks))).toEqual(Array.from(encodeMessage(accepted())));
-    expect(await bounded('the closure', wire.closed)).toMatchObject({ grpcStatus: 0 });
+    expect(await bounded('the closure', wire.closed)).toEqual({
+      neverWritten: false,
+      remoteReset: false,
+      resetCode: 0,
+      grpcStatus: 0,
+      grpcMessage: undefined,
+      httpStatus: 200,
+    });
     const frames = connection.frames.framesOf(wire.id, 'inbound');
     expect(frames[0]).toBe(FrameKind.HEADERS);
     expect(frames).toContain(FrameKind.CONTINUATION);

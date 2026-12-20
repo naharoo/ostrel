@@ -34,7 +34,13 @@ describe('a stream that is discarded', () => {
     arrived.finish(0);
     const closure = await bounded('the closure', wire.closed);
 
-    expect(closure).toMatchObject({ remoteReset: false, grpcStatus: 0 });
-    expect(closure.resetCode).toBe(0);
+    expect(closure).toEqual({
+      neverWritten: false,
+      remoteReset: false,
+      resetCode: 0,
+      grpcStatus: 0,
+      grpcMessage: undefined,
+      httpStatus: 200,
+    });
   });
 });

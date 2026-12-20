@@ -1,17 +1,23 @@
-import { fromBinary, toBinary } from '@bufbuild/protobuf';
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
+import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
 
 import type { CallOptions } from './ops.js';
-import { OstrelCallError } from './outcome.js';
+import { OstrelCallError, ProtocolViolation, StreamBroken } from './outcome.js';
 import { waits } from './time.js';
 import { bounded } from './testing/bounded.js';
 import { CALL_ID, accepted, ended, keepalive, progress, serverFrame } from './testing/frames.js';
+import {
+  brokeBeforeAccepted,
+  ostrelFailure,
+  protocolBroken,
+  streamLost,
+} from './testing/failures.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import type { PeerStream } from './testing/scripted-peer.js';
 import {
   acceptedStreaming,
   refusal,
-  containing,
   creditsFrame,
   endedOk,
   itemBytes,
@@ -29,6 +35,8 @@ import {
   watchOp,
 } from './testing/stream-world.js';
 import {
+  CancelRequestSchema,
+  CreditsSchema,
   Executed,
   GetCallRequestSchema,
   OutcomeCode,
@@ -52,7 +60,7 @@ describe('a request stream that is opened', () => {
     expect(fromBinary(GetCallRequestSchema, served.header.payload ?? new Uint8Array()).callId).toBe(
       'request',
     );
-    expect(served.header.timeout).toMatchObject({ seconds: 5n });
+    expect(served.header.timeout).toEqual(create(DurationSchema, { seconds: 5n }));
     expect(await bounded('the call id', stream.callId())).toBe(CALL_ID);
   });
 });
@@ -81,9 +89,9 @@ describe('the items of a request stream', () => {
     node.write(ended(OutcomeCode.RESPONDER_FAILED));
 
     expect(names(await bounded('the items', drain(stream)))).toEqual(['a', 'b']);
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { kind: 'ostrel', code: 'RESPONDER_FAILED' },
+      failure: ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'unknown' }),
     });
   });
 
@@ -132,9 +140,15 @@ describe('the items of a request stream', () => {
     );
 
     expect(names(await bounded('the items', drain(stream)))).toEqual(['a']);
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { kind: 'declared', error: { callId: 'gone' }, message: 'gone' },
+      failure: {
+        kind: 'declared',
+        error: itemMessage('gone'),
+        message: 'gone',
+        retryable: false,
+        executed: 'unknown',
+      },
     });
   });
 
@@ -155,9 +169,9 @@ describe('the items of a request stream', () => {
       }),
     );
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'INTERNAL', executed: 'unknown' },
+      failure: protocolBroken(ProtocolViolation.payloadOnAStreamEnd()),
     });
   });
 
@@ -168,9 +182,9 @@ describe('the items of a request stream', () => {
 
     node.write(ended(OutcomeCode.DEADLINE_EXCEEDED, { executed: Executed.UNKNOWN }));
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'DEADLINE_EXCEEDED' },
+      failure: ostrelFailure({ code: 'DEADLINE_EXCEEDED', executed: 'unknown' }),
     });
   });
 });
@@ -185,18 +199,18 @@ describe('the credit of a request stream', () => {
     node.write(itemFrame(3, itemBytes('ccc')));
     const iterator = stream[Symbol.asyncIterator]();
 
-    expect((await bounded('the first', iterator.next())).value).toMatchObject({ callId: 'a' });
+    expect((await bounded('the first', iterator.next())).value).toEqual(itemMessage('a'));
     const first = await bounded('the first grant', nextClientFrame(node));
-    expect(first.frame).toMatchObject({
+    expect(first.frame).toEqual({
       case: 'credits',
-      value: { items: 1, bytes: BigInt(itemBytes('a').length) },
+      value: create(CreditsSchema, { items: 1, bytes: BigInt(itemBytes('a').length) }),
     });
 
-    expect((await bounded('the second', iterator.next())).value).toMatchObject({ callId: 'bb' });
+    expect((await bounded('the second', iterator.next())).value).toEqual(itemMessage('bb'));
     const second = await bounded('the second grant', nextClientFrame(node));
-    expect(second.frame).toMatchObject({
+    expect(second.frame).toEqual({
       case: 'credits',
-      value: { items: 1, bytes: BigInt(itemBytes('bb').length) },
+      value: create(CreditsSchema, { items: 1, bytes: BigInt(itemBytes('bb').length) }),
     });
   });
 });
@@ -210,9 +224,9 @@ describe('a request stream whose consumer is slow', () => {
 
     w.manual.advance(3_000);
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
+      failure: streamLost(StreamBroken.silent(3_000)),
     });
   });
 
@@ -254,9 +268,9 @@ describe('a consumer that stops reading a request stream', () => {
     expect(grant.frame.case).toBe('credits');
     await bounded('the round trip', node.roundTrip());
     expect(node.unreadMessages()).toBe(0);
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
+      failure: streamLost(StreamBroken.abandoned()),
     });
   });
 });
@@ -273,14 +287,16 @@ describe('a request stream that is cancelled', () => {
     await bounded('the cancel', cancelling);
     node.write(ended(OutcomeCode.CANCELLED, { executed: Executed.UNKNOWN }));
 
-    expect(request).toMatchObject({
-      selector: { case: 'callId', value: CALL_ID },
-      reason: 'enough',
-    });
+    expect(request).toEqual(
+      create(CancelRequestSchema, {
+        selector: { case: 'callId', value: CALL_ID },
+        reason: 'enough',
+      }),
+    );
     expect(await bounded('the items', drain(stream))).toEqual([]);
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'CANCELLED' },
+      failure: ostrelFailure({ code: 'CANCELLED', executed: 'unknown' }),
     });
   });
 
@@ -320,10 +336,7 @@ describe('a request stream that is broken', () => {
     const first = await bounded('the result', stream.result());
     const second = await bounded('the result again', stream.result());
 
-    expect(first).toMatchObject({
-      ok: false,
-      failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
-    });
+    expect(first).toEqual({ ok: false, failure: streamLost(StreamBroken.closed()) });
     expect(second).toEqual(first);
     expect(w.peer.streamsReceived).toBe(1);
   });
@@ -335,65 +348,75 @@ describe('a request stream that is broken', () => {
 
     node.write(movedFrame('draining'));
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
+      failure: streamLost(StreamBroken.moved('draining')),
     });
     expect(w.peer.streamsReceived).toBe(1);
   });
 
   it.each([
-    ['progress', progress(10, 'p')],
-    ['credits, which a request stream has no up to grant', creditsFrame(1, 1)],
-    ['a second accepted', accepted()],
-    ['an empty frame', serverFrame({})],
-  ])('ends in a protocol violation where the gateway sends %s', async (_what, frame) => {
+    ['progress', progress(10, 'p'), ProtocolViolation.unexpectedFrame('progress')],
+    [
+      'credits, which a request stream has no up to grant',
+      creditsFrame(1, 1),
+      ProtocolViolation.unexpectedFrame('credits'),
+    ],
+    ['a second accepted', accepted(), ProtocolViolation.acceptedTwice()],
+    ['an empty frame', serverFrame({}), ProtocolViolation.emptyFrame()],
+  ])('ends in a protocol violation where the gateway sends %s', async (_what, frame, violation) => {
     const w = await streamWorld();
     const stream = w.ostrel.requestStream(watchOp, itemMessage('r'));
     const { stream: node } = await serving(w.peer, acceptedStreaming());
 
     node.write(frame);
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'INTERNAL', executed: 'unknown' },
+      failure: protocolBroken(violation),
     });
   });
 });
 
 describe('a request stream that is not accepted', () => {
-  it.each<readonly [string, (node: PeerStream) => void]>([
+  it.each<readonly [string, (node: PeerStream) => void, Record<string, unknown>]>([
     [
       'the stream closing before it',
       (node) => {
         node.finish(0);
       },
+      brokeBeforeAccepted(StreamBroken.closed()),
     ],
     [
       'an item before it',
       (node) => {
         node.write(itemFrame(1, itemBytes('a')));
       },
+      protocolBroken(ProtocolViolation.beforeAccepted('an item')),
     ],
     [
       'credits before it',
       (node) => {
         node.write(creditsFrame(1, 1));
       },
+      protocolBroken(ProtocolViolation.beforeAccepted('credits')),
     ],
-  ])('is unavailable and sent once where the gateway answers %s', async (_what, answer) => {
-    const w = await streamWorld();
-    const stream = w.ostrel.requestStream(watchOp, itemMessage('r'));
-    const node = await bounded('the stream', w.peer.nextStream());
-    node.open();
+  ])(
+    'is unavailable and sent once where the gateway answers %s',
+    async (_what, answer, failure) => {
+      const w = await streamWorld();
+      const stream = w.ostrel.requestStream(watchOp, itemMessage('r'));
+      const node = await bounded('the stream', w.peer.nextStream());
+      node.open();
 
-    answer(node);
+      answer(node);
 
-    const result = await bounded('the result', stream.result());
-    expect(result).toMatchObject({ ok: false, failure: { executed: 'unknown' } });
-    expect(await bounded('the call id', stream.callId())).toBeUndefined();
-    expect(w.peer.streamsReceived).toBe(1);
-  });
+      const result = await bounded('the result', stream.result());
+      expect(result).toEqual({ ok: false, failure });
+      expect(await bounded('the call id', stream.callId())).toBeUndefined();
+      expect(w.peer.streamsReceived).toBe(1);
+    },
+  );
 
   it('is refused by the status the node gave, with the execution unknown, and sent once', async () => {
     const w = await streamWorld();
@@ -402,13 +425,9 @@ describe('a request stream that is not accepted', () => {
 
     node.trailersOnly(14, 'draining');
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: {
-        code: 'UNAVAILABLE',
-        executed: 'unknown',
-        detail: containing('draining'),
-      },
+      failure: brokeBeforeAccepted(StreamBroken.rpc('UNAVAILABLE', 'draining')),
     });
     expect(w.peer.streamsReceived).toBe(1);
   });
@@ -421,9 +440,13 @@ describe('a request stream that is not accepted', () => {
 
     node.write(ended(OutcomeCode.REJECTED, { rejectReason: RejectReason.PERMISSION_DENIED }));
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'REJECTED', rejectReason: 'PERMISSION_DENIED' },
+      failure: ostrelFailure({
+        code: 'REJECTED',
+        rejectReason: 'PERMISSION_DENIED',
+        executed: 'unknown',
+      }),
     });
   });
 
@@ -434,9 +457,11 @@ describe('a request stream that is not accepted', () => {
 
     const result = await bounded('the result', stream.result());
 
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       ok: false,
-      failure: { code: 'UNAVAILABLE', executed: 'unknown' },
+      failure: brokeBeforeAccepted(
+        StreamBroken.rpc('UNAVAILABLE', 'the node could not be reached'),
+      ),
     });
     expect(w.dialed.count).toBe(1);
   });
@@ -446,9 +471,15 @@ describe('a request stream that is not accepted', () => {
     w.tokens.failure = new Error('no token');
     const stream = w.ostrel.requestStream(watchOp, itemMessage('r'));
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'REJECTED', rejectReason: 'UNAUTHENTICATED', executed: 'no' },
+      failure: ostrelFailure({
+        code: 'REJECTED',
+        rejectReason: 'UNAUTHENTICATED',
+        executed: 'no',
+        detail: 'the caller has no access token: no token',
+        interruption: { kind: 'unauthenticated', cause: undefined },
+      }),
     });
     expect(w.peer.streamsReceived).toBe(0);
   });
@@ -461,9 +492,9 @@ describe('a request stream that is not accepted', () => {
     node.answerAtOnce([acceptedStreaming()], 14, 'draining');
 
     expect(await bounded('the call id', stream.callId())).toBe(CALL_ID);
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
+      failure: streamLost(StreamBroken.rpc('UNAVAILABLE', 'draining')),
     });
   });
 });
@@ -514,14 +545,15 @@ describe('the options of a request stream', () => {
 
     const result = await bounded('the result', stream.result());
 
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       ok: false,
-      failure: {
+      failure: ostrelFailure({
         code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
         detail,
-      },
+        interruption: { kind: 'invalid_request', cause: undefined },
+      }),
     });
     expect(w.peer.streamsReceived).toBe(0);
     expect(w.dialed.count).toBe(0);

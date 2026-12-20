@@ -7,6 +7,7 @@ import { unaryOp } from './ops.js';
 import type { CallDeps } from './call.js';
 import type { CallOptions, DeclaredErrors, OpSpec } from './ops.js';
 import { bounded } from './testing/bounded.js';
+import { ostrelFailure, refusedFor, unreadable } from './testing/failures.js';
 import {
   CALL_ID,
   accepted,
@@ -22,6 +23,7 @@ import { waits } from './time.js';
 import type { PeerStream } from './testing/scripted-peer.js';
 import {
   AttachClientFrameSchema,
+  AttachHeaderSchema,
   CallStatusSchema,
   CancelResponseSchema,
   Executed,
@@ -31,6 +33,7 @@ import {
   CallState,
   type CallStatus,
   type GetCallRequest,
+  TraceContextSchema,
   type TraceContext,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
@@ -54,6 +57,7 @@ const ERRORS: DeclaredErrors<Declared> = {
 };
 
 const ID = 'acme.orders.v1.Orders/Create';
+const GONE: Declared = { type: 'Gone', error: create(GetCallRequestSchema, { callId: 'x' }) };
 const deps: CallDeps = { generateKey: () => 'key-1', generateRequestId: () => 'request-1' };
 
 function opOf(change: Partial<OpSpec<GetCallRequest, CallStatus, Declared>> = {}) {
@@ -112,22 +116,23 @@ describe('a call that ends with a response', () => {
     const w = await world();
     const outcome = (await answered(w, completed(statusBytes))) as { ok: true; value: CallStatus };
     expect(outcome.ok).toBe(true);
-    expect(outcome.value).toMatchObject({ callId: CALL_ID, op: ID });
+    expect(outcome.value).toEqual(status);
   });
 
   it.each<readonly [CallOptions]>([[{}], [{ throwOnError: false }]])(
     'is the same where the options are %j',
     async (options) => {
       const w = await world();
-      expect(await answered(w, completed(statusBytes), options)).toMatchObject({ ok: true });
+      expect(await answered(w, completed(statusBytes), options)).toEqual({
+        ok: true,
+        value: status,
+      });
     },
   );
 
   it('is the response itself where the caller asked for it to throw', async () => {
     const w = await world();
-    expect(await answered(w, completed(statusBytes), { throwOnError: true })).toMatchObject({
-      callId: CALL_ID,
-    });
+    expect(await answered(w, completed(statusBytes), { throwOnError: true })).toEqual(status);
   });
 
   it('is handed the progress its responder reports', async () => {
@@ -169,11 +174,11 @@ describe('a call that ends with an error its op declares', () => {
 
   it('is the error the op declares, with what the responder said of it and that it ran', async () => {
     const w = await world();
-    expect(await answered(w, declaredFrame('none left', true))).toMatchObject({
+    expect(await answered(w, declaredFrame('none left', true))).toEqual({
       ok: false,
       failure: {
         kind: 'declared',
-        error: { type: 'Gone', error: { callId: 'x' } },
+        error: GONE,
         message: 'none left',
         retryable: true,
         executed: 'yes',
@@ -193,7 +198,13 @@ describe('a call that ends with an error its op declares', () => {
       (error: unknown) => error,
     );
     expect(thrown).toBeInstanceOf(OstrelCallError);
-    expect((thrown as OstrelCallError).failure).toMatchObject({ kind: 'declared' });
+    expect((thrown as OstrelCallError).failure).toEqual({
+      kind: 'declared',
+      error: GONE,
+      message: 'none left',
+      retryable: false,
+      executed: 'yes',
+    });
     expect((thrown as OstrelCallError).message).toBe(
       'the op reported an error it declares: none left',
     );
@@ -213,14 +224,15 @@ describe('a call that ends with an error its op declares', () => {
         },
       },
     });
-    expect(await answered(w, frame)).toMatchObject({
+    expect(await answered(w, frame)).toEqual({
       ok: false,
-      failure: {
-        kind: 'ostrel',
+      failure: ostrelFailure({
         code: 'RESPONDER_FAILED',
         executed: 'yes',
+        detail: 'the responder reported `acme.Other`, which the op does not declare',
         detailCode: 'UNDECLARED_ERROR',
-      },
+        interruption: { kind: 'undeclared_error', cause: undefined },
+      }),
     });
   });
 
@@ -238,14 +250,9 @@ describe('a call that ends with an error its op declares', () => {
         },
       },
     });
-    expect(await answered(w, frame)).toMatchObject({
+    expect(await answered(w, frame)).toEqual({
       ok: false,
-      failure: {
-        kind: 'ostrel',
-        code: 'INTERNAL',
-        executed: 'yes',
-        detailCode: 'INVALID_RESPONSE',
-      },
+      failure: unreadable('yes'),
     });
   });
 });
@@ -257,9 +264,9 @@ describe('a call that ends without a response', () => {
       w,
       finalOf(OutcomeCode.THROTTLED, { retryAfter: { seconds: 2n } }),
     );
-    expect(outcome).toMatchObject({
+    expect(outcome).toEqual({
       ok: false,
-      failure: { kind: 'ostrel', code: 'THROTTLED', retryAfterMs: 2_000 },
+      failure: ostrelFailure({ code: 'THROTTLED', executed: 'unknown', retryAfterMs: 2_000 }),
     });
   });
 
@@ -269,58 +276,65 @@ describe('a call that ends without a response', () => {
       (error: unknown) => error,
     );
     expect(thrown).toBeInstanceOf(OstrelCallError);
-    expect(thrown).toMatchObject({
-      message: expect.stringContaining('the call ended THROTTLED') as string,
-      failure: { kind: 'ostrel', code: 'THROTTLED' },
-    });
+    expect((thrown as OstrelCallError).message).toBe('the call ended THROTTLED, executed UNKNOWN');
+    expect((thrown as OstrelCallError).failure).toEqual(
+      ostrelFailure({ code: 'THROTTLED', executed: 'unknown' }),
+    );
   });
 
   it('is an unreadable response where the response is no message', async () => {
     const w = await world();
-    expect(await answered(w, completed(Uint8Array.from([0xff, 0xff, 0xff])))).toMatchObject({
+    expect(await answered(w, completed(Uint8Array.from([0xff, 0xff, 0xff])))).toEqual({
       ok: false,
-      failure: {
-        kind: 'ostrel',
-        code: 'INTERNAL',
-        executed: 'yes',
-        detailCode: 'INVALID_RESPONSE',
-      },
+      failure: unreadable('yes'),
     });
   });
 });
 
 describe('a call that is refused before anything is sent', () => {
   it.each([
-    ['a key named for an op that takes none from the header', {}, { idempotencyKey: 'k' }],
+    [
+      'a key named for an op that takes none from the header',
+      {},
+      { idempotencyKey: 'k' },
+      `an idempotency key cannot be named: the op \`${ID}\` does not take its key from the call's header`,
+    ],
     [
       'a key named for an op keyed by its request',
       { keying: 'request' as const },
       { idempotencyKey: 'k' },
+      `an idempotency key cannot be named: the op \`${ID}\` does not take its key from the call's header`,
     ],
-    ['a key that is empty', { keying: 'header' as const }, { idempotencyKey: '' }],
-    ['a target group for an op with none', {}, { targetGroup: 'billing' }],
-  ])('is refused for %s, as rejected and not run', async (_what, change, options) => {
+    [
+      'a key that is empty',
+      { keying: 'header' as const },
+      { idempotencyKey: '' },
+      `the idempotency key of \`${ID}\` is empty`,
+    ],
+    [
+      'a target group for an op with none',
+      {},
+      { targetGroup: 'billing' },
+      `a target group cannot be named: the op \`${ID}\` does not dispatch to a named group`,
+    ],
+  ])('is refused for %s, as rejected and not run', async (_what, change, options, why) => {
     const w = await world();
     const outcome = await w.ostrel.call(opOf(change), request, options);
-    expect(outcome).toMatchObject({
-      ok: false,
-      failure: {
-        kind: 'ostrel',
-        code: 'REJECTED',
-        rejectReason: 'INVALID_ARGUMENT',
-        executed: 'no',
-      },
-    });
+    expect(outcome).toEqual({ ok: false, failure: refusedFor(why) });
     expect(w.peer.streamsReceived).toBe(0);
   });
 
   it('is thrown as the same failure where the caller asked for it to throw', async () => {
     const w = await world();
-    await expect(
-      w.ostrel.call(opOf(), request, { targetGroup: 'x', throwOnError: true }),
-    ).rejects.toMatchObject({
-      failure: { code: 'REJECTED', rejectReason: 'INVALID_ARGUMENT', executed: 'no' },
-    });
+    const thrown = await w.ostrel
+      .call(opOf(), request, { targetGroup: 'x', throwOnError: true })
+      .catch((error: unknown) => error);
+    expect(thrown).toBeInstanceOf(OstrelCallError);
+    expect((thrown as OstrelCallError).failure).toEqual(
+      refusedFor(
+        `a target group cannot be named: the op \`${ID}\` does not dispatch to a named group`,
+      ),
+    );
   });
 });
 
@@ -336,7 +350,7 @@ describe('a call that is started', () => {
     expect(started.value.callId).toBe(CALL_ID);
     const result = started.value.result();
     arrived.write(completed(statusBytes));
-    expect(await bounded('the result', result)).toMatchObject({ ok: true });
+    expect(await bounded('the result', result)).toEqual({ ok: true, value: status });
   });
 
   it('is the handle itself where the caller asked for it to throw, whose result then throws too', async () => {
@@ -380,7 +394,14 @@ describe('a call that is started', () => {
     arrived.open();
     arrived.write(cancelAnswer(CallState.RUNNING));
     arrived.finish(0);
-    expect(await bounded('the snapshot', cancelling)).toMatchObject({ state: 'RUNNING' });
+    expect(await bounded('the snapshot', cancelling)).toEqual({
+      callId: CALL_ID,
+      op: ID,
+      state: 'RUNNING',
+      cancelRequested: false,
+      deadlineMs: undefined,
+      completion: undefined,
+    });
   });
 });
 
@@ -393,9 +414,9 @@ describe('a call that is attached to', () => {
       AttachClientFrameSchema,
       await bounded('the header', arrived.nextRequest()),
     );
-    expect(frame.frame).toMatchObject({
+    expect(frame.frame).toEqual({
       case: 'header',
-      value: { callId: CALL_ID, expectedOp: ID },
+      value: create(AttachHeaderSchema, { callId: CALL_ID, expectedOp: ID }),
     });
     arrived.open();
     arrived.write(accepted());
@@ -412,9 +433,9 @@ describe('a call that is attached to', () => {
     const arrived = await bounded('the stream', w.peer.nextStream());
     arrived.open();
     arrived.write(completed(statusBytes));
-    expect(await bounded('the attach', attaching)).toMatchObject({
+    expect(await bounded('the attach', attaching)).toEqual({
       ok: true,
-      value: { running: false, outcome: { ok: true, value: { callId: CALL_ID } } },
+      value: { running: false, outcome: { ok: true, value: status } },
     });
   });
 
@@ -424,20 +445,22 @@ describe('a call that is attached to', () => {
     const arrived = await bounded('the stream', w.peer.nextStream());
     arrived.open();
     arrived.write(completed(statusBytes));
-    expect(await bounded('the attach', attaching)).toMatchObject({
-      running: false,
-      outcome: { callId: CALL_ID },
-    });
+    expect(await bounded('the attach', attaching)).toEqual({ running: false, outcome: status });
   });
 
   it.each([
-    ['an id that is no call id', 'nope', {}],
-    ['a timeout that is nothing', CALL_ID, { timeoutMs: 0 }],
-  ])('is refused for %s, as rejected and not run', async (_what, callId, options) => {
+    ['an id that is no call id', 'nope', {}, '`nope` is no call id'],
+    [
+      'a timeout that is nothing',
+      CALL_ID,
+      { timeoutMs: 0 },
+      'the timeout of the call is not valid: a call timeout must be longer than no time at all',
+    ],
+  ])('is refused for %s, as rejected and not run', async (_what, callId, options, why) => {
     const w = await world();
-    expect(await w.ostrel.attach(opOf(), callId, options)).toMatchObject({
+    expect(await w.ostrel.attach(opOf(), callId, options)).toEqual({
       ok: false,
-      failure: { code: 'REJECTED', rejectReason: 'INVALID_ARGUMENT', executed: 'no' },
+      failure: refusedFor(why),
     });
     expect(w.peer.streamsReceived).toBe(0);
   });
@@ -448,9 +471,15 @@ describe('what is asked of Ostrel besides a call', () => {
     const w = await world();
     const attaching = w.ostrel.attach(opOf(), CALL_ID);
     (await bounded('the stream', w.peer.nextStream())).trailersOnly(5, 'no such call');
-    expect(await bounded('the attach', attaching)).toMatchObject({
+    expect(await bounded('the attach', attaching)).toEqual({
       ok: false,
-      failure: { code: 'UNAVAILABLE', executed: 'unknown' },
+      failure: ostrelFailure({
+        code: 'UNAVAILABLE',
+        executed: 'unknown',
+        detail:
+          "the call's stream broke before Ostrel accepted the call, which may have admitted it already: the gateway ended the call's stream NOT_FOUND: no such call",
+        interruption: { kind: 'before_accepted', cause: { kind: 'rpc', code: 'NOT_FOUND' } },
+      }),
     });
   });
 
@@ -461,7 +490,14 @@ describe('what is asked of Ostrel besides a call', () => {
     first.open();
     first.write(cancelAnswer(CallState.RUNNING));
     first.finish(0);
-    expect(await bounded('the snapshot', cancelling)).toMatchObject({ state: 'RUNNING' });
+    expect(await bounded('the snapshot', cancelling)).toEqual({
+      callId: CALL_ID,
+      op: ID,
+      state: 'RUNNING',
+      cancelRequested: false,
+      deadlineMs: undefined,
+      completion: undefined,
+    });
     const reading = w.ostrel.callStatus(CALL_ID);
     const second = await bounded('the read', w.peer.nextStream());
     second.open();
@@ -472,7 +508,14 @@ describe('what is asked of Ostrel besides a call', () => {
       ),
     );
     second.finish(0);
-    expect(await bounded('the snapshot', reading)).toMatchObject({ state: 'COMPLETED' });
+    expect(await bounded('the snapshot', reading)).toEqual({
+      callId: CALL_ID,
+      op: ID,
+      state: 'COMPLETED',
+      cancelRequested: false,
+      deadlineMs: undefined,
+      completion: undefined,
+    });
   });
 });
 
@@ -512,7 +555,7 @@ describe('a call made inside a trace', () => {
     const w = await world();
     const calling = inContext(contextOf(TRACED), () => w.ostrel.call(opOf(), request));
     const arrived = await accepting(w.peer);
-    expect(await traceOfInvoke(arrived)).toMatchObject(TRACED_ON_THE_WIRE);
+    expect(await traceOfInvoke(arrived)).toEqual(create(TraceContextSchema, TRACED_ON_THE_WIRE));
     arrived.write(completed(statusBytes));
     await bounded('the call', calling);
   });
@@ -523,11 +566,9 @@ describe('a call made inside a trace', () => {
       w.ostrel.call(opOf(), request),
     );
     const arrived = await accepting(w.peer);
-    expect(await traceOfInvoke(arrived)).toMatchObject({
-      traceparent: '',
-      tracestate: '',
-      baggage: 'tier=gold',
-    });
+    expect(await traceOfInvoke(arrived)).toEqual(
+      create(TraceContextSchema, { traceparent: '', tracestate: '', baggage: 'tier=gold' }),
+    );
     arrived.write(completed(statusBytes));
     await bounded('the call', calling);
   });
@@ -545,7 +586,7 @@ describe('a call made inside a trace', () => {
     const w = await world();
     const starting = inContext(contextOf(TRACED), () => w.ostrel.start(opOf(), request));
     const first = await accepting(w.peer);
-    expect(await traceOfInvoke(first)).toMatchObject(TRACED_ON_THE_WIRE);
+    expect(await traceOfInvoke(first)).toEqual(create(TraceContextSchema, TRACED_ON_THE_WIRE));
     const started = (await bounded('the start', starting)) as {
       ok: true;
       value: CallHandle<CallStatus, Declared, CallOptions>;
@@ -561,7 +602,10 @@ describe('a call made inside a trace', () => {
       AttachClientFrameSchema,
       await bounded('the header', second.nextRequest()),
     );
-    expect(attach.frame).toMatchObject({ case: 'header', value: { trace: TRACED_ON_THE_WIRE } });
+    if (attach.frame.case !== 'header') {
+      throw new Error('the first message of an attach was to be its header');
+    }
+    expect(attach.frame.value.trace).toEqual(create(TraceContextSchema, TRACED_ON_THE_WIRE));
     second.open();
     second.write(accepted({ attached: true }));
     second.write(completed(statusBytes));
@@ -578,7 +622,14 @@ describe('an attach made inside a trace', () => {
       AttachClientFrameSchema,
       await bounded('the header', arrived.nextRequest()),
     );
-    expect(frame.frame).toMatchObject({ case: 'header', value: { trace: TRACED_ON_THE_WIRE } });
+    expect(frame.frame).toEqual({
+      case: 'header',
+      value: create(AttachHeaderSchema, {
+        callId: CALL_ID,
+        expectedOp: ID,
+        trace: create(TraceContextSchema, TRACED_ON_THE_WIRE),
+      }),
+    });
     arrived.open();
     arrived.write(accepted({ attached: true }));
     await bounded('the attach', attaching);

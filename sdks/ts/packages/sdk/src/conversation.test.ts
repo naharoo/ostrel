@@ -78,7 +78,16 @@ describe('the call Ostrel accepted', () => {
     'keeps the keepalive the node names, %s ms, between the shortest and the longest: %s',
     async (named, kept) => {
       const read = await reading(accepted(named === undefined ? {} : { keepaliveMs: named }));
-      expect(read).toMatchObject({ call: { keepaliveMs: kept } });
+      expect(read).toEqual({
+        kind: 'accepted',
+        call: {
+          callId: CALL_ID,
+          deadlineMs: 4_000_000_000_000,
+          attached: false,
+          deprecated: false,
+          keepaliveMs: kept,
+        },
+      });
     },
   );
 
@@ -89,7 +98,16 @@ describe('the call Ostrel accepted', () => {
         value: { callId: CALL_ID, deprecated: true, deadline: timestampFromMs(4_000_000_000_000) },
       },
     });
-    expect(await reading(frame)).toMatchObject({ call: { deprecated: true } });
+    expect(await reading(frame)).toEqual({
+      kind: 'accepted',
+      call: {
+        callId: CALL_ID,
+        deadlineMs: 4_000_000_000_000,
+        attached: false,
+        deprecated: true,
+        keepaliveMs: 30_000,
+      },
+    });
   });
 
   it('makes the stream wait for the keepalive the node named, three of them', async () => {
@@ -143,7 +161,10 @@ describe('the progress of a call', () => {
         value: { message: 'x', at: { seconds: 1_700_000_000n, nanos: 500_000_000 } },
       },
     });
-    expect(await reading(frame)).toMatchObject({ report: { atMs: 1_700_000_000_500 } });
+    expect(await reading(frame)).toEqual({
+      kind: 'progress',
+      report: { percent: undefined, message: 'x', atMs: 1_700_000_000_500 },
+    });
   });
 
   it('is a violation above a hundred percent', async () => {
@@ -167,12 +188,10 @@ describe('a frame that carries nothing', () => {
 describe('the end of a call', () => {
   it('is how the call ended', async () => {
     const read = await reading(completed(Uint8Array.from([7])));
-    expect(read).toMatchObject({
+    expect(read).toEqual({
       kind: 'completed',
-      completion: { kind: 'response', executed: 'yes' },
+      completion: { kind: 'response', payload: Buffer.from([7]), executed: 'yes' },
     });
-    const { completion } = read as Extract<Read, { kind: 'completed' }>;
-    expect([...(completion as { payload: Uint8Array }).payload]).toEqual([7]);
   });
 });
 

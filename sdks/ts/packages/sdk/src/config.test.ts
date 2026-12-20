@@ -212,8 +212,10 @@ describe('federation', () => {
       .with('OSTREL_ENDPOINT', 'http://ostrel.ostrel.svc:7700')
       .with('OSTREL_CLIENT_ASSERTION_FILE', '/secrets/assertion')
       .holding('/secrets/assertion', 'jwt');
-    expect(environment.resolve().credentials).toMatchObject({
+    expect(environment.resolve().credentials).toEqual({
+      method: 'federation',
       assertionFile: '/secrets/assertion',
+      clientId: undefined,
     });
   });
 
@@ -221,9 +223,10 @@ describe('federation', () => {
     const environment = new FakeEnvironment()
       .with('OSTREL_ENDPOINT', 'http://ostrel.ostrel.svc:7700')
       .with('OSTREL_AUTH', 'federation');
-    expect(environment.resolve().credentials).toMatchObject({
+    expect(environment.resolve().credentials).toEqual({
       method: 'federation',
       assertionFile: '/var/run/secrets/ostrel/token',
+      clientId: undefined,
     });
   });
 
@@ -552,9 +555,10 @@ describe('every setting of the environment', () => {
     });
     expect(config.endpoint.href).toBe('https://chosen.acme.com:8443/');
     expect(config.tokenEndpoint.href).toBe('https://chosen.acme.com:8443/oauth2/token');
-    expect(config.credentials).toMatchObject({
+    expect(config.credentials).toEqual({
       method: 'federation',
       assertionFile: '/chosen/assertion',
+      clientId: ClientId.parse('chosen'),
     });
     expect(config.certificateAuthority).toBe('/chosen.pem');
   });

@@ -1,5 +1,4 @@
 import { create, toBinary } from '@bufbuild/protobuf';
-import { expect } from 'vitest';
 import { timestampFromMs } from '@bufbuild/protobuf/wkt';
 
 import {
@@ -128,9 +127,4 @@ export async function nextClientFrame(stream: PeerStream): Promise<InvokeClientF
 /** The detail of a call the sdk refused before sending it, with `reason` as its cause. */
 export function refusal(reason: string): string {
   return `the sdk refused the request before sending it: ${reason}`;
-}
-
-/** A matcher for a text that contains `text`, typed as the text it matches. */
-export function containing(text: string): string {
-  return expect.stringContaining(text) as string;
 }

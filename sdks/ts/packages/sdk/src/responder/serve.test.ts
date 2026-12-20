@@ -1,3 +1,4 @@
+import { create } from '@bufbuild/protobuf';
 import { handlers } from '../ops.js';
 import { describe, expect, it } from 'vitest';
 
@@ -14,6 +15,7 @@ import {
   CREATE,
   HASH,
   QUOTE,
+  REG,
   answered,
   handlersOf,
   invocation,
@@ -24,8 +26,15 @@ import {
 } from '../testing/session-rig.js';
 import { waits } from '../time.js';
 import { TokenError } from '../token.js';
-import type { SessionClientFrame } from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import {
+  HelloSchema,
+  ResumeSchema,
+  type SessionClientFrame,
+} from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { RpcFailed } from '../wire/gateway.js';
+import { HandlersError } from './handlers.js';
+import { RegistrationError } from './registration.js';
+import { ServeError } from './serve-error.js';
 import { RENEWED_TOKEN_HELD_MS, Serve, sessionOpenBoundMs, type OpenedSession } from './serve.js';
 
 interface Opening {
@@ -105,11 +114,7 @@ describe('the builder of a responder', () => {
   it('opens the session with a Hello and ends when the node refuses it for good', async () => {
     const { serve, openings } = rig(() => Promise.reject(refused('PERMISSION_DENIED')));
     const ended = await settled(serve().run());
-    expect(ended).toMatchObject({
-      kind: 'refused',
-      code: 'PERMISSION_DENIED',
-      message: 'the node refused the session PERMISSION_DENIED: no',
-    });
+    expect(ended).toEqual(ServeError.refused('PERMISSION_DENIED', 'no'));
     expect(openings).toHaveLength(1);
     expect(openings[0]?.hello.frame.case).toBe('hello');
     expect(openings[0]?.boundMs).toBe(Bounds.DEFAULT.sessionOpenStartMs);
@@ -120,11 +125,11 @@ describe('the builder of a responder', () => {
     const responder = serve().capacity(0);
     const ready = responder.ready();
     const ended = await settled(responder.run());
-    expect(ended).toMatchObject({
-      kind: 'registration',
-      message:
+    expect(ended).toEqual(
+      new RegistrationError(
         'registration 1 (group `billing`): the capacity is no capacity: a capacity of zero serves no invocation',
-    });
+      ),
+    );
     await expect(ready.wait()).rejects.toBe(ended);
     expect(openings).toEqual([]);
   });
@@ -141,10 +146,9 @@ describe('the builder of a responder', () => {
       },
       handlers(HASH, Uint8Array.from([1]), []),
     );
-    expect(await settled(empty.group('billing').capacity(1).run())).toMatchObject({
-      kind: 'handlers',
-      message: 'no handler is given to serve',
-    });
+    expect(await settled(empty.group('billing').capacity(1).run())).toEqual(
+      new HandlersError('no handler is given to serve'),
+    );
     expect(opened.count).toBe(0);
   });
 
@@ -190,10 +194,7 @@ describe('the builder of a responder', () => {
     const responder = serve();
     const first = responder.ready();
     responder.ready();
-    await expect(first.wait()).rejects.toMatchObject({
-      kind: 'stopped_before_ready',
-      message: 'the responder stopped before the node accepted every registration',
-    });
+    await expect(first.wait()).rejects.toEqual(ServeError.stoppedBeforeReady());
   });
 
   it('tells the program waiting for it that it stopped without being registered, where it was shut down first', async () => {
@@ -203,7 +204,7 @@ describe('the builder of a responder', () => {
     const stop = new AbortController();
     stop.abort();
     expect(await settled(responder.runUntil(stop.signal))).toBe('ended');
-    await expect(ready.wait()).rejects.toMatchObject({ kind: 'stopped_before_ready' });
+    await expect(ready.wait()).rejects.toEqual(ServeError.stoppedBeforeReady());
   });
 
   it('serves the handlers of a second contract in a registration of its own, over the one session', async () => {
@@ -283,7 +284,7 @@ describe('the opening of the session', () => {
   it('ends the responder where the client has no token that asking again would give', async () => {
     const cause = new TokenError('refused', 'no');
     const { serve } = rig(() => Promise.reject(RpcFailed.noToken(cause)));
-    expect(await settled(serve().run())).toMatchObject({ kind: 'no_token', cause });
+    expect(await settled(serve().run())).toEqual(ServeError.noToken(cause));
   });
 
   it('is tried again where the token endpoint could not be reached', async () => {
@@ -325,7 +326,9 @@ describe('the opening of the session', () => {
   it('ends the responder as refused where the node broke the protocol while opening it', async () => {
     const { ProtocolViolation } = await import('../outcome.js');
     const { serve } = rig(() => Promise.reject(RpcFailed.violated(ProtocolViolation.emptyFrame())));
-    expect(await settled(serve().run())).toMatchObject({ kind: 'refused', code: 'INTERNAL' });
+    expect(await settled(serve().run())).toEqual(
+      ServeError.refused('INTERNAL', "a server frame of the call's stream carries no frame"),
+    );
   });
 
   it('is given up where the shutdown comes while it is made, and a session that opens late is cancelled', async () => {
@@ -365,9 +368,28 @@ describe('a responder that lost its session', () => {
     await bounded('the second grant', second.untilSentOf('grant'));
     expect(second.of('register')).toEqual([]);
     expect(openings).toHaveLength(2);
-    expect(openings[1]?.hello.frame).toMatchObject({
+    expect(openings[1]?.hello.frame).toEqual({
       case: 'hello',
-      value: { resume: { previousSessionId: 's_1' } },
+      value: create(HelloSchema, {
+        sdk: 'ostrel-ts',
+        sdkVersion: '0.1.0',
+        protocol: 'ostrel.gateway.v1',
+        capabilities: ['drain_ack', 'progress', 'resume', 'streams'],
+        resume: create(ResumeSchema, {
+          previousSessionId: 's_1',
+          registrations: [
+            {
+              regRef: 'registration',
+              regId: REG,
+              group: 'billing',
+              ops: [CANCEL, CREATE],
+              capacity: 2,
+              descriptorSet: Uint8Array.from([1, 2, 3]),
+              descriptorHash: HASH,
+            },
+          ],
+        }),
+      }),
     });
     stop.abort();
     second.end({ kind: 'closed' });
@@ -380,11 +402,7 @@ describe('a responder that lost its session', () => {
     const running = serve().run();
     await sessionOf(first);
     first.end({ kind: 'rpc', code: 'PERMISSION_DENIED', message: 'revoked' });
-    expect(await settled(running)).toMatchObject({
-      kind: 'refused',
-      code: 'PERMISSION_DENIED',
-      message: 'the node refused the session PERMISSION_DENIED: revoked',
-    });
+    expect(await settled(running)).toEqual(ServeError.refused('PERMISSION_DENIED', 'revoked'));
   });
 
   it('renews the token once where the node ended the session unauthenticated, and ends where it does again within a minute', async () => {
@@ -398,11 +416,7 @@ describe('a responder that lost its session', () => {
     expect(tokens.renewals).toBe(1);
     manual.advance(100);
     second.end({ kind: 'rpc', code: 'UNAUTHENTICATED', message: 'still' });
-    expect(await settled(running)).toMatchObject({
-      kind: 'refused',
-      code: 'UNAUTHENTICATED',
-      message: 'the node refused the session UNAUTHENTICATED: still',
-    });
+    expect(await settled(running)).toEqual(ServeError.refused('UNAUTHENTICATED', 'still'));
     expect(tokens.renewals).toBe(1);
   });
 
@@ -473,7 +487,7 @@ describe('a responder that lost its session', () => {
     await bounded('the result again', second.untilSentOf('result'));
     expect(second.of('result')[0]).toEqual(first.of('result')[0]);
     second.end({ kind: 'rpc', code: 'PERMISSION_DENIED', message: 'done' });
-    expect(await settled(running)).toMatchObject({ kind: 'refused' });
+    expect(await settled(running)).toEqual(ServeError.refused('PERMISSION_DENIED', 'done'));
   });
 });
 
@@ -604,7 +618,7 @@ describe('a responder that was told to stop while its session was lost', () => {
     second.deliver(welcome({ sessionId: 's_2' }));
     second.deliver(registered());
     second.end({ kind: 'rpc', code: 'PERMISSION_DENIED', message: 'done' });
-    expect(await settled(running)).toMatchObject({ kind: 'refused' });
+    expect(await settled(running)).toEqual(ServeError.refused('PERMISSION_DENIED', 'done'));
   });
 });
 
@@ -614,10 +628,8 @@ describe('a session the node breaks the protocol of', () => {
     const { serve } = rig(() => Promise.resolve(fake));
     const running = serve().run();
     fake.deliver(server({ frame: { case: 'drained', value: {} } }));
-    expect(await settled(running)).toMatchObject({
-      kind: 'violated',
-      message:
-        "the node broke the session protocol: the session's first frame is a Drained, not a Welcome",
-    });
+    expect(await settled(running)).toEqual(
+      ServeError.violated("the session's first frame is a Drained, not a Welcome"),
+    );
   });
 });

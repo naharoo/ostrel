@@ -1,4 +1,4 @@
-import { fromBinary, toBinary } from '@bufbuild/protobuf';
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
 import { Ostrel } from './ostrel.js';
@@ -7,6 +7,8 @@ import { bounded } from './testing/bounded.js';
 import { cleanAfterEach, rig } from './testing/gateway-rig.js';
 import { CANCEL, CREATE, HASH, handlersOf, registered, welcome } from './testing/session-rig.js';
 import {
+  HelloSchema,
+  RegisterSchema,
   SessionClientFrameSchema,
   SessionServerFrameSchema,
   type SessionClientFrame,
@@ -39,16 +41,28 @@ describe('the responder an Ostrel serves handlers with', () => {
     expect(stream.headers['ostrel-sdk']).toBe('ostrel-ts/0.1.0');
     expect(stream.headers['ostrel-capabilities']).toBe('drain_ack,progress,resume,streams');
     const hello = await clientFrame(stream);
-    expect(hello.frame).toMatchObject({
+    expect(hello.frame).toEqual({
       case: 'hello',
-      value: { sdk: 'ostrel-ts', capabilities: ['drain_ack', 'progress', 'resume', 'streams'] },
+      value: create(HelloSchema, {
+        sdk: 'ostrel-ts',
+        sdkVersion: '0.1.0',
+        protocol: 'ostrel.gateway.v1',
+        capabilities: ['drain_ack', 'progress', 'resume', 'streams'],
+      }),
     });
     stream.open();
     stream.write(bytesOf(welcome()));
     const register = await clientFrame(stream);
-    expect(register.frame).toMatchObject({
+    expect(register.frame).toEqual({
       case: 'register',
-      value: { group: 'billing', descriptorHash: HASH, capacity: 2, ops: [CANCEL, CREATE] },
+      value: create(RegisterSchema, {
+        regRef: 'registration',
+        group: 'billing',
+        descriptorHash: HASH,
+        descriptorSet: Buffer.from([1, 2, 3]),
+        capacity: 2,
+        ops: [CANCEL, CREATE],
+      }),
     });
     stream.write(bytesOf(registered()));
     await bounded('the readiness', ready.wait());
@@ -60,7 +74,6 @@ describe('the responder an Ostrel serves handlers with', () => {
         (error: unknown) => error,
       ),
     );
-    expect(ended).toBeInstanceOf(ServeError);
-    expect(ended).toMatchObject({ kind: 'refused', code: 'PERMISSION_DENIED' });
+    expect(ended).toEqual(ServeError.refused('PERMISSION_DENIED', 'not for you'));
   });
 });

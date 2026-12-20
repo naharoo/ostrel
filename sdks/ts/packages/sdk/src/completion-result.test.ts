@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { reasonOf, resultOf } from './completion-result.js';
 import type { OpSpec } from './ops.js';
+import { ostrelFailure } from './testing/failures.js';
 
 describe('what a decoder that failed said', () => {
   it('is the message of an error, and the text of anything else it threw', () => {
@@ -62,9 +63,15 @@ describe('the response of a call as its op reads it', () => {
       }),
       response(TEXT),
     );
-    expect(decoded).toMatchObject({
+    expect(decoded).toEqual({
       ok: false,
-      failure: { kind: 'ostrel', code: 'INTERNAL', executed: 'yes' },
+      failure: ostrelFailure({
+        code: 'INTERNAL',
+        executed: 'yes',
+        detail: 'the result the responder sent cannot be read: not a response',
+        detailCode: 'INVALID_RESPONSE',
+        interruption: { kind: 'unreadable_response', cause: undefined },
+      }),
     });
   });
 });

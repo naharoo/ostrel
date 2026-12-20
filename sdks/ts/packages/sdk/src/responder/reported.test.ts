@@ -5,6 +5,7 @@ import {
   AppErrorSchema,
   CancelAckSchema,
   FailureSchema,
+  ResultSchema,
 } from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import {
   failedDetail,
@@ -21,10 +22,12 @@ const REF = { callId: ATTEMPT.callId, branch: '', attempt: 3 };
 describe('how a handler ended, as the node is told', () => {
   it('is the response it answered', () => {
     const result = resultOf(ATTEMPT, { kind: 'response', payload: Uint8Array.from([1, 2]) });
-    expect(result).toMatchObject({
-      ref: REF,
-      result: { case: 'payload', value: Uint8Array.from([1, 2]) },
-    });
+    expect(result).toEqual(
+      create(ResultSchema, {
+        ref: REF,
+        result: { case: 'payload', value: Uint8Array.from([1, 2]) },
+      }),
+    );
   });
 
   it('is the declared error it answered, with what it vouched and said', () => {
@@ -89,7 +92,13 @@ describe('how a handler ended, as the node is told', () => {
         retryable: false,
         message: '',
       }),
-    ).toMatchObject({ kind: 'declared' });
+    ).toEqual({
+      kind: 'declared',
+      typeName: 'T',
+      payload: new Uint8Array(),
+      retryable: false,
+      message: '',
+    });
     expect(reportedOf({ kind: 'undeclared', description: 'db password is hunter2' })).toEqual({
       kind: 'failed',
       failed: 'undeclared',

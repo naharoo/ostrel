@@ -8,9 +8,11 @@ import { BoundsError } from './bounds.js';
 import { connect } from './connect.js';
 import { ConfigError, Endpoint, ClientId, ClientSecret, type Environment } from './config.js';
 import { unaryOp } from './ops.js';
+import { StreamBroken } from './outcome.js';
 import { SDK_NAME, SDK_VERSION } from './runtime.js';
 import { bounded } from './testing/bounded.js';
 import { issueFor } from './testing/certificate.js';
+import { neverSent } from './testing/failures.js';
 import { accepted, completed } from './testing/frames.js';
 import { ManualTime } from './testing/manual-time.js';
 import { ScriptedPeer } from './testing/scripted-peer.js';
@@ -106,7 +108,10 @@ describe('a client that is connected', () => {
     arrived.open();
     arrived.write(accepted());
     arrived.write(completed(toBinary(CallStatusSchema, create(CallStatusSchema, {}))));
-    expect(await bounded('the call', calling)).toMatchObject({ ok: true, value: { callId: '' } });
+    expect(await bounded('the call', calling)).toEqual({
+      ok: true,
+      value: create(CallStatusSchema, {}),
+    });
   });
 
   it('is told before its first call whether the token endpoint takes its credentials', async () => {
@@ -187,7 +192,14 @@ describe('a client connected over TLS with no authority of its own', () => {
       },
     );
     const outcome = await bounded('the call', ostrel.call(op, create(GetCallRequestSchema, {})));
-    expect(outcome).toMatchObject({ ok: false, failure: { code: 'UNAVAILABLE', executed: 'no' } });
+    expect(outcome).toEqual({
+      ok: false,
+      failure: neverSent(
+        StreamBroken.neverWritten(
+          `the node at 127.0.0.1:${String(node.port)} could not be reached`,
+        ),
+      ),
+    });
     expect(node.streamsReceived).toBe(0);
   });
 });

@@ -1,5 +1,5 @@
 import { create } from '@bufbuild/protobuf';
-import { timestampFromMs } from '@bufbuild/protobuf/wkt';
+import { DurationSchema, timestampFromMs } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
 
 import { deferred } from '../deferred.js';
@@ -41,6 +41,11 @@ const header = (timeoutMs?: number): CallHeader =>
         }),
   });
 
+/** The header as the peer reads it off the wire, where bytes are the buffers of what was read. */
+const received = (timeoutMs?: number): CallHeader => {
+  return create(CallHeaderSchema, { ...header(timeoutMs), payload: Buffer.from([1]) });
+};
+
 async function request(peer: PeerStream): Promise<Uint8Array> {
   return bounded('the request', peer.nextRequest());
 }
@@ -59,10 +64,7 @@ describe('the opening of a call stream', () => {
     expect(arrived.headers['ostrel-sdk']).toBe('ostrel-ts/0.1.0');
     expect(arrived.headers['ostrel-capabilities']).toBe('attach,cancel_by_key,moved,progress');
     const frame = decodeOf(InvokeClientFrameSchema, await request(arrived));
-    expect(frame.frame).toMatchObject({
-      case: 'header',
-      value: { op: 'acme.orders.v1.Orders/Create' },
-    });
+    expect(frame.frame).toEqual({ case: 'header', value: received() });
     arrived.open();
     await bounded('the stream', opening);
   });
@@ -150,10 +152,7 @@ describe('a gateway that refuses the opening', () => {
     first.refuse();
     const second = await bounded('the second stream', peer.nextStream());
     const frame = decodeOf(InvokeClientFrameSchema, await request(second));
-    expect(frame.frame).toMatchObject({
-      case: 'header',
-      value: { timeout: { seconds: 7n, nanos: 0 } },
-    });
+    expect(frame.frame).toEqual({ case: 'header', value: received(7_000) });
     second.open();
     await bounded('the stream', opening);
   });
@@ -309,7 +308,7 @@ describe('the attachment to a call', () => {
     const arrived = await bounded('the stream', peer.nextStream());
     expect(arrived.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Attach');
     const frame = decodeOf(AttachClientFrameSchema, await request(arrived));
-    expect(frame.frame).toMatchObject({ case: 'header', value: { callId: CALL_ID } });
+    expect(frame.frame).toEqual({ case: 'header', value: attachHeader });
     arrived.open();
     await bounded('the stream', attaching);
   });
@@ -403,14 +402,20 @@ describe('a cancel and a status read', () => {
     const arrived = await bounded('the stream', peer.nextStream());
     expect(arrived.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Cancel');
     expect(arrived.headers['ostrel-capabilities']).toBe('attach,cancel_by_key,moved,progress');
-    expect(decodeOf(CancelRequestSchema, await request(arrived))).toMatchObject({
-      reason: 'because',
-    });
+    expect(decodeOf(CancelRequestSchema, await request(arrived))).toEqual(
+      create(CancelRequestSchema, {
+        selector: { case: 'callId', value: CALL_ID },
+        reason: 'because',
+      }),
+    );
     answer(arrived, encodeOf(CancelResponseSchema, { status: statusFields }));
-    expect(await bounded('the snapshot', cancelling)).toMatchObject({
+    expect(await bounded('the snapshot', cancelling)).toEqual({
       callId: CALL_ID,
+      op: 'acme.orders.v1.Orders/Create',
       state: 'RUNNING',
       cancelRequested: true,
+      deadlineMs: 4_000_000_000_000,
+      completion: undefined,
     });
   });
 
@@ -421,11 +426,18 @@ describe('a cancel and a status read', () => {
     );
     const arrived = await bounded('the stream', peer.nextStream());
     expect(arrived.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/GetCall');
-    expect(decodeOf(GetCallRequestSchema, await request(arrived))).toMatchObject({
-      includeResult: true,
-    });
+    expect(decodeOf(GetCallRequestSchema, await request(arrived))).toEqual(
+      create(GetCallRequestSchema, { callId: CALL_ID, includeResult: true }),
+    );
     answer(arrived);
-    expect(await bounded('the snapshot', reading)).toMatchObject({ state: 'RUNNING' });
+    expect(await bounded('the snapshot', reading)).toEqual({
+      callId: CALL_ID,
+      op: 'acme.orders.v1.Orders/Create',
+      state: 'RUNNING',
+      cancelRequested: true,
+      deadlineMs: 4_000_000_000_000,
+      completion: undefined,
+    });
   });
 
   it('are refused with the status the gateway wrote', async () => {
@@ -456,8 +468,11 @@ describe('a cancel and a status read', () => {
     const { gateway, peer } = await rig();
     const cancelling = settled(gateway.cancel(create(CancelRequestSchema, {})));
     answer(await bounded('the stream', peer.nextStream()), Uint8Array.from([0xff, 0xff, 0xff]));
-    expect(await bounded('the failure', cancelling)).toMatchObject({
-      failure: { kind: 'refused', code: 'INTERNAL' },
+    expect(((await bounded('the failure', cancelling)) as RpcFailed).failure).toEqual({
+      kind: 'refused',
+      code: 'INTERNAL',
+      neverWritten: false,
+      status: expect.stringMatching(/^the call status is no message: /) as string,
     });
   });
 
@@ -501,7 +516,14 @@ describe('a cancel and a status read', () => {
     await bounded('the bound to be asleep', manual.untilAsleep(waits.rpcAttempt, 1));
     manual.advance(10_000);
     answer(await bounded('the second asking', peer.nextStream()));
-    expect(await bounded('the snapshot', reading)).toMatchObject({ state: 'RUNNING' });
+    expect(await bounded('the snapshot', reading)).toEqual({
+      callId: CALL_ID,
+      op: 'acme.orders.v1.Orders/Create',
+      state: 'RUNNING',
+      cancelRequested: true,
+      deadlineMs: 4_000_000_000_000,
+      completion: undefined,
+    });
   });
 
   it('renew the token once where the gateway did not know it', async () => {
@@ -588,22 +610,26 @@ describe('the failure of an rpc', () => {
 
 describe('the header with the time a call has left', () => {
   it('is the header with that timeout, whatever it had', () => {
-    expect(withTimeout(header(10_000), 2_500.5).timeout).toMatchObject({
-      seconds: 2n,
-      nanos: 500_500_000,
-    });
-    expect(withTimeout(header(), 1_000).timeout).toMatchObject({ seconds: 1n, nanos: 0 });
-    expect(withTimeout(header(), 1_999.9999999).timeout).toMatchObject({ seconds: 2n, nanos: 0 });
+    expect(withTimeout(header(10_000), 2_500.5).timeout).toEqual(
+      create(DurationSchema, { seconds: 2n, nanos: 500_500_000 }),
+    );
+    expect(withTimeout(header(), 1_000).timeout).toEqual(
+      create(DurationSchema, { seconds: 1n, nanos: 0 }),
+    );
+    expect(withTimeout(header(), 1_999.9999999).timeout).toEqual(
+      create(DurationSchema, { seconds: 2n, nanos: 0 }),
+    );
   });
 });
 
 describe('the time a call has left', () => {
   it('is what its timeout is less what was spent', () => {
-    expect(withTimeLeft(header(10_000), 3_000)?.timeout).toMatchObject({ seconds: 7n, nanos: 0 });
-    expect(withTimeLeft(header(10_000), 3_500.5)?.timeout).toMatchObject({
-      seconds: 6n,
-      nanos: 499_500_000,
-    });
+    expect(withTimeLeft(header(10_000), 3_000)?.timeout).toEqual(
+      create(DurationSchema, { seconds: 7n, nanos: 0 }),
+    );
+    expect(withTimeLeft(header(10_000), 3_500.5)?.timeout).toEqual(
+      create(DurationSchema, { seconds: 6n, nanos: 499_500_000 }),
+    );
   });
 
   it('is nothing once none is left', () => {

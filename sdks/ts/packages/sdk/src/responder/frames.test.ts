@@ -116,31 +116,58 @@ describe('the frames a responder writes', () => {
 
   it('may ask the node to resume the last Session', () => {
     const resume = create(ResumeSchema, { previousSessionId: 's_0' });
-    expect(hello(resume).frame).toMatchObject({ case: 'hello', value: { resume } });
+    expect(hello(resume).frame).toEqual(
+      client({
+        frame: {
+          case: 'hello',
+          value: {
+            sdk: SDK_NAME,
+            sdkVersion: SDK_VERSION,
+            protocol: 'ostrel.gateway.v1',
+            capabilities: ['drain_ack', 'progress', 'resume', 'streams'],
+            resume,
+          },
+        },
+      }).frame,
+    );
   });
 
   it('are the grant, heartbeat, drain, deregistration and reauthentication the protocol names', () => {
-    expect(grant(REG, 3).frame).toMatchObject({ case: 'grant', value: { regId: REG, n: 3 } });
+    expect(grant(REG, 3).frame).toEqual(
+      client({ frame: { case: 'grant', value: { regId: REG, n: 3 } } }).frame,
+    );
     expect(heartbeat([ATTEMPT]).frame).toEqual({
       case: 'heartbeat',
       value: create(HeartbeatSchema, { inFlight: [{ ref: WIRE_ATTEMPT }] }),
     });
     expect(drain().frame.case).toBe('drain');
-    expect(deregister(REG).frame).toMatchObject({ case: 'deregister', value: { regId: REG } });
-    expect(reauth(new AccessToken('t-2')).frame).toMatchObject({
-      case: 'reauth',
-      value: { accessToken: 't-2' },
-    });
+    expect(deregister(REG).frame).toEqual(
+      client({ frame: { case: 'deregister', value: { regId: REG } } }).frame,
+    );
+    expect(reauth(new AccessToken('t-2')).frame).toEqual(
+      client({ frame: { case: 'reauth', value: { accessToken: 't-2' } } }).frame,
+    );
   });
 
   it('carry what an attempt reported in a heartbeat of that attempt alone', () => {
-    expect(progressHeartbeat(ATTEMPT, { percent: 40, message: 'half' }).frame).toMatchObject({
-      case: 'heartbeat',
-      value: { inFlight: [{ ref: WIRE_ATTEMPT, progress: { percent: 40, message: 'half' } }] },
-    });
-    expect(progressHeartbeat(ATTEMPT, { percent: undefined, message: 'x' }).frame).toMatchObject({
-      value: { inFlight: [{ progress: { message: 'x' } }] },
-    });
+    expect(progressHeartbeat(ATTEMPT, { percent: 40, message: 'half' }).frame).toEqual(
+      client({
+        frame: {
+          case: 'heartbeat',
+          value: {
+            inFlight: [{ ref: WIRE_ATTEMPT, progress: { percent: 40, message: 'half' } }],
+          },
+        },
+      }).frame,
+    );
+    expect(progressHeartbeat(ATTEMPT, { percent: undefined, message: 'x' }).frame).toEqual(
+      client({
+        frame: {
+          case: 'heartbeat',
+          value: { inFlight: [{ ref: WIRE_ATTEMPT, progress: { message: 'x' } }] },
+        },
+      }).frame,
+    );
     const withoutPercent = progressHeartbeat(ATTEMPT, { percent: undefined, message: 'x' });
     expect(
       withoutPercent.frame.case === 'heartbeat'
@@ -150,14 +177,22 @@ describe('the frames a responder writes', () => {
   });
 
   it('carry the items and credits of a stream by the attempt that owns it', () => {
-    expect(streamItem(ATTEMPT, 4, Uint8Array.from([1])).frame).toMatchObject({
-      case: 'item',
-      value: { ref: WIRE_ATTEMPT, seq: 4n, payload: Uint8Array.from([1]) },
-    });
-    expect(streamCredits(ATTEMPT, 2, 1024).frame).toMatchObject({
-      case: 'streamCredits',
-      value: { ref: WIRE_ATTEMPT, items: 2, bytes: 1024n },
-    });
+    expect(streamItem(ATTEMPT, 4, Uint8Array.from([1])).frame).toEqual(
+      client({
+        frame: {
+          case: 'item',
+          value: { ref: WIRE_ATTEMPT, seq: 4n, payload: Uint8Array.from([1]) },
+        },
+      }).frame,
+    );
+    expect(streamCredits(ATTEMPT, 2, 1024).frame).toEqual(
+      client({
+        frame: {
+          case: 'streamCredits',
+          value: { ref: WIRE_ATTEMPT, items: 2, bytes: 1024n },
+        },
+      }).frame,
+    );
   });
 
   it('write a registration as a Register frame and an attempt as the reference the wire names', () => {
@@ -169,10 +204,14 @@ describe('the frames a responder writes', () => {
   });
 
   it('write the result of an attempt by the reference of the attempt', () => {
-    expect(resultFrame(ATTEMPT, { kind: 'cancelled' }).frame).toMatchObject({
-      case: 'result',
-      value: { ref: WIRE_ATTEMPT, result: { case: 'cancelled' } },
-    });
+    expect(resultFrame(ATTEMPT, { kind: 'cancelled' }).frame).toEqual(
+      client({
+        frame: {
+          case: 'result',
+          value: { ref: WIRE_ATTEMPT, result: { case: 'cancelled', value: {} } },
+        },
+      }).frame,
+    );
   });
 });
 
@@ -546,9 +585,12 @@ describe('an invocation, read', () => {
       exchangePattern: ExchangePattern.STREAM_REQUEST,
       stream: { maxItems: 0n },
     });
-    expect(sync.stream).toMatchObject({
+    expect(sync.stream).toEqual({
       kind: 'streamRequest',
       firstItemCarried: true,
+      credits: 0,
+      creditBytes: 0,
+      maxItemBytes: 0,
       maxItems: undefined,
     });
   });

@@ -66,6 +66,13 @@ describe('a write that must wait for the window of its stream', () => {
     arrived.reset(8);
 
     await bounded('the write to settle', writing);
-    expect(await bounded('the closure', wire.closed)).toMatchObject({ remoteReset: true });
+    expect(await bounded('the closure', wire.closed)).toEqual({
+      neverWritten: false,
+      remoteReset: true,
+      resetCode: 8,
+      grpcStatus: undefined,
+      grpcMessage: undefined,
+      httpStatus: undefined,
+    });
   });
 });

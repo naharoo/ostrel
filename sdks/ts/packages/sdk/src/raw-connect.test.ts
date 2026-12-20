@@ -147,6 +147,9 @@ describe('the raw surface of the runtime', () => {
     second.open();
     second.write(accepted());
     second.write(completed(Uint8Array.of(1)));
-    expect(await bounded('the start', starting)).toMatchObject({ ok: true });
+    expect(await bounded('the start', starting)).toEqual({
+      ok: true,
+      handle: expect.any(raw.RawCallHandle) as raw.RawCallHandle,
+    });
   });
 });

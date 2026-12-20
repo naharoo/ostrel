@@ -1,4 +1,4 @@
-import { fromBinary, toBinary } from '@bufbuild/protobuf';
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
 import { RawClient, rawHandlers, type RawServing } from './raw.js';
@@ -7,6 +7,8 @@ import { bounded } from './testing/bounded.js';
 import { cleanAfterEach, rig } from './testing/gateway-rig.js';
 import { CREATE, HASH, QUOTE, registered, welcome } from './testing/session-rig.js';
 import {
+  HelloSchema,
+  RegisterSchema,
   SessionClientFrameSchema,
   SessionServerFrameSchema,
   type SessionClientFrame,
@@ -60,15 +62,27 @@ describe('the responder of a raw client', () => {
     running.catch(() => undefined);
     const stream = await bounded('the session', w.peer.nextStream());
     expect(stream.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Session');
-    expect((await clientFrame(stream)).frame).toMatchObject({
+    expect((await clientFrame(stream)).frame).toEqual({
       case: 'hello',
-      value: { sdk: 'ostrel-ts' },
+      value: create(HelloSchema, {
+        sdk: 'ostrel-ts',
+        sdkVersion: '0.1.0',
+        protocol: 'ostrel.gateway.v1',
+        capabilities: ['drain_ack', 'progress', 'resume', 'streams'],
+      }),
     });
     stream.open();
     stream.write(bytesOf(welcome()));
-    expect((await clientFrame(stream)).frame).toMatchObject({
+    expect((await clientFrame(stream)).frame).toEqual({
       case: 'register',
-      value: { group: 'billing', ops: [CREATE], capacity: 2 },
+      value: create(RegisterSchema, {
+        regRef: 'registration',
+        descriptorHash: HASH,
+        descriptorSet: Buffer.from([1, 2, 3]),
+        group: 'billing',
+        ops: [CREATE],
+        capacity: 2,
+      }),
     });
     stream.write(bytesOf(registered()));
     await bounded('the readiness', ready.wait());

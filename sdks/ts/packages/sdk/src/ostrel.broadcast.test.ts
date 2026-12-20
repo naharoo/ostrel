@@ -1,11 +1,14 @@
+import { create } from '@bufbuild/protobuf';
+import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
 
-import { OstrelCallError } from './outcome.js';
+import { OstrelCallError, ProtocolViolation } from './outcome.js';
 import type { Result } from './result.js';
 import { waits } from './time.js';
 import type { CallOptions } from './ops.js';
 import { bounded } from './testing/bounded.js';
 import { CALL_ID, accepted, decodeOf, ended, progress, serverFrame } from './testing/frames.js';
+import { ostrelFailure, refusedFor, thrownFailure } from './testing/failures.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   branchFrame,
@@ -24,6 +27,9 @@ import {
 } from './testing/stream-world.js';
 import {
   AttachClientFrameSchema,
+  AttachHeaderSchema,
+  CallStatusSchema,
+  CancelRequestSchema,
   Executed,
   InvokeClientFrameSchema,
   OutcomeCode,
@@ -33,6 +39,8 @@ cleanAfterEach();
 
 const request = itemMessage('announcement');
 const BROADCAST_CAPABILITIES = 'attach,broadcast,cancel_by_key,moved,progress';
+
+const status = (callId: string) => create(CallStatusSchema, { callId });
 
 function valueOf(result: { readonly ok: boolean }): unknown {
   return (result as { value?: { callId: string } }).value?.callId;
@@ -48,7 +56,7 @@ describe('a broadcast that is started', () => {
 
     expect(served.stream.headers['ostrel-capabilities']).toBe(BROADCAST_CAPABILITIES);
     expect(served.header).toMatchObject({ op: ANNOUNCE });
-    expect(served.header.timeout).toMatchObject({ seconds: 4n });
+    expect(served.header.timeout).toEqual(create(DurationSchema, { seconds: 4n }));
     expect(branches.callId).toBe(CALL_ID);
   });
 });
@@ -83,11 +91,11 @@ describe('the branches of a broadcast', () => {
 
     const yielded = await bounded('the branches', drain(branches));
     expect(yielded).toHaveLength(2);
-    expect(yielded[0]).toMatchObject({ responder: 'east', ok: true, value: { callId: 'e' } });
-    expect(yielded[1]).toMatchObject({
+    expect(yielded[0]).toEqual({ responder: 'east', ok: true, value: status('e') });
+    expect(yielded[1]).toEqual({
       responder: 'west',
       ok: false,
-      failure: { kind: 'ostrel', code: 'RESPONDER_FAILED' },
+      failure: ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'yes' }),
     });
   });
 
@@ -130,8 +138,12 @@ describe('the branches of a broadcast', () => {
     );
 
     const collected = await bounded('the collect', branches.collect());
-    expect(collected).toMatchObject({ callId: CALL_ID, decided: true });
-    expect(collected.branches).toHaveLength(1);
+    expect(collected).toEqual({
+      callId: CALL_ID,
+      branches: [{ responder: 'east', ok: true, value: status('e') }],
+      decided: true,
+      outcome: { ok: true, value: status('chosen') },
+    });
   });
 
   it('end the call in a protocol violation, keeping what was received, where a branch differs from the decision', async () => {
@@ -151,13 +163,15 @@ describe('the branches of a broadcast', () => {
     expect(collected.decided).toBe(false);
     expect(violationOf(collected)).toBe('branch_differs_from_final');
     expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
-    expect(collected.outcome).toMatchObject({
+    expect(collected.outcome).toEqual({
       ok: false,
-      failure: {
+      failure: ostrelFailure({
         code: 'INTERNAL',
+        executed: 'unknown',
         detail:
           'the gateway broke the call protocol: the branch of `east` was sent as another outcome than the decision of the call lists',
-      },
+        interruption: { kind: 'protocol', cause: { kind: 'branch_differs_from_final' } },
+      }),
     });
   });
 
@@ -173,13 +187,15 @@ describe('the branches of a broadcast', () => {
     const collected = await bounded('the collect', branches.collect());
     expect(collected.decided).toBe(false);
     expect(violationOf(collected)).toBe('branch_repeated');
-    expect(collected.outcome).toMatchObject({
+    expect(collected.outcome).toEqual({
       ok: false,
-      failure: {
+      failure: ostrelFailure({
         code: 'INTERNAL',
+        executed: 'unknown',
         detail:
           'the gateway broke the call protocol: the branch of `east` came twice on one stream',
-      },
+        interruption: { kind: 'protocol', cause: { kind: 'branch_repeated' } },
+      }),
     });
     expect(collected.branches).toHaveLength(1);
   });
@@ -191,8 +207,10 @@ describe('the branches of a broadcast', () => {
     const branches = await bounded('the branches', starting);
     node.write(branchFrame('east', responseBytes('e')));
     const iterator = branches[Symbol.asyncIterator]();
-    expect((await bounded('the first', iterator.next())).value).toMatchObject({
+    expect((await bounded('the first', iterator.next())).value).toEqual({
       responder: 'east',
+      ok: true,
+      value: status('e'),
     });
 
     node.finish(0);
@@ -205,10 +223,11 @@ describe('the branches of a broadcast', () => {
     const attach = await bounded('the attach', w.peer.nextStream());
     expect(attach.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Attach');
     expect(attach.headers['ostrel-capabilities']).toBe(BROADCAST_CAPABILITIES);
-    expect(decodeOf(AttachClientFrameSchema, await attach.nextRequest()).frame).toMatchObject({
-      case: 'header',
-      value: { callId: CALL_ID },
-    });
+    const header = decodeOf(AttachClientFrameSchema, await attach.nextRequest()).frame;
+    if (header.case !== 'header') {
+      throw new Error('the first message of an attach was to be its header');
+    }
+    expect(header.value.callId).toBe(CALL_ID);
     attach.open();
     attach.write(accepted());
     attach.write(branchFrame('east', responseBytes('e')));
@@ -220,8 +239,10 @@ describe('the branches of a broadcast', () => {
       ]),
     );
 
-    expect((await bounded('the second', second)).value).toMatchObject({
+    expect((await bounded('the second', second)).value).toEqual({
       responder: 'west',
+      ok: true,
+      value: status('w'),
     });
     expect((await bounded('the end', iterator.next())).done).toBe(true);
     expect((await bounded('the collect', branches.collect())).branches).toHaveLength(2);
@@ -247,9 +268,15 @@ describe('the branches of a broadcast', () => {
 
     expect(collected.decided).toBe(false);
     expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
-    expect(collected.outcome).toMatchObject({
+    expect(collected.outcome).toEqual({
       ok: false,
-      failure: { code: 'UNAVAILABLE', executed: 'unknown' },
+      failure: ostrelFailure({
+        code: 'UNAVAILABLE',
+        executed: 'unknown',
+        detail:
+          "the sdk could not re-attach to the accepted call: the gateway ended the call's stream PERMISSION_DENIED: not yours",
+        interruption: { kind: 'reattach', cause: { kind: 'rpc', code: 'PERMISSION_DENIED' } },
+      }),
     });
   });
 });
@@ -303,8 +330,18 @@ describe('a broadcast that is collected', () => {
 
     const collected = await bounded('the collect', collecting);
     expect(collected.decided).toBe(true);
-    expect(collected.outcome).toMatchObject({ ok: false, failure: { code: 'RESPONDER_FAILED' } });
-    expect(collected.branches).toHaveLength(1);
+    expect(collected).toEqual({
+      callId: CALL_ID,
+      branches: [
+        {
+          responder: 'east',
+          ok: false,
+          failure: ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'yes' }),
+        },
+      ],
+      decided: true,
+      outcome: { ok: false, failure: ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'yes' }) },
+    });
   });
 
   it('answers how the call failed, with no id and no branch, where it was never accepted', async () => {
@@ -316,8 +353,15 @@ describe('a broadcast that is collected', () => {
 
     const collected = await bounded('the collect', collecting);
 
-    expect(collected).toMatchObject({ callId: undefined, decided: false, branches: [] });
-    expect(collected.outcome).toMatchObject({ ok: false, failure: { code: 'REJECTED' } });
+    expect(collected).toEqual({
+      callId: undefined,
+      branches: [],
+      decided: false,
+      outcome: {
+        ok: false,
+        failure: ostrelFailure({ code: 'REJECTED', executed: 'unknown' }),
+      },
+    });
   });
 
   it('throws where the caller asked for errors to be thrown and the call failed', async () => {
@@ -335,9 +379,15 @@ describe('a broadcast that is collected', () => {
 
     const collected = await bounded('the collect', w.ostrel.collect(announceOp, request));
 
-    expect(collected.outcome).toMatchObject({
+    expect(collected.outcome).toEqual({
       ok: false,
-      failure: { code: 'UNAVAILABLE', executed: 'no' },
+      failure: ostrelFailure({
+        code: 'UNAVAILABLE',
+        executed: 'no',
+        detail:
+          'the call could not be sent to a node: no sending of the call reached a node: the node could not be reached',
+        interruption: { kind: 'before_accepted', cause: { kind: 'never_written' } },
+      }),
     });
   });
 });
@@ -349,10 +399,15 @@ describe('a broadcast that is not accepted', () => {
     const node = await bounded('the stream', w.peer.nextStream());
     node.trailersOnly(14, 'draining');
 
-    await expect(bounded('the branches', starting)).rejects.toMatchObject({
-      name: 'OstrelCallError',
-      failure: { kind: 'ostrel', code: 'UNAVAILABLE' },
-    });
+    expect(await thrownFailure(bounded('the branches', starting))).toEqual(
+      ostrelFailure({
+        code: 'UNAVAILABLE',
+        executed: 'unknown',
+        detail:
+          "the call's stream broke before Ostrel accepted the call, which may have admitted it already: the gateway ended the call's stream UNAVAILABLE: draining",
+        interruption: { kind: 'before_accepted', cause: { kind: 'rpc', code: 'UNAVAILABLE' } },
+      }),
+    );
   });
 
   it('is accepted even where the headers, the accepted frame and a failing status come in one write', async () => {
@@ -378,7 +433,12 @@ describe('a broadcast that is cancelled', () => {
     const asked = await answeringCancel(w.peer, ANNOUNCE);
     await bounded('the cancel', cancelling);
 
-    expect(asked).toMatchObject({ selector: { case: 'callId', value: CALL_ID }, reason: 'enough' });
+    expect(asked).toEqual(
+      create(CancelRequestSchema, {
+        selector: { case: 'callId', value: CALL_ID },
+        reason: 'enough',
+      }),
+    );
   });
 });
 
@@ -408,19 +468,26 @@ describe('the options of a broadcast', () => {
 
     const collected = await bounded('the collect', w.ostrel.collect(announceOp, request, options));
 
-    expect(collected.outcome).toMatchObject({
+    expect(collected.outcome).toEqual({
       ok: false,
-      failure: {
+      failure: ostrelFailure({
         code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
         detail,
-      },
+        interruption: { kind: 'invalid_request', cause: undefined },
+      }),
     });
     expect(w.peer.streamsReceived).toBe(0);
-    await expect(w.ostrel.branches(announceOp, request, options)).rejects.toMatchObject({
-      failure: { rejectReason: 'INVALID_ARGUMENT', executed: 'no' },
-    });
+    expect(await thrownFailure(w.ostrel.branches(announceOp, request, options))).toEqual(
+      ostrelFailure({
+        code: 'REJECTED',
+        rejectReason: 'INVALID_ARGUMENT',
+        executed: 'no',
+        detail,
+        interruption: { kind: 'invalid_request', cause: undefined },
+      }),
+    );
   });
 });
 
@@ -514,9 +581,9 @@ describe('a broadcast that is followed to its decision', () => {
     const { stream: node } = await serving(w.peer, accepted());
     node.write(decisionFrame(OutcomeCode.RESPONDER_FAILED, new Uint8Array(), []));
 
-    await expect(bounded('the collect', collecting)).rejects.toMatchObject({
-      failure: { code: 'RESPONDER_FAILED' },
-    });
+    expect(await thrownFailure(bounded('the collect', collecting))).toEqual(
+      ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'yes' }),
+    );
   });
 
   it('can be detached from, which tells the gateway this caller stops waiting', async () => {
@@ -548,9 +615,13 @@ describe('a broadcast that is attached to', () => {
     expect(attach.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Attach');
     expect(attach.headers['ostrel-capabilities']).toBe(BROADCAST_CAPABILITIES);
     const header = decodeOf(AttachClientFrameSchema, await attach.nextRequest()).frame;
-    expect(header).toMatchObject({
+    expect(header).toEqual({
       case: 'header',
-      value: { callId: CALL_ID, expectedOp: ANNOUNCE },
+      value: create(AttachHeaderSchema, {
+        callId: CALL_ID,
+        expectedOp: ANNOUNCE,
+        timeout: { seconds: 3n, nanos: 0 },
+      }),
     });
     attach.open();
     attach.write(accepted());
@@ -581,9 +652,6 @@ describe('a broadcast that is attached to', () => {
     return pending;
   }
 
-  const protocolOf = (failure: unknown) =>
-    (failure as { interruption?: { kind: string; cause?: { kind: string } } }).interruption;
-
   it('answers every branch the decision lists where the call had ended already, as Rust answers a broadcast that ended', async () => {
     const attached = await bounded(
       'the attach answer',
@@ -599,7 +667,7 @@ describe('a broadcast that is attached to', () => {
       throw new Error('the broadcast had ended');
     }
     expect(attached.collected.decided).toBe(true);
-    expect(attached.collected.outcome).toMatchObject({ ok: true });
+    expect(attached.collected.outcome).toEqual({ ok: true, value: status('chosen') });
     expect(attached.collected.branches.map((branch) => [branch.responder, branch.ok])).toEqual([
       ['east', true],
       ['west', false],
@@ -629,9 +697,14 @@ describe('a broadcast that is attached to', () => {
       attachedWith([decisionFrame(OutcomeCode.OK, responseBytes('chosen'), [])]),
     );
 
-    expect(attached).toMatchObject({
+    expect(attached).toEqual({
       running: false,
-      collected: { callId: CALL_ID, decided: true, branches: [], outcome: { ok: true } },
+      collected: {
+        callId: CALL_ID,
+        decided: true,
+        branches: [],
+        outcome: { ok: true, value: status('chosen') },
+      },
     });
   });
 
@@ -645,6 +718,7 @@ describe('a broadcast that is attached to', () => {
         ]),
       ],
       'branch_not_in_final',
+      ProtocolViolation.branchNotInFinal('east'),
     ],
     [
       'a branch the decision lists as another',
@@ -655,49 +729,71 @@ describe('a broadcast that is attached to', () => {
         ]),
       ],
       'branch_differs_from_final',
+      ProtocolViolation.branchDiffersFromFinal('east'),
     ],
     [
       'a branch that comes twice',
       [branchFrame('east', responseBytes('e')), branchFrame('east', responseBytes('e'))],
       'branch_repeated',
+      ProtocolViolation.branchRepeated('east'),
     ],
     [
       'an accepted frame of another call',
       [accepted({ callId: 'c_01890a5d-ac96-774b-bcce-b302099a8058' })],
       'attached_another_call',
+      ProtocolViolation.attachedAnotherCall('c_01890a5d-ac96-774b-bcce-b302099a8058'),
     ],
-    ['a progress report before the call is accepted', [progress(10, 'a')], 'before_accepted'],
+    [
+      'a progress report before the call is accepted',
+      [progress(10, 'a')],
+      'before_accepted',
+      ProtocolViolation.beforeAccepted('progress'),
+    ],
     [
       'an accepted frame after a branch',
       [branchFrame('east', responseBytes('e')), accepted()],
       'accepted_after_branch',
+      ProtocolViolation.acceptedAfterBranch(),
     ],
-  ])('is refused for %s, as the gateway breaking the protocol', async (_what, frames, kind) => {
-    const failure = await attachedWith(frames).then(
-      () => undefined,
-      (error: unknown) => (error as { failure: unknown }).failure,
-    );
+  ])(
+    'is refused for %s, as the gateway breaking the protocol',
+    async (_what, frames, kind, violation) => {
+      const failure = await attachedWith(frames).then(
+        () => undefined,
+        (error: unknown) => (error as { failure: unknown }).failure,
+      );
 
-    expect(failure).toMatchObject({ code: 'INTERNAL' });
-    expect(protocolOf(failure)).toMatchObject({ kind: 'protocol', cause: { kind } });
-  });
+      expect(failure).toEqual(
+        ostrelFailure({
+          code: 'INTERNAL',
+          executed: 'unknown',
+          detail: `the gateway broke the call protocol: ${violation.message}`,
+          interruption: { kind: 'protocol', cause: { kind } },
+        }),
+      );
+    },
+  );
 
   it('rejects as interrupted before it was accepted where its stream ends with no frame', async () => {
     const { attaching: pending, attach } = await attaching();
     attach.open();
     attach.finish(14, 'gone');
 
-    await expect(bounded('the attach answer', pending)).rejects.toMatchObject({
-      name: 'OstrelCallError',
-      failure: { interruption: { kind: 'before_accepted' } },
-    });
+    expect(await thrownFailure(bounded('the attach answer', pending))).toEqual(
+      ostrelFailure({
+        code: 'UNAVAILABLE',
+        executed: 'unknown',
+        detail:
+          "the call's stream broke before Ostrel accepted the call, which may have admitted it already: the gateway ended the call's stream UNAVAILABLE: gone",
+        interruption: { kind: 'before_accepted', cause: { kind: 'rpc', code: 'UNAVAILABLE' } },
+      }),
+    );
   });
 
   it('rejects with the failure the call ended with where it ended as one and sent no branch', async () => {
-    await expect(attachedWith([ended(OutcomeCode.CANCELLED)])).rejects.toMatchObject({
-      name: 'OstrelCallError',
-      failure: { code: 'CANCELLED' },
-    });
+    expect(await thrownFailure(attachedWith([ended(OutcomeCode.CANCELLED)]))).toEqual(
+      ostrelFailure({ code: 'CANCELLED', executed: 'unknown' }),
+    );
   });
 
   it('lists the broadcast capability again where the stream of an attached broadcast breaks, and reads the branches on the new stream', async () => {
@@ -733,21 +829,30 @@ describe('a broadcast that is attached to', () => {
   it('rejects with the failure of the attach where the gateway refuses it', async () => {
     const { attaching: pending, attach } = await attaching();
     attach.trailersOnly(5, 'no such call');
-    await expect(bounded('the attach answer', pending)).rejects.toMatchObject({
-      name: 'OstrelCallError',
-      failure: { code: 'UNAVAILABLE', executed: 'unknown' },
-    });
+    expect(await thrownFailure(bounded('the attach answer', pending))).toEqual(
+      ostrelFailure({
+        code: 'UNAVAILABLE',
+        executed: 'unknown',
+        detail:
+          "the call's stream broke before Ostrel accepted the call, which may have admitted it already: the gateway ended the call's stream NOT_FOUND: no such call",
+        interruption: { kind: 'before_accepted', cause: { kind: 'rpc', code: 'NOT_FOUND' } },
+      }),
+    );
   });
 
   it.each([
-    ['an id that is no call id', 'nope', undefined],
-    ['a timeout that is nothing', CALL_ID, { timeoutMs: 0 }],
-  ])('is refused for %s, as rejected and not run', async (_what, callId, options) => {
+    ['an id that is no call id', 'nope', undefined, '`nope` is no call id'],
+    [
+      'a timeout that is nothing',
+      CALL_ID,
+      { timeoutMs: 0 },
+      'the timeout of the call is not valid: a call timeout must be longer than no time at all',
+    ],
+  ])('is refused for %s, as rejected and not run', async (_what, callId, options, why) => {
     const w = await streamWorld();
-    await expect(w.ostrel.attachBranches(announceOp, callId, options)).rejects.toMatchObject({
-      name: 'OstrelCallError',
-      failure: { code: 'REJECTED', rejectReason: 'INVALID_ARGUMENT', executed: 'no' },
-    });
+    expect(await thrownFailure(w.ostrel.attachBranches(announceOp, callId, options))).toEqual(
+      refusedFor(why),
+    );
     expect(w.peer.streamsReceived).toBe(0);
   });
 });

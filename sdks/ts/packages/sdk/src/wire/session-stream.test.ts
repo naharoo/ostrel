@@ -105,7 +105,12 @@ describe('the opening of a session', () => {
     second.trailersOnly(16, 'still expired');
     const failure = await bounded('the refusal', settled(pending));
     expect((failure as RpcFailed).code).toBe('UNAUTHENTICATED');
-    expect((failure as RpcFailed).failure).toMatchObject({ status: 'still expired' });
+    expect((failure as RpcFailed).failure).toEqual({
+      kind: 'refused',
+      code: 'UNAUTHENTICATED',
+      neverWritten: false,
+      status: 'still expired',
+    });
     expect(tokens.renewals).toBe(1);
   });
 
@@ -128,7 +133,10 @@ describe('the opening of a session', () => {
     const failure = await settled(
       openSession(r.gateway.sessionLink, hello, CAPABILITIES, BOUND_MS),
     );
-    expect((failure as RpcFailed).failure).toMatchObject({ kind: 'no_token' });
+    expect((failure as RpcFailed).failure).toEqual({
+      kind: 'no_token',
+      cause: TokenError.unreachable('down'),
+    });
     expect(r.peer.streamsReceived).toBe(0);
   });
 
@@ -150,10 +158,11 @@ describe('the opening of a session', () => {
     const failure = await settled(
       openSession(r.gateway.sessionLink, hello, CAPABILITIES, BOUND_MS),
     );
-    expect((failure as RpcFailed).failure).toMatchObject({
+    expect((failure as RpcFailed).failure).toEqual({
       kind: 'refused',
       code: 'UNAVAILABLE',
       neverWritten: true,
+      status: 'the node could not be reached',
     });
   });
 });
@@ -314,8 +323,11 @@ describe('the frames of a session that ends in one write', () => {
     const session = new SessionStream(wire, 1024);
     wire.deliver(encodeMessage(Uint8Array.from([0xff, 0xff, 0xff])));
     const end = (await bounded('the end', settled(session.next()))) as SessionEnd;
-    expect(end.broken.kind).toBe('rpc');
-    expect(end.broken).toMatchObject({ code: 'INTERNAL' });
+    expect(end.broken).toEqual({
+      kind: 'rpc',
+      code: 'INTERNAL',
+      message: expect.any(String) as string,
+    });
   });
 });
 
@@ -416,8 +428,10 @@ describe('a session whose head, frames and failing status came in one write', ()
     second.finish(14, 'going away');
     const session = await bounded('the session', pending);
     expect(await bounded('the Welcome', session.next())).toEqual(welcome);
-    expect(((await settled(session.next())) as SessionEnd).broken).toMatchObject({
+    expect(((await settled(session.next())) as SessionEnd).broken).toEqual({
+      kind: 'rpc',
       code: 'UNAVAILABLE',
+      message: 'going away',
     });
   });
 
@@ -436,8 +450,10 @@ describe('a session whose head, frames and failing status came in one write', ()
       await bounded('the third frame', session.next()),
     ];
     expect(read).toEqual([welcome, drained, welcome]);
-    expect(((await settled(session.next())) as SessionEnd).broken).toMatchObject({
+    expect(((await settled(session.next())) as SessionEnd).broken).toEqual({
+      kind: 'rpc',
       code: 'UNAVAILABLE',
+      message: 'going away',
     });
   });
 
@@ -462,8 +478,10 @@ describe('a session whose head, frames and failing status came in one write', ()
     const session = await bounded('the session', pending);
     relay?.arm();
     stream.finish(14, 'going away');
-    expect(((await settled(session.next())) as SessionEnd).broken).toMatchObject({
+    expect(((await settled(session.next())) as SessionEnd).broken).toEqual({
+      kind: 'rpc',
       code: 'UNAVAILABLE',
+      message: 'going away',
     });
   });
 });

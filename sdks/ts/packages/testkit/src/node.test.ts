@@ -34,7 +34,11 @@ describe('a node started from a local binary', () => {
   it('is the dev node on ports of its own, ready once its control port answers', async () => {
     const fake = fakeDirectory();
     const node = await started(fake);
-    expect(node.source).toMatchObject({ kind: 'binary', path: fake.ostrel });
+    expect(node.source).toEqual({
+      kind: 'binary',
+      path: fake.ostrel,
+      describe: `OSTREL_BIN=${fake.ostrel}`,
+    });
     expect(node.endpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(node.controlUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(node.endpoint).not.toBe(node.controlUrl);
@@ -110,7 +114,11 @@ describe('a node started from a local binary', () => {
     });
     const node = await OstrelNode.start();
     cleanups.push(() => node.stop());
-    expect(node.source).toMatchObject({ kind: 'binary', path: fake.ostrel });
+    expect(node.source).toEqual({
+      kind: 'binary',
+      path: fake.ostrel,
+      describe: `OSTREL_BIN=${fake.ostrel}`,
+    });
   });
 
   it('is not started where the binary does not exist', async () => {
@@ -171,7 +179,11 @@ describe('a node started from an image', () => {
       environment: { OSTREL_IMAGE: 'ostrel:0.1.0' },
       docker: fake.docker,
     });
-    expect(node.source).toMatchObject({ kind: 'image', reference: 'ostrel:0.1.0' });
+    expect(node.source).toEqual({
+      kind: 'image',
+      reference: 'ostrel:0.1.0',
+      describe: 'OSTREL_IMAGE=ostrel:0.1.0',
+    });
     expect(node.endpoint).toBe(`http://127.0.0.1:${String(ports.data)}`);
     expect(node.controlUrl).toBe(`http://127.0.0.1:${String(ports.control)}`);
     await node.stop();
