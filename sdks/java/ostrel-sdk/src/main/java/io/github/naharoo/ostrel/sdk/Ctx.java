@@ -165,8 +165,9 @@ public final class Ctx {
   }
 
   /**
-   * The trace the handler runs in. This SDK has no tracer of its own, so the trace is read from the
-   * invocation and offered here for the handler to continue in whatever tracer it uses.
+   * The trace the caller sent, as the trace id and the decoded baggage, for a handler that wants
+   * them without OpenTelemetry. The handler also runs in an OpenTelemetry context that continues
+   * this trace.
    *
    * @return the trace and baggage the caller's context carried
    */

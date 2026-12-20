@@ -334,9 +334,18 @@ public final class HandlerEntry {
    * Runs the handler for one attempt. What it throws other than a {@link HandlerException} is a
    * panic, which the caller of this reports.
    */
-  @SuppressWarnings("try")
   Handled run(Ctx ctx, ByteString request, ItemSource incoming, ItemSink outgoing) {
-    Context handling = PROPAGATION.handling(op.toString(), ctx.callId(), ctx.trace());
+    return run(PROPAGATION, ctx, request, incoming, outgoing);
+  }
+
+  @SuppressWarnings("try")
+  Handled run(
+      Propagation propagation,
+      Ctx ctx,
+      ByteString request,
+      ItemSource incoming,
+      ItemSink outgoing) {
+    Context handling = propagation.handling(op.toString(), ctx.callId(), ctx.trace());
     Span span = Span.fromContext(handling);
     boolean answered = false;
     try (Scope inSpan = handling.makeCurrent()) {

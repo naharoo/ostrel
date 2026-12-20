@@ -138,6 +138,13 @@ class BaggageTextTest {
   }
 
   @Test
+  void valuesAreOrderedByTheirUtf8BytesAndNotByTheirUtf16Units() {
+    assertEquals(
+        "k=%EF%BD%9E,k=%F0%9F%98%80",
+        BaggageText.encode(List.of(member("k", "\uD83D\uDE00", ""), member("k", "\uFF5E", ""))));
+  }
+
+  @Test
   void aMemberWithPropertiesIsWrittenWithThemAfterASemicolonAsTheyAre() {
     assertEquals(
         "tier=a%20b;q=2,user=ana;prop=1;other",

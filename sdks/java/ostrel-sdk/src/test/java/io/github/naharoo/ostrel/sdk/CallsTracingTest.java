@@ -296,6 +296,33 @@ class CallsTracingTest {
   }
 
   @Test
+  void aReAttachCarriesTheSpanOfTheCallAndNotTheSpanTheApplicationWasInWhenItStartedIt() {
+    Recorded recorded = new Recorded();
+    ScriptedConversation stream = ScriptedConversation.open().push(Frames.accepted());
+    recorded.rpcs.willInvoke(over(stream, 1));
+    recorded.rpcs.willAttach(
+        over(ScriptedConversation.open().push(Frames.accepted(), Frames.ok("done")), 2));
+    Started.Running running =
+        assertInstanceOf(
+            Started.Running.class,
+            Background.await(
+                within(
+                    in(TRACE, PARENT), () -> recorded.calls.start(unkeyed(), Following.RESULT))));
+    stream.end(CLOSED);
+
+    CompletableFuture<Completion> result =
+        Background.run(() -> running.running().result(report -> {}));
+    recorded.clock.awaitPending(REATTACH_BACKOFF, Moment.afterStart(Duration.ofMillis(100)));
+    recorded.clock.advance(Duration.ofMillis(100));
+    Background.await(result);
+
+    String callSpan = recorded.finished().get(0).getSpanId();
+    assertEquals(
+        traceparentOf(TRACE, callSpan),
+        recorded.rpcs.attaches().get(0).header().getTrace().getTraceparent());
+  }
+
+  @Test
   void aReAttachOfACallThatSentNoTraceContextCarriesNoneWhateverTheApplicationIsInByThen() {
     ScriptedConversation stream = ScriptedConversation.open().push(Frames.accepted());
     Started.Running running = accepted(Context.root(), stream);
