@@ -298,6 +298,31 @@ describe('the baggage a handler received', () => {
     expect(receivedBaggageText(back)).toBe('a=1');
   });
 
+  it('is the text the node sent, byte for byte, with the members the runtime drops among its members', () => {
+    const rust = 'user=ana%2fmaria;prop=1;other,tier=gold ;p';
+    expect(receivedBaggageText(inside(rust))).toBe(rust);
+    expect(receivedBaggageText(inside(`${rust},not a member,k=%zz, ,=x`))).toBe(
+      `${rust},not a member,k=%zz, ,=x`,
+    );
+  });
+
+  it('is none once a member was added to what was received, removed from it, or changed in its value or properties', () => {
+    const received = inside('user=ana%2fmaria;prop=1,tier=gold');
+    const base = propagation.getBaggage(received) ?? propagation.createBaggage();
+    const where = (changed: typeof base) => propagation.setBaggage(received, changed);
+    expect(receivedBaggageText(received)).toBe('user=ana%2fmaria;prop=1,tier=gold');
+    expect(receivedBaggageText(where(base.setEntry('x', { value: '1' })))).toBeUndefined();
+    expect(receivedBaggageText(where(base.removeEntry('tier')))).toBeUndefined();
+    expect(receivedBaggageText(where(base.setEntry('tier', { value: 'silver' })))).toBeUndefined();
+    expect(
+      receivedBaggageText(
+        where(
+          base.setEntry('user', { value: 'ana/maria', metadata: baggageEntryMetadataFromString('prop=2') }),
+        ),
+      ),
+    ).toBeUndefined();
+  });
+
   it('is none where the context holds no received baggage', () => {
     expect(receivedBaggageText(contextOf({ baggage: [['a', '1']] }))).toBeUndefined();
   });
