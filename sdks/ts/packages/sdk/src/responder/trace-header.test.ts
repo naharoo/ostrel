@@ -123,6 +123,147 @@ describe('a tracestate', () => {
   });
 });
 
+describe('a tracestate, read as the Rust runtime reads it', () => {
+  // The comma rule of a value is unreachable through the parser, which splits at commas first: `k=a,b` fails as a piece
+  // with no equal sign. The equal sign rule is reachable only after the leading ones are stripped (`a==b=c`).
+  const good = (count: number, from = 0): string[] =>
+    Array.from({ length: count }, (_unused, index) => `k${String(from + index)}=v`);
+
+  it('counts every piece of the first 32, the empty ones too, before it skips the empty ones', () => {
+    expect(parseTraceState(`${','.repeat(31)}a=1,b=2`)?.serialize()).toBe('a=1');
+  });
+
+  it('drops the pieces after the 32nd without reading them, so that an invalid member at the 33rd has no effect', () => {
+    const pieces = [...good(32), 'not a member'];
+    expect(parseTraceState(pieces.join(','))?.serialize()).toBe(good(32).join(','));
+  });
+
+  it('is empty as a whole where an invalid member is the 32nd piece', () => {
+    expect(parseTraceState([...good(31), 'not a member'].join(','))).toBeUndefined();
+  });
+
+  it('counts 20 empty pieces among the 32, and is empty as a whole with a bad one as the 32nd', () => {
+    const pieces = [...Array.from({ length: 20 }, () => ''), ...good(11), 'bad'];
+    expect(pieces).toHaveLength(32);
+    expect(parseTraceState(pieces.join(','))).toBeUndefined();
+  });
+
+  it('counts 20 empty pieces among the 32, and ignores a bad one as the 33rd', () => {
+    const pieces = [...Array.from({ length: 20 }, () => ''), ...good(12), 'bad'];
+    expect(parseTraceState(pieces.join(','))?.serialize()).toBe(good(12).join(','));
+  });
+
+  it('ignores a trailing comma', () => {
+    expect(parseTraceState('a=1,')?.serialize()).toBe('a=1');
+  });
+
+  it('trims a piece of spaces and tabs', () => {
+    expect(parseTraceState('\t a=1 \t')?.serialize()).toBe('a=1');
+    expect(parseTraceState(' a=1')?.serialize()).toBe('a=1');
+  });
+
+  const BLANKS = [
+    ['a no-break space U+00A0', '\u00a0'],
+    ['an em space U+2003', '\u2003'],
+    ['a vertical tab U+000B', '\v'],
+    ['a form feed U+000C', '\f'],
+    ['a carriage return U+000D', '\r'],
+    ['a line feed U+000A', '\n'],
+  ] as const;
+
+  it.each(BLANKS)(
+    'a blank other than space and tab before a member lands in its key, which it makes invalid: %s',
+    (_name, blank) => {
+      expect(parseTraceState(`${blank}a=1`)).toBeUndefined();
+    },
+  );
+
+  it.each(BLANKS)(
+    'one after a member stays in the value, which has no character check: %s',
+    (_name, blank) => {
+      expect(parseTraceState(`a=1${blank}`)?.serialize()).toBe(`a=1${blank}`);
+    },
+  );
+
+  it('is empty as a whole where a piece has no equal sign, though the others are good', () => {
+    expect(parseTraceState('a=1,b,c=3')).toBeUndefined();
+  });
+
+  it('does not trim the key any further, so that a key with a blank before the equal sign is no key', () => {
+    expect(parseTraceState('a =1')).toBeUndefined();
+  });
+
+  it('keeps an empty value, and strips every equal sign a value begins with', () => {
+    expect(parseTraceState('a=')?.serialize()).toBe('a=');
+    expect(parseTraceState('a==b')?.serialize()).toBe('a=b');
+    expect(parseTraceState('a=====b')?.serialize()).toBe('a=b');
+  });
+
+  it('refuses an equal sign inside a value, after those it begins with', () => {
+    expect(parseTraceState('a==b=c')).toBeUndefined();
+  });
+
+  it('takes the empty key for a valid one', () => {
+    expect(parseTraceState('=1')?.serialize()).toBe('=1');
+  });
+
+  it.each([
+    ['of 256 bytes', 'a'.repeat(256), true],
+    ['of 257 bytes', 'a'.repeat(257), false],
+    ['of lower-case letters, digits, underscore, dash, asterisk and slash', 'a0_-*/', true],
+    ['that begins with a digit', '0a', true],
+    ['that begins with a dash', '-a', false],
+    ['that begins with an asterisk', '*a', false],
+    ['that begins with a slash', '/a', false],
+    ['that begins with an at sign', '@a', false],
+    ['with an upper-case letter', 'aB', false],
+    ['with a dot', 'a.b', false],
+    ['with a space', 'a b', false],
+    ['with a character that is not ASCII', 'a\u00e9', false],
+    ['with a vendor of 13 bytes', `a@${'b'.repeat(13)}`, true],
+    ['with a vendor of 14 bytes', `a@${'b'.repeat(14)}`, false],
+    ['with a vendor that begins with a digit', 'a@0b', true],
+    ['with a vendor that begins with an underscore', 'a@_b', false],
+    ['with a vendor that begins with a dash', 'a@-b', false],
+    [
+      'with a vendor that holds underscore, dash, asterisk and slash after its first character',
+      'a@b_-*/',
+      true,
+    ],
+    ['with an at sign and nothing after it', 'a@', true],
+    ['with two at signs', 'a@b@c', false],
+    [
+      'with a long tenant before a vendor of 13 bytes',
+      `${'a'.repeat(200)}@${'b'.repeat(13)}`,
+      true,
+    ],
+  ])('takes a key %s for %s', (_why, key, valid) => {
+    expect(parseTraceState(`${key}=1`)?.serialize()).toBe(valid ? `${key}=1` : undefined);
+  });
+
+  it.each([
+    ['of 256 bytes', 'a'.repeat(256), true],
+    ['of 257 bytes', 'a'.repeat(257), false],
+    ['of 128 characters of two bytes each', '\u00e9'.repeat(128), true],
+    ['of 128 characters of two bytes each and one more byte', `${'\u00e9'.repeat(128)}a`, false],
+    ['with spaces inside', 'a b  c', true],
+    ['with a character that is not ASCII', '\u00fcn\u00ef', true],
+    ['with a quote and a semicolon', '"x";y', true],
+    ['of 512 bytes, which is 256 characters of two bytes each', '\u00e9'.repeat(256), false],
+  ])('takes a value %s for %s', (_why, value, valid) => {
+    const text = `k=${value}`;
+    expect(parseTraceState(text)?.serialize()).toBe(valid ? text : undefined);
+  });
+
+  it('keeps two members of one key, both, in their order', () => {
+    expect(parseTraceState('a=1,b=2,a=3')?.serialize()).toBe('a=1,b=2,a=3');
+  });
+
+  it('reads the first of two members of one key', () => {
+    expect(parseTraceState('a=1,a=3')?.get('a')).toBe('1');
+  });
+});
+
 describe('a baggage', () => {
   it('is read as the members it names, in their order, with their properties', () => {
     expect(decodeBaggage('a=1;x=y,b=2,c=3;p;q=r')).toEqual([
@@ -149,11 +290,11 @@ describe('a baggage', () => {
   });
 
   it('decodes a value written in percent encoding, in lower or upper case, and keeps a plus sign', () => {
-    expect(decodeBaggage('a=ana%2fmaria%2F%C3%A9+b')).toEqual([['a', 'ana/maria/é+b', '']]);
+    expect(decodeBaggage('a=ana%2fmaria%2F%C3%A9+b')).toEqual([['a', 'ana/maria/\u00e9+b', '']]);
   });
 
   it('keeps a character that is not ASCII, as it is written', () => {
-    expect(decodeBaggage('a=é')).toEqual([['a', 'é', '']]);
+    expect(decodeBaggage('a=\u00e9')).toEqual([['a', '\u00e9', '']]);
   });
 
   it('never decodes a key', () => {
@@ -178,7 +319,7 @@ describe('a baggage', () => {
     ['has one digit after a percent sign', 'a=%4'],
     ['has a percent sign that no hex digits follow', 'a=%zz'],
     ['has one hex digit and one that is not', 'a=%4g'],
-    ['has a percent sign before a character that is not ASCII', 'a=%é1'],
+    ['has a percent sign before a character that is not ASCII', 'a=%\u00e91'],
     ['has a value that is not UTF-8 once decoded', 'a=%ff'],
     ['has a value of a UTF-8 sequence that is cut', 'a=%C3'],
     ['has a value of an overlong UTF-8 sequence', 'a=%C0%80'],
