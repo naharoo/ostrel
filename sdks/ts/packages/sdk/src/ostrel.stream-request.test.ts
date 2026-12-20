@@ -489,3 +489,29 @@ describe('the sender of a stream-request that is given up', () => {
   });
 });
 
+describe('the cancel of a stream-request', () => {
+  it('answers where the call stands, as the node said it', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    await serving(w.peer, acceptedStreaming());
+    await bounded('the call id', stream.callId());
+
+    const cancelling = stream.cancel('stop');
+    await answeringCancel(w.peer, SYNC);
+
+    expect(await bounded('the cancel', cancelling)).toMatchObject({
+      callId: CALL_ID,
+      op: SYNC,
+      state: 'RUNNING',
+    });
+  });
+
+  it('answers nothing where the call was never accepted, as there was no call to stop', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    (await bounded('the stream', w.peer.nextStream())).trailersOnly(5, 'no node');
+
+    expect(await bounded('the cancel', stream.cancel('stop'))).toBeUndefined();
+  });
+});
+
