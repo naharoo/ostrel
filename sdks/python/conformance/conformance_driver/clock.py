@@ -110,6 +110,14 @@ class ManualClock:
         asleep: Counter[str] = Counter(sleeper.wait for sleeper in self._asleep.values())
         return {"asleep": dict(asleep), "began": dict(self._began), "ended": dict(self._ended)}
 
+    def watching(self) -> int:
+        """How many answers are waiting on this clock to change.
+
+        A test that must arm a timer while an ask is already waiting orders on this rather than on a
+        yield of the loop, which would let the test pass by reading the count after the fact.
+        """
+        return len(self._watchers)
+
     def _asleep_named(self, wait: str) -> int:
         return sum(1 for sleeper in self._asleep.values() if sleeper.wait == wait)
 
@@ -127,20 +135,27 @@ class ManualClock:
 
 
 class _Timer:
-    """A wait that is registered, announced and counted only once it is first awaited."""
+    """A wait counted as begun where it is armed, and registered and announced once it is awaited.
+
+    `began` is the SDK having decided to arm a timer, so it is counted here, at the decision. An
+    executor reaches the arming when it gets round to it, and a count taken at the first poll moves
+    with its scheduling; one taken here does not. The count notifies the clock's watchers in the
+    same step, because a timer that is never awaited makes nothing else happen to wake them.
+    """
 
     def __init__(self, clock: ManualClock, wait: str, until: int) -> None:
         self._clock = clock
         self._wait = wait
         self._until = until
+        clock._began[wait] += 1
+        clock._began_since_advance[wait] += 1
+        clock._changed()
 
     def __await__(self) -> Generator[Any, None, None]:
         return self._run().__await__()
 
     async def _run(self) -> None:
         clock = self._clock
-        clock._began[self._wait] += 1
-        clock._began_since_advance[self._wait] += 1
         if self._until > clock._nanoseconds:
             woken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             identity = clock._next

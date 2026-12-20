@@ -5,7 +5,7 @@ import asyncio
 from conformance_driver.clock import WALL_START, ManualClock
 from ostrel import waits
 from ostrel.timing import Moment
-from support.aio import async_test, bounded
+from support.aio import async_test, bounded, eventually
 
 
 @async_test
@@ -53,3 +53,34 @@ async def test_the_wall_clock_moves_with_the_milliseconds_advanced() -> None:
     await clock.advance(2500)
 
     assert clock.wall() == WALL_START + 2.5
+
+
+@async_test
+async def test_a_timer_the_sdk_armed_and_nothing_has_polled_has_begun() -> None:
+    """`began` counts a timer the SDK decided to arm, at the moment it decided.
+
+    An executor reaches an armed timer when it gets round to it, so a count taken at the first poll
+    moves with scheduling and cannot be asserted on. This test is that definition made executable:
+    the timer below is constructed and never awaited.
+    """
+    clock = ManualClock()
+    name = waits.SESSION_HEARTBEAT.name
+
+    clock.sleep_until(waits.SESSION_HEARTBEAT, clock.now() + 10.0)
+
+    assert clock.began(name) == 1
+    assert clock.asleep(name) == 0
+    assert clock.ended(name) == 0
+
+
+@async_test
+async def test_begun_answers_for_a_timer_nothing_has_polled() -> None:
+    """A waiter already asking for `began` is answered by the arming itself, with nothing else to
+    wake it: the count and the notification are one step."""
+    clock = ManualClock()
+    asking = asyncio.ensure_future(clock.begun(waits.SESSION_HEARTBEAT.name, 1))
+    await eventually("the ask to be waiting", lambda: clock.watching() > 0)
+
+    clock.sleep_until(waits.SESSION_HEARTBEAT, clock.now() + 10.0)
+
+    await bounded("the count of the timers begun", asking)

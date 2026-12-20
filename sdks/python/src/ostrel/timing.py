@@ -77,7 +77,9 @@ class TimeSource(Protocol):
     def sleep_until(self, wait: Wait, until: Moment) -> Awaitable[None]:
         """A wait that ends once `now` has reached `until`, and has ended at once if it already has.
 
-        The wait is lazy: nothing is registered, announced or counted before it is first awaited.
+        The wait is lazy: nothing is registered with the source, and nothing is announced to whoever
+        watches it, before it is first awaited. A source that counts the waits a caller arms counts
+        this one where it is armed, not where it is awaited, since what it arms is decided here.
         """
         ...
 
