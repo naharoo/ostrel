@@ -141,6 +141,18 @@ describe('a node started from a local binary', () => {
     );
   });
 
+  it('is not started where the node never says which ports it bound within the time it is given', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'mute');
+    await expect(
+      OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 }),
+    ).rejects.toThrow(
+      new NodeStartError(
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it did not say which ports it bound within 400 ms`,
+      ),
+    );
+  });
+
   it('refuses to be a responder until the runtime has one, and says so', async () => {
     const fake = fakeDirectory();
     const node = await started(fake);

@@ -4,13 +4,14 @@ import {
   CONTAINER_CONTROL_PORT,
   CONTAINER_DATA_PORT,
   binaryConfig,
+  boundPorts,
   containerRunArguments,
   portOfDockerAnswer,
 } from './launch.js';
 
 describe('the config of a node started from a binary', () => {
-  it('binds the one data listener, the control port and the ops port to the ports it is given on loopback', () => {
-    expect(binaryConfig({ data: 1111, control: 2222, ops: 3333 })).toBe(
+  it('binds the one data listener, the control port and the ops port to port zero on loopback, for the node to choose', () => {
+    expect(binaryConfig()).toBe(
       [
         'cluster:',
         '  name: dev',
@@ -19,14 +20,67 @@ describe('the config of a node started from a binary', () => {
         'listeners:',
         '  - name: dev',
         '    kind: grpc',
-        '    bind: 127.0.0.1:1111',
+        '    bind: 127.0.0.1:0',
         'control:',
-        '  bind: 127.0.0.1:2222',
+        '  bind: 127.0.0.1:0',
         'ops:',
-        '  bind: 127.0.0.1:3333',
+        '  bind: 127.0.0.1:0',
         '',
       ].join('\n'),
     );
+  });
+});
+
+const bound = (port: string, address: string, listener?: string): string =>
+  JSON.stringify({
+    msg: 'this node bound a port',
+    port,
+    address,
+    ...(listener === undefined ? {} : { listener }),
+  });
+
+describe('the ports a node says it bound', () => {
+  it('are the ports of the control port and of the listener dev, once both are said', () => {
+    expect(
+      boundPorts([
+        bound('ops', '127.0.0.1:41001'),
+        bound('control', '127.0.0.1:41002'),
+        bound('listener', '127.0.0.1:41003', 'dev'),
+      ]),
+    ).toEqual({ data: 41003, control: 41002 });
+  });
+
+  it('are not known while the control port is still unsaid', () => {
+    expect(boundPorts([bound('listener', '127.0.0.1:41003', 'dev')])).toBeUndefined();
+  });
+
+  it('are not known while the data listener is still unsaid', () => {
+    expect(boundPorts([bound('control', '127.0.0.1:41002')])).toBeUndefined();
+  });
+
+  it('ignore a listener of another name, other lines and lines that are no JSON', () => {
+    expect(
+      boundPorts([
+        'not json',
+        '[1]',
+        JSON.stringify({ msg: 'this node is ready' }),
+        bound('listener', '127.0.0.1:41009', 'other'),
+        bound('control', '127.0.0.1:41002'),
+        bound('listener', '127.0.0.1:41003', 'dev'),
+      ]),
+    ).toEqual({ data: 41003, control: 41002 });
+  });
+
+  it('read the port of an IPv6 address too', () => {
+    expect(
+      boundPorts([bound('control', '[::1]:41002'), bound('listener', '[::1]:41003', 'dev')]),
+    ).toEqual({ data: 41003, control: 41002 });
+  });
+
+  it('are not known from a line whose address has no port', () => {
+    expect(
+      boundPorts([bound('control', 'localhost'), bound('listener', '127.0.0.1:41003', 'dev')]),
+    ).toBeUndefined();
   });
 });
 
