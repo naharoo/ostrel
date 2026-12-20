@@ -1,2 +1,0 @@
-    Checking ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.89s
