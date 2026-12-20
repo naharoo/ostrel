@@ -41,7 +41,7 @@ class ManualClock:
         self._woken: set[int] = set()
         self._began: Counter[str] = Counter()
         self._ended: Counter[str] = Counter()
-        self._began_since_advance: Counter[str] = Counter()
+        self._polled_since_advance: Counter[str] = Counter()
         self._watchers: list[asyncio.Future[None]] = []
 
     def time(self) -> Time:
@@ -64,7 +64,7 @@ class ManualClock:
         """Moves the clock, wakes the timers it reaches and returns once each has ended or been
         dropped."""
         self._nanoseconds += milliseconds * 1_000_000
-        self._began_since_advance.clear()
+        self._polled_since_advance.clear()
         reached = [
             sleeper for sleeper in self._asleep.values() if sleeper.until <= self._nanoseconds
         ]
@@ -79,12 +79,17 @@ class ManualClock:
         await self._until(lambda: not (woken & self._woken))
 
     async def settled(self, wait: str, count: int) -> None:
-        """Returns once `count` timers named `wait` are asleep, or `count` began since the last
-        advance and none is asleep."""
+        """Returns once `count` timers named `wait` are asleep, or `count` were polled since the
+        last advance and none is asleep.
+
+        The second clause reads the count taken at the first poll and not the one taken at the
+        arming: a timer that is armed and not yet asleep would answer it, and the `advance` that
+        followed would miss that timer, since an advance wakes what is asleep.
+        """
 
         def done() -> bool:
             asleep = self._asleep_named(wait)
-            return asleep >= count or (self._began_since_advance[wait] >= count and asleep == 0)
+            return asleep >= count or (self._polled_since_advance[wait] >= count and asleep == 0)
 
         await self._until(done)
 
@@ -135,12 +140,15 @@ class ManualClock:
 
 
 class _Timer:
-    """A wait counted as begun where it is armed, and registered and announced once it is awaited.
+    """A wait counted as begun where it is armed, then registered and polled once it is awaited.
 
-    `began` is the SDK having decided to arm a timer, so it is counted here, at the decision. An
-    executor reaches the arming when it gets round to it, and a count taken at the first poll moves
-    with its scheduling; one taken here does not. The count notifies the clock's watchers in the
-    same step, because a timer that is never awaited makes nothing else happen to wake them.
+    Two counts, because one number cannot answer both questions. `began` is the SDK having
+    decided to arm a timer, counted here at the decision: an executor reaches the arming when
+    it gets round to it, so a count taken at the first poll moves with its scheduling.
+    `polled_since_advance` is counted at the first poll, because what reads it asks whether an
+    advance would find the timer, and only a polled timer is asleep or ended. The arming
+    notifies the clock's watchers in the same step, because a timer that is never awaited makes
+    nothing else happen to wake them.
     """
 
     def __init__(self, clock: ManualClock, wait: str, until: int) -> None:
@@ -148,7 +156,6 @@ class _Timer:
         self._wait = wait
         self._until = until
         clock._began[wait] += 1
-        clock._began_since_advance[wait] += 1
         clock._changed()
 
     def __await__(self) -> Generator[Any, None, None]:
@@ -156,6 +163,7 @@ class _Timer:
 
     async def _run(self) -> None:
         clock = self._clock
+        clock._polled_since_advance[self._wait] += 1
         if self._until > clock._nanoseconds:
             woken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             identity = clock._next
