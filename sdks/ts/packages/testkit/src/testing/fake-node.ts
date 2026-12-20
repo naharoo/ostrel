@@ -46,6 +46,13 @@ if (mode === 'silent') {
     say('control', '127.0.0.1:' + control);
     say('listener', '127.0.0.1:' + control, 'dev');
   });
+} else if (mode === 'dies') {
+  closedPort().then((control) => {
+    say('control', '127.0.0.1:' + control);
+    say('listener', '127.0.0.1:' + control, 'dev');
+    console.error('it went away');
+    process.exit(5);
+  });
 } else if (mode !== 'mute') {
   const body = (request) => new Promise((resolve) => {
     const chunks = [];

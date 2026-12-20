@@ -141,6 +141,16 @@ describe('a node started from a local binary', () => {
     );
   });
 
+  it('is not started where the node ends after it said its ports and before its control port answers', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'dies');
+    await expect(OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel } })).rejects.toThrow(
+      new NodeStartError(
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it exited with code 5 before it answered: it went away`,
+      ),
+    );
+  });
+
   it('is not started where the node never says which ports it bound within the time it is given', async () => {
     const fake = fakeDirectory();
     fake.set('mode', 'mute');

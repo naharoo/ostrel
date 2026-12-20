@@ -62,6 +62,8 @@ describe('the ports a node says it bound', () => {
     expect(
       boundPorts([
         'not json',
+        'null',
+        '7',
         '[1]',
         JSON.stringify({ msg: 'this node is ready' }),
         bound('listener', '127.0.0.1:41009', 'other'),
