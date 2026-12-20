@@ -863,9 +863,10 @@ async fn reading_request(
                     drop(body.flow_control().release_capacity(chunk.len()));
                     match decoder.push(&chunk) {
                         Ok(messages) => {
-                            // The end is recorded before the frame it arrived with is readable, so that a
-                            // step which read that frame has the end behind it: otherwise whether an end
-                            // counts as unread after the last step would follow the scheduling of this task.
+                            // An end the client wrote arrives with the frame it followed, and is recorded
+                            // before that frame can be read, so a step that read the frame has the end
+                            // behind it. Were it recorded after, whether an end counts as unread at the
+                            // end of a run would follow the scheduling of this task.
                             if body.is_end_stream()
                                 && decoder.is_between_messages()
                                 && exchange.rpc.is_streaming()
