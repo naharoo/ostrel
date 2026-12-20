@@ -252,6 +252,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just
+      # `npm run ready` reaches `check:golden`, which generates the messages of the contracts with `protoc`.
+      - name: Install protoc
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | sha256sum --check
+          sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
+          sudo chmod 0755 /usr/local/bin/protoc
       - run: just ready-ts
       - uses: actions/upload-artifact@v7
         if: always()
