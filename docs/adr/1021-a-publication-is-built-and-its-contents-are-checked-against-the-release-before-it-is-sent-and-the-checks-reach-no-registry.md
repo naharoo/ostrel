@@ -1,6 +1,6 @@
 # 1021. A publication is built and its contents checked against the release before anything is sent, and the checks reach no registry
 
-- Status: Accepted. Amends [0534](0534-a-tag-v-version-publishes-the-image-and-the-two-binaries-nothing-publishes-latest.md)
+- Status: Accepted. Amends [0534](0534-a-tag-v-version-publishes-the-image-and-the-two-binaries-nothing-publishes-latest.md). Amended by [1026](1026-a-deployment-carries-the-artefacts-of-a-release-and-not-gradle-s-index-of-the-staging-repository.md)
 - Date: 2026-12-19
 
 ## Context
