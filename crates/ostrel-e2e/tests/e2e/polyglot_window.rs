@@ -191,6 +191,16 @@ async fn under_the_release_of(participants: &Participants, case: WindowCase) -> 
 
     if case.serves() {
         serving?;
+        let announced = announced_to_the_node(&node).await?;
+        assert_eq!(
+            announced,
+            vec![format!(
+                "{}/{}",
+                participants.responder.sdk_name(),
+                Stamp::of_the_build()?
+            )],
+            "the responder announced an sdk the case was not derived from"
+        );
         assert!(
             attempt.answered,
             "{case}: the caller was not answered; it said {:?} and {complained:?}",
@@ -217,6 +227,36 @@ async fn under_the_release_of(participants: &Participants, case: WindowCase) -> 
     drop(responder);
     node.shutdown().await?;
     Ok(())
+}
+
+/// What the node itself saw the SDKs of its registrations announce, which is the stamp the cases are derived
+/// from: a participant that announced another version is seen here and not only by an outcome.
+async fn announced_to_the_node(node: &Node) -> Result<Vec<String>, Box<dyn Error>> {
+    let control = node
+        .ports()
+        .control
+        .ok_or("the node serves no control port")?;
+    let listed: serde_json::Value = reqwest::Client::new()
+        .get(format!("http://{control}/api/v1/registrations"))
+        .bearer_auth("any-token-at-all")
+        .send()
+        .await?
+        .json()
+        .await?;
+    let items = listed
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("the registrations of the node are not a list: {listed}"))?;
+    Ok(items
+        .iter()
+        .map(|registration| {
+            registration
+                .get("sdk")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("none")
+                .to_owned()
+        })
+        .collect())
 }
 
 /// A node of its own, serving the release of `case` and the example contract, on ports the system picked.
