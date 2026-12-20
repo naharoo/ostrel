@@ -1,6 +1,6 @@
 # 1040. The cross-language matrix is the product of a language table and the exchanges, and every cell carries a verdict
 
-- Status: Accepted
+- Status: Accepted. Amended by [1055](1055-a-register-row-records-a-cause-the-repository-is-read-for-and-the-sentence-a-reader-sees-is-written-from-it.md): a row records a cause, and the reason a verdict prints is written from it
 - Date: 2026-12-19
 
 ## Context

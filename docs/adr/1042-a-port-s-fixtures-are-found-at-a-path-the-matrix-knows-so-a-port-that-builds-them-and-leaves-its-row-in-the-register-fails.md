@@ -1,6 +1,6 @@
 # 1042. A port's fixtures are found at a path the matrix knows, so a port that builds them and leaves its row in the register fails
 
-- Status: Accepted. Amended by [1028](1028-the-corrections-of-adrs-1001-1019-1042-and-1044-are-recorded-here-and-not-in-place.md): what the stale-row check reads
+- Status: Accepted. Amended by [1028](1028-the-corrections-of-adrs-1001-1019-1042-and-1044-are-recorded-here-and-not-in-place.md): what the stale-row check reads; and by [1055](1055-a-register-row-records-a-cause-the-repository-is-read-for-and-the-sentence-a-reader-sees-is-written-from-it.md): the claim checked against the repository includes the row's cause
 - Date: 2026-12-19
 
 ## Context
