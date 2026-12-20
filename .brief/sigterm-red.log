@@ -1,0 +1,101 @@
+791bf59baa5a403237547c534fd20b286092b6c5b35a2dbc743259f13974e907  fixtures/matrix/signals.py
+d1ba8990278bcdccc204944289cbabdc003f90fbfe6bbd3fbd810f058feac7a2  tests/test_matrix_signals.py
+============================= test session starts ==============================
+platform linux -- Python 3.11.2, pytest-9.2.0, pluggy-1.7.0 -- /work/sdks/python/.venv/bin/python
+rootdir: /work/sdks/python
+configfile: pyproject.toml
+plugins: cov-7.1.0
+collecting ... collected 2 items
+
+tests/test_matrix_signals.py::test_a_sigterm_becomes_the_shutdown_a_responder_fixture_is_run_until FAILED [ 50%]
+tests/test_matrix_signals.py::test_a_second_sigterm_while_the_responder_drains_asks_for_nothing_more FAILED [100%]
+
+=================================== FAILURES ===================================
+_____ test_a_sigterm_becomes_the_shutdown_a_responder_fixture_is_run_until _____
+
+    @async_test
+    async def test_a_sigterm_becomes_the_shutdown_a_responder_fixture_is_run_until() -> None:
+        with signals_of_this_process() as signals:
+            async with ScriptedPeer.listen() as peer:
+                wired = Wired(peer)
+                serve = responder(wired)
+                stopping = stop_on_sigterm(asyncio.get_running_loop())
+                running = asyncio.ensure_future(serve.run_until(stopping))
+                node = await welcomed_and_registered(wired)
+    
+                signal.raise_signal(signal.SIGTERM)
+    
+>               await which_came_first(
+                    "the drain the signal asks for", node.next_of("drain"), signals.fell_back
+                )
+
+tests/test_matrix_signals.py:114: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+what = 'the drain the signal asks for'
+wanted = <coroutine object SessionNode.next_of at 0xffff9527c040>
+unwired = <Future finished result=15>
+
+    async def which_came_first(what: str, wanted: Awaitable[T], unwired: asyncio.Future[int]) -> T:
+        """`wanted`, unless the fallback took the signal first, which says the wiring is missing.
+    
+        Both outcomes are conditions, so neither is read by waiting out a bound: a test whose signal
+        nothing handled fails as soon as the fallback takes it, naming that, rather than as a timeout
+        naming only the test.
+        """
+        expected = asyncio.ensure_future(wanted)
+        either: set[asyncio.Future[Any]] = {expected, unwired}
+        done, _pending = await bounded(what, asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED))
+        if unwired in done:
+            expected.cancel()
+            message = f"the fallback took the signal, so nothing wired it to the loop; wanted {what}"
+>           raise AssertionError(message)
+E           AssertionError: the fallback took the signal, so nothing wired it to the loop; wanted the drain the signal asks for
+
+tests/test_matrix_signals.py:63: AssertionError
+____ test_a_second_sigterm_while_the_responder_drains_asks_for_nothing_more ____
+
+    @async_test
+    async def test_a_second_sigterm_while_the_responder_drains_asks_for_nothing_more() -> None:
+        with signals_of_this_process() as signals:
+            async with ScriptedPeer.listen() as peer:
+                wired = Wired(peer)
+                serve = responder(wired)
+                stopping = stop_on_sigterm(asyncio.get_running_loop())
+                running = asyncio.ensure_future(serve.run_until(stopping))
+                node = await welcomed_and_registered(wired)
+    
+                signal.raise_signal(signal.SIGTERM)
+>               await which_came_first(
+                    "the drain the signal asks for", node.next_of("drain"), signals.fell_back
+                )
+
+tests/test_matrix_signals.py:135: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+what = 'the drain the signal asks for'
+wanted = <coroutine object SessionNode.next_of at 0xffff952b8220>
+unwired = <Future finished result=15>
+
+    async def which_came_first(what: str, wanted: Awaitable[T], unwired: asyncio.Future[int]) -> T:
+        """`wanted`, unless the fallback took the signal first, which says the wiring is missing.
+    
+        Both outcomes are conditions, so neither is read by waiting out a bound: a test whose signal
+        nothing handled fails as soon as the fallback takes it, naming that, rather than as a timeout
+        naming only the test.
+        """
+        expected = asyncio.ensure_future(wanted)
+        either: set[asyncio.Future[Any]] = {expected, unwired}
+        done, _pending = await bounded(what, asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED))
+        if unwired in done:
+            expected.cancel()
+            message = f"the fallback took the signal, so nothing wired it to the loop; wanted {what}"
+>           raise AssertionError(message)
+E           AssertionError: the fallback took the signal, so nothing wired it to the loop; wanted the drain the signal asks for
+
+tests/test_matrix_signals.py:63: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_matrix_signals.py::test_a_sigterm_becomes_the_shutdown_a_responder_fixture_is_run_until
+FAILED tests/test_matrix_signals.py::test_a_second_sigterm_while_the_responder_drains_asks_for_nothing_more
+============================== 2 failed in 0.21s ===============================
+PYTEST-EXIT 1

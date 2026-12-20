@@ -54,7 +54,7 @@ include = ["/src", "/README.md", "/LICENSE", "/pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests", "conformance"]
+pythonpath = ["tests", "conformance", "fixtures"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not example"]
 markers = ["example: an example test of a test kit, which runs against a real node"]
 xfail_strict = true
@@ -73,7 +73,7 @@ skip_empty = true
 python_version = "3.11"
 strict = true
 files = ["src", "tests", "conformance", "fixtures/matrix"]
-mypy_path = "fixtures/generated"
+mypy_path = "fixtures/generated:fixtures"
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 
