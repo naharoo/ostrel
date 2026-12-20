@@ -87,10 +87,6 @@ fn conformance(file: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../sdks/conformance")
         .join(file);
-    #[expect(
-        clippy::expect_used,
-        reason = "a helper of the tests below: a document that cannot be read fails them"
-    )]
     std::fs::read_to_string(&path).expect("the conformance document reads")
 }
 
@@ -113,8 +109,19 @@ fn documented(file: &str) -> Vec<(String, BTreeSet<String>)> {
     .map(|name| (*name).to_owned())
     .collect();
     let mut rows = Vec::new();
+    let mut in_command_table = false;
     for line in conformance(file).lines() {
         let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        if let [_, "Command", "Arguments", ..] = cells.as_slice() {
+            in_command_table = true;
+            continue;
+        }
+        if !line.starts_with('|') {
+            in_command_table = false;
+        }
+        if !in_command_table {
+            continue;
+        }
         let [_, first, second, _third, ..] = cells.as_slice() else {
             continue;
         };

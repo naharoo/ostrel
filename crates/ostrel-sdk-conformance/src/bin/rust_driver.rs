@@ -26,6 +26,7 @@ use ostrel_sdk::{
     RawIncoming, RawSender, Ready,
 };
 use ostrel_sdk_conformance::manual_clock::ManualClock;
+use ostrel_sdk_conformance::vocabulary::unknown_argument;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
@@ -560,6 +561,9 @@ impl Driver {
     }
 
     async fn run(&self, name: &str, command: &Value) -> Reply {
+        if let Some(refusal) = unknown_argument(name, command) {
+            return Err(failure("argument", refusal));
+        }
         match command.get("trace") {
             Some(trace) => {
                 let context = context_of(trace)?;
