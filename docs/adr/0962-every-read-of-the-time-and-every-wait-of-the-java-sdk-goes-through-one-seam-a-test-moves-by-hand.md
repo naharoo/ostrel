@@ -5,7 +5,7 @@
 
 ## Context
 
-A test that waits for a real timeout is slow and flaky. The Rust SDK reads time and waits only through `Time`, with named waits and a manual clock ([0228](0228-a-test-never-sleeps-it-orders-on-conditions.md) where present).
+A test that waits for a real timeout is slow and flaky. The Rust SDK reads time and waits only through `Time`, with named waits and a manual clock ([0228](0228-the-sdks-timers-read-one-injected-time-seam-and-an-end-to-end-party-opts-into-the-manual-clock.md) where present).
 
 ## Decision
 
