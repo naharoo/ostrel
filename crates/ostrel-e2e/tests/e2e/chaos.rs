@@ -79,7 +79,9 @@ mod no_call_is_lost {
     use ostrel_e2e::session_fence::Dead;
     use ostrel_e2e::wait::{GRACE, bounded};
     use ostrel_e2e::warehouse::Behaviour;
-    use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
+    use ostrel_gateway_proto::ostrel::gateway::v1::{
+        Executed as WireExecuted, OutcomeCode as WireCode,
+    };
     use ostrel_sdk::{CallHandle, Client, Completion, Executed, OutcomeCode};
     use prost::Message as _;
 
@@ -212,7 +214,7 @@ mod no_call_is_lost {
 
     pub(super) async fn answered_ok(
         completion: Completion,
-        call_id: ostrel_proto::identifiers::CallId,
+        call_id: ostrel_gateway_proto::identifiers::CallId,
         order: &str,
         cluster: &Cluster,
     ) -> Test {
@@ -653,7 +655,7 @@ mod no_second_execution {
     use ostrel_e2e::session_fence::Dead;
     use ostrel_e2e::wait::{GRACE, bounded, until};
     use ostrel_e2e::warehouse::Behaviour;
-    use ostrel_proto::ostrel::gateway::v1::{
+    use ostrel_gateway_proto::ostrel::gateway::v1::{
         CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
     };
     use ostrel_sdk::{Call, CancelReason, Client, Executed, OutcomeCode};
@@ -1257,8 +1259,8 @@ mod exact_quotas {
     use ostrel_e2e::retry_wait::Wait;
     use ostrel_e2e::wait::{GRACE, bounded, until};
     use ostrel_e2e::warehouse::Behaviour;
-    use ostrel_proto::identifiers::CallId;
-    use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
+    use ostrel_gateway_proto::identifiers::CallId;
+    use ostrel_gateway_proto::ostrel::gateway::v1::CallState as WireState;
     use ostrel_sdk::{Client, Executed, OutcomeCode};
     use tokio::task::JoinSet;
 

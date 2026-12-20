@@ -11,10 +11,11 @@ use ostrel_config::ConfigDuration;
 use ostrel_core::audit::AuditLog;
 use ostrel_core::call_listing::{Cursor, Page, Paged};
 use ostrel_core::membership_listing::GroupInfo;
-use ostrel_proto::identifiers::{OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::op_policy::{PolicyField, SourceLayer, Sourced, builtin_policy};
 use ostrel_registry::pipeline::RevisionNumber;
+use ostrel_values::Ts;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 

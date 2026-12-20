@@ -2,7 +2,7 @@
 
 use ostrel_backend::Backend;
 use ostrel_backend::types::RevisionNumber;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, OpValidity};
 
 /// The fully qualified names of the request and response message types of an op. Both are empty where the node

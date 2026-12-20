@@ -7,8 +7,9 @@ use ostrel_backend::types::{
     CallFilter, CallRecord, CallState, ClaimId, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo,
     Next, Page, Resolve, ResolveReason, ResolveTarget, StateFilter, Target, Transition,
 };
-use ostrel_proto::identifiers::{Branch, CallId, OpId, Ts};
-use ostrel_proto::ostrel::Delivery;
+use ostrel_gateway_proto::identifiers::{Branch, CallId, OpId};
+use ostrel_gateway_proto::ostrel::Delivery;
+use ostrel_values::Ts;
 
 use super::group_selection::{GroupSelection, LocalityWeight};
 use super::{

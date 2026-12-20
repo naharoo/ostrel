@@ -12,7 +12,7 @@ use futures_util::StreamExt as _;
 use ostrel_backend::types::{Channel, QueueGroup, Registration, SessionId, SpanId, Target};
 use ostrel_backend::{Backend, SystemClock};
 use ostrel_core::responders::{ClaimOutcome, QueueWakes};
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 
@@ -176,7 +176,7 @@ impl Herd {
             self.backend.as_ref(),
             &self.op,
             Target::Group {
-                branch: ostrel_proto::identifiers::Branch::Unicast,
+                branch: ostrel_gateway_proto::identifiers::Branch::Unicast,
                 group: self.group.clone(),
                 span_id: SpanId::from_nonzero(NonZeroU64::MIN),
             },

@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use ostrel_proto::identifiers::{AttemptRef, RegId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, RegId};
 use proptest::prelude::*;
 
 use super::*;

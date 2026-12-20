@@ -7,7 +7,7 @@ use ostrel_auth::authz::{AuthzDecision, AuthzDefaultRules, CancelRule, Denial, a
 use ostrel_auth::cel::{CallIdentity, CallerIdentity, CelCompiler, CompileError};
 use ostrel_backend::types::CallRecord;
 use ostrel_config::ListenerConfig;
-use ostrel_proto::identifiers::{CallId, OpId, OpIdError};
+use ostrel_gateway_proto::identifiers::{CallId, OpId, OpIdError};
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision};
 use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer};
 

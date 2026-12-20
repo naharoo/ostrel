@@ -1,6 +1,6 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{CallState, RevisionNumber, Seq};
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_gateway_proto::identifiers::ContractPackage;
 
 use super::*;
 use crate::contract_descriptor::test_support::{op, package, pool_of};

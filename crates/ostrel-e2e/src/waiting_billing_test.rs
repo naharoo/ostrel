@@ -32,7 +32,7 @@ fn the_revision_changes_nothing_else_of_the_op() {
         .expect("the revised contract declares the op");
 
     assert_eq!(
-        ostrel_proto::ostrel::OpOptions {
+        ostrel_gateway_proto::ostrel::OpOptions {
             wait_for_responder: None,
             timeout: None,
             ..revised

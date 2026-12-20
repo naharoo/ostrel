@@ -5,9 +5,10 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_values::{NodeId, Ts};
 
 use super::events::{await_event, next_event};
 use super::retrying::{

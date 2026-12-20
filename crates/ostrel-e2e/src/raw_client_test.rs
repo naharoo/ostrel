@@ -4,7 +4,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, Detach, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
 };
 use serde_json::json;

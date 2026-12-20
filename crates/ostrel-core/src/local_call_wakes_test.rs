@@ -1,5 +1,5 @@
 use futures_util::FutureExt as _;
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 

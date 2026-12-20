@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{GroupName, OpId};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::broadcast::broadcast_to;
 use super::group_concurrency::{amend, place, queued_in, queued_unassigned};
@@ -59,7 +59,7 @@ fn renewal(registration: &Registration, advertised_credits: u32) -> RegRenewal {
     }
 }
 
-fn resolved_at_deadline(call_id: ostrel_proto::identifiers::CallId) -> Resolve {
+fn resolved_at_deadline(call_id: ostrel_gateway_proto::identifiers::CallId) -> Resolve {
     Resolve {
         reason: ResolveReason::Deadline,
         target: ResolveTarget::Call(call_id),
@@ -551,9 +551,9 @@ pub async fn f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_qu
         "a claim uses one of the credits of the registration that made it and of no other"
     );
 
-    let branch = |name: &str| ostrel_proto::identifiers::AttemptRef {
+    let branch = |name: &str| ostrel_gateway_proto::identifiers::AttemptRef {
         call_id: call.call_id,
-        branch: ostrel_proto::identifiers::Branch::Group(group(name)),
+        branch: ostrel_gateway_proto::identifiers::Branch::Group(group(name)),
         attempt: super::retrying::number(1),
     };
     backend
@@ -732,9 +732,9 @@ pub async fn f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties
 
     backend
         .complete(
-            &ostrel_proto::identifiers::AttemptRef {
+            &ostrel_gateway_proto::identifiers::AttemptRef {
                 call_id: call.call_id,
-                branch: ostrel_proto::identifiers::Branch::Group(group("blue")),
+                branch: ostrel_gateway_proto::identifiers::Branch::Group(group("blue")),
                 attempt: super::retrying::number(1),
             },
             ok_result("done"),

@@ -3,7 +3,7 @@
 use bytes::Bytes;
 use ostrel_backend::types::{ForwardedToken, NewCall};
 use ostrel_crypto::Purpose;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use prost::Message as _;
 
 use crate::payload_seal::{PayloadSeal, Place, SealFailure, carries_request};

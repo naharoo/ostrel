@@ -14,6 +14,7 @@ use crate::contract::{
 use crate::generated::{GeneratedFile, REQUIRED_RUNTIME};
 use crate::keywords::PYTHON;
 use crate::naming::{NameError, Scope, check_variants};
+use crate::parameters::is_identifier;
 use crate::parameters::{Language, PythonStubParameters};
 use crate::source::Source;
 
@@ -135,6 +136,7 @@ fn client_methods(op: &Op) -> Vec<String> {
 
 /// Refuses a contract whose names Python cannot keep apart, before a line is written.
 fn check_names(contract: &Contract) -> Result<(), NameError> {
+    check_module_paths(contract)?;
     let mut module = Scope::new(Language::Python, PYTHON, &RESERVED_ITEMS);
     for service in contract.services() {
         let element = qualified(contract, service);
@@ -159,6 +161,48 @@ fn check_names(contract: &Contract) -> Result<(), NameError> {
             module.claim(op_of(service, op), &element)?;
             for declared in op.declared_errors() {
                 module.claim(error_class_of(service, op, declared), &element)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a proto file whose module the stub could not import by a `from <directories> import <file>_pb2`:
+/// a directory that is a keyword, and a directory or file name that is no identifier (a digit first, a dot,
+/// a space). The same test as `python_package`'s, applied after the generator's own `-` to `_`; a file name
+/// that is a keyword is safe, its module ending in `_pb2`.
+fn check_module_paths(contract: &Contract) -> Result<(), NameError> {
+    let files = message_files(contract).into_iter().chain(
+        contract
+            .sources()
+            .first()
+            .map(|source| source.name().to_owned()),
+    );
+    for file in files {
+        let (directories, name) = file.rsplit_once('/').unwrap_or(("", file.as_str()));
+        let stem = name.strip_suffix(".proto").unwrap_or(name);
+        let segments = directories
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .map(|segment| (segment, true))
+            .chain([(stem, false)]);
+        for (segment, is_directory) in segments {
+            let module = segment.replace('-', "_");
+            let name = segment.to_owned();
+            let element = file.clone();
+            if !is_identifier(&module, |_| false) {
+                return Err(NameError::NotAnIdentifier {
+                    language: Language::Python,
+                    name,
+                    element,
+                });
+            }
+            if is_directory && PYTHON.contains(&module.as_str()) {
+                return Err(NameError::Keyword {
+                    language: Language::Python,
+                    name,
+                    element,
+                });
             }
         }
     }

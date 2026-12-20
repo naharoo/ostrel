@@ -8,8 +8,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use ostrel_proto::canonical_descriptor_set::{ContentHash, ContentHashError};
-use ostrel_proto::identifiers::{OpId, OpIdError};
+use ostrel_gateway_proto::canonical_descriptor_set::{ContentHash, ContentHashError};
+use ostrel_gateway_proto::identifiers::{OpId, OpIdError};
 
 use crate::responder::ctx::Ctx;
 use crate::responder::stream::{RawIncoming, RawSender, StreamKind};

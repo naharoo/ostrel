@@ -49,3 +49,10 @@ changes.
 - Resubmit on any non-empty header key: gives an `AT_MOST_ONCE` caller a second execution after a break the
   contract says it must decide on, which weakens a delivery guarantee.
 - Resubmit only generated keys: forfeits the guarantee for a caller that supplies a key the node would deduplicate.
+
+## Note: the empty key
+
+A header key that is present and empty never reaches the decision: the client refuses a call that names an empty key
+before anything is sent (`REJECTED/INVALID_ARGUMENT`, `executed: NO`), so "non-empty" in the second condition is
+guaranteed by construction. No scenario can reach the difference between "present" and "non-empty", and a mutation of
+that check is unobservable, not unproven.

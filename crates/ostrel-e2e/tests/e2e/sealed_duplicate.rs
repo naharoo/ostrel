@@ -23,10 +23,10 @@ use ostrel_core::stream_seal::{ChannelPlace, StreamSealer};
 use ostrel_core::stream_writer::{ChannelWriter, WriteRefused};
 use ostrel_crypto::{DekManager, DekPolicy, DekStore, KeyProvider, StaticKeyProvider};
 use ostrel_e2e::redis::Redis;
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::{Dispatch, group_selection};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
-use ostrel_proto::ostrel::{Dispatch, group_selection};
 use serde_json::json;
 
 use crate::support::Test;

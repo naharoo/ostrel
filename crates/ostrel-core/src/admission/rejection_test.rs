@@ -7,9 +7,9 @@ use ostrel_auth::jwt::ClaimError;
 use ostrel_auth::tenancy::TenantUnresolved;
 use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_config::{ByteSize, ConfigDuration};
-use ostrel_proto::identifiers::{CallId, GroupNameError};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{CallId, GroupNameError};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, OutcomeCode, QuotaLimit, RejectReason,
 };
 use ostrel_registry::op_policy::PolicyField;

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use prost_types::Timestamp;
 
 use crate::node_clock::system_time;

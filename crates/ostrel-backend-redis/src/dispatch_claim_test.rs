@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use ostrel_backend::types::{ClaimId, SessionId, SpanId, Target};
-use ostrel_proto::identifiers::{AttemptNumber, Branch};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch};
 
 use super::*;
 use crate::test_support::ts;

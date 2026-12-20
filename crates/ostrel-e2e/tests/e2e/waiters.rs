@@ -20,7 +20,7 @@ use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::reaper_passes::{longest_reaper_wait, passes_over};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::Completion;

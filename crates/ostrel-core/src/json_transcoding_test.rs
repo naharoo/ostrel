@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::JsonUnknownFields;
+use ostrel_gateway_proto::ostrel::JsonUnknownFields;
 use prost_reflect::{DynamicMessage, MessageDescriptor, ReflectMessage as _, Value};
 
 use super::*;

@@ -4,7 +4,7 @@ use ostrel_backend::types::{
     AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditEvent, AuditFilter, Cursor, Page, Paged,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use prost::Message as _;
 use redis::Value;
 

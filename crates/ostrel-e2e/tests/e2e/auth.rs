@@ -9,7 +9,9 @@ use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, InvokeClientFrame, invoke_client_frame};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    GetCallRequest, InvokeClientFrame, invoke_client_frame,
+};
 use serde_json::{Value, json};
 use tonic::Code;
 
@@ -62,7 +64,7 @@ async fn is_let_in(
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let read = RawClient::with_token(&cluster.node(node).data_endpoint(), token)?
         .get_call(GetCallRequest {
-            call_id: ostrel_proto::identifiers::CallId::generate().to_string(),
+            call_id: ostrel_gateway_proto::identifiers::CallId::generate().to_string(),
             ..GetCallRequest::default()
         })
         .await;

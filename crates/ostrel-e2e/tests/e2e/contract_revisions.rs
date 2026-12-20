@@ -2,7 +2,7 @@
 
 use ostrel_contract_fixtures::billing_contract::{DESCRIPTOR_SET, Invoices};
 use ostrel_e2e::descriptors::Contract;
-use ostrel_proto::ostrel::gateway::v1::{Register, RejectReason as WireReason};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Register, RejectReason as WireReason};
 
 use crate::session::{Answer, billing_registration, open, refusal, register};
 use crate::support::{BILLING_PACKAGE, Test, cluster_serving_contracts};

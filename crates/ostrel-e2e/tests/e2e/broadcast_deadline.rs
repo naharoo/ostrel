@@ -10,8 +10,8 @@ use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::RawStream;
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, CallState as WireState, Executed as WireExecuted, InvokeClientFrame,
     InvokeServerFrame, OutcomeCode as WireCode,
 };

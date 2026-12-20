@@ -2,7 +2,7 @@ use ostrel_backend::types::{
     ClaimId, DispatchSpec, DispatchedClaim, LocalClaim, NotClaimed, Transition,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use redis::Value;
 
 use crate::claim::invocation;

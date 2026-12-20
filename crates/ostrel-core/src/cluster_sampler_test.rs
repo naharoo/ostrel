@@ -5,7 +5,7 @@ use std::time::Duration;
 use ostrel_backend::ManualClock;
 use ostrel_backend::types::ClusterCounts;
 use ostrel_backend::types::QueueGroup;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use super::*;
 use crate::metrics::BuildInfo;

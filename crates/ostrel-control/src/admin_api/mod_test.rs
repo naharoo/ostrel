@@ -10,10 +10,10 @@ use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHEN
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use bytes::Bytes;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
-use ostrel_proto::identifiers::Ts;
 use ostrel_registry::pipeline::{
     ControlRole, LinkError, OwnershipError, PipelineError, PushMode, Seq,
 };
+use ostrel_values::Ts;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 

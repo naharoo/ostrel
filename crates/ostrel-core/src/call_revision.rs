@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ostrel_backend::types::RevisionNumber;
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::AppError;
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::AppError;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision};
 use prost_reflect::MethodDescriptor;
 

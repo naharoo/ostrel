@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::attachments::{Attachment, Finished};
-use ostrel_proto::detail_code::PAYLOAD_TOO_LARGE;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::detail_code::PAYLOAD_TOO_LARGE;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted, BranchResult, CallState, CallStatus, Credits, Final, InvokeServerFrame, Item,
     Keepalive, Moved, Outcome, OutcomeCode, Progress, invoke_server_frame::Frame,
 };

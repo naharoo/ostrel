@@ -1,8 +1,8 @@
 use ostrel_core::local_seats::ReservedSeat;
 use ostrel_core::responders::{Invocation, LeaseState, Registered as Registration};
-use ostrel_proto::identifiers::{AttemptRef, CallId, GroupName, OpId, RegId};
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, GroupName, OpId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Deregister, GrantInvocations, Heartbeat, session_client_frame::Frame as Client,
     session_server_frame::Frame as Server,
 };

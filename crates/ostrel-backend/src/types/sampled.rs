@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
 
 /// Whether the trace context a call was admitted with has the sampled bit of its trace flags set. A call
 /// admitted with no trace context, or one whose `traceparent` is not four dash-separated fields of a version, a

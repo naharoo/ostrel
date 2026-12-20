@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::{Quota, quota};
+use ostrel_gateway_proto::ostrel::{Quota, quota};
 
 use super::*;
 use crate::op_policy::{SourceLayer, Sourced, builtin_policy};

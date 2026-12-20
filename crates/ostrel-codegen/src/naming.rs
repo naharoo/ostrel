@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use crate::contract::MessageType;
 use crate::parameters::Language;
@@ -30,6 +30,16 @@ pub enum NameError {
         language.display_name()
     )]
     Keyword {
+        language: Language,
+        name: String,
+        element: String,
+    },
+    #[error(
+        "`{element}` generates the {} name `{name}`, which is no identifier of {}",
+        language.display_name(),
+        language.display_name()
+    )]
+    NotAnIdentifier {
         language: Language,
         name: String,
         element: String,

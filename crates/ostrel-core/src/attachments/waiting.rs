@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use ostrel_backend::types::CallState;
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Outcome, OutcomeCode};
+use ostrel_values::Ts;
 
 use crate::attempt_end::is_the_call_deadlines;
 

@@ -22,10 +22,9 @@ use ostrel_backend::types::{
     WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
-use ostrel_proto::identifiers::{
-    AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
-};
-use ostrel_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_values::{DekId, NodeId, Ts};
 
 /// What happens to the traffic between a node and its Backend.
 pub trait Interference: Send + Sync {

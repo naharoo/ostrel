@@ -2,8 +2,8 @@ use ostrel_config::{
     AuthzDefaults, ByteSize, CelExpression, ConfigDuration, DurationError, OpPolicyDefaults,
     parse_duration,
 };
-use ostrel_proto::identifiers::{GroupName, GroupNameError};
-use ostrel_proto::ostrel::{
+use ostrel_gateway_proto::identifiers::{GroupName, GroupNameError};
+use ostrel_gateway_proto::ostrel::{
     self as proto, Delivery, Dispatch, Jitter, JsonUnknownFields, RetryOn, collect,
     group_selection, idempotency,
 };

@@ -1,5 +1,10 @@
-//! Rules `protoc` enforces and the pure-Rust compiler this workspace builds with does not: a `.proto` of
+//! Two rules `protoc` enforces and the pure-Rust compiler (`protox`) this workspace builds with does not: a
+//! reserved field name, and a reserved number (inclusive for an enum, exclusive for a message). A `.proto` of
 //! `proto/` that only `protox` accepts cannot be compiled by any other SDK or user of the published files.
+//!
+//! This is **not** `protoc`: it re-implements those two rules over the descriptors `protox` builds, and it
+//! catches no other `protoc`-only rejection. Real `protoc` 28.3 passes `proto/ostrel`, `proto/examples` and
+//! `proto/examples-next`; running it in CI would close the class this test only samples.
 
 use std::error::Error;
 use std::fs;

@@ -5,7 +5,7 @@ use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::auth_failures::AuthFailureReason;
 use ostrel_core::capabilities::{Party, StreamsCapability, StreamsNotListed};
 use ostrel_core::quotas::definition::QuotaTerms;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use serde_json::json;
 
 use crate::http_calls_support::{Gate, answer_of};

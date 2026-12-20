@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use crate::payload_seal::SealFailure;
 use crate::stream_seal::{ChannelPlace, StreamSealer};

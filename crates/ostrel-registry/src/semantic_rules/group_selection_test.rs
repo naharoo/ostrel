@@ -1,6 +1,6 @@
 use ostrel_config::{CelExpression, ConfigDuration};
-use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel::{Dispatch, group_selection};
+use ostrel_gateway_proto::identifiers::GroupName;
+use ostrel_gateway_proto::ostrel::{Dispatch, group_selection};
 
 use super::*;
 use crate::op_policy::{SourceLayer, Sourced, builtin_policy};

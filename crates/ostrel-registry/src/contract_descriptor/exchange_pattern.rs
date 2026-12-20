@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::MethodDescriptor;
 
 /// The exchange pattern the `stream` keywords of an rpc declare; never `EXCHANGE_PATTERN_UNSPECIFIED`.

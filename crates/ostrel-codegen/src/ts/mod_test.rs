@@ -383,6 +383,52 @@ service Orders {
 }
 
 #[test]
+fn a_key_field_in_a_oneof_is_read_through_the_case_and_the_value_protobuf_es_gives_the_oneof() {
+    let stub = stub_of(
+        r#"
+message Text { oneof choice { string order_id = 1; uint32 number = 2; } }
+message Raw { oneof constructor { bytes token_id = 1; string other = 2; } }
+message Count { oneof choice { uint32 number = 1; string other = 2; } }
+service Orders {
+  rpc Text(Text) returns (Raw) { option (ostrel.op) = { idempotency: {key_field: "order_id"} }; }
+  rpc Raw(Raw) returns (Raw) { option (ostrel.op) = { idempotency: {key_field: "token_id"} }; }
+  rpc Count(Count) returns (Raw) { option (ostrel.op) = { idempotency: {key_field: "number"} }; }
+}
+"#,
+    );
+
+    for check in [
+        "isEmpty: (request: pb0.Text) => request.choice.case !== \"orderId\" || request.choice.value === \"\",",
+        "isEmpty: (request: pb0.Raw) => request.constructor$.case !== \"tokenId\" || request.constructor$.value.length === 0,",
+        "isEmpty: (request: pb0.Count) => request.choice.case !== \"number\",",
+    ] {
+        assert_declares(&stub, check);
+    }
+}
+
+#[test]
+fn a_key_path_through_a_message_that_is_a_oneof_member_is_read_through_the_case_and_the_value() {
+    let stub = stub_of(
+        r#"
+message Leaf { string id = 1; }
+message ViaOneof { oneof via { Leaf leaf = 1; string other = 2; } }
+message Deep { oneof constructor { ViaOneof inner = 1; string other = 2; } }
+service Orders {
+  rpc Through(ViaOneof) returns (Leaf) { option (ostrel.op) = { idempotency: {key_field: "leaf.id"} }; }
+  rpc Deeper(Deep) returns (Leaf) { option (ostrel.op) = { idempotency: {key_field: "inner.leaf.id"} }; }
+}
+"#,
+    );
+
+    for check in [
+        "isEmpty: (request: pb0.ViaOneof) => request.via.case !== \"leaf\" || request.via.value.id === \"\",",
+        "isEmpty: (request: pb0.Deep) =>\n      request.constructor$.case !== \"inner\" ||\n      request.constructor$.value.via.case !== \"leaf\" ||\n      request.constructor$.value.via.value.id === \"\",",
+    ] {
+        assert_declares(&stub, check);
+    }
+}
+
+#[test]
 fn the_emptiness_of_a_key_field_is_read_the_way_its_kind_and_its_path_make_it_empty() {
     let stub = stub_of(
         r#"

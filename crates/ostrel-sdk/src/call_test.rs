@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use ostrel_proto::canonical_descriptor_set::ContentHashError;
-use ostrel_proto::identifiers::GroupNameError;
+use ostrel_gateway_proto::canonical_descriptor_set::ContentHashError;
+use ostrel_gateway_proto::identifiers::GroupNameError;
 
 use super::*;
 

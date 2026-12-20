@@ -1,9 +1,9 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::session_client_frame::Frame as Written;
-use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_client_frame::Frame as Written;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_server_frame::Frame;
 
 use super::*;
 use crate::client::{SDK_NAME, SDK_VERSION};

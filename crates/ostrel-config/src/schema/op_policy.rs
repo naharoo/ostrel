@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel::{self as proto, collect, group_selection};
+use ostrel_gateway_proto::identifiers::GroupName;
+use ostrel_gateway_proto::ostrel::{self as proto, collect, group_selection};
 use serde::{Deserialize, Serialize};
 
 use crate::{ByteSize, CelExpression, ConfigDuration};

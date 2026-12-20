@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::{ContractPackage, GroupName};
+use ostrel_gateway_proto::identifiers::{ContractPackage, GroupName};
 
 use super::*;
 use crate::contract_descriptor::ElementPath;

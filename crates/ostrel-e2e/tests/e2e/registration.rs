@@ -8,7 +8,7 @@ use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     GrantInvocations, Register, RejectReason as WireReason, session_client_frame,
     session_server_frame,
 };

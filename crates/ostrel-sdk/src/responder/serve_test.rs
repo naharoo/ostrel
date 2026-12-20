@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::result::Result as Answer;
-use ostrel_proto::ostrel::gateway::v1::session_server_frame as server;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::result::Result as Answer;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_server_frame as server;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tonic::Status;

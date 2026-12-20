@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use ostrel_core::call_listing::{CallFilter, CallState, StateFilter};
 use ostrel_core::cancellation::CancelReason;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use serde_json::json;
 
 use super::*;

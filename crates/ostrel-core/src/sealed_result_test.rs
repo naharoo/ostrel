@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use ostrel_backend::types::{AppErrorBlob, AttemptResult, CallState, StatusPolicy};
-use ostrel_proto::detail_code::INVALID_RESPONSE;
+use ostrel_gateway_proto::detail_code::INVALID_RESPONSE;
 
 use super::*;
 use crate::test_seal::seal_rig;
@@ -138,7 +138,7 @@ mod a_key_that_comes_late {
     use std::time::Duration;
 
     use ostrel_crypto::ProviderError;
-    use ostrel_proto::ostrel::gateway::v1::AppError;
+    use ostrel_gateway_proto::ostrel::gateway::v1::AppError;
 
     use super::*;
     use crate::test_backend::FakeBackend;

@@ -5,7 +5,7 @@ use ostrel_contract_fixtures::passport_contract::{self, Passports, pb};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::issuer::{Issuer, now_seconds};
 use ostrel_e2e::node_config::Extra;
-use ostrel_proto::ostrel::gateway::v1::{CallHeader, Register};
+use ostrel_gateway_proto::ostrel::gateway::v1::{CallHeader, Register};
 use prost::Message as _;
 use serde_json::{Value, json};
 use std::error::Error;
@@ -159,30 +159,36 @@ pub(crate) fn pass(visit_id: &str) -> Vec<u8> {
 
 /// The result of an attempt that answers with `visit_id`.
 pub(crate) fn pass_result(
-    attempt: &ostrel_proto::ostrel::gateway::v1::AttemptRef,
+    attempt: &ostrel_gateway_proto::ostrel::gateway::v1::AttemptRef,
     visit_id: &str,
-) -> ostrel_proto::ostrel::gateway::v1::SessionClientFrame {
-    use ostrel_proto::ostrel::gateway::v1::{Result as WireResult, result as wire_result};
+) -> ostrel_gateway_proto::ostrel::gateway::v1::SessionClientFrame {
+    use ostrel_gateway_proto::ostrel::gateway::v1::{Result as WireResult, result as wire_result};
     crate::session::frame(
-        ostrel_proto::ostrel::gateway::v1::session_client_frame::Frame::Result(WireResult {
-            r#ref: Some(attempt.clone()),
-            result: Some(wire_result::Result::Payload(pass(visit_id))),
-        }),
+        ostrel_gateway_proto::ostrel::gateway::v1::session_client_frame::Frame::Result(
+            WireResult {
+                r#ref: Some(attempt.clone()),
+                result: Some(wire_result::Result::Payload(pass(visit_id))),
+            },
+        ),
     )
 }
 
 /// The result of an attempt that fails.
 pub(crate) fn failure_result(
-    attempt: &ostrel_proto::ostrel::gateway::v1::AttemptRef,
-) -> ostrel_proto::ostrel::gateway::v1::SessionClientFrame {
-    use ostrel_proto::ostrel::gateway::v1::{Failure, Result as WireResult, result as wire_result};
+    attempt: &ostrel_gateway_proto::ostrel::gateway::v1::AttemptRef,
+) -> ostrel_gateway_proto::ostrel::gateway::v1::SessionClientFrame {
+    use ostrel_gateway_proto::ostrel::gateway::v1::{
+        Failure, Result as WireResult, result as wire_result,
+    };
     crate::session::frame(
-        ostrel_proto::ostrel::gateway::v1::session_client_frame::Frame::Result(WireResult {
-            r#ref: Some(attempt.clone()),
-            result: Some(wire_result::Result::Failure(Failure {
-                detail: "the handler failed".to_owned(),
-                detail_code: String::new(),
-            })),
-        }),
+        ostrel_gateway_proto::ostrel::gateway::v1::session_client_frame::Frame::Result(
+            WireResult {
+                r#ref: Some(attempt.clone()),
+                result: Some(wire_result::Result::Failure(Failure {
+                    detail: "the handler failed".to_owned(),
+                    detail_code: String::new(),
+                })),
+            },
+        ),
     )
 }

@@ -6,10 +6,10 @@ use ostrel_auth::authz::{AuthzDefaultRules, Denial};
 use ostrel_auth::cel::{Attributes, ClientIdentity};
 use ostrel_backend::types::{BranchRecord, CallRecord, CallState};
 use ostrel_config::{AuthzDefaults, CelExpression};
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpIdError};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, OpIdError};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::test_backend::FakeBackend;

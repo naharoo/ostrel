@@ -10,8 +10,9 @@ use ostrel_backend::types::{
     StreamItem, StreamRef, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, check_layout};
-use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_values::NodeId;
 use redis::AsyncCommands;
 
 use super::*;
@@ -971,7 +972,7 @@ fn to_default(queue_expires_at: Ts) -> DispatchSpec {
         prefer: None,
         target: ostrel_backend::types::Target::Group {
             span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
-            branch: ostrel_proto::identifiers::Branch::Unicast,
+            branch: ostrel_gateway_proto::identifiers::Branch::Unicast,
             group: "default".parse().unwrap(),
         },
         attempt: AttemptNumber::FIRST,
@@ -1521,7 +1522,7 @@ async fn admitting_a_broadcast_call_stores_its_dispatch() {
     let backend = connect(&redis).await;
     let mut call = sample_call();
     call.record.policy.as_mut().unwrap().dispatch =
-        ostrel_proto::ostrel::Dispatch::Broadcast.into();
+        ostrel_gateway_proto::ostrel::Dispatch::Broadcast.into();
     let unicast = sample_call();
 
     backend.admit(call.clone()).await.unwrap();
@@ -2199,7 +2200,7 @@ async fn a_declared_error_payload_of_any_bytes_is_read_back_as_stored() {
     call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
     let attempt = run_call(&redis, &backend, &call).await;
     let every_byte: Vec<u8> = (0..=255).collect();
-    let declared = ostrel_proto::ostrel::gateway::v1::AppError {
+    let declared = ostrel_gateway_proto::ostrel::gateway::v1::AppError {
         r#type: "acme.orders.v1.Ünavailable \"quoted\" \\ /".to_owned(),
         payload: every_byte,
         retryable: false,
@@ -2239,7 +2240,7 @@ async fn a_progress_report_of_any_text_is_read_back_as_reported_with_a_stamp_who
     let backend = connect(&redis).await;
     let call = sample_call();
     let attempt = run_call(&redis, &backend, &call).await;
-    let report = ostrel_proto::ostrel::gateway::v1::Progress {
+    let report = ostrel_gateway_proto::ostrel::gateway::v1::Progress {
         percent: Some(0),
         message: "ünïcode \"quoted\"\n\u{0}".to_owned(),
         at: None,
@@ -2268,7 +2269,7 @@ async fn a_progress_report_of_any_text_is_read_back_as_reported_with_a_stamp_who
         .unwrap();
     assert!(stored.at.is_some(), "the Backend stamps the report");
     assert_eq!(
-        ostrel_proto::ostrel::gateway::v1::Progress { at: None, ..stored },
+        ostrel_gateway_proto::ostrel::gateway::v1::Progress { at: None, ..stored },
         report
     );
 }
@@ -2278,7 +2279,7 @@ mod test_clock {
     use std::time::Duration;
 
     use ostrel_backend::ManualClock;
-    use ostrel_proto::identifiers::Ts;
+    use ostrel_values::Ts;
 
     use super::*;
 
@@ -2500,8 +2501,8 @@ mod test_clock {
         );
     }
 
-    fn report(message: &str) -> ostrel_proto::ostrel::gateway::v1::Progress {
-        ostrel_proto::ostrel::gateway::v1::Progress {
+    fn report(message: &str) -> ostrel_gateway_proto::ostrel::gateway::v1::Progress {
+        ostrel_gateway_proto::ostrel::gateway::v1::Progress {
             percent: Some(10),
             message: message.to_owned(),
             at: None,
@@ -2511,7 +2512,7 @@ mod test_clock {
     async fn report_as_this_node(
         backend: &RedisBackend,
         attempt: &AttemptRef,
-        report: &ostrel_proto::ostrel::gateway::v1::Progress,
+        report: &ostrel_gateway_proto::ostrel::gateway::v1::Progress,
         id: u64,
     ) {
         let states = backend
@@ -2535,7 +2536,7 @@ mod test_clock {
     async fn read_progress(
         backend: &RedisBackend,
         call: &NewCall,
-    ) -> ostrel_proto::ostrel::gateway::v1::Progress {
+    ) -> ostrel_gateway_proto::ostrel::gateway::v1::Progress {
         backend
             .call(&call.call_id)
             .await
@@ -2545,7 +2546,7 @@ mod test_clock {
             .unwrap()
     }
 
-    fn at(micros: i64) -> ostrel_proto::identifiers::Ts {
+    fn at(micros: i64) -> ostrel_values::Ts {
         Ts::try_from(micros).unwrap()
     }
 
@@ -2563,7 +2564,7 @@ mod test_clock {
         assert_eq!(stored.as_deref(), Some("1000000"));
         assert_eq!(
             read_progress(&backend, &call).await,
-            ostrel_proto::ostrel::gateway::v1::Progress {
+            ostrel_gateway_proto::ostrel::gateway::v1::Progress {
                 at: Some(at(1_000_000).into()),
                 ..first
             }
@@ -2573,7 +2574,7 @@ mod test_clock {
         report_as_this_node(&backend, &attempt, &second, 2).await;
         assert_eq!(
             read_progress(&backend, &call).await,
-            ostrel_proto::ostrel::gateway::v1::Progress {
+            ostrel_gateway_proto::ostrel::gateway::v1::Progress {
                 at: Some(at(6_000_000).into()),
                 ..second
             }
@@ -3719,7 +3720,7 @@ mod injected_time_of_several_clocks {
     use std::sync::Arc;
 
     use ostrel_backend::{Backend as _, ManualClock};
-    use ostrel_proto::identifiers::Ts;
+    use ostrel_values::Ts;
 
     use super::PREFIX;
     use crate::RedisBackend;

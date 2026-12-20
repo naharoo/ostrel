@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_values::{NodeId, Ts};
 
 /// A node's heartbeat record, listed by `nodes()`.
 #[derive(Debug, Clone, PartialEq, Eq)]

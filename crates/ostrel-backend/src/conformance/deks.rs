@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::DekId;
+use ostrel_values::DekId;
 
 use super::dedup::concurrently;
 use super::{BackendFactory, ConformanceError, ConformanceFixture};

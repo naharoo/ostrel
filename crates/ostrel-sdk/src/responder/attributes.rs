@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ostrel_proto::ostrel::gateway::v1::{AttributeValue as Wire, attribute_value::Kind};
+use ostrel_gateway_proto::ostrel::gateway::v1::{AttributeValue as Wire, attribute_value::Kind};
 
 /// The attributes of an identity: a map from a name to a value.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -29,7 +29,7 @@ fn ids(ops: &ContractOps) -> Vec<String> {
 /// The error of decoding the string `abc` as a dynamic `ostrel.OpOptions` message, which is what the options of
 /// the vendored `string` extensions below decode to.
 fn undecodable_abc() -> DecodeError {
-    use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
+    use ostrel_gateway_proto::ostrel::FILE_DESCRIPTOR_SET;
     use prost_reflect::DynamicMessage;
     let ostrel = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
     DynamicMessage::decode(

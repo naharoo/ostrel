@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{Channel, Event, SweepKind};
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::State;
 

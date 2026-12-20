@@ -16,8 +16,9 @@ use ostrel_core::spans::{
 use ostrel_core::trace_context::TraceId;
 
 use crate::version;
-use ostrel_proto::identifiers::{CallId, NodeId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+use ostrel_values::{NodeId, Ts};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
 
@@ -149,7 +150,7 @@ fn every_attribute_is_named_and_typed_as_the_spec_lists_it() {
     let data = span_data(&span);
     let text = |key: &str| attribute_of(&data, key);
     assert_eq!(text("rpc.system"), Some(Value::from("ostrel")));
-    let op: ostrel_proto::identifiers::OpId = OP.parse().unwrap();
+    let op: ostrel_gateway_proto::identifiers::OpId = OP.parse().unwrap();
     assert_eq!(
         text("rpc.service"),
         Some(Value::from(op.service().to_owned()))

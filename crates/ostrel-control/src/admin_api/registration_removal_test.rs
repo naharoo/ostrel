@@ -1,5 +1,5 @@
 use axum::http::StatusCode;
-use ostrel_proto::identifiers::RegId;
+use ostrel_gateway_proto::identifiers::RegId;
 use serde_json::json;
 
 use super::*;

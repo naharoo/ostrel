@@ -9,7 +9,7 @@ use ostrel_codegen::contract::Contract;
 use ostrel_codegen::parameters::{MessagesPath, RustStubParameters};
 use ostrel_codegen::request::Request;
 use ostrel_codegen::service_generator::StubServiceGenerator;
-use ostrel_proto::canonical_descriptor_set::canonicalize;
+use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
 
 /// The example contracts live with the generator that writes the golden stub from the first, so the
 /// compiled stubs and the reviewed stub always come from the same contract.

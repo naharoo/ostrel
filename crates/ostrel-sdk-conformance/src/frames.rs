@@ -24,12 +24,12 @@ pub struct Messages {
 impl Messages {
     #[expect(
         clippy::expect_used,
-        reason = "the descriptor set is compiled into ostrel-proto from the gateway protos, so it always decodes"
+        reason = "the descriptor set is compiled into ostrel-gateway-proto from the gateway protos, so it always decodes"
     )]
     pub fn gateway() -> Self {
         Self {
-            pool: DescriptorPool::decode(ostrel_proto::ostrel::FILE_DESCRIPTOR_SET)
-                .expect("the descriptor set of ostrel-proto is a descriptor set"),
+            pool: DescriptorPool::decode(ostrel_gateway_proto::ostrel::FILE_DESCRIPTOR_SET)
+                .expect("the descriptor set of ostrel-gateway-proto is a descriptor set"),
         }
     }
 

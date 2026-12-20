@@ -14,9 +14,9 @@ use ostrel_core::attachments::{CallRefused, UNKNOWN_CALL};
 use ostrel_core::call_revision::CallTelling;
 use ostrel_core::call_status::{self, CallStatusRefused};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
-use ostrel_proto::detail_code::ACCEPT_UNSUPPORTED;
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::detail_code::ACCEPT_UNSUPPORTED;
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState, CallStatus, Executed, Outcome, OutcomeCode, RejectReason,
 };
 use prost::Message as _;

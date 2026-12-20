@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
-use ostrel_proto::ostrel::gateway::v1::Progress;
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
+use ostrel_values::{NodeId, Ts};
 
 use super::FaultyBackend;
 use super::event_stream::assert_silent;
@@ -338,7 +339,7 @@ pub async fn f105_only_progress_reports_rearm_the_progress_entry<F: BackendFacto
                 target: ResolveTarget::Attempt(attempt.clone()),
                 next: Next::Stop {
                     pending_outcome: super::scenarios::decided(
-                        ostrel_proto::ostrel::gateway::v1::OutcomeCode::ResponderFailed,
+                        ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode::ResponderFailed,
                         "PROGRESS_TIMEOUT"
                     ),
                 },

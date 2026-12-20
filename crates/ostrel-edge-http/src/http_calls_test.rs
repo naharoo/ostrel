@@ -4,8 +4,8 @@ use axum::body::Body;
 use axum::http::{Method, Response, StatusCode};
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::attachments::{CallRefused, CallWatch, Waiting};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, BranchResult, Executed, Final, Outcome, OutcomeCode,
 };
 use prost::Message as _;
@@ -372,13 +372,14 @@ async fn respond_async_of_a_protobuf_caller_is_a_call_status_with_the_call_queue
         .await;
 
     assert_eq!(response.status(), StatusCode::ACCEPTED);
-    let status =
-        ostrel_proto::ostrel::gateway::v1::CallStatus::decode(bytes_of(response).await.as_slice())
-            .expect("a call status");
+    let status = ostrel_gateway_proto::ostrel::gateway::v1::CallStatus::decode(
+        bytes_of(response).await.as_slice(),
+    )
+    .expect("a call status");
     assert_eq!(status.call_id, admitted.call_id.to_string());
     assert_eq!(
         status.state(),
-        ostrel_proto::ostrel::gateway::v1::CallState::Queued
+        ostrel_gateway_proto::ostrel::gateway::v1::CallState::Queued
     );
 }
 

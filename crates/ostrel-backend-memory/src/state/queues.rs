@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use ostrel_backend::CLAIM_PASS_BOUND;
 use ostrel_backend::types::{InstancePreference, QueueGroup, Registration, SessionId};
-use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId};
+use ostrel_values::Ts;
 
 use super::time::due_after;
 

@@ -1,7 +1,7 @@
 use ostrel_backend::Result;
 use ostrel_backend::types::StoredResult;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use redis::Value;
 
 use crate::call_record::branch_results;

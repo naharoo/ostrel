@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use ostrel_backend::types::{CallRecordError, DedupRecordState, DedupSpec, Made, QuotaCheck};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::{self, GroupLimits};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use prost::Message as _;
@@ -1544,7 +1544,7 @@ fn a_sampled_call_is_sent_with_the_flag_and_its_trace_id_and_another_with_neithe
     for (flags, sampled, trace_id) in [("01", 1, "0af7651916cd43dd8448eb211c80319c"), ("00", 0, "")]
     {
         let call = with_record(|record| {
-            record.trace = Some(ostrel_proto::ostrel::gateway::v1::TraceContext {
+            record.trace = Some(ostrel_gateway_proto::ostrel::gateway::v1::TraceContext {
                 traceparent: format!(
                     "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-{flags}"
                 ),

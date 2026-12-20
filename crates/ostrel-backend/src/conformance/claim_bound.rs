@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId};
 
 use super::dedup::concurrently;
 use super::group_concurrency::{

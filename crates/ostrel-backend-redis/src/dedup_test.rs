@@ -1,5 +1,5 @@
 use ostrel_backend::types::{DedupRecordState, dedup_hash};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use redis::Value;
 
 use super::*;

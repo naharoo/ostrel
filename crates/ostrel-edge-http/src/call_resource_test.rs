@@ -8,8 +8,8 @@ use ostrel_core::attachments::{
     EventStream, Standing,
 };
 use ostrel_core::cancellation::{CallMove, CancelResult, KeyCancelRefused, LedTo, Made, Moved};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, BranchResult, CallState as WireState, CallStatus, Executed, Outcome, OutcomeCode,
 };
 use prost::Message as _;
@@ -41,9 +41,9 @@ fn moved() -> Moved {
             sampled: false,
             trace_id: None,
             op: OP.parse().expect("an op id"),
-            exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
-            admitted_at: ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000)
-                .expect("an instant"),
+            exchange_pattern:
+                ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+            admitted_at: ostrel_values::Ts::try_from(1_800_000_000_000_000).expect("an instant"),
             left: BackendCallState::Running,
             entered: BackendCallState::Running,
             outcome: None,
@@ -429,9 +429,9 @@ async fn a_wait_that_runs_out_answers_with_the_call_as_it_was_last_read() {
 async fn a_change_that_is_not_of_the_state_does_not_end_the_wait() {
     let mut progressed = running(CallState::Running);
     if let CallLookup::InProgress { progress, .. } = &mut progressed {
-        progress.progress = Some(ostrel_proto::ostrel::gateway::v1::Progress {
+        progress.progress = Some(ostrel_gateway_proto::ostrel::gateway::v1::Progress {
             percent: Some(50),
-            ..ostrel_proto::ostrel::gateway::v1::Progress::default()
+            ..ostrel_gateway_proto::ostrel::gateway::v1::Progress::default()
         });
     }
     let log = Log::default();

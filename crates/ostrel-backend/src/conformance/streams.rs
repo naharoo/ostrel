@@ -8,11 +8,12 @@ pub use self::forwarded_token::f352_a_forwarded_token_is_deleted_when_a_stream_r
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_proto::identifiers::{CallId, NodeId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason,
 };
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
+use ostrel_values::NodeId;
 
 use super::event_stream::heartbeat;
 use super::events::{await_event, next_event};
@@ -55,7 +56,7 @@ fn chat() -> OpId {
     clippy::expect_used,
     reason = "a sample call always has a policy snapshot"
 )]
-fn streaming_call(pattern: ExchangePattern, admitted_at: ostrel_proto::identifiers::Ts) -> NewCall {
+fn streaming_call(pattern: ExchangePattern, admitted_at: ostrel_values::Ts) -> NewCall {
     let mut call = new_call(&chat(), admitted_at);
     call.deadline = later(admitted_at, CALL_DEADLINE);
     call.record.exchange_pattern = pattern.into();
@@ -1054,7 +1055,7 @@ pub async fn f64_stream_activity_is_published_for_each_direction_on_the_channel_
 }
 
 /// A new call of a streaming op whose caller's stream is held by `caller_node`.
-fn streaming_call_from(caller_node: NodeId, admitted_at: ostrel_proto::identifiers::Ts) -> NewCall {
+fn streaming_call_from(caller_node: NodeId, admitted_at: ostrel_values::Ts) -> NewCall {
     let mut call = streaming_call(ExchangePattern::Channel, admitted_at);
     call.record.caller_node = caller_node.to_string();
     call
@@ -1735,7 +1736,7 @@ pub async fn f340_the_stream_resolves_refuse_a_target_a_continuation_and_a_call_
                     reason: reason.clone(),
                     target: ResolveTarget::Unclaimed {
                         call_id: running.call_id(),
-                        attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+                        attempt: ostrel_gateway_proto::identifiers::AttemptNumber::FIRST,
                     },
                     next: Next::Final,
                 },
@@ -2048,7 +2049,7 @@ pub async fn f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an
                 reason: reason.clone(),
                 target: ResolveTarget::Unclaimed {
                     call_id: running.call_id(),
-                    attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+                    attempt: ostrel_gateway_proto::identifiers::AttemptNumber::FIRST,
                 },
                 next: Next::Final,
             },

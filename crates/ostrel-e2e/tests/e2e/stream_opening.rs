@@ -11,8 +11,8 @@ use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::raw_client::call_header;
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Executed, OutcomeCode, SessionServerFrame, invoke_server_frame, session_server_frame,
 };
 

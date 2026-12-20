@@ -11,7 +11,7 @@ use ostrel_core::armed_waits::{
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::waits::{Wait, Waits};
 use ostrel_edge_http::http_calls::HttpWaits;
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 /// One wait per loop of the gateway. Each loop instance (a call stream, a Session) asks its wait for one of its
 /// own, announced under the label of the loop and the id of the instance so that a scenario can order a move of a

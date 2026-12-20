@@ -7,7 +7,7 @@ use ostrel_auth::cel::{
 };
 use ostrel_backend::types::{QuotaCheck, quota_key_hash};
 use ostrel_config::CelExpression;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use ostrel_registry::op_policy::PolicyField;
 use prost_reflect::{DynamicMessage, MessageDescriptor, Value};
 

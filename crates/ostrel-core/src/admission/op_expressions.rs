@@ -10,7 +10,7 @@ use ostrel_auth::cel::{
     CelCompiler, CelEnvironment, DEFAULT_SCOPE_EXPRESSION, RequestSchema, Variables,
 };
 use ostrel_config::CelExpression;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use ostrel_registry::op_policy::{EffectiveOpPolicy, PolicyField, SourceLayer};
 use prost_reflect::{DynamicMessage, ReflectMessage as _};
 

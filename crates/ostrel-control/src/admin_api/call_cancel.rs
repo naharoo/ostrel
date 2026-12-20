@@ -10,7 +10,7 @@ use axum::extract::Request;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::{AuditAction, AuditLog};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use serde::Serialize;
 
 use super::audit::Actor;

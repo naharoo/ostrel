@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use ostrel_proto::identifiers::{GroupName, GroupNameError};
+use ostrel_gateway_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits as WireGroupLimits;
 
 /// How many attempts of one op may run in one group at once, as the call's policy snapshot says: a limit for

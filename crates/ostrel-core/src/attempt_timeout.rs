@@ -4,8 +4,8 @@ use ostrel_backend::types::{
     ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::AttemptRef;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use crate::attempt_end::next_after;
 use crate::retry_decision::{ATTEMPT_TIMEOUT, BackoffDraw};
