@@ -844,11 +844,12 @@ Running the same command the workflow runs over all of them:
 - the only finding in the whole set was the SC1087 now fixed;
 - every other script is clean, and the set CI *does* check exits 0 as a control.
 
-So the gate hole is real but **currently costless, and closing it would cost one line and pass
-today** — `shellcheck -s sh -x -P SCRIPTDIR scripts/*.sh scripts/release/*.sh sdks/*/scripts/*.sh`.
-Left for the maintainer rather than done here, because widening a CI job's scope is a gate decision
-and not assembly's to take; it is recorded with the evidence that it is green, so it is a one-line
-decision rather than an investigation.
+So the gate hole was real but costless, and **closing it cost one line and passes today**:
+`shellcheck -s sh -x -P SCRIPTDIR scripts/*.sh scripts/release/*.sh sdks/*/scripts/*.sh`, **done at
+`2e47f3f16`** on the maintainer's ruling. It reads 37 files and exits 0 on this tip, and `actionlint`
+passes on the workflow. `.agents/hooks/rust-agent-check.sh` stays out: it is bash, not sh, and
+checking it needs a second invocation with a different shell. The job's comment now says the step
+covers every shell script of the repository, since the job's name suggests far less than it does.
 
 The shape of this is the same as the ADR index find: the *completeness* question ("what is outside
 the check?") paid, where the *correctness* question ("does the check pass?") had nothing to say.
@@ -902,7 +903,8 @@ From Part 10, now scheduled rather than merely found:
 - **TypeScript — done**, red at `fd385d685`, green at `a65ede800`. `ServeError.nodeMessage` carries
   what the node said, as it said it; `message` stays the sentence built from the status and those
   words. `Error.message` is the prose in JavaScript, so the field could not take Python's name for
-  it. The test's words are chosen so that no way of recovering them from the prose works: they carry
+  it — **a divergence the host language forces rather than one the port chose**, which is the only
+  kind that should survive a parity review. The test's words are chosen so that no way of recovering them from the prose works: they carry
   the separator the sentence uses and repeat the sentence's own opening. Dropping the one line that
   carries them is the red, so the field has a test of its own. The whole TypeScript gate passes on a
   cold tree: 79 files, 1836 tests, `serve-error.ts` at 100 %.
@@ -943,7 +945,9 @@ have run it.
 
 **Owed, and recorded so it cannot be lost:** the same question for `ready-java` and for
 `ready-python` from cold. Python is answered — `ready.sh` builds its venv and its fixtures as its
-first two steps, and it has been run from a bare tree here. Java is 9d's and is unread.
+first two steps, and it has been run from a bare tree here. **`ready-java` from cold is 9d's to
+answer**, since the Java SDK exists only on that branch; the maintainer has asked it there, and it
+stays on this list so that it cannot fall between the two.
 
 ## Part 16 — the TypeScript row of the register now says what is true
 
