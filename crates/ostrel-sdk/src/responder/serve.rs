@@ -304,6 +304,10 @@ async fn drive(
         };
         match ended {
             Ended::Drained => return Ok(()),
+            // Nothing was registered in the Session the stop interrupted, so there is nothing to tell the
+            // node and nothing to wait for: the loop reads the stop from the top, which ends the responder
+            // when no attempt of an earlier Session is left.
+            Ended::Stopped => {}
             Ended::Failed(error) => return Err(error),
             Ended::GoAway { wait } => {
                 failures = 0;
@@ -339,6 +343,7 @@ async fn drive(
                     Broken::Rpc { .. }
                     | Broken::Closed
                     | Broken::Silent { .. }
+                    | Broken::NoWelcome { .. }
                     | Broken::Stalled
                     | Broken::RegistrationLost => {}
                 }
