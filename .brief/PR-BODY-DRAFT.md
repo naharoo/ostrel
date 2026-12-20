@@ -8,9 +8,21 @@
 The deliverable is four SDKs that speak one protocol. The **result** is something else, and it is the part worth a
 reviewer's time:
 
-**In one day, eight instances of a single failure mode were found across tests, harnesses, gates, release scripts
-and a specification — checks that cannot fail — and fixed.** The shape is always the same: *a check that cannot run
-returns an empty result, and an empty result is indistinguishable from a clean one.*
+**In one day, the instrument lied in three distinct directions, twelve times, across tests, harnesses, gates,
+release scripts and a specification — and every instance was fixed.**
+
+- **Ten checks that could not fail.** *A check that cannot run returns an empty result, and an empty result is
+  indistinguishable from a clean one.*
+- **One false red**, from a stale artefact: `sed -i.bak` preserves the original's mtime, so restoring a file after a
+  red proof handed cargo a source **older** than the artefact built from the broken version. Cargo did not rebuild,
+  and a correct tree failed. A green rerun would have "resolved" it; the mechanism was reproduced deliberately
+  instead, and cleared with `touch`.
+- **One false attribution**, manufactured by a test of ours (below).
+
+The three belong together because they are one blindness with different signs, and **only one of the three announces
+itself.** A false red is loud and gets investigated; a false green is silent and gets believed; a false attribution is
+loud *in the wrong place*, which is worse than either, because the investigation it provokes is aimed at innocent
+code.
 
 The cleanest specimen cost nothing and says the most. `npx vitest run | grep FAIL` printed nothing, twice. Read as
 output it said every test passed. It was a **startup error** — `rolldown`'s native binding was missing, so no test
@@ -27,6 +39,8 @@ confirmed. Nothing anywhere was wrong except the inference drawn from silence.
 | 6 | `grep --include=*.$ext` | no matches | the variable never expanded; the absence it "proved" was about to become a finding that the TypeScript SDK never sets `client_request_id`, which it does at `call.ts:147` and `raw-call.ts:83` |
 | 7 | `check-licenses.mjs` on an empty listing | `0 shipped packages, every licence permitted`, exit 0 | nothing examined — and the count was printed beside the verdict that ignored it |
 | 8 | `check-coverage.py` on a report with no file | `every file is fully covered`, exit 0 | nothing measured |
+| 9 | The conformance runner, on an end the client wrote that no step read | a pass | `README:106` and ADR 0922 had always said this must fail; the runner was out of step with both, so the scenarios could not enforce what the documents required |
+| 10 | A notification missing from the new `began` counter | — | **caught before it was written**, see below |
 
 **The eighth is the argument that vigilance is not a control.** A test in the *new licence suite* — written
 specifically to fix this class of bug, by an author who had just produced two red-first fixes for it — **passed on
@@ -91,6 +105,55 @@ tip]**. Rust and Java **[PENDING — 9d]**.
   `'unknown'` to `'no'` once the stand-ins sent what the spec requires. Rust and Python had been sending
   `executed=NO` for a pre-acceptance end all along.
 
+### Four ports agreed on a word and disagreed on its meaning
+
+`began` is the conformance harness's count of the timers an SDK arms. The four drivers counted it at **four different
+instants**: Java and TypeScript at the timer's **creation**, Rust at its **first poll**, Python at its **first
+await**. A count taken at the first poll moves with executor scheduling — Rust's own instrumented run split 1-in-14
+against 2-in-1 — so it cannot be asserted on at all.
+
+The scenario was correct. The SDKs were correct. **The harness's definition was the defect**, and it had been hiding
+behind a word all four ports used confidently. `PROTOCOL.md`'s `began: n` row already said timers are "begun in all,
+whether they are asleep, ended or dropped", so the ruling — **count at creation everywhere** — makes the row's
+existing meaning explicit rather than defining anything new; two drivers were quietly inconsistent with it. The cost
+is stated in the ruling's own ADR: a timer armed and immediately dropped now counts, so `began` is no longer evidence
+that a timer was *used*.
+
+**125 green scenarios never noticed**, on any port, for the whole milestone — which is the same blindness as the
+`Executed` divergence and the same reason: the suite agrees with itself.
+
+The Python half is in this branch (`12bccaa8d`): counted in `_Timer.__init__`, for both `began` and
+`began_since_advance`. **Stated precisely, because it matters:** what is established is that Python counted at the
+first await and now counts at the arming. **That Python diverged for the same reason as Rust — a timer created and
+never polled — is a hypothesis, not a fact**: 9d's instrument has not been run on Python, and 9d's `began: 2`
+scenario and the `begun` command row are not on this tip, so the 15-play probe cannot be run here.
+**[PENDING: the probe, after 9d merges. If Python turns out to diverge for a different reason, that is a finding of
+its own and belongs here.]**
+
+What the change was held to meanwhile: Python conformance **125 played, 0 failed**, including
+`an_invocation_with_no_time_left_is_never_stopped_by_a_deadline`, which asserts that `began` for
+`sdk-handler-deadline` is **absent**. That is the assertion a counting change could most easily have broken, and it
+still holds — so the SDK genuinely arms no deadline timer there. A result, not a passing test.
+
+### The two findings from the `began` fix, which are better than the fix
+
+**A test of ours produced a false attribution.** The first version armed its timer through `Time.sleep_until`, which
+is a **coroutine**, so `_Timer.__init__` never ran — and the un-awaited coroutine was garbage-collected **during a
+later test**, where `filterwarnings = ["error"]` turned it into a failure of `test_moment_sums.py`, a file the change
+had not touched. For several minutes the counter change looked like a regression it was not. A test that fails
+somewhere other than where the defect is, is the hardest kind to reason about, and this one was manufactured by the
+test itself rather than by the code. The fix is that the test arms through the clock's own `sleep_until`, which is
+the seam the SDK actually calls; the lesson is that `filterwarnings = ["error"]` plus a leaked awaitable turns one
+test's carelessness into another test's red.
+
+**A check that could not fail was caught before it was written** — the only one all day, and the most encouraging
+line in this report. With `began` counted at the arming, a timer nothing awaits makes nothing else happen, so an ask
+already blocked on `begun` would never be woken. The test for that would have armed the timer, waited, and passed by
+**re-reading the count afterwards** — proving the count and never the notification, and unable to fail if the
+notification were removed. `ManualClock.watching()` exists so the test can order on *the ask being registered*, which
+makes the notification the thing under test. Every other instance in this report was found after the fact; this one
+was seen coming.
+
 ## Retractions and prediction tallies
 
 Kept in, because a report that only records its hits is not evidence of anything.
@@ -102,11 +165,20 @@ Kept in, because a report that only records its hits is not evidence of anything
   because like-for-like before-and-after is exactly what those comparisons need. **What does not:** the claim of
   having tested under load, which was never earned. *A condition you never measured is a condition you did not test;*
   the knob passed as a second condition all milestone because it had a name and a number.
-- **9e: five misses of six predictions.**
-- **9d: predicted 123, measured 122.**
-- **9d: predicted its fix would leave 0–1 failures of 30; the outcome was 30 of 30 failing**, at a different step.
-- **A reviewer was right that the half-close defect existed and too kind about its severity** — it loses the message,
-  it does not reorder it.
+**Three calibration tallies, which should be read against each other rather than averaged**, because they were
+earned in different ways and only one of them is worth much:
+
+| Whose | Tally | How the predictions were settled |
+|---|---|---|
+| 9e | **five misses of six** | mostly by reading |
+| 9d | predicted 123, measured **122**; and predicted its fix would leave **0–1 failures of 30**, where the outcome was **30 of 30 failing** at a different step | measured, and the second is plainly wrong rather than merely off |
+| The harness fixer | **5 of 6 right, one understated, one plainly wrong** | **every one run rather than read** |
+
+The fixer's is the most informative of the three and the body should not flatten it into an average. A tally of
+predictions settled by *running* says something about the predictor; a tally settled by reading mostly says that
+reading is easy to be confident about. Its one understatement is the half-close defect — **it was right that the
+defect existed and too kind about its severity**: the message is **lost**, not reordered. Averaging a well-earned 5
+of 6 with a poorly-earned 5 of 6 would discard exactly the distinction that makes either number mean anything.
 
 ## Limits — what this branch does not prove
 
@@ -162,16 +234,45 @@ the node answering that the handler may have run — and it is that answer, not 
 at-most-once op must not be repeated. An SDK that folds them makes a claim on the node's behalf that the node did not
 make, and silently turns a call the caller could have repeated into one it believes it cannot. Marked `[SD]`.
 
-### 3. `sdks/conformance/vocabulary.md` — **a contradiction still live on this branch**
+### 3. `docs/spec/30-sdks-codegen.md` §30.8 — the camel-collision refusal, and a rationale that was wrong
+
+**[PENDING: exact after-text, arriving with the harness fixer's merge.]**
+
+**Before**, at `30-sdks-codegen.md:255` on this tip: the plugin refuses "a contract with two fields of one message
+whose camel-cased names are the same although `protoc` accepts it (`v2key` with `v2_key`, **`order_id` with
+`orderID`**, `foo` with `Foo`)", on the grounds that "the names collide in the generated accessors and properties".
+
+**The spec's own example was wrong.** `protoc` accepts `order_id` with `orderID`, and Java generates **distinct**
+accessors for them — so that pair does not collide in the way the rationale claims. The refusal becomes **wider**,
+not narrower, and is re-grounded on the **descriptor pool's** rule rather than on Java's generated names, which is
+the rule `protoc` itself enforces and therefore the one a contract must satisfy everywhere.
+
+This is the maintainer's to accept, and it is worth noting that the reasoning in a `[SD]` clause was checked against
+the tool rather than taken on trust — which is the same discipline as the rest of this branch, applied to prose.
+
+### 4. `sdks/conformance/vocabulary.md` — **a contradiction still live on this branch**
 
 The vocabulary says, at line 6, that an argument a command does not list **"is ignored"**. Both the TypeScript and
 Python drivers now **refuse** it, with kind `argument` and a message naming the argument and the command — a change
 made because a lenient reader makes a malformed input undetectable, which is this branch's whole subject.
 
-**As of `efc4ce405` the normative text and two of the implementations disagree.** The vocabulary text is 9d's to
+**As of `60319d1bc` the normative text and two of the implementations disagree.** The vocabulary text is 9d's to
 change, and the refusal's exact shape is 9d's decision; this is recorded as an action, not a defect of the drivers.
 **[PENDING — 9d: the sentence, and the wording reconciled across all four ports.]** Rule 8 is not satisfied until it
 lands.
+
+### Not normative, but the same pattern a fourth time
+
+`TimeSource.sleep_until` in `sdks/python/src/ostrel/timing.py` documented a lazy wait as one where "nothing is
+registered, announced **or counted** before it is first awaited" — which was the old counting behaviour stated as a
+contract. It now says what laziness is (nothing registered with the source, nothing announced to its watchers) and
+where an arming is counted.
+
+That makes **four places this milestone where text described behaviour the code no longer had, or never had**:
+`vocabulary.md`'s "ignored", §31's unqualified clause 6, §30.8's wrong rationale, and this docstring. Three are
+normative and one is not, but the pattern is the point and it is the same as the eight checks: **a document is an
+assertion, and an assertion nobody re-reads against the code decays silently.** Rule 8 exists for exactly this, and
+it was not enough on its own.
 
 ## New dependencies, with reasons
 
@@ -267,6 +368,9 @@ Neither is work this PR owes.
 | `ready-java` from cold | 9d | the Java gate figure |
 | ADR 1000 → 0960 broken link | this branch, after 9d merges | the link scan (15 broken on `efc4ce405`) |
 | The vocabulary's "ignored" sentence | 9d | rule 8 |
+| §30.8's exact after-text and the `began` ruling's ADR | the harness fixer and 9d | the normative-text list |
+| The harness fixer's ADRs, renumbered 1045–1047 → **1027–1029** (9d holds 1045 and 1048) | the harness fixer | the ADR index check |
+| The `began: 2` 15-play probe on Python | this branch, after 9d merges | the hypothesis above |
 | Final cold gates on the merged tip | this branch | the measurement table |
 | CI | the maintainer's push | limit 1 |
 
