@@ -42,7 +42,7 @@ final class ScriptedConversation {
             end(new RpcStatus(RpcCode.OK, "", true, false));
           }
         },
-        closes::incrementAndGet,
+        this::closed,
         generation,
         this::write);
   }
@@ -153,6 +153,31 @@ final class ScriptedConversation {
 
   int detaches() {
     return detaches.get();
+  }
+
+  private synchronized void closed() {
+    closes.incrementAndGet();
+    notifyAll();
+  }
+
+  /**
+   * Returns once the stream was closed {@code count} times, or fails naming what did not happen.
+   */
+  synchronized void awaitCloses(int count) {
+    long deadline =
+        System.nanoTime() + Duration.ofSeconds(Background.FAILURE_BOUND_SECONDS).toNanos();
+    while (closes.get() < count) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        throw new AssertionError("the stream was closed " + closes.get() + " times, not " + count);
+      }
+      try {
+        wait(remaining / 1_000_000, (int) (remaining % 1_000_000));
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError("interrupted", interrupted);
+      }
+    }
   }
 
   int closes() {

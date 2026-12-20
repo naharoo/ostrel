@@ -292,6 +292,17 @@ class StreamingCallTest {
   }
 
   @Test
+  void aCallThatEndedClosesItsStreamOnce() {
+    ScriptedConversation script = StreamingFixture.accepting(0, 0).push(Frames.ok("done"));
+    StreamingCall call = stream(Pattern.STREAM_REQUEST, script);
+    Background.await(Background.run(call::response));
+
+    script.awaitCloses(1);
+
+    assertEquals(1, script.closes());
+  }
+
+  @Test
   void stoppingToReadClosesTheStreamAndWritesNoDetachNorCancel() {
     ScriptedConversation script = StreamingFixture.accepting(0, 0);
     StreamingCall call = stream(Pattern.REQUEST_STREAM, script);
