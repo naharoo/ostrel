@@ -2,6 +2,7 @@
 // What ships is every package reachable from a workspace package without its development dependencies;
 // build and test tooling is not shipped and is not checked here.
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 const ALLOWED = [
   'MIT',
@@ -15,11 +16,16 @@ const ALLOWED = [
   'CC0-1.0',
 ];
 
+// A listing given as an argument is what the check reads instead of asking npm, so that its own tests can hand it
+// one; nothing but a test passes it.
+const given = process.argv[2];
 const listing = JSON.parse(
-  execFileSync('npm', ['ls', '--omit=dev', '--all', '--json', '--long'], {
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  }),
+  given === undefined
+    ? execFileSync('npm', ['ls', '--omit=dev', '--all', '--json', '--long'], {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      })
+    : readFileSync(given, 'utf8'),
 );
 
 function declaredLicence(details) {
@@ -56,6 +62,12 @@ for (const [name, licence] of refused) {
   console.error(`licences: ${name} is licensed ${licence}, which the policy does not permit`);
 }
 if (refused.length > 0) {
+  process.exit(1);
+}
+// A check that examined nothing reports exactly what one that examined everything and found it clean reports, so
+// finding no package at all is a failure of the check and not a licence the policy permits.
+if (shipped.size === 0) {
+  console.error('licences: no shipped package was found in the listing, so nothing was checked');
   process.exit(1);
 }
 console.log(`licences: ${String(shipped.size)} shipped packages, every licence permitted`);

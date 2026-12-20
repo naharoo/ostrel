@@ -14,8 +14,10 @@ THRESHOLD = 1.0
 
 def main(path: str) -> int:
     root = ET.parse(Path(path)).getroot()  # noqa: S314
+    measured = 0
     below = []
     for element in root.iter("class"):
+        measured += 1
         lines = float(element.get("line-rate", "1"))
         branches = float(element.get("branch-rate", "1"))
         if min(lines, branches) < THRESHOLD:
@@ -25,7 +27,12 @@ def main(path: str) -> int:
     if below:
         sys.stderr.write(f"coverage: {len(below)} file(s) below {THRESHOLD:.0%}\n")
         return 1
-    sys.stdout.write("coverage: every file is fully covered\n")
+    # A report of no file at all says what a report of a fully covered package says, so measuring
+    # nothing is a failure of the check and not a package without a line to miss.
+    if measured == 0:
+        sys.stderr.write(f"coverage: {path} holds no file, so nothing was measured\n")
+        return 1
+    sys.stdout.write(f"coverage: every file is fully covered, {measured} of them\n")
     return 0
 
 
