@@ -146,6 +146,15 @@ class TracestateTest {
   }
 
   @Test
+  void aTrailingCommaNeverChangesWhatATextHoldsHoweverManyPiecesItHas() {
+    for (int count : new int[] {1, 2, 31, 32, 33}) {
+      String text = members(count, "k%d=v");
+      assertEquals(Tracestate.normalized(text), Tracestate.normalized(text + ","), "" + count);
+      assertEquals(Tracestate.normalized(text), Tracestate.normalized(text + ",,"), "" + count);
+    }
+  }
+
+  @Test
   void anInvalidPieceAmongTheFirst32FailsTheText() {
     assertEquals("", Tracestate.normalized(members(31, "k%d=v") + ",K=1"));
   }

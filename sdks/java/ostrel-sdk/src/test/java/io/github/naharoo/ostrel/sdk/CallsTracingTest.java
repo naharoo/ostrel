@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.naharoo.ostrel.sdk.wire.CallHeader;
 import io.github.naharoo.ostrel.sdk.wire.TraceContext;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.baggage.Baggage;
@@ -168,6 +169,29 @@ class CallsTracingTest {
         rpcs.invokes().get(0).header().getTrace(), rpcs.invokes().get(1).header().getTrace());
     assertEquals(
         traceparentOf(TRACE, PARENT), rpcs.invokes().get(1).header().getTrace().getTraceparent());
+  }
+
+  @Test
+  void aSubmissionThatCarriesWhatIsLeftOfTheTimeoutCarriesTheTraceContextToo() {
+    ScriptedConversation first = ScriptedConversation.open();
+    rpcs.willInvoke(over(first, 1))
+        .willInvoke(over(ScriptedConversation.open().push(Frames.accepted()), 2));
+
+    CompletableFuture<Started> starting =
+        within(
+            inBaggage(in(TRACE, PARENT), "user", "ana"),
+            () -> calls.start(keyed().timeout(Duration.ofSeconds(30)), Following.RESULT));
+    clock.awaitPending(Wait.named("sdk-call-deadline"), Moment.afterStart(Duration.ofSeconds(30)));
+    clock.advance(Duration.ofSeconds(4));
+    first.end(CLOSED);
+    clock.awaitPending(BACKOFF, Moment.afterStart(Duration.ofMillis(4_100)));
+    clock.advance(Duration.ofMillis(100));
+    Background.await(starting);
+
+    CallHeader second = rpcs.invokes().get(1).header();
+    assertEquals(Frames.duration(Duration.ofMillis(25_900)), second.getTimeout());
+    assertEquals(rpcs.invokes().get(0).header().getTrace(), second.getTrace());
+    assertEquals("user=ana", second.getTrace().getBaggage());
   }
 
   @Test
@@ -513,6 +537,20 @@ class CallsTracingTest {
   void theSpanOfAStreamingCallThatCouldNotBeOpenedEndsWithAnError() {
     Recorded recorded = new Recorded();
     recorded.rpcs.willInvokeStreaming(over(ScriptedConversation.open().end(CLOSED), 1));
+
+    Background.await(
+        Background.run(
+            () -> recorded.calls.openStreaming(CallRequest.opening(OP, CallOptions.none()))));
+
+    assertEquals(1, recorded.finished().size());
+    assertEquals(StatusCode.ERROR, recorded.finished().get(0).getStatus().getStatusCode());
+  }
+
+  @Test
+  void theSpanOfAStreamingCallThatTheGatewayRefusedBeforeAnyStreamEndsWithAnError() {
+    Recorded recorded = new Recorded();
+    recorded.rpcs.willInvokeStreaming(
+        ScriptedRpcs.failed(new RpcStatus(RpcCode.UNAVAILABLE, "down", false, true), 1));
 
     Background.await(
         Background.run(
