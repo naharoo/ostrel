@@ -30,6 +30,41 @@ The `testkit` extra depends on `testcontainers>=4.13,<5`, which starts the node 
 
 **The wheel proof and its limit.** `scripts/check-wheel.sh` builds the wheel, installs it into an empty environment, has `protoc` write the example contract's messages, and imports the golden stub against that installation with `-I`, asserting that `ostrel` is loaded from `site-packages`. It proves the package installs, that nothing in the way shadows `options_pb2`, and that the names the golden stub reads when it is imported exist. It does not prove the whole surface: the golden stub starts with `from __future__ import annotations`, so a name it uses only in an annotation, and a name it uses only inside a function (`Ctx`, `Handlers`, `Incoming`, `Sender`, the `*_handler` adapters), is never looked up by the import. `tests/test_public_surface.py::test_every_name_the_generated_stub_reads_from_the_sdk_is_exported` covers the names from the source tree; the wheel proof is complete only when, after the import, it uses the surface: builds the handlers of a service, serves them and makes a call against the installed package.
 
+## Approved licence entries and the dependency rules
+
+The maintainer approved the entries below, the split between what ships and what stays in the `testkit` extra, and the change to `docs/architecture/dependency-rules.toml` recorded after them. Everything here was read from the files named; where a fact was not read, it says so.
+
+The allow list of `sdks/python/scripts/check-licenses.sh` is two strings. `permissive` (what ships: the package installed without its extras, and the testkit environment too) is `MIT;MIT License;MIT-0;Apache-2.0;Apache-2.0 OR BSD-3-Clause;Apache Software License;BSD-2-Clause;BSD-3-Clause;BSD License;ISC;ISC License (ISCL);Zlib;PSF-2.0;CC0-1.0;Unicode-3.0;Unicode-DFS-2016`. `test_only` (the testkit environment only, ADR 0909) is `Mozilla Public License 2.0 (MPL 2.0);MPL-2.0;Python Software Foundation License`. The three entries this ADR is about:
+
+- **`PSF-2.0`**
+  - Carrier: `typing_extensions` 4.16.0, whose installed metadata says `License-Expression: PSF-2.0`.
+  - Why it is in the tree: `opentelemetry-api` 1.46.2 requires `typing-extensions>=4.5.0`, and `opentelemetry-api` is a direct runtime dependency, because the sdk reads and writes the trace context of a call through the OpenTelemetry context, spans and baggage the application already has (ADR 0993). `cryptography` 51.0.1 names `typing-extensions` only for `python_full_version < '3.11'`, below the floor of this package, so it is not the reason. `testcontainers` also lists `typing-extensions` (read in its metadata); whether the testkit environment resolves it was not checked.
+  - Ships: yes, a runtime dependency of the package (through `opentelemetry-api`).
+  - History: `PSF-2.0` was first allowed only for test-only dependencies (`b72263084`, 2026-12-19) and was moved to `permissive` in `49ae4cdbc` (2026-12-20), the commit that added the trace context.
+  - Approved by the maintainer.
+- **`MIT-0`**
+  - Carrier: `cffi` 2.1.1, `License-Expression: MIT-0`.
+  - Why it is in the tree: `cryptography` 51.0.1 requires `cffi>=2.0.0` (not on PyPy), and `cryptography` is a direct runtime dependency because the sdk signs `private_key_jwt` assertions with it and with nothing else (ADR 0981). `cffi` requires `pycparser` (`BSD-3-Clause`, read from its metadata).
+  - Ships: yes, a runtime dependency (through `cryptography`).
+  - History: added with the dual expression below in `8e4ace9ff` (2026-12-19).
+  - Approved by the maintainer.
+- **`Apache-2.0 OR BSD-3-Clause`**
+  - Carrier: `cryptography` 51.0.1, `License-Expression: Apache-2.0 OR BSD-3-Clause`. The check compares the whole expression as the package reports it, so the expression is listed as one entry; both arms are permissive.
+  - Why it is in the tree: a direct dependency of the package, for the assertions above (ADR 0981).
+  - Ships: yes, a runtime dependency.
+  - History: `8e4ace9ff`.
+  - Approved by the maintainer.
+
+The testkit extra (`testcontainers`) is checked in an environment of its own against `permissive` plus `test_only`; its packages and licences were not read for this ADR.
+
+**`docs/architecture/dependency-rules.toml`.** Three commits on this branch changed the file; they arrived by the merge `862ef4a60` of `wp/m9h`, and the commit messages give the reasons:
+
+- `f6b7bf3fc` adds `[crates.ostrel-sdk-conformance]` as `test-support`, which may depend on `ostrel-proto`, `ostrel-sdk` and `ostrel-contract-fixtures`, "as the standing grant for this milestone allows".
+- `660eb427d` splits `ostrel-proto` into the published `ostrel-gateway-proto` (the options and gateway protos, identifiers, canonicalisation, content hash, op options, detail codes, frame bounds, reserved metadata) and the unpublished `ostrel-proto` (the `ostrel.internal.v1` records and the field-numbers lock). The rules add `ostrel-gateway-proto` as the foundation crate every other crate names, and `ostrel-sdk` and `ostrel-codegen` depend on it only.
+- `53a5f76fa` moves `Ts`, `DekId`, `NodeId` and the frame bounds out of the published crate into a new unpublished foundation crate `ostrel-values`, which may depend on `ostrel-gateway-proto` only; the rules let `ostrel-config`, `ostrel-backend`, `ostrel-registry`, `ostrel-core`, the backend adapters and the edge and server crates depend on it. Its message says `just arch` reported OK for 22 crates.
+
+The file has no rule about Python, and none of the three changes is about a licence. What touches this package is that `proto/ostrel/options.proto` and `proto/ostrel/gateway/v1/gateway.proto` are now symbolic links into `crates/ostrel-gateway-proto/proto`, which `scripts/generate-wire.sh` reads (ADR 0995). Whether the merge itself needed any rule beyond those three commits was not examined.
+
 ## Consequences
 
 A new runtime dependency is a decision recorded here or in a later ADR, and `check-licenses.sh` fails on a licence outside the lists. The wheel proof passes for a package whose surface is broken in the places named above until it is extended.
