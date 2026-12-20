@@ -25,5 +25,5 @@ check() {
 }
 
 check shipped "$project" "$permissive"
-check testkit "$project[testkit]" "$permissive;$test_only"
+check testkit "${project}[testkit]" "$permissive;$test_only"
 echo "licences: every shipped package has a permitted licence"
