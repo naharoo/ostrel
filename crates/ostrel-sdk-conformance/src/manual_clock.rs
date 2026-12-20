@@ -155,7 +155,17 @@ impl ManualClock {
     }
 
     /// Completes once `count` timers named `wait` have begun in all, whether they are asleep, ended or dropped.
-    pub async fn begun(&self, _wait: &str, _count: u64) {}
+    pub async fn begun(&self, wait: &str, count: u64) {
+        loop {
+            let changed = self.shared.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.state().began.get(wait).copied().unwrap_or(0) >= count {
+                return;
+            }
+            changed.await;
+        }
+    }
 }
 
 /// An advance of the clock, whose woken timers may not have run yet.

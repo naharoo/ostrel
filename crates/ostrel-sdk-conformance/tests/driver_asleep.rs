@@ -38,7 +38,7 @@ impl Driver {
             output,
         };
         let ready = driver.line().await;
-        assert_eq!(ready["ready"], json!(true));
+        assert_eq!(ready.get("ready"), Some(&json!(true)));
         driver
     }
 
@@ -89,8 +89,8 @@ async fn answer_to(arguments: Value) -> Value {
 async fn began_of_zero_is_refused() {
     let answer = answer_to(json!({"began": 0})).await;
     assert_eq!(
-        answer["err"],
-        json!({"kind": "argument", "message": "`began` is a positive whole number"})
+        answer.get("err"),
+        Some(&json!({"kind": "argument", "message": "`began` is a positive whole number"}))
     );
 }
 
@@ -98,8 +98,8 @@ async fn began_of_zero_is_refused() {
 async fn began_that_is_no_number_is_refused() {
     let answer = answer_to(json!({"began": "two"})).await;
     assert_eq!(
-        answer["err"],
-        json!({"kind": "argument", "message": "`began` is a positive whole number"})
+        answer.get("err"),
+        Some(&json!({"kind": "argument", "message": "`began` is a positive whole number"}))
     );
 }
 
@@ -107,7 +107,7 @@ async fn began_that_is_no_number_is_refused() {
 async fn count_and_began_together_are_refused() {
     let answer = answer_to(json!({"count": 1, "began": 2})).await;
     assert_eq!(
-        answer["err"],
-        json!({"kind": "argument", "message": "`count` and `began` are alternatives"})
+        answer.get("err"),
+        Some(&json!({"kind": "argument", "message": "`count` and `began` are alternatives"}))
     );
 }
