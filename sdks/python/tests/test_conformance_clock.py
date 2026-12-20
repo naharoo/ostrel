@@ -195,3 +195,27 @@ async def test_a_wait_is_asked_for_even_where_the_answer_needs_no_waiting() -> N
         "here already"
     )
     assert clock.began(name) == 1, "a wait the SDK needed no answer from was never asked for"
+
+
+@async_test
+async def test_an_answer_that_lands_with_the_wait_is_still_the_answer() -> None:
+    """A wait of no time at all ends in the step it is asked for, so it ends beside an answer that
+    needs one step: the answer wins, because it is read after the race and not before it.
+
+    This is the guarantee the eager read is credited with, pinned where it actually lives — the
+    race's outcome is decided by whether the answer is there when the race ends, so the wait can be
+    asked for unconditionally without the answer ever being lost to it.
+    """
+    clock = ManualClock()
+    time = clock.time()
+
+    async def answers_after_one_step() -> str:
+        await asyncio.sleep(0)
+        return "the answer"
+
+    answer = await bounded(
+        "the answer",
+        time.timeout(waits.KEEPALIVE_SILENCE, 0.0, answers_after_one_step()),
+    )
+
+    assert answer == "the answer", "a wait that ended in the same step took the answer with it"

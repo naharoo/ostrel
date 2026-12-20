@@ -9,7 +9,7 @@ The deliverable is four SDKs that speak one protocol. The **result** is somethin
 reviewer's time:
 
 **In one day, across tests, harnesses, gates, release scripts, a specification and this report, an instrument
-reported something untrue or failed to discriminate twenty-two times in six directions — and every instance was
+reported something untrue or failed to discriminate twenty-three times in seven directions — and every instance was
 found.**
 
 Nineteen is **derived, not tallied**, and the rule is written out so the number can be argued with rather than
@@ -18,34 +18,39 @@ taken:
 | Direction | Count | What the instrument did |
 |---|---|---|
 | **False pass** | 13 | reported a clean result over nothing examined |
+| **Empty run** | 1 | reported an exit for work it never did, loudly |
 | **False agreement** | 3 | reported two measurements equal where neither could have differed |
 | **False red** | 1 | failed over a correct tree |
 | **False attribution** | 2 | sent the work to a file that was not at fault |
 | **Illegible red** | 2 | failed for the right reason and reported only that it had timed out |
 | **Undiscriminating signal** | 1 | produced byte-identical evidence for the two states someone needed to tell apart |
 
-**The first four are nineteen, and they are the narrow claim**: an instrument reporting something untrue about the
+**The first five are twenty, and they are the narrow claim**: an instrument reporting something untrue about the
 code. The last three widen the definition, and the widening is argued rather than assumed. An **illegible red** is
 classed in because a check that cannot say *why* it is red only half-works: it is believed about the wrong thing,
 which is the false attribution's defect arrived at by a different route. The **undiscriminating signal** — the stall
 described at the end of this report — is classed in with the most hesitation, because it is one level up: it is not
 about the code at all but about reporting on the code. It is in because the defect is identical in form, *an
 instrument that cannot distinguish the two states it is read for*, and leaving it out would protect the tally rather
-than the reader. **Under the narrow definition the number is nineteen; under the stated widening it is twenty-two.**
-Both are in the body deliberately.
+than the reader. **Under the narrow definition the number is twenty; under the stated widening it is twenty-three.**
+Both are in the body deliberately. The **empty run** is counted with the narrow four because it is an instrument
+reporting on work it did not do — the difference being only that it was loud, which is luck rather than design.
 
 The count is given as of **`20c0e9b05`** for a reason worth stating outright: **the tally grew the whole time this
 document was being written.** Eight when the section was drafted, thirteen at the merge, fifteen when the test-count
-question was settled, twenty once the last merge was resolved, twenty-two before the day ended — and the last eight
+question was settled, twenty once the last merge was resolved, twenty-three before the day ended — and the last nine
 were produced by people **actively hunting the failure mode**, including inside investigations opened because a check
 had lied, one by reading a merge rather than trusting it had no conflicts, and the last two in the hour spent writing
 this section's own conclusions. That growth is the most honest
 evidence available about how common these are: one day, one branch, and the count rose every single time anyone
 looked properly.
 
-- **Sixteen checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
+- **Seventeen checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
   indistinguishable from a clean one.* Thirteen returned a **false pass**, two of them **caught before they could
-  lie**. Three returned something worse: a **false agreement**. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
+  lie**. Three returned something worse: a **false agreement**. One returned **nothing at all and said so loudly**:
+  six gate recipes wrapped in `bash -lc`, where a login shell resets `PATH`, so every one exited `127` with
+  `just: command not found` and **no recipe ran**. *The only reason it cost nothing is that this failure mode happened
+  to be loud* — `127` is not a green. Wrapped in `bash -c`, where `just` is on the path, it ran. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
   tips and matching lines counted; **both counts came back 0**, because the line pattern did not match nextest's
   list format at all. *Had the two numbers been compared as intended, `0 == 0` would have read as "no difference
   between the tips" and closed the very question the check was opened to settle.* It survived only because both
@@ -136,14 +141,15 @@ confirmed. Nothing anywhere was wrong except the inference drawn from silence.
 | 14 | an instrumented count of timer creations, read from a run capped with `head -4` | `7 of 8` | right, and unearned: a third creation could not have appeared under the cap, so the run could not have contradicted the claim |
 | 15 | CI's conformance job, after the Java driver landed | — | **caught before it ran**: `lang: [rust, ts, python]` with no `java` leg, so the job would have reported four ported SDKs green while playing three |
 | 16 | `cargo nextest run -p xtask` over a new test file | `139 tests run, 139 passed` | the gate refuses the same file: `cargo test` compiles it **without `-D warnings`**, and two `.expect` calls are denied only under the gate |
+| 17 | an interim gate wrapped in `bash -lc`, six recipes | six exits, every one `127` | a login shell resets `PATH` in this container, so `just` was not found and **no recipe ran**: a run that reported an exit for work it never did |
 
 Two more belong beside these although they are not checks that *could not fail* — they are checks that **half-work**,
 and the widening is stated rather than slipped in:
 
 | # | Where | What it printed | What it meant |
 |---|---|---|---|
-| 17 | the first red of the `asleep`-clause test | a 30 s timeout naming only the test | the defect was real; the test waited out its bound because `settled` returning meant the watcher it waited on never appeared |
-| 18 | a Rust test of the same family, dropped rather than rebuilt | a hang | the same illegibility in another port, the same day |
+| 18 | the first red of the `asleep`-clause test | a 30 s timeout naming only the test | the defect was real; the test waited out its bound because `settled` returning meant the watcher it waited on never appeared |
+| 19 | a Rust test of the same family, dropped rather than rebuilt | a hang | the same illegibility in another port, the same day |
 
 **A red that cannot say why it is red is a check that half-works.** A timeout naming only the test is a shrug; the
 rebuilt version races the two outcomes so whichever happens first names itself, and it fails in **0.13 s** with
@@ -344,15 +350,29 @@ fresh `self._time.timeout(waits.KEEPALIVE_SILENCE, silence, read_frame(...))` on
 identical to Java's `CallStream.pull` and Rust's `conversation.rs:143-163`. **Three ports, one loop.** The divergence
 is one function down:
 
-| Port | What `timeout` does with the wait |
-|---|---|
-| **Rust** (`time.rs:233`) | `let elapsed = self.sleep(wait, limit);` — **asked for unconditionally**, before the select |
-| **Python** (`timing.py:142-154`) | `await asyncio.sleep(0); if not task.done(): … self.sleep(wait, limit)` — **asked for only when the answer is not already there** |
+| Port | What `timeout` does with the wait | Conditional? |
+|---|---|---|
+| **Rust** `time.rs:233` | `let elapsed = self.sleep(wait, limit);` before a `biased` select | no |
+| **TypeScript** `time.ts:96` | `this.sleep(wait, limitMs, …)` built before the `Promise.race` | no |
+| **Java** `Time.java:138-140` | `if (!future.isDone()) { … source.sleepUntil(…) }` | **yes** |
+| **Python** `timing.py:148-153` | `await asyncio.sleep(0);` **then** `if not task.done(): … self.sleep(…)` | **yes** |
 
-**Python asks for fewer waits than the other ports, by design**, and its docstring states the optimisation as an
-intended property. The arithmetic then matches the measurement exactly: of the two reads in that scenario, the first
-is answered by the keepalive within one scheduler step, so Python asks for **one** wait where Rust asks for **two** —
-and the probe read `began` as **1** on Python against **2** on Rust at the same instant.
+**The split is 2–2, and the first version of this section had it as 3–1** — a two-port comparison read as a
+four-port rule, which is the same error as every absence "proved" by a search that could not have found the thing.
+Java is on Python's side of the condition.
+
+**So the condition is not the discriminator; the yield is.** Java tests `isDone()` **synchronously, at the instant of
+the call**, when a frame from the network has had no opportunity to arrive, so in practice it arms. Python yields
+with `await asyncio.sleep(0)` **first**, deliberately giving the read a chance to finish before deciding — and a
+keepalive already buffered finishes in exactly that step. ***Python does not ask less because it asks conditionally;
+it asks less because it looks later.*** The arithmetic then matches the measurement exactly: of the two reads in that
+scenario the first is answered by a buffered keepalive within one step, so Python asks **once** where Rust asks
+**twice**, and the probe read `began` as **1** on Python against **2** on Rust at the same instant.
+
+**One consequence is a prediction worth recording before the gate settles it**: Java's pass, if it passes, is held up
+by *when* it looks rather than by what it asks, so **a Java pass on that scenario is timing-dependent rather than
+structural** — a buffered frame at the instant of the call would make Java behave as Python does. If the interim gate
+shows Java failing that scenario too, the fix is not a Python fix and the ruling is a four-port one.
 
 **The rival explanation is refuted rather than left standing.** It could have been scheduler lag — the same shape as
 the cause measured above, where the second iteration's arming simply had not happened yet when the driver answered.
@@ -365,12 +385,23 @@ reading of the two functions — the reading only named which rival survived it.
 
 `began: n` counts a timer **at the ask**. A port that declines to ask has a *legitimately* lower count under that
 definition — so **Python's documented optimisation and the normative rule are in genuine conflict**, and the scenario's
-`began: 2` quietly assumes every port asks unconditionally. The options are to make Python ask always (dropping an
-optimisation and retracting its docstring) or to weaken the assertion (restoring the Rust defect it was written to
-catch). **The recommendation is the first**, because the optimisation saves one timer creation per already-answerable
-read while uniform observable semantics are the whole point of a conformance suite — and because a rule that one port
-is exempt from is not a rule. **[PENDING: the red test is written, the fix and its ADR follow the maintainer's
-interim gate.]**
+`began: 2` quietly assumes every port asks when the other three in practice do. The options are to make Python ask
+always or to weaken the assertion, restoring the Rust defect it was written to catch. **The recommendation is the
+first**, and the change is **narrower than it first looked**: removing the yield alone is enough, because a freshly
+created task is never `done()` at a synchronous check, so the condition becomes vacuous and Python asks always
+**without the condition being retracted at all** — which is precisely Java's shape.
+
+**What the docstring loses, and what it does not.** It claims *"`within` is read first, so an answer that is there is
+never lost to a wait that ends with it"*. That guarantee is real — and **the yield is not what implements it.**
+`timeout` reads `answered = task.done()` **after** the race, so an answer present when the race ends wins even if the
+wait ended beside it. That is the same resolution Java reaches by re-checking `isDone()` at `:148` and `:152`, and
+Rust by `biased`. **A test now pins the guarantee where it actually lives** — a wait of no time at all, which ends in
+the step it is asked for, against an answer that needs one step: the answer must win. With the yield gone that test
+is the whole of the docstring's claim, and the sentence about *not starting a wait for an answer that needs no
+waiting* is the only part retracted.
+
+**[PENDING: both tests are written and unrun; the fix, the replay and the ADR follow the maintainer's interim gate,
+because if Java fails the same scenario the red is the wrong red.]**
 
 #### The clause the fix nearly broke, in both halves
 
@@ -398,7 +429,7 @@ while contradicting the document is precisely the text-versus-code divergence th
 opposite direction. Three ports now read alike by definition rather than by luck.
 
 **Which test should have caught it: none existed.** That is the finding, and it is a sharper statement of this
-branch's thesis than any of the twenty instances. Rust's `settled_completes_once_enough_waits_are_asleep` caught
+branch's thesis than any of the twenty-three instances. Rust's `settled_completes_once_enough_waits_are_asleep` caught
 9d's break immediately. Python had **no test of that clause at all**, and **1659 unit tests plus 125 scenarios were
 green with the defect in place.** The mechanism of the blindness is the same as `Executed`'s: scenarios drive the
 clock *through the SDK*, where the window is closed, so **no scenario can construct the state the clause
@@ -862,7 +893,7 @@ remains insufficient.
 
 ## The one that bit the reporting rather than the code
 
-The other nineteen are about instruments pointed at the repository. This one is about the instrument pointed at the
+The other twenty-two are about instruments pointed at the repository. This one is about the instrument pointed at the
 work, and it is in the report because leaving it out would be the comfortable choice.
 
 **An agent ended a turn saying it was resuming a task, and then did nothing for two and a half hours.** No shell was
@@ -877,7 +908,7 @@ end. Rule 8 exists for documents; nothing played that role for a status report.
 
 **And the signal could not discriminate.** From outside, *committed and done* and *never started* produce
 **byte-identical** evidence: a clean tree, no running process, no pending result. The watcher was not wrong — it was
-**incapable of telling apart the two states it was being read for**, which is the defect of the nineteen others one
+**incapable of telling apart the two states it was being read for**, which is the defect of the twenty-two others one
 level up. What finally caught it was not the watcher but an **arithmetic comparison of timestamps against expected
 activity** — the same move as printing both inputs instead of their verdict, applied to an agent rather than to a
 check. Two and a half hours were spent reading silence as progress, by someone whose instrument said nothing was
