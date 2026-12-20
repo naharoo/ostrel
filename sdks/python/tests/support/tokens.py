@@ -21,13 +21,14 @@ class IssuedTokens:
 
     failure: TokenError | None = None
     text: str | None = None
+    lifetime: int = 900
     asked: list[TokenForm] = field(default_factory=list)
 
     async def ask(self, form: TokenForm) -> EndpointAnswer:
         self.asked.append(form)
         if self.failure is not None:
             raise self.failure
-        body = {"access_token": self.text or f"tok-{len(self.asked)}", "expires_in": 900}
+        body = {"access_token": self.text or f"tok-{len(self.asked)}", "expires_in": self.lifetime}
         return EndpointAnswer(200, json.dumps(body).encode())
 
     async def read_file(self, path: Path) -> bytes:

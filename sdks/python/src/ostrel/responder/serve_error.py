@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 
 
 class ServeFault(enum.Enum):
-    HANDLERS = enum.auto()
     REGISTRATION = enum.auto()
     NO_TOKEN = enum.auto()
     REFUSED = enum.auto()
@@ -50,10 +49,6 @@ class ServeError(Exception):
         self.violations = tuple(violations)
         self.contract = contract
         self.group = group
-
-    @classmethod
-    def handlers(cls, cause: Exception) -> ServeError:
-        return cls(ServeFault.HANDLERS, str(cause), cause=cause)
 
     @classmethod
     def registration(cls, cause: Exception) -> ServeError:

@@ -33,6 +33,7 @@ from ostrel.responder.stream import OutboundItem
 from ostrel.responder.violation import SessionViolation, SessionViolationKind
 from ostrel.timing import Elapsed, Moment
 from ostrel.token import TokenError
+from ostrel.transport import TransportError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -63,7 +64,7 @@ last frames to, in seconds."""
 _LOG = logging.getLogger("ostrel.responder")
 
 
-async def _never() -> None:
+async def never() -> None:
     await asyncio.get_running_loop().create_future()
 
 
@@ -88,10 +89,9 @@ class Shutdown:
         """Completes when the shutdown is requested, and never again after that."""
         signal = self._signal
         if signal is None:
-            await _never()
-            return
-        await asyncio.shield(signal)
-        if self._signal is not None:
+            await never()
+        else:
+            await asyncio.shield(signal)
             self._signal = None
             self.requested_at = self._time.now()
 
@@ -257,12 +257,11 @@ class Responder:
 
     async def _settle(self, stream: CallStream) -> None:
         async def until_ended() -> None:
-            while stream.status is None:
-                try:
-                    if await stream.read() is None:
-                        return
-                except Exception:
-                    return
+            try:
+                while await stream.read() is not None:
+                    pass
+            except TransportError:
+                return
 
         try:
             await self.gateway.time.timeout(waits.SESSION_SETTLE, SETTLE, until_ended())
@@ -322,7 +321,7 @@ class Responder:
                     beat.reset()
                     waiting.forget("tick")
                 if live.node_done_sending() and self.attempts.is_empty():
-                    raise EndSession(self._finish(live, written=True))
+                    raise EndSession(self._finish(live))
                 waiting.arm("frame", lambda: next_frame(stream))
                 waiting.arm("finished", self.attempts.finish_next)
                 waiting.arm("tick", beat.tick)
@@ -377,8 +376,8 @@ class Responder:
             authenticated_with = self._reauthenticate(renewal, live, authenticated_with)
         waiting.taken("wake")
         waiting.taken("shutdown")
-        if waiting.timer_ended("drain"):
-            ended = self._drain_expired(live)
+        if live.draining is not None and waiting.timer_ended("drain"):
+            ended = self._drain_expired(live, live.draining)
             if ended is not None:
                 raise EndSession(ended)
         return authenticated_with
@@ -396,32 +395,28 @@ class Responder:
         deadlines = self.registrations.drain_deadlines(shutdown.requested_at)
         live.draining = _Draining([(index, Moment(due)) for index, due in deadlines], [])
 
-    def _drain_expired(self, live: _Live) -> Ended | None:
+    def _drain_expired(self, live: _Live, draining: _Draining) -> Ended | None:
         """The registrations whose drain timeout came have their handlers stopped. The Session
         ends once no attempt is left that a registration still waiting for its handlers owns and
         the node is done sending invocations, or when the longest drain timeout comes, whatever
         the node said."""
-        draining = live.draining
-        if draining is None:
-            return None
         draining.expire(self.gateway.time.now())
         everyone_expired = not draining.pending
         expired = list(draining.expired)
         self.attempts.stop_for_drain(
             lambda attempt: everyone_expired or self.registrations.owned_by(expired, attempt)
         )
-        written = True
+        failure: Ended | None = None
         try:
             self._flush(live)
         except EndSession as failed:
-            written = False
             failure = failed.ended
         waiting = any(
             not self.registrations.owned_by(expired, attempt)
             for attempt in self.attempts.in_flight()
         )
         if everyone_expired or (not waiting and live.node_done_sending()):
-            return self._finish(live, written=written, failure=None if written else failure)
+            return failure if failure is not None else self._finish(live)
         return None
 
     def _flush(self, live: _Live) -> None:
@@ -445,11 +440,9 @@ class Responder:
                     frames.progress_heartbeat(attempt, progress.percent, progress.message)
                 )
 
-    def _finish(self, live: _Live, *, written: bool, failure: Ended | None = None) -> Ended:
+    def _finish(self, live: _Live) -> Ended:
         """The end of a drain: every registration is given up and the Session closed, unless
         writing failed."""
-        if not written:
-            return failure if failure is not None else EndedDrained()
         try:
             for reg_id in self.registrations.reg_ids():
                 live.link.send(frames.deregister(reg_id))
@@ -639,9 +632,7 @@ class _Waiting:
             self._tasks[name] = asyncio.ensure_future(make())
 
     def forget(self, name: str) -> None:
-        task = self._tasks.pop(name, None)
-        if task is not None:
-            task.cancel()
+        self._tasks.pop(name).cancel()
 
     def arm_timers(self, timers: dict[str, Awaitable[None]]) -> None:
         self._timers = {name: asyncio.ensure_future(timer) for name, timer in timers.items()}
@@ -672,5 +663,4 @@ class _Waiting:
         everything = [*self._tasks.values(), *self._timers.values()]
         for task in everything:
             task.cancel()
-        if everything:
-            await asyncio.wait(everything)
+        await asyncio.gather(*everything, return_exceptions=True)

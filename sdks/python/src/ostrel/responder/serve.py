@@ -22,13 +22,14 @@ from ostrel.responder.ready import Ready
 from ostrel.responder.registration import Draft, RegistrationError
 from ostrel.responder.registrations import Registrations
 from ostrel.responder.serve_error import ServeError
-from ostrel.responder.session import Responder, Shutdown
+from ostrel.responder.session import Responder, Shutdown, never
 from ostrel.timing import Elapsed, Moment
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
 
     from ostrel.bounds import Bounds
+    from ostrel.gateway.v1 import gateway_pb2 as pb
     from ostrel.gateway_rpcs import Gateway
     from ostrel.responder.ended import Broken, Ended
     from ostrel.responder.handlers import Handlers
@@ -135,7 +136,7 @@ class Serve:
 
     async def run(self) -> None:
         """Serves until a failure no other node would answer differently ends the responder."""
-        await self.run_until(_never())
+        await self.run_until(never())
 
     async def run_until(self, shutdown: Awaitable[None]) -> None:
         """Serves until `shutdown` completes, then drains: the responder takes no more invocations,
@@ -185,10 +186,6 @@ class Serve:
             raise ServeError.registration(error) from error
 
 
-async def _never() -> None:
-    await asyncio.get_running_loop().create_future()
-
-
 def session_open_bound(unanswered: int, bounds: Bounds) -> float:
     """How long one attempt to open a session may take after `unanswered` attempts in a row that no
     node answered.
@@ -228,7 +225,7 @@ def transient(failed: RpcFailed) -> None:
 
 
 async def _opened(
-    gateway: Gateway, hello: object, unanswered: int
+    gateway: Gateway, hello: pb.SessionClientFrame, unanswered: int
 ) -> OpenedSession | RpcFailed | None:
     """The session, why it could not be opened, or none for a node that never answered."""
     try:
@@ -240,7 +237,7 @@ async def _opened(
         return await gateway.time.timeout(
             waits.SESSION_OPEN,
             bound,
-            gateway.session(hello, bound),  # type: ignore[arg-type]
+            gateway.session(hello, bound),
         )
     except Elapsed:
         return None
@@ -249,7 +246,11 @@ async def _opened(
 
 
 async def _race_open(
-    gateway: Gateway, shutdown: Shutdown, hello: object, unanswered: int, deadline: Moment | None
+    gateway: Gateway,
+    shutdown: Shutdown,
+    hello: pb.SessionClientFrame,
+    unanswered: int,
+    deadline: Moment | None,
 ) -> tuple[OpenedSession | RpcFailed | None] | None:
     """What opening the session came to, or none when a shutdown or the end of the time a
     responder that shut down waits came first."""
@@ -267,8 +268,7 @@ async def _race_open(
         losers = [part for part in parts if not part.done()]
         for loser in losers:
             loser.cancel()
-        if losers:
-            await asyncio.wait(losers)
+        await asyncio.gather(*losers, return_exceptions=True)
     if opening.done() and not opening.cancelled():
         return (opening.result(),)
     return None
@@ -394,5 +394,4 @@ async def pause(time: Time, wait: float, shutdown: Shutdown) -> None:
         losers = [part for part in parts if not part.done()]
         for loser in losers:
             loser.cancel()
-        if losers:
-            await asyncio.wait(losers)
+        await asyncio.gather(*losers, return_exceptions=True)
