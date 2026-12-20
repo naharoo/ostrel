@@ -1,0 +1,277 @@
+# M9 — four SDKs, and eight checks that could not fail
+
+> **Draft.** Placeholders marked **[PENDING]** wait on `wp/m9d` and on the maintainer's push. Every claim below
+> names the tip it was verified at; claims made by reading say so in the sentence that makes them.
+
+## The finding this branch is actually about
+
+The deliverable is four SDKs that speak one protocol. The **result** is something else, and it is the part worth a
+reviewer's time:
+
+**In one day, eight instances of a single failure mode were found across tests, harnesses, gates, release scripts
+and a specification — checks that cannot fail — and fixed.** The shape is always the same: *a check that cannot run
+returns an empty result, and an empty result is indistinguishable from a clean one.*
+
+The cleanest specimen cost nothing and says the most. `npx vitest run | grep FAIL` printed nothing, twice. Read as
+output it said every test passed. It was a **startup error** — `rolldown`'s native binding was missing, so no test
+had run at all. The grep was correct. The pipeline was correct. `vitest` itself exited 1, which a later check
+confirmed. Nothing anywhere was wrong except the inference drawn from silence.
+
+| # | Where | What it printed | What it meant |
+|---|---|---|---|
+| 1 | `npx vitest run \| grep FAIL` | nothing, twice | no test had run; a startup error |
+| 2 | The post-publish Maven consumer check | exit 0 | the classpath was empty; it proved nothing about any artefact |
+| 3 | The register check | a pass | it could only ever see Python; three languages were never looked at |
+| 4 | A mutation sweep | `SURVIVED` | the test class it needed was missing, so no mutant could be killed |
+| 5 | A gate's arithmetic | an empty line | `bc` was not in the image; the comparison it guarded always "passed" |
+| 6 | `grep --include=*.$ext` | no matches | the variable never expanded; the absence it "proved" was about to become a finding that the TypeScript SDK never sets `client_request_id`, which it does at `call.ts:147` and `raw-call.ts:83` |
+| 7 | `check-licenses.mjs` on an empty listing | `0 shipped packages, every licence permitted`, exit 0 | nothing examined — and the count was printed beside the verdict that ignored it |
+| 8 | `check-coverage.py` on a report with no file | `every file is fully covered`, exit 0 | nothing measured |
+
+**The eighth is the argument that vigilance is not a control.** A test in the *new licence suite* — written
+specifically to fix this class of bug, by an author who had just produced two red-first fixes for it — **passed on
+its first run before the script could read the listing it was handed**, because the script ignored the argument, read
+the real `npm ls`, and the real listing happens to hold exactly the two packages that case names. Looking straight at
+the problem was not enough. The defences have to be mechanical:
+
+- **Count what was examined and fail on zero.** `40 files, exit 0` cannot be confused with finding no files.
+- **Prove a negative could have been positive.** An absence found by a search is only as good as evidence the search
+  could have found the thing.
+- **Make a missing tool an error, not a silence.**
+
+Two honest clearings belong next to the finding, because they are what make the rest credible. `npx vitest run`
+**does** exit 1 on a startup error, so `npm run ready` would have caught instance 1 — the hazard was purely in the
+ad-hoc pipeline, which is why it is the cleanest specimen and not merely one more. And `pipefail` was **deliberately
+not added** to the nine SDK shell scripts: they are `#!/usr/bin/env sh` and it would break under `dash`. A rule
+declined with a reason is worth more than a rule applied everywhere.
+
+## What the branch delivers
+
+TypeScript, Python and Java SDKs beside the Rust one; a protocol conformance suite no language owns, played against
+each port's driver; a cross-language matrix; test kits; the codegen plugin's three new language templates; and the
+packaging and publication path for all four.
+
+## What was measured
+
+Every figure here was run. The tip is named because this tree is shared and the tip moves.
+
+| What | Result | Tip |
+|---|---|---|
+| TypeScript gate, from cold (`npm run ready`) | **exit 0** — 1836 unit, 33 conformance-driver, 6 check, 2 golden tests; licences over 2 shipped packages | `efc4ce405` for `sdks/ts/**` |
+| Python gate, from cold (`./ready.sh`) | **exit 0** — 1657 passed, coverage 100% over 66 files | `efc4ce405` for `sdks/python/**` |
+| Rust gate (`just ready`) | **exit 0** in its own `CARGO_TARGET_DIR` | `251843db7` |
+| Conformance suite, TypeScript driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
+| Conformance suite, Python driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
+| Conformance suite, Rust driver | 123/123 **[PENDING: restate on the merged tip]** | — |
+| Conformance suite, Java driver | **[PENDING — 9d]** | — |
+| Cross-language matrix | **[PENDING: restate on the merged tip]** | — |
+| `xtask` workflow tests | 50 of 50; 134 of 134 for the package | `efc4ce405` |
+
+**Per port, how many times each suite was played:** TypeScript and Python each played the 125 scenarios twice after
+the last change to their drivers, and once more after the `Executed` fix — **[PENDING: final tally on the merged
+tip]**. Rust and Java **[PENDING — 9d]**.
+
+### Evidence worth reading rather than counting
+
+- **The half-close/reset defect.** `README:56` claimed the last message arrives "in every run and whichever order the
+  two frames arrived in". That was **false**. The first attempt to show it was *ambiguous* — the client discards
+  queued DATA on `send_reset`, so the data may never have been sent — and the confound was removed **by
+  construction**, not by repetition: a byte-level proxy forwards until it sees the client end its half, holds that
+  frame (**the test waits on the proxy, not on a timer**) and writes it with `RST_STREAM` in one write. Without the
+  fix the last message was **lost outright**, not merely mis-ordered. With it: `half-closed, then reset (CANCEL)`,
+  `hello` readable, 20 of 20. The claim is now true and proven.
+- **`Executed` in TypeScript.** Three values where the wire has four: `EXECUTED_UNSPECIFIED`, and every unrecognised
+  number, folded into `unknown`. Those are different claims to a caller — *the node said nothing* versus *the node
+  says the handler may have run* — and it is the second that forbids repeating a call of an at-most-once op. Found by
+  **reading** the three ports against the proto, because the suite cannot reach it (below).
+- **Ten fixtures that were lying.** The `Executed` fix touched ten stand-in nodes that omitted `executed` on an
+  outcome §12.5 says a node always sets. They passed **only because the SDK papered over the omission**: the leniency
+  in the implementation is what let the test data be wrong, and the wrongness was invisible for exactly as long as the
+  leniency was. The proof that the fixtures lied rather than the assertions is that two expectations had to move from
+  `'unknown'` to `'no'` once the stand-ins sent what the spec requires. Rust and Python had been sending
+  `executed=NO` for a pre-acceptance end all along.
+
+## Retractions and prediction tallies
+
+Kept in, because a report that only records its hits is not evidence of anything.
+
+- **The load arm was decoration.** `nproc` is 12; `load=4` is four busy loops on twelve cores. Measured: Python 15 s
+  at load 0 against 17 s at load 4 over 40 plays — **~13%, noise**. So every `load=4` arm in this milestone is **a
+  second sample of the unloaded case, not a second condition**; read "160 plays at load 0 and 4" as *160 plays under
+  one condition*. **What survives:** the fix evidence — `began: n` 11/30 → 0/30, and the first race 4/20 → 0/30 —
+  because like-for-like before-and-after is exactly what those comparisons need. **What does not:** the claim of
+  having tested under load, which was never earned. *A condition you never measured is a condition you did not test;*
+  the knob passed as a second condition all milestone because it had a name and a number.
+- **9e: five misses of six predictions.**
+- **9d: predicted 123, measured 122.**
+- **9d: predicted its fix would leave 0–1 failures of 30; the outcome was 30 of 30 failing**, at a different step.
+- **A reviewer was right that the half-close defect existed and too kind about its severity** — it loses the message,
+  it does not reorder it.
+
+## Limits — what this branch does not prove
+
+Together, not scattered, because each one is a sentence a reader might otherwise take for coverage:
+
+1. **No job of this branch has ever run on GitHub.** Every gate quoted above ran locally in the dev image. CI is
+   **[PENDING: the maintainer's push]**.
+2. **The publication path has met only stand-ins**, beyond `npm publish --dry-run`. Packages are built as their
+   registries would hold them, their contents checked, and each installed into a clean consumer that **loads** it —
+   no consumer of any language **calls an operation** from an installed package.
+3. **Maven Central has never served an `io.github.naharoo` artefact.** The coordinate is unproven in the only place
+   that can prove it.
+4. **The Portal's treatment of an unsigned `maven-metadata.xml` is now unanswerable**, because the bundle no longer
+   contains one. The question was open and is now unaskable rather than answered.
+5. **The six-area review was a reading, not a run.** Its findings are sound as readings and were re-verified
+   individually; none of them is a measurement.
+6. **The parity audit of the SDKs was read, not run** — five areas, with the one divergence found and fixed, and
+   wire ordering read in full across eight rules and three ports with no divergence. Read, at `2453c0c34`.
+7. **Five earlier "absent" claims were re-checked and all held** — but the honest verdict is that *they held by luck
+   until they were checked*.
+
+## Normative text changed
+
+The maintainer's to accept or reverse. Not buried.
+
+### 1. `docs/spec/31-milestones.md` — the runtime floors and what a pull request can prove
+
+Four changes in one paragraph pair:
+
+| Before | After |
+|---|---|
+| `TypeScript (Node 20) and Python 3.10` | `Node 22` and `Python 3.11`, citing ADR 0906 |
+| `(6) all four packages install from their registries at one version and run M1's first acceptance criterion.` *(and nothing further)* | the same clause, **plus**: "Clauses (5) and (6) name the released image and the real registries, which exist only once the maintainer has pushed the first tag: every pull request proves them up to there, by building the image of the commit, **by dry runs of each publication and by installing each artefact into a clean consumer that loads it**, and the first tag proves the rest" |
+| `a test kit per language` | `container-based test kits for Java, TypeScript and Python; the Rust test kit links the whole node and stays in the repository, unpublished` (ADR 0908) |
+| packages unnamed | named: the Rust crates `ostrel-gateway-proto`, `ostrel-sdk`, `ostrel-codegen`, with `ostrel-proto` split so the internal records stay unpublished; `io.github.naharoo:ostrel-sdk`; `@naharoo/ostrel-sdk`; `ostrel` |
+
+The second row is the one to read closely: it **narrows** what a pull request is claimed to prove, to exactly what the
+repository does. The local-registry claim it used to imply is struck in **ADR 0904** — whose own text now says the
+first version "claimed three proofs that no code in the repository performs", and whose **title still contains the
+struck claim** ("…by dry runs and a local registry on every pull request"), since an ADR filename is permanent. Each
+struck proof became a sized row in `docs/DEFERRED.md`.
+
+### 2. `docs/spec/12-outcomes.md` §12.5 — what a caller concludes from `EXECUTED_UNSPECIFIED`
+
+**Before:** silence. The section assigned NO/YES/UNKNOWN per attempt and said nothing about the fourth wire value.
+That silence was the actual defect: three ports each made a defensible, different choice because nothing told them
+which.
+
+**After, added:** a node that keeps the section never sends `EXECUTED_UNSPECIFIED` in a `Final`, so a caller reads it
+only from a node that does not, or from one whose enum has grown a value this SDK does not know; **an SDK reports both
+as `EXECUTED_UNSPECIFIED` and neither as UNKNOWN**, because UNSPECIFIED is the absence of an answer while UNKNOWN is
+the node answering that the handler may have run — and it is that answer, not the absence, which says a call of an
+at-most-once op must not be repeated. An SDK that folds them makes a claim on the node's behalf that the node did not
+make, and silently turns a call the caller could have repeated into one it believes it cannot. Marked `[SD]`.
+
+### 3. `sdks/conformance/vocabulary.md` — **a contradiction still live on this branch**
+
+The vocabulary says, at line 6, that an argument a command does not list **"is ignored"**. Both the TypeScript and
+Python drivers now **refuse** it, with kind `argument` and a message naming the argument and the command — a change
+made because a lenient reader makes a malformed input undetectable, which is this branch's whole subject.
+
+**As of `efc4ce405` the normative text and two of the implementations disagree.** The vocabulary text is 9d's to
+change, and the refusal's exact shape is 9d's decision; this is recorded as an action, not a defect of the drivers.
+**[PENDING — 9d: the sentence, and the wording reconciled across all four ports.]** Rule 8 is not satisfied until it
+lands.
+
+## New dependencies, with reasons
+
+The repository requires every new dependency listed for the maintainer's approval.
+
+**Rust:** none added to `[workspace.dependencies]`. The crate list grew by `ostrel-gateway-proto` and `ostrel-values`,
+both new crates of this repository, from splitting `ostrel-proto` so the internal records stay unpublished (ADR 0908).
+
+**TypeScript** — `sdks/ts/packages/sdk`, what ships:
+
+| Dependency | Version | Why |
+|---|---|---|
+| `@bufbuild/protobuf` | 2.17.0 | the protobuf runtime the generated wire messages need; `protoc-gen-es` is its generator |
+| `@opentelemetry/api` | 1.10.0 | the trace context the SDK propagates; API only, no SDK, so a host supplies the implementation |
+
+Build and test only, not shipped: `@bufbuild/protoc-gen-es`, `typescript`, `typescript-eslint`, `eslint`,
+`@eslint/js`, `prettier`, `vitest`, `@vitest/coverage-v8`, `@types/node`. `@naharoo/ostrel-testkit` depends only on
+`@naharoo/ostrel-sdk`.
+
+**Python** — `sdks/python`, what ships: `cryptography>=43` (signs `private_key_jwt` assertions), `h2>=4.1,<5` (the
+HTTP/2 the gateway protocol runs on), `opentelemetry-api>=1.28,<2` (trace context, API only), `protobuf>=5.28.3,<8`
+(the generated modules' runtime). The `testkit` extra adds `testcontainers>=4.13,<5`. Build and test only:
+`coverage`, `mypy`, `opentelemetry-sdk`, `pytest`, `pytest-cov`, `ruff`, `types-protobuf`.
+
+**Java** — `sdks/java/ostrel-sdk` ships with **no runtime dependencies at all**. Build and test only: `junit-bom`
+6.1.3, `error_prone_core` 2.54.0, JaCoCo 0.8.16, google-java-format 2.0.0. **[PENDING — 9d: `protobuf-java`, which
+the Maven consumer check was fixed in anticipation of; list it here with its reason when it lands.]**
+
+Every licence is permitted by `deny.toml` and by each language's own licence check, each of which now refuses to pass
+on an empty set.
+
+## Deferred, sized — and what was closed by decision instead
+
+A question measured and closed becomes an ADR. Work identified and not done becomes a row in `docs/DEFERRED.md`. The
+distinction is deliberate and the rows say what is missing, why it waits, who takes it and what waiting costs.
+
+**Deferred (rows added):**
+
+1. **A consumer that makes a call.** No consumer of any language calls an operation from an installed package; all
+   four resolve, install and import. Sized: a day per language, plus the node a consumer talks to.
+2. **A local crates registry.** Nothing installs a `.crate` into a clean consumer. Sized: half a day.
+3. **A scenario that drives a node the spec forbids.** The suite's node is a stand-in a scenario writes frame by
+   frame, and every frame it can write is one a conformant node sends — so where the ports differ in reading a frame
+   **no conformant node produces**, the suite agrees with itself and says nothing. This is **unreachable by
+   construction, not missed by oversight**, and it is how the `Executed` divergence survived 125 passing scenarios on
+   every port for the whole milestone. It covers every enum the four ports decode, and the face needing no
+   misbehaviour is forward compatibility: the day a value is added to one of those enums, four SDKs will read it and
+   nothing compares how. Sized: a day for the vocabulary and runner — the vocabulary names enum values by the proto's
+   names, so a number the proto has no name for **cannot be written today** — plus a pass over each enum to decide
+   the right reading before it can be asserted. Owner: the milestone that next changes a wire enum.
+4. **TypeScript matrix cells**, a named and sized deferral with its reason rewritten this milestone.
+
+**Closed by decision, not deferred:** the `asleep` zero-advance question (measured: 0 failures of 40 across all four
+port-and-load configurations, and settled by a never-arms mutant); `Executed`'s representation, which the ruling
+resolved in favour of modelling all four wire values and writing the missing spec sentence rather than aligning code
+alone.
+
+## Observations for other owners
+
+Neither is work this PR owes.
+
+- **The node's startup contract.** The one wait in either SDK that orders on time is the testkit readiness probe:
+  25 ms sampling, within 30 s. It stays, and it is justified — **no passing path depends on the duration** (a node
+  ready in a millisecond passes on the first probe; the 30 s is reached only by a node that never becomes ready, where
+  it fails naming the URL and the bound), and 25 ms is a sampling interval rather than a guess. The real fix is not in
+  the SDKs: the node already prints the ports it bound, and both testkits wait on that line as a condition. If it
+  printed a **readiness** line the same way, the probe would go and the last time-ordered wait in either SDK would
+  become a condition.
+- **`build-npm.sh` contains the literal `npm publish --dry-run`**, run by an ungated job. Deliberate and
+  credential-free, but anyone auditing publication by grepping for `npm publish` will hit it, and the workflow test's
+  `WRITES` list does not look inside scripts, by design.
+
+## Housekeeping a reviewer should know
+
+- The `coverage` job is `continue-on-error: true` and now carries a comment saying why: `just coverage` writes
+  `lcov.info` and a summary and **asserts no threshold**, while the tests it runs are a gate in `test`. The comment
+  names the trap rather than only the reason — **an assertion added to `just coverage` is inert until the flag is
+  removed**, and a failing run skips the artefact upload while the workflow stays green.
+- `just release-scripts` names its test scripts explicitly, so the new Maven-consumer cases live inside
+  `check-published-test.sh`. A rename or a split is wanted next time someone is in the `justfile`; nothing is untested
+  because of it.
+- The six area reviews are committed at `.brief/review-area/*.md`. They previously existed **only** under `TMPDIR`
+  while documents cited their paths as durable, and one path was recorded wrongly, which sent another agent searching
+  the tree and concluding the review did not exist. *A path recorded in a document is a claim like any other, and an
+  unverified one is how evidence disappears quietly.*
+
+## Still pending
+
+| Item | Owner | Blocks |
+|---|---|---|
+| The Rust/Java scenario that passes on Java and fails 11 of 12 on Rust | 9d | the Java conformance figure |
+| Java `ServeException` refusal-surface parity (same shape and test as TypeScript's `nodeMessage`) | this branch, after 9d merges | — |
+| `ready-java` from cold | 9d | the Java gate figure |
+| ADR 1000 → 0960 broken link | this branch, after 9d merges | the link scan (15 broken on `efc4ce405`) |
+| The vocabulary's "ignored" sentence | 9d | rule 8 |
+| Final cold gates on the merged tip | this branch | the measurement table |
+| CI | the maintainer's push | limit 1 |
+
+**A note on the 11-of-12 split, offered without having looked at 9d's code:** a race produces a spread; a
+disagreement about meaning produces almost-always-fails with the odd pass from scheduling. A probe reading
+`began.sdk-keepalive-silence` as 1 is as easily "the drivers count that name differently" as "the SDK arms one
+fewer" — and if the four drivers do not mean the same thing by `began` for that name, the scenario and the SDK are
+both innocent and the defect is in the harness.
