@@ -8,10 +8,10 @@
 The deliverable is four SDKs that speak one protocol. The **result** is something else, and it is the part worth a
 reviewer's time:
 
-**In one day, the instrument lied in three distinct directions, twelve times, across tests, harnesses, gates,
-release scripts and a specification — and every instance was fixed.**
+**In one day, the instrument lied in three distinct directions, thirteen times, across tests, harnesses, gates,
+release scripts and a specification — and every instance was found and fixed.**
 
-- **Ten checks that could not fail.** *A check that cannot run returns an empty result, and an empty result is
+- **Eleven checks that could not fail.** *A check that cannot run returns an empty result, and an empty result is
   indistinguishable from a clean one.*
 - **One false red**, from a stale artefact: `sed -i.bak` preserves the original's mtime, so restoring a file after a
   red proof handed cargo a source **older** than the artefact built from the broken version. Cargo did not rebuild,
@@ -19,8 +19,15 @@ release scripts and a specification — and every instance was fixed.**
   instead, and cleared with `touch`.
 - **One false attribution**, manufactured by a test of ours (below).
 
-The three belong together because they are one blindness with different signs, and **only one of the three announces
-itself.** A false red is loud and gets investigated; a false green is silent and gets believed; a false attribution is
+A **thirteenth** arrived while this very section was being written, which is the most useful thing in it. A one-line
+broken-link scan over the merged tree reported **zero broken links** — and zero was false: the `xargs -I{}`
+substitution inside a nested `sh -c` never did what it was written to do. A scanner proven against a deliberately
+broken link found **ten**. The report had just been written; the author was the person who wrote it; the result was
+still believed for as long as it took to notice that zero contradicted an earlier count. **This is not a story about
+carelessness — it is the evidence that the rule has to be mechanical.**
+
+The three kinds belong together because they are one blindness with different signs, and **only one of the three
+announces itself.** A false red is loud and gets investigated; a false green is silent and gets believed; a false attribution is
 loud *in the wrong place*, which is worse than either, because the investigation it provokes is aimed at innocent
 code.
 
@@ -41,6 +48,7 @@ confirmed. Nothing anywhere was wrong except the inference drawn from silence.
 | 8 | `check-coverage.py` on a report with no file | `every file is fully covered`, exit 0 | nothing measured |
 | 9 | The conformance runner, on an end the client wrote that no step read | a pass | `README:106` and ADR 0922 had always said this must fail; the runner was out of step with both, so the scenarios could not enforce what the documents required |
 | 10 | A notification missing from the new `began` counter | — | **caught before it was written**, see below |
+| 11 | A broken-link scan over the merged tree | `0 broken` | `xargs -I{}` inside a nested `sh -c` never substituted; a proven scanner found ten |
 
 **The eighth is the argument that vigilance is not a control.** A test in the *new licence suite* — written
 specifically to fix this class of bug, by an author who had just produced two red-first fixes for it — **passed on
@@ -236,19 +244,34 @@ make, and silently turns a call the caller could have repeated into one it belie
 
 ### 3. `docs/spec/30-sdks-codegen.md` §30.8 — the camel-collision refusal, and a rationale that was wrong
 
-**[PENDING: exact after-text, arriving with the harness fixer's merge.]**
+Both texts read from the repository, the before from `bd3f0e0e4` because the tip no longer holds it.
 
-**Before**, at `30-sdks-codegen.md:255` on this tip: the plugin refuses "a contract with two fields of one message
-whose camel-cased names are the same although `protoc` accepts it (`v2key` with `v2_key`, **`order_id` with
-`orderID`**, `foo` with `Foo`)", on the grounds that "the names collide in the generated accessors and properties".
+**Before** — "The plugin refuses, **for every language**, a contract with two fields of one message whose camel-cased
+names are the same although `protoc` accepts it (`v2key` with `v2_key`, `order_id` with `orderID`, `foo` with
+`Foo`) … **The names collide in the generated accessors and properties**, and code that does not compile is worse
+than a refused contract".
 
-**The spec's own example was wrong.** `protoc` accepts `order_id` with `orderID`, and Java generates **distinct**
-accessors for them — so that pair does not collide in the way the rationale claims. The refusal becomes **wider**,
-not narrower, and is re-grounded on the **descriptor pool's** rule rather than on Java's generated names, which is
-the rule `protoc` itself enforces and therefore the one a contract must satisfy everywhere.
+**After** — "The plugin refuses, **for every language and in every syntax**, … **The camel-case name is protobuf's
+own: the underscores dropped and the rest compared without case, which the descriptor pool enforces for proto3 and
+the plugin for every syntax. Where the names collide in the generated accessors `protoc` tells them apart by
+appending the field number (`getV2Key1`, `getV2Key2`), which a stub cannot name**, and code that does not compile is
+worse than a refused contract".
 
-This is the maintainer's to accept, and it is worth noting that the reasoning in a `[SD]` clause was checked against
-the tool rather than taken on trust — which is the same discipline as the rest of this branch, applied to prose.
+Three changes, two of them normative:
+
+1. **The scope widens.** "In every syntax" means **no proto3 contract that was accepted becomes refused, but a
+   **proto2** contract that was accepted now is.** That is a behaviour change, free under the no-users decision, and
+   it is the part the maintainer is actually being asked to accept.
+2. **The rule is now defined.** Before, "camel-cased names are the same" was whatever the descriptor pool happened to
+   do; now the text states it — underscores dropped, the rest compared without case — so a reader can apply it
+   without running `protoc`.
+3. **A false rationale is removed.** The old text said the names "collide in the generated accessors", and offered
+   `order_id` with `orderID` as an example. **`protoc` accepts that pair and Java generates distinct accessors for
+   it**, so the stated reason was not the real one. The real one is that where accessors *do* collide, `protoc`
+   disambiguates by appending the field number — `getV2Key1`, `getV2Key2` — which a generated stub cannot name.
+
+The reasoning inside a `[SD]` clause was checked against the tool rather than taken on trust, which is the same
+discipline as the rest of this branch applied to prose.
 
 ### 4. `sdks/conformance/vocabulary.md` — **a contradiction still live on this branch**
 
@@ -256,7 +279,8 @@ The vocabulary says, at line 6, that an argument a command does not list **"is i
 Python drivers now **refuse** it, with kind `argument` and a message naming the argument and the command — a change
 made because a lenient reader makes a malformed input undetectable, which is this branch's whole subject.
 
-**As of `60319d1bc` the normative text and two of the implementations disagree.** The vocabulary text is 9d's to
+**As of the merged tip `99d0db2f1` the normative text and two of the implementations disagree** — the
+sentence is unchanged by the merge, verified at `vocabulary.md:6`. The vocabulary text is 9d's to
 change, and the refusal's exact shape is 9d's decision; this is recorded as an action, not a defect of the drivers.
 **[PENDING — 9d: the sentence, and the wording reconciled across all four ports.]** Rule 8 is not satisfied until it
 lands.
@@ -345,6 +369,46 @@ Neither is work this PR owes.
   credential-free, but anyone auditing publication by grepping for `npm publish` will hit it, and the workflow test's
   `WRITES` list does not look inside scripts, by design.
 
+## The merged tip, checked rather than assumed
+
+`99d0db2f1` is a true merge of `bd3f0e0e4` and `2f860be55`, both parents confirmed from the commit object. The one
+conflict was the predictable one — `docs/adr/README.md`, where both branches appended rows at the same point —
+resolved by keeping both sides in numeric order.
+
+**The ADR index, by count rather than by the absence of conflict markers:**
+
+| Check | Result |
+|---|---|
+| Rows naming an ADR | **782** |
+| Files on disk | **782** |
+| Rows resolving to no file | 13, **every one a deliberate `Never assigned: the number was skipped, and numbers are never reused` placeholder with `n/a` for a link** — the identical set exists on `master` |
+| Files with no row | none |
+| Duplicates | none |
+| Numeric order | holds |
+
+The reconciliation is worth stating so nobody re-derives it later and thinks the index grew wrong: a naive count of
+rows beginning with a four-digit number gives **795**, which is 782 ADRs plus the 13 placeholders.
+
+**Broken intra-repository links**, scanned with a resolver that normalises `../` and was first proven against a
+deliberately broken link, run over `master` and the tip by the same method:
+
+- `master`: **9 broken** — slug drift in old ADR cross-references, one spec file renamed, and the template's
+  intentional `NNNN-title.md`.
+- this tip: **10 broken**.
+- **Introduced by this branch: exactly one** — ADR 1000 → 0960, the Java record, which arrives with 9d.
+
+An earlier figure of 15 in this branch's notes was wrong, as was the zero mentioned above; this is the number from the
+proven scanner.
+
+**The ADR renumber:** the harness fixer's three records moved 1045–1047 → **1027–1029**, by `git mv`, so the diff
+reads as three renames (`R097`, `R098`, `R098`). The reason is cost, not precedence: 9d already holds 1045 and 1048
+and is cited for them across several documents and a measurement write-up, while the fixer's numbers were cited only
+within its own branch. Files, index rows, status lines and the spec citation all moved with them, and **no tracked
+document cites 1045–1047 any more** — verified. The one honest exception, which the renumber commit states itself
+rather than leaving to be discovered: **the commit bodies that landed those ADRs still name the old numbers.** The
+branch was unpushed and history could have been rewritten; it was not, on the grounds that history is no place to
+correct a number. Any claim that every reference was updated must carry that exception.
+
 ## Housekeeping a reviewer should know
 
 - The `coverage` job is `continue-on-error: true` and now carries a comment saying why: `just coverage` writes
@@ -366,10 +430,9 @@ Neither is work this PR owes.
 | The Rust/Java scenario that passes on Java and fails 11 of 12 on Rust | 9d | the Java conformance figure |
 | Java `ServeException` refusal-surface parity (same shape and test as TypeScript's `nodeMessage`) | this branch, after 9d merges | — |
 | `ready-java` from cold | 9d | the Java gate figure |
-| ADR 1000 → 0960 broken link | this branch, after 9d merges | the link scan (15 broken on `efc4ce405`) |
+| ADR 1000 → 0960, the one broken link this branch introduced | this branch, after 9d merges | the link scan |
 | The vocabulary's "ignored" sentence | 9d | rule 8 |
-| §30.8's exact after-text and the `began` ruling's ADR | the harness fixer and 9d | the normative-text list |
-| The harness fixer's ADRs, renumbered 1045–1047 → **1027–1029** (9d holds 1045 and 1048) | the harness fixer | the ADR index check |
+| The `began` ruling's ADR | 9d | the normative-text list |
 | The `began: 2` 15-play probe on Python | this branch, after 9d merges | the hypothesis above |
 | Final cold gates on the merged tip | this branch | the measurement table |
 | CI | the maintainer's push | limit 1 |
