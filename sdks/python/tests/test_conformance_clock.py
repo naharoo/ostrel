@@ -84,3 +84,57 @@ async def test_begun_answers_for_a_timer_nothing_has_polled() -> None:
     clock.sleep_until(waits.SESSION_HEARTBEAT, clock.now() + 10.0)
 
     await bounded("the count of the timers begun", asking)
+
+
+@async_test
+async def test_a_timer_armed_and_never_polled_does_not_answer_the_asleep_clause() -> None:
+    """`asleep`'s second clause — enough begun since the last advance and none asleep — must not be
+    answered by a timer that is not asleep yet, or the `advance` that follows misses it.
+
+    The count that clause reads is therefore the one taken at the first poll, not at the arming. The
+    negative below is read only after the opposite had its chance: `begun`, which reads the count
+    taken at the arming, answers first, so the arming has certainly happened by then.
+    """
+    clock = ManualClock()
+    name = waits.SESSION_HEARTBEAT.name
+
+    clock.sleep_until(waits.SESSION_HEARTBEAT, clock.now() + 10.0)
+    await bounded("the arming to be counted", clock.begun(name, 1))
+
+    settling = asyncio.ensure_future(clock.settled(name, 1))
+    registering = asyncio.ensure_future(
+        eventually("the ask to be waiting", lambda: clock.watching() > 0)
+    )
+    done, pending = await bounded(
+        "the clause either to answer or to wait",
+        asyncio.wait({settling, registering}, return_when=asyncio.FIRST_COMPLETED),
+    )
+    for task in pending:
+        task.cancel()
+
+    assert settling not in done, "the asleep clause was answered by a timer that is not asleep"
+    settling.cancel()
+
+
+@async_test
+async def test_the_arming_and_the_sleeping_of_an_sdk_timer_cannot_be_told_apart() -> None:
+    """Through the seam the SDK uses, nothing can observe a timer counted as begun but not yet
+    asleep: `_Timer` registers before its first suspension, so the two happen in one step.
+
+    This is what keeps the arming count safe to take at the arming, and it is not obvious from
+    either end — an `await` added before the registration would reopen it silently.
+    """
+    clock = ManualClock()
+    time = clock.time()
+    name = waits.SESSION_HEARTBEAT.name
+    sleeping = asyncio.ensure_future(time.sleep_until(waits.SESSION_HEARTBEAT, time.now() + 10.0))
+
+    await bounded("the timer to settle", clock.settled(name, 1))
+    asleep_when_settled = clock.asleep(name)
+
+    await bounded("the advance", clock.advance(10_000))
+    await bounded("the sleeper", sleeping)
+
+    assert asleep_when_settled == 1, (
+        f"settled answered with {asleep_when_settled} asleep, so an advance could miss the timer"
+    )
