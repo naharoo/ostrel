@@ -844,12 +844,30 @@ Running the same command the workflow runs over all of them:
 - the only finding in the whole set was the SC1087 now fixed;
 - every other script is clean, and the set CI *does* check exits 0 as a control.
 
-So the gate hole was real but costless, and **closing it cost one line and passes today**:
-`shellcheck -s sh -x -P SCRIPTDIR scripts/*.sh scripts/release/*.sh sdks/*/scripts/*.sh`, **done at
-`2e47f3f16`** on the maintainer's ruling. It reads 37 files and exits 0 on this tip, and `actionlint`
-passes on the workflow. `.agents/hooks/rust-agent-check.sh` stays out: it is bash, not sh, and
-checking it needs a second invocation with a different shell. The job's comment now says the step
-covers every shell script of the repository, since the job's name suggests far less than it does.
+So the gate hole was real but costless, and **closing it cost one line and passes today** — done
+at `2e47f3f16` on the maintainer's ruling, and then **corrected at `01671ecec`**, because the first
+widening was itself only nearly true:
+
+- **`-s sh` was wrong, not merely restrictive.** It forces POSIX sh on every file, so a bash script
+  is read as sh and reported for using `local`. Dropping the flag lets each shebang decide and covers
+  both dialects in one invocation. The earlier claim that a bash file needs *a second invocation* was
+  false, and it was the kind of false that hides a file.
+- **The widened glob still missed three scripts that ship or gate**: `sdks/python/ready.sh` — the
+  Python gate itself — `sdks/python/conformance/run-driver.sh` and
+  `crates/ostrel-codegen/tests/ts-check/check.sh`. A glob written by hand had already failed once
+  here; writing a wider one by hand reproduced the failure immediately.
+
+The step is now `git ls-files -z '*.sh' ':!:.agents/' ':!:.brief/' | xargs -0 shellcheck -x -P
+SCRIPTDIR`: **the set is listed by git**, so a script in a new directory is checked by existing
+there. Forty files, exit 0, `actionlint` clean, and a file with a finding makes the step exit
+non-zero through `xargs` (checked with a deliberately broken script).
+
+**Both exclusions are named in the job's comment rather than left silent**, which is the standard the
+register row was held to. `.brief/` does not ship. `.agents/` holds the agent hooks, which are bash
+and change only with the maintainer's approval — and they are **not clean**: `rust-agent-check.sh`
+reports SC2046 at line 176 (`$(changed_rust_paths)` unquoted, where the word splitting looks
+deliberate, so the fix is a disable with a reason rather than quoting) and SC2016 at line 155. That
+is the maintainer's call to take or to silence, and until then the exclusion is visible.
 
 The shape of this is the same as the ADR index find: the *completeness* question ("what is outside
 the check?") paid, where the *correctness* question ("does the check pass?") had nothing to say.
