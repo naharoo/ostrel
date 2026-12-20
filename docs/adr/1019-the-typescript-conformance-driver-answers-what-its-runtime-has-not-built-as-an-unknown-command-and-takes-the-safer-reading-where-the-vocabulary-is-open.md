@@ -1,6 +1,6 @@
 # 1019. The TypeScript conformance driver answers what its runtime has not built as an unknown command, and takes the safer reading where the vocabulary is open
 
-- Status: Accepted. Amended by [1046](1046-the-corrections-of-adrs-1001-1019-1042-and-1044-are-recorded-here-and-not-in-place.md): the runtime has gained what the ADR waited for
+- Status: Accepted. Amended by [1028](1028-the-corrections-of-adrs-1001-1019-1042-and-1044-are-recorded-here-and-not-in-place.md): the runtime has gained what the ADR waited for
 - Date: 2026-12-19
 
 ## Context

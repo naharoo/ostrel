@@ -1,6 +1,6 @@
 # 0922. What a client ends on a stream the node finished is teardown, and a scenario proves only what a refusing node lets it observe
 
-- Status: Accepted. Amended by [1045](1045-the-node-reads-what-the-connection-delivered-before-it-honours-a-reset-and-an-end-no-step-read-fails-the-run.md): what makes the rule observable, and the reset that arrives with the end
+- Status: Accepted. Amended by [1027](1027-the-node-reads-what-the-connection-delivered-before-it-honours-a-reset-and-an-end-no-step-read-fails-the-run.md): what makes the rule observable, and the reset that arrives with the end
 - Date: 2026-12-19
 
 ## Context

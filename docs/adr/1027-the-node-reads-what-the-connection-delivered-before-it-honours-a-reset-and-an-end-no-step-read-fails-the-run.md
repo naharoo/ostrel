@@ -1,4 +1,4 @@
-# 1045. The node reads what the connection delivered before it honours a reset, and an end no step read fails the run
+# 1027. The node reads what the connection delivered before it honours a reset, and an end no step read fails the run
 
 - Status: Accepted. Amends [0922](0922-what-a-client-ends-on-a-stream-the-node-finished-is-teardown-and-a-scenario-proves-only-what-a-refusing-node-lets-it-observe.md)
 - Date: 2026-12-20

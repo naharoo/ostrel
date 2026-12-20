@@ -1,4 +1,4 @@
-# 1046. The corrections of ADRs 1001, 1019, 1042 and 1044 are recorded here and not in place
+# 1028. The corrections of ADRs 1001, 1019, 1042 and 1044 are recorded here and not in place
 
 - Status: Accepted. Amends [1001](1001-the-typescript-sdk-counts-time-in-milliseconds-through-one-seam-and-a-manual-clock-counts-only-the-sleepers-that-are-asleep.md), [1019](1019-the-typescript-conformance-driver-answers-what-its-runtime-has-not-built-as-an-unknown-command-and-takes-the-safer-reading-where-the-vocabulary-is-open.md), [1042](1042-a-port-s-fixtures-are-found-at-a-path-the-matrix-knows-so-a-port-that-builds-them-and-leaves-its-row-in-the-register-fails.md), [1044](1044-the-fixtures-of-the-matrix-are-built-by-a-recipe-of-the-matrix-and-a-port-s-fixtures-are-a-program-of-their-own-beside-its-sdk.md)
 - Date: 2026-12-20

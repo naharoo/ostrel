@@ -1,6 +1,6 @@
 # 0954. A name the Java, TypeScript and Python emitters cannot write legally is refused, and never changed
 
-- Status: Accepted. Amended by [1047](1047-the-camel-case-clash-of-two-fields-is-refused-in-every-syntax-and-the-java-outer-class-is-renamed-by-a-nested-type-of-the-file-s-name.md): the camel-case clash is refused by the plugin, in every syntax
+- Status: Accepted. Amended by [1029](1029-the-camel-case-clash-of-two-fields-is-refused-in-every-syntax-and-the-java-outer-class-is-renamed-by-a-nested-type-of-the-file-s-name.md): the camel-case clash is refused by the plugin, in every syntax
 - Date: 2026-12-19
 
 ## Context

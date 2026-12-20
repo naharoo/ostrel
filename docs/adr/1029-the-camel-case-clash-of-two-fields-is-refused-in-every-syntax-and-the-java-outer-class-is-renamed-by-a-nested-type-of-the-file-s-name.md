@@ -1,4 +1,4 @@
-# 1047. The camel-case clash of two fields is refused in every syntax, and the Java outer class is renamed by a nested type of the file's name
+# 1029. The camel-case clash of two fields is refused in every syntax, and the Java outer class is renamed by a nested type of the file's name
 
 - Status: Accepted. Amends [0951](0951-a-java-stub-names-the-messages-by-the-classes-protoc-gives-them-and-lives-in-one-class-per-service-beside-the-class-that-carries-the-descriptor-set.md), [0954](0954-a-name-the-java-typescript-and-python-emitters-cannot-write-legally-is-refused-and-never-changed.md)
 - Date: 2026-12-20

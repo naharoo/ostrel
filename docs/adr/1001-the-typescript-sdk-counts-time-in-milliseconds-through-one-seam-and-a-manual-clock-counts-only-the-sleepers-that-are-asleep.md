@@ -1,6 +1,6 @@
 # 1001. The TypeScript SDK counts time in milliseconds through one seam, and a manual clock counts only the sleepers that are asleep
 
-- Status: Accepted. Amended by [1046](1046-the-corrections-of-adrs-1001-1019-1042-and-1044-are-recorded-here-and-not-in-place.md): the runtime reads wall time on every reading
+- Status: Accepted. Amended by [1028](1028-the-corrections-of-adrs-1001-1019-1042-and-1044-are-recorded-here-and-not-in-place.md): the runtime reads wall time on every reading
 - Date: 2026-12-19
 
 ## Context
