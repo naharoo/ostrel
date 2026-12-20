@@ -19,7 +19,7 @@ public final class SendException extends RuntimeException {
     INTERRUPTED
   }
 
-  private final Kind kind;
+  private final transient Kind kind;
 
   SendException(Kind kind, String message) {
     super(message, null, false, false);
