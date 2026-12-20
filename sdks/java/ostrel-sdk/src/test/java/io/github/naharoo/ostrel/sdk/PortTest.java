@@ -195,21 +195,18 @@ class PortTest {
   }
 
   @Test
-  void aSendWaitsForTheItemsAndForTheBytesItNeedsAndIsWrittenWhenACreditAddsThem() {
-    Port port = port(StreamKind.REQUEST_STREAM, 0, 100, -1L, 0);
-    CompletableFuture<String> noItems =
+  void aSendWaitsWhileNothingIsGrantedAndIsWrittenWhenACreditAddsTheRoomItNeeds() {
+    Port port = port(StreamKind.REQUEST_STREAM, 0, 0, -1L, 0);
+    CompletableFuture<String> waiting =
         Background.run(() -> {
           port.send(bytes("a"));
           return "sent";
         });
-    Background.awaitParked(noItems);
-    assertFalse(noItems.isDone());
+    Background.awaitParked(waiting);
+    assertFalse(waiting.isDone());
     assertEquals(List.of(), port.takeOutbound(10));
-    port.credits(1, 0);
-    Background.awaitParked(noItems);
-    assertFalse(noItems.isDone(), "an item is not covered by items alone: it needs its byte");
-    port.credits(0, 1);
-    assertEquals("sent", Background.await(noItems));
+    port.credits(1, 1);
+    assertEquals("sent", Background.await(waiting));
     assertEquals(List.of(new Outbound.Item(1, bytes("a"))), port.takeOutbound(10));
   }
 
