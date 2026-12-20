@@ -15,9 +15,10 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
+    "test:conformance": "vitest run --config conformance/vitest.config.ts",
     "coverage": "vitest run --coverage",
     "licenses": "node scripts/check-licenses.mjs",
-    "ready": "npm run format:check && npm run build && npm run lint && npm run coverage && npm run check:golden && npm run licenses",
+    "ready": "npm run format:check && npm run build && npm run lint && npm run coverage && npm run test:conformance && npm run check:golden && npm run licenses",
     "pretest": "npm run build",
     "precoverage": "npm run build",
     "check:golden": "node checks/run.mjs"

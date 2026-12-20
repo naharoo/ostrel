@@ -1,0 +1,10 @@
+READY-TS-EXIT 1
+> ostrel-sdks@0.1.0 format:check
+> ostrel-sdks@0.1.0 build
+> ostrel-sdks@0.1.0 lint
+> ostrel-sdks@0.1.0 build
+> ostrel-sdks@0.1.0 coverage
+> ostrel-sdks@0.1.0 test:conformance
+[31m   [31m×[31m the deliberate failure that proves the gate reaches these tests[39m[32m 5[2mms[22m[39m
+[41m[1m FAIL [22m[49m src/clock.test.ts[2m > [22mthe deliberate failure that proves the gate reaches these tests
+    [90m160|[39m it('the deliberate failure that proves the gate reaches these tests', …
