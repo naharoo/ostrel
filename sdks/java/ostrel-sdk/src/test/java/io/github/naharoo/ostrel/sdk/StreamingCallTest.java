@@ -533,11 +533,7 @@ class StreamingCallTest {
 
     script.push(Frames.ok("done"));
 
-    SendException refused =
-        assertInstanceOf(
-            SendException.class,
-            assertThrows(java.util.concurrent.CompletionException.class, () -> waiting.join())
-                .getCause());
+    SendException refused = assertThrows(SendException.class, () -> Background.await(waiting));
     assertEquals(SendException.Kind.CALL_ENDED, refused.kind());
   }
 
@@ -551,11 +547,7 @@ class StreamingCallTest {
 
     fixture.clock.advance(Duration.ofSeconds(90));
 
-    SendException refused =
-        assertInstanceOf(
-            SendException.class,
-            assertThrows(java.util.concurrent.CompletionException.class, () -> waiting.join())
-                .getCause());
+    SendException refused = assertThrows(SendException.class, () -> Background.await(waiting));
     assertEquals(SendException.Kind.CALL_ENDED, refused.kind());
     assertEquals(
         "the call ended before the credit for an item of 1 bytes arrived", refused.getMessage());
