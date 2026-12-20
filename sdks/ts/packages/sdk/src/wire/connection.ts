@@ -55,7 +55,6 @@ export class Connection {
   readonly #tap: FrameTap;
   readonly #goingAway = deferred();
   #isGoingAway = false;
-  #isClosed = false;
 
   private constructor(session: http2.ClientHttp2Session, tap: FrameTap) {
     this.#session = session;
@@ -63,9 +62,6 @@ export class Connection {
     session.on('goaway', () => {
       this.#isGoingAway = true;
       this.#goingAway.resolve();
-    });
-    session.on('close', () => {
-      this.#isClosed = true;
     });
     session.on('error', () => undefined);
   }
@@ -100,6 +96,13 @@ export class Connection {
       });
       target.signal?.addEventListener('abort', fail, { once: true });
     });
+    // A peer that hangs up without resetting anything is read by the socket and not by HTTP/2: the frame tap
+    // hands the session a duplex of its own, and a duplex that merely ends is not the end of a session to
+    // Node below 22.16, which is the floor the SDK supports. So the connection ends its session itself, which
+    // every version answers with the close its streams and its callers wait for.
+    socket.once('close', () => {
+      session.destroy();
+    });
     return new Connection(session, tap);
   }
 
@@ -108,9 +111,23 @@ export class Connection {
     return this.#tap;
   }
 
-  /** Whether a request can be made on the connection: it is neither closed nor being left by its peer. */
+  /**
+   * Whether a request can be made on the connection: it is neither closed nor being left by its peer. Whether it
+   * is closed is asked of the session itself rather than remembered from its `close` event, because the event is
+   * not delivered at all where the socket under it is the frame tap's wrapping duplex and the runtime is below
+   * Node 22.16 — the floor this sdk supports. The session knows either way, and a connection that asks it cannot
+   * be handed out as alive after the node has gone.
+   */
   get isUsable(): boolean {
-    return !this.#isClosed && !this.#isGoingAway;
+    return !this.#isGone && !this.#isGoingAway;
+  }
+
+  /**
+   * Whether the session is over, asked of it rather than remembered from its `close` event: a session the peer
+   * ended is closed before it is destroyed, and one this connection ended is destroyed.
+   */
+  get #isGone(): boolean {
+    return this.#session.closed || this.#session.destroyed;
   }
 
   /** Resolves once the peer sent a GOAWAY. */
@@ -120,11 +137,12 @@ export class Connection {
 
   /** Opens a stream for a request. Throws {@link ConnectionUnavailable} where the connection cannot take one. */
   request(path: string, headers: Readonly<Record<string, string>>): WireStream {
-    if (this.#isClosed) {
-      throw new ConnectionUnavailable('the connection is closed');
-    }
+    // A peer that sent a GOAWAY has closed the session as well, so what it said is read before the state it left.
     if (this.#isGoingAway) {
       throw new ConnectionUnavailable('the connection is going away');
+    }
+    if (this.#isGone) {
+      throw new ConnectionUnavailable('the connection is closed');
     }
     const abandoning = new AbortController();
     return new WireStream(
@@ -145,7 +163,6 @@ export class Connection {
 
   /** Ends the connection and every stream on it at once. */
   close(): void {
-    this.#isClosed = true;
     this.#session.destroy();
   }
 }
