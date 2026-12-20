@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Predicate;
 
 /**
  * The attempts a responder is running or still owes the node a result for: their handlers, the
@@ -386,5 +387,14 @@ final class Attempts {
         .filter(each -> each.phase == Phase.RUNNING && each.progress.isWaiting())
         .map(each -> each.lastProgressSent == null ? now : each.lastProgressSent.plus(PROGRESS_GAP))
         .min(Moment::compareTo);
+  }
+
+  /**
+   * The drain timeout passed for the attempts {@code owned} selects: every handler of theirs still
+   * running is stopped for good, its thread interrupted, and its attempt reported as failed.
+   */
+  @SuppressWarnings("DoNotCallSuggester")
+  void stopForDrain(Predicate<AttemptKey> owned) {
+    throw new UnsupportedOperationException("not built yet");
   }
 }
