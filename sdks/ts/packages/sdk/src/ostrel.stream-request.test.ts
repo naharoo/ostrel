@@ -514,4 +514,3 @@ describe('the cancel of a stream-request', () => {
     expect(await bounded('the cancel', stream.cancel('stop'))).toBeUndefined();
   });
 });
-

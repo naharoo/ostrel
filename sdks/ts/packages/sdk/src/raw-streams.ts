@@ -44,9 +44,7 @@ export interface RawStreamCall {
 export type RawEnd = Exclude<RawCompletion, { readonly kind: 'response' }>;
 
 /** The next thing a call that answers in items has: an item, or how it ended (nothing for a clean end). */
-export type RawItem =
-  | { readonly item: Uint8Array }
-  | { readonly ended: RawEnd | undefined };
+export type RawItem = { readonly item: Uint8Array } | { readonly ended: RawEnd | undefined };
 
 export interface RawBranch {
   readonly group: string;
@@ -108,7 +106,9 @@ function optionsOf(call: RawStreamCall): CallOptions {
 }
 
 function opOf<S extends OpShape>(
-  make: (spec: OpSpec<BytesValue, BytesValue, RawDeclared>) => Op<BytesValue, BytesValue, RawDeclared, S>,
+  make: (
+    spec: OpSpec<BytesValue, BytesValue, RawDeclared>,
+  ) => Op<BytesValue, BytesValue, RawDeclared, S>,
   call: RawStreamCall,
 ): Op<BytesValue, BytesValue, RawDeclared, S> {
   if (!isOpId(call.op)) {

@@ -138,11 +138,7 @@ export class Client {
     });
     let opened: Opened;
     try {
-      opened = await this.#gateway.attach(
-        header,
-        this.#following,
-        this.#gateway.bounds.attemptMs,
-      );
+      opened = await this.#gateway.attach(header, this.#following, this.#gateway.bounds.attemptMs);
     } catch (error) {
       return fail(must(error, isRpcFailed).onAttach());
     }

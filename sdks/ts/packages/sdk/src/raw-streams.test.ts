@@ -15,7 +15,11 @@ import {
   nextClientFrame,
 } from './testing/stream-frames.js';
 import { serving } from './testing/stream-world.js';
-import { AttachClientFrameSchema, Executed, OutcomeCode } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import {
+  AttachClientFrameSchema,
+  Executed,
+  OutcomeCode,
+} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 cleanAfterEach();
 
@@ -95,7 +99,13 @@ describe('a request-stream opened as raw bytes', () => {
     );
     const step = await bounded('the end', items.next());
     expect(step).toMatchObject({
-      ended: { kind: 'declared', type: 'acme.Busy', retryable: true, message: 'm', executed: 'yes' },
+      ended: {
+        kind: 'declared',
+        type: 'acme.Busy',
+        retryable: true,
+        message: 'm',
+        executed: 'yes',
+      },
     });
     expect('ended' in step && step.ended?.kind === 'declared' && text(step.ended.payload)).toBe(
       'later',
@@ -131,9 +141,7 @@ describe('a stream-request opened as raw bytes', () => {
     await bounded('the close', sender.close());
     const item = await bounded('the item', nextClientFrame(served.stream));
     expect(item.frame).toMatchObject({ case: 'item', value: { seq: 1n } });
-    expect(
-      item.frame.case === 'item' ? text(item.frame.value.payload) : 'not an item',
-    ).toBe('x1');
+    expect(item.frame.case === 'item' ? text(item.frame.value.payload) : 'not an item').toBe('x1');
     expect((await bounded('the half-close', nextClientFrame(served.stream))).frame).toMatchObject({
       case: 'halfClose',
       value: { seq: 2n },
@@ -223,12 +231,13 @@ describe('a broadcast started as raw bytes', () => {
 
   it('has no next branch once the branches are read, and no failure is hidden where the decision is a failure', async () => {
     const { served, broadcast } = await started();
-    served.stream.write(
-      serverEnded(OutcomeCode.RESPONDER_FAILED, 'no group answered'),
-    );
+    served.stream.write(serverEnded(OutcomeCode.RESPONDER_FAILED, 'no group answered'));
     expect(await bounded('the end', broadcast.next())).toBeUndefined();
     const collected = await bounded('the collect', broadcast.collect());
-    expect(collected.outcome).toMatchObject({ kind: 'failed', failure: { code: 'RESPONDER_FAILED' } });
+    expect(collected.outcome).toMatchObject({
+      kind: 'failed',
+      failure: { code: 'RESPONDER_FAILED' },
+    });
   });
 
   it('answers the failure of a broadcast that was never accepted', async () => {
@@ -251,7 +260,9 @@ describe('a broadcast attached to as raw bytes', () => {
     const w = await streamsWorld();
     const attaching = w.streams.attachBroadcast(CALL_ID, {});
     const attach = await bounded('the attach', w.peer.nextStream());
-    expect(attach.headers['ostrel-capabilities']).toBe('attach,broadcast,cancel_by_key,moved,progress');
+    expect(attach.headers['ostrel-capabilities']).toBe(
+      'attach,broadcast,cancel_by_key,moved,progress',
+    );
     expect(decodeOf(AttachClientFrameSchema, await attach.nextRequest()).frame).toMatchObject({
       case: 'header',
       value: { callId: CALL_ID },
@@ -288,7 +299,9 @@ describe('a broadcast attached to as raw bytes', () => {
 describe('the streams of a raw client', () => {
   it('are those of its own gateway', async () => {
     const rigged = await rig();
-    const opening = new RawClient(rigged.gateway).streams().requestStream({ op: OP, opening: true });
+    const opening = new RawClient(rigged.gateway)
+      .streams()
+      .requestStream({ op: OP, opening: true });
     await serving(rigged.peer, acceptedStreaming());
     expect(await bounded('the open', opening)).toMatchObject({ ok: true, callId: CALL_ID });
   });

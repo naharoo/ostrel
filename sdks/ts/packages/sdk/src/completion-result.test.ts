@@ -31,8 +31,7 @@ function specOf(decodeResponse?: OpSpec<BytesValue, BytesValue, never>['decodeRe
   return spec;
 }
 
-const response = (payload: Uint8Array) =>
-  ({ kind: 'response', payload, executed: 'yes' }) as const;
+const response = (payload: Uint8Array) => ({ kind: 'response', payload, executed: 'yes' }) as const;
 
 describe('the response of a call as its op reads it', () => {
   it('is decoded by the op decoder where the op names one, and the payload need not be a protobuf message', () => {
@@ -44,7 +43,10 @@ describe('the response of a call as its op reads it', () => {
   });
 
   it('is decoded as protobuf where the op names no decoder, and a payload that is none is unreadable', () => {
-    const wire = toBinary(BytesValueSchema, create(BytesValueSchema, { value: Uint8Array.of(1, 2) }));
+    const wire = toBinary(
+      BytesValueSchema,
+      create(BytesValueSchema, { value: Uint8Array.of(1, 2) }),
+    );
     expect(resultOf(specOf(), response(wire))).toEqual({
       ok: true,
       value: create(BytesValueSchema, { value: Uint8Array.of(1, 2) }),

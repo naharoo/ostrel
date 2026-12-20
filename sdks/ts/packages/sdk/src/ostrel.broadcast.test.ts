@@ -548,7 +548,10 @@ describe('a broadcast that is attached to', () => {
     expect(attach.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Attach');
     expect(attach.headers['ostrel-capabilities']).toBe(BROADCAST_CAPABILITIES);
     const header = decodeOf(AttachClientFrameSchema, await attach.nextRequest()).frame;
-    expect(header).toMatchObject({ case: 'header', value: { callId: CALL_ID, expectedOp: ANNOUNCE } });
+    expect(header).toMatchObject({
+      case: 'header',
+      value: { callId: CALL_ID, expectedOp: ANNOUNCE },
+    });
     attach.open();
     attach.write(accepted());
 
@@ -603,4 +606,3 @@ describe('a broadcast that is attached to', () => {
     expect(w.peer.streamsReceived).toBe(0);
   });
 });
-

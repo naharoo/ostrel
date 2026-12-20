@@ -263,4 +263,3 @@ describe('the sender of a channel that is given up', () => {
     expect(node.unreadMessages()).toBe(0);
   });
 });
-

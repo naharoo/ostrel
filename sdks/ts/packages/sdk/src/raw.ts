@@ -12,7 +12,6 @@ import { preparedRawCall, RawArgumentError, type RawCall } from './raw-call.js';
 import { RawStreams } from './raw-streams.js';
 import type { Settings } from './config.js';
 import type { OstrelFailure } from './result.js';
-import type { CallSnapshot } from './snapshot.js';
 import type { Gateway } from './wire/gateway.js';
 
 export { ReconnectBackoff } from './backoff.js';
@@ -69,7 +68,6 @@ export type RawAttachment =
   | { readonly ok: true; readonly running: true; readonly handle: RawCallHandle }
   | { readonly ok: true; readonly running: false; readonly completion: RawCompletion }
   | { readonly ok: false; readonly failure: OstrelFailure };
-
 
 /** A call the gateway accepted. */
 export class RawCallHandle {
