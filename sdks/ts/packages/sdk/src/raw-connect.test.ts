@@ -55,7 +55,12 @@ describe('the raw surface of the runtime', () => {
       [
         'RawArgumentError',
         'RawCallHandle',
+        'RawBroadcast',
         'RawClient',
+        'RawItems',
+        'RawResponse',
+        'RawSender',
+        'RawStreams',
         'ReconnectBackoff',
         'SDK_NAME',
         'SDK_VERSION',

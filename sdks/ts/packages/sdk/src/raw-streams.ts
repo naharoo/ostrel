@@ -122,7 +122,7 @@ function endOf(failure: CallFailure<RawDeclared>): RawEnd {
     ? {
         kind: 'declared',
         type: failure.error.type,
-        payload: failure.error.payload,
+        payload: new Uint8Array(failure.error.payload),
         retryable: failure.retryable,
         message: failure.message ?? '',
         executed: failure.executed,
@@ -131,7 +131,9 @@ function endOf(failure: CallFailure<RawDeclared>): RawEnd {
 }
 
 function completionOf(result: Result<BytesValue, RawDeclared>): RawCompletion {
-  return result.ok ? { kind: 'response', payload: result.value.value } : endOf(result.failure);
+  return result.ok
+    ? { kind: 'response', payload: new Uint8Array(result.value.value) }
+    : endOf(result.failure);
 }
 
 function isOstrelFailure(value: unknown): value is OstrelFailure {
@@ -194,7 +196,7 @@ export class RawItems {
   async next(): Promise<RawItem> {
     const step = await this.#iterator.next();
     if (!step.done) {
-      return { item: step.value.value };
+      return { item: new Uint8Array(step.value.value) };
     }
     const result = await this.#stream.result();
     return { ended: result.ok ? undefined : endOf(result.failure) };
@@ -258,7 +260,7 @@ function branchOf(branch: BranchResult<BytesValue, RawDeclared>): RawBranch {
   return {
     group: branch.responder,
     completion: branch.ok
-      ? { kind: 'response', payload: branch.value.value }
+      ? { kind: 'response', payload: new Uint8Array(branch.value.value) }
       : endOf(branch.failure),
   };
 }
