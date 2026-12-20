@@ -11,8 +11,8 @@ use ostrel_contract_fixtures::example_contract::{
     OrdersClient, OrdersCreateAttachment, OrdersCreateError, OrdersCreateHandle,
     OrdersMoveAttachment, pb,
 };
-use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted, AppError, AttachClientFrame, AttachHeader, CallHeader, CallState, CallStatus,
     CancelRequest, CancelResponse, Executed, Final, GetCallRequest, InvokeClientFrame,
     InvokeServerFrame, Outcome, OutcomeCode, Progress, SessionClientFrame, SessionServerFrame,

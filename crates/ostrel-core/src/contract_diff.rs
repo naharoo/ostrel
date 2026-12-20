@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{ContractPackage, OpId};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
 use ostrel_registry::breaking_changes::{BreakingChange, check_breaking_changes};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::structural_diff::{StructuralDiff, structural_diff};

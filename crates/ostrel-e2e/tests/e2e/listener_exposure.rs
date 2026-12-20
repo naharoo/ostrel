@@ -5,7 +5,7 @@ use ostrel_contract_fixtures::passport_contract::Passports;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::{RawClient, call_header};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Executed as WireExecuted, OutcomeCode as WireCode, RejectReason as WireReason,
     session_server_frame,
 };

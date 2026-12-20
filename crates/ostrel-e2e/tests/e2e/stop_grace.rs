@@ -10,7 +10,7 @@ use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, until};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode, attempt_state,
     session_server_frame,
 };
@@ -51,9 +51,9 @@ async fn cancelled_attempt(
     (
         ostrel_e2e::cluster::Cluster,
         crate::session::Session,
-        ostrel_proto::ostrel::gateway::v1::AttemptRef,
+        ostrel_gateway_proto::ostrel::gateway::v1::AttemptRef,
         ostrel_sdk::CallHandle,
-        ostrel_proto::identifiers::CallId,
+        ostrel_gateway_proto::identifiers::CallId,
     ),
     Box<dyn Error>,
 > {

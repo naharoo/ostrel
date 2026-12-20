@@ -3,7 +3,7 @@
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::UNKNOWN_CALL;
 use ostrel_core::cancellation::{CancelResult, KeyCancelRefused};
-use ostrel_proto::ostrel::gateway::v1::{CallStatus, KeySelector};
+use ostrel_gateway_proto::ostrel::gateway::v1::{CallStatus, KeySelector};
 use tonic::Status;
 
 use crate::gateway::GatewayService;

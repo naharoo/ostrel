@@ -6,8 +6,8 @@ use ostrel_core::responders::{
     AttemptState, BackendError, RegisterError, RegisterRefused, Resumed,
 };
 use ostrel_core::sdk_support::SdkSupport;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Hello, RegisterFailed, Registered, RejectReason, Resume, SdkStatus,
     session_client_frame::Frame as Client, session_server_frame::Frame as Server,
 };

@@ -5,8 +5,10 @@ use axum::body::Body;
 use axum::http::header::{CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
-use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED, METHOD_NOT_ALLOWED};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::detail_code::{
+    ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED, METHOD_NOT_ALLOWED,
+};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 use serde_json::json;
 
 /// The header that says the op the call ran is deprecated.
@@ -131,7 +133,7 @@ pub(crate) fn problem(outcome: &Outcome, extras: &ProblemExtras) -> Response {
 /// and window are the policy, and none of it is available until the retry the answer names.
 fn set_rate_limit_headers(
     headers: &mut HeaderMap,
-    limit: &ostrel_proto::ostrel::gateway::v1::QuotaLimit,
+    limit: &ostrel_gateway_proto::ostrel::gateway::v1::QuotaLimit,
     reset_seconds: u64,
 ) {
     let name = limit.quota.replace('\\', "\\\\").replace('"', "\\\"");

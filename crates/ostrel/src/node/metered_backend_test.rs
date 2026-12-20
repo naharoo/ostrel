@@ -14,10 +14,10 @@ use ostrel_core::metrics::BuildInfo;
 use ostrel_core::spans::{
     EndedSpans, FinishedSpan, PendingEnds, SpanDetail, SpanEvent, SpanEventKind, SpanKind, SpanSink,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
-use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, ExchangePattern, Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
-use ostrel_proto::ostrel::{Delivery, Dispatch};
 use prost::Message;
 
 use super::*;
@@ -240,7 +240,7 @@ fn new_call_of(admitted_at: Ts, pattern: ExchangePattern, dispatch: Dispatch) ->
             forward: b"the forward".to_vec(),
             metadata: b"the metadata".to_vec(),
             caller_node: "caller-node".to_owned(),
-            trace: Some(ostrel_proto::ostrel::gateway::v1::TraceContext {
+            trace: Some(ostrel_gateway_proto::ostrel::gateway::v1::TraceContext {
                 traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
                 ..Default::default()
             }),

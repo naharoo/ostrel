@@ -15,8 +15,8 @@ use opentelemetry::trace::{
     SpanContext, SpanId, SpanKind, Status, TraceContextExt, TraceFlags, TraceId, TraceState, Tracer,
 };
 use opentelemetry::{Context, KeyValue, global};
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
 
 use crate::client::Attachment;
 use crate::outcome::{Completion, Failure};

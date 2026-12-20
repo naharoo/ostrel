@@ -3,7 +3,7 @@
 
 use ostrel_core::attachments::Finished;
 use ostrel_core::call_revision::{CallTelling, TellingRefused};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, BranchResult, CallState, CallStatus, Outcome, OutcomeCode, Progress, RejectReason,
 };
 use prost_types::Timestamp;

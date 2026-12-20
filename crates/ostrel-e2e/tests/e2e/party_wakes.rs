@@ -15,7 +15,7 @@ use ostrel_e2e::raw_client::RawStream;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CancelRequest, Executed as WireExecuted, Final, InvokeClientFrame, InvokeServerFrame,
     OutcomeCode as WireCode, cancel_request,
 };

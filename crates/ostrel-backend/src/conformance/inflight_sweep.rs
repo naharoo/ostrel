@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::dedup::{SCOPE, TERMS, WINDOW, admitted, create, idempotent, in_flight, keyed_with};
 use super::samples::later;

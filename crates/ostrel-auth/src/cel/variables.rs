@@ -1,6 +1,6 @@
 use std::time::SystemTime;
 
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 use prost_reflect::DynamicMessage;
 
 use super::environment::VariableSet;

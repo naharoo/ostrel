@@ -11,7 +11,7 @@ use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use ostrel_auth::control::ControlRole;
 use ostrel_core::inspection::{Clearance, Inspected, InspectionRefused, PayloadPart};
-use ostrel_proto::identifiers::{CallId, GroupName};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName};
 
 use super::query::{Query, QueryError};
 use super::response::{self, ProblemResponse};

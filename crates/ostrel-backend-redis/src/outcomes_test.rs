@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use ostrel_backend::types::AppErrorBlob;
-use ostrel_proto::ostrel::gateway::v1::{AppError, RejectReason};
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, RejectReason};
 use prost::Message as _;
 
 use super::*;

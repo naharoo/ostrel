@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use tokio::sync::{Notify, watch};
 
 use crate::responder::ctx::Cancelled;

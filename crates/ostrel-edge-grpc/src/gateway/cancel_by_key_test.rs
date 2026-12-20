@@ -4,8 +4,8 @@ use ostrel_core::admission::idempotency_key::{IdempotencyKey, KeyError};
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::attachments::{CallLookup, CallState, CancelAnswer, InProgress, Standing};
 use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, CallStatus, CancelRequest, KeySelector, Outcome, OutcomeCode,
     cancel_request,
 };

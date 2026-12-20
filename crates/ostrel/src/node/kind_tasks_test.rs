@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_values::{NodeId, Ts};
 use tokio::sync::Notify;
 
 use ostrel_core::metrics::{BuildInfo, Metrics};

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use ostrel_backend::types::{QuotaTermsError, RateTerms};
-use ostrel_proto::ostrel::{Quota, quota};
+use ostrel_gateway_proto::ostrel::{Quota, quota};
 
 use super::violation::instead;
 use super::{ResolvedOp, SemanticRule, SemanticViolation};

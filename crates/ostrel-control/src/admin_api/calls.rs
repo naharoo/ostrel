@@ -8,8 +8,10 @@ use axum::Json;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::call_listing::{CallFilter, CallState, CallSummary, Cursor, Page, StateFilter};
-use ostrel_proto::identifiers::OpId;
-use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    AppError, Executed, Outcome, OutcomeCode, RejectReason,
+};
 use serde::Serialize;
 
 use super::AdminApiState;

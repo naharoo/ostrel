@@ -1,5 +1,5 @@
 use ostrel_auth::cel::{AttributeValue, Attributes};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttributeValue as WireValue, StringList, attribute_value::Kind,
 };
 

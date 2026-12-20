@@ -6,7 +6,9 @@ use ostrel_contract_fixtures::example_contract::Orders;
 use ostrel_e2e::session_fence::Surviving;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    Executed as WireExecuted, OutcomeCode as WireCode,
+};
 use ostrel_sdk::Completion;
 
 use crate::support::{

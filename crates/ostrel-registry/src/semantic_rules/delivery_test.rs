@@ -1,6 +1,6 @@
 use ostrel_config::ConfigDuration;
 
-use ostrel_proto::ostrel::Delivery;
+use ostrel_gateway_proto::ostrel::Delivery;
 
 use super::*;
 use crate::op_policy::{IdempotencyKeySource, SourceLayer, Sourced, builtin_policy};

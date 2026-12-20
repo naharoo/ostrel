@@ -46,7 +46,7 @@ use bytes::Bytes;
 use ostrel_backend::types::{PutRevision, RevisionWrite};
 use ostrel_backend::{Backend, BackendError, Clock, system_time};
 use ostrel_config::OwnershipRule;
-use ostrel_proto::identifiers::{ContractPackage, OpId};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
 
 pub use deletion::{ContractDeleted, DeleteError, delete_contract};
 pub use expressions::{CelError, CelErrors};

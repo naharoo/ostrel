@@ -11,7 +11,8 @@ use futures_util::stream::{self, Peekable};
 use futures_util::{FutureExt, StreamExt};
 use ostrel_backend::Clock;
 use ostrel_backend::types::{Channel, Event, EventStream, GroupInfo, Transition};
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_values::Ts;
 
 use super::{Dispatched, Dispatcher};
 use crate::call_log::CallLogContext;

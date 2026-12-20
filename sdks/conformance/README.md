@@ -53,14 +53,14 @@ introduced, a pattern that does not compile or a step in the wrong place fails t
 | `command: {cmd, as?, wait?, with?, result?, error?}` | Tells the driver to run `cmd`. With `wait` (the default) it waits for the answer and matches `result` (or `error`, the error the driver reports). Without, `as` names it for a later `completes`. |
 | `completes: {command, result?, error?}` | Waits for a command that was started with `wait: false`. |
 | `accept: {rpc, as, connection?, headers?, request?}` | Waits for the next rpc of that kind the client opened and names it. `rpc` is `Invoke`, `Attach`, `Cancel`, `GetCall`, `Session` or `Token`. `headers` are matched with the pseudo-headers (`:path`, `:method`, `:authority`); `connection` is the number of the connection (1, 2, …, in the order they were made); `request` is the one message of a unary rpc, or `{form: …}`, `{json: …}` or `{raw: …}` for a token request. |
-| `expect: {from, frame}` or `{from, end}` | The next thing the client sent on a stream: a frame matched against the pattern, or its end: `half_close`, `reset` or `reset:CODE`. |
+| `expect: {from, frame}` or `{from, end}` | The next frame the client sent on a stream, matched against the pattern, or how it ended its half: `half_close`, `reset` or `reset:CODE`. An end is waited for by kind, so a step that asks for a reset is not answered by a half-close that came first; a client that half-closed and then reset fails the step with `the client half-closed, then reset (CODE)`, in every run and whichever order the two frames arrived in. A step that asks for an end fails if the client sent a frame no step read. |
 | `send: {to, frame}` | A frame the node writes on a streaming rpc. |
 | `reply: {to, message}` or `{to, http_status, body}` | The one answer of a unary rpc, or of a token request. |
 | `finish: {stream, status?, message?}` | Ends a stream with a gRPC status (`OK` by default). |
 | `reset: {stream, code}` | `RST_STREAM` with an HTTP/2 error code by name. |
 | `go_away: {connection, graceful?, code?}` | `GOAWAY`: graceful by default; with `code` it is abrupt with that code. |
 | `hangup: {connection}` | Drops the connection without a word. |
-| `connections: accept \| refuse \| refuse_once \| closed` | Whether the node takes the connections it is offered: `refuse` takes each TCP connection and drops it, `refuse_once` does that to the next one only, `closed` stops listening for good (the operating system refuses). No shipped scenario uses `refuse_once`: whether a client that was dropped mid-handshake counts its request as never written is the client's own call and races the drop, so a scenario on it would fail a correct port some runs (see "What the reference does not show"). |
+| `connections: accept \| refuse \| closed` | Whether the node takes the connections it is offered: `refuse` takes each TCP connection and drops it, `closed` stops listening for good (the operating system refuses). |
 | `counted: {connections?, refused?, exchanges?}` | Patterns matched against the counts the node has at that moment. |
 | `until: {connections?, refused?, exchanges?}` | Waits until the node has counted at least that many. |
 | `expect_none: {after, rpc \| stream}` | An absence: no rpc of that kind is waiting unaccepted, or nothing is unread on that stream. |

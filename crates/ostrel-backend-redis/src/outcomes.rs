@@ -5,7 +5,7 @@
 use bytes::Bytes;
 use ostrel_backend::types::{AppErrorBlobError, AttemptResult};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode};
 use redis::Value;
 
 use crate::reply::Fields;

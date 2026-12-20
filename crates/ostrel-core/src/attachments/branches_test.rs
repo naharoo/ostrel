@@ -9,8 +9,10 @@ use ostrel_backend::types::AttemptProgress;
 use ostrel_backend::types::{AttemptResult, CallState, Next};
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode, Progress};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    BranchResult, Executed, Outcome, OutcomeCode, Progress,
+};
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use super::*;
@@ -840,7 +842,7 @@ async fn report_of_branch(fleet: &BroadcastFixture, group: &str, progress: Optio
         .progress(&[AttemptProgress {
             attempt_ref: fleet.attempt(group, 1),
             session_id: BroadcastFixture::session(group),
-            node_id: ostrel_proto::identifiers::NodeId::generate(),
+            node_id: ostrel_values::NodeId::generate(),
             lease_ttl: Duration::from_secs(60),
             progress: progress.map(reported),
         }])

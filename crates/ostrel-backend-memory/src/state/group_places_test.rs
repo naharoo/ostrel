@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
 
 use super::*;
 

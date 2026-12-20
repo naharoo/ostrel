@@ -19,7 +19,8 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{Branch, CallId, GroupName, NodeId, OpId, OpIdError, Ts};
+use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName, OpId, OpIdError};
+use ostrel_values::{NodeId, Ts};
 
 pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchable};
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError, LocalityWeight};

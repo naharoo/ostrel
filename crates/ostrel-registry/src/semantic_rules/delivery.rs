@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::Delivery;
+use ostrel_gateway_proto::ostrel::Delivery;
 
 use super::{ResolvedOp, SemanticRule, SemanticViolation};
 use crate::op_policy::{PolicyField, SourceLayer};

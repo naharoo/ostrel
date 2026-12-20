@@ -1,7 +1,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{NodeId, RegId};
+use ostrel_gateway_proto::identifiers::RegId;
+use ostrel_values::NodeId;
 
 use super::events::next_event;
 use super::samples::{

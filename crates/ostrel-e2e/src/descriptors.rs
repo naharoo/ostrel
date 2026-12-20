@@ -5,9 +5,9 @@
 
 use std::sync::LazyLock;
 
-use ostrel_proto::canonical_descriptor_set::{CanonicalizeError, canonicalize};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::{FILE_DESCRIPTOR_SET, OpOptions};
+use ostrel_gateway_proto::canonical_descriptor_set::{CanonicalizeError, canonicalize};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::{FILE_DESCRIPTOR_SET, OpOptions};
 use prost::Message as _;
 use prost_reflect::prost::DecodeError;
 use prost_reflect::{

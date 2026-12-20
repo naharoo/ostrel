@@ -10,7 +10,7 @@ use ostrel_auth::client::{
     ClientSecret, KeygenError, SigningKeyStatus, TokenSigningAlgorithm, generate_signing_key,
     hash_client_secret,
 };
-use ostrel_proto::ostrel::Jitter;
+use ostrel_gateway_proto::ostrel::Jitter;
 use serde_json::{Value, json};
 
 use crate::node_config::{CLIENT_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, Timing};

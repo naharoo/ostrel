@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use ostrel_proto::ostrel::gateway::v1::attribute_value::Kind;
-use ostrel_proto::ostrel::gateway::v1::{AttributeValue as Wire, StringList};
+use ostrel_gateway_proto::ostrel::gateway::v1::attribute_value::Kind;
+use ostrel_gateway_proto::ostrel::gateway::v1::{AttributeValue as Wire, StringList};
 
 use super::*;
 

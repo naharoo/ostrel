@@ -10,8 +10,8 @@ use std::time::Duration;
 use ostrel_contract_fixtures::example_contract::{
     CONTENT_HASH, DESCRIPTOR_SET, NoticesClient, OrdersClient, PACKAGE, pb,
 };
-use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted, AttachClientFrame, CallStatus, CancelRequest, CancelResponse, Executed, Final,
     GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome, OutcomeCode, SessionClientFrame,
     SessionServerFrame, invoke_client_frame, invoke_server_frame,

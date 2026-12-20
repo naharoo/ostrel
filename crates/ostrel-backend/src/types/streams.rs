@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 /// One stream channel of a streaming call.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

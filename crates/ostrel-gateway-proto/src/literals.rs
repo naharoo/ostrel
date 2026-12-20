@@ -76,12 +76,12 @@ impl<'text> ContentHashLiteral<'text> {
 /// An `OpId` for a literal text; a text that is no op id fails the build.
 ///
 /// ```
-/// let op = ostrel_proto::op_id!("acme.orders.v1.Orders/Create");
+/// let op = ostrel_gateway_proto::op_id!("acme.orders.v1.Orders/Create");
 /// assert_eq!(op.method(), "Create");
 /// ```
 ///
 /// ```compile_fail
-/// let _ = ostrel_proto::op_id!("acme.orders.Orders/Create");
+/// let _ = ostrel_gateway_proto::op_id!("acme.orders.Orders/Create");
 /// ```
 #[macro_export]
 macro_rules! op_id {
@@ -101,12 +101,12 @@ macro_rules! op_id {
 /// A `ContentHash` for a literal text; a text that is no content hash fails the build.
 ///
 /// ```
-/// let hash = ostrel_proto::content_hash!("sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+/// let hash = ostrel_gateway_proto::content_hash!("sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 /// assert!(hash.as_str().starts_with("sha256:e3b0"));
 /// ```
 ///
 /// ```compile_fail
-/// let _ = ostrel_proto::content_hash!("sha256:E3B0");
+/// let _ = ostrel_gateway_proto::content_hash!("sha256:E3B0");
 /// ```
 #[macro_export]
 macro_rules! content_hash {

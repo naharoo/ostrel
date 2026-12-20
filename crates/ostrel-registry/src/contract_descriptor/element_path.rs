@@ -1,6 +1,6 @@
 use std::fmt;
 
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use prost_reflect::{
     EnumDescriptor, EnumValueDescriptor, FieldDescriptor, MessageDescriptor, MethodDescriptor,
     OneofDescriptor, ServiceDescriptor,

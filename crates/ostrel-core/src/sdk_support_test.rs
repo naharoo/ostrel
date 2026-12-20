@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
 
 use super::*;
 use crate::admission::rejection::AdmissionError;

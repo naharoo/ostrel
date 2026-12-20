@@ -1,6 +1,7 @@
-use ostrel_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId,
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId,
 };
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::types::{CallState, Seq, StreamDirection, StreamRef};

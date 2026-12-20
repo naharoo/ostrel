@@ -10,4 +10,5 @@ python3 -m venv .venv
 .venv/bin/ruff check
 .venv/bin/mypy
 .venv/bin/pytest --cov --cov-report=term-missing --cov-report=xml
+scripts/check-licenses-test.sh
 PATH="$PWD/.venv/bin:$PATH" scripts/check-licenses.sh

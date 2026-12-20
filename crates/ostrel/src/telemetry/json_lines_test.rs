@@ -226,23 +226,23 @@ fn a_boolean_and_an_integer_attribute_of_a_user_are_written_as_they_are() {
 const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01";
 
 fn attempt_context(
-    call_id: ostrel_proto::identifiers::CallId,
+    call_id: ostrel_gateway_proto::identifiers::CallId,
 ) -> ostrel_core::call_log::CallLogContext {
-    let invocation = ostrel_proto::ostrel::gateway::v1::TraceContext {
+    let invocation = ostrel_gateway_proto::ostrel::gateway::v1::TraceContext {
         traceparent: TRACEPARENT.to_owned(),
         ..Default::default()
     };
     ostrel_core::call_log::CallLogContext::of(call_id)
         .op(&"acme.orders.v1.Orders/Create".parse().expect("an op id"))
         .client("orders-app", "acme")
-        .attempt(ostrel_proto::identifiers::AttemptNumber::FIRST)
+        .attempt(ostrel_gateway_proto::identifiers::AttemptNumber::FIRST)
         .attempt_trace(&invocation)
 }
 
 #[test]
 fn a_payload_line_is_written_with_its_json_text_unredacted_under_the_context_of_its_call() {
     let lines = lines_of(|| {
-        let context = attempt_context(ostrel_proto::identifiers::CallId::generate());
+        let context = attempt_context(ostrel_gateway_proto::identifiers::CallId::generate());
         context.span().in_scope(|| {
             let json = r#"{"sku":"A-1"}"#;
             tracing::debug!(%json, bytes = 13_usize, "the response payload of a call");
@@ -264,10 +264,10 @@ fn a_payload_line_is_written_with_its_json_text_unredacted_under_the_context_of_
 #[test]
 fn a_line_under_the_context_of_an_edge_and_the_context_of_its_attempt_carries_both_and_the_innermost_wins()
  {
-    let attempt_call = ostrel_proto::identifiers::CallId::generate();
+    let attempt_call = ostrel_gateway_proto::identifiers::CallId::generate();
     let lines = lines_of(|| {
         let edge = ostrel_core::call_log::CallLogContext::of(
-            ostrel_proto::identifiers::CallId::generate(),
+            ostrel_gateway_proto::identifiers::CallId::generate(),
         )
         .client("orders-app", "acme");
         edge.span().in_scope(|| {

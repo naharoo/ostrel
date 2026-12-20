@@ -14,8 +14,8 @@ use std::sync::Arc;
 use ostrel_core::open_count::Open;
 use ostrel_core::responders::{RegisterRefused, Registered, SessionRegistrations};
 use ostrel_core::sdk_support::SdkSupport;
-use ostrel_proto::identifiers::AttemptRef;
-use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 use tonic::Status;
 
 use self::frames::DRAIN_ACK;

@@ -4,8 +4,8 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use ostrel_backend::types::{GroupInfo, GroupLimits, InstancePreference};
-use ostrel_proto::identifiers::{GroupName, GroupNameError};
-use ostrel_proto::ostrel::group_selection::Mode;
+use ostrel_gateway_proto::identifiers::{GroupName, GroupNameError};
+use ostrel_gateway_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 /// How the group of a unicast call is chosen.

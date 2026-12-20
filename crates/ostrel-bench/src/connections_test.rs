@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use ostrel_config::CapsConfig;
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 
 use crate::connections::{
     BATCH, Bound, FactsError, HELD_CALL_TIMEOUT, Held, Lost, OpenFiles, StreamRead, Tally, Verdict,

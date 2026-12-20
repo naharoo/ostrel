@@ -1,7 +1,7 @@
 use super::*;
 use crate::test_support::{parse_section, parse_with, section_error};
 use crate::{ByteSize, CelExpression, ConfigDuration, Location, OpGlob};
-use ostrel_proto::identifiers::GroupName;
+use ostrel_gateway_proto::identifiers::GroupName;
 
 fn glob(pattern: &str) -> OpGlob {
     pattern.parse().expect("test op glob is valid")

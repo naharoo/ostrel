@@ -2,8 +2,9 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     ExpiryKind, Next, NextError, Resolve, ResolveReason, ResolveTarget, Transition,
 };
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_values::Ts;
 
 use super::State;
 use super::expiry::call_entry;

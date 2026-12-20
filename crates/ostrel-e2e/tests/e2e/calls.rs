@@ -10,7 +10,7 @@ use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::raw_client::call_header;
 use ostrel_e2e::wait::{GRACE, bounded, read_within};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Detach, Executed as WireExecuted, InvokeClientFrame, OutcomeCode as WireCode,
     invoke_client_frame,
 };

@@ -1,5 +1,5 @@
 use ostrel_backend::types::ForwardedToken;
-use ostrel_proto::identifiers::GroupName;
+use ostrel_gateway_proto::identifiers::GroupName;
 
 use super::*;
 
@@ -109,7 +109,7 @@ fn text_that_does_not_parse_is_unexpected() {
 
     assert_unexpected(
         &error,
-        "ostrel_proto::identifiers::group::GroupName",
+        "ostrel_gateway_proto::identifiers::group::GroupName",
         "bulk-string(<5 bytes>)",
     );
 }
@@ -225,7 +225,7 @@ fn an_attempt_number_is_positive() {
 
     assert_eq!(
         reply.attempt_number().unwrap(),
-        ostrel_proto::identifiers::AttemptNumber::try_from(3).unwrap()
+        ostrel_gateway_proto::identifiers::AttemptNumber::try_from(3).unwrap()
     );
     let error = reply.attempt_number().unwrap_err();
     assert_unexpected(&error, "an attempt number", "int(0)");

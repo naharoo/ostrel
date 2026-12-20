@@ -2,7 +2,7 @@
 
 use axum::http::{HeaderMap, header};
 use ostrel_core::admission::PayloadForm;
-use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED};
+use ostrel_gateway_proto::detail_code::{ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED};
 
 /// What the caller will take back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

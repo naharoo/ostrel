@@ -12,7 +12,9 @@ use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::registration_credits::renewed;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    Executed as WireExecuted, OutcomeCode as WireCode,
+};
 
 use crate::support::{
     HEARTBEAT_THAT_RENEWS, Test, accepted, cluster_serving_contracts, cluster_with, create_call,

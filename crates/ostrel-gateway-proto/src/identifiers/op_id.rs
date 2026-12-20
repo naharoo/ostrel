@@ -14,6 +14,7 @@ pub const MAX_OP_NAMES_BYTES: usize = 2048;
 pub struct ContractPackage(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ContractPackageError {
     #[error("contract package is empty")]
     Empty,
@@ -80,6 +81,7 @@ pub struct OpId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum OpIdError {
     #[error("OpId is empty")]
     Empty,

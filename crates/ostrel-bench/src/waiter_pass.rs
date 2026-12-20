@@ -1,7 +1,7 @@
 //! The pass a node makes over the calls that wait for a Responder, measured in process on Redis with the
 //! dispatch of `ostrel-core`: the waiters of a full node against the lease the pass renews.
 
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,10 +14,11 @@ use ostrel_core::dispatch::{
     Waiters,
 };
 use ostrel_core::node_clock::NodeClock;
-use ostrel_proto::identifiers::{NodeId, OpId};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::group_selection::Mode;
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
+use ostrel_values::NodeId;
 use tokio::task::JoinSet;
 
 use crate::costs::{CALL_LIFETIME, SETUP_CONCURRENCY, backend_on, call_of, finish_one, parsed};

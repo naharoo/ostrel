@@ -8,8 +8,8 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::Progress;
+use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
+use ostrel_values::Ts;
 
 use super::Reported;
 

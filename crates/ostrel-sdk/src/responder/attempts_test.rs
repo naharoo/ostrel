@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use ostrel_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::identifiers::AttemptRef;
 use tokio::sync::Notify;
 use tokio::time::{advance, sleep};
 
@@ -1694,7 +1694,7 @@ async fn the_end_of_a_stream_counts_as_the_node_asking_for_the_stop_so_a_held_ca
 async fn a_handler_runs_in_the_trace_the_invocation_names() {
     use opentelemetry::Context;
     use opentelemetry::trace::TraceContextExt as _;
-    use ostrel_proto::ostrel::gateway::v1::TraceContext;
+    use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
 
     let mut attempts = Attempts::new(Time::runtime());
     let seeing_its_trace = handler(CREATE, |_ctx, _payload| async move {
@@ -1729,7 +1729,7 @@ async fn what_a_handler_does_before_its_future_is_returned_is_in_its_trace_and_i
  {
     use opentelemetry::Context;
     use opentelemetry::trace::TraceContextExt as _;
-    use ostrel_proto::ostrel::gateway::v1::TraceContext;
+    use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
 
     let exporter = crate::test_support::recording();
     let mut attempts = Attempts::new(Time::runtime());

@@ -39,9 +39,50 @@ pub enum NodeError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Incoming {
     Message(Bytes),
-    HalfClose,
-    Reset(Option<Reason>),
     Violation(String),
+}
+
+/// How the client ended its half of a stream. The end is one fact and not two, because a client that
+/// half-closes and then resets does both, and whether the node reads them in one chunk or two is the
+/// kernel's business: a verdict that followed the inbox would follow the segmentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientEnd {
+    HalfClose,
+    Reset {
+        reason: Option<Reason>,
+        after_half_close: bool,
+    },
+}
+
+/// The end a reader of an exchange waits for. A half-close is an end and so is a reset, so a wait for
+/// whichever comes would be answered by the half-close of a client that goes on to reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndSought {
+    HalfClose,
+    Reset,
+}
+
+/// The reason a reset carried, which the peer does not always give.
+type ResetReason = Option<Reason>;
+
+/// What the reader has seen of the end of the client's half.
+#[derive(Default)]
+struct EndState {
+    half_closed: bool,
+    reset: Option<ResetReason>,
+}
+
+impl EndState {
+    fn read(&self) -> Option<ClientEnd> {
+        match (self.reset, self.half_closed) {
+            (Some(reason), after_half_close) => Some(ClientEnd::Reset {
+                reason,
+                after_half_close,
+            }),
+            (None, true) => Some(ClientEnd::HalfClose),
+            (None, false) => None,
+        }
+    }
 }
 
 /// A gRPC status the node ends an exchange with.
@@ -127,6 +168,7 @@ pub struct Exchange {
     connection: u64,
     headers: BTreeMap<String, String>,
     inbox: Mutex<VecDeque<Incoming>>,
+    ended: Mutex<EndState>,
     arrived: Notify,
     outbound: Mutex<Outbound>,
     outbound_changed: Notify,
@@ -153,6 +195,7 @@ impl Exchange {
             connection,
             headers,
             inbox: Mutex::new(VecDeque::new()),
+            ended: Mutex::new(EndState::default()),
             arrived: Notify::new(),
             outbound: Mutex::new(outbound),
             outbound_changed: Notify::new(),
@@ -181,27 +224,56 @@ impl Exchange {
     /// What the client sent that nobody read yet. Once the node ended the stream, an end the client wrote is its
     /// teardown whether it arrived before or after the node's last frame, so it is not unread.
     pub fn unread(&self) -> Vec<Incoming> {
-        let finished = *locked(&self.finished);
-        locked(&self.inbox)
-            .iter()
-            .filter(|incoming| {
-                !(finished && matches!(incoming, Incoming::Reset(_) | Incoming::HalfClose))
-            })
-            .cloned()
-            .collect()
+        locked(&self.inbox).iter().cloned().collect()
+    }
+
+    /// How the client ended its half, if the reader has seen an end.
+    pub fn client_end(&self) -> Option<ClientEnd> {
+        locked(&self.ended).read()
+    }
+
+    /// Waits for `sought` and answers with the end as it stands then. A wait for a half-close is answered by
+    /// a reset that came without one, because no half-close can follow a reset.
+    pub async fn until_ended(&self, sought: EndSought) -> ClientEnd {
+        loop {
+            let arrived = self.arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if let Some(end) = self.client_end()
+                && (matches!(end, ClientEnd::Reset { .. }) || sought == EndSought::HalfClose)
+            {
+                return end;
+            }
+            arrived.await;
+        }
     }
 
     fn push(&self, incoming: Incoming) {
-        let is_an_end = matches!(incoming, Incoming::Reset(_) | Incoming::HalfClose);
-        if is_an_end && (self.closing.load(Ordering::SeqCst) || self.severed.load(Ordering::SeqCst))
-        {
-            return;
-        }
-        if is_an_end && *locked(&self.finished) {
-            return;
-        }
         locked(&self.inbox).push_back(incoming);
         self.arrived.notify_waiters();
+    }
+
+    /// Whether an end the reader saw is still the scenario's to read. An end that arrives once the node has
+    /// finished the stream, or while the connection is closing or severed, is teardown and not the client's
+    /// doing.
+    fn takes_an_end(&self) -> bool {
+        !(self.closing.load(Ordering::SeqCst)
+            || self.severed.load(Ordering::SeqCst)
+            || *locked(&self.finished))
+    }
+
+    fn record_half_close(&self) {
+        if self.takes_an_end() {
+            locked(&self.ended).half_closed = true;
+            self.arrived.notify_waiters();
+        }
+    }
+
+    fn record_reset(&self, reason: ResetReason) {
+        if self.takes_an_end() {
+            locked(&self.ended).reset = Some(reason);
+            self.arrived.notify_waiters();
+        }
     }
 
     /// The next thing the client sent, waiting for it.
@@ -602,11 +674,6 @@ async fn accepting_gateway(shared: Arc<Shared>, listener: TcpListener) {
                 state.counters.refused += 1;
                 None
             }
-            ConnectionMode::RefuseOnce => {
-                state.counters.refused += 1;
-                state.mode = ConnectionMode::Accept;
-                None
-            }
             ConnectionMode::Accept => {
                 state.next_connection += 1;
                 let id = state.next_connection;
@@ -736,7 +803,7 @@ async fn reading_request(
         tokio::select! {
             biased;
             reset = poll_fn(|cx| exchange.poll_reset(cx)), if watching_reset => if let Ok(reason) = reset {
-                exchange.push(Incoming::Reset(Some(reason)));
+                exchange.record_reset(Some(reason));
                 return;
             } else {
                 watching_reset = false;
@@ -758,7 +825,7 @@ async fn reading_request(
                     }
                 }
                 Some(Err(error)) => {
-                    exchange.push(Incoming::Reset(error.reason()));
+                    exchange.record_reset(error.reason());
                     return;
                 }
                 None => {
@@ -770,7 +837,7 @@ async fn reading_request(
                         return;
                     }
                     if exchange.rpc.is_streaming() {
-                        exchange.push(Incoming::HalfClose);
+                        exchange.record_half_close();
                     }
                     if !watching_reset {
                         return;

@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::{self as proto, collect, group_selection};
+use ostrel_gateway_proto::ostrel::{self as proto, collect, group_selection};
 use serde::Deserialize;
 
 use crate::Location;

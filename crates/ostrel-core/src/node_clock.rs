@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ostrel_backend::{Backend, BackendError, Clock};
 pub use ostrel_backend::{instant_after, system_time, wait_on};
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use tokio::time::Instant;
 
 /// Whether this build of the crate has `test-clock` on, which a shipped binary never has.

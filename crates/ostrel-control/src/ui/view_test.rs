@@ -123,7 +123,7 @@ fn a_state_or_an_outcome_the_ui_does_not_know_is_neutral_not_a_colour_of_a_known
 
 #[test]
 fn every_outcome_code_of_the_wire_has_a_tone_of_its_own_kind() {
-    use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+    use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
     for number in 1..=16 {
         let code = OutcomeCode::try_from(number).unwrap();
         assert_ne!(outcome_tone(code.as_str_name()), "oc-unknown", "{code:?}");

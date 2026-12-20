@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use ostrel_config::{AuthzDefaults, ByteSize, CelExpression, ConfigDuration};
-use ostrel_proto::ostrel::collect::Policy as CollectPolicy;
-use ostrel_proto::ostrel::group_selection::Mode as GroupSelectionMode;
-use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, JsonUnknownFields};
+use ostrel_gateway_proto::ostrel::collect::Policy as CollectPolicy;
+use ostrel_gateway_proto::ostrel::group_selection::Mode as GroupSelectionMode;
+use ostrel_gateway_proto::ostrel::{Delivery, Dispatch, Jitter, JsonUnknownFields};
 
 use super::*;
 use crate::op_policy::PolicyField;

@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::Seq;
-use ostrel_proto::identifiers::{ContractPackage, GroupName};
+use ostrel_gateway_proto::identifiers::{ContractPackage, GroupName};
 use prost_reflect::prost::DecodeError;
 use prost_reflect::{DescriptorPool, DynamicMessage};
 
@@ -69,7 +69,7 @@ fn path(text: &str) -> ElementPath {
 }
 
 fn undecodable() -> DecodeError {
-    let ostrel = DescriptorPool::decode(ostrel_proto::ostrel::FILE_DESCRIPTOR_SET).unwrap();
+    let ostrel = DescriptorPool::decode(ostrel_gateway_proto::ostrel::FILE_DESCRIPTOR_SET).unwrap();
     DynamicMessage::decode(
         ostrel.get_message_by_name("ostrel.OpOptions").unwrap(),
         b"abc".as_slice(),

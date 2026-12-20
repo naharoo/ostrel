@@ -17,8 +17,8 @@ use ostrel_core::call_revision::{CallTelling, RevisionUnread};
 use ostrel_core::call_use_cases::CallUseCases;
 use ostrel_core::drain::DrainSignal;
 use ostrel_core::waits::Wait;
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, CallState, CallStatus, Final, Outcome, OutcomeCode,
 };
 use prost::Message as _;

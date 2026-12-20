@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::{AuditAction, AuditLog};
-use ostrel_proto::identifiers::RegId;
+use ostrel_gateway_proto::identifiers::RegId;
 use serde::Serialize;
 
 use super::audit::Actor;

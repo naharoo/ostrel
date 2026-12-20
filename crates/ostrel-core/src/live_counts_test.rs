@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ostrel_backend::types::{ClusterCounts, QueueGroup};
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend};

@@ -4,10 +4,11 @@
 use std::sync::Arc;
 
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{ContractPackage, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedRevision};
 use ostrel_registry::render::render_package;
+use ostrel_values::Ts;
 
 pub use ostrel_backend::types::{RevisionMeta, RevisionNumber};
 

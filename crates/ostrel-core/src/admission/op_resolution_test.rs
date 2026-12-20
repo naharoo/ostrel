@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use ostrel_config::ConfigDuration;
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use super::*;

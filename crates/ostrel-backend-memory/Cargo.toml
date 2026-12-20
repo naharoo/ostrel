@@ -11,6 +11,8 @@ async-trait = { workspace = true }
 bytes = { workspace = true }
 futures-core = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+ostrel-values = { path = "../ostrel-values" }
 ostrel-proto = { path = "../ostrel-proto" }
 thiserror = { workspace = true }
 

@@ -11,7 +11,7 @@ use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::config_options::RetrySpec;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::Jitter;
+use ostrel_gateway_proto::ostrel::Jitter;
 use ostrel_sdk::{Attachment, Call, CallTimeout, Client, Completion};
 use prost::Message as _;
 use tokio::sync::Semaphore;

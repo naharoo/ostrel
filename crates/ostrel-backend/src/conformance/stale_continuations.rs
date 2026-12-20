@@ -4,8 +4,8 @@
 use super::samples::redelivery_until;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::faulty_backend::FaultyBackend;
 use super::retrying::{
@@ -105,7 +105,7 @@ impl Continuation {
         self,
         backend: &B,
         attempt: &AttemptRef,
-        deadline: ostrel_proto::identifiers::Ts,
+        deadline: ostrel_values::Ts,
     ) -> Result<bool, ConformanceError> {
         let at = later(conformance_start(), BACKOFF);
         match self {

@@ -1,5 +1,5 @@
-use ostrel_proto::canonical_descriptor_set::ContentHash;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use super::*;
 use crate::responder::test_support::{

@@ -1,5 +1,5 @@
 use ostrel_backend::types::{CallState, StatusPolicy, UnicastStatus};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::*;
 use crate::error::RedisBackendError;

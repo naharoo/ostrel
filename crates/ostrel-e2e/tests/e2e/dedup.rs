@@ -12,8 +12,8 @@ use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_e2e::raw_client::call_header;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted, CallState as WireState, CallStatus, Executed as WireExecuted, GetCallRequest,
     InvokeClientFrame, Outcome, OutcomeCode as WireCode, invoke_client_frame,
 };
@@ -839,7 +839,7 @@ async fn duplicates_sent_at_the_same_moment_from_two_nodes_run_once_and_share_on
     Ok(())
 }
 
-fn shorter_timeout_and_wait(options: &mut ostrel_proto::ostrel::OpOptions) {
+fn shorter_timeout_and_wait(options: &mut ostrel_gateway_proto::ostrel::OpOptions) {
     options.timeout = Some("10s".to_owned());
     options.wait_for_responder = Some("7s".to_owned());
 }

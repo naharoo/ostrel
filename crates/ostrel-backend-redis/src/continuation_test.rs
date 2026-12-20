@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_gateway_proto::ostrel::gateway::v1::Outcome;
 
 use super::*;
 
