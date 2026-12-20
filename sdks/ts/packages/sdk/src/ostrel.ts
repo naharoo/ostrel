@@ -29,9 +29,8 @@ import type {
   ServerStream,
 } from './streams.js';
 import type { Gateway } from './wire/gateway.js';
-import { RESPONDER_CAPABILITIES } from './responder/frames.js';
-import { Serve } from './responder/serve.js';
-import { openSession } from './wire/session-stream.js';
+import type { Serve } from './responder/serve.js';
+import { serveThrough } from './responder/serve-through.js';
 
 /**
  * `Yes` where `throwOnError` is the literal `true`, `No` where it is the literal `false` or absent, and either where it
@@ -153,18 +152,7 @@ export class Ostrel {
    * and not yet running: set its group and capacity, then `run` it or `runUntil` a signal.
    */
   serve(handlers: Handlers): Serve {
-    const link = this.#gateway.sessionLink;
-    const capabilities = RESPONDER_CAPABILITIES.join(',');
-    return new Serve(
-      {
-        time: this.#gateway.time,
-        bounds: this.#gateway.bounds,
-        backoff: this.#gateway.backoff,
-        tokens: link.tokens,
-        open: (hello, boundMs) => openSession(link, hello, capabilities, boundMs),
-      },
-      handlers,
-    );
+    return serveThrough(this.#gateway, handlers);
   }
 
   /** Submits the call and answers how it ended. */

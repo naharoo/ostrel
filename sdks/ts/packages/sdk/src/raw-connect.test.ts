@@ -67,6 +67,8 @@ describe('the raw surface of the runtime', () => {
         'Time',
         'Wait',
         'connectRaw',
+        'rawHandlers',
+        'traceReport',
         'waits',
       ].sort(),
     );

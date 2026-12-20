@@ -32,7 +32,7 @@ const bytesOf = (frame: SessionServerFrame): Uint8Array =>
   toBinary(SessionServerFrameSchema, frame);
 
 describe('the handlers a driver makes from raw servings', () => {
-  it('serve the ops of the servings, in the order of Rust, each with the shape and the run it was given', async () => {
+  it('serve the ops of the servings, in the order of Rust, each with the shape and the run it was given', () => {
     const set = handlerSetOf(
       rawHandlers(HASH, DESCRIPTORS, [
         servingOf(QUOTE),
