@@ -1,12 +1,9 @@
 package io.github.naharoo.ostrel.sdk;
 
+import io.github.naharoo.ostrel.sdk.BaggageText.Member;
 import io.github.naharoo.ostrel.sdk.wire.TraceContext;
-import java.io.ByteArrayOutputStream;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.SortedMap;
 import java.util.TreeMap;
@@ -18,22 +15,33 @@ import java.util.TreeMap;
 public final class HandlerTrace {
   private static final String NONE_ID = "0".repeat(32);
   private static final String NO_SPAN = "0".repeat(16);
-  private static final String TOKEN_MARKS = "!#$%&'*+-.^_`|~";
 
-  private final Optional<String> traceId;
+  /** The span of the caller a valid {@code traceparent} names, and the trace state it came with. */
+  record Remote(String traceId, String spanId, int flags, String tracestate) {}
+
+  private final Optional<Remote> remote;
+  private final String baggageHeader;
+  private final List<Member> members;
   private final SortedMap<String, String> baggage;
 
-  private HandlerTrace(Optional<String> traceId, SortedMap<String, String> baggage) {
-    this.traceId = traceId;
-    this.baggage = Collections.unmodifiableSortedMap(baggage);
+  private HandlerTrace(Optional<Remote> remote, String baggageHeader, List<Member> members) {
+    this.remote = remote;
+    this.baggageHeader = baggageHeader;
+    this.members = List.copyOf(members);
+    SortedMap<String, String> byKey = new TreeMap<>();
+    members.forEach(member -> byKey.put(member.key(), member.value()));
+    this.baggage = Collections.unmodifiableSortedMap(byKey);
   }
 
   static HandlerTrace none() {
-    return new HandlerTrace(Optional.empty(), new TreeMap<>());
+    return new HandlerTrace(Optional.empty(), "", List.of());
   }
 
   static HandlerTrace of(TraceContext wire) {
-    return new HandlerTrace(traceIdOf(wire.getTraceparent()), decodeBaggage(wire.getBaggage()));
+    return new HandlerTrace(
+        remoteOf(wire.getTraceparent(), wire.getTracestate()),
+        wire.getBaggage(),
+        BaggageText.decode(wire.getBaggage()));
   }
 
   /**
@@ -42,7 +50,7 @@ public final class HandlerTrace {
    * @return the id, or empty when the invocation carried no valid {@code traceparent}
    */
   public Optional<String> traceId() {
-    return traceId;
+    return remote.map(Remote::traceId);
   }
 
   /**
@@ -54,7 +62,22 @@ public final class HandlerTrace {
     return baggage;
   }
 
-  private static Optional<String> traceIdOf(String traceparent) {
+  /** The span of the caller, if the invocation named a valid one. */
+  Optional<Remote> remote() {
+    return remote;
+  }
+
+  /** The baggage header as the invocation carried it, which a call made inside may forward. */
+  String baggageHeader() {
+    return baggageHeader;
+  }
+
+  /** The members of the baggage that could be read, in the order they came in. */
+  List<Member> members() {
+    return members;
+  }
+
+  private static Optional<Remote> remoteOf(String traceparent, String tracestate) {
     String[] fields = traceparent.split("-", -1);
     if (fields.length != 4 || !fields[0].equals("00")) {
       return Optional.empty();
@@ -64,74 +87,16 @@ public final class HandlerTrace {
     if (!wellFormed || fields[1].equals(NONE_ID) || fields[2].equals(NO_SPAN)) {
       return Optional.empty();
     }
-    return Optional.of(fields[1]);
+    return Optional.of(
+        new Remote(
+            fields[1],
+            fields[2],
+            Integer.parseInt(fields[3], 16),
+            Tracestate.normalized(tracestate)));
   }
 
   private static boolean lowerHex(String text, int length) {
     return text.length() == length
         && text.chars().allMatch(c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
-  }
-
-  private static SortedMap<String, String> decodeBaggage(String header) {
-    SortedMap<String, String> members = new TreeMap<>();
-    if (header.isEmpty()) {
-      return members;
-    }
-    for (String member : header.split(",", -1)) {
-      int semicolon = member.indexOf(';');
-      String pair = semicolon < 0 ? member : member.substring(0, semicolon);
-      int equals = pair.indexOf('=');
-      if (equals < 0) {
-        continue;
-      }
-      String key = pair.substring(0, equals).strip();
-      Optional<String> value = percentDecoded(pair.substring(equals + 1).strip());
-      if (isToken(key) && value.isPresent()) {
-        members.put(key, value.get());
-      }
-    }
-    return members;
-  }
-
-  private static boolean isToken(String text) {
-    return !text.isEmpty()
-        && text.chars()
-            .allMatch(c ->
-                (c >= '0' && c <= '9')
-                    || (c >= 'a' && c <= 'z')
-                    || (c >= 'A' && c <= 'Z')
-                    || TOKEN_MARKS.indexOf(c) >= 0);
-  }
-
-  private static Optional<String> percentDecoded(String text) {
-    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-    byte[] input = text.getBytes(StandardCharsets.UTF_8);
-    for (int at = 0; at < input.length; at++) {
-      if (input[at] == '%') {
-        if (at + 2 >= input.length) {
-          return Optional.empty();
-        }
-        int high = Character.digit(input[at + 1], 16);
-        int low = Character.digit(input[at + 2], 16);
-        if (high < 0 || low < 0) {
-          return Optional.empty();
-        }
-        bytes.write(high * 16 + low);
-        at += 2;
-      } else {
-        bytes.write(input[at]);
-      }
-    }
-    try {
-      return Optional.of(
-          StandardCharsets.UTF_8
-              .newDecoder()
-              .onMalformedInput(CodingErrorAction.REPORT)
-              .onUnmappableCharacter(CodingErrorAction.REPORT)
-              .decode(ByteBuffer.wrap(bytes.toByteArray()))
-              .toString());
-    } catch (CharacterCodingException notText) {
-      return Optional.empty();
-    }
   }
 }

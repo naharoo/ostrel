@@ -6,6 +6,7 @@ import io.github.naharoo.ostrel.sdk.wire.CallHeader;
 import io.github.naharoo.ostrel.sdk.wire.CancelRequest;
 import io.github.naharoo.ostrel.sdk.wire.GetCallRequest;
 import io.github.naharoo.ostrel.sdk.wire.KeySelector;
+import io.github.naharoo.ostrel.sdk.wire.TraceContext;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -57,12 +58,15 @@ final class Calls {
 
   private final Gateway gateway;
 
+  private final Propagation propagation;
+
   Calls(Gateway gateway) {
-    this.gateway = gateway;
+    this(gateway, Propagation.global());
   }
 
   Calls(Gateway gateway, Propagation propagation) {
     this.gateway = gateway;
+    this.propagation = propagation;
   }
 
   Gateway gateway() {
@@ -85,11 +89,28 @@ final class Calls {
               new Interruption.InvalidRequest(
                   "the idempotency key of `" + call.op() + "` is empty")));
     }
+    Propagation.CallSpan span = propagation.begin(call.op());
+    CallRequest sent = call.traced(span.trace());
+    Started started;
     try {
-      return call.isKeyed() ? startKeyed(call, following) : submit(call, following);
+      started = sent.isKeyed() ? startKeyed(sent, following) : submit(sent, following);
     } catch (StartFailed failed) {
-      return finished(failed.failure);
+      started = finished(failed.failure);
+    } catch (RuntimeException | Error unexpected) {
+      span.end();
+      throw unexpected;
     }
+    return switch (started) {
+      case Started.Running running -> {
+        span.accepted(running.running().call().callId());
+        running.running().traced(sent.trace(), span);
+        yield started;
+      }
+      case Started.Finished finished -> {
+        span.finish(finished.completion());
+        yield started;
+      }
+    };
   }
 
   /**
@@ -99,22 +120,31 @@ final class Calls {
    * stream that gave no accepted call is closed.
    */
   Either<StreamingCall.Opened, Failure> openStreaming(CallRequest call) {
-    CallHeader header = call.header();
+    Propagation.CallSpan span = propagation.begin(call.op());
+    CallHeader header = call.traced(span.trace()).header();
     OptionalLong firstItem =
         header.hasPayload() ? OptionalLong.of(header.getPayload().size()) : OptionalLong.empty();
     Conversation conversation;
     try {
       conversation = gateway.invokeStreaming(header);
     } catch (RpcFailed failed) {
-      return Either.right(Failure.interrupted(failed.beforeAccepted()));
+      Failure failure = Failure.interrupted(failed.beforeAccepted());
+      span.finish(new Completion.Failed(failure));
+      return Either.right(failure);
+    } catch (RuntimeException | Error unexpected) {
+      span.end();
+      throw unexpected;
     }
     CallStream stream = new CallStream(conversation, gateway.time());
     StreamRead first = stream.readStreaming();
     if (first instanceof StreamRead.Accepted accepted) {
-      return Either.left(new StreamingCall.Opened(this, stream, accepted.call(), firstItem));
+      span.accepted(accepted.call().callId());
+      return Either.left(new StreamingCall.Opened(this, stream, accepted.call(), firstItem, span));
     }
     conversation.close();
-    return Either.right(failureBefore(first));
+    Failure failure = failureBefore(first);
+    span.finish(new Completion.Failed(failure));
+    return Either.right(failure);
   }
 
   private static Failure failureBefore(StreamRead read) {
@@ -156,6 +186,8 @@ final class Calls {
             com.google.protobuf.Duration.newBuilder()
                 .setSeconds(limit.getSeconds())
                 .setNanos(limit.getNano())));
+    Optional<TraceContext> trace = propagation.current();
+    trace.ifPresent(header::setTrace);
     try {
       Conversation stream;
       try {
@@ -163,7 +195,12 @@ final class Calls {
       } catch (RpcFailed failed) {
         throw StartFailed.of(failed.onAttach());
       }
-      return joined(new CallStream(stream, gateway.time()), Optional.of(callId), following);
+      Started started =
+          joined(new CallStream(stream, gateway.time()), Optional.of(callId), following);
+      if (started instanceof Started.Running running) {
+        running.running().traced(trace, Propagation.CallSpan.none());
+      }
+      return started;
     } catch (StartFailed failed) {
       return finished(failed.failure);
     }

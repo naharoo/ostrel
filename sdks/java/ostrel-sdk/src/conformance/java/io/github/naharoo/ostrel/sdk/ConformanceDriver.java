@@ -1,5 +1,8 @@
 package io.github.naharoo.ostrel.sdk;
 
+import io.github.naharoo.ostrel.sdk.wire.TraceContext;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -118,7 +121,36 @@ public final class ConformanceDriver {
     return new Refused(problem(kind, message));
   }
 
+  /** Runs the command in the trace context it names, as an application that is traced would. */
+  @SuppressWarnings("try")
   private Object run(String name, Map<String, Object> command)
+      throws Refused, InterruptedException {
+    try (Scope inTrace = callerContext(command).makeCurrent()) {
+      return dispatch(name, command);
+    }
+  }
+
+  private Context callerContext(Map<String, Object> command) throws Refused {
+    if (!command.containsKey("trace")) {
+      return Context.root();
+    }
+    if (!(command.get("trace") instanceof Map<?, ?> trace)) {
+      throw refused("argument", "`trace` is an object");
+    }
+    TraceContext.Builder wire = TraceContext.newBuilder();
+    if (trace.get("traceparent") instanceof String traceparent) {
+      wire.setTraceparent(traceparent);
+    }
+    if (trace.get("tracestate") instanceof String tracestate) {
+      wire.setTracestate(tracestate);
+    }
+    if (trace.get("baggage") instanceof String baggage) {
+      wire.setBaggage(baggage);
+    }
+    return Propagation.global().received(HandlerTrace.of(wire.build()));
+  }
+
+  private Object dispatch(String name, Map<String, Object> command)
       throws Refused, InterruptedException {
     return switch (name) {
       case "connect" -> connect(command);

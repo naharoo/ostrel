@@ -47,6 +47,17 @@ class BaggageTextTest {
   }
 
   @Test
+  void whiteSpaceIsWhatUnicodeSaysItIsAsTheRustSdkTrimsIt() {
+    assertEquals(List.of(member("k", "v", "p q")), BaggageText.decode(" k = v　; p q "));
+    assertEquals(
+        List.of(), BaggageText.decode("\u001fk=v"), "a unit separator is no white space to Rust");
+    assertEquals(
+        List.of(member("k", "\u001fv", "")),
+        BaggageText.decode("k=%1Fv"),
+        "an encoded one is a value like any other");
+  }
+
+  @Test
   void theValueIsEverythingAfterTheFirstEqualsSign() {
     assertEquals(List.of(member("a", "b=c", "")), BaggageText.decode("a=b=c"));
   }

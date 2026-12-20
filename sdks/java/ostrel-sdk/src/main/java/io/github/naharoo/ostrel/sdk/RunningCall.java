@@ -3,6 +3,7 @@ package io.github.naharoo.ostrel.sdk;
 import io.github.naharoo.ostrel.sdk.wire.AttachHeader;
 import io.github.naharoo.ostrel.sdk.wire.BranchResult;
 import io.github.naharoo.ostrel.sdk.wire.CancelRequest;
+import io.github.naharoo.ostrel.sdk.wire.TraceContext;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -45,6 +46,8 @@ final class RunningCall {
   private int failures;
   private int streams = 1;
   private ProgressReport lastReported;
+  private Optional<TraceContext> trace = Optional.empty();
+  private Propagation.CallSpan span = Propagation.CallSpan.none();
 
   /** A call accepted on {@code stream}, which has carried its {@code Accepted} already. */
   RunningCall(Gateway gateway, AcceptedCall call, CallStream stream, Following following) {
@@ -53,6 +56,17 @@ final class RunningCall {
     this.following = following;
     this.open = stream;
     this.accepted = true;
+  }
+
+  /**
+   * Says the trace context every re-attach of this call carries, which is what the call or the
+   * attach that began it sent and not the context the application is in by then, and the span that
+   * ends when the call is over or left.
+   */
+  RunningCall traced(Optional<TraceContext> trace, Propagation.CallSpan span) {
+    this.trace = trace;
+    this.span = span;
+    return this;
   }
 
   AcceptedCall call() {
@@ -82,6 +96,7 @@ final class RunningCall {
       open.conversation().close();
       open = null;
     }
+    span.end();
   }
 
   /**
@@ -112,6 +127,7 @@ final class RunningCall {
       if (open != null) {
         Optional<Step> step = follow(observe);
         if (step.isPresent()) {
+          recorded(step.get());
           return step.get();
         }
         open.conversation().close();
@@ -126,9 +142,20 @@ final class RunningCall {
         }
         case Next.Again again -> {}
         case Next.Over over -> {
-          return new Step.Over(over.completion());
+          Step ended = new Step.Over(over.completion());
+          recorded(ended);
+          return ended;
         }
       }
+    }
+  }
+
+  /** Ends the span of the call with how the call was decided, when this step decides it. */
+  private void recorded(Step step) {
+    switch (step) {
+      case Step.Branch branch -> {}
+      case Step.Decided decided -> span.finish(decided.outcome());
+      case Step.Over over -> span.finish(over.completion());
     }
   }
 
@@ -138,6 +165,7 @@ final class RunningCall {
       open.detach();
       open = null;
     }
+    span.end();
   }
 
   /**
@@ -225,11 +253,12 @@ final class RunningCall {
     if (left.isEmpty()) {
       return deadlinePassed();
     }
-    AttachHeader header =
+    AttachHeader.Builder reattach =
         AttachHeader.newBuilder()
             .setCallId(call.callId().value())
-            .setTimeout(Durations.toProto(left.get()))
-            .build();
+            .setTimeout(Durations.toProto(left.get()));
+    trace.ifPresent(reattach::setTrace);
+    AttachHeader header = reattach.build();
     Either<Conversation, RpcFailed> attempt;
     try {
       attempt =

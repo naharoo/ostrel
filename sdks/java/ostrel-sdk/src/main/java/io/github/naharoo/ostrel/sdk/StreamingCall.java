@@ -57,8 +57,18 @@ final class StreamingCall {
    * @param stream the stream the call was accepted on
    * @param call the accepted call
    * @param firstItemLength the length of the first item the header carried, if it carried one
+   * @param span the span of the call, which ends when the call does
    */
-  record Opened(Calls calls, CallStream stream, AcceptedCall call, OptionalLong firstItemLength) {}
+  record Opened(
+      Calls calls,
+      CallStream stream,
+      AcceptedCall call,
+      OptionalLong firstItemLength,
+      Propagation.CallSpan span) {
+    Opened(Calls calls, CallStream stream, AcceptedCall call, OptionalLong firstItemLength) {
+      this(calls, stream, call, firstItemLength, Propagation.CallSpan.none());
+    }
+  }
 
   /**
    * What the node granted the caller to send, items and bytes, since the call was accepted, used or
@@ -91,6 +101,7 @@ final class StreamingCall {
   private final Calls calls;
   private final Conversation conversation;
   private final AcceptedCall call;
+  private final Propagation.CallSpan span;
   private final Pattern pattern;
   private final long windowBytes;
   private final ReentrantLock lock = new ReentrantLock();
@@ -108,6 +119,7 @@ final class StreamingCall {
     this.calls = opened.calls();
     this.conversation = opened.stream().conversation();
     this.call = opened.call();
+    this.span = opened.span();
     this.pattern = pattern;
     this.windowBytes = call.upCreditBytes();
     this.credit = StreamCredit.of(call.upCredits(), call.upCreditBytes());
@@ -346,6 +358,7 @@ final class StreamingCall {
 
   /** Records that the call ended, wakes what waits on it, and hands the end to its reader. */
   private void finish(Completion ending) {
+    span.finish(ending);
     lock.lock();
     try {
       ended = true;

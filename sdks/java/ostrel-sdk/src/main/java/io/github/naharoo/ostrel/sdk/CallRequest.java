@@ -2,6 +2,7 @@ package io.github.naharoo.ostrel.sdk;
 
 import com.google.protobuf.ByteString;
 import io.github.naharoo.ostrel.sdk.wire.CallHeader;
+import io.github.naharoo.ostrel.sdk.wire.TraceContext;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +26,7 @@ final class CallRequest {
   private String idempotencyKey;
   private boolean keyedByRequest;
   private boolean deduplicatingOnItsHeaderKey;
+  private TraceContext trace;
 
   private CallRequest(
       String op, byte[] payload, String clientRequestId, Map<String, String> metadata) {
@@ -129,6 +131,27 @@ final class CallRequest {
 
   /** This call with another timeout, which every other field of it keeps. */
   CallRequest withTimeout(Duration timeout) {
+    CallRequest copy = copy();
+    copy.timeout = timeout;
+    return copy;
+  }
+
+  /**
+   * This call carrying {@code trace} in its header, which every submission of it then sends, and
+   * every other field of it kept.
+   */
+  CallRequest traced(Optional<TraceContext> trace) {
+    CallRequest copy = copy();
+    copy.trace = trace.orElse(null);
+    return copy;
+  }
+
+  /** The trace context the header of this call carries, if it carries one. */
+  Optional<TraceContext> trace() {
+    return Optional.ofNullable(trace);
+  }
+
+  private CallRequest copy() {
     CallRequest copy = new CallRequest(op, payload, clientRequestId, new TreeMap<>(metadata));
     copy.requestType = requestType;
     copy.descriptorHash = descriptorHash;
@@ -138,6 +161,7 @@ final class CallRequest {
     copy.idempotencyKey = idempotencyKey;
     copy.keyedByRequest = keyedByRequest;
     copy.deduplicatingOnItsHeaderKey = deduplicatingOnItsHeaderKey;
+    copy.trace = trace;
     return copy;
   }
 
@@ -177,6 +201,9 @@ final class CallRequest {
     }
     if (timeout != null) {
       header.setTimeout(Durations.toProto(timeout));
+    }
+    if (trace != null) {
+      header.setTrace(trace);
     }
     return header.build();
   }

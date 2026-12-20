@@ -3,6 +3,10 @@ package io.github.naharoo.ostrel.sdk;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -106,6 +110,8 @@ public final class HandlerEntry {
   interface Runner {
     Handled run(Ctx ctx, ByteString request, ItemSource incoming, ItemSink outgoing);
   }
+
+  private static final Propagation PROPAGATION = Propagation.global();
 
   private final OpId op;
   private final Op.Pattern pattern;
@@ -328,8 +334,24 @@ public final class HandlerEntry {
    * Runs the handler for one attempt. What it throws other than a {@link HandlerException} is a
    * panic, which the caller of this reports.
    */
+  @SuppressWarnings("try")
   Handled run(Ctx ctx, ByteString request, ItemSource incoming, ItemSink outgoing) {
-    return runner.run(ctx, request, incoming, outgoing);
+    Context handling = PROPAGATION.handling(op.toString(), ctx.callId(), ctx.trace());
+    Span span = Span.fromContext(handling);
+    boolean answered = false;
+    try (Scope inSpan = handling.makeCurrent()) {
+      Handled handled = runner.run(ctx, request, incoming, outgoing);
+      answered = true;
+      if (!(handled instanceof Handled.Response)) {
+        span.setStatus(StatusCode.ERROR, "the handler did not answer with a response");
+      }
+      return handled;
+    } finally {
+      if (!answered) {
+        span.setStatus(StatusCode.ERROR, "the handler did not finish");
+      }
+      span.end();
+    }
   }
 
   private interface Body {

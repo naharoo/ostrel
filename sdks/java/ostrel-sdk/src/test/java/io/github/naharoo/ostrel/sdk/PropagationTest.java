@@ -285,7 +285,15 @@ class PropagationTest {
 
     SpanData data = recorded.finished().get(0);
     assertEquals("0000000000000000", data.getParentSpanId());
-    assertEquals("00-" + data.getTraceId() + "-" + data.getSpanId() + "-01", sent.getTraceparent());
+    assertEquals(
+        "00-"
+            + data.getTraceId()
+            + "-"
+            + data.getSpanId()
+            + "-"
+            + data.getSpanContext().getTraceFlags().asHex(),
+        sent.getTraceparent(),
+        "the flags are the span's own, whatever bits the tracer sets in them");
   }
 
   @Test
@@ -423,7 +431,9 @@ class PropagationTest {
   void aHandlerIsInTheSpanOfItsCallerAndInItsBaggageWithTheMembersPropertiesKept() {
     Context handling =
         noTracer.handling(
-            OP, CALL, HandlerTrace.of(invocationOf("vendor=1", "user=ana%20maria;p=1,tier=gold")));
+            OP,
+            Frames.CALL,
+            HandlerTrace.of(invocationOf("vendor=1", "user=ana%20maria;p=1,tier=gold")));
 
     Span span = Span.fromContext(handling);
     assertEquals(TRACE, span.getSpanContext().getTraceId());
@@ -439,7 +449,8 @@ class PropagationTest {
     Recorded recorded = new Recorded();
 
     Context handling =
-        recorded.propagation.handling(OP, CALL, HandlerTrace.of(invocationOf("vendor=1", "")));
+        recorded.propagation.handling(
+            OP, Frames.CALL, HandlerTrace.of(invocationOf("vendor=1", "")));
     Span.fromContext(handling).end();
 
     SpanData data = recorded.finished().get(0);
@@ -457,7 +468,7 @@ class PropagationTest {
     Recorded recorded = new Recorded();
     for (HandlerTrace trace :
         List.of(HandlerTrace.none(), HandlerTrace.of(wire("not-a-traceparent", "", "")))) {
-      Span.fromContext(recorded.propagation.handling(OP, CALL, trace)).end();
+      Span.fromContext(recorded.propagation.handling(OP, Frames.CALL, trace)).end();
     }
 
     assertEquals(2, recorded.finished().size());
@@ -471,7 +482,9 @@ class PropagationTest {
     Recorded recorded = new Recorded();
 
     Context handling =
-        within(inRemoteSpan(1), () -> recorded.propagation.handling(OP, CALL, HandlerTrace.none()));
+        within(
+            inRemoteSpan(1),
+            () -> recorded.propagation.handling(OP, Frames.CALL, HandlerTrace.none()));
     Span.fromContext(handling).end();
 
     assertEquals("0000000000000000", recorded.finished().get(0).getParentSpanId());
@@ -480,7 +493,7 @@ class PropagationTest {
   @Test
   void withNoSdkAHandlerStillSeesTheContextOfItsCallerAndItsSpanIsTheCallers() {
     Context handling =
-        noTracer.handling(OP, CALL, HandlerTrace.of(invocationOf("vendor=1", "tier=gold")));
+        noTracer.handling(OP, Frames.CALL, HandlerTrace.of(invocationOf("vendor=1", "tier=gold")));
 
     SpanContext seen = Span.fromContext(handling).getSpanContext();
     assertEquals(TRACE, seen.getTraceId());
@@ -505,7 +518,7 @@ class PropagationTest {
     };
     for (String traceparent : bad) {
       Context handling =
-          noTracer.handling(OP, CALL, HandlerTrace.of(wire(traceparent, "vendor=1", "")));
+          noTracer.handling(OP, Frames.CALL, HandlerTrace.of(wire(traceparent, "vendor=1", "")));
       assertFalse(Span.fromContext(handling).getSpanContext().isValid(), traceparent);
       assertEquals(
           Optional.empty(), within(handling, () -> noTracer.begin(OP).trace()), traceparent);
@@ -516,7 +529,7 @@ class PropagationTest {
   // forwards
 
   private String forwardedBy(String received) {
-    Context handling = noTracer.handling(OP, CALL, HandlerTrace.of(wire("", "", received)));
+    Context handling = noTracer.handling(OP, Frames.CALL, HandlerTrace.of(wire("", "", received)));
     return within(handling, () -> noTracer.begin(OP).trace())
         .map(TraceContext::getBaggage)
         .orElse("");
@@ -544,7 +557,7 @@ class PropagationTest {
   void baggageAHandlerChangedIsSentWithEveryMembersPropertiesAndTheDroppedMembersAreLost() {
     Context handling =
         noTracer.handling(
-            OP, CALL, HandlerTrace.of(wire("", "", "user=ana;prop=1,junk,tier=gold")));
+            OP, Frames.CALL, HandlerTrace.of(wire("", "", "user=ana;prop=1,junk,tier=gold")));
     Context changed = withBaggage(handling, "tier", "a b", "q=2");
 
     String sent = within(changed, () -> noTracer.begin(OP).trace()).orElseThrow().getBaggage();
@@ -555,7 +568,8 @@ class PropagationTest {
   @Test
   void baggageAHandlerRemovedAMemberFromIsSentWithoutIt() {
     Context handling =
-        noTracer.handling(OP, CALL, HandlerTrace.of(wire("", "", "user=ana;prop=1,tier=gold")));
+        noTracer.handling(
+            OP, Frames.CALL, HandlerTrace.of(wire("", "", "user=ana;prop=1,tier=gold")));
     Context removed =
         Baggage.fromContext(handling).toBuilder().remove("tier").build().storeInContext(handling);
 
@@ -567,7 +581,7 @@ class PropagationTest {
   @Test
   void baggageAHandlerChangedBackToWhatItReceivedIsForwardedAsItCame() {
     String header = "user=ana%2fmaria;prop=1,tier=gold ;p";
-    Context handling = noTracer.handling(OP, CALL, HandlerTrace.of(wire("", "", header)));
+    Context handling = noTracer.handling(OP, Frames.CALL, HandlerTrace.of(wire("", "", header)));
     Context changed = withBaggage(handling, "extra", "1", "");
     Context restored =
         Baggage.fromContext(changed).toBuilder().remove("extra").build().storeInContext(changed);
@@ -578,7 +592,7 @@ class PropagationTest {
 
   @Test
   void aHandlerThatAddsToBaggageItNeverReceivedSendsOnlyWhatItAdded() {
-    Context handling = noTracer.handling(OP, CALL, HandlerTrace.of(wire("", "", "")));
+    Context handling = noTracer.handling(OP, Frames.CALL, HandlerTrace.of(wire("", "", "")));
     Context added = withBaggage(handling, "user", "ana", "");
 
     assertEquals(
@@ -588,7 +602,7 @@ class PropagationTest {
   @Test
   void aReceivedBaggageNothingChangedIsSentInTheAttachOfAHandlerToo() {
     String header = "user=ana%2fmaria;prop=1;other";
-    Context handling = noTracer.handling(OP, CALL, HandlerTrace.of(wire("", "", header)));
+    Context handling = noTracer.handling(OP, Frames.CALL, HandlerTrace.of(wire("", "", header)));
 
     assertEquals(header, within(handling, noTracer::current).orElseThrow().getBaggage());
   }
@@ -599,7 +613,7 @@ class PropagationTest {
   @Test
   void aTraceStateIsForwardedAsItsMembersWithDuplicateKeysKeptInOrder() {
     Context handling =
-        noTracer.handling(OP, CALL, HandlerTrace.of(invocationOf("vendor=1,a=1,a=2", "")));
+        noTracer.handling(OP, Frames.CALL, HandlerTrace.of(invocationOf("vendor=1,a=1,a=2", "")));
 
     TraceContext sent = within(handling, () -> noTracer.begin(OP).trace()).orElseThrow();
 
@@ -611,7 +625,7 @@ class PropagationTest {
     Recorded recorded = new Recorded();
     Context handling =
         recorded.propagation.handling(
-            OP, CALL, HandlerTrace.of(invocationOf("vendor=1,a=1,a=2", "")));
+            OP, Frames.CALL, HandlerTrace.of(invocationOf("vendor=1,a=1,a=2", "")));
 
     TraceContext sent =
         within(handling, () -> recorded.propagation.begin(OP).trace()).orElseThrow();
@@ -623,7 +637,8 @@ class PropagationTest {
   @Test
   void aTraceStateThatFailsToReadIsNoTraceStateAndTheSpanContextIsKept() {
     for (String broken : new String[] {"a=1,broken", "A=1", "a =1", "a=b=c"}) {
-      Context handling = noTracer.handling(OP, CALL, HandlerTrace.of(invocationOf(broken, "")));
+      Context handling =
+          noTracer.handling(OP, Frames.CALL, HandlerTrace.of(invocationOf(broken, "")));
 
       TraceContext sent = within(handling, () -> noTracer.begin(OP).trace()).orElseThrow();
 
@@ -643,7 +658,7 @@ class PropagationTest {
     }
     text.append(",invalid");
     Context handling =
-        noTracer.handling(OP, CALL, HandlerTrace.of(invocationOf(text.toString(), "")));
+        noTracer.handling(OP, Frames.CALL, HandlerTrace.of(invocationOf(text.toString(), "")));
 
     assertEquals(
         first32.toString(),
@@ -653,7 +668,7 @@ class PropagationTest {
   @Test
   void aTraceStateTheApplicationChangedThroughTheApiIsTheOneThatIsSent() {
     Context handling =
-        noTracer.handling(OP, CALL, HandlerTrace.of(invocationOf("vendor=1,a=1,a=2", "")));
+        noTracer.handling(OP, Frames.CALL, HandlerTrace.of(invocationOf("vendor=1,a=1,a=2", "")));
     SpanContext current = Span.fromContext(handling).getSpanContext();
     SpanContext edited =
         SpanContext.create(
