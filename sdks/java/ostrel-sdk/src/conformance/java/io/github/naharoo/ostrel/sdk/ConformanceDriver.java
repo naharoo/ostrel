@@ -129,8 +129,8 @@ public final class ConformanceDriver {
         yield Map.of("now_ms", clock.elapsedMillis());
       }
       case "asleep" -> {
+        settle(clock, command);
         String wait = text(command, "wait");
-        clock.settled(wait, number(command, "count").orElse(1L).intValue());
         yield Map.of("asleep", clock.asleep(wait), "ended", clock.ended(wait));
       }
       case "waits" -> clock.waits();
@@ -465,7 +465,20 @@ public final class ConformanceDriver {
 
   /** Answers the {@code asleep} command: waits as its arguments say. */
   static void settle(ConformanceClock clock, Map<String, Object> command)
-      throws Refused, InterruptedException {}
+      throws Refused, InterruptedException {
+    String wait = text(command, "wait");
+    if (command.containsKey("count") && command.containsKey("began")) {
+      throw refused("argument", "`count` and `began` are alternatives");
+    }
+    if (command.containsKey("began")) {
+      if (!(command.get("began") instanceof Number began) || began.longValue() < 1) {
+        throw refused("argument", "`began` is a positive whole number");
+      }
+      clock.begun(wait, began.intValue());
+    } else {
+      clock.settled(wait, number(command, "count").orElse(1L).intValue());
+    }
+  }
 
   static String text(Map<String, Object> command, String name) throws Refused {
     if (command.get(name) instanceof String value) {

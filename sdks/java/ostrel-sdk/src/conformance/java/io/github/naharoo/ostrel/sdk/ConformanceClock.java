@@ -100,7 +100,11 @@ final class ConformanceClock implements Time.Source {
   }
 
   /** Returns once {@code count} timers named {@code name} have begun in all. */
-  synchronized void begun(String name, int count) throws InterruptedException {}
+  synchronized void begun(String name, int count) throws InterruptedException {
+    while (began.getOrDefault(name, 0) < count) {
+      wait();
+    }
+  }
 
   synchronized int asleep(String name) {
     return (int) sleepers.stream().filter(one -> one.name.equals(name)).count();
