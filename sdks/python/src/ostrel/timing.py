@@ -142,16 +142,15 @@ class Time:
     async def timeout(self, wait: Wait, limit: float, within: Awaitable[T]) -> T:
         """The answer of `within`, or `Elapsed` when `limit` has passed first.
 
-        `within` is read first, so an answer that is there is never lost to a wait that ends
-        with it, and the wait is not started for an answer that needs no waiting.
+        The wait is asked for before the answer is read, and an answer that is there is never lost
+        to a wait that ended beside it: what decides is whether the answer is there when the race
+        ends, which is read after it. Asking only where the answer is missing would ask for fewer
+        waits than the other ports, which count a wait where it is asked for.
         """
         task = asyncio.ensure_future(within)
-        parts: set[asyncio.Future[Any]] = {task}
+        parts: set[asyncio.Future[Any]] = {task, asyncio.ensure_future(self.sleep(wait, limit))}
         try:
-            await asyncio.sleep(0)
-            if not task.done():
-                parts.add(asyncio.ensure_future(self.sleep(wait, limit)))
-                await asyncio.wait(parts, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait(parts, return_when=asyncio.FIRST_COMPLETED)
             answered = task.done()
         except BaseException:
             _cancelled(parts)

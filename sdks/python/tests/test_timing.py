@@ -49,14 +49,21 @@ async def test_a_sleep_of_no_time_still_asks_the_source() -> None:
 
 
 @async_test
-async def test_a_timeout_answers_what_came_first_and_never_starts_the_wait() -> None:
+async def test_a_timeout_answers_what_came_first_and_asks_for_the_wait_regardless() -> None:
+    """The wait is asked for even where the answer needs no waiting, and the answer still wins.
+
+    This asserted `started == 0` while the handle asked for a wait only where the answer was
+    missing. A wait is counted where it is asked for, so asking less made this port count fewer
+    waits than the others for the same frames, and the property was retracted.
+    """
     source = ManualTime()
 
     async def answer() -> str:
         return "answered"
 
     assert await bounded("the answer", Time(source).timeout(KEEPALIVE, 5.0, answer())) == "answered"
-    assert source.started(KEEPALIVE) == 0
+    assert source.started(KEEPALIVE) == 1
+    assert source.asleep(KEEPALIVE) == 0, "the wait outlived the answer"
 
 
 @async_test
