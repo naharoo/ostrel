@@ -23,7 +23,6 @@ from ostrel.responder.ended import (
     RegistrationLost,
     Rpc,
     Silent,
-    Stalled,
 )
 from ostrel.responder.link import Link
 from ostrel.responder.registrations import ChargeError, ChargeFault
@@ -242,8 +241,7 @@ class Responder:
         to end its side, so that the last frames it wrote, the results of the handlers it stopped
         and the deregistrations, are on the wire when it returns: a stream dropped at once is
         cancelled with whatever it still holds."""
-        broken = isinstance(ended, EndedBroken) and isinstance(ended.broken, Closed | Stalled)
-        if broken:
+        if not isinstance(ended, EndedDrained):
             await link.abort()
             return
         time = self.gateway.time
@@ -252,8 +250,7 @@ class Responder:
         except Elapsed:
             await link.abort()
             return
-        if isinstance(ended, EndedDrained):
-            await self._settle(stream)
+        await self._settle(stream)
 
     async def _settle(self, stream: CallStream) -> None:
         async def until_ended() -> None:

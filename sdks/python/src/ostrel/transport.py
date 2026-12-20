@@ -219,6 +219,7 @@ class CallStream:
             return
         self._failure = failure
         self._signal.notify()
+        self._connection._close_if_retired()
 
     def _headers(self, headers: Iterable[tuple[object, object]] | None) -> None:
         for raw_name, raw_value in headers or []:
@@ -314,6 +315,8 @@ class Connection:
         self._queue: deque[_Opening] = deque()
         self._lost: str | None = None
         self._going_away = False
+        self._retired = False
+        self._closing: asyncio.Task[None] | None = None
         self._goaways = GoawayFilter()
         self._window = _Signal()
         self._queued = _Signal()
@@ -391,7 +394,25 @@ class Connection:
     @property
     def is_usable(self) -> bool:
         """Whether a new call may be opened on this connection."""
-        return self._lost is None and not self._going_away
+        return self._lost is None and not self._going_away and not self._retired
+
+    @property
+    def is_alive(self) -> bool:
+        """Whether the connection is not lost."""
+        return self._lost is None
+
+    def retire(self) -> None:
+        """Takes no new call and closes once the calls open on it have ended."""
+        self._retired = True
+        self._close_if_retired()
+
+    def _close_if_retired(self) -> None:
+        if (
+            self._retired
+            and self._closing is None
+            and all(stream._finished() for stream in self._streams.values())
+        ):
+            self._closing = asyncio.ensure_future(self.aclose())
 
     async def until_queued(self, count: int) -> None:
         """Returns once `count` calls wait for a stream slot."""
@@ -552,9 +573,11 @@ class Connection:
             stream = self._streams.pop(event.stream_id, None)
             if stream is not None:
                 stream._remote_ended()
+                self._close_if_retired()
         elif isinstance(event, h2.events.StreamReset):
             stream = self._streams.pop(event.stream_id, None)
             if stream is not None:
                 stream._reset_by_peer(int(event.error_code))
+                self._close_if_retired()
         elif isinstance(event, h2.events.WindowUpdated | h2.events.RemoteSettingsChanged):
             self._window.notify()

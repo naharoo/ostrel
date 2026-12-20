@@ -6,7 +6,15 @@ from typing import TYPE_CHECKING
 from ostrel import waits
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.outcome import RpcCode
-from ostrel.responder.ended import Closed, Ended, EndedBroken, EndedDrained, EndedFailed, Rpc
+from ostrel.responder.ended import (
+    Closed,
+    Ended,
+    EndedBroken,
+    EndedDrained,
+    EndedFailed,
+    EndedGoAway,
+    Rpc,
+)
 from ostrel.responder.handled import CancelReported, Response
 from ostrel.responder.handlers import Handler, Handlers
 from ostrel.responder.registration import Draft
@@ -246,3 +254,55 @@ async def test_a_registration_refused_after_the_node_stopped_reading_still_ends_
         assert isinstance(ended, EndedFailed)
         assert isinstance(ended.error, ServeError)
         assert ended.error.fault is ServeFault.REGISTRATION_REFUSED
+
+
+@async_test
+async def test_a_session_ended_by_a_violation_is_reset_and_not_half_closed() -> None:
+    async with ScriptedPeer.listen() as peer:
+        session = Session(Wired(peer), idle())
+        await session.registered()
+
+        session.stream.feed(s.welcome())
+
+        ended = await session.ended()
+        assert isinstance(ended, EndedFailed)
+        assert (session.stream.cancelled, session.stream.ended) == (True, False)
+
+
+@async_test
+async def test_a_session_ended_by_a_refused_registration_is_reset_and_not_half_closed() -> None:
+    async with ScriptedPeer.listen() as peer:
+        session = Session(Wired(peer), idle())
+        session.stream.feed(s.welcome())
+        await eventually("the register", lambda: "register" in session.stream.kinds())
+
+        session.stream.feed(s.register_failed(violations=["no"]))
+
+        assert isinstance(await session.ended(), EndedFailed)
+        assert (session.stream.cancelled, session.stream.ended) == (True, False)
+
+
+@async_test
+async def test_a_session_the_node_sends_away_is_reset_and_not_half_closed() -> None:
+    async with ScriptedPeer.listen() as peer:
+        session = Session(Wired(peer), idle())
+        await session.registered()
+
+        session.stream.feed(s.go_away(5.0))
+
+        assert isinstance(await session.ended(), EndedGoAway)
+        assert (session.stream.cancelled, session.stream.ended) == (True, False)
+
+
+@async_test
+async def test_a_session_that_drained_is_half_closed_and_not_reset() -> None:
+    async with ScriptedPeer.listen() as peer:
+        session = Session(Wired(peer), idle())
+        await session.registered()
+        await session.drained()
+        await eventually("the deregistration", lambda: "deregister" in session.stream.kinds())
+
+        session.stream.close_without_status()
+
+        assert isinstance(await session.ended(), EndedDrained)
+        assert (session.stream.cancelled, session.stream.ended) == (False, True)

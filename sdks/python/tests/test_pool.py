@@ -379,6 +379,29 @@ async def test_a_connection_given_up_is_closed_and_the_next_request_dials_anothe
 
 
 @async_test
+async def test_a_connection_given_up_serves_the_calls_open_on_it_then_closes() -> None:
+    async with ScriptedPeer.listen() as peer:
+        dials = Dials(peer)
+        pool = pool_of(peer, dials)
+        first, generation = await bounded("the first", pool.connection())
+        node = await peer.connection()
+        stream = await first.open_stream("/p")
+        await stream.write(b"request", last=True)
+        seen = await node.request()
+
+        await pool.abandon(generation)
+        second, other = await bounded("the second", pool.connection())
+        seen.send(b"still answered")
+
+        assert (second is not first, other != generation) == (True, True)
+        assert await stream.read() == b"still answered"
+        seen.finish(0)
+        assert await stream.read() is None
+        await first.until_lost()
+        await pool.aclose()
+
+
+@async_test
 async def test_giving_up_a_connection_no_longer_shared_leaves_the_shared_one() -> None:
     async with ScriptedPeer.listen() as peer:
         dials = Dials(peer)

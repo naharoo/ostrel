@@ -84,6 +84,7 @@ class Pool:
         self._max_message = max_message
         self._opener = opener
         self._held: tuple[int, Connection] | None = None
+        self._retired: list[Connection] = []
         self._dialing = asyncio.Lock()
         self._ended = 0
         self._failed: ConnectFailed | None = None
@@ -127,15 +128,21 @@ class Pool:
             await self._arrivals.wait()
 
     async def abandon(self, generation: int | None) -> None:
-        """Closes the shared connection if it is `generation`, that no node answered on."""
+        """Stops sharing the connection if it is `generation`, that no node answered on: the
+        requests that start after this dial another, and the calls open on it go on over it."""
         if generation is not None and self._held is not None and self._held[0] == generation:
-            await self._held[1].aclose()
+            gone = self._held[1]
+            self._held = None
+            self._retired = [*(held for held in self._retired if held.is_alive), gone]
+            gone.retire()
 
     async def aclose(self) -> None:
         """Closes the shared connection and refuses the requests that come after."""
         self._closed = True
         if self._held is not None:
             await self._held[1].aclose()
+        for gone in self._retired:
+            await gone.aclose()
 
     def _refuse_when_closed(self) -> None:
         if self._closed:

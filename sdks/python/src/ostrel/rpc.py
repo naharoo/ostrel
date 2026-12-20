@@ -71,10 +71,16 @@ async def _opened(
     """Opens `path`, writes `first` and returns once the response headers are there."""
     try:
         stream = await connection.open_stream(path, metadata=metadata)
+    except TransportError as error:
+        raise _of_transport(error) from error
+    try:
         await stream.write(first.SerializeToString(), last=last)
         await stream.until_response()
     except TransportError as error:
         raise _of_transport(error) from error
+    except BaseException:
+        stream.cancel()
+        raise
     return stream
 
 
