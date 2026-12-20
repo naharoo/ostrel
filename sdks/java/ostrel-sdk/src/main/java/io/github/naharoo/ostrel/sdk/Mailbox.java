@@ -31,12 +31,14 @@ final class Mailbox {
   private final Condition parked = lock.newCondition();
   private final Deque<Event> events = new ArrayDeque<>();
   private boolean waiting;
+  private long postedTotal;
   private Thread taker;
 
   void post(Event event) {
     lock.lock();
     try {
       events.add(event);
+      postedTotal++;
       posted.signal();
     } finally {
       lock.unlock();
@@ -61,6 +63,19 @@ final class Mailbox {
       }
       waiting = false;
       return events.poll();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * How many events were ever posted, which a test waits on for what a thread other than its own
+   * posts.
+   */
+  long postedCount() {
+    lock.lock();
+    try {
+      return postedTotal;
     } finally {
       lock.unlock();
     }
@@ -101,6 +116,40 @@ final class Mailbox {
           Thread.currentThread().interrupt();
           throw new AssertionError(
               "interrupted while waiting for the taker to go idle", interrupted);
+        }
+      }
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Waits until the taker has taken everything posted and waits for more, or until {@code finished}
+   * is done, which is when the taker returned and will never wait again.
+   */
+  @SuppressWarnings("FutureReturnValueIgnored")
+  void awaitIdleOrFinished(java.util.concurrent.CompletableFuture<?> finished) {
+    finished.whenComplete((done, failure) -> {
+      lock.lock();
+      try {
+        parked.signalAll();
+      } finally {
+        lock.unlock();
+      }
+    });
+    long remaining = TimeUnit.SECONDS.toNanos(IDLE_PATIENCE_SECONDS);
+    lock.lock();
+    try {
+      while (!(waiting && events.isEmpty()) && !finished.isDone()) {
+        if (remaining <= 0) {
+          throw new AssertionError(
+              "the taker neither went idle nor finished within " + IDLE_PATIENCE_SECONDS + "s");
+        }
+        try {
+          remaining = parked.awaitNanos(remaining);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw new AssertionError("interrupted while waiting for the taker", interrupted);
         }
       }
     } finally {

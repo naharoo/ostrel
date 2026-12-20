@@ -26,6 +26,16 @@ class MailboxTest {
   }
 
   @Test
+  void theMailboxCountsWhatWasPostedWhetherOrNotItWasTaken() {
+    Mailbox mailbox = new Mailbox();
+    assertEquals(0, mailbox.postedCount());
+    mailbox.post(event());
+    mailbox.post(event());
+    mailbox.take();
+    assertEquals(2, mailbox.postedCount());
+  }
+
+  @Test
   void aTakerThatFindsNothingWaitsForTheNextPost() {
     Mailbox mailbox = new Mailbox();
     CompletableFuture<Event> taken = Background.run(mailbox::take);
@@ -47,6 +57,21 @@ class MailboxTest {
     assertFalse(mailbox.isIdle());
     Background.await(taken);
     assertFalse(mailbox.isIdle());
+  }
+
+  @Test
+  void aWaitForIdlenessEndsWhenTheTakerHasFinishedForGood() {
+    Mailbox mailbox = new Mailbox();
+    CompletableFuture<String> finished = new CompletableFuture<>();
+    CompletableFuture<Void> waiter =
+        Background.run(() -> {
+          mailbox.awaitIdleOrFinished(finished);
+          return null;
+        });
+    Background.awaitParked(waiter);
+    assertFalse(waiter.isDone());
+    finished.complete("done");
+    Background.await(waiter);
   }
 
   @Test

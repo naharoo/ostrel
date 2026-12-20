@@ -1,6 +1,7 @@
 package io.github.naharoo.ostrel.sdk;
 
 import io.github.naharoo.ostrel.sdk.wire.SessionServerFrame;
+import java.util.Optional;
 
 /** What the actor of a responder is told: everything that happens to it arrives as one of these. */
 sealed interface Event {
@@ -23,4 +24,12 @@ sealed interface Event {
 
   /** The program asked the responder to shut down. */
   record ShutdownRequested() implements Event {}
+
+  /**
+   * The answer to a request for the client's current token.
+   *
+   * @param ticket the request it answers
+   * @param token the token, if there is one
+   */
+  record TokenFetched(Object ticket, Optional<AccessToken> token) implements Event {}
 }

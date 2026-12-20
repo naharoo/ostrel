@@ -177,6 +177,14 @@ class RegistrationsTest {
   }
 
   @Test
+  void anAttemptNoRegistrationTookDoesNotCountAgainstAnyAndIsNotOwned() {
+    Registrations registrations = one(2);
+    registrations.confirm("registration", ONE);
+    assertEquals(List.of(new Grant(ONE, 2)), registrations.grants(List.of(attempt(CALL_A))));
+    assertFalse(registrations.ownedBy(List.of(0), attempt(CALL_A)));
+  }
+
+  @Test
   void anInvocationWithoutAnIdIsChargedToTheOnlyRegistrationAndRefusedWhenThereAreSeveral()
       throws Exception {
     Registrations alone = one(1);

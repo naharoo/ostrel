@@ -195,7 +195,11 @@ final class Registrations {
     }
     for (int index = 0; index < held.size(); index++) {
       int owner = index;
-      int running = (int) inFlight.stream().filter(key -> owners.get(key) == owner).count();
+      int running =
+          (int)
+              inFlight.stream()
+                  .filter(key -> Integer.valueOf(owner).equals(owners.get(key)))
+                  .count();
       Held each = held.get(index);
       each.credits
           .nextGrant(running)
@@ -265,6 +269,17 @@ final class Registrations {
         .filter(each -> each.binding == Binding.CONFIRMED)
         .map(each -> each.regId)
         .toList();
+  }
+
+  /** The places of the registrations the node confirmed in the Session that is open. */
+  List<Integer> confirmedIndices() {
+    List<Integer> indices = new ArrayList<>();
+    for (int index = 0; index < held.size(); index++) {
+      if (held.get(index).binding == Binding.CONFIRMED) {
+        indices.add(index);
+      }
+    }
+    return indices;
   }
 
   /**
