@@ -1,6 +1,6 @@
-import { SDK_NAME } from '@naharoo/ostrel-sdk';
-
-/** The name the SDK under test sends to the node. */
-export function sdkName(): string {
-  return SDK_NAME;
-}
+export { ContractRefused, pushContract } from './control.js';
+export type { Contract } from './control.js';
+export { NodeSourceError, resolveNodeSource } from './node-source.js';
+export type { NodeSource } from './node-source.js';
+export { NodeStartError, OstrelNode, TestkitSeamError } from './node.js';
+export type { ClientOptions, NodeOptions } from './node.js';

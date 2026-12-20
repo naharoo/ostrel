@@ -1,0 +1,123 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  CONTAINER_CONTROL_PORT,
+  CONTAINER_DATA_PORT,
+  binaryConfig,
+  boundPorts,
+  containerRunArguments,
+  portOfDockerAnswer,
+} from './launch.js';
+
+describe('the config of a node started from a binary', () => {
+  it('binds the one data listener, the control port and the ops port to port zero on loopback, for the node to choose', () => {
+    expect(binaryConfig()).toBe(
+      [
+        'cluster:',
+        '  name: dev',
+        'backend:',
+        '  kind: memory',
+        'listeners:',
+        '  - name: dev',
+        '    kind: grpc',
+        '    bind: 127.0.0.1:0',
+        'control:',
+        '  bind: 127.0.0.1:0',
+        'ops:',
+        '  bind: 127.0.0.1:0',
+        '',
+      ].join('\n'),
+    );
+  });
+});
+
+const bound = (port: string, address: string, listener?: string): string =>
+  JSON.stringify({
+    msg: 'this node bound a port',
+    port,
+    address,
+    ...(listener === undefined ? {} : { listener }),
+  });
+
+describe('the ports a node says it bound', () => {
+  it('are the ports of the control port and of the listener dev, once both are said', () => {
+    expect(
+      boundPorts([
+        bound('ops', '127.0.0.1:41001'),
+        bound('control', '127.0.0.1:41002'),
+        bound('listener', '127.0.0.1:41003', 'dev'),
+      ]),
+    ).toEqual({ data: 41003, control: 41002 });
+  });
+
+  it('are not known while the control port is still unsaid', () => {
+    expect(boundPorts([bound('listener', '127.0.0.1:41003', 'dev')])).toBeUndefined();
+  });
+
+  it('are not known while the data listener is still unsaid', () => {
+    expect(boundPorts([bound('control', '127.0.0.1:41002')])).toBeUndefined();
+  });
+
+  it('ignore a listener of another name, other lines and lines that are no JSON', () => {
+    expect(
+      boundPorts([
+        'not json',
+        'null',
+        '7',
+        '[1]',
+        JSON.stringify({ msg: 'this node is ready' }),
+        bound('listener', '127.0.0.1:41009', 'other'),
+        bound('control', '127.0.0.1:41002'),
+        bound('listener', '127.0.0.1:41003', 'dev'),
+      ]),
+    ).toEqual({ data: 41003, control: 41002 });
+  });
+
+  it('read the port of an IPv6 address too', () => {
+    expect(
+      boundPorts([bound('control', '[::1]:41002'), bound('listener', '[::1]:41003', 'dev')]),
+    ).toEqual({ data: 41003, control: 41002 });
+  });
+
+  it('are not known from a line whose address has no port', () => {
+    expect(
+      boundPorts([bound('control', 'localhost'), bound('listener', '127.0.0.1:41003', 'dev')]),
+    ).toBeUndefined();
+  });
+});
+
+describe('the container of a node started from an image', () => {
+  it('is detached, removed when it stops, publishes the data and control ports on loopback and runs the dev node bound beyond loopback', () => {
+    expect(containerRunArguments('ostrel:0.1.0', 'ostrel-testkit-abc')).toEqual([
+      'run',
+      '--detach',
+      '--rm',
+      '--name',
+      'ostrel-testkit-abc',
+      '--publish',
+      `127.0.0.1::${String(CONTAINER_DATA_PORT)}`,
+      '--publish',
+      `127.0.0.1::${String(CONTAINER_CONTROL_PORT)}`,
+      'ostrel:0.1.0',
+      'dev',
+      '--data-bind',
+      `0.0.0.0:${String(CONTAINER_DATA_PORT)}`,
+      '--control-bind',
+      `0.0.0.0:${String(CONTAINER_CONTROL_PORT)}`,
+    ]);
+  });
+
+  it.each([
+    ['an address of IPv4', '127.0.0.1:49153\n[::]:49153\n', 49153],
+    ['only an address of IPv6', '[::]:50000\n', 50000],
+  ])('has the host port that docker answers with %s', (_what, answer, port) => {
+    expect(portOfDockerAnswer(answer)).toBe(port);
+  });
+
+  it('has no host port where docker answers nothing readable', () => {
+    expect(() => portOfDockerAnswer('')).toThrow(new Error('docker published no port: ``'));
+    expect(() => portOfDockerAnswer('nonsense\n')).toThrow(
+      new Error('docker published no port: `nonsense`'),
+    );
+  });
+});

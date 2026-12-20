@@ -1,4 +1,11 @@
 {
   "files": [],
-  "references": [{ "path": "packages/sdk" }, { "path": "packages/testkit" }]
+  "references": [
+    {
+      "path": "packages/sdk/tsconfig.build.json"
+    },
+    {
+      "path": "packages/testkit/tsconfig.build.json"
+    }
+  ]
 }

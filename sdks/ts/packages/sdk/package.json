@@ -25,6 +25,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./raw": {
+      "types": "./dist/raw.d.ts",
+      "default": "./dist/raw.js"
     }
   },
   "files": [
@@ -35,5 +39,9 @@
   ],
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "@opentelemetry/api": "1.10.0"
   }
 }
