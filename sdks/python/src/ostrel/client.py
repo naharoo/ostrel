@@ -35,6 +35,7 @@ from ostrel.outcome import (
 )
 from ostrel.pool import AuthorityReloader, Pool
 from ostrel.propagation import CallSpan, current_trace
+from ostrel.responder.serve import Serve
 from ostrel.streaming import BidiStream, ClientStream, ServerStream, streaming_call
 from ostrel.timing import Elapsed, Moment, Time
 from ostrel.token import ClientTokens, TokenError
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from ostrel.call import Call
     from ostrel.config import Config
     from ostrel.conversation import Conversation
+    from ostrel.responder.handlers import Handlers
     from ostrel.snapshot import CallSnapshot
 
 Req = TypeVar("Req", bound=Message)
@@ -172,6 +174,11 @@ class Ostrel:
             await close()
             raise
         return cls(gateway, closing=close)
+
+    def serve(self, handlers: Handlers) -> Serve:
+        """A responder of `handlers`, which serves them once it is told how and runs. It needs a
+        group and a capacity; everything else narrows what a node sends it."""
+        return Serve(self._gateway, handlers)
 
     async def aclose(self) -> None:
         """Closes the connection to the gateway; the calls still on it are broken."""

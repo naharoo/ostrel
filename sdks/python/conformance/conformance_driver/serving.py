@@ -12,29 +12,25 @@ from opentelemetry import baggage, trace
 
 from conformance_driver.raw import Command, milliseconds, string_of
 from conformance_driver.shapes import DriverError, Shape, refusal
-from ostrel.responder.cancelled import (
+from ostrel import (
     Cancelled,
-    Requested,
-    StreamEnded,
-)
-from ostrel.responder.handled import (
     CancelReported,
     DeclaredReply,
     Handled,
+    Handler,
+    Handlers,
+    HandlersError,
+    IncomingError,
+    IncomingFault,
+    ItemSendError,
     Response,
+    ServeError,
     Undeclared,
 )
-from ostrel.responder.handlers import Handler, Handlers, HandlersError
-from ostrel.responder.serve import Serve
-from ostrel.responder.serve_error import ServeError
-from ostrel.responder.stream import IncomingError, IncomingFault, ItemSendError
+from ostrel.responder import Requested, StreamEnded
 
 if TYPE_CHECKING:
-    from ostrel.client import Ostrel
-    from ostrel.responder.ctx import Ctx
-    from ostrel.responder.details import Identity
-    from ostrel.responder.ready import Ready
-    from ostrel.responder.stream import RawIncoming, RawSender
+    from ostrel import Ctx, Identity, Ostrel, RawIncoming, RawSender, Ready, Serve
 
 RESPONDER_COMMANDS = frozenset({"serve", "ready", "shutdown", "served", "release", "reports"})
 
@@ -336,7 +332,7 @@ class Responders:
 
     def _serve(self, ostrel: Ostrel, command: Command) -> Shape:
         name = string_of(command, "as")
-        serve = Serve(ostrel._gateway, _handlers_of(self.observed, _ops_of(command)))
+        serve = ostrel.serve(_handlers_of(self.observed, _ops_of(command)))
         _settings(serve, command)
         timeout = milliseconds(command, "drain_timeout_ms")
         if timeout is not None:
