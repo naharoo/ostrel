@@ -479,6 +479,8 @@ final class Engine {
     Draining draining = live.draining;
     draining.expire(time.now());
     boolean everyoneExpired = draining.pending.isEmpty();
+    List<Integer> expired = List.copyOf(draining.expired);
+    attempts.stopForDrain(attempt -> everyoneExpired || registrations.ownedBy(expired, attempt));
     flush(live);
     boolean waiting =
         attempts.inFlight().stream()

@@ -76,6 +76,7 @@ final class Attempts {
     private final ProgressSlot progress;
     private volatile boolean forgotten;
     private Moment lastProgressSent;
+    private Thread thread;
     private CompletableFuture<Void> deadline;
     private Phase phase = Phase.RUNNING;
     private Reported reported;
@@ -142,10 +143,12 @@ final class Attempts {
     ByteString request = invoked.payload();
     Ctx ctx = new Ctx(invoked.details(), attempt.stop, attempt.progress);
     watchDeadline(attempt, invoked.timeLeft());
+    attempt.thread =
+        Thread.ofVirtual()
+            .name("ostrel-handler")
+            .unstarted(() -> runHandler(key, attempt, handler, ctx, request));
     running.put(key, attempt);
-    Thread.ofVirtual()
-        .name("ostrel-handler")
-        .start(() -> runHandler(key, attempt, handler, ctx, request));
+    attempt.thread.start();
     return true;
   }
 
@@ -360,6 +363,28 @@ final class Attempts {
   }
 
   /**
+   * The drain timeout passed for the attempts {@code owned} selects: every handler of theirs still
+   * running is stopped for good, its thread interrupted, and its attempt reported as failed.
+   */
+  void stopForDrain(Predicate<AttemptKey> owned) {
+    collectFinished();
+    for (Map.Entry<AttemptKey, Attempt> each : running.entrySet()) {
+      Attempt attempt = each.getValue();
+      if ((attempt.phase == Phase.RUNNING || attempt.phase == Phase.HELD)
+          && owned.test(each.getKey())) {
+        attempt.stop.stopWith(new Cancelled.DrainTimeout());
+        report(attempt, new Reported.Failure(Failed.DRAIN_TIMEOUT));
+        if (attempt.deadline != null) {
+          attempt.deadline.cancel(false);
+        }
+        if (attempt.thread != null) {
+          attempt.thread.interrupt();
+        }
+      }
+    }
+  }
+
+  /**
    * The progress to send now: at most one report per attempt, and only when the attempt's last was
    * sent a gap ago.
    */
@@ -387,14 +412,5 @@ final class Attempts {
         .filter(each -> each.phase == Phase.RUNNING && each.progress.isWaiting())
         .map(each -> each.lastProgressSent == null ? now : each.lastProgressSent.plus(PROGRESS_GAP))
         .min(Moment::compareTo);
-  }
-
-  /**
-   * The drain timeout passed for the attempts {@code owned} selects: every handler of theirs still
-   * running is stopped for good, its thread interrupted, and its attempt reported as failed.
-   */
-  @SuppressWarnings("DoNotCallSuggester")
-  void stopForDrain(Predicate<AttemptKey> owned) {
-    throw new UnsupportedOperationException("not built yet");
   }
 }
