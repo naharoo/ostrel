@@ -686,6 +686,15 @@ after the eight-step pre-tag list in `docs/milestones/M9.md`.
 
 ## Part 9 — owed, pending and unproven at the time of writing
 
+- *(the maintainer's decision, nothing blocked on it)* **Two shellcheck findings in the agent hook
+  `.agents/hooks/rust-agent-check.sh`, which CI's shellcheck step excludes by name**: **SC2046
+  (warning) at line 176** — `git -C "$ROOT" diff HEAD -- $(changed_rust_paths)`, where the word
+  splitting looks deliberate, so the fix is a `# shellcheck disable=SC2046` with a reason rather than
+  quoting — and **SC2016 (info) at line 155**, a `grep -E` pattern in single quotes, which is correct
+  as written. The hooks change only with the maintainer's approval, and both are judgement calls
+  about their code rather than defects, so neither was touched. Taking or silencing them, and then
+  dropping `':!:.agents/'` from the step, is one keystroke.
+
 - *(pending)* **9g (carrying 9f, the Python SDK and the cross-language matrix) is not merged.** Its
   agent was mid mutation sweep; the merge waits for a clean tree and a parked report.
 - *(pending)* **9d (Java) is not merged.** Java tracing was still being built.
