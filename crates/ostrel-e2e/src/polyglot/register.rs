@@ -6,7 +6,7 @@ use crate::polyglot::language::Language;
 /// What stands between each language and the matrix. A port joins the matrix by deleting its row and
 /// building the two fixtures; a row left behind when the fixtures exist fails the matrix.
 const GAPS: &[(Language, Cause)] = &[
-    (Language::Java, Cause::SdkUnported),
+    (Language::Java, Cause::FixturesUnwritten),
     (Language::TypeScript, Cause::FixturesUnwritten),
 ];
 
