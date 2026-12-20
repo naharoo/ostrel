@@ -15,6 +15,15 @@ export interface OstrelFailure {
   readonly retryAfterMs: number | undefined;
   /** The quota a `THROTTLED` call hit, when the gateway named it. */
   readonly quotaLimit: QuotaLimit | undefined;
+  /** What the sdk stood in for Ostrel with; nothing where a final frame of the gateway decided the call. */
+  readonly interruption: InterruptionInfo | undefined;
+}
+
+/** The kind of an interruption and of its cause, as Rust's `Failure::interruption` names them. */
+export interface InterruptionInfo {
+  readonly kind: string;
+  /** Set for a break of the stream and for a protocol violation; `code` only for a break the gateway ended with one. */
+  readonly cause: { readonly kind: string; readonly code: string | undefined } | undefined;
 }
 
 export interface QuotaLimit {
