@@ -82,7 +82,7 @@ class Shutdown:
         drain timeout of the registration that waits longest."""
         if self.requested_at is None:
             return None
-        return Moment(self.requested_at + self._drain_timeout)
+        return self.requested_at + self._drain_timeout
 
     async def requested(self) -> None:
         """Completes when the shutdown is requested, and never again after that."""
@@ -301,7 +301,7 @@ class Responder:
         interval = live.welcomed.heartbeat_interval
         self.attempts.resend_within(interval)
         time = self.gateway.time
-        beat = time.interval_at(waits.SESSION_HEARTBEAT, Moment(time.now() + interval), interval)
+        beat = time.interval_at(waits.SESSION_HEARTBEAT, time.now() + interval, interval)
         # The node publishes a stop only to the Sessions it has open, so what stopped while this
         # responder had none is told by the first heartbeat, which cannot wait an interval. It
         # waits for the node to confirm the registrations and for their credits to be granted,
@@ -393,7 +393,7 @@ class Responder:
             return
         live.link.send(frames.drain())
         deadlines = self.registrations.drain_deadlines(shutdown.requested_at)
-        live.draining = _Draining([(index, Moment(due)) for index, due in deadlines], [])
+        live.draining = _Draining(deadlines, [])
 
     def _drain_expired(self, live: _Live, draining: _Draining) -> Ended | None:
         """The registrations whose drain timeout came have their handlers stopped. The Session

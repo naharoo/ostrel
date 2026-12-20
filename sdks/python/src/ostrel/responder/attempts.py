@@ -40,7 +40,6 @@ from ostrel.responder.reported import Failed, Reported, reported_of
 from ostrel.responder.signal import Signal
 from ostrel.responder.stop import Stop
 from ostrel.responder.stream import Port, RawIncoming, RawSender
-from ostrel.timing import Moment
 from ostrel.waits import HANDLER_DEADLINE
 
 if TYPE_CHECKING:
@@ -54,7 +53,7 @@ if TYPE_CHECKING:
     from ostrel.responder.handlers import Handler
     from ostrel.responder.ids import AttemptRef
     from ostrel.responder.stream import Outbound
-    from ostrel.timing import Time
+    from ostrel.timing import Moment, Time
 
 PROGRESS_GAP = 1.0
 """The shortest time between two progress reports of one attempt, in seconds."""
@@ -373,7 +372,7 @@ class Attempts:
         if not ack.accepted and ack.retry:
             now = self._time.now()
             entry.delivery = _Delivery.RETRY
-            entry.retry_due = Moment(now + resend_backoff(entry.resends, self._resend_cap))
+            entry.retry_due = now + resend_backoff(entry.resends, self._resend_cap)
             entry.resends += 1
             return Acknowledged.SEND_AGAIN
         del self._running[attempt]
@@ -484,9 +483,7 @@ class Attempts:
     def next_progress_due(self, now: Moment) -> Moment | None:
         """When the earliest report that is waiting may be sent."""
         moments = [
-            now
-            if entry.last_progress_sent is None
-            else Moment(entry.last_progress_sent + PROGRESS_GAP)
+            now if entry.last_progress_sent is None else entry.last_progress_sent + PROGRESS_GAP
             for entry in self._running.values()
             if entry.phase is _Phase.RUNNING and entry.progress.is_waiting()
         ]

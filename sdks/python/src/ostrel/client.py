@@ -464,7 +464,7 @@ class Ostrel:
                 raise answered
 
     def _attempt_of(
-        self, call: Call, deadline: float | None, failures: int
+        self, call: Call, deadline: Moment | None, failures: int
     ) -> tuple[Call, float | None]:
         """The call to submit now, given only the time that is left of its timeout after a break."""
         if deadline is None:
@@ -492,14 +492,14 @@ class Ostrel:
             raise CallFailed.interrupted(Interruption.deadline_passed()) from None
 
     async def _wait_between(
-        self, failures: int, deadline: float | None, window_closes: float
+        self, failures: int, deadline: Moment | None, window_closes: Moment
     ) -> None:
         """Waits out the backoff before the next submission, no longer than the bounds allow."""
         time = self._gateway.time
         wait = self._gateway.backoff.after(failures)
         ends = window_closes if deadline is None else min(deadline, window_closes)
         if time.now() + wait >= ends:
-            await time.sleep_until(waits.RESUBMISSION_BACKOFF, Moment(ends))
+            await time.sleep_until(waits.RESUBMISSION_BACKOFF, ends)
         else:
             await time.sleep(waits.RESUBMISSION_BACKOFF, wait)
         if deadline is not None and time.now() >= deadline:

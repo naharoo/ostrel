@@ -18,7 +18,7 @@ async def test_a_time_reads_the_moments_and_the_wall_of_its_source() -> None:
     source = ManualTime()
     time = Time(source)
     source.advance(7.0)
-    assert time.now() == 7.0
+    assert time.now() == Moment(0) + 7.0
     assert time.wall() == WALL_START + 7.0
 
 
@@ -123,7 +123,7 @@ async def test_a_timeout_that_is_cancelled_cancels_both_of_its_parts() -> None:
 @async_test
 async def test_ticks_fall_a_period_after_the_moment_they_were_due() -> None:
     source = ManualTime()
-    interval = Time(source).interval_at(KEEPALIVE, Moment(10.0), 5.0)
+    interval = Time(source).interval_at(KEEPALIVE, (Moment(0) + 10.0), 5.0)
     first = asyncio.ensure_future(interval.tick())
     await source.until_asleep(KEEPALIVE)
     source.advance(10.00390625)
@@ -140,7 +140,7 @@ async def test_ticks_fall_a_period_after_the_moment_they_were_due() -> None:
 @async_test
 async def test_a_tick_woken_late_misses_its_moment_and_the_next_is_a_period_from_the_wake() -> None:
     source = ManualTime()
-    interval = Time(source).interval_at(KEEPALIVE, Moment(10.0), 5.0)
+    interval = Time(source).interval_at(KEEPALIVE, (Moment(0) + 10.0), 5.0)
     first = asyncio.ensure_future(interval.tick())
     await source.until_asleep(KEEPALIVE)
     source.advance(10.5)
@@ -156,7 +156,7 @@ async def test_a_tick_woken_late_misses_its_moment_and_the_next_is_a_period_from
 @async_test
 async def test_resetting_an_interval_makes_the_next_tick_a_period_from_now() -> None:
     source = ManualTime()
-    interval = Time(source).interval_at(KEEPALIVE, Moment(10.0), 5.0)
+    interval = Time(source).interval_at(KEEPALIVE, (Moment(0) + 10.0), 5.0)
     source.advance(8.0)
     interval.reset()
     tick = asyncio.ensure_future(interval.tick())
@@ -181,6 +181,6 @@ async def test_a_wall_given_later_leaves_the_moments_to_the_source() -> None:
     source = ManualTime()
     time = Time(source).with_wall(lambda: 5.0)
     source.advance(1.0)
-    assert (time.wall(), time.now()) == (5.0, 1.0)
+    assert (time.wall(), time.now()) == (5.0, Moment(0) + 1.0)
     assert time.given_wall() is not None
     assert Time(source).given_wall() is None

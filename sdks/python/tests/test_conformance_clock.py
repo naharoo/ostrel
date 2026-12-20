@@ -12,38 +12,35 @@ from support.aio import async_test, bounded
 async def test_advances_that_sum_to_a_deadline_reach_it() -> None:
     clock = ManualClock()
     time = clock.time()
-    sleeping = asyncio.ensure_future(
-        time.sleep_until(waits.SESSION_HEARTBEAT, Moment(time.now() + 10.0))
-    )
+    sleeping = asyncio.ensure_future(time.sleep_until(waits.SESSION_HEARTBEAT, time.now() + 10.0))
     await clock.settled(waits.SESSION_HEARTBEAT.name, 1)
 
-    await clock.advance(5.0)
-    await clock.advance(4.999)
+    await clock.advance(5000)
+    await clock.advance(4999)
     assert clock.asleep(waits.SESSION_HEARTBEAT.name) == 1
-    await clock.advance(0.001)
+    await clock.advance(1)
 
     await bounded("the sleeper", sleeping)
     assert clock.elapsed_ms() == 10_000
 
 
 @async_test
-async def test_a_clock_moved_by_milliseconds_says_the_same_seconds_as_the_sum() -> None:
+async def test_a_moment_summed_in_seconds_is_due_once_the_clock_has_moved_that_long() -> None:
     clock = ManualClock()
+    await clock.advance(100)
+    due = clock.now() + 0.2
 
-    for _ in range(3):
-        await clock.advance(0.1)
+    await clock.advance(200)
 
-    assert float(clock.now()) == 0.3
+    assert due == clock.now()
 
 
 @async_test
-async def test_a_deadline_summed_in_floats_is_reached_by_the_same_time_in_whole_units() -> None:
+async def test_a_moment_a_millisecond_ahead_is_not_due() -> None:
     clock = ManualClock()
-    time = clock.time()
-    due = Moment(0.1 + 0.2)
-    sleeping = asyncio.ensure_future(time.sleep_until(waits.SESSION_HEARTBEAT, due))
-    await clock.settled(waits.SESSION_HEARTBEAT.name, 1)
+    due = clock.now() + 0.301
 
-    await clock.advance(0.3)
+    await clock.advance(300)
 
-    await bounded("the sleeper", sleeping)
+    assert due > clock.now()
+    assert clock.now() == Moment(0) + 0.3

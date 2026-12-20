@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ostrel.timing import Moment, Time
+from ostrel.timing import NANOSECONDS, Moment, Time
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -34,7 +34,7 @@ class ManualClock:
     """A clock that moves only when `advance` moves it."""
 
     def __init__(self) -> None:
-        self._micros = 0
+        self._nanoseconds = 0
         self._next = 0
         self._asleep: dict[int, _Sleeper] = {}
         self._woken: set[int] = set()
@@ -43,32 +43,30 @@ class ManualClock:
         self._began_since_advance: Counter[str] = Counter()
         self._watchers: list[asyncio.Future[None]] = []
 
-    @property
-    def _elapsed(self) -> float:
-        return self._micros / 1_000_000
-
     def time(self) -> Time:
         """The handle the SDK reads this clock through."""
         return Time(self)
 
     def now(self) -> Moment:
-        return Moment(self._elapsed)
+        return Moment(self._nanoseconds)
 
     def wall(self) -> float:
-        return WALL_START + self._elapsed
+        return WALL_START + self._nanoseconds / NANOSECONDS
 
     def elapsed_ms(self) -> int:
-        return round(self._micros / 1000)
+        return self._nanoseconds // 1_000_000
 
     def sleep_until(self, wait: Wait, until: Moment) -> _Timer:
-        return _Timer(self, wait.name, round(float(until) * 1_000_000))
+        return _Timer(self, wait.name, until.nanoseconds)
 
-    async def advance(self, seconds: float) -> None:
+    async def advance(self, milliseconds: int) -> None:
         """Moves the clock, wakes the timers it reaches and returns once each has ended or been
         dropped."""
-        self._micros += round(seconds * 1_000_000)
+        self._nanoseconds += milliseconds * 1_000_000
         self._began_since_advance.clear()
-        reached = [sleeper for sleeper in self._asleep.values() if sleeper.until <= self._micros]
+        reached = [
+            sleeper for sleeper in self._asleep.values() if sleeper.until <= self._nanoseconds
+        ]
         for sleeper in reached:
             del self._asleep[sleeper.identity]
             self._woken.add(sleeper.identity)
@@ -133,7 +131,7 @@ class _Timer:
         clock = self._clock
         clock._began[self._wait] += 1
         clock._began_since_advance[self._wait] += 1
-        if self._until > clock._micros:
+        if self._until > clock._nanoseconds:
             woken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             identity = clock._next
             clock._next += 1

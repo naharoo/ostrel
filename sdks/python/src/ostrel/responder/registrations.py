@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from ostrel.gateway.v1 import gateway_pb2 as pb
     from ostrel.responder.handlers import Handler, Handlers
     from ostrel.responder.ids import AttemptRef
+    from ostrel.timing import Moment
 
 _REG_REF = "registration"
 
@@ -216,7 +217,7 @@ class Registrations:
         """The ids the node gave the registrations it holds, in declaration order."""
         return [held.reg_id for held in self._held if held.reg_id is not None]
 
-    def drain_deadlines(self, asked: float) -> list[tuple[int, float]]:
+    def drain_deadlines(self, asked: Moment) -> list[tuple[int, Moment]]:
         """When each registration stops waiting for its handlers, once a drain was asked for."""
         return [
             (index, asked + held.registration.drain_timeout)

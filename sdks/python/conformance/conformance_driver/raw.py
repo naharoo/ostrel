@@ -59,13 +59,18 @@ def op_of(command: Command, name: str = "op") -> str:
     return text
 
 
-def milliseconds(command: Command, name: str) -> float | None:
+def whole_milliseconds(command: Command, name: str) -> int | None:
     value = command.get(name)
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise refusal("argument", f"`{name}` is a number of milliseconds")
-    return value / 1000
+    return value
+
+
+def milliseconds(command: Command, name: str) -> float | None:
+    whole = whole_milliseconds(command, name)
+    return None if whole is None else whole / 1000
 
 
 def options_of(command: Command) -> CallOptions:

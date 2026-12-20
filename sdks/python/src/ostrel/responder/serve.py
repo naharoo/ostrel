@@ -23,7 +23,6 @@ from ostrel.responder.registration import Draft, RegistrationError
 from ostrel.responder.registrations import Registrations
 from ostrel.responder.serve_error import ServeError
 from ostrel.responder.session import Responder, Shutdown, never
-from ostrel.timing import Moment
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
@@ -34,7 +33,7 @@ if TYPE_CHECKING:
     from ostrel.responder.ended import Broken, Ended
     from ostrel.responder.handlers import Handlers
     from ostrel.responder.ready import ReadySender
-    from ostrel.timing import Time
+    from ostrel.timing import Moment, Time
 
 RENEWED_TOKEN_HELD = 60.0
 """How long a Session that opened with a renewed token must stay open for the node to be taken to
@@ -374,7 +373,7 @@ async def backoff(gateway: Gateway, failures: int, shutdown: Shutdown) -> None:
 async def pause(time: Time, wait: float, shutdown: Shutdown) -> None:
     """Waits, until a shutdown is requested if that comes first, and never past the moment a
     responder that shut down stops waiting for its handlers."""
-    until = Moment(time.now() + wait)
+    until = time.now() + wait
     deadline = shutdown.deadline()
     if deadline is not None:
         until = min(until, deadline)

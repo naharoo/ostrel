@@ -270,7 +270,7 @@ async def test_a_cancellation_returned_after_a_deadline_only_this_runtime_notice
     attempts, _source = await held_attempt()
     assert attempts.due_results() == []
     assert attempts.in_flight() == [FIRST]
-    assert attempts.next_progress_due(Moment(0.0)) is None
+    assert attempts.next_progress_due(Moment(0) + 0.0) is None
 
 
 @async_test
@@ -436,7 +436,7 @@ def test_the_earliest_retry_is_the_one_that_is_next_due() -> None:
     attempts.report_unrunnable(SECOND, Failed.NO_HANDLER)
     attempts.due_results()
     attempts.acknowledged(SECOND, Ack(accepted=False, retry=True))
-    assert attempts.next_retry_due() == Moment(0.1)
+    assert attempts.next_retry_due() == (Moment(0) + 0.1)
 
 
 def test_a_node_that_never_saw_the_results_gets_every_one_sent_again_with_the_backoff_reset() -> (
@@ -509,12 +509,12 @@ async def test_progress_is_due_once_per_gap_and_only_while_the_handler_runs() ->
     assert gate.ctx is not None
     assert attempts.next_progress_due(source.now()) is None
     gate.ctx.progress(10, "ten")
-    assert attempts.next_progress_due(source.now()) == Moment(0.0)
+    assert attempts.next_progress_due(source.now()) == (Moment(0) + 0.0)
     assert attempts.due_progress(source.now()) == [(FIRST, Progress(10, "ten"))]
     gate.ctx.progress(20, "twenty")
     gate.ctx.progress(30, "thirty")
     assert PROGRESS_GAP == 1.0
-    assert attempts.next_progress_due(source.now()) == Moment(1.0)
+    assert attempts.next_progress_due(source.now()) == (Moment(0) + 1.0)
     assert attempts.due_progress(source.now()) == []
     source.advance(0.999)
     assert attempts.due_progress(source.now()) == []

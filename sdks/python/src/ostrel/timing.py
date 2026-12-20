@@ -12,15 +12,38 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NewType, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
 T = TypeVar("T")
 
-Moment = NewType("Moment", float)
-"""A monotonic reading, in seconds since its source started. Only readings of one source compare."""
+NANOSECONDS = 1_000_000_000
+HORIZON = (2**64 - 1) * 1000
+"""The latest reading, in nanoseconds: a span of `u64::MAX` microseconds, the largest the wire
+holds, so a deadline beyond it is no deadline at all."""
+
+
+@dataclass(frozen=True, order=True)
+class Moment:
+    """A monotonic reading: whole nanoseconds since its source started. Only readings of one
+    source compare.
+
+    Seconds are turned into nanoseconds once, when they are added, so that every sum after it is
+    exact and a clock counting whole units reaches a moment the SDK summed in seconds.
+    """
+
+    nanoseconds: int
+
+    def __add__(self, seconds: float) -> Moment:
+        ahead = round(min(max(seconds, 0.0) * NANOSECONDS, HORIZON))
+        return Moment(min(self.nanoseconds + ahead, HORIZON))
+
+    def __sub__(self, earlier: Moment) -> float:
+        """The seconds from `earlier` to this moment, negative if it is before."""
+        return (self.nanoseconds - earlier.nanoseconds) / NANOSECONDS
+
 
 TICK_SKEW = 0.005
 """How late a tick may be woken and still count as on time; a later one has missed its moment."""
@@ -61,10 +84,10 @@ class TimeSource(Protocol):
 
 class _RuntimeSource:
     def __init__(self) -> None:
-        self._start = time.monotonic()
+        self._start = time.monotonic_ns()
 
     def now(self) -> Moment:
-        return Moment(time.monotonic() - self._start)
+        return Moment(time.monotonic_ns() - self._start)
 
     def wall(self) -> float:
         return time.time()
@@ -103,7 +126,7 @@ class Time:
 
     async def sleep(self, wait: Wait, by: float) -> None:
         """Waits `by` seconds, which ends at once for no time at all."""
-        await self.sleep_until(wait, Moment(self.now() + max(by, 0.0)))
+        await self.sleep_until(wait, self.now() + by)
 
     async def sleep_until(self, wait: Wait, until: Moment) -> None:
         """Waits until `until`."""
@@ -161,11 +184,11 @@ class Interval:
         await self._time.sleep_until(self._wait, due)
         now = self._time.now()
         late = now - due > TICK_SKEW
-        self._next = Moment((now if late else due) + self._period)
+        self._next = (now if late else due) + self._period
 
     def reset(self) -> None:
         """Makes the next tick a whole period from now."""
-        self._next = Moment(self._time.now() + self._period)
+        self._next = self._time.now() + self._period
 
 
 def _cancelled(parts: set[asyncio.Future[Any]]) -> set[asyncio.Future[Any]]:

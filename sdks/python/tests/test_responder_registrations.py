@@ -7,6 +7,7 @@ import pytest
 from ostrel.responder.ids import AttemptRef
 from ostrel.responder.registration import Draft, RegistrationError, RegistrationFault
 from ostrel.responder.registrations import ChargeError, ChargeFault, Registrations
+from ostrel.timing import Moment
 from support import session_frames as s
 from support.handlers_kit import CANCEL, CREATE, QUOTE, handlers
 
@@ -263,7 +264,10 @@ def test_each_registration_drains_for_its_own_timeout_the_responder_waits_for_th
             (draft("b", drain_timeout=20.0), handlers(QUOTE)),
         ]
     )
-    assert held.drain_deadlines(100.0) == [(0, 105.0), (1, 120.0)]
+    assert held.drain_deadlines(Moment(0) + 100.0) == [
+        (0, Moment(0) + 105.0),
+        (1, Moment(0) + 120.0),
+    ]
     assert held.longest_drain_timeout() == 20.0
 
 

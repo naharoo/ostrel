@@ -13,7 +13,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 from conformance_driver.calls import Calls
 from conformance_driver.clock import ManualClock
-from conformance_driver.raw import Command, milliseconds, string_of
+from conformance_driver.raw import Command, string_of, whole_milliseconds
 from conformance_driver.serving import RESPONDER_COMMANDS, Responders
 from conformance_driver.shapes import DriverError, Shape, refusal
 from conformance_driver.streams import Streams
@@ -124,7 +124,7 @@ class Driver:
 
     async def _timing(self, name: str, command: Command) -> Shape:
         if name == "advance":
-            by = milliseconds(command, "ms")
+            by = whole_milliseconds(command, "ms")
             if by is None:
                 raise refusal("argument", "`ms` is required")
             await self.clock.advance(by)

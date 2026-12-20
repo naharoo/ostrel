@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ostrel.timing import Moment
+from ostrel.timing import NANOSECONDS, Moment
 from support.aio import bounded
 
 if TYPE_CHECKING:
@@ -21,7 +21,7 @@ WALL_START = 1_767_225_600.0
 @dataclass
 class _Sleeper:
     wait: str
-    until: float
+    until: Moment
     woken: asyncio.Future[None]
 
 
@@ -29,7 +29,7 @@ class ManualTime:
     """The source of a `Time` a test owns: its clock stands still between the moves of the test."""
 
     def __init__(self, *, wall_start: float = WALL_START) -> None:
-        self._moment = 0.0
+        self._moment = Moment(0)
         self._wall_start = wall_start
         self._sleepers: list[_Sleeper] = []
         self._started: Counter[str] = Counter()
@@ -37,17 +37,17 @@ class ManualTime:
         self._watchers: list[asyncio.Future[None]] = []
 
     def now(self) -> Moment:
-        return Moment(self._moment)
+        return self._moment
 
     def wall(self) -> float:
-        return self._wall_start + self._moment
+        return self._wall_start + self._moment.nanoseconds / NANOSECONDS
 
     def sleep_until(self, wait: Wait, until: Moment) -> _Pending:
-        return _Pending(self, wait.name, float(until))
+        return _Pending(self, wait.name, until)
 
     def advance(self, by: float) -> None:
         """Moves the clock `by` seconds and wakes every sleeper whose moment has come."""
-        self._moment += by
+        self._moment = self._moment + by
         for sleeper in list(self._sleepers):
             if sleeper.until <= self._moment and not sleeper.woken.done():
                 sleeper.woken.set_result(None)
@@ -105,7 +105,7 @@ class ManualTime:
 class _Pending:
     """A wait nobody has polled yet: nothing is registered or counted before it is first awaited."""
 
-    def __init__(self, source: ManualTime, wait: str, until: float) -> None:
+    def __init__(self, source: ManualTime, wait: str, until: Moment) -> None:
         self._source = source
         self._wait = wait
         self._until = until

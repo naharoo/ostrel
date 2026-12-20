@@ -14,7 +14,6 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from ostrel import waits
-from ostrel.timing import Moment
 from ostrel.transport import (
     DEFAULT_CONNECT_TIMEOUT,
     DEFAULT_MAX_MESSAGE,
@@ -207,7 +206,7 @@ class AuthorityReloader:
         self._pem = pem
         interval = time.interval_at(
             waits.AUTHORITY_RELOAD,
-            Moment(time.now() + AUTHORITY_RELOAD_INTERVAL),
+            time.now() + AUTHORITY_RELOAD_INTERVAL,
             AUTHORITY_RELOAD_INTERVAL,
         )
         self._task = asyncio.create_task(self._reload_forever(interval))
