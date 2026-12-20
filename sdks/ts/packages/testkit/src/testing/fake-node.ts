@@ -34,20 +34,20 @@ if (mode === 'killed') {
   process.kill(process.pid, 'SIGKILL');
 }
 const say = (port, address, listener) => console.log(JSON.stringify({ msg: 'this node bound a port', port, address, ...(listener ? { listener } : {}) }));
-const closedPort = () => new Promise((resolve) => {
+// A port this fake holds for as long as it runs: it accepts what is dialled and answers nothing, which is
+// what a node that bound its port and never answers looks like. A port taken and released instead is one
+// another process can take in between, and then something else answers where the kit was told the node is.
+const heldPort = () => new Promise((resolve) => {
   const server = require('node:net').createServer();
-  server.listen(0, '127.0.0.1', () => {
-    const { port } = server.address();
-    server.close(() => resolve(port));
-  });
+  server.listen(0, '127.0.0.1', () => resolve(server.address().port));
 });
 if (mode === 'silent') {
-  closedPort().then((control) => {
+  heldPort().then((control) => {
     say('control', '127.0.0.1:' + control);
     say('listener', '127.0.0.1:' + control, 'dev');
   });
 } else if (mode === 'dies') {
-  closedPort().then((control) => {
+  heldPort().then((control) => {
     say('control', '127.0.0.1:' + control);
     say('listener', '127.0.0.1:' + control, 'dev');
     console.error('it went away');

@@ -57,23 +57,16 @@ function closing(stream: WireStream): Promise<StreamClosure> {
   return bounded('the stream to close', stream.closed);
 }
 
-async function unusedPort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const { port } = server.address() as net.AddressInfo;
-  await new Promise<void>((resolve) => {
-    server.close(() => {
-      resolve();
-    });
-  });
-  return port;
-}
+/**
+ * A port nothing listens on, by construction and not by chance: it lies below the ephemeral range, so no
+ * `listen(0)` is ever given it, and no test of this repository binds a port by number. A port that is taken
+ * and released instead is one a test file running beside this one can take in between.
+ */
+const NOBODY_LISTENS = 1;
 
 describe('a connection that could not be made', () => {
   it('fails as ConnectFailed when nothing listens at the address', async () => {
-    const port = await unusedPort();
+    const port = NOBODY_LISTENS;
     const failure = await Connection.open({ host: '127.0.0.1', port }).catch(
       (error: unknown) => error,
     );
