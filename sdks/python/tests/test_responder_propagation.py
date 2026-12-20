@@ -431,7 +431,8 @@ def test_only_the_first_thirty_two_pieces_are_read_and_the_rest_is_not_checked()
 
 
 def test_the_thirty_two_are_pieces_and_empty_ones_count_before_they_are_skipped() -> None:
-    assert tracestate_sent_on("a=1" + "," * 31 + "bad") == "a=1"
+    assert tracestate_sent_on("a=1" + "," * 32 + "bad") == "a=1"
+    assert tracestate_sent_on("a=1" + "," * 31 + "bad") == ""
     assert tracestate_sent_on("a=1" + "," * 30 + ",b=2,c=3") == "a=1,b=2"
     assert tracestate_sent_on("a=1" + "," * 31 + ",b=2") == "a=1"
     assert tracestate_sent_on("a=1,,,,b=2") == "a=1,b=2"
