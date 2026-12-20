@@ -1,0 +1,111 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+────────────
+ Nextest run ID e1b88b28-7962-402d-bf8b-ba35e8e9927c with nextest profile: default
+    Starting 105 tests across 1 binary (686 tests skipped)
+        PASS [   0.008s] (  1/105) ostrel-e2e polyglot::exchange::exchange_test::every_exchange_is_called_through_an_op_of_the_example_contract
+        PASS [   0.010s] (  2/105) ostrel-e2e polyglot::exchange::exchange_test::an_exchange_is_written_as_its_slug_and_read_back_from_it
+        PASS [   0.010s] (  3/105) ostrel-e2e polyglot::exchange::exchange_test::every_exchange_of_the_matrix_is_listed_once
+        PASS [   0.047s] (  4/105) ostrel-e2e polyglot::exchange::exchange_test::a_word_that_is_no_exchange_is_refused
+        PASS [   0.047s] (  5/105) ostrel-e2e polyglot::expectations::expectations_test::a_caller_refused_for_another_reason_is_a_mismatch
+        PASS [   0.039s] (  6/105) ostrel-e2e polyglot::expectations::expectations_test::a_refused_caller_that_printed_an_answer_instead_is_a_mismatch
+        PASS [   0.039s] (  7/105) ostrel-e2e polyglot::expectations::expectations_test::a_refused_caller_that_printed_the_refusal_is_what_the_window_expects
+        PASS [   0.051s] (  8/105) ostrel-e2e polyglot::expectations::expectations_test::a_mismatch_says_the_exchange_what_was_expected_and_what_was_seen
+        PASS [   0.051s] (  9/105) ostrel-e2e polyglot::expectations::expectations_test::a_digest_of_another_count_is_refused
+        PASS [   0.051s] ( 10/105) ostrel-e2e polyglot::expectations::expectations_test::a_channel_that_did_not_answer_in_upper_case_is_refused
+        PASS [   0.005s] ( 11/105) ostrel-e2e polyglot::expectations::expectations_test::a_transcript_naming_another_runtime_is_refused
+        PASS [   0.005s] ( 12/105) ostrel-e2e polyglot::expectations::expectations_test::a_stream_that_stopped_short_is_refused
+        PASS [   0.005s] ( 13/105) ostrel-e2e polyglot::expectations::expectations_test::items_out_of_order_are_refused
+        PASS [   0.044s] ( 14/105) ostrel-e2e polyglot::expectations::expectations_test::a_stream_that_never_ended_is_refused
+        PASS [   0.054s] ( 15/105) ostrel-e2e polyglot::expectations::expectations_test::a_branch_that_answered_another_value_is_refused
+        PASS [   0.006s] ( 16/105) ostrel-e2e polyglot::expectations::expectations_test::a_stream_with_one_item_too_many_is_refused
+        PASS [   0.054s] ( 17/105) ostrel-e2e polyglot::expectations::expectations_test::a_branch_of_another_group_is_refused
+        PASS [   0.054s] ( 18/105) ostrel-e2e polyglot::expectations::expectations_test::a_caller_that_said_nothing_is_refused
+        PASS [   0.003s] ( 19/105) ostrel-e2e polyglot::expectations::expectations_test::the_branches_of_a_broadcast_are_one_per_group_in_the_order_of_their_names
+        PASS [   0.003s] ( 20/105) ostrel-e2e polyglot::expectations::expectations_test::the_script_of_every_exchange_names_the_runtime_that_answered
+        PASS [   0.003s] ( 21/105) ostrel-e2e polyglot::expectations::expectations_test::the_scripted_transcript_of_every_exchange_is_accepted
+        PASS [   0.062s] ( 22/105) ostrel-e2e polyglot::expectations::expectations_test::a_broadcast_short_of_a_branch_is_refused
+        PASS [   0.011s] ( 23/105) ostrel-e2e polyglot::expectations::expectations_test::the_transcript_of_a_refused_caller_is_the_message_of_the_node
+        PASS [   0.003s] ( 24/105) ostrel-e2e polyglot::fixture_args::fixture_args_test::a_caller_fixture_refuses_a_command_line_without_its_exchange
+        PASS [   0.005s] ( 25/105) ostrel-e2e polyglot::fixture_args::fixture_args_test::a_fixture_refuses_a_command_line_without_its_endpoint_its_client_or_its_secret
+        PASS [   0.006s] ( 26/105) ostrel-e2e polyglot::fixture_args::fixture_args_test::a_fixture_refuses_an_argument_it_does_not_know
+        PASS [   0.006s] ( 27/105) ostrel-e2e polyglot::fixture_args::fixture_args_test::a_responder_fixture_reads_the_command_line_the_matrix_writes
+        PASS [   0.007s] ( 28/105) ostrel-e2e polyglot::fixtures::fixtures_test::a_demand_is_what_the_two_variables_of_the_machine_say
+        PASS [   0.008s] ( 29/105) ostrel-e2e polyglot::fixture_args::fixture_args_test::a_caller_fixture_reads_the_command_line_the_matrix_writes_for_every_exchange
+        PASS [   0.008s] ( 30/105) ostrel-e2e polyglot::fixture_args::fixture_args_test::a_responder_fixture_refuses_a_command_line_without_its_group
+        PASS [   0.009s] ( 31/105) ostrel-e2e polyglot::fixture_args::fixture_args_test::a_caller_fixture_refuses_an_exchange_that_is_no_exchange_of_the_matrix
+        PASS [   0.003s] ( 32/105) ostrel-e2e polyglot::fixtures::fixtures_test::the_fixtures_of_a_port_are_looked_for_where_its_gate_builds_them
+        PASS [   0.003s] ( 33/105) ostrel-e2e polyglot::fixtures::fixtures_test::the_opt_in_is_the_variable_the_testing_guide_names
+        PASS [   0.005s] ( 34/105) ostrel-e2e polyglot::fixtures::fixtures_test::a_variable_set_to_nothing_asks_for_nothing
+        PASS [   0.003s] ( 35/105) ostrel-e2e polyglot::fixtures::fixtures_test::the_root_of_the_repository_is_the_one_this_crate_is_in
+        PASS [   0.013s] ( 36/105) ostrel-e2e polyglot::fixture_args::fixture_args_test::a_fixture_refuses_an_argument_without_a_value
+        PASS [   0.004s] ( 37/105) ostrel-e2e polyglot::language::language_test::a_language_is_written_as_its_slug
+        PASS [   0.003s] ( 38/105) ostrel-e2e polyglot::language::language_test::no_two_languages_share_an_sdk_name
+        PASS [   0.004s] ( 39/105) ostrel-e2e polyglot::language::language_test::a_role_is_written_as_its_slug
+        PASS [   0.004s] ( 40/105) ostrel-e2e polyglot::language::language_test::every_language_of_the_matrix_is_listed_once
+        PASS [   0.003s] ( 41/105) ostrel-e2e polyglot::language::language_test::the_fixture_variable_names_the_language_and_the_role
+        PASS [   0.005s] ( 42/105) ostrel-e2e polyglot::language::language_test::the_sdk_name_of_each_language_is_the_one_that_languages_sdk_sends
+        PASS [   0.005s] ( 43/105) ostrel-e2e polyglot::participants::participants_test::a_caller_fixture_is_given_the_endpoint_the_credentials_and_its_exchange
+        PASS [   0.010s] ( 44/105) ostrel-e2e polyglot::language::language_test::no_two_participants_share_a_fixture_variable
+        PASS [   0.024s] ( 45/105) ostrel-e2e polyglot::fixtures::fixtures_test::a_variable_set_to_nothing_names_no_fixture_and_the_canonical_path_is_read_instead
+        PASS [   0.031s] ( 46/105) ostrel-e2e polyglot::fixtures::fixtures_test::a_port_whose_gate_built_its_fixture_is_found_without_any_variable
+        PASS [   0.032s] ( 47/105) ostrel-e2e polyglot::fixtures::fixtures_test::a_port_whose_gate_built_nothing_is_found_at_a_path_that_is_no_file
+        PASS [   0.026s] ( 48/105) ostrel-e2e polyglot::fixtures::fixtures_test::a_variable_naming_a_path_that_is_no_file_locates_that_path_as_no_file
+        PASS [   0.031s] ( 49/105) ostrel-e2e polyglot::fixtures::fixtures_test::a_rust_fixture_the_build_did_not_leave_behind_is_located_as_no_file
+        PASS [   0.021s] ( 50/105) ostrel-e2e polyglot::fixtures::fixtures_test::the_rust_fixtures_are_the_ones_built_beside_the_suite
+        PASS [   0.004s] ( 51/105) ostrel-e2e polyglot::plan::plan_test::a_language_recorded_as_a_gap_whose_fixture_exists_fails_as_stale
+        PASS [   0.030s] ( 52/105) ostrel-e2e polyglot::fixtures::fixtures_test::a_variable_replaces_the_rust_fixture_built_beside_the_suite
+        PASS [   0.005s] ( 53/105) ostrel-e2e polyglot::participants::participants_test::a_fixture_that_is_no_program_is_reported_with_its_path
+        PASS [   0.006s] ( 54/105) ostrel-e2e polyglot::participants::participants_test::a_responder_fixture_is_given_the_endpoint_the_credentials_and_its_group
+        PASS [   0.036s] ( 55/105) ostrel-e2e polyglot::fixtures::fixtures_test::a_variable_naming_a_file_locates_that_fixture
+        PASS [   0.015s] ( 56/105) ostrel-e2e polyglot::participants::participants_test::a_caller_that_was_refused_is_an_attempt_that_printed_and_was_not_answered
+        PASS [   0.019s] ( 57/105) ostrel-e2e polyglot::participants::participants_test::a_caller_that_was_answered_is_an_attempt_that_ended_well
+        PASS [   0.009s] ( 58/105) ostrel-e2e polyglot::participants::participants_test::what_a_caller_printed_on_its_error_stream_is_no_part_of_its_transcript
+        PASS [   0.007s] ( 59/105) ostrel-e2e polyglot::plan::plan_test::a_broken_fixture_is_reported_even_where_the_other_side_is_a_gap
+        PASS [   0.009s] ( 60/105) ostrel-e2e polyglot::participants::participants_test::what_a_caller_printed_is_read_after_it_exited
+        PASS [   0.005s] ( 61/105) ostrel-e2e polyglot::plan::plan_test::a_machine_that_asked_for_nothing_skips_the_pair
+        PASS [   0.023s] ( 62/105) ostrel-e2e polyglot::participants::participants_test::a_caller_that_failed_is_reported_with_what_it_said_on_both_streams
+        PASS [   0.021s] ( 63/105) ostrel-e2e polyglot::participants::participants_test::a_caller_that_printed_nothing_is_read_as_an_empty_transcript
+        PASS [   0.006s] ( 64/105) ostrel-e2e polyglot::plan::plan_test::a_machine_that_asked_for_nothing_skips_a_pair_that_is_not_yet_ported_too
+        PASS [   0.007s] ( 65/105) ostrel-e2e polyglot::plan::plan_test::a_pair_of_one_language_that_is_not_yet_ported_names_it_once
+        PASS [   0.009s] ( 66/105) ostrel-e2e polyglot::plan::plan_test::a_machine_that_opted_in_runs_the_pair_and_fails_on_a_missing_fixture
+        PASS [   0.005s] ( 67/105) ostrel-e2e polyglot::plan::plan_test::a_pair_of_two_ported_languages_with_both_fixtures_runs
+        PASS [   0.006s] ( 68/105) ostrel-e2e polyglot::plan::plan_test::a_pair_of_two_languages_that_are_not_yet_ported_names_both
+        PASS [   0.004s] ( 69/105) ostrel-e2e polyglot::plan::plan_test::a_ported_language_whose_caller_fixture_is_not_built_fails
+        PASS [   0.006s] ( 70/105) ostrel-e2e polyglot::plan::plan_test::a_port_that_is_no_gap_and_has_built_nothing_fails_naming_the_path_of_its_gate
+        PASS [   0.005s] ( 71/105) ostrel-e2e polyglot::plan::plan_test::the_failure_of_a_fixture_that_is_not_built_says_the_path_and_the_variable
+        PASS [   0.005s] ( 72/105) ostrel-e2e polyglot::plan::plan_test::every_pair_of_the_matrix_is_planned_and_none_is_lost
+        PASS [   0.006s] ( 73/105) ostrel-e2e polyglot::plan::plan_test::a_pair_whose_caller_is_not_yet_ported_is_reported_as_a_gap
+        PASS [   0.007s] ( 74/105) ostrel-e2e polyglot::plan::plan_test::a_ported_language_whose_responder_fixture_is_not_built_fails
+        PASS [   0.005s] ( 75/105) ostrel-e2e polyglot::plan::plan_test::the_failure_of_a_stale_gap_asks_for_the_row_to_be_deleted
+        PASS [   0.005s] ( 76/105) ostrel-e2e polyglot::plan::plan_test::the_gap_says_the_pair_and_why_each_side_is_missing
+        PASS [   0.005s] ( 77/105) ostrel-e2e polyglot::plan::plan_test::the_skip_says_which_variable_turns_the_matrix_on
+        PASS [   0.003s] ( 78/105) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_refused_call_is_the_nodes_own
+        PASS [   0.005s] ( 79/105) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own
+        PASS [   0.004s] ( 80/105) ostrel-e2e polyglot::refusal::refusal_test::a_call_the_node_described_with_nothing_is_said_in_full
+        PASS [   0.003s] ( 81/105) ostrel-e2e polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone
+        PASS [   0.005s] ( 82/105) ostrel-e2e polyglot::refusal::refusal_test::a_refusal_is_found_however_deep_the_failure_carries_it
+        PASS [   0.005s] ( 83/105) ostrel-e2e polyglot::refusal::refusal_test::a_failure_that_is_no_refusal_of_a_node_carries_no_message
+        PASS [   0.005s] ( 84/105) ostrel-e2e polyglot::refusal::refusal_test::what_a_fixture_says_of_its_own_failure_is_the_whole_chain
+        PASS [   0.005s] ( 85/105) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_refused_session_is_the_nodes_own
+        PASS [   0.003s] ( 86/105) ostrel-e2e polyglot::register::register_test::a_language_no_row_names_is_no_gap
+        PASS [   0.003s] ( 87/105) ostrel-e2e polyglot::register::register_test::a_recorded_language_is_reported_with_its_reason
+        PASS [   0.003s] ( 88/105) ostrel-e2e polyglot::register::register_test::every_recorded_gap_is_a_language_whose_fixtures_this_repository_does_not_have
+        PASS [   0.003s] ( 89/105) ostrel-e2e polyglot::window::window_test::a_release_below_the_window_is_the_first_minor_past_the_deprecated_band
+        PASS [   0.004s] ( 90/105) ostrel-e2e polyglot::window::window_test::a_release_of_an_earlier_line_is_the_next_major
+        PASS [   0.005s] ( 91/105) ostrel-e2e polyglot::window::window_test::a_release_inside_the_window_is_the_stamps_own
+        PASS [   0.004s] ( 92/105) ostrel-e2e polyglot::window::window_test::every_case_of_the_window_is_in_the_table
+        PASS [   0.006s] ( 93/105) ostrel-e2e polyglot::register::register_test::no_language_is_recorded_twice
+        PASS [   0.005s] ( 94/105) ostrel-e2e polyglot::window::window_test::a_release_that_refuses_the_stamp_refuses_it_with_that_message
+        PASS [   0.004s] ( 95/105) ostrel-e2e polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+        PASS [   0.006s] ( 96/105) ostrel-e2e polyglot::register::register_test::rust_is_never_recorded_as_a_gap
+        PASS [   0.007s] ( 97/105) ostrel-e2e polyglot::window::window_test::a_case_the_window_serves_is_one_it_does_not_refuse
+        PASS [   0.006s] ( 98/105) ostrel-e2e polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+        PASS [   0.003s] ( 99/105) ostrel-e2e polyglot::window::window_test::no_two_cases_say_the_same_thing
+        PASS [   0.004s] (100/105) ostrel-e2e polyglot::window::window_test::no_two_cases_name_the_same_release
+        PASS [   0.007s] (101/105) ostrel-e2e polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window
+        PASS [   0.008s] (102/105) ostrel-e2e polyglot::register::register_test::every_recorded_gap_says_why_in_a_sentence_of_its_own
+        PASS [   0.003s] (103/105) ostrel-e2e polyglot::window::window_test::the_refusal_is_the_message_a_node_gives_an_sdk_it_no_longer_serves
+        PASS [   0.002s] (104/105) ostrel-e2e polyglot::window::window_test::the_stamp_of_the_build_is_the_version_the_sdk_announces
+        PASS [   0.003s] (105/105) ostrel-e2e polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+────────────
+     Summary [   0.123s] 105 tests run: 105 passed, 686 skipped

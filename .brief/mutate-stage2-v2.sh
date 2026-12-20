@@ -20,6 +20,7 @@ export CARGO_TERM_COLOR=never
 indeterminate=0
 survivors=0
 canaries_failed=0
+controls_failed=0
 run_number=0
 
 say() { printf '\n=== %s\n' "$1" >> "$out"; }
@@ -82,6 +83,33 @@ score() {
         SURVIVED) survivors=$((survivors + 1)) ;;
         *) ;;
     esac
+}
+
+# score_control <what> <exit code>: a control runs the same selection with the mutation taken out, so passing
+# is the right outcome and a failure means the harness, not the code, is what changed. Scoring it with `score`
+# would call a correct control a survivor, which is why it has a scorer of its own.
+score_control() {
+    what=$1
+    code=$2
+    ran=$(sed -n "/--- run $run_number begins/,/--- run $run_number ends/p" "$out" \
+        | sed -n 's/.*Summary.*\] *\([0-9]*\) tests* run.*/\1/p' | tail -1)
+    case "$code" in
+        124 | 137 | 143)
+            verdict="INDETERMINATE"
+            why="the control was stopped, so the mutation it answers for is unproven"
+            indeterminate=$((indeterminate + 1))
+            ;;
+        0)
+            verdict="CONTROL PASSED"
+            why="the selection passes with the mutation taken out"
+            ;;
+        *)
+            verdict="CONTROL FAILED"
+            why="the selection does not pass without the mutation: the evidence of this mutation is void"
+            controls_failed=$((controls_failed + 1))
+            ;;
+    esac
+    printf 'OUTCOME %s: %s (exit=%s, tests run=%s) %s\n' "$verdict" "$what" "$code" "${ran:-unknown}" "$why" >> "$out"
 }
 
 unit_binary() {
@@ -205,10 +233,10 @@ tree_canary "$mutated" "$restored" "$source_before" "$(source_hash $file)"
 say "1. control: the same selections with the release put back"
 run_selection cargo nextest run -p ostrel-e2e --lib --all-features --locked --no-fail-fast \
     -E 'test(/polyglot::window::/)'
-score "1a. control (passing is right here)" $?
+score_control "1a. control" $?
 run_selection env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast \
     -E 'test(/^polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated$/)'
-score "1b. control (passing is right here)" $?
+score_control "1b. control" $?
 
 ####################################################################################################
 # 2. A release below the window that in fact serves the stamp.
@@ -237,7 +265,7 @@ tree_canary "$mutated" "$restored" "$source_before" "$(source_hash $file)"
 say "2. control: the same cells with the release put back"
 run_selection env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast \
     -E 'test(/^polyglot_window::(rust_below_the_window|a_session_below_what_a_release_serves_is_refused)$/)'
-score "2. control (passing is right here)" $?
+score_control "2. control" $?
 
 ####################################################################################################
 # 3. A responder that says what its own sdk wrapped the refusal in.
@@ -269,7 +297,7 @@ tree_canary "$mutated" "$restored" "$source_before" "$(source_hash $file)"
 say "3. control: the same with the message of the node put back"
 run_selection env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast \
     -E 'test(/^polyglot_window::rust_of_an_earlier_line$/)'
-score "3b. control (passing is right here)" $?
+score_control "3b. control" $?
 
 ####################################################################################################
 # 4. A caller that prints its own words instead of the detail the refused outcome carried.
@@ -298,14 +326,15 @@ tree_canary "$mutated" "$restored" "$source_before" "$(source_hash $file)"
 say "4. control: the same with the detail of the outcome put back"
 run_selection env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast \
     -E 'test(/^polyglot_window::rust_below_the_window$/)'
-score "4b. control (passing is right here)" $?
+score_control "4b. control" $?
 
 say "the tree after the mutations"
 git status --short >> "$out" 2>&1
 
-printf '\nTOTALS indeterminate=%s survivors=%s canaries_failed=%s\n' \
-    "$indeterminate" "$survivors" "$canaries_failed" >> "$out"
-if [ "$indeterminate" -ne 0 ] || [ "$survivors" -ne 0 ] || [ "$canaries_failed" -ne 0 ]; then
+printf '\nTOTALS indeterminate=%s survivors=%s controls_failed=%s canaries_failed=%s\n' \
+    "$indeterminate" "$survivors" "$controls_failed" "$canaries_failed" >> "$out"
+if [ "$indeterminate" -ne 0 ] || [ "$survivors" -ne 0 ] || [ "$controls_failed" -ne 0 ] \
+    || [ "$canaries_failed" -ne 0 ]; then
     printf 'THE RUN IS NOT CLEAN\n' >> "$out"
     exit 1
 fi
