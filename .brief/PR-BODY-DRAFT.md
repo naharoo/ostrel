@@ -190,13 +190,28 @@ packaging and publication path for all four.
 
 ## What was measured
 
-Every figure here was run. The tip is named because this tree is shared and the tip moves.
+Every figure here was run. The tip is named because this tree is shared and the tip moves — and the figures divide
+into two kinds, which is cheap to say and is the difference between a number and a number with a provenance:
+
+- **Tip-exact**, built from a fresh `git archive` into a clean directory with no `.git` in it at all: the **Java cold
+  build** at `6719232ee` and the **authoritative gate** at `e6112631e`. A figure of this kind and a commit are the
+  same claim.
+- **Live-worktree**, which is every other figure here. The build container mounts the working tree, so a run that
+  spans a commit belongs to no single tip: the interim diagnostic gate demonstrably ran across `915b5fd63` through
+  `4317a6153`. Those numbers are true of a tree that existed, and naming one tip for them is a convention rather than
+  a fact. They are reported with the tip they *started* at.
+
+Nothing was weakened to say this. The point is that **tip-exactness is a property of how a run reads the tree, not of
+how carefully the runner behaves** — and the archive makes it structural: there is no repository in that directory, so
+no agent can commit into it even by accident. *A constraint that was being enforced by instruction turned out to be
+removable by construction*, which is the better of the two every time.
 
 | What | Result | Tip |
 |---|---|---|
 | TypeScript gate, from cold (`npm run ready`) | **exit 0** — 1836 unit, 33 conformance-driver, 6 check, 2 golden tests; licences over 2 shipped packages | `efc4ce405` for `sdks/ts/**` |
 | Python gate, from cold (`./ready.sh`) | **exit 0** — 1657 passed, coverage 100% over 66 files | `efc4ce405` for `sdks/python/**` |
 | Python gate, after the `began` and eager-arming changes | **exit 0** — 1663 passed, coverage 100% over 66 files | `20c0e9b05` |
+| **The authoritative gate**: `just ready-all`, `just e2e`, `just demo`, from a fresh `git archive` of 3962 files | **[PENDING: the maintainer's run]** — tip-exact by construction | `e6112631e` |
 | Rust gate (`just ready`) | **exit 0** in its own `CARGO_TARGET_DIR` | `251843db7` |
 | Conformance suite, TypeScript driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
 | Conformance suite, Python driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
@@ -204,6 +219,8 @@ Every figure here was run. The tip is named because this tree is shared and the 
 | Cross-language matrix | **[PENDING: restate on the merged tip]** | — |
 | `xtask` workflow tests | 50 of 50; 134 of 134 for the package | `efc4ce405` |
 | Conformance suite, Python driver, after the eager-arming change | **125 played, 0 failed**, no scenario touched | `20c0e9b05` — **not quotable for the merged tip, see below** |
+| Conformance suite, Python driver, after the eager **ask** | **125 played, 0 failed**, and the `began: 2` scenario **15 plays, 15 passed** (was 0 of 15) | `e6112631e` |
+| Python gate, after the eager ask | **exit 0** — 1665 passed, every file fully covered, 66 of them | `e6112631e` |
 | `ostrel-codegen` + `ostrel-sdk-conformance` | **633 tests collected**, with `--all-features` | `99d0db2f1`, checked by the maintainer |
 | Rust `just ready` | **16000 tests run: 16000 passed, 0 skipped** in 312 s, plus `1746 tests run: 1746 passed` | `7531512fd`–`b31e4f198`, checked by the maintainer; **15898 at the earlier `5d0c6ac17`** |
 | `ready-java` | `BUILD SUCCESSFUL in 1m 50s`, 49 tasks, 3 executed and 46 up to date | same run — **evidence only because the cold build proved those tasks from nothing** |
@@ -901,7 +918,14 @@ both cases neither side could have seen it:
    green**, so that figure **cannot be quoted for this tip**, and the scenario fails deterministically on the merged
    tip. The merged Python suite is at best **124 of 125**.
 
-**The second one is the sharper of the pair, because the stale figure would have read as current.** A measurement
+**The same lesson arrived a second time through the denominator.** This report quoted `15898 tests run` and the
+number is now **`16000`**, because the Java leg, the CI rules and the `ServeException` tests landed in between. Nothing
+was wrong with the earlier figure — it measured a smaller repository. So the rule has two faces and both are worth
+stating together: ***a figure is only as current as the strictest assertion in the suite that produced it, and a total
+is only as current as the last test added.*** One goes stale when an assertion tightens, the other when the suite
+grows, and neither says so on its face.
+
+**The Python instance is the sharper of the pair, because the stale figure would have read as current.** A measurement
 carries the tip it was taken at, which this report has insisted on throughout — and even with the tip attached, *what
 changed underneath it was a scenario's assertion, not a line of the code it measured.* **A figure is only as current
 as the strictest assertion in the suite that produced it**, and nothing in the figure itself says what that was.
@@ -918,10 +942,7 @@ it built from a fresh `git archive`** — a detail that looked like hygiene at t
 mechanism here that makes a figure and a commit the same claim. The authoritative gate takes the same approach, with
 the tip recorded before and after and both agents read-only throughout.
 
-**A total is a figure that goes stale too.** This report quoted `15898 tests run` and the number is now `16000`,
-because the Java leg, the CI rules and the `ServeException` tests landed in between. Nothing was wrong with the
-earlier figure; it was simply a measurement of a smaller repository, which is *a figure only as current as the
-strictest assertion in the suite that produced it* applied to a **denominator** rather than to an assertion.
+
 
 ## One check that earned its keep
 
@@ -1000,8 +1021,8 @@ wrong because it was structurally unable to say anything else.
 | `ready-java` from cold | **closed** — `BUILD SUCCESSFUL in 2m 30s`, 49 of 49 tasks, at `6719232ee` | — |
 | ADR 1000 → 0960 | **closed by the merge itself**; a different one, ADR 0962's invented slug, was found and fixed, and the tip's broken set is now `master`'s | — |
 | The `began` ruling's ADR | 9d | the normative-text list |
-| The `began: 2` 15-play probe on Python | this branch, now unblocked | the hypothesis above |
-| Final cold gates on the merged tip | this branch | the measurement table |
+| The `began: 2` 15-play probe on Python | **closed** — hypothesis refuted, cause measured, fix in at `e6112631e`, 15 of 15 | — |
+| The authoritative gate, from an archive of `e6112631e` | the maintainer | the measurement table |
 | CI | the maintainer's push | limit 1 |
 
 **A note on the 11-of-12 split, offered without having looked at 9d's code:** a race produces a spread; a
