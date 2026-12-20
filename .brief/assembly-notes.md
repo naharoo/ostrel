@@ -1173,3 +1173,79 @@ that set — but `merge_group` is on **neither `ci.yml` nor `release.yml`**, whi
 established separately. The test therefore describes a configuration the repository does not have,
 and anyone who later tightens it from "nothing else" into "these four" turns a green gate red. Routed
 to the agent that owns the file; nothing here touched it.
+
+## Part 20 — a tool that cannot run returns nothing, and nothing reads as a pass
+
+One failure mode was found five times in one day, by five people looking at five unrelated things. It is worth stating once, as one finding, because every instance of it was invisible for the same reason and would have stayed invisible under a reviewer who read the output rather than the mechanism.
+
+**A check that cannot run returns an empty result, and an empty result is indistinguishable from a clean one.**
+
+| Where | What it printed | What it meant |
+|---|---|---|
+| The post-publish Maven consumer check | exit 0 | the classpath was empty; it proved nothing about any published artefact |
+| The register check | a pass | it could only ever see Python; the other three languages were never looked at |
+| The mutation sweep | `SURVIVED` | the test class it needed was missing, so no mutant was ever killed or could be |
+| A gate's arithmetic | an empty line | `bc` was not installed in the image, and the comparison it guarded always "passed" |
+| A `grep --include=*.$ext` in this audit | no matches | the shell did not expand the variable, so the search could not have matched anything — and the absence it "proved" was about to become a finding stating the TypeScript SDK never sets `client_request_id`, which it does at `call.ts:147` and `raw-call.ts:83` |
+
+A sixth arrived while the `Executed` fix was being made, and it is the cleanest specimen of all: `npx vitest run | grep FAIL` printed nothing, twice. Read as output it said every test passed. Read in full it was a **startup error** — `rolldown`'s native binding was missing, so no test had run at all. The grep was correct, the pipeline was correct, and the conclusion would have been exactly backwards.
+
+What the six have in common is that **the signal for "it worked" and the signal for "it could not run" are the same signal**. The defence is not more care in reading; it is to make the two differ:
+
+- **Prove the negative could have been positive.** An absence found by a search is only as good as evidence that the search could have found the thing. Every "absent" in this milestone's audit was re-checked with a literal, single-path search after the first false negative, and the five earlier ones were re-checked afterwards too — all five held, but they held by luck until they were checked.
+- **Count what was examined, and fail on zero.** A check that says *40 files, exit 0* cannot be confused with one that found no files. `cargo nextest` runs are read for "more than zero tests ran" in this repository for the same reason.
+- **Make the tool's absence an error, not a silence.** `bc` missing should have failed the gate, not evaluated to nothing.
+
+The generalisation that covers the lot: **a tool that cannot run must say so louder than a tool that found nothing**, and until it does, a green result from it is not evidence.
+
+## Part 21 — a path recorded in a document is a claim like any other
+
+Six area reviews are what every MUST finding of this milestone's review rests on. For most of the milestone they existed **only under `$TMPDIR`**, while `.brief/review-1.md:8` cited their paths as if they were durable; the state document recorded one of those paths wrongly, which sent another agent searching the whole of `ostrel-wt` and concluding — reasonably, from what it could see — that the review did not exist.
+
+Nothing had gone wrong yet. A temp sweep, a restarted machine, or the end of a session would have destroyed the evidence behind the review while every document still cited it confidently. They are committed now, as `.brief/review-area/*.md`.
+
+This is *a harness must outlive its result* — the lesson the delayed-relay work arrived at — reaching the review layer, and it generalises past files: **a path written in a document is a claim, and an unverified claim about where evidence lives is how evidence disappears quietly.** The citation is not the artefact. A document that cites a path should be read as asserting that something is at that path, and that assertion is checkable in one command.
+
+## Part 22 — the five parity areas, read not run
+
+Five areas of the caller SDKs were audited by reading the three ports against the normative text — the proto, §12, §13, §16, §17, §30, and the conformance vocabulary — rather than by running anything. Rust was used as *a* reference, not as the specification. **Everything below is read, not measured**, on the tip each line names.
+
+One finding, now fixed, and four areas clean:
+
+| Area | Verdict |
+|---|---|
+| `executed` representation | **Ports differed.** TypeScript had three values where the wire has four and folded `EXECUTED_UNSPECIFIED`, with every unrecognised number, into `unknown`. Fixed, with the spec sentence that was missing. |
+| The interrupted-outcome table, including never-written → `NO` and the "may have been written" downgrade | Agree, all three |
+| Empty and unexpected frame kinds | Agree, all three |
+| Cancel-reason limit | Agree, and deliberately: all three count **code points** (`chars().count()`, `Array.from(…).length`, `len(str)`). A naive JavaScript `.length` would have counted UTF-16 units and diverged from the other two on any astral character |
+| `CallState`, resubmission count, `client_request_id` across resubmissions, half-close `seq` | Agree, all three |
+
+**Wire ordering was read in full as a second pass**, after being reported half-read rather than left under a green table. Eight rules, all three ports:
+
+1. **The header is first and once** — structurally, in every port: it is handed to the transport when the stream is constructed (`transport.rs:299`, `conversation.py:191`, `wire/call-stream.ts:41`), so no port has a way to write a second one.
+2. **Item `seq` starts at 2 exactly when the header carried item 1** — `client.rs:170-172`, `streaming.py:182`, `streaming.ts:336-338`.
+3. **The grant of `up` is charged for that first item at acceptance** — `streaming.rs:420-422`, `streaming.py:179-180`, `streaming.ts:336-337`. Rust charges it for every pattern and TypeScript and Python gate on whether the pattern sends items; the wire is identical, because a `REQUEST_STREAM` has no sender to draw on the credit Rust reserved.
+4. **`send` refuses an item larger than the window before writing anything**, then waits for credit, then writes at `next_seq` and advances — the same five steps in the same order in `streaming.rs:255-276`, `streaming.ts:233-247`, `streaming.py:487-498`.
+5. **Concurrent sends cannot interleave `seq`** — and each port enforces it by a different mechanism: Rust by `&mut self` on the sender, TypeScript by a serialising queue, Python by an `asyncio` lock. Same invariant, three shapes, none of them accidental.
+6. **Half-close carries `next_seq`, needs no credit, and is refused after a close or after the call ended** — identically in all three.
+7. **A sending half given up without being closed writes `Cancel{DROPPED_SENDER}`** — Rust in `Drop`, TypeScript and Python in an explicit `abort()`, since neither language has destructors. The frame and the reason are identical; the trigger is what the host language forces, and the TypeScript doc comment says so outright.
+8. **Detach writes one pre-built frame and then waits `sdk-detach-grace`, 5 s, for the gateway to close** — the same named wait and the same value in all three.
+
+No divergence in any of the eight. Recorded as a result, with the method stated: nothing here was run, and a reader who wants it measured should ask for the harness of Part 23 rather than trust this table.
+
+## Part 23 — what the conformance suite cannot see, by construction
+
+The `Executed` divergence passed 125 scenarios on every port, every time, for the whole milestone. It was never going to be caught, and the reason is worth more than the bug.
+
+**The suite's node is a stand-in a scenario writes frame by frame, and every frame it can write is one a conformant node sends.** §12.5 forbids a conformant node from sending `EXECUTED_UNSPECIFIED` in a `Final`. So the case that divided the three ports was unreachable from a scenario — not missed, *unreachable*. Fourteen scenarios assert `executed`; none of them could have been the one.
+
+The same hole covers every enum the four ports decode — `OutcomeCode`, `RejectReason`, `CallState`, `Executed`, every `oneof` — and the face of it that needs no misbehaviour at all is forward compatibility: the day a value is added to one of those enums, four SDKs will read it, and nothing in this repository compares how.
+
+It is a **deferral**, not a decision, and it is written into `docs/DEFERRED.md` as a sized row: what is missing, why the vocabulary cannot express it today (it names enum values by the proto's names, so a number the proto has no name for cannot be written), who should take it (the milestone that next changes a wire enum), and what waiting costs. A question measured and closed becomes an ADR; work identified and not done becomes a row. This is the second kind.
+
+## Part 24 — two things about this branch's files that an auditor will trip over
+
+Neither is a defect; both are the sort of thing that costs someone an hour if they meet it cold.
+
+- **`build-npm.sh` contains the literal text `npm publish --dry-run`**, and the job that runs it is ungated. It is deliberate and credential-free — a dry run is how the packaging is proven — but anyone auditing publication by grepping for `npm publish` will hit it and have to read the script to learn it publishes nothing. The workflow test's `WRITES` list has never looked inside scripts, by design, so the test will not flag it either.
+- **`just release-scripts` names its test scripts explicitly**, so the new Maven-consumer cases had to be added inside `check-published-test.sh` rather than given a file of their own. The recipe wants a glob or a split next time someone is in the `justfile`; it is not urgent and nothing is untested because of it.
