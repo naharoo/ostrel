@@ -172,7 +172,10 @@ def told_by_the_node(stream: CallStream) -> Broken:
 async def next_frame(stream: CallStream) -> pb.SessionServerFrame:
     from ostrel.gateway.v1 import gateway_pb2 as wire  # noqa: PLC0415
 
-    message = await stream.read()
+    try:
+        message = await stream.read()
+    except TransportError as error:
+        raise EndSession(EndedBroken(Rpc(RpcCode.UNAVAILABLE, str(error)))) from error
     if message is None:
         raise EndSession(EndedBroken(told_by_the_node(stream)))
     return wire.SessionServerFrame.FromString(message)

@@ -21,7 +21,7 @@ from ostrel.responder.registration import Draft
 from ostrel.responder.registrations import Registrations
 from ostrel.responder.serve_error import ServeError, ServeFault
 from ostrel.responder.session import Responder, Shutdown, told_by_the_node
-from ostrel.transport import Status, StreamCancelled
+from ostrel.transport import Status, StreamBroken, StreamCancelled
 from support import session_frames as s
 from support.aio import async_test, bounded, eventually
 from support.attempt_kit import STREAM_OP
@@ -306,3 +306,35 @@ async def test_a_session_that_drained_is_half_closed_and_not_reset() -> None:
 
         assert isinstance(await session.ended(), EndedDrained)
         assert (session.stream.cancelled, session.stream.ended) == (False, True)
+
+
+@async_test
+async def test_a_connection_that_breaks_under_a_session_ends_it_as_unavailable_and_is_reset() -> (
+    None
+):
+    async with ScriptedPeer.listen() as peer:
+        session = Session(Wired(peer), idle())
+        await session.registered()
+
+        session.stream.fail_reads(StreamBroken("the node closed the connection"))
+
+        ended = await session.ended()
+        assert isinstance(ended, EndedBroken)
+        assert isinstance(ended.broken, Rpc)
+        assert ended.broken.code is RpcCode.UNAVAILABLE
+        assert session.stream.cancelled
+
+
+@async_test
+async def test_a_connection_that_breaks_before_the_welcome_ends_the_session_as_unavailable() -> (
+    None
+):
+    async with ScriptedPeer.listen() as peer:
+        session = Session(Wired(peer), idle())
+
+        session.stream.fail_reads(StreamBroken("the node closed the connection"))
+
+        ended = await session.ended()
+        assert isinstance(ended, EndedBroken)
+        assert isinstance(ended.broken, Rpc)
+        assert ended.broken.code is RpcCode.UNAVAILABLE
