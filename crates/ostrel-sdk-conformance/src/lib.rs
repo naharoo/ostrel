@@ -13,3 +13,4 @@ pub mod rpc;
 pub mod runner;
 pub mod scenario;
 pub mod selection;
+pub mod vocabulary;
