@@ -41,6 +41,7 @@ public final class RegistrationException extends RuntimeException {
     OPS_OF_TWO_CONTRACTS
   }
 
+  /** What is wrong with the registration. */
   private final Kind kind;
 
   RegistrationException(Kind kind, String message) {

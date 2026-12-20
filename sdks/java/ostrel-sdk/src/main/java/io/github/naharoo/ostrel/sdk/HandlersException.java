@@ -20,6 +20,7 @@ public final class HandlersException extends RuntimeException {
     WRONG_PATTERN
   }
 
+  /** What is wrong with the handlers. */
   private final Kind kind;
 
   HandlersException(Kind kind, String message) {

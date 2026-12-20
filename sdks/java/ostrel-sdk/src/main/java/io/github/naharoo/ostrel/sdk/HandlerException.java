@@ -20,9 +20,15 @@ public final class HandlerException extends Exception {
     CANCELLED
   }
 
+  /** What the failure is. */
   private final Kind kind;
+
   private final transient DeclaredReply error;
+
+  /** Whether the node may run the attempt again. */
   private final boolean retryable;
+
+  /** What the failure says. */
   private final String text;
 
   private HandlerException(

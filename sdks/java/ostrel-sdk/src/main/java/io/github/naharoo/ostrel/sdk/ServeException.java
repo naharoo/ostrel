@@ -27,7 +27,9 @@ public final class ServeException extends RuntimeException {
     STOPPED_BEFORE_READY
   }
 
+  /** Why the responder ended. */
   private final Kind kind;
+
   private final transient RejectReason reason;
   private final transient List<String> violations;
 
