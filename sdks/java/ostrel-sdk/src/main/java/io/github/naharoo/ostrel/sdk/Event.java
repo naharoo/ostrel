@@ -32,4 +32,14 @@ sealed interface Event {
    * @param token the token, if there is one
    */
   record TokenFetched(Object ticket, Optional<AccessToken> token) implements Event {}
+
+  /**
+   * The answer to the opening of a Session.
+   *
+   * @param ticket the opening it answers, which one that was given up is not taken for
+   * @param link the Session, if it was opened
+   * @param failed why it was not
+   */
+  record Opened(Object ticket, Optional<SessionLink> link, Optional<RpcFailed> failed)
+      implements Event {}
 }

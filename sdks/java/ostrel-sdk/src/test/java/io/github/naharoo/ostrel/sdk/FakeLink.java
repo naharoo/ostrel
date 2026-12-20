@@ -72,6 +72,33 @@ final class FakeLink implements SessionLink {
   @Override
   public synchronized void cancel() {
     cancelled = true;
+    notifyAll();
+  }
+
+  /** Returns once {@code count} frames were written; fails after real time a test never reaches. */
+  synchronized void awaitSent(int count) {
+    awaitUntil(
+        () -> sent.size() >= count, "expected " + count + " frames written, saw " + sent.size());
+  }
+
+  synchronized void awaitCancelled() {
+    awaitUntil(() -> cancelled, "the link was never cancelled");
+  }
+
+  private void awaitUntil(java.util.function.BooleanSupplier done, String failure) {
+    long deadline = System.nanoTime() + patience().toNanos();
+    while (!done.getAsBoolean()) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        throw new AssertionError(failure);
+      }
+      try {
+        wait(remaining / 1_000_000, (int) (remaining % 1_000_000));
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError("interrupted", interrupted);
+      }
+    }
   }
 
   synchronized List<SessionClientFrame> sent() {

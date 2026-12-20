@@ -72,6 +72,11 @@ final class RpcFailed extends Exception {
     return kind;
   }
 
+  /** Why the caller has no token, of a failure of kind {@link Kind#NO_TOKEN}. */
+  TokenException tokenFailure() {
+    return token;
+  }
+
   RpcCode code() {
     return code;
   }
