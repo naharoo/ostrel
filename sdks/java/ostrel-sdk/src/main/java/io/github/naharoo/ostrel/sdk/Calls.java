@@ -83,34 +83,38 @@ final class Calls {
    * submission and is sent once more whatever the call is.
    */
   Started start(CallRequest call, Following following) {
+    Propagation.CallSpan span = propagation.begin(call.op());
+    try {
+      Started started = startUnder(call, following, span);
+      span.started(started);
+      return started;
+    } finally {
+      span.end();
+    }
+  }
+
+  /**
+   * Starts the call as {@code start} does and leaves its span open: the span of a call that is
+   * waited on ends with its result.
+   */
+  private Started startUnder(CallRequest call, Following following, Propagation.CallSpan span) {
     if (call.namesAnEmptyKey()) {
       return finished(
           Failure.interrupted(
               new Interruption.InvalidRequest(
                   "the idempotency key of `" + call.op() + "` is empty")));
     }
-    Propagation.CallSpan span = propagation.begin(call.op());
     CallRequest sent = call.traced(span.trace());
     Started started;
     try {
       started = sent.isKeyed() ? startKeyed(sent, following) : submit(sent, following);
     } catch (StartFailed failed) {
-      started = finished(failed.failure);
-    } catch (RuntimeException | Error unexpected) {
-      span.end();
-      throw unexpected;
+      return finished(failed.failure);
     }
-    return switch (started) {
-      case Started.Running running -> {
-        span.accepted(running.running().call().callId());
-        running.running().traced(sent.trace(), span);
-        yield started;
-      }
-      case Started.Finished finished -> {
-        span.finish(finished.completion());
-        yield started;
-      }
-    };
+    if (started instanceof Started.Running running) {
+      running.running().traced(sent.trace());
+    }
+    return started;
   }
 
   /**
@@ -168,12 +172,23 @@ final class Calls {
     return Failure.interrupted(new Interruption.Protocol(ProtocolViolation.beforeAccepted(frame)));
   }
 
-  /** Submits the call and waits for how it ends. */
+  /** Submits the call and waits for how it ends, which ends its span. */
   Completion call(CallRequest call, Consumer<ProgressReport> observe) {
-    return switch (start(call, Following.RESULT)) {
-      case Started.Running running -> running.running().result(observe);
-      case Started.Finished finished -> finished.completion();
-    };
+    Propagation.CallSpan span = propagation.begin(call.op());
+    try {
+      Completion completion =
+          switch (startUnder(call, Following.RESULT, span)) {
+            case Started.Running running -> {
+              span.accepted(running.running().call().callId());
+              yield running.running().result(observe);
+            }
+            case Started.Finished finished -> finished.completion();
+          };
+      span.finish(completion);
+      return completion;
+    } finally {
+      span.end();
+    }
   }
 
   /** Attaches to a call another stream or another process started. */
@@ -198,7 +213,7 @@ final class Calls {
       Started started =
           joined(new CallStream(stream, gateway.time()), Optional.of(callId), following);
       if (started instanceof Started.Running running) {
-        running.running().traced(trace, Propagation.CallSpan.none());
+        running.running().traced(trace);
       }
       return started;
     } catch (StartFailed failed) {

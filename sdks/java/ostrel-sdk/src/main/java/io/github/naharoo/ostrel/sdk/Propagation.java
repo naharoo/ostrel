@@ -67,6 +67,20 @@ final class Propagation {
       return traceOf(context);
     }
 
+    /**
+     * Ends the span with how a start was answered: a call the node accepted is named and ends the
+     * span, a call that ended before that ends it with that status.
+     */
+    void started(Started started) {
+      switch (started) {
+        case Started.Running running -> {
+          accepted(running.running().call().callId());
+          end();
+        }
+        case Started.Finished finished -> finish(finished.completion());
+      }
+    }
+
     /** Names the call the node accepted. */
     void accepted(CallId call) {
       span.setAttribute("ostrel.call_id", call.value());

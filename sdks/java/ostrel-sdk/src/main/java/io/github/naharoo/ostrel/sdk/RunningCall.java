@@ -47,7 +47,6 @@ final class RunningCall {
   private int streams = 1;
   private ProgressReport lastReported;
   private Optional<TraceContext> trace = Optional.empty();
-  private Propagation.CallSpan span = Propagation.CallSpan.none();
 
   /** A call accepted on {@code stream}, which has carried its {@code Accepted} already. */
   RunningCall(Gateway gateway, AcceptedCall call, CallStream stream, Following following) {
@@ -60,12 +59,10 @@ final class RunningCall {
 
   /**
    * Says the trace context every re-attach of this call carries, which is what the call or the
-   * attach that began it sent and not the context the application is in by then, and the span that
-   * ends when the call is over or left.
+   * attach that began it sent and not the context the application is in by then.
    */
-  RunningCall traced(Optional<TraceContext> trace, Propagation.CallSpan span) {
+  RunningCall traced(Optional<TraceContext> trace) {
     this.trace = trace;
-    this.span = span;
     return this;
   }
 
@@ -96,7 +93,6 @@ final class RunningCall {
       open.conversation().close();
       open = null;
     }
-    span.end();
   }
 
   /**
@@ -127,7 +123,6 @@ final class RunningCall {
       if (open != null) {
         Optional<Step> step = follow(observe);
         if (step.isPresent()) {
-          recorded(step.get());
           return step.get();
         }
         open.conversation().close();
@@ -142,20 +137,9 @@ final class RunningCall {
         }
         case Next.Again again -> {}
         case Next.Over over -> {
-          Step ended = new Step.Over(over.completion());
-          recorded(ended);
-          return ended;
+          return new Step.Over(over.completion());
         }
       }
-    }
-  }
-
-  /** Ends the span of the call with how the call was decided, when this step decides it. */
-  private void recorded(Step step) {
-    switch (step) {
-      case Step.Branch branch -> {}
-      case Step.Decided decided -> span.finish(decided.outcome());
-      case Step.Over over -> span.finish(over.completion());
     }
   }
 
@@ -165,7 +149,6 @@ final class RunningCall {
       open.detach();
       open = null;
     }
-    span.end();
   }
 
   /**
