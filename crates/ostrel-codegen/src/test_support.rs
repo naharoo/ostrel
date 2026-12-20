@@ -165,3 +165,110 @@ pub(crate) fn reversed_request_of(files: &[(&str, &str)], parameter: &str) -> Re
         &reversed(&descriptor_set_of(files)),
     )
 }
+
+/// The file of a clashing pair, beside the file of `acme.orders.v1` that carries the op.
+const CLASHING_FILE: &str = "acme/orders/v1/legacy.proto";
+
+/// A request for a contract of `acme.orders.v1` with one op, beside a file of `syntax` whose message `Clash`
+/// has the fields `first` and `second`. The descriptor set is built rather than compiled, because the
+/// compiler of these tests refuses the pair itself where `protoc` hands it to a plugin.
+pub(crate) fn request_with_a_clashing_pair(syntax: &str, first: &str, second: &str) -> Request {
+    request_beside(clashing_message(first, second), syntax)
+}
+
+/// The same, with the clashing pair in a message nested in another.
+pub(crate) fn request_with_a_clashing_pair_nested(
+    syntax: &str,
+    first: &str,
+    second: &str,
+) -> Request {
+    request_beside(
+        prost_types::DescriptorProto {
+            name: Some("Outer".to_owned()),
+            nested_type: vec![clashing_message(first, second)],
+            ..prost_types::DescriptorProto::default()
+        },
+        syntax,
+    )
+}
+
+/// The same, with each field of the pair in a message of its own.
+pub(crate) fn request_with_a_pair_split_over_two_messages(
+    syntax: &str,
+    first: &str,
+    second: &str,
+) -> Request {
+    request_beside(
+        prost_types::DescriptorProto {
+            name: Some("Outer".to_owned()),
+            field: vec![string_field(first, 1)],
+            nested_type: vec![prost_types::DescriptorProto {
+                name: Some("Inner".to_owned()),
+                field: vec![string_field(second, 1)],
+                ..prost_types::DescriptorProto::default()
+            }],
+            ..prost_types::DescriptorProto::default()
+        },
+        syntax,
+    )
+}
+
+fn clashing_message(first: &str, second: &str) -> prost_types::DescriptorProto {
+    prost_types::DescriptorProto {
+        name: Some("Clash".to_owned()),
+        field: vec![string_field(first, 1), string_field(second, 2)],
+        ..prost_types::DescriptorProto::default()
+    }
+}
+
+/// An optional string field, which is `optional` in proto2 and singular in proto3: label 1 in both.
+fn string_field(name: &str, number: i32) -> prost_types::FieldDescriptorProto {
+    prost_types::FieldDescriptorProto {
+        name: Some(name.to_owned()),
+        number: Some(number),
+        label: Some(prost_types::field_descriptor_proto::Label::Optional as i32),
+        r#type: Some(prost_types::field_descriptor_proto::Type::String as i32),
+        json_name: Some(name.to_owned()),
+        ..prost_types::FieldDescriptorProto::default()
+    }
+}
+
+fn request_beside(message: prost_types::DescriptorProto, syntax: &str) -> Request {
+    let beside = prost_types::FileDescriptorProto {
+        name: Some(CLASHING_FILE.to_owned()),
+        package: Some("acme.orders.v1".to_owned()),
+        syntax: Some(syntax.to_owned()),
+        message_type: vec![message],
+        ..prost_types::FileDescriptorProto::default()
+    };
+    let mut set = DynamicMessage::decode(
+        prost_types::FileDescriptorSet::default().descriptor(),
+        orders_descriptor_set(ONE_OP_SOURCE).as_slice(),
+    )
+    .expect("the descriptor set decodes");
+    let mut files = set
+        .get_field_by_name("file")
+        .and_then(|files| files.as_list().map(<[Value]>::to_vec))
+        .expect("a descriptor set carries a list of files");
+    files.push(Value::Message(
+        DynamicMessage::decode(
+            prost_types::FileDescriptorProto::default().descriptor(),
+            beside.encode_to_vec().as_slice(),
+        )
+        .expect("the file decodes"),
+    ));
+    set.set_field_by_name("file", Value::List(files));
+    Request::of(
+        vec![ORDERS_FILE.to_owned(), CLASHING_FILE.to_owned()],
+        PARAMETER.to_owned(),
+        &set.encode_to_vec(),
+    )
+}
+
+/// One op, which every contract of these requests needs to be a contract at all.
+const ONE_OP_SOURCE: &str = "
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+}
+";

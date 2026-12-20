@@ -5,6 +5,9 @@
 //! stub cannot express — a type of another package, a key on a stream — is
 //! refused here, so the emitter only ever writes code that compiles.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use ostrel_gateway_proto::canonical_descriptor_set::{
     CanonicalDescriptorSet, CanonicalizeError, canonicalize,
 };
@@ -41,6 +44,9 @@ pub struct SourceFile {
     java_outer_classname: Option<String>,
     java_multiple_files: bool,
     top_level_names: Vec<String>,
+    /// Every name `protoc` compares the outer class name against: the simple name of every message and enum
+    /// of the file at any depth, and of every service.
+    names_the_outer_class_cannot_take: Vec<String>,
     nested_module_owners: Vec<String>,
     type_count: usize,
 }
@@ -284,6 +290,13 @@ impl Contract {
                 reason: error.to_string(),
             }
         })?;
+        if let Some((first, second)) = fields_of_one_camel_name(&pool) {
+            return Err(ContractError::FilesDoNotLink {
+                reason: format!(
+                    "camel-case name of field '{first}' conflicts with field '{second}'"
+                ),
+            });
+        }
         let generated = generated_files(request, &pool)?;
         let package = package_of(&generated)?;
         let services = services_of(&generated, &package)?;
@@ -340,9 +353,10 @@ impl SourceFile {
         self.java_multiple_files
     }
 
-    /// The names of the file's messages, enums and services, in that order.
-    pub(crate) fn top_level_names(&self) -> &[String] {
-        &self.top_level_names
+    /// Every name the outer class of the file cannot take: `protoc` appends `OuterClass` to its own name
+    /// where a message or an enum of the file has it, nested ones included, or a service does.
+    pub(crate) fn names_the_outer_class_cannot_take(&self) -> &[String] {
+        &self.names_the_outer_class_cannot_take
     }
 
     #[cfg(test)]
@@ -353,6 +367,7 @@ impl SourceFile {
             java_outer_classname: None,
             java_multiple_files: false,
             top_level_names: Vec::new(),
+            names_the_outer_class_cannot_take: Vec::new(),
             nested_module_owners: Vec::new(),
             type_count: 0,
         }
@@ -582,6 +597,43 @@ fn sources_of(pool: &DescriptorPool, package: &ContractPackage) -> Vec<SourceFil
     sources
 }
 
+/// The first two fields of one message of `pool` whose camel-case names are the same, in the order they are
+/// declared. `protoc` writes the accessors of both from that one name and tells them apart by appending the
+/// field number (`getV2Key1`, `getV2Key2`), which a stub cannot name. The descriptor pool refuses such a pair
+/// for proto3 alone, so it is sought here for every syntax, by the pool's own rule, which is protobuf's: the
+/// underscores are dropped and the rest compared without case (`v2key` with `v2_key`, `foo` with `Foo`,
+/// `order_id` with `orderID`, `ab_c` with `a_bc`). It refuses a little more than `protoc`'s own accessors
+/// collide over, and a contract refused is better than a stub that does not compile.
+fn fields_of_one_camel_name(pool: &DescriptorPool) -> Option<(String, String)> {
+    pool.files()
+        .flat_map(|file| file.file_descriptor_proto().message_type.clone())
+        .find_map(|message| fields_of_one_camel_name_in(&message))
+}
+
+fn fields_of_one_camel_name_in(message: &prost_types::DescriptorProto) -> Option<(String, String)> {
+    let mut by_camel: BTreeMap<String, String> = BTreeMap::new();
+    for name in message.field.iter().filter_map(|field| field.name.clone()) {
+        match by_camel.entry(camel_case_name(&name)) {
+            Entry::Occupied(first) => return Some((first.get().clone(), name)),
+            Entry::Vacant(free) => {
+                free.insert(name);
+            }
+        }
+    }
+    message
+        .nested_type
+        .iter()
+        .find_map(fields_of_one_camel_name_in)
+}
+
+/// The name two fields of one message must not share: the name without its underscores, in lower case.
+fn camel_case_name(name: &str) -> String {
+    name.chars()
+        .filter(|character| *character != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn source_file_of(file: &FileDescriptor) -> SourceFile {
     let proto = file.file_descriptor_proto();
     let options = proto.options.clone().unwrap_or_default();
@@ -598,11 +650,23 @@ fn source_file_of(file: &FileDescriptor) -> SourceFile {
         .filter(|message| has_a_nested_module(message))
         .filter_map(|message| message.name.clone())
         .collect();
+    let mut every_type_name: Vec<String> = Vec::new();
+    for message in &proto.message_type {
+        type_names_of(message, &mut every_type_name);
+    }
+    every_type_name.extend(proto.enum_type.iter().filter_map(|item| item.name.clone()));
+    every_type_name.extend(
+        proto
+            .service
+            .iter()
+            .filter_map(|service| service.name.clone()),
+    );
     SourceFile {
         name: file.name().to_owned(),
         java_package: options.java_package.filter(|package| !package.is_empty()),
         java_outer_classname: options.java_outer_classname.filter(|name| !name.is_empty()),
         java_multiple_files: options.java_multiple_files.unwrap_or(false),
+        names_the_outer_class_cannot_take: every_type_name,
         top_level_names: types
             .into_iter()
             .chain(
@@ -614,6 +678,21 @@ fn source_file_of(file: &FileDescriptor) -> SourceFile {
             .collect(),
         nested_module_owners,
         type_count,
+    }
+}
+
+/// The simple name of `message` and of every message and enum nested in it, at any depth: `protoc` compares
+/// the name of the outer class it writes against each of them.
+fn type_names_of(message: &prost_types::DescriptorProto, names: &mut Vec<String>) {
+    names.extend(message.name.clone());
+    names.extend(
+        message
+            .enum_type
+            .iter()
+            .filter_map(|item| item.name.clone()),
+    );
+    for nested in &message.nested_type {
+        type_names_of(nested, names);
     }
 }
 

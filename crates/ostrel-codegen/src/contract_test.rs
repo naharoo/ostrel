@@ -14,7 +14,8 @@ const OP_OPTIONS_DO_NOT_READ: &str = "the `(ostrel.op)` options of \
 
 use crate::test_support::{
     ORDERS_FILE, ORDERS_HEADER, PARAMETER, descriptor_set_of, orders_descriptor_set,
-    orders_request, request_of,
+    orders_request, request_of, request_with_a_clashing_pair, request_with_a_clashing_pair_nested,
+    request_with_a_pair_split_over_two_messages,
 };
 
 const ONE_OP: &str = r"
@@ -1356,7 +1357,11 @@ service Orders { rpc Create(M) returns (M); }
     assert_eq!(source.java_package(), Some("io.acme.orders"));
     assert_eq!(source.java_outer_classname(), Some("OrdersProto"));
     assert!(source.java_multiple_files());
-    assert_eq!(source.top_level_names(), ["M", "Colour", "Orders"]);
+    assert_eq!(source.top_level_types(), ["M", "Colour"]);
+    assert_eq!(
+        source.names_the_outer_class_cannot_take(),
+        ["M", "Colour", "Orders"]
+    );
 }
 
 #[test]
@@ -1422,4 +1427,90 @@ service Orders {
             Shape::Channel
         ]
     );
+}
+
+/// `protoc` accepts two fields of one message whose camel-cased names are the same -- in proto3 only where
+/// their JSON names differ, in proto2 always -- and writes their Java accessors with the field number after
+/// the name (`getV2Key1`, `getV2Key2`), which a stub cannot name. The pair is refused whatever the syntax,
+/// and with one message, because the syntax is no business of the caller who reads it.
+#[test]
+fn two_fields_of_one_message_whose_camel_case_names_are_the_same_are_refused_in_every_syntax() {
+    for syntax in ["proto3", "proto2"] {
+        for (first, second) in [("v2key", "v2_key"), ("foo", "Foo"), ("order_id", "orderID")] {
+            let request = request_with_a_clashing_pair(syntax, first, second);
+
+            let error = Contract::of_request(&request)
+                .err()
+                .unwrap_or_else(|| panic!("`{first}` beside `{second}` is refused in {syntax}"));
+
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "the request's files do not link: camel-case name of field '{first}' conflicts with field '{second}'"
+                ),
+                "{syntax}"
+            );
+        }
+    }
+}
+
+/// The pair is refused wherever it is: a message nested in another is a message of the contract too.
+#[test]
+fn two_fields_of_a_nested_message_whose_camel_case_names_are_the_same_are_refused_in_every_syntax()
+{
+    for syntax in ["proto3", "proto2"] {
+        let request = request_with_a_clashing_pair_nested(syntax, "v2key", "v2_key");
+
+        let error = Contract::of_request(&request)
+            .err()
+            .unwrap_or_else(|| panic!("a nested clash is refused in {syntax}"));
+
+        assert_eq!(
+            error.to_string(),
+            "the request's files do not link: camel-case name of field 'v2key' conflicts with field 'v2_key'",
+            "{syntax}"
+        );
+    }
+}
+
+/// Two fields of one message whose camel-cased names differ are two accessors of their own, and a pair in
+/// two different messages is no pair at all.
+#[test]
+fn fields_whose_camel_case_names_differ_and_a_pair_split_over_two_messages_are_read() {
+    for syntax in ["proto3", "proto2"] {
+        for (first, second) in [("v2key", "v3_key"), ("order_id", "order_ref")] {
+            Contract::of_request(&request_with_a_clashing_pair(syntax, first, second))
+                .unwrap_or_else(|error| {
+                    panic!("`{first}` beside `{second}` reads in {syntax}: {error}")
+                });
+        }
+        Contract::of_request(&request_with_a_pair_split_over_two_messages(
+            syntax, "v2key", "v2_key",
+        ))
+        .unwrap_or_else(|error| {
+            panic!("a pair split over two messages reads in {syntax}: {error}")
+        });
+    }
+}
+
+/// The rule is the descriptor pool's own, which is protobuf's: the underscores are dropped and the rest is
+/// compared without case. It was read off the pool, not off its source: each of these pairs is refused in
+/// proto3 by the pool alone, and the plugin now refuses it in proto2 as well.
+#[test]
+fn the_camel_case_name_two_fields_cannot_share_is_the_name_without_underscores_and_without_case() {
+    for (first, second) in [("ab_c", "a_bc"), ("foo", "FOO"), ("ab", "a_b")] {
+        for syntax in ["proto3", "proto2"] {
+            let error = Contract::of_request(&request_with_a_clashing_pair(syntax, first, second))
+                .err()
+                .unwrap_or_else(|| panic!("`{first}` beside `{second}` is refused in {syntax}"));
+
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "the request's files do not link: camel-case name of field '{first}' conflicts with field '{second}'"
+                ),
+                "{syntax}"
+            );
+        }
+    }
 }

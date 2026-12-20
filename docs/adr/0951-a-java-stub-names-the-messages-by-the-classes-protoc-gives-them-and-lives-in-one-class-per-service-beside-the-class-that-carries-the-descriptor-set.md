@@ -1,6 +1,6 @@
 # 0951. A Java stub names the messages by the classes protoc gives them, and lives in one class per service beside the class that carries the descriptor set
 
-- Status: Accepted
+- Status: Accepted. Amended by [1047](1047-the-camel-case-clash-of-two-fields-is-refused-in-every-syntax-and-the-java-outer-class-is-renamed-by-a-nested-type-of-the-file-s-name.md): the outer class is renamed by a nested type of the file's name too
 - Date: 2026-12-19
 
 ## Context
