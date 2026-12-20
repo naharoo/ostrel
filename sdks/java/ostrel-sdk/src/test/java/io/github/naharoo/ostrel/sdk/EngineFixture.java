@@ -30,6 +30,7 @@ final class EngineFixture {
   final Shutdown shutdown;
   private CompletableFuture<Ended> serving;
   private BooleanSupplier handlersSettled;
+  private Runnable betweenObservations = () -> {};
 
   EngineFixture(Registrations registrations, Duration drainTimeout) {
     this.attempts = new Attempts(time, () -> mailbox.post(new Event.Wake()));
@@ -45,12 +46,23 @@ final class EngineFixture {
   }
 
   /**
+   * Hands a test what happens between the two things {@link #nothingMoreWillHappen} observes, so
+   * that a test holds open by construction a race between the mailbox and a handler's end instead
+   * of waiting for the machine to interleave them.
+   */
+  void actBetweenObservations(Runnable act) {
+    this.betweenObservations = act;
+  }
+
+  /**
    * Whether no frame, no event and no handler report can still come: the engine waits with nothing
    * to take and every handler is parked or done, while a clock only the test moves is the only
    * thing left to wake anything.
    */
   boolean nothingMoreWillHappen() {
-    return mailbox.isIdle() && handlersSettled.getAsBoolean();
+    boolean idle = mailbox.isIdle();
+    betweenObservations.run();
+    return idle && handlersSettled.getAsBoolean();
   }
 
   private AccessToken currentToken() throws TokenException {
@@ -146,6 +158,18 @@ final class EngineFixture {
       Thread.onSpinWait();
     }
     quiet();
+  }
+
+  /** Waits until that many handlers ended, each after it queued its end and woke the engine. */
+  void awaitHandlersEnded(int count) {
+    long deadline = System.nanoTime() + FakeLink.patience().toNanos();
+    while (attempts.handlersEnded() < count) {
+      if (System.nanoTime() > deadline) {
+        throw new AssertionError(
+            "expected " + count + " handlers ended, saw " + attempts.handlersEnded());
+      }
+      Thread.onSpinWait();
+    }
   }
 
   static AttemptRef ref(String call, int attempt) {

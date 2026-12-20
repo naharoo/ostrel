@@ -1,5 +1,6 @@
 package io.github.naharoo.ostrel.sdk;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
 /** The detector that makes a wait for a handler or a frame fail at once when nothing can come. */
@@ -43,6 +45,30 @@ class DetectorTest extends CallingTest {
             + written
             + ", and the engine is idle with no handler running",
         failure.getMessage());
+    end(fixture, ended);
+  }
+
+  @Test
+  void aHandlerThatWokeTheEngineBetweenTheTwoObservationsDoesNotMakeAWaitGiveUp() {
+    EngineFixture fixture = fixture(2);
+    CompletableFuture<Ended> ended = session(fixture);
+    fixture.serverSends(Invoking.frame(invoke(CALL, 1, "gate:g")));
+    assertEquals("started:gate:g", behaviours.report());
+    fixture.quiet();
+    int written = fixture.sent().size();
+    AtomicBoolean held = new AtomicBoolean();
+    fixture.actBetweenObservations(() -> {
+      if (held.compareAndSet(false, true)) {
+        behaviours.release("g");
+        fixture.awaitHandlersEnded(1);
+      }
+    });
+    assertDoesNotThrow(
+        () -> fixture.link.awaitSent(written + 1),
+        "the wait gave up on the result of a handler that had already woken the engine: the mailbox"
+            + " was read before the wake and the handlers after it, so neither reading was of the"
+            + " state the other saw");
+    assertEquals("released:g", results(fixture).get(0).getPayload().toStringUtf8());
     end(fixture, ended);
   }
 
