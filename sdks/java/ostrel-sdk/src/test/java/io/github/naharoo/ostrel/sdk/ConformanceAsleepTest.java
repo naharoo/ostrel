@@ -49,6 +49,14 @@ class ConformanceAsleepTest {
   }
 
   @Test
+  void aTimerHasBegunWhenItIsArmedWhetherOrNotAnythingEverAwaitsIt() {
+    arm(SILENCE);
+
+    assertEquals(Map.of(SILENCE.toString(), 1), clock.waits().get("began"));
+    Background.await(asking(SILENCE.toString(), 1));
+  }
+
+  @Test
   void aTimerThatBeganAndWasDroppedBeforeAnAdvanceStillCountsAsBegun() {
     arm(SILENCE);
     timers.get(0).cancel(false);

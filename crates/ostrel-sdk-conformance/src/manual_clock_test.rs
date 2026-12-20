@@ -23,11 +23,28 @@ fn counted(name: &str, count: u64) -> std::collections::BTreeMap<String, u64> {
 }
 
 #[test]
-fn a_wait_is_not_registered_before_it_is_first_polled() {
+fn a_wait_has_begun_when_it_is_armed_and_is_not_asleep_before_it_is_first_polled() {
     let clock = ManualClock::new();
     let _unpolled = clock.sleep_until(HEARTBEAT, at(5));
-    assert_eq!(clock.waits().began, std::collections::BTreeMap::new());
+    assert_eq!(clock.waits().began, counted("sdk-session-heartbeat", 1));
     assert_eq!(clock.waits().asleep, std::collections::BTreeMap::new());
+}
+
+#[test]
+fn a_wait_that_is_armed_and_dropped_without_ever_being_polled_still_counts_as_begun() {
+    let clock = ManualClock::new();
+    drop(clock.sleep_until(HEARTBEAT, at(5)));
+    assert_eq!(clock.waits().began, counted("sdk-session-heartbeat", 1));
+    assert_eq!(clock.waits().ended, std::collections::BTreeMap::new());
+}
+
+#[test]
+fn a_wait_is_counted_once_however_often_it_is_polled() {
+    let clock = ManualClock::new();
+    let mut sleep = clock.sleep_until(HEARTBEAT, at(5));
+    assert_eq!(poll_once(&mut sleep), Poll::Pending);
+    assert_eq!(poll_once(&mut sleep), Poll::Pending);
+    assert_eq!(clock.waits().began, counted("sdk-session-heartbeat", 1));
 }
 
 #[test]
