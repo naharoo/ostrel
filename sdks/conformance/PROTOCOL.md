@@ -47,6 +47,12 @@ The commands that start a call, serve, cancel and so on are listed beside the sc
   dropped (its task was cancelled). Count them and wait on the clock's own change signal; nothing sleeps.
 - A timer is *asleep* from the first time it is polled and found not yet due until it ends or is dropped. A timer
   that is due the first time it is polled begins and ends without ever being asleep.
+- A timer has *begun* when the SDK arms it, whether or not anything ever polls, awaits or completes it: a timer
+  that is armed and dropped without a single poll has begun, and one that is polled many times has begun once. `began`
+  and `asleep` with `began: n` count that instant, so the total never depends on when a runtime got round to polling
+  a timer; it cannot say a timer was used. The count `asleep` reads for its second clause, what began since the last
+  `advance` with none asleep, is of timers that were polled, because a timer that is armed and not yet polled is not
+  asleep and an `advance` would miss it.
 - `asleep` with `count` can be answered by a timer other than the one a scenario means. Its first clause is met by a timer
   that is asleep now, which is the old timer of a wait the SDK has yet to re-arm after reading a frame the scenario just
   sent; its second is met by a timer that began and was dropped since the last `advance`. `began` reads the total of timers
