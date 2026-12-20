@@ -11,6 +11,8 @@ import {
 import { create } from '@bufbuild/protobuf';
 
 import { compareUtf8 } from './order.js';
+import { receivedBaggageText } from './responder/trace.js';
+import { isBaggageKey } from './responder/trace-header.js';
 import { TraceContextSchema, type TraceContext } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 const TRACER = 'ostrel-sdk';
@@ -92,14 +94,19 @@ function compareMembers(left: Member, right: Member): number {
   );
 }
 
-/** The members of the baggage, sorted by key, value and properties by the bytes of their UTF-8, values percent-encoded. */
+/**
+ * The baggage a call carries: the text a handler received where its members are untouched, else the members whose key
+ * is a token, sorted by key, value and properties by the bytes of their UTF-8, values percent-encoded.
+ */
 function baggageOf(active: Context): string {
+  const received = receivedBaggageText(active);
+  if (received !== undefined) {
+    return received;
+  }
   const entries = propagation.getBaggage(active)?.getAllEntries() ?? [];
-  const members: Member[] = entries.map(([key, entry]) => [
-    key,
-    entry.value,
-    entry.metadata?.toString() ?? '',
-  ]);
+  const members: Member[] = entries
+    .filter(([key]) => isBaggageKey(key))
+    .map(([key, entry]) => [key, entry.value, entry.metadata?.toString() ?? '']);
   return members
     .sort(compareMembers)
     .map(([key, value, properties]) =>

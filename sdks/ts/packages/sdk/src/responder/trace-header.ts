@@ -4,6 +4,11 @@ const MAX_MEMBERS = 32;
 const MAX_TEXT = 256;
 const LOWER_HEX = /^[0-9a-f]+$/;
 const TOKEN = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
+
+/** Whether a baggage key is an HTTP token, the only kind the Rust runtime holds and sends. */
+export function isBaggageKey(key: string): boolean {
+  return TOKEN.test(key);
+}
 const STATE_KEY = /^[a-z0-9][a-z0-9_\-*/]*(@([a-z0-9][a-z0-9_\-*/]*)?)?$/;
 
 export interface Traceparent {
@@ -168,7 +173,7 @@ export function decodeBaggage(text: string): BaggageMember[] {
     }
     const key = pair.slice(0, equals).trim();
     const value = percentDecoded(pair.slice(equals + 1).trim());
-    if (value !== undefined && TOKEN.test(key)) {
+    if (value !== undefined && isBaggageKey(key)) {
       members.push([key, value, properties.trim()]);
     }
   }
