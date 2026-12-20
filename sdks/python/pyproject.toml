@@ -72,7 +72,8 @@ skip_empty = true
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src", "tests", "conformance"]
+files = ["src", "tests", "conformance", "fixtures/matrix"]
+mypy_path = "fixtures/generated"
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 
@@ -84,10 +85,16 @@ ignore_missing_imports = true
 module = ["ostrel.gateway.*", "ostrel.options_pb2"]
 ignore_errors = true
 
+# The messages of the example contract, which `scripts/build-fixtures.sh` writes for the matrix fixtures: the
+# types are read and the generated code is not judged, as the wire modules of the package are not.
+[[tool.mypy.overrides]]
+module = ["acme.*"]
+ignore_errors = true
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests", "conformance"]
+src = ["src", "tests", "conformance", "fixtures"]
 extend-exclude = ["src/ostrel/gateway", "src/ostrel/options_pb2.py", "src/ostrel/options_pb2.pyi"]
 
 [tool.ruff.lint]

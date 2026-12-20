@@ -1,5 +1,5 @@
-"""The caller fixture of the Python SDK in the cross-language matrix: one exchange per run, its transcript on
-standard output.
+"""The caller fixture of the Python SDK in the cross-language matrix: one
+exchange per run, its transcript on standard output.
 
 `--endpoint <url> --client-id <id> --secret <secret> --exchange <name>`.
 """
@@ -9,10 +9,11 @@ from __future__ import annotations
 import asyncio
 import sys
 
-import ostrel
 from acme.orders.v1 import orders_pb2 as pb
 from acme.orders.v1.orders_ostrel import FeedClient, NoticesClient, OrdersClient
-from matrix.arguments import CallerArguments, UnusableArguments
+
+import ostrel
+from matrix.arguments import CallerArguments, UnusableArgumentsError
 from matrix.refusal import said_of_call
 from matrix.script import (
     ANNOUNCED,
@@ -82,9 +83,7 @@ async def _broadcast(client: ostrel.Ostrel) -> None:
     branches = await NoticesClient(client).announce_branches(
         pb.Total(value=ANNOUNCED), timeout=CALL_TIMEOUT
     )
-    answered: list[tuple[str, int]] = []
-    async for branch in branches:
-        answered.append((branch.group, branch.result().value))
+    answered = [(branch.group, branch.result().value) async for branch in branches]
     for group, value in sorted(answered):
         _say(f"branch {group} {value}")
     _say(END)
@@ -114,12 +113,12 @@ async def _call(arguments: CallerArguments) -> None:
 def main() -> int:
     try:
         arguments = CallerArguments.parse(sys.argv[1:])
-    except UnusableArguments as unusable:
+    except UnusableArgumentsError as unusable:
         print(unusable, file=sys.stderr, flush=True)  # noqa: T201
         return 1
     try:
         asyncio.run(_call(arguments))
-    except Exception as failure:  # noqa: BLE001
+    except Exception as failure:
         _say(f"{FAILED_PREFIX}{said_of_call(failure)}")
         return 1
     return 0

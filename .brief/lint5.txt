@@ -1,0 +1,11 @@
++ cd /work/sdks/python
++ python3 -m venv .venv
++ .venv/bin/python -m pip install --quiet --disable-pip-version-check -e .[dev]
++ scripts/build-fixtures.sh
+build-fixtures: /work/sdks/python/fixtures/caller and /work/sdks/python/fixtures/responder are built
++ .venv/bin/ruff format fixtures/matrix
+6 files left unchanged
++ .venv/bin/ruff check fixtures/matrix --fix --no-cache --output-format concise
+All checks passed!
++ .venv/bin/mypy
+Success: no issues found in 195 source files

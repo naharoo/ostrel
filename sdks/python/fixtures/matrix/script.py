@@ -31,5 +31,6 @@ DRAIN_TIMEOUT: Final = 3.0
 #: How many attempts a registration of the matrix takes at once.
 CAPACITY: Final = 4
 
-#: The timeout of every call, out of reach of the matrix's own bound: a cell fails by its transcript.
+#: The timeout of every call, past the matrix's own bound: a cell fails by its
+#: transcript, never by a bound of the fixture's own.
 CALL_TIMEOUT: Final = 600.0

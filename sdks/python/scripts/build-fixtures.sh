@@ -20,7 +20,8 @@ fi
 
 rm -rf "$generated"
 mkdir -p "$generated"
-protoc "-I$repo/proto/examples" "-I$repo/proto" "--python_out=$generated" "$contract"
+protoc "-I$repo/proto/examples" "-I$repo/proto" "--python_out=$generated" "--pyi_out=$generated" \
+    "$contract"
 cp "$golden" "$generated/acme/orders/v1/orders_ostrel.py"
 
 # Each fixture is a program of its own, as every port's is: the matrix starts it with no environment of ours.

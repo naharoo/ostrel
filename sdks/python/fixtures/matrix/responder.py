@@ -1,9 +1,14 @@
 """The responder fixture of the Python SDK in the cross-language matrix: the five ops of the example
 contract, answered as the matrix scripts them, each answer carrying this SDK's name.
 
-`--endpoint <url> --client-id <id> --secret <secret> --group <name>`. It prints `ready` once the node holds
-every registration, or `not ready: <reason>`, and nothing else; it drains and exits on `SIGTERM`.
+`--endpoint <url> --client-id <id> --secret <secret> --group <name>`. It prints
+`ready` once the node holds every registration, or `not ready: <reason>`, and
+nothing else; it drains and exits on `SIGTERM`.
 """
+
+# Every handler of this fixture answers from the request alone: the matrix
+# varies what is called and by whom, never what a handler reads of its Ctx.
+# ruff: noqa: ARG002
 
 from __future__ import annotations
 
@@ -12,7 +17,6 @@ import signal
 import sys
 from typing import TYPE_CHECKING
 
-import ostrel
 from acme.orders.v1 import orders_pb2 as pb
 from acme.orders.v1.orders_ostrel import (
     Feed,
@@ -25,7 +29,9 @@ from acme.orders.v1.orders_ostrel import (
     notices_handlers,
     orders_handlers,
 )
-from matrix.arguments import ResponderArguments, UnusableArguments
+
+import ostrel
+from matrix.arguments import ResponderArguments, UnusableArgumentsError
 from matrix.refusal import said_of_serving
 from matrix.script import CAPACITY, DRAIN_TIMEOUT, NOT_READY_PREFIX, READY
 
@@ -33,7 +39,8 @@ if TYPE_CHECKING:
     from ostrel import Ctx, Incoming, Sender
 
 UNSERVED = (
-    "the matrix fixture serves only Orders/Create, Feed/Watch, Feed/Sync, Feed/Chat and Notices/Announce"
+    "the matrix fixture serves only Orders/Create, Feed/Watch, Feed/Sync, "
+    "Feed/Chat and Notices/Announce"
 )
 
 
@@ -130,10 +137,15 @@ async def _serve(arguments: ResponderArguments) -> None:
             .drain_timeout(DRAIN_TIMEOUT)
         )
         ready = serving.ready()
-        stopping: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        asyncio.get_running_loop().add_signal_handler(
-            signal.SIGTERM, lambda: stopping.done() or stopping.set_result(None)
-        )
+        loop = asyncio.get_running_loop()
+        stopping: asyncio.Future[None] = loop.create_future()
+
+        def stop() -> None:
+            """A second `SIGTERM` while the responder drains asks for nothing more."""
+            if not stopping.done():
+                stopping.set_result(None)
+
+        loop.add_signal_handler(signal.SIGTERM, stop)
         announcing = asyncio.ensure_future(_announce(ready))
         try:
             await serving.run_until(stopping)
@@ -144,7 +156,7 @@ async def _serve(arguments: ResponderArguments) -> None:
 async def _announce(ready: ostrel.Ready) -> None:
     try:
         await ready.wait()
-    except Exception as not_ready:  # noqa: BLE001
+    except Exception as not_ready:
         _say(f"{NOT_READY_PREFIX}{said_of_serving(not_ready)}")
     else:
         _say(READY)
@@ -153,12 +165,12 @@ async def _announce(ready: ostrel.Ready) -> None:
 def main() -> int:
     try:
         arguments = ResponderArguments.parse(sys.argv[1:])
-    except UnusableArguments as unusable:
+    except UnusableArgumentsError as unusable:
         print(unusable, file=sys.stderr, flush=True)  # noqa: T201
         return 1
     try:
         asyncio.run(_serve(arguments))
-    except Exception as failure:  # noqa: BLE001
+    except Exception as failure:
         print(said_of_serving(failure), file=sys.stderr, flush=True)  # noqa: T201
         return 1
     return 0
