@@ -31,11 +31,10 @@
 - **`just release-dry-run-image` needs a buildx builder of the docker-container driver.** The OCI exporter the
   script uses is not supported by the default `docker` driver; CI is fine because it makes one with
   `docker/setup-buildx-action`. The recipe comment now says so; locally `BUILDX_BUILDER` names one.
-- **14 broken relative links in `docs/`**, all pre-existing on master (ADRs 0073, 0368, 0469, 0523, 0564, the
-  `template.md` placeholders, the `…` cells of the ADR index, M4's two). None in anything M9 added. Left alone.
-- **`sdks/python/scripts/check-licenses.sh:28` trips shellcheck SC1087** (`"$project[testkit]"` read as an array
-  expansion). A false positive for the intended `ostrel[testkit]`, and the file is outside the set CI
-  shellchecks. Left alone; 9a's.
+- **Broken relative links in `docs/` — recounted at assembly, and the earlier note is now out of date.**
+  See "Broken documentation links" in Part 6: 14 on `master`, **16 on this tip**, the two new ones ours.
+- **`sdks/python/scripts/check-licenses.sh:28` trips shellcheck SC1087** — recounted at assembly; see
+  Part 6. The earlier reading of it as a harmless false positive is sharpened there.
 - **M9-PLAN.md's standing flag list contradicts D5 as settled**: the flag says "D5 keeps `io.ostrel.options`
   deliberately, so Java packages and Maven coordinates differ", while D5 itself and the repository both have
   `io.github.naharoo.ostrel.options`. The repository is right; the flag line is stale and should not reach the
@@ -157,7 +156,8 @@ TypeScript branch**, which changed nothing under `crates/`. The fix is commit `a
 ("fix(sdk): the Welcome a node owes its session is bounded, and a stop is answered while the
 responder waits for it"), authored directly on `wp/m9`, on its own first-parent line, between the
 red commit `a9033d877` and the lint and property-test commits `a5f306349` and `a0e474e4e`. It
-belongs to no work package; that is why it arrived on the branch without an owner.
+belongs to no work package; that is why it arrived on the branch with no package to credit, and the
+PR says so rather than leaving a reader to hunt for the owner of an unexplained commit.
 
 ### Both bugs confirmed against `master`, read at assembly
 
@@ -266,7 +266,8 @@ merge was a fast-forward topology, recorded with `--no-ff` to keep the integrati
 Gates, as 9e read them: cold `just ready-ts` after `rm -rf node_modules coverage` — prettier, lint,
 build, coverage, golden and licences all pass, **79 files, 1835/1835 tests, exit 0**, porcelain empty
 before and after. All **125 conformance scenarios on the same tip**, in a log that opens with its own
-tip and a `CHECK-DIST` line proving the wiring was in the build: 125 pass, 125 unique names, 0 fail.
+tip and a `CHECK-DIST` line proving the wiring was in the build: 125 pass, 125 unique names, 0 fail —
+**played once**, which at the rates measured in Part 4 is a weak bound and is read as one.
 
 ### Findings worth their own lines
 
@@ -359,22 +360,48 @@ cancelled timer as `began` and **never** as `ended`, so `began since advance` an
 were ever created", while the rule reads it as "how many waits are outstanding". **Any cancelled timer
 anywhere leaves a phantom.** Rust passes by speed, not by design: it reads lazily too.
 
-Two consequences for the PR:
+**A second instance, at about 40 %.** 9d has since reproduced the same mechanism in
+`a_stream_that_is_silent_for_three_intervals_before_accepted_ends_the_keyed_call_and_is_not_sent_again`,
+where an `asleep` after a frame the *scenario sends* is satisfied by the stale timer before the real
+one is armed. So it is **two scenarios, not one**, and the earlier "one scenario today, a pattern in
+waiting" is superseded: the pattern has already arrived. The grep that found 44 `asleep` steps in 20
+scenarios looked for the `command:result` shape; this second instance has a different shape, which is
+why it was not in that list.
 
-1. **Rust's 125/0, TypeScript's 125/125 and Python's 125/0 do not show those ports are unaffected.**
-   A race that fires 20 % of the time in one port and never in another is a timing difference, not a
-   correctness difference. At a 20 % rate, two passes in a row is 0.8² ≈ 2 in 3 — "it passed twice
-   then failed" is what a race looks like.
-2. **The fix is the harness owner's call and has not been made.** The narrow fix (a zero `advance`
-   between `result` and `asleep`, plus a sentence in `PROTOCOL.md`'s `asleep` entry) is checked and
-   one scenario wide; the root fix (cancellation decrements `began since advance` as ending does)
-   changes shared clock semantics and could hang a scenario nobody has played. Java's own driver-side
-   fix, `FirstWait`, removes it for one driver only.
-   A grep over all 125 scenarios found **44 `asleep` steps in 20 scenarios**, of which exactly **one**
-   has the racy shape today (`command:result`); the 7 `command:reports` steps are read as causally
-   ordered — **explicitly a reading, not a measurement**, since they were not played 20 times each.
-   It is a pattern in waiting for any later `asleep` after `result`, `next_item`, `next_branch`,
-   `stream_response` or `collect_broadcast`.
+Consequences for the PR:
+
+1. **No port's conformance result is evidence of absence here, and the rate is why.**
+   Rust's 125/0, TypeScript's 125/125 and Python's 125/0 are **single runs each**. At a 40 % per-play
+   failure rate, a single clean pass happens 60 % of the time; three in a row, 22 %; five, 8 %. 9d's own
+   earlier full runs passed this scenario repeatedly, and that was sampling, not correctness — **the
+   second time in this milestone a sequence of passes turned out to be a sample**. A race that fires
+   two plays in five in one port and never in another is a timing difference, not a correctness
+   difference.
+2. **How many runs make a conformance result meaningful — stated, because the arithmetic is simple.**
+   To see at least one failure with 95 % confidence at rate *p* takes ⌈ln 0.05 / ln(1−p)⌉ plays:
+   **6 plays at 40 %, 14 at 20 %, 59 at 5 %.** Two things follow. First, the honest reading of *N*
+   clean runs is an **upper bound on the rate** (N=1 bounds it at ~95 % only; N=6 bounds it at ~40 %),
+   never a clearance — repetition **locates** a race and can never show its absence, and re-running to
+   green is forbidden here regardless. Second, the cost of detection scales so badly at low rates that
+   **sampling is not the instrument**: the clearance is the fix at the cause plus reading what each
+   port's clock does, and the run count is only there to stop a single pass being read as proof.
+   **The PR therefore states, per port, how many times the suite was played, not only that it passed.**
+3. **The fix is being made in the shared scenario, and its cost is recorded.** 9d is adding a zero
+   `advance` between the `send` and the `asleep` in that one scenario, and deliberately *not* in the two
+   result-ack steps of the same syntactic shape, where it read the Java SDK's arming and showed the
+   mechanism cannot occur. **ADR 1045 records what the workaround costs: a zero advance clears
+   `began since advance` entirely, so it weakens the `asleep` assertion for everything before it.**
+   That is the concrete argument for the root fix — cancellation decrementing `began since advance` as
+   ending does — over the workaround. The root fix changes shared clock semantics and could hang a
+   scenario nobody has played, so it stays a follow-up. Java's own driver-side fix, `FirstWait`, removes
+   it for one driver only.
+4. **The scenario is shared, so the other three ports owe a run against the diff** — Rust, TypeScript
+   and Python. 9d will not run them; they are not its worktrees, and this falls to assembly.
+   **`ms: 0` has never been used by any scenario**, so this is the first exercise of that path in every
+   port. A port whose `advance` rejects or mishandles zero fails loudly rather than subtly, which is the
+   good case. Rust's `advance` was already read as accepting zero and clearing unconditionally
+   (`manual_clock.rs:93-97`), and Java's `ConformanceClock.advance` likewise; TypeScript's and Python's
+   are **unread**, and reading them is part of this work rather than something the run alone settles.
 
 ---
 
@@ -489,6 +516,121 @@ proving the check itself has teeth.**
 - **A deleted test is accounted for one by one, by name** — the file and test that now covers the
   behaviour, or a plain statement that it is uncovered and why that is right. A summary is not an
   account; a list is. Recomputed from git by the reviewer, never taken from the author's table.
+### Broken documentation links — recounted first-hand, and two of them are ours
+
+Scanned every relative Markdown link under `docs/` on both trees. **`master`: 14 broken. This tip: 16.**
+The earlier note's count of 14 is right *for master* and its enumeration omitted one of them: it listed
+ADR 0469 but not **ADR 0468**, which has the identical dangling link to the never-written ADR 0445 — a
+near-duplicate pair easy to miss by eye. The 14 are ADRs 0073, 0368, 0468, 0469, 0523, 0564, the two
+`template.md` placeholders, the four `…` cells of the ADR index, and M4's two.
+
+**The sentence "none in anything M9 added" is no longer true.** The two new ones are both in
+`docs/adr/1000-…md:8`, which cross-references **ADR 0960** (Java, lands with 9d) and **ADR 0980**
+(Python, lands with 9g). They are forward references that resolve when those packages merge — but they
+are broken on the current tip, and **nothing in the gate checks link targets**, so only this scan would
+have caught them. The scan is re-run at the final gate and the PR states the result then; if either
+package does not land, those links must be removed rather than shipped dangling.
+
+### `check-licenses.sh:28` — confirmed, and it is an *error*, in a file new in M9
+
+Run on the host: `shellcheck sdks/python/scripts/check-licenses.sh` exits 1 with
+`SC1087 (error): Use braces when expanding arrays` on
+`check testkit "$project[testkit]" "$permissive;$test_only"`. Three corrections to the earlier note:
+
+- It is **error** severity, not an advisory.
+- The file is **not pre-existing** — it does not exist on `master` at all; it is 9a's, written this
+  milestone.
+- It is genuinely a false positive *about intent* (`$project` expands and `[testkit]` is literal, giving
+  `ostrel[testkit]`), but CI's shellcheck set is
+  `scripts/release/*.sh scripts/sdk-versions.sh scripts/sdk-versions-test.sh`
+  (`.github/workflows/ci.yml:168`), so the file is outside it only by the shape of that glob. Anyone who
+  widens it turns CI red on a shellcheck *error* in a shipped script.
+
+**Recommendation: fix it**, `"$project[testkit]"` → `"${project}[testkit]"`, one brace, behaviour
+identical. **Deliberately not done yet**: 9f and 9g both modify this file (the shipped/testkit licence
+split), so editing it before their merge manufactures a conflict for no reason. Owed immediately after
+the 9g merge, and covered by the `just ready-python` the final gate runs anyway.
+
+### `ci.yml` has no `merge_group` trigger, and neither does `release.yml`
+
+Confirmed: `grep -rn merge_group .github/` returns nothing. `ci.yml`'s triggers are
+`push: branches: [master]` and `pull_request`; `release.yml` adds `tags: ["v*"]` and
+`workflow_dispatch`. The trigger block is **byte-identical to `master`'s**, so this is pre-existing, but
+M9 widens the consequence: `ci.yml` went from **5 jobs to 10**. If the maintainer ever adopts a merge
+queue, a `merge_group` event starts **no job of either workflow**, so every required status check either
+never reports (and the queue stalls) or is not required (and the queue merges unchecked). The trigger has
+to be added to both workflows, not only to M9's new jobs.
+
+### `just release-dry-run-image` needs a buildx builder of the `docker-container` driver
+
+A prerequisite for whoever runs the dry run locally, already documented in two places and verified at
+assembly: `scripts/release/build-image.sh:3-4` ("Needs Docker with a buildx builder of the
+docker-container driver") and the recipe comment at `justfile:212-216`, which also names QEMU for arm64
+and `BUILDX_BUILDER` for naming one by hand. The OCI exporter the script uses is not supported by the
+default `docker` driver. CI is unaffected: both image jobs run `docker/setup-buildx-action`.
+
+### Commit history: three overstated subjects and a five-commit non-bisecting window
+
+All four read from `git show` at assembly, not carried forward:
+
+- **`345b70c45`** — subject says "the vocabulary has cancel_stream, **and the driver cancels a stream by
+  its call id**"; the commit changes `sdks/conformance/vocabulary.md` alone, 2 insertions. The driver
+  change lands four commits later.
+- **`4075b72d2`** — subject says "…**the driver's assertion file removed**…"; the commit changes docs,
+  scenarios and a test, and no driver source. That change lands later too.
+- **`84b997614..894a19e12` does not bisect, and the window is five commits wide.** `84b997614` adds the
+  two `cancel_stream` scenarios (two `.yaml` files); `rust_driver.rs` is touched by exactly one commit in
+  that range, the last — `git log -S'cancel_stream' -- …/rust_driver.rs` first matches at `894a19e12`.
+  So those two scenarios fail at `84b997614`, `345b70c45`, `dd100d54c`, `4075b72d2` and `6c935fe94`.
+  The two overstated subjects above are not a separate curiosity: `345b70c45` claims precisely the work
+  whose absence makes the window non-bisecting.
+- **`f807f0886`** — subject says the conformance driver "answers serve, ready, shutdown, served, release
+  and reports"; it adds `contract.ts`, `responder.ts` and `contract.test.ts` and **does not touch
+  `driver.ts`**, so at that commit all 53 responder scenarios answered `unknown_command`, which is what
+  `scenarios1.log` showed. The dispatch lands at **`6c6805694`**, whose subject is nearly the same
+  sentence. History was not rewritten; the follow-up completes it, and that is the right repair.
+
+### New `[SD]` sentences in the spec, counted
+
+M9 changes seven spec files. Added lines carrying `[SD]`: **`30-sdks-codegen.md` six (two replacing
+existing ones), `04-repository-crates-build.md` five, `05-binary-subcommands.md` one (replacing one).**
+Under the repository's own rule, `[SD]` marks a choice made where the spec was silent, so these are the
+decisions the maintainer is being asked to notice. The one the record singled out is real and is in
+§30.4: *"A call every sending of which was proven never written … is reported `UNAVAILABLE` with
+`executed` `NO` [SD]"*, citing ADR 0924 — the contract change that binds all four SDKs.
+
+### 9h's deferred workflow-test items P1–P5, read rather than relayed
+
+Read from `xtask/tests/workflows.rs` (40 tests) and `scripts/release/` at assembly. **None of P1–P4 is a
+path to a registry without a tag**; they are hardenings of the *test*, and the reasons are specific:
+
+- **P1, `write-all` on a gated job.** `grants_a_write` already treats a one-word permission
+  (`write-all`) as a grant (`workflows.rs:133-140`), so such a job counts as writing somewhere and must
+  be gated. What is *not* enforced is least privilege on a job that is already gated. The gate is the
+  guarantee; the breadth of its token is a separate, lesser concern.
+- **P2, pinning the triggers.** There is no rule fixing the `on:` block, but the two triggers that could
+  matter are covered otherwise: a job-level `uses:` is reported as "calls a workflow the test cannot
+  read" (`workflows.rs:194-195`, with two tests), and `is_gated` requires the condition to equal the tag
+  expression **exactly** after whitespace normalisation (`workflows.rs:86-88`), so no added condition can
+  dilute it. A `pull_request_target` trigger would still face that gate with a base-branch ref, which no
+  tag expression accepts — reasoning, not a tested rule, and stated as such.
+- **P3, requiring the PyPI decision step.** The test allows the `pypi` job to mint a token and does not
+  require it to contain that step, so deleting the step would not be reported. Deleting it breaks
+  publishing; it does not open a registry.
+- **P4, whitespace variants in secret matching.** `names_a_secret` lowercases and matches the bare word
+  `secrets` on identifier boundaries (`workflows.rs:104-118`), so detection does not depend on what
+  follows. A whitespace variant can only *lose the `github_token` exemption* and produce a report, never
+  hide a secret — conservative in the safe direction.
+- **P5 is real and worth stating precisely, and it is narrower than the record had it.**
+  `scripts/release/preflight.py:152` hand-builds npm's exchange endpoint,
+  `{base}/-/npm/v1/oidc/token/exchange/package/{package}`, from documentation, and has met only a
+  stand-in. It affects **the preflight's verdict only**: the actual publication
+  (`scripts/release/publish-npm.sh`) lets the npm CLI (≥ 11.5.1) make the exchange itself and only
+  asserts the job holds an OIDC token. So a wrong URL here yields a false preflight problem or a false
+  reassurance, not a failed or unsafe publish.
+
+### ADR index defect, and the rule it produced
+
 - **ADR index defect, and the rule it produced.** A "keep both sides" merge resolution of
   `docs/adr/README.md` appended thirteen rows after the last linked row instead of in their numeric
   places, and rode through five later commits because nothing checked the order. Fixed. **An ordered
@@ -561,6 +703,13 @@ after the eight-step pre-tag list in `docs/milestones/M9.md`.
   - The Rust equivalent is covered by `responder_drain.rs`.
   If this test cannot be made deterministic by construction, **the PR says the requirement is unproven**
   rather than shipping a test that passes for the wrong reason.
+- *(pending)* **The `asleep` zero-advance scenario diff, when 9d hands it over**, must be played by
+  Rust, TypeScript and Python — the scenario is shared and 9d owns none of those worktrees. First use
+  of `ms: 0` in any scenario; TypeScript's and Python's `advance` have not been read for it.
+- *(pending)* **The one-brace SC1087 fix** in `sdks/python/scripts/check-licenses.sh:28`, held until
+  after the 9g merge so it does not manufacture a conflict in a file 9f and 9g both change.
+- *(pending)* **Re-run the broken-link scan at the final gate.** Two links in ADR 1000 dangle until 9d
+  and 9g land; if a package does not land, they are removed rather than shipped.
 - *(pending)* **The deterministic-tests reviewer pass across the three SDKs' tests has not been done.**
   `.opencode/skills/deterministic-tests/SKILL.md` requires listing every `Duration` in the changed
   tests and saying what each bounds, and for each wait what else could have run, for each resource who
@@ -582,9 +731,21 @@ after the eight-step pre-tag list in `docs/milestones/M9.md`.
 | `wp/m9g` (carries `wp/m9f`) | **not merged** — mid mutation sweep at the time of writing |
 | `wp/m9d` | **not merged** — still building |
 
-**One honest loss at this merge.** `wp/m9e` commits its `.brief/` with `git add -f`, while `/.brief`
-is in `.gitignore`, so git overwrote ignored files in the integration worktree without the usual
-untracked-file refusal. One file was clobbered: `m9/.brief/mut2.sh`, an orchestrator scratch mutation
+**`.brief` stays committed on the branch, by decision.** `/.brief` is in `.gitignore`, so it never
+reaches a published package, and this milestone's own lesson is that *a harness must outlive its
+result* — a helper deleted a `.scratch` directory and took the provenance of two banked verdicts with
+it, unrecoverably. The evidence is worth more on the branch than the tidiness is; the maintainer can
+squash it away at merge with the evidence in hand, which is a better position than deciding for them
+by deleting it. The PR description points at this file.
+
+**A trap that comes with that practice, worth stating for anyone who adopts it.** `git add -f` on a
+gitignored path makes the file *tracked* on that branch while the path stays ignored elsewhere — and a
+merge then **overwrites ignored files in the destination worktree without git's usual
+"untracked working tree files would be overwritten" refusal**, because ignored files do not get that
+protection. So a branch that commits its `.brief/` silently replaces another worktree's scratch of the
+same name. Back the directory up **before** the merge, not after.
+
+**One honest loss at this merge, by exactly that mechanism.** One file was clobbered: `m9/.brief/mut2.sh`, an orchestrator scratch mutation
 script that was never committed anywhere. **My backup of `m9/.brief/` was taken after the merge, not
 before, so the pre-merge content of that file is gone and I cannot say what it contained** — that is
 the loss, stated rather than rounded off, and it is the same shape as the losses in Part 5. Nothing
