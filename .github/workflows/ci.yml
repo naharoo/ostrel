@@ -170,8 +170,11 @@ jobs:
           tool: just
       - run: just sdk-versions
 
-  # The scripts that publish, tested against stand-ins for every registry, and shellcheck over every shell script of
-  # the repository, which is more than this job's name suggests and is the only place any of them is checked.
+  # The scripts that publish, tested against stand-ins for every registry, and shellcheck over every shell script the
+  # repository tracks, which is more than this job's name suggests and is the only place any of them is checked. The
+  # set is listed by git rather than by a glob, so a script in a new directory is checked by existing there. Two paths
+  # are left out on purpose: `.agents/` holds the agent hooks, which are bash and change only with the maintainer's
+  # approval, and `.brief/` holds the evidence of a work package, which does not ship.
   release-scripts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -183,7 +186,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just
-      - run: shellcheck -s sh -x -P SCRIPTDIR scripts/*.sh scripts/release/*.sh sdks/*/scripts/*.sh
+      - run: git ls-files -z '*.sh' ':!:.agents/' ':!:.brief/' | xargs -0 shellcheck -x -P SCRIPTDIR
       - run: just release-scripts
 
   # The gate of each SDK language, at the floor its runtime declares.
