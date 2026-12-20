@@ -9,7 +9,7 @@ The deliverable is four SDKs that speak one protocol. The **result** is somethin
 reviewer's time:
 
 **In one day, across tests, harnesses, gates, release scripts, a specification and this report, an instrument
-reported something untrue or failed to discriminate nineteen times in six directions — and every instance was
+reported something untrue or failed to discriminate twenty times in six directions — and every instance was
 found.**
 
 Nineteen is **derived, not tallied**, and the rule is written out so the number can be argued with rather than
@@ -17,33 +17,34 @@ taken:
 
 | Direction | Count | What the instrument did |
 |---|---|---|
-| **False pass** | 11 | reported a clean result over nothing examined |
+| **False pass** | 12 | reported a clean result over nothing examined |
 | **False agreement** | 3 | reported two measurements equal where neither could have differed |
 | **False red** | 1 | failed over a correct tree |
 | **False attribution** | 1 | failed in a file the change had not touched |
 | **Illegible red** | 2 | failed for the right reason and reported only that it had timed out |
 | **Undiscriminating signal** | 1 | produced byte-identical evidence for the two states someone needed to tell apart |
 
-**The first four are sixteen, and they are the narrow claim**: an instrument reporting something untrue about the
+**The first four are seventeen, and they are the narrow claim**: an instrument reporting something untrue about the
 code. The last three widen the definition, and the widening is argued rather than assumed. An **illegible red** is
 classed in because a check that cannot say *why* it is red only half-works: it is believed about the wrong thing,
 which is the false attribution's defect arrived at by a different route. The **undiscriminating signal** — the stall
 described at the end of this report — is classed in with the most hesitation, because it is one level up: it is not
 about the code at all but about reporting on the code. It is in because the defect is identical in form, *an
 instrument that cannot distinguish the two states it is read for*, and leaving it out would protect the tally rather
-than the reader. **Under the narrow definition the number is sixteen; under the stated widening it is nineteen.**
+than the reader. **Under the narrow definition the number is seventeen; under the stated widening it is twenty.**
 Both are in the body deliberately.
 
 The count is given as of **`20c0e9b05`** for a reason worth stating outright: **the tally grew the whole time this
 document was being written.** Eight when the section was drafted, thirteen at the merge, fifteen when the test-count
-question was settled, nineteen by the end of the day — and the last five were produced by people **actively hunting
-the failure mode**, including inside investigations opened because a check had lied. That growth is the most honest
+question was settled, twenty once the last merge was resolved — and the last six were produced by people **actively
+hunting the failure mode**, including inside investigations opened because a check had lied, and the twentieth by
+reading a merge rather than trusting that it had no conflicts. That growth is the most honest
 evidence available about how common these are: one day, one branch, and the count rose every single time anyone
 looked properly.
 
-- **Fourteen checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
-  indistinguishable from a clean one.* Eleven returned a **false pass**. Three returned something worse: a **false
-  agreement**. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
+- **Fifteen checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
+  indistinguishable from a clean one.* Twelve returned a **false pass**, two of them **caught before they could lie**.
+  Three returned something worse: a **false agreement**. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
   tips and matching lines counted; **both counts came back 0**, because the line pattern did not match nextest's
   list format at all. *Had the two numbers been compared as intended, `0 == 0` would have read as "no difference
   between the tips" and closed the very question the check was opened to settle.* It survived only because both
@@ -132,6 +133,7 @@ confirmed. Nothing anywhere was wrong except the inference drawn from silence.
 | 12 | `nextest list` counted on two tips, to audit a suspected lost-test gap | `0` and `0` | the pattern matched nothing in either; as a comparison it read `0 == 0`, "the tips agree" |
 | 13 | the second attempt at the same audit, comparing `tail -40` per tip | two byte-identical tails | identical tails say nothing about totals; truncation, already catalogued four times this milestone |
 | 14 | an instrumented count of timer creations, read from a run capped with `head -4` | `7 of 8` | right, and unearned: a third creation could not have appeared under the cap, so the run could not have contradicted the claim |
+| 15 | CI's conformance job, after the Java driver landed | — | **caught before it ran**: `lang: [rust, ts, python]` with no `java` leg, so the job would have reported four ported SDKs green while playing three |
 
 Two more belong beside these although they are not checks that *could not fail* — they are checks that **half-work**,
 and the widening is stated rather than slipped in:
@@ -184,7 +186,7 @@ Every figure here was run. The tip is named because this tree is shared and the 
 | Conformance suite, TypeScript driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
 | Conformance suite, Python driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
 | Conformance suite, Rust driver | 123/123 **[PENDING: restate on the merged tip]** | — |
-| Conformance suite, Java driver | **[PENDING — 9d]** | — |
+| Conformance suite, Java driver | **125 played, 0 failed** | `eea8c2f0c`, run on the merged tip |
 | Cross-language matrix | **[PENDING: restate on the merged tip]** | — |
 | `xtask` workflow tests | 50 of 50; 134 of 134 for the package | `efc4ce405` |
 | Conformance suite, Python driver, after the eager-arming change | **125 played, 0 failed**, no scenario touched | `20c0e9b05` |
@@ -356,7 +358,7 @@ while contradicting the document is precisely the text-versus-code divergence th
 opposite direction. Three ports now read alike by definition rather than by luck.
 
 **Which test should have caught it: none existed.** That is the finding, and it is a sharper statement of this
-branch's thesis than any of the nineteen instances. Rust's `settled_completes_once_enough_waits_are_asleep` caught
+branch's thesis than any of the twenty instances. Rust's `settled_completes_once_enough_waits_are_asleep` caught
 9d's break immediately. Python had **no test of that clause at all**, and **1659 unit tests plus 125 scenarios were
 green with the defect in place.** The mechanism of the blindness is the same as `Executed`'s: scenarios drive the
 clock *through the SDK*, where the window is closed, so **no scenario can construct the state the clause
@@ -623,11 +625,13 @@ port-and-load configurations, and settled by a never-arms mutant); `Executed`'s 
 resolved in favour of modelling all four wire values and writing the missing spec sentence rather than aligning code
 alone.
 
-## The Java refusal surface, specified and blocked
+## The Java refusal surface, specified and handed over
 
-The Java SDK on this branch is a **four-file skeleton** and holds no `ServeException`; the real one, 271 Java files,
-arrives with 9d. So this fix is **sequenced after that merge and before the final gate**, and was not independent of
-it as had been assumed.
+The Java SDK was a **four-file skeleton** while this was specified, holding no `ServeException`; the real one, 271
+Java files, arrived with the merge. The fix is therefore possible now, and **the maintainer has given it to 9d rather
+than to this branch** — the right call: 9d wrote the SDK and knows where each sentence is asserted, and the
+constraint that makes the change safe is precisely that **every existing sentence stays byte-identical**, because
+conformance scenarios assert them.
 
 Reading 9d's `ServeException` against TypeScript's `ServeError` — **read, not run** — the gap is **four accessors,
 not one**: `code`, `nodeMessage`, `contract` and `group`. Every one is data the constructor already holds and
@@ -643,8 +647,8 @@ static ServeException refused(RpcCode code, String message) {
 A caller needing any of the four must **take the sentence apart**, which is precisely what the TypeScript field's own
 documentation forbids. The name must be `nodeMessage()` and not `message`, for the same reason as in JavaScript:
 `Throwable.getMessage()` already owns the prose, so the divergence is the host language's rather than ours. The full
-specification, with the two red tests it needs and the requirement that every existing sentence stays byte-identical
-because scenarios assert them, is at `.brief/java-serve-exception-parity.md`.
+specification, with the two red tests it needs, the `Optional<String>` shape matching `rejectReason()`, and the
+byte-identical-sentence requirement, is at `.brief/java-serve-exception-parity.md`.
 
 It is an instance of this milestone's pattern pointing the other way: the three text-lagging-code findings are text
 asserting behaviour the code lacks; this is **code discarding structure its reader needs**. Both are places where
@@ -676,29 +680,50 @@ resolved by keeping both sides in numeric order.
 
 | Check | Result |
 |---|---|
-| Rows naming an ADR | **782** |
-| Files on disk | **782** |
-| Rows resolving to no file | 13, **every one a deliberate `Never assigned: the number was skipped, and numbers are never reused` placeholder with `n/a` for a link** — the identical set exists on `master` |
-| Files with no row | none |
-| Duplicates | none |
+| Rows beginning with a four-digit number | **820** |
+| Of those, rows linking to a file | **807** |
+| Of those, deliberate `Never assigned: the number was skipped, and numbers are never reused` placeholders, linked `n/a` | **13** |
+| Files on disk | **807** |
+| Linked rows resolving to no file | **none** |
+| Files with no row | **none** |
+| Duplicate rows | **none** |
 | Numeric order | holds |
 
-The reconciliation is worth stating so nobody re-derives it later and thinks the index grew wrong: a naive count of
-rows beginning with a four-digit number gives **795**, which is 782 ADRs plus the 13 placeholders.
+**It is a bijection, checked in both directions with `comm` rather than inferred from matching totals** — two equal
+counts can both be wrong in compensating ways, which is the false-agreement shape this report is largely about. Any
+figure of **782 or 795** in an earlier draft of this document is **stale**: those were the pre-merge counts, and the
+820/807/13 above are the merged tip's. The reconciliation is stated so nobody re-derives it later and thinks the index
+grew wrong.
 
-**Broken intra-repository links**, scanned with a resolver that normalises `../` and was first proven against a
-deliberately broken link, run over `master` and the tip by the same method:
+**What resolving the merge surfaced is a finding, not housekeeping.** `wp/m9d` carried **duplicate index rows for
+0080 and 0081** — something `git` cannot report, because both sides' text was valid and neither conflicted, and no
+check in the repository would have caught it either. Nine further rows differed in text, and in **all nine** this
+branch's row was a **strict superset** of 9d's: extra `Amended by` clauses against a bare `Accepted`. The resolution
+preferred one side blanket-wise *and then checked all nine individually rather than assuming the pattern held*, which
+is the only reason anyone can say nothing was lost. **A merge resolved by preference is a claim; a merge resolved by
+preference and then verified row by row is a measurement.**
 
-- `master`: **9 broken** — slug drift in old ADR cross-references, one spec file renamed, and the template's
-  intentional `NNNN-title.md`.
-- this tip: **10 broken**.
-- **Introduced by this branch: exactly one** — ADR 1000 → 0960, the Java record, which arrives with 9d.
+**Broken intra-repository links**, re-scanned on the merged tip with a resolver that normalises `../` and was proven
+first — on a fixture of its own with one good link and two broken ones, rather than by editing a tracked file —
+and run over `master` and the tip by the same method:
 
-An earlier figure of 15 in this branch's notes was wrong, as was the zero mentioned above; this is the number from the
-proven scanner.
+- `master`: **14 broken** — slug drift in old ADR cross-references, one spec file renamed, the template's intentional
+  `NNNN-title.md`, and four `…` placeholders in the ADR index's own instructions.
+- this tip: **14 broken**, and the two sets are **byte-identical**, checked with `diff` rather than by their counts
+  agreeing.
+- **Introduced by this branch: none.**
 
-**That `master` carries nine broken links of its own matters for how the tenth should be read**: the one this branch
-adds is not noise against a clean baseline, and the nine are a follow-up the maintainer may take or leave — they are
+Three honest notes rather than one clean number. **The absolute figures differ from the 9 and 10 reported earlier in
+this document's own history**, because this scanner counts link *occurrences* including the index's `…` placeholders
+and the template's two, where the earlier one counted unique targets; the derived figure — how many this branch adds —
+agrees between them, which is the only figure either was used for. **The count was predicted correctly and the
+identity was predicted wrongly**, which is worth more than the count: the one link this branch was expected to add,
+ADR 1000 → 0960, **resolved itself when 9d's record arrived**, while 9d's ADR 0962 cited the time-seam record by a
+slug that never existed (`0228-a-test-never-sleeps-it-orders-on-conditions.md`, a phrase from the testing rules rather
+than a filename). One in, one out, net zero — *and had only the count been checked, both would have been missed.*
+The citation now names the file that exists, and the tip's broken set is `master`'s.
+
+**That `master` carries fourteen broken links of its own** is a follow-up the maintainer may take or leave: they are
 slug drift from before this milestone and none of them is ours. Repairing them here would have mixed an unrelated
 sweep into a branch that is already large.
 
@@ -711,9 +736,42 @@ rather than leaving to be discovered: **the commit bodies that landed those ADRs
 branch was unpushed and history could have been rewritten; it was not, on the grounds that history is no place to
 correct a number. Any claim that every reference was updated must carry that exception.
 
+## The gap the merge created, and what it says about matrix jobs
+
+The conformance suite is the milestone's cross-port claim: **one set of scenarios, four drivers, the same verdicts.**
+On the merged tip, `just sdk-conformance java` plays the whole suite and passes — **125 played, 0 failed**, run here
+at `eea8c2f0c`. CI, meanwhile, read `lang: [rust, ts, python]`. There was no `java` leg and no `setup-java` step,
+because the leg had nothing to play until the driver arrived 213 commits later.
+
+**So the branch would have shipped a four-port claim that a machine had only ever checked for three**, with the job
+green throughout — the difference between *four ports pass the same scenarios* and *three ports pass them and we ran
+the fourth by hand once.* It is the table's fifteenth entry and the second one **caught before it could lie**. The
+local aggregate had the same hole: `ready-all` listed the conformance suite of rust, ts and python, so a contributor
+told to run everything before pushing ran three ports too.
+
+Both are fixed, and the fix is **derived rather than listed**, because a list is the thing that went stale here. A
+test reads the languages from the recipe's **own `case` arms** and requires each to be a leg of the CI job and of
+`ready-all`; a language the recipe learns to play and nothing plays now fails a test instead of passing quietly. Two
+things make that test more than a restatement:
+
+- **It asserts its own inputs first.** `the_recipe_names_the_four_ported_languages` pins the parsed set to the four
+  expected, so a parse that found nothing — which would satisfy every other rule in the file vacuously — fails loudly
+  instead. That is rule one of this report applied to the check written *because of* this report.
+- **The JDK has one home.** The leg's `java-version` is compared against the `ready-java` matrix rather than written
+  twice, and the comparison was **proven against a deliberately wrong instance**: set to 17 it reports *the
+  conformance leg and the Java gate run different JDKs*. A rule that cannot report a drift is not a rule.
+
+The red is in the history as four named failures rather than as a timeout, and the leg itself follows the file's local
+conventions — tags rather than SHAs, `temurin`, the Gradle cache — rather than importing `release.yml`'s stricter
+pinning, which is a separate decision and not this branch's to make.
+
+**The general lesson is about matrix jobs specifically**: a matrix whose dimension is written as a literal list is a
+list that has to be remembered, and **the thing that remembers it is a person reviewing a 213-commit merge.** A
+dimension derived from the thing it is a dimension *of* cannot drift.
+
 ## The one that bit the reporting rather than the code
 
-The other eighteen are about instruments pointed at the repository. This one is about the instrument pointed at the
+The other nineteen are about instruments pointed at the repository. This one is about the instrument pointed at the
 work, and it is in the report because leaving it out would be the comfortable choice.
 
 **An agent ended a turn saying it was resuming a task, and then did nothing for two and a half hours.** No shell was
@@ -728,7 +786,7 @@ end. Rule 8 exists for documents; nothing played that role for a status report.
 
 **And the signal could not discriminate.** From outside, *committed and done* and *never started* produce
 **byte-identical** evidence: a clean tree, no running process, no pending result. The watcher was not wrong — it was
-**incapable of telling apart the two states it was being read for**, which is the defect of the eighteen others one
+**incapable of telling apart the two states it was being read for**, which is the defect of the nineteen others one
 level up. What finally caught it was not the watcher but an **arithmetic comparison of timestamps against expected
 activity** — the same move as printing both inputs instead of their verdict, applied to an agent rather than to a
 check. Two and a half hours were spent reading silence as progress, by someone whose instrument said nothing was
@@ -752,12 +810,12 @@ wrong because it was structurally unable to say anything else.
 
 | Item | Owner | Blocks |
 |---|---|---|
-| The Rust/Java scenario that passes on Java and fails 11 of 12 on Rust | 9d | the Java conformance figure |
-| Java refusal-surface parity — **four** accessors, not one: `code`, `nodeMessage`, `contract`, `group` | this branch, after 9d merges | — |
+| The Rust/Java scenario that passes on Java and fails 11 of 12 on Rust | 9d | — (the Java conformance figure is in) |
+| Java refusal-surface parity — **four** accessors, not one: `code`, `nodeMessage`, `contract`, `group` | 9d, specified at `.brief/java-serve-exception-parity.md` | — |
 | `ready-java` from cold | **closed** — `BUILD SUCCESSFUL in 2m 30s`, 49 of 49 tasks, at `6719232ee` | — |
-| ADR 1000 → 0960, the one broken link this branch introduced | this branch, after 9d merges | the link scan |
+| ADR 1000 → 0960 | **closed by the merge itself**; a different one, ADR 0962's invented slug, was found and fixed, and the tip's broken set is now `master`'s | — |
 | The `began` ruling's ADR | 9d | the normative-text list |
-| The `began: 2` 15-play probe on Python | this branch, after 9d merges | the hypothesis above |
+| The `began: 2` 15-play probe on Python | this branch, now unblocked | the hypothesis above |
 | Final cold gates on the merged tip | this branch | the measurement table |
 | CI | the maintainer's push | limit 1 |
 
