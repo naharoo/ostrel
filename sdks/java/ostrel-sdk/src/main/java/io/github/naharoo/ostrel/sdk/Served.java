@@ -1,5 +1,6 @@
 package io.github.naharoo.ostrel.sdk;
 
+import com.google.protobuf.ByteString;
 import io.github.naharoo.ostrel.sdk.wire.AttemptRef;
 import io.github.naharoo.ostrel.sdk.wire.AttemptState;
 import io.github.naharoo.ostrel.sdk.wire.SessionServerFrame;
@@ -46,6 +47,22 @@ sealed interface Served {
   /** The node claims nothing more for the Session and has sent what it had claimed. */
   record Drained() implements Served {}
 
+  record Invocation(Invoked invoked) implements Served {}
+
+  record Unreadable(UnreadableInvocation invocation) implements Served {}
+
+  record ResultAck(AttemptKey attempt, boolean accepted, boolean retry) implements Served {}
+
+  record Cancel(AttemptKey attempt, String reason) implements Served {}
+
+  record StreamItem(AttemptKey attempt, long seq, ByteString payload) implements Served {}
+
+  record StreamCredits(AttemptKey attempt, int items, long bytes) implements Served {}
+
+  record StreamHalfClose(AttemptKey attempt, long seq) implements Served {}
+
+  record StreamEnd(AttemptKey attempt, OutcomeCode code, String detailCode) implements Served {}
+
   /**
    * Reads a frame of the node.
    *
@@ -73,13 +90,58 @@ sealed interface Served {
                   ? Optional.of(Durations.ofProto(frame.getGoAway().getReconnectAfter()))
                   : Optional.empty());
       case DRAINED -> new Drained();
-      case INVOCATION, RESULT_ACK, CANCEL, ITEM, STREAM_CREDITS, HALF_CLOSE, STREAM_END ->
-          throw new SessionViolation(
-              SessionViolation.Kind.UNEXPECTED_FRAME,
-              "the session carried "
-                  + frame.getFrameCase()
-                  + ", which this responder cannot serve yet");
+      case INVOCATION -> Invocations.read(frame.getInvocation());
+      case RESULT_ACK ->
+          new ResultAck(
+              named(frame.getResultAck().hasRef(), frame.getResultAck().getRef()),
+              frame.getResultAck().getAccepted(),
+              frame.getResultAck().getRetry());
+      case CANCEL ->
+          new Cancel(
+              named(frame.getCancel().hasRef(), frame.getCancel().getRef()),
+              frame.getCancel().getReason());
+      case ITEM ->
+          new StreamItem(
+              named(frame.getItem().hasRef(), frame.getItem().getRef()),
+              frame.getItem().getSeq(),
+              frame.getItem().getPayload());
+      case STREAM_CREDITS ->
+          new StreamCredits(
+              named(frame.getStreamCredits().hasRef(), frame.getStreamCredits().getRef()),
+              frame.getStreamCredits().getItems(),
+              frame.getStreamCredits().getBytes());
+      case HALF_CLOSE ->
+          new StreamHalfClose(
+              named(frame.getHalfClose().hasRef(), frame.getHalfClose().getRef()),
+              frame.getHalfClose().getSeq());
+      case STREAM_END -> streamEnd(frame);
     };
+  }
+
+  private static Served streamEnd(SessionServerFrame frame) throws SessionViolation {
+    AttemptKey attempt = named(frame.getStreamEnd().hasRef(), frame.getStreamEnd().getRef());
+    if (!frame.getStreamEnd().hasOutcome()) {
+      return new StreamEnd(attempt, OutcomeCode.STREAM_INTERRUPTED, "");
+    }
+    var outcome = frame.getStreamEnd().getOutcome();
+    return new StreamEnd(
+        attempt,
+        OutcomeCode.fromWire(outcome.getCodeValue()).orElse(OutcomeCode.STREAM_INTERRUPTED),
+        outcome.getDetailCode());
+  }
+
+  static AttemptKey named(boolean present, AttemptRef ref) throws SessionViolation {
+    if (!present) {
+      throw new SessionViolation(
+          SessionViolation.Kind.NO_ATTEMPT, "a frame of the session names no attempt");
+    }
+    try {
+      return AttemptKey.parse(ref);
+    } catch (IllegalArgumentException unreadable) {
+      throw new SessionViolation(
+          SessionViolation.Kind.ATTEMPT_UNREADABLE,
+          "the session names `" + unreadable.getMessage() + "`, which is no attempt");
+    }
   }
 
   private static Served heartbeatAck(SessionServerFrame frame) throws SessionViolation {

@@ -481,7 +481,26 @@ final class Engine {
         }
         live.draining.drained = true;
       }
+      case Served.Invocation invocation -> unserved(invocation);
+      case Served.Unreadable unreadable -> unserved(unreadable);
+      case Served.ResultAck ack -> unserved(ack);
+      case Served.Cancel cancel -> unserved(cancel);
+      case Served.StreamItem item -> unserved(item);
+      case Served.StreamCredits credits -> unserved(credits);
+      case Served.StreamHalfClose halfClose -> unserved(halfClose);
+      case Served.StreamEnd end -> unserved(end);
     }
+  }
+
+  private static void unserved(Served served) {
+    throw new EndSession(
+        new Ended.Failed(
+            ServeException.violated(
+                new SessionViolation(
+                    SessionViolation.Kind.UNEXPECTED_FRAME,
+                    "the session carried "
+                        + served.getClass().getSimpleName()
+                        + ", which this responder cannot serve yet"))));
   }
 
   /** The node holds a registration: once it holds every one the responder is ready. */

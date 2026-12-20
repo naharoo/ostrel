@@ -190,17 +190,4 @@ class ServedTest {
     SessionViolation violation = violated(SessionServerFrame.getDefaultInstance());
     assertEquals(SessionViolation.Kind.EMPTY_FRAME, violation.kind());
   }
-
-  @Test
-  void aFrameThisRuntimeDoesNotServeYetIsAViolationNamingIt() {
-    SessionViolation violation =
-        violated(
-            SessionServerFrame.newBuilder()
-                .setInvocation(io.github.naharoo.ostrel.sdk.wire.Invocation.getDefaultInstance())
-                .build());
-    assertEquals(SessionViolation.Kind.UNEXPECTED_FRAME, violation.kind());
-    assertEquals(
-        "the session carried INVOCATION, which this responder cannot serve yet",
-        violation.getMessage());
-  }
 }
