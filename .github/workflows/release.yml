@@ -350,14 +350,14 @@ jobs:
         with:
           name: python
           path: ${{ runner.temp }}/python
-      - name: Decide whether PyPI already holds this release
+      - name: Decide which files PyPI does not hold yet, and stage them
         id: decision
         run: scripts/release/publish-pypi.sh publish "$RUNNER_TEMP/python"
-      - name: Publish the distributions, by trusted publishing
+      - name: Publish the staged distributions, by trusted publishing
         if: steps.decision.outputs.skip != 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
-          packages-dir: ${{ runner.temp }}/python
+          packages-dir: ${{ steps.decision.outputs.packages-dir }}
 
   # Trusted publishing: the package's trusted publisher names this repository, this workflow file and the
   # environment `release`, and npm exchanges the OIDC token of the job for a token of the package. There is no

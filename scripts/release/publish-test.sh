@@ -440,7 +440,7 @@ check_uploads() {
         fail "$1: the decision named no directory of files to upload"
         return
     fi
-    actual=$(cd "$directory" && ls -A | sort | tr '\n' ' ')
+    actual=$(find "$directory" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ')
     if [ "$actual" != "$2" ]; then
         fail "$1: the step would upload '$actual', expected '$2'"
     fi
