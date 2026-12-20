@@ -86,8 +86,7 @@ fn every_language_the_register_does_not_record_has_its_fixtures_and_its_line_of_
         );
         assert!(
             signs.recipe_builds,
-            "{language} is in the matrix and `just {}` does not build its fixtures",
-            FIXTURES_RECIPE
+            "{language} is in the matrix and `just {FIXTURES_RECIPE}` does not build its fixtures"
         );
     }
 }

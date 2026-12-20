@@ -872,9 +872,9 @@ async fn reading_request(
                             {
                                 exchange.record_half_close();
                             }
-                            messages
-                                .into_iter()
-                                .for_each(|message| exchange.push(Incoming::Message(message)));
+                            for message in messages {
+                                exchange.push(Incoming::Message(message));
+                            }
                         }
                         Err(error) => {
                             exchange.push(Incoming::Violation(error.to_string()));
