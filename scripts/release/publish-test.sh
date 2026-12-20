@@ -35,6 +35,18 @@ cat > "$work/bin/npm" <<'STANDIN'
 printf 'npm %s\n' "$*" >> "$LOG"
 case "$1" in
     --version) echo "${NPM_VERSION:-11.5.1}" ;;
+    publish)
+        # The report npm writes, to standard error, for a dry run: by default the package the tarball's name
+        # says, so that a case scripting $NPM_REPORTS or $NPM_ACCESS is one where npm reports something else.
+        case "$*" in
+            *--dry-run*)
+                rest=$(basename "$2" .tgz)
+                rest=${rest#naharoo-}
+                echo "npm notice Publishing to https://registry.npmjs.org/ with ${NPM_ACCESS:-tag latest and public access} (dry-run)" >&2
+                echo "+ ${NPM_REPORTS:-@naharoo/${rest%-*}@${rest##*-}}" >&2
+                ;;
+        esac
+        ;;
 esac
 STANDIN
 chmod +x "$work/bin/npm"
@@ -424,6 +436,37 @@ run npm_plan publish-npm.sh plan dist
 check_status npm_plan 0
 check_log npm_plan npm_plan "state npm @naharoo/ostrel-sdk
 state npm @naharoo/ostrel-testkit"
+
+# --- npm: the dry run of the publication, on the very tarballs the release would send
+
+no_tag_env
+fixture npm_dry_run
+run npm_dry_run dry-run-npm.sh dist
+check_status npm_dry_run 0
+check_log npm_dry_run npm_dry_run "npm publish $work/npm_dry_run/dist/naharoo-ostrel-sdk-0.1.0.tgz --access public --dry-run
+npm publish $work/npm_dry_run/dist/naharoo-ostrel-testkit-0.1.0.tgz --access public --dry-run"
+check_says npm_dry_run "dry-run-npm: @naharoo/ostrel-sdk@0.1.0 would be published, with the tag latest and public access"
+check_says npm_dry_run "dry-run-npm: @naharoo/ostrel-testkit@0.1.0 would be published, with the tag latest and public access"
+
+# A tarball npm reads as another package, or another version, than the release promises.
+no_tag_env
+fixture npm_dry_run_of_another_package
+NPM_REPORTS="@naharoo/ostrel-sdk@0.0.1"
+export NPM_REPORTS
+run npm_dry_run_of_another_package dry-run-npm.sh dist
+unset NPM_REPORTS
+check_status npm_dry_run_of_another_package 1
+check_says npm_dry_run_of_another_package "dry-run-npm: the dry run of @naharoo/ostrel-sdk does not say '+ @naharoo/ostrel-sdk@0.1.0'"
+
+# A package npm would publish privately, or under another tag, is not the publication the release promises.
+no_tag_env
+fixture npm_dry_run_not_public
+NPM_ACCESS="tag latest and restricted access"
+export NPM_ACCESS
+run npm_dry_run_not_public dry-run-npm.sh dist
+unset NPM_ACCESS
+check_status npm_dry_run_not_public 1
+check_says npm_dry_run_not_public "does not say 'tag latest and public access'"
 
 # --- PyPI: the script decides per file, stages the files that are free, and says so in the file the workflow
 # reads. PyPI refuses a file it already holds, so a release whose wheel is public and whose sdist is not can only

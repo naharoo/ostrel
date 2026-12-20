@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
-# Builds the npm packages of a release and packs them (`npm pack`) into a directory, and checks what is in the
-# tarballs. The licence is copied beside each package.json for the pack and removed after. Sends nothing anywhere.
+# Builds the npm packages of a release and packs them (`npm pack`) into a directory, checks what is in the
+# tarballs, and has npm say what publishing them would do (dry-run-npm.sh). The licence is copied beside each
+# package.json for the pack and removed after. Sends nothing anywhere.
 # Usage: scripts/release/build-npm.sh <output directory>
 set -eu
 
@@ -22,3 +23,4 @@ rm -rf "$out"
 mkdir -p "$out"
 npm pack --workspace @naharoo/ostrel-sdk --workspace @naharoo/ostrel-testkit --pack-destination "$out"
 python3 -I "$here/artefacts.py" npm "$out" --version "$version" --names @naharoo/ostrel-sdk,@naharoo/ostrel-testkit
+(cd "$root" && sh "$here/dry-run-npm.sh" "$out")
