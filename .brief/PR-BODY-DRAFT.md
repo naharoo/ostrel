@@ -8,11 +8,16 @@
 The deliverable is four SDKs that speak one protocol. The **result** is something else, and it is the part worth a
 reviewer's time:
 
-**In one day, the instrument lied in three distinct directions, thirteen times, across tests, harnesses, gates,
-release scripts and a specification — and every instance was found and fixed.**
+**In one day, the instrument lied in four distinct directions, fourteen times, across tests, harnesses, gates,
+release scripts and a specification — and every instance was found.**
 
-- **Eleven checks that could not fail.** *A check that cannot run returns an empty result, and an empty result is
-  indistinguishable from a clean one.*
+- **Twelve checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
+  indistinguishable from a clean one.* Eleven of them returned a **false pass**. The twelfth returned something
+  worse: a **false agreement**. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
+  tips and matching lines counted; **both counts came back 0**, because the line pattern did not match nextest's
+  list format at all. *Had the two numbers been compared as intended, `0 == 0` would have read as "no difference
+  between the tips" and closed the very question the check was opened to settle.* It survived only because both
+  numbers were printed instead of their comparison.
 - **One false red**, from a stale artefact: `sed -i.bak` preserves the original's mtime, so restoring a file after a
   red proof handed cargo a source **older** than the artefact built from the broken version. Cargo did not rebuild,
   and a correct tree failed. A green rerun would have "resolved" it; the mechanism was reproduced deliberately
@@ -34,8 +39,20 @@ worked was the mechanical rule the other twelve had already taught — prove the
 broken instance before believing what it reports. Unproven, the scanner found zero; proven, it found ten. Nothing
 about the author's understanding changed in between.
 
-The three kinds belong together because they are one blindness with different signs, and **only one of the three
-announces itself.** A false red is loud and gets investigated; a false green is silent and gets believed; a false attribution is
+The four kinds belong together because they are one blindness with different signs, and they fail in four different
+ways:
+
+> **A false green is believed. A false red is investigated. A false attribution is investigated in the wrong place.
+> A false agreement closes an open question.**
+
+The last is the only one that cannot be noticed afterwards, **because a settled question stops being looked at** —
+and it is the one that was aimed, deliberately, at auditing whether another check had lied. An instrument used as
+arbiter needs more proof than the instruments it judges, not less.
+
+The rule each direction re-earns, stated so it can be followed rather than agreed with: **prove the instrument
+against a deliberately wrong instance before believing it**, and for anything comparative, **a comparison is only as
+good as a demonstration that its inputs can differ.** A practice falls out of the second: **print both inputs, never
+only their verdict.** That is literally what saved the fourteenth. A false red is loud and gets investigated; a false green is silent and gets believed; a false attribution is
 loud *in the wrong place*, which is worse than either, because the investigation it provokes is aimed at innocent
 code.
 
@@ -57,6 +74,7 @@ confirmed. Nothing anywhere was wrong except the inference drawn from silence.
 | 9 | The conformance runner, on an end the client wrote that no step read | a pass | `README:106` and ADR 0922 had always said this must fail; the runner was out of step with both, so the scenarios could not enforce what the documents required |
 | 10 | A notification missing from the new `began` counter | — | **caught before it was written**, see below |
 | 11 | A broken-link scan over the merged tree | `0 broken` | `xargs -I{}` inside a nested `sh -c` never substituted; a proven scanner found ten |
+| 12 | `nextest list` counted on two tips, to audit a suspected lost-test gap | `0` and `0` | the pattern matched nothing in either; as a comparison it read `0 == 0`, "the tips agree" |
 
 **The eighth is the argument that vigilance is not a control.** A test in the *new licence suite* — written
 specifically to fix this class of bug, by an author who had just produced two red-first fixes for it — **passed on
@@ -307,9 +325,16 @@ where an arming is counted.
 
 That makes **four places this milestone where text described behaviour the code no longer had, or never had**:
 `vocabulary.md`'s "ignored", §31's unqualified clause 6, §30.8's wrong rationale, and this docstring. Three are
-normative and one is not, but the pattern is the point and it is the same as the eight checks: **a document is an
-assertion, and an assertion nobody re-reads against the code decays silently.** Rule 8 exists for exactly this, and
-it was not enough on its own.
+normative and one is not, but the pattern is the point and it is the same as the checks that could not fail: **a
+document is an assertion, and an assertion nobody re-reads against the code decays silently.** Rule 8 exists for
+exactly this, and it was not enough on its own.
+
+**And the Java refusal surface is the same pattern inverted**, which is worth seeing beside these four rather than
+filed under to-dos. These are *text asserting behaviour the code lacks*; that is **code discarding structure its
+reader needs** — `code`, `nodeMessage`, `contract` and `group` each written into a sentence and dropped. Both are
+places where something true stops being **checkable**, and no suite can see either, for the same reason in both
+directions: a sentence that reads correctly to a scenario is indistinguishable from one assembled out of fields a
+caller can still reach. The full specification is below and at `.brief/java-serve-exception-parity.md`.
 
 ## New dependencies, with reasons
 
