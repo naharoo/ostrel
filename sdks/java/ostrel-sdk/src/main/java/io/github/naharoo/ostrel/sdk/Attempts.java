@@ -1,16 +1,28 @@
 package io.github.naharoo.ostrel.sdk;
 
+import com.google.protobuf.ByteString;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.SortedSet;
-import java.util.TreeSet;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
- * The attempts a responder is running or still owes the node a result for.
+ * The attempts a responder is running or still owes the node a result for: their handlers, the
+ * signals that stop them, the results waiting to be delivered and the progress waiting to be sent.
  *
- * <p>The responder's thread owns this.
+ * <p>An attempt stays here until the node says it is over, which is later than the handler
+ * returning: the node keeps its lease alive through the heartbeats that list it, and an attempt
+ * whose result nobody accepted is delivered again.
+ *
+ * <p>The responder's thread owns this; the only thing a handler's thread touches is the queue its
+ * end is put on, which wakes the responder.
  */
 final class Attempts {
+
+  private static final System.Logger LOG = System.getLogger(Attempts.class.getName());
+
   /** What an acknowledgement did to the attempt it was about. */
   enum Acknowledged {
     ACCEPTED,
@@ -22,13 +34,49 @@ final class Attempts {
   /** A result an attempt owes the node. */
   record DueResult(AttemptKey attempt, Reported reported) {}
 
-  private final SortedSet<AttemptKey> running = new TreeSet<>();
+  private enum Phase {
+    RUNNING,
+    REPORTED
+  }
+
+  private enum Delivery {
+    /** To be sent at the next opportunity. */
+    DUE,
+    /** Sent, and not acknowledged yet. */
+    AWAITING
+  }
+
+  private record Finished(AttemptKey attempt, Object ticket, Handled handled, Throwable panic) {}
+
+  private static final class Attempt {
+    private final Object ticket = new Object();
+    private final StopSignal stop = new StopSignal();
+    private final ProgressSlot progress;
+    private volatile boolean forgotten;
+    private Phase phase = Phase.RUNNING;
+    private Reported reported;
+    private Delivery delivery;
+
+    Attempt(Runnable wake) {
+      this.progress = new ProgressSlot(wake);
+    }
+
+    void forget() {
+      forgotten = true;
+    }
+  }
+
+  private final Map<AttemptKey, Attempt> running = new TreeMap<>();
+  private final ConcurrentLinkedQueue<Finished> finished = new ConcurrentLinkedQueue<>();
+  private final Runnable wake;
 
   /**
    * @param time the clock the deadlines of handlers and the backoff of results are read from
    * @param wake tells the responder that something happened it must look at
    */
-  Attempts(Time time, Runnable wake) {}
+  Attempts(Time time, Runnable wake) {
+    this.wake = wake;
+  }
 
   boolean isEmpty() {
     return running.isEmpty();
@@ -36,12 +84,7 @@ final class Attempts {
 
   /** The attempts the node should hear the responder still holds, by call, branch and number. */
   List<AttemptKey> inFlight() {
-    return new ArrayList<>(running);
-  }
-
-  /** The node says the attempt is gone: nothing is left to tell it of. */
-  void gone(AttemptKey attempt) {
-    running.remove(attempt);
+    return new ArrayList<>(running.keySet());
   }
 
   /**
@@ -50,9 +93,41 @@ final class Attempts {
    *
    * @return whether the attempt was taken
    */
-  @SuppressWarnings("DoNotCallSuggester")
   boolean start(Invoked invoked, HandlerEntry handler) {
-    throw new UnsupportedOperationException("not built yet");
+    AttemptKey key = invoked.details().attempt();
+    if (running.containsKey(key)) {
+      return false;
+    }
+    Optional<StreamKind> kind = invoked.stream().map(StreamStart::kind);
+    if (!kind.equals(handler.streamKind())) {
+      return reportUnrunnable(key, Failed.WRONG_PATTERN);
+    }
+    Attempt attempt = new Attempt(wake);
+    if (invoked.stream().isPresent()) {
+      throw new UnsupportedOperationException("a stream is served by a later change");
+    }
+    ByteString request = invoked.payload();
+    Ctx ctx = new Ctx(invoked.details(), attempt.stop, attempt.progress);
+    running.put(key, attempt);
+    Thread.ofVirtual()
+        .name("ostrel-handler")
+        .start(() -> runHandler(key, attempt, handler, ctx, request));
+    return true;
+  }
+
+  private void runHandler(
+      AttemptKey key, Attempt attempt, HandlerEntry handler, Ctx ctx, ByteString request) {
+    Handled handled = null;
+    Throwable panic = null;
+    try {
+      handled = handler.run(ctx, request, null, null);
+    } catch (Throwable failed) {
+      panic = failed;
+    }
+    if (!attempt.forgotten) {
+      finished.add(new Finished(key, attempt.ticket, handled, panic));
+      wake.run();
+    }
   }
 
   /**
@@ -61,25 +136,92 @@ final class Attempts {
    *
    * @return whether the attempt was taken
    */
-  @SuppressWarnings("DoNotCallSuggester")
   boolean reportUnrunnable(AttemptKey key, Failed failed) {
-    throw new UnsupportedOperationException("not built yet");
+    if (running.containsKey(key)) {
+      return false;
+    }
+    Attempt attempt = new Attempt(wake);
+    attempt.phase = Phase.REPORTED;
+    attempt.reported = new Reported.Failure(failed);
+    attempt.delivery = Delivery.DUE;
+    running.put(key, attempt);
+    return true;
   }
 
   /** Records the end of every handler that finished, which makes its result due. */
-  @SuppressWarnings("DoNotCallSuggester")
   void collectFinished() {
-    throw new UnsupportedOperationException("not built yet");
+    Finished each;
+    while ((each = finished.poll()) != null) {
+      end(each);
+    }
+  }
+
+  private void end(Finished ended) {
+    Attempt attempt = running.get(ended.attempt());
+    if (attempt == null || !attempt.ticket.equals(ended.ticket())) {
+      return;
+    }
+    Reported reported;
+    if (ended.panic() != null) {
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "a handler panicked in the call " + ended.attempt().callId() + ": " + ended.panic(),
+          ended.panic());
+      reported = new Reported.Failure(Failed.PANICKED);
+    } else {
+      if (ended.handled() instanceof Handled.Undeclared undeclared) {
+        LOG.log(
+            System.Logger.Level.ERROR,
+            "a handler failed with an error the op does not declare in the call "
+                + ended.attempt().callId()
+                + ": "
+                + undeclared.description());
+      }
+      reported = Reported.of(ended.handled());
+    }
+    if (attempt.phase != Phase.RUNNING) {
+      return;
+    }
+    report(attempt, reported);
+  }
+
+  private static void report(Attempt attempt, Reported reported) {
+    attempt.phase = Phase.REPORTED;
+    attempt.reported = reported;
+    attempt.delivery = Delivery.DUE;
   }
 
   /** The results to send now, each of which then waits for its acknowledgement. */
-  @SuppressWarnings("DoNotCallSuggester")
   List<DueResult> dueResults() {
-    throw new UnsupportedOperationException("not built yet");
+    List<DueResult> due = new ArrayList<>();
+    for (Map.Entry<AttemptKey, Attempt> each : running.entrySet()) {
+      Attempt attempt = each.getValue();
+      if (attempt.phase == Phase.REPORTED && attempt.delivery == Delivery.DUE) {
+        attempt.delivery = Delivery.AWAITING;
+        due.add(new DueResult(each.getKey(), attempt.reported));
+      }
+    }
+    return due;
   }
 
-  @SuppressWarnings("DoNotCallSuggester")
   Acknowledged acknowledged(AttemptKey key, boolean accepted, boolean retry) {
-    throw new UnsupportedOperationException("not built yet");
+    Attempt attempt = running.get(key);
+    if (attempt == null || attempt.phase != Phase.REPORTED) {
+      return Acknowledged.UNKNOWN;
+    }
+    attempt.forget();
+    running.remove(key);
+    return accepted ? Acknowledged.ACCEPTED : Acknowledged.REFUSED;
+  }
+
+  /**
+   * The node holds the attempt no more: its handler is told, its result is never sent and its
+   * credit is free at once, whether or not the handler has stopped.
+   */
+  void gone(AttemptKey key) {
+    Attempt attempt = running.remove(key);
+    if (attempt != null) {
+      attempt.forget();
+    }
   }
 }

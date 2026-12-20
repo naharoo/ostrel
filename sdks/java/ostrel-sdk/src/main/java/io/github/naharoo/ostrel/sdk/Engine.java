@@ -310,6 +310,7 @@ final class Engine {
             new Draining(registrations.drainDeadlines(shutdown.requestedAt().orElseThrow()));
         live.draining.nextDue().ifPresent(drainTimer::at);
       }
+      attempts.collectFinished();
       flush(live);
       if (readyOwed) {
         readyOwed = false;
@@ -407,13 +408,21 @@ final class Engine {
     return (groups.size() == 1 ? "the group " : "the groups ") + String.join(", ", groups);
   }
 
-  /** Writes what is due: the credits each registration's capacity leaves free. */
+  /**
+   * Writes what is due: results, then the credits each registration's capacity leaves free. Nothing
+   * is written until the node holds every registration.
+   */
   private void flush(Live live) {
-    if (!registrations.allConfirmed() || live.draining != null) {
+    if (!registrations.allConfirmed()) {
       return;
     }
-    for (Registrations.Grant grant : registrations.grants(attempts.inFlight())) {
-      live.send(SessionFrames.grant(grant.regId(), grant.credits()));
+    for (Attempts.DueResult due : attempts.dueResults()) {
+      live.send(SessionFrames.result(due.attempt(), due.reported()));
+    }
+    if (live.draining == null) {
+      for (Registrations.Grant grant : registrations.grants(attempts.inFlight())) {
+        live.send(SessionFrames.grant(grant.regId(), grant.credits()));
+      }
     }
   }
 
@@ -481,14 +490,94 @@ final class Engine {
         }
         live.draining.drained = true;
       }
-      case Served.Invocation invocation -> unserved(invocation);
-      case Served.Unreadable unreadable -> unserved(unreadable);
-      case Served.ResultAck ack -> unserved(ack);
+      case Served.Invocation invocation -> invoked(invocation.invoked());
+      case Served.Unreadable unreadable -> unreadable(unreadable.invocation());
+      case Served.ResultAck ack -> resultAcked(ack);
       case Served.Cancel cancel -> unserved(cancel);
       case Served.StreamItem item -> unserved(item);
       case Served.StreamCredits credits -> unserved(credits);
       case Served.StreamHalfClose halfClose -> unserved(halfClose);
       case Served.StreamEnd end -> unserved(end);
+    }
+  }
+
+  /** An invocation: a credit of the registration it names is used and its handler is started. */
+  private void invoked(Invoked invoked) {
+    AttemptKey attempt = invoked.details().attempt();
+    OptionalInt charged = charge(Optional.of(invoked.regId()), attempt);
+    boolean taken;
+    if (charged.isEmpty()) {
+      taken = attempts.reportUnrunnable(attempt, Failed.UNKNOWN_REGISTRATION);
+    } else {
+      Optional<HandlerEntry> handler = registrations.handler(charged.getAsInt(), invoked.op());
+      taken =
+          handler.isPresent()
+              ? attempts.start(invoked, handler.get())
+              : attempts.reportUnrunnable(attempt, Failed.NO_HANDLER);
+    }
+    if (!taken) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "an invocation was ignored: the attempt "
+              + attempt.callId()
+              + "/"
+              + attempt.branch()
+              + "/"
+              + attempt.attempt()
+              + " is already running");
+    }
+  }
+
+  private void unreadable(UnreadableInvocation unreadable) {
+    OptionalInt charged = charge(unreadable.regId(), unreadable.attempt().orElse(null));
+    if (unreadable.attempt().isEmpty()) {
+      LOG.log(System.Logger.Level.WARNING, "an invocation was dropped: " + unreadable.message());
+      return;
+    }
+    Failed failed =
+        charged.isEmpty() && unreadable.regId().isPresent()
+            ? Failed.UNKNOWN_REGISTRATION
+            : Failed.UNREADABLE_INVOCATION;
+    if (!attempts.reportUnrunnable(unreadable.attempt().get(), failed)) {
+      LOG.log(
+          System.Logger.Level.WARNING, "an invocation was ignored: the attempt is already running");
+    }
+  }
+
+  /**
+   * The registration an invocation used a credit of, or none when it names one the responder does
+   * not hold or none among several; an invocation the node sent without a credit ends the Session.
+   */
+  private OptionalInt charge(Optional<RegId> regId, AttemptKey attempt) {
+    try {
+      return OptionalInt.of(registrations.charge(regId, Optional.ofNullable(attempt)));
+    } catch (ChargeException refused) {
+      return switch (refused.kind()) {
+        case UNKNOWN -> {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "an invocation names a registration this responder does not hold: "
+                  + refused.regId());
+          yield OptionalInt.empty();
+        }
+        case UNROUTABLE -> OptionalInt.empty();
+        case UNREQUESTED ->
+            throw new EndSession(new Ended.Failed(ServeException.violated(refused.violation())));
+      };
+    }
+  }
+
+  private void resultAcked(Served.ResultAck ack) {
+    switch (attempts.acknowledged(ack.attempt(), ack.accepted(), ack.retry())) {
+      case REFUSED ->
+          LOG.log(
+              System.Logger.Level.INFO,
+              "the node refused the result of an attempt for good: " + ack.attempt().callId());
+      case UNKNOWN ->
+          LOG.log(
+              System.Logger.Level.DEBUG,
+              "the node answered a result this responder holds none of: " + ack.attempt().callId());
+      case ACCEPTED -> {}
     }
   }
 

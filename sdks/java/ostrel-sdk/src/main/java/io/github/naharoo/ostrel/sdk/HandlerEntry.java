@@ -280,9 +280,13 @@ public final class HandlerEntry {
   }
 
   /** The channels an invocation of this op must carry, none for a unary one. */
-  @SuppressWarnings("DoNotCallSuggester")
   Optional<StreamKind> streamKind() {
-    throw new UnsupportedOperationException("not built yet");
+    return switch (pattern) {
+      case UNARY, BROADCAST -> Optional.empty();
+      case REQUEST_STREAM -> Optional.of(StreamKind.REQUEST_STREAM);
+      case STREAM_REQUEST -> Optional.of(StreamKind.STREAM_REQUEST);
+      case CHANNEL -> Optional.of(StreamKind.CHANNEL);
+    };
   }
 
   /**

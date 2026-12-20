@@ -35,9 +35,8 @@ final class SessionFrames {
   }
 
   /** The result of an attempt. */
-  @SuppressWarnings("DoNotCallSuggester")
   static SessionClientFrame result(AttemptKey attempt, Reported reported) {
-    throw new UnsupportedOperationException("not built yet");
+    return SessionClientFrame.newBuilder().setResult(reported.toWire(attempt)).build();
   }
 
   static SessionClientFrame drain() {
