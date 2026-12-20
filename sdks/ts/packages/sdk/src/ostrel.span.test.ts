@@ -14,6 +14,7 @@ import {
   GetCallRequestSchema,
   InvokeClientFrameSchema,
   OutcomeCode,
+  TraceContextSchema,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 cleanAfterEach();
@@ -63,11 +64,13 @@ describe('the span of a call', () => {
     const calling = inContext(contextOf(IN), () => w.ostrel.call(op, request));
     const arrived = await bounded('the stream', w.peer.nextStream());
     arrived.open();
-    expect((await headerOf(arrived)).trace).toMatchObject({
-      traceparent: `00-4bf92f3577b34da6a3ce929d0e0e4736-${CALL_SPAN_ID}-01`,
-      tracestate: 'vendor=a',
-      baggage: 'tier=gold',
-    });
+    expect((await headerOf(arrived)).trace).toEqual(
+      create(TraceContextSchema, {
+        traceparent: `00-4bf92f3577b34da6a3ce929d0e0e4736-${CALL_SPAN_ID}-01`,
+        tracestate: 'vendor=a',
+        baggage: 'tier=gold',
+      }),
+    );
     arrived.write(accepted());
     arrived.write(completed(answer));
     await bounded('the call', calling);

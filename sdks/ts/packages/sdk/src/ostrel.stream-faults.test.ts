@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import { ProtocolViolation, StreamBroken } from './outcome.js';
 import { bounded } from './testing/bounded.js';
 import { accepted, completed, ended, serverFrame } from './testing/frames.js';
+import { ostrelFailure, protocolBroken, streamLost, unreadable } from './testing/failures.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   acceptedStreaming,
-  containing,
   endedOk,
   itemBytes,
   itemFrame,
@@ -30,9 +31,9 @@ describe('a request stream that its consumer stops reading', () => {
 
     await iterator.return?.();
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'RESPONDER_FAILED' },
+      failure: ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'unknown' }),
     });
   });
 
@@ -46,9 +47,9 @@ describe('a request stream that its consumer stops reading', () => {
 
     expect(await bounded('the id', stream.callId())).toBeUndefined();
     expect(await bounded('the reset', arrived.closed)).toEqual({ rstCode: 8 });
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
+      failure: streamLost(StreamBroken.abandoned()),
     });
   });
 });
@@ -60,13 +61,9 @@ describe('a streaming call whose stream breaks the protocol before the call is a
     await serving(w.peer, endedOk());
 
     expect(await bounded('the id', stream.callId())).toBeUndefined();
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: {
-        code: 'INTERNAL',
-        detail:
-          "the gateway broke the call protocol: the call's stream completed the call before Ostrel accepted it",
-      },
+      failure: protocolBroken(ProtocolViolation.completedBeforeAccepted()),
     });
   });
 });
@@ -78,12 +75,9 @@ describe('a streaming call whose acceptance is not one', () => {
     await serving(w.peer, acceptedStreaming({ callId: 'not-a-call' }));
 
     expect(await bounded('the id', stream.callId())).toBeUndefined();
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: {
-        code: 'INTERNAL',
-        detail: containing('the gateway broke the call protocol'),
-      },
+      failure: protocolBroken(ProtocolViolation.acceptedNotACallId('not-a-call')),
     });
   });
 });
@@ -95,14 +89,9 @@ describe('a streaming call whose node says the call moved', () => {
     const { stream: node } = await serving(w.peer, acceptedStreaming());
     node.write(movedFrame('drain'));
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: {
-        code: 'STREAM_INTERRUPTED',
-        executed: 'unknown',
-        detail:
-          "the call's stream broke, and a streaming call is never recovered: the node serving the call moved it elsewhere: drain",
-      },
+      failure: streamLost(StreamBroken.moved('drain')),
     });
   });
 });
@@ -116,12 +105,9 @@ describe('a streaming call whose payloads cannot be read', () => {
     node.write(itemFrame(2, GARBAGE));
 
     expect((await bounded('the items', drain(stream))).map((item) => item.callId)).toEqual(['a']);
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: {
-        executed: 'unknown',
-        detail: containing('the result the responder sent cannot be read'),
-      },
+      failure: unreadable('unknown'),
     });
   });
 
@@ -131,12 +117,9 @@ describe('a streaming call whose payloads cannot be read', () => {
     const { stream: node } = await serving(w.peer, acceptedStreaming());
     node.write(completed(GARBAGE));
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: {
-        executed: 'yes',
-        detail: containing('the result the responder sent cannot be read'),
-      },
+      failure: unreadable('yes'),
     });
   });
 
@@ -159,12 +142,9 @@ describe('a streaming call whose payloads cannot be read', () => {
       }),
     );
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: {
-        executed: 'yes',
-        detail: containing('the result the responder sent cannot be read'),
-      },
+      failure: unreadable('yes'),
     });
   });
 });

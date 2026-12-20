@@ -1,6 +1,8 @@
+import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
 import type { CallDeps } from './call.js';
+import { CallHeaderSchema } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { RawArgumentError, preparedRawCall, type RawCall } from './raw-call.js';
 
 const OP = 'acme.orders.v1.Orders/Create';
@@ -23,32 +25,26 @@ describe('a raw call', () => {
     });
     expect(op).toBe(OP);
     expect(timeoutMs).toBe(1_500);
-    expect(new TextDecoder().decode(header.payload)).toBe('hello');
-    expect(header.metadata).toEqual({ tenant: 'acme' });
-    expect(header).toMatchObject({
-      op: OP,
-      idempotencyKey: 'k-1',
-      onBehalfOf: 'user-token',
-      targetGroup: 'blue',
-      metadata: { tenant: 'acme' },
-      typeName: 'acme.orders.v1.CreateRequest',
-      clientRequestId: 'request-1',
-      timeout: { seconds: 1n, nanos: 500_000_000 },
-    });
+    expect(header).toEqual(
+      create(CallHeaderSchema, {
+        op: OP,
+        payload: new TextEncoder().encode('hello'),
+        idempotencyKey: 'k-1',
+        onBehalfOf: 'user-token',
+        targetGroup: 'blue',
+        metadata: { tenant: 'acme' },
+        typeName: 'acme.orders.v1.CreateRequest',
+        clientRequestId: 'request-1',
+        timeout: { seconds: 1n, nanos: 500_000_000 },
+      }),
+    );
   });
 
   it('carries nothing it was not given', () => {
     const { header, timeoutMs, keyed } = prepared();
-    expect(header).toMatchObject({
-      payload: new Uint8Array(),
-      idempotencyKey: '',
-      onBehalfOf: '',
-      targetGroup: '',
-      typeName: '',
-      descriptorHash: '',
-    });
-    expect(header.metadata).toEqual({});
-    expect(header.timeout).toBeUndefined();
+    expect(header).toEqual(
+      create(CallHeaderSchema, { op: OP, payload: new Uint8Array(), clientRequestId: 'request-1' }),
+    );
     expect(timeoutMs).toBeUndefined();
     expect(keyed).toBe(false);
   });

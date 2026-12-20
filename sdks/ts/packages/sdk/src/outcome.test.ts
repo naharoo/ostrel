@@ -19,6 +19,7 @@ import {
   failureOfCompletion,
   type Completion,
 } from './outcome.js';
+import { endedBy } from './testing/failures.js';
 
 const payload = Uint8Array.from([1, 2, 3]);
 
@@ -97,7 +98,7 @@ describe('the completion a final frame carries', () => {
         }),
       ),
     );
-    expect(failure).toMatchObject({
+    expect(failure).toEqual({
       code: 'THROTTLED',
       executed: 'no',
       rejectReason: undefined,
@@ -175,24 +176,14 @@ describe('the failure of an interruption', () => {
     ],
   ] as const)('says %#', (interruption, code, executed, rejectReason, detailCode) => {
     const failure = Failure.interrupted(interruption);
-    expect(failure).toMatchObject({
-      code,
-      executed,
-      rejectReason,
-      attempts: 0,
-      retryAfterMs: undefined,
-      interruption,
-    });
-    expect(failure.detailCode).toBe(detailCode ?? '');
+    expect(failure).toEqual(endedBy(interruption, code, executed, rejectReason, detailCode ?? ''));
   });
 
   it('says the caller has no token as a rejection that never ran', () => {
     const failure = Failure.interrupted(Interruption.unauthenticated('no assertion'));
-    expect(failure).toMatchObject({
-      code: 'REJECTED',
-      executed: 'no',
-      rejectReason: 'UNAUTHENTICATED',
-    });
+    expect(failure).toEqual(
+      endedBy(Interruption.unauthenticated('no assertion'), 'REJECTED', 'no', 'UNAUTHENTICATED'),
+    );
   });
 
   it('keeps the error that left the caller without a token as the cause', () => {
@@ -204,22 +195,22 @@ describe('the failure of an interruption', () => {
 
   it('says a failed attach for want of a token as an unknown execution', () => {
     const failure = Failure.interrupted(Interruption.attachUnauthenticated('no assertion'));
-    expect(failure).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-      rejectReason: undefined,
-    });
+    expect(failure).toEqual(
+      endedBy(Interruption.attachUnauthenticated('no assertion'), 'UNAVAILABLE', 'unknown'),
+    );
   });
 
   it('stays unknown, with the same break, where an earlier submission may have been written', () => {
     const never = Failure.interrupted(
       Interruption.beforeAccepted(StreamBroken.neverWritten('refused')),
     );
-    expect(never.withoutProofOfNothingWritten()).toMatchObject({
-      code: 'UNAVAILABLE',
-      executed: 'unknown',
-      detail: expect.stringContaining('UNAVAILABLE: refused') as string,
-    });
+    expect(never.withoutProofOfNothingWritten()).toEqual(
+      endedBy(
+        Interruption.beforeAccepted(StreamBroken.rpc('UNAVAILABLE', 'refused')),
+        'UNAVAILABLE',
+        'unknown',
+      ),
+    );
     const other = Failure.interrupted(Interruption.beforeAccepted(rpc));
     expect(other.withoutProofOfNothingWritten()).toBe(other);
   });

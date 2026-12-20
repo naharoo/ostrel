@@ -1,4 +1,4 @@
-import { create, fromBinary } from '@bufbuild/protobuf';
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
 import { deferred } from '../deferred.js';
@@ -16,6 +16,7 @@ import {
   streamEndOf,
   QUOTE,
   REG,
+  HASH,
   REG_TWO,
   WELCOME_WAIT_MS,
   answered,
@@ -31,14 +32,26 @@ import {
 import { waits } from '../time.js';
 import { TokenError } from '../token.js';
 import {
+  AttemptHeartbeatSchema,
+  AttemptRefSchema,
   AttemptState_State,
   CallStatusSchema,
+  DeregisterSchema,
+  FailureSchema,
+  GrantInvocationsSchema,
+  HelloSchema,
+  ReAuthSchema,
+  RegisterSchema,
   RejectReason,
+  ResultSchema,
+  ResumeSchema,
   SdkStatus,
+  SessionItemSchema,
   type SessionClientFrame,
 } from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { SessionEnd } from '../wire/session-stream.js';
 import type { Ctx } from './ctx.js';
+import { ServeError } from './serve-error.js';
 import { SETTLE_MS, describeBroken, type Ended } from './session.js';
 
 /** Welcomes the session and has the node register everything the responder asked for, once its credits are granted. */
@@ -94,6 +107,13 @@ function resultOf(fake: FakeSession, at = 0) {
   return result;
 }
 
+const ATTEMPT_REF = { callId: CALL, branch: '', attempt: 1 };
+
+const failureResult = (detail: string, detailCode = '') => ({
+  case: 'failure' as const,
+  value: create(FailureSchema, { detail, detailCode }),
+});
+
 describe('a session of a responder, from its Welcome', () => {
   it('registers what the responder serves once the node welcomed the session, and grants nothing yet', async () => {
     const rig = responderRig();
@@ -102,13 +122,16 @@ describe('a session of a responder, from its Welcome', () => {
     fake.deliver(welcome());
     await bounded('the registration', fake.untilSentOf('register'));
     const [register] = fake.of('register');
-    expect(register).toMatchObject({
-      regRef: 'registration',
-      regId: '',
-      group: 'billing',
-      ops: [CANCEL, CREATE],
-      capacity: 2,
-    });
+    expect(register).toEqual(
+      create(RegisterSchema, {
+        regRef: 'registration',
+        group: 'billing',
+        ops: [CANCEL, CREATE],
+        capacity: 2,
+        descriptorSet: Uint8Array.from([1, 2, 3]),
+        descriptorHash: HASH,
+      }),
+    );
     expect(fake.cases).toEqual(['register']);
     expect(rig.ready.succeeded.count).toBe(0);
     expect(rig.responder.wasRegistered()).toBe(false);
@@ -119,7 +142,7 @@ describe('a session of a responder, from its Welcome', () => {
     const rig = responderRig();
     const fake = rig.session();
     const { ended: ended } = await registeredSession(rig, fake);
-    expect(fake.of('grant')).toMatchObject([{ regId: REG, n: 2 }]);
+    expect(fake.of('grant')).toEqual([create(GrantInvocationsSchema, { regId: REG, n: 2 })]);
     expect(rig.ready.succeeded.count).toBe(1);
     expect(rig.responder.wasRegistered()).toBe(true);
     await endOf(fake, ended);
@@ -164,10 +187,10 @@ describe('a session of a responder, from its Welcome', () => {
     const ended = rig.responder.serveSession(fake, false, rig.shutdown);
     fake.deliver(server({ frame: { case: 'drained', value: {} } }));
     const result = await bounded('the end', ended);
-    expect(result).toMatchObject({ kind: 'failed', error: { kind: 'violated' } });
-    expect((result as { error: Error }).error.message).toBe(
-      "the node broke the session protocol: the session's first frame is a Drained, not a Welcome",
-    );
+    expect(result).toEqual({
+      kind: 'failed',
+      error: ServeError.violated("the session's first frame is a Drained, not a Welcome"),
+    });
   });
 
   it('ends with a violation where the node welcomes the session twice', async () => {
@@ -260,14 +283,14 @@ describe('the invocations of a session', () => {
     const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation());
     await bounded('the result', fake.untilSentOf('result'));
-    expect(resultOf(fake).ref).toMatchObject({ callId: CALL, attempt: 1 });
+    expect(resultOf(fake).ref).toEqual(create(AttemptRefSchema, ATTEMPT_REF));
     expect(resultOf(fake).result.case).toBe('payload');
     const payload = resultOf(fake).result.value as Uint8Array;
     expect(fromBinary(CallStatusSchema, payload)).toEqual(answered(CALL));
     expect(fake.of('grant')).toHaveLength(1);
     fake.deliver(resultAck());
     await bounded('the second grant', fake.untilSentOf('grant', 2));
-    expect(fake.of('grant')[1]).toMatchObject({ regId: REG, n: 1 });
+    expect(fake.of('grant')[1]).toEqual(create(GrantInvocationsSchema, { regId: REG, n: 1 }));
     await endOf(fake, ended);
   });
 
@@ -298,10 +321,9 @@ describe('the invocations of a session', () => {
     const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ regId: REG_TWO }));
     await bounded('the result', fake.untilSentOf('result'));
-    expect(resultOf(fake).result).toMatchObject({
-      case: 'failure',
-      value: { detail: 'the responder holds no registration of the invocation', detailCode: '' },
-    });
+    expect(resultOf(fake).result).toEqual(
+      failureResult('the responder holds no registration of the invocation'),
+    );
     expect(rig.log.entries).toContainEqual({
       level: 'warn',
       message: 'an invocation names a registration this responder does not hold',
@@ -315,10 +337,9 @@ describe('the invocations of a session', () => {
     const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ op: CANCEL }));
     await bounded('the result', fake.untilSentOf('result'));
-    expect(resultOf(fake).result).toMatchObject({
-      case: 'failure',
-      value: { detail: 'the responder serves no handler for the op' },
-    });
+    expect(resultOf(fake).result).toEqual(
+      failureResult('the responder serves no handler for the op'),
+    );
     await endOf(fake, ended);
   });
 
@@ -330,10 +351,10 @@ describe('the invocations of a session', () => {
     fake.deliver(invocation({ callId: CALL_TWO }));
     fake.deliver(invocation({ callId: 'c_01890a5d-ac96-774b-bcce-b302099a805b' }));
     const result = await bounded('the end', ended);
-    expect(result).toMatchObject({ kind: 'failed', error: { kind: 'violated' } });
-    expect((result as { error: Error }).error.message).toBe(
-      'the node broke the session protocol: the node sent an invocation the responder granted no credit for',
-    );
+    expect(result).toEqual({
+      kind: 'failed',
+      error: ServeError.violated('the node sent an invocation the responder granted no credit for'),
+    });
   });
 
   it('fail as unreadable where the invocation names an attempt but no op id, and are dropped where it names none', async () => {
@@ -342,10 +363,9 @@ describe('the invocations of a session', () => {
     const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ op: 'Orders' }));
     await bounded('the result', fake.untilSentOf('result'));
-    expect(resultOf(fake).result).toMatchObject({
-      case: 'failure',
-      value: { detail: 'the responder cannot read the invocation' },
-    });
+    expect(resultOf(fake).result).toEqual(
+      failureResult('the responder cannot read the invocation'),
+    );
     fake.deliver(server({ frame: { case: 'invocation', value: { op: 'x' } } }));
     await bounded(
       'the drop',
@@ -375,10 +395,9 @@ describe('the invocations of a session', () => {
     const { ended: ended } = await registeredSession(rig, fake);
     fake.deliver(invocation({ op: 'Orders', regId: REG_TWO }));
     await bounded('the result', fake.untilSentOf('result'));
-    expect(resultOf(fake).result).toMatchObject({
-      case: 'failure',
-      value: { detail: 'the responder holds no registration of the invocation' },
-    });
+    expect(resultOf(fake).result).toEqual(
+      failureResult('the responder holds no registration of the invocation'),
+    );
     await endOf(fake, ended);
   });
 
@@ -681,7 +700,7 @@ describe('the heartbeat of a session', () => {
     rig.tokens.renew();
     rig.manual.advance(10_000);
     await bounded('the reauth', fake.untilSentOf('reauth'));
-    expect(fake.of('reauth')).toMatchObject([{ accessToken: 'token-2' }]);
+    expect(fake.of('reauth')).toEqual([create(ReAuthSchema, { accessToken: 'token-2' })]);
     await bounded('the beat to be due', rig.manual.untilDue(waits.sessionHeartbeat, [30_000]));
     rig.manual.advance(10_000);
     await bounded('the beat', fake.untilSentOf('heartbeat', 3));
@@ -737,8 +756,11 @@ describe('the heartbeat of a session', () => {
     );
     seen.ctx?.progress(40, 'half');
     await bounded('the progress', fake.untilSentOf('heartbeat'));
-    expect(fake.of('heartbeat')[0]?.inFlight).toMatchObject([
-      { ref: { callId: CALL }, progress: { percent: 40, message: 'half' } },
+    expect(fake.of('heartbeat')[0]?.inFlight).toEqual([
+      create(AttemptHeartbeatSchema, {
+        ref: ATTEMPT_REF,
+        progress: { percent: 40, message: 'half' },
+      }),
     ]);
     release.resolve();
     await endOf(fake, ended);
@@ -832,7 +854,7 @@ describe('the result of an attempt that the node asks for again', () => {
     second.deliver(welcome({ sessionId: 's_2' }));
     second.deliver(registered());
     await bounded('the result again', second.untilSentOf('result'));
-    expect(resultOf(second).ref).toMatchObject({ callId: CALL });
+    expect(resultOf(second).ref).toEqual(create(AttemptRefSchema, ATTEMPT_REF));
     await endOf(second, ended);
   });
 
@@ -890,10 +912,10 @@ describe('the registrations a node refuses', () => {
       }),
     );
     const result = await bounded('the end', ended);
-    expect(result).toMatchObject({ kind: 'failed', error: { kind: 'registration_refused' } });
-    expect((result as { error: Error }).error.message).toMatch(
-      /^the node refused the registration [A-Z_]+: no such op$/,
-    );
+    expect(result).toEqual({
+      kind: 'failed',
+      error: ServeError.registrationRefused('INCOMPATIBLE_CONTRACT', ['no such op']),
+    });
   });
 
   it('give up the registrations the node accepted, and name the one it refused where there are several', async () => {
@@ -916,10 +938,12 @@ describe('the registrations a node refuses', () => {
       }),
     );
     const result = await bounded('the end', ended);
-    expect(fake.of('deregister')).toMatchObject([{ regId: REG }]);
-    expect(result).toMatchObject({
+    expect(fake.of('deregister')).toEqual([create(DeregisterSchema, { regId: REG })]);
+    expect(result).toEqual({
       kind: 'failed',
-      error: { kind: 'one_registration_refused', group: 'shipping' },
+      error: ServeError.oneRegistrationRefused('acme.v1', 'shipping', 'INCOMPATIBLE_CONTRACT', [
+        'v',
+      ]),
     });
   });
 
@@ -947,9 +971,14 @@ describe('the resumption of a session', () => {
     const fake = rig.session();
     await endOf(fake, (await registeredSession(rig, fake, { capabilities: ['drain_ack'] })).ended);
     expect(rig.responder.opening().resuming).toBe(false);
-    expect(rig.responder.opening().hello.frame).toMatchObject({
+    expect(rig.responder.opening().hello.frame).toEqual({
       case: 'hello',
-      value: { sdk: 'ostrel-ts' },
+      value: create(HelloSchema, {
+        sdk: 'ostrel-ts',
+        sdkVersion: '0.1.0',
+        protocol: 'ostrel.gateway.v1',
+        capabilities: ['drain_ack', 'progress', 'resume', 'streams'],
+      }),
     });
   });
 
@@ -968,11 +997,23 @@ describe('the resumption of a session', () => {
     expect(opening.resuming).toBe(true);
     const { frame } = opening.hello;
     const resume = frame.case === 'hello' ? frame.value.resume : undefined;
-    expect(resume).toMatchObject({
-      previousSessionId: 's_1',
-      registrations: [{ regRef: 'registration', regId: REG, group: 'billing' }],
-      inFlight: [{ callId: CALL, attempt: 1 }],
-    });
+    expect(resume).toEqual(
+      create(ResumeSchema, {
+        previousSessionId: 's_1',
+        registrations: [
+          {
+            regRef: 'registration',
+            regId: REG,
+            group: 'billing',
+            ops: [CANCEL, CREATE],
+            capacity: 2,
+            descriptorSet: Uint8Array.from([1, 2, 3]),
+            descriptorHash: HASH,
+          },
+        ],
+        inFlight: [ATTEMPT_REF],
+      }),
+    );
   });
 
   it('registers again, from nothing, where the node did not list the capability or the responder asked for none', async () => {
@@ -1028,7 +1069,7 @@ describe('the shutdown of a responder', () => {
     await bounded('the drain', fake.untilSentOf('drain'));
     fake.deliver(server({ frame: { case: 'drained', value: {} } }));
     await bounded('the deregistration', fake.untilSentOf('deregister'));
-    expect(fake.of('deregister')).toMatchObject([{ regId: REG }]);
+    expect(fake.of('deregister')).toEqual([create(DeregisterSchema, { regId: REG })]);
     expect(fake.of('grant')).toHaveLength(1);
     await bounded('the settle timer', rig.manual.untilAsleep(waits.settle, 1));
     expect(fake.finished).toBe(true);
@@ -1088,13 +1129,9 @@ describe('the shutdown of a responder', () => {
     await bounded('the drain timer', rig.manual.untilDue(waits.drain, [6_000]));
     rig.manual.advance(5_000);
     await bounded('the result', fake.untilSentOf('result'));
-    expect(resultOf(fake).result).toMatchObject({
-      case: 'failure',
-      value: {
-        detail: 'the responder stopped before the handler finished',
-        detailCode: 'DRAIN_TIMEOUT',
-      },
-    });
+    expect(resultOf(fake).result).toEqual(
+      failureResult('the responder stopped before the handler finished', 'DRAIN_TIMEOUT'),
+    );
     expect(seen.ctxs[0]?.cancellation).toEqual({ kind: 'drain_timeout' });
     await bounded('the deregistration', fake.untilSentOf('deregister'));
     await bounded('the settle timer', rig.manual.untilAsleep(waits.settle, 1));
@@ -1125,7 +1162,7 @@ describe('the shutdown of a responder', () => {
     await bounded('the result', fake.untilSentOf('result'));
     expect(resultOf(fake).result.case).toBe('failure');
     fake.end({ kind: 'closed' });
-    expect(await bounded('the end', ended)).toMatchObject({ kind: 'drained' });
+    expect(await bounded('the end', ended)).toEqual({ kind: 'drained' });
   });
 
   it('ends with a violation where the node says it drained a session nobody asked to drain', async () => {
@@ -1237,7 +1274,13 @@ describe('the streams of a session', () => {
     const fake = rig.session();
     const { ended, taken } = await chatting(rig, fake);
     await bounded('the first item the handler sent', fake.untilSentOf('item'));
-    expect(fake.of('item')).toMatchObject([{ ref: { callId: CALL }, seq: 1n }]);
+    expect(fake.of('item')).toEqual([
+      create(SessionItemSchema, {
+        ref: ATTEMPT_REF,
+        seq: 1n,
+        payload: toBinary(CallStatusSchema, answered('out-1')),
+      }),
+    ]);
     fake.deliver(creditsOf(CALL, 3, 3000));
     fake.deliver(itemOf(CALL, 1, 'a'));
     fake.deliver(itemOf(CALL, 2, 'b'));
@@ -1245,7 +1288,12 @@ describe('the streams of a session', () => {
     await bounded('the result', fake.untilSentOf('result'));
     expect(taken).toEqual(['a', 'b']);
     expect(fake.of('streamCredits').length).toBeGreaterThan(0);
-    expect(fake.of('result')).toMatchObject([{ ref: { callId: CALL } }]);
+    expect(fake.of('result')).toEqual([
+      create(ResultSchema, {
+        ref: ATTEMPT_REF,
+        result: { case: 'payload', value: new Uint8Array() },
+      }),
+    ]);
     await endOf(fake, ended);
   });
 
@@ -1306,7 +1354,7 @@ describe('the corners of a session', () => {
     await bounded('the beat to be due', rig.manual.untilDue(waits.sessionHeartbeat, [10_000]));
     rig.manual.advance(10_000);
     await bounded('the reauth', fake.untilSentOf('reauth'));
-    expect(fake.of('reauth')).toMatchObject([{ accessToken: 'token-1' }]);
+    expect(fake.of('reauth')).toEqual([create(ReAuthSchema, { accessToken: 'token-1' })]);
     await endOf(fake, ended);
   });
 
@@ -1518,9 +1566,11 @@ describe('the corners of what a session refuses and ignores', () => {
         },
       }),
     );
-    expect(await bounded('the end', ended)).toMatchObject({
+    expect(await bounded('the end', ended)).toEqual({
       kind: 'failed',
-      error: { kind: 'one_registration_refused', group: 'shipping' },
+      error: ServeError.oneRegistrationRefused('acme.v1', 'shipping', 'INCOMPATIBLE_CONTRACT', [
+        'v',
+      ]),
     });
     expect(fake.of('deregister')).toEqual([]);
   });

@@ -128,7 +128,7 @@ describe('the token request over HTTP', () => {
         .catch((error: unknown) => error),
     );
     expect(failure).toBeInstanceOf(TokenError);
-    expect(failure).toMatchObject({ kind: 'endpoint_unreachable' });
+    expect((failure as TokenError).kind).toBe('endpoint_unreachable');
     expect((failure as TokenError).message).toMatch(/^the token endpoint cannot be reached: /);
   });
 
@@ -206,7 +206,7 @@ describe('the token request over TLS', () => {
         .ask(FORM, new AbortController().signal)
         .catch((error: unknown) => error),
     );
-    expect(failure).toMatchObject({ kind: 'endpoint_unreachable' });
+    expect((failure as TokenError).kind).toBe('endpoint_unreachable');
   });
 
   it('is unreachable where the system roots do not vouch for it', async () => {
@@ -217,7 +217,7 @@ describe('the token request over TLS', () => {
         .ask(FORM, new AbortController().signal)
         .catch((error: unknown) => error),
     );
-    expect(failure).toMatchObject({ kind: 'endpoint_unreachable' });
+    expect((failure as TokenError).kind).toBe('endpoint_unreachable');
   });
 
   it('is unreachable where the authority file cannot be read', async () => {
@@ -231,7 +231,7 @@ describe('the token request over TLS', () => {
         .ask(FORM, new AbortController().signal)
         .catch((error: unknown) => error),
     );
-    expect(failure).toMatchObject({ kind: 'endpoint_unreachable' });
+    expect((failure as TokenError).kind).toBe('endpoint_unreachable');
   });
 });
 
@@ -251,6 +251,6 @@ describe('the file of an assertion', () => {
     const failure = await sourceFor('http://127.0.0.1:1/oauth2/token')
       .readFile(join(tmpdir(), 'ostrel-ts-no-such-file'))
       .catch((error: unknown) => error);
-    expect(failure).toMatchObject({ code: 'ENOENT' });
+    expect((failure as NodeJS.ErrnoException).code).toBe('ENOENT');
   });
 });

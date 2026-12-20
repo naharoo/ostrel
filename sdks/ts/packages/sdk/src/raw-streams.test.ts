@@ -1,10 +1,13 @@
+import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
+import { StreamBroken } from './outcome.js';
 import { RawArgumentError } from './raw-call.js';
 import { RawClient } from './raw.js';
-import { RawStreams, specOf } from './raw-streams.js';
+import { RawBroadcast, RawStreams, specOf } from './raw-streams.js';
 import { bounded } from './testing/bounded.js';
 import { CALL_ID, accepted, completed, decodeOf, ended } from './testing/frames.js';
+import { brokeBeforeAccepted, ostrelFailure } from './testing/failures.js';
 import { cleanAfterEach, rig } from './testing/gateway-rig.js';
 import {
   acceptedStreaming,
@@ -17,7 +20,11 @@ import {
 import { answeringCancel, serving } from './testing/stream-world.js';
 import {
   AttachClientFrameSchema,
+  AttachHeaderSchema,
+  CancelRequestSchema,
   Executed,
+  HalfCloseSchema,
+  ItemSchema,
   OutcomeCode,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
@@ -51,7 +58,7 @@ describe('a request-stream opened as raw bytes', () => {
 
     expect(served.header).toMatchObject({ op: OP, typeName: '' });
     expect(text(served.header.payload)).toBe('abc, not a protobuf');
-    expect(opened).toMatchObject({ ok: true, callId: CALL_ID });
+    expect(opened).toEqual({ ok: true, callId: CALL_ID, stream: expect.anything() as object });
     const items = expectOpened(opened);
     served.stream.write(itemFrame(1, bytes('one')));
     served.stream.write(itemFrame(2, bytes('two')));
@@ -80,9 +87,9 @@ describe('a request-stream opened as raw bytes', () => {
     const w = await streamsWorld();
     const opening = w.streams.requestStream({ op: OP });
     (await bounded('the stream', w.peer.nextStream())).trailersOnly(5, 'no node');
-    expect(await bounded('the open', opening)).toMatchObject({
+    expect(await bounded('the open', opening)).toEqual({
       ok: false,
-      failure: { kind: 'ostrel', code: 'UNAVAILABLE' },
+      failure: brokeBeforeAccepted(StreamBroken.rpc('NOT_FOUND', 'no node')),
     });
   });
 
@@ -98,18 +105,16 @@ describe('a request-stream opened as raw bytes', () => {
       }),
     );
     const step = await bounded('the end', items.next());
-    expect(step).toMatchObject({
+    expect(step).toEqual({
       ended: {
         kind: 'declared',
         type: 'acme.Busy',
+        payload: bytes('later'),
         retryable: true,
         message: 'm',
         executed: 'yes',
       },
     });
-    expect('ended' in step && step.ended?.kind === 'declared' && text(step.ended.payload)).toBe(
-      'later',
-    );
   });
 
   it('ends as the failure of the call where Ostrel ended it with a code', async () => {
@@ -118,8 +123,8 @@ describe('a request-stream opened as raw bytes', () => {
     const served = await serving(w.peer, acceptedStreaming());
     const items = expectOpened(await bounded('the open', opening));
     served.stream.write(ended(OutcomeCode.CANCELLED, { executed: Executed.YES }));
-    expect(await bounded('the end', items.next())).toMatchObject({
-      ended: { kind: 'failed', failure: { code: 'CANCELLED', executed: 'yes' } },
+    expect(await bounded('the end', items.next())).toEqual({
+      ended: { kind: 'failed', failure: ostrelFailure({ code: 'CANCELLED', executed: 'yes' }) },
     });
   });
 
@@ -140,11 +145,13 @@ describe('a stream-request opened as raw bytes', () => {
     await bounded('the send', sender.send(bytes('x1')));
     await bounded('the close', sender.close());
     const item = await bounded('the item', nextClientFrame(served.stream));
-    expect(item.frame).toMatchObject({ case: 'item', value: { seq: 1n } });
-    expect(item.frame.case === 'item' ? text(item.frame.value.payload) : 'not an item').toBe('x1');
-    expect((await bounded('the half-close', nextClientFrame(served.stream))).frame).toMatchObject({
+    expect(item.frame).toEqual({
+      case: 'item',
+      value: create(ItemSchema, { seq: 1n, payload: Buffer.from(bytes('x1')) }),
+    });
+    expect((await bounded('the half-close', nextClientFrame(served.stream))).frame).toEqual({
       case: 'halfClose',
-      value: { seq: 2n },
+      value: create(HalfCloseSchema, { seq: 2n }),
     });
     served.stream.write(completed(bytes('digest')));
     expect(await bounded('the response', response.result())).toEqual({
@@ -171,9 +178,9 @@ describe('a stream-request opened as raw bytes', () => {
 
     expect((await bounded('the cancel', nextClientFrame(served.stream))).frame.case).toBe('cancel');
     served.stream.write(ended(OutcomeCode.CANCELLED, { executed: Executed.YES }));
-    expect(await bounded('the response', response.result())).toMatchObject({
+    expect(await bounded('the response', response.result())).toEqual({
       kind: 'failed',
-      failure: { code: 'CANCELLED' },
+      failure: ostrelFailure({ code: 'CANCELLED', executed: 'yes' }),
     });
   });
 });
@@ -234,9 +241,13 @@ describe('a broadcast started as raw bytes', () => {
     served.stream.write(serverEnded(OutcomeCode.RESPONDER_FAILED, 'no group answered'));
     expect(await bounded('the end', broadcast.next())).toBeUndefined();
     const collected = await bounded('the collect', broadcast.collect());
-    expect(collected.outcome).toMatchObject({
+    expect(collected.outcome).toEqual({
       kind: 'failed',
-      failure: { code: 'RESPONDER_FAILED' },
+      failure: ostrelFailure({
+        code: 'RESPONDER_FAILED',
+        executed: 'yes',
+        detail: 'no group answered',
+      }),
     });
   });
 
@@ -244,9 +255,9 @@ describe('a broadcast started as raw bytes', () => {
     const w = await streamsWorld();
     const starting = w.streams.startBroadcast({ op: OP });
     (await bounded('the stream', w.peer.nextStream())).trailersOnly(5, 'no node');
-    expect(await bounded('the start', starting)).toMatchObject({
+    expect(await bounded('the start', starting)).toEqual({
       ok: false,
-      failure: { code: 'UNAVAILABLE' },
+      failure: brokeBeforeAccepted(StreamBroken.rpc('NOT_FOUND', 'no node')),
     });
   });
 });
@@ -263,16 +274,20 @@ describe('a broadcast attached to as raw bytes', () => {
     expect(attach.headers['ostrel-capabilities']).toBe(
       'attach,broadcast,cancel_by_key,moved,progress',
     );
-    expect(decodeOf(AttachClientFrameSchema, await attach.nextRequest()).frame).toMatchObject({
+    expect(decodeOf(AttachClientFrameSchema, await attach.nextRequest()).frame).toEqual({
       case: 'header',
-      value: { callId: CALL_ID },
+      value: create(AttachHeaderSchema, { callId: CALL_ID }),
     });
     attach.open();
     attach.write(accepted());
 
     const attached = await bounded('the attach answer', attaching);
 
-    expect(attached).toMatchObject({ ok: true, running: true });
+    expect(attached).toEqual({
+      ok: true,
+      running: true,
+      broadcast: expect.any(RawBroadcast) as RawBroadcast,
+    });
   });
 
   it('answers how the broadcast ended where it had ended already, and the failure of a refused attach', async () => {
@@ -281,17 +296,20 @@ describe('a broadcast attached to as raw bytes', () => {
     const attach = await bounded('the attach', w.peer.nextStream());
     attach.open();
     attach.write(decisionFrame(OutcomeCode.OK, bytes('chosen'), []));
-    expect(await bounded('the attach answer', attaching)).toMatchObject({
+    expect(await bounded('the attach answer', attaching)).toEqual({
       ok: true,
       running: false,
-      collected: { outcome: { kind: 'response' } },
+      collected: {
+        outcome: { kind: 'response', payload: bytes('chosen') },
+        branches: [],
+      },
     });
 
     const refused = w.streams.attachBroadcast(CALL_ID, {});
     (await bounded('the stream', w.peer.nextStream())).trailersOnly(5, 'no such call');
-    expect(await bounded('the refusal', refused)).toMatchObject({
+    expect(await bounded('the refusal', refused)).toEqual({
       ok: false,
-      failure: { code: 'UNAVAILABLE' },
+      failure: brokeBeforeAccepted(StreamBroken.rpc('NOT_FOUND', 'no such call')),
     });
   });
 });
@@ -303,7 +321,11 @@ describe('the streams of a raw client', () => {
       .streams()
       .requestStream({ op: OP, opening: true });
     await serving(rigged.peer, acceptedStreaming());
-    expect(await bounded('the open', opening)).toMatchObject({ ok: true, callId: CALL_ID });
+    expect(await bounded('the open', opening)).toEqual({
+      ok: true,
+      callId: CALL_ID,
+      stream: expect.anything() as object,
+    });
   });
 });
 
@@ -314,12 +336,15 @@ describe('the cancel of a raw stream', () => {
   ) {
     const cancelling = target.cancel('stop');
     const request = await answeringCancel(w.peer, OP);
-    expect(request).toMatchObject({ selector: { case: 'callId', value: CALL_ID }, reason: 'stop' });
-    expect(await bounded('the cancel', cancelling)).toMatchObject({
+    expect(request).toEqual(
+      create(CancelRequestSchema, { selector: { case: 'callId', value: CALL_ID }, reason: 'stop' }),
+    );
+    expect(await bounded('the cancel', cancelling)).toEqual({
       callId: CALL_ID,
       op: OP,
       state: 'RUNNING',
       cancelRequested: false,
+      completion: undefined,
     });
   }
 
@@ -395,8 +420,15 @@ describe('the errors a raw op declares', () => {
       }),
     );
 
-    expect(await bounded('the end', items.next())).toMatchObject({
-      ended: { kind: 'declared', message: '' },
+    expect(await bounded('the end', items.next())).toEqual({
+      ended: {
+        kind: 'declared',
+        type: 'acme.Busy',
+        payload: bytes('later'),
+        retryable: false,
+        message: '',
+        executed: 'yes',
+      },
     });
   });
 });

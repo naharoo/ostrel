@@ -246,7 +246,14 @@ describe('a request the connection closed before it had a stream', () => {
     const connection = await openTo(peer);
     const stream = send(connection);
     connection.close();
-    expect(await closing(stream)).toMatchObject({ neverWritten: true, remoteReset: false });
+    expect(await closing(stream)).toEqual({
+      neverWritten: true,
+      remoteReset: false,
+      resetCode: 0,
+      grpcStatus: undefined,
+      grpcMessage: undefined,
+      httpStatus: undefined,
+    });
     expect(peer.streamsReceived).toBe(0);
   });
 });
@@ -410,7 +417,10 @@ describe('a connection the peer is leaving', () => {
     const stream = send(connection);
     const arrived = await bounded('the stream to arrive', peer.nextStream());
     arrived.respond(Buffer.alloc(0), { 'grpc-status': '14', 'grpc-message': 'draining%20now' });
-    expect(await closing(stream)).toMatchObject({
+    expect(await closing(stream)).toEqual({
+      neverWritten: false,
+      remoteReset: false,
+      resetCode: 0,
       grpcStatus: 14,
       grpcMessage: 'draining now',
       httpStatus: 200,
@@ -447,7 +457,14 @@ describe('a stream of a connection, written to, discarded and closed with it', (
     arrived.respond(Buffer.from('a body nobody reads'));
     await bounded('the head', stream.responded);
     stream.discard();
-    expect(await closing(stream)).toMatchObject({ grpcStatus: 0, httpStatus: 200 });
+    expect(await closing(stream)).toEqual({
+      neverWritten: false,
+      remoteReset: false,
+      resetCode: 0,
+      grpcStatus: 0,
+      grpcMessage: undefined,
+      httpStatus: 200,
+    });
   });
 
   it('closes every stream in flight where the connection is closed', async () => {

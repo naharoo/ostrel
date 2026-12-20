@@ -139,8 +139,9 @@ describe('a call stream that ends', () => {
     const { stream, peer } = await open();
     peer.write(Uint8Array.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]));
     const { ended } = await endOf(stream.next());
-    expect(ended).toMatchObject({ broken: { kind: 'rpc', code: 'INTERNAL' } });
-    expect((ended as { broken: StreamBroken }).broken.message).toMatch(
+    const { broken } = ended as { broken: StreamBroken };
+    expect([broken.kind, broken.code]).toEqual(['rpc', 'INTERNAL']);
+    expect(broken.message).toMatch(
       /^the gateway ended the call's stream INTERNAL: a message is no frame: /,
     );
   });
@@ -148,12 +149,11 @@ describe('a call stream that ends', () => {
   it('is INTERNAL when a message is over the limit', async () => {
     const { stream, peer } = await open(8);
     peer.write(accepted());
-    expect((await endOf(stream.next())).ended).toMatchObject({
-      broken: {
-        kind: 'rpc',
-        code: 'INTERNAL',
-        message: expect.stringContaining('is over the 8 bytes the client takes') as string,
-      },
+    expect((await endOf(stream.next())).ended).toEqual({
+      broken: StreamBroken.rpc(
+        'INTERNAL',
+        `a message of ${String(accepted().length)} bytes is over the 8 bytes the client takes`,
+      ),
     });
   });
 

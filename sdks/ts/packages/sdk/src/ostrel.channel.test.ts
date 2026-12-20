@@ -1,9 +1,13 @@
-import { fromBinary } from '@bufbuild/protobuf';
+import { create, fromBinary } from '@bufbuild/protobuf';
+import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
 
 import type { CallOptions } from './ops.js';
+import { StreamBroken } from './outcome.js';
+import { StreamSendError } from './streams.js';
 import { bounded } from './testing/bounded.js';
 import { CALL_ID, ended } from './testing/frames.js';
+import { ostrelFailure, streamLost } from './testing/failures.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   acceptedStreaming,
@@ -23,7 +27,14 @@ import {
   serving,
   streamWorld,
 } from './testing/stream-world.js';
-import { GetCallRequestSchema, OutcomeCode } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import {
+  CancelCallSchema,
+  CancelRequestSchema,
+  CreditsSchema,
+  GetCallRequestSchema,
+  ItemSchema,
+  OutcomeCode,
+} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 cleanAfterEach();
 
@@ -45,7 +56,7 @@ describe('a channel that is opened', () => {
     expect(fromBinary(GetCallRequestSchema, second.header.payload ?? new Uint8Array()).callId).toBe(
       'hello',
     );
-    expect(second.header.timeout).toMatchObject({ seconds: 3n });
+    expect(second.header.timeout).toEqual(create(DurationSchema, { seconds: 3n }));
   });
 });
 
@@ -61,10 +72,10 @@ describe('a channel', () => {
 
     await bounded('a send', channel.send(itemMessage('up1')));
     node.write(itemFrame(1, itemBytes('down1')));
-    expect((await bounded('an item', iterator.next())).value).toMatchObject({ callId: 'down1' });
+    expect((await bounded('an item', iterator.next())).value).toEqual(itemMessage('down1'));
     await bounded('the close', channel.close());
     node.write(itemFrame(2, itemBytes('down2')));
-    expect((await bounded('an item', iterator.next())).value).toMatchObject({ callId: 'down2' });
+    expect((await bounded('an item', iterator.next())).value).toEqual(itemMessage('down2'));
     node.write(endedOk());
 
     expect(names(await bounded('the rest', drain(channel)))).toEqual([]);
@@ -85,13 +96,13 @@ describe('a channel', () => {
 
     await bounded('a send', channel.send(itemMessage('up')));
 
-    expect((await nextClientFrame(node)).frame).toMatchObject({
+    expect((await nextClientFrame(node)).frame).toEqual({
       case: 'credits',
-      value: { items: 1, bytes: BigInt(itemBytes('a').length) },
+      value: create(CreditsSchema, { items: 1, bytes: BigInt(itemBytes('a').length) }),
     });
-    expect((await nextClientFrame(node)).frame).toMatchObject({
+    expect((await nextClientFrame(node)).frame).toEqual({
       case: 'item',
-      value: { seq: 1n },
+      value: create(ItemSchema, { seq: 1n, payload: Buffer.from(itemBytes('up')) }),
     });
   });
 
@@ -117,7 +128,10 @@ describe('a channel', () => {
     node.write(creditsFrame(1, 0));
     await bounded('the send', sending);
 
-    expect((await nextClientFrame(node)).frame).toMatchObject({ case: 'item', value: { seq: 2n } });
+    expect((await nextClientFrame(node)).frame).toEqual({
+      case: 'item',
+      value: create(ItemSchema, { seq: 2n, payload: Buffer.from(itemBytes('next')) }),
+    });
   });
 
   it('ends its iteration, and refuses a send, once the call ended', async () => {
@@ -128,11 +142,11 @@ describe('a channel', () => {
     node.write(ended(OutcomeCode.RESPONDER_FAILED));
 
     expect(await bounded('the items', drain(channel))).toEqual([]);
-    expect(await bounded('the result', channel.result())).toMatchObject({
+    expect(await bounded('the result', channel.result())).toEqual({
       ok: false,
-      failure: { code: 'RESPONDER_FAILED' },
+      failure: ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'unknown' }),
     });
-    await expect(channel.send(itemMessage('late'))).rejects.toMatchObject({ kind: 'ended' });
+    await expect(channel.send(itemMessage('late'))).rejects.toEqual(StreamSendError.ended());
   });
 
   it('closes the call stream where its consumer stops reading, and a send then fails', async () => {
@@ -150,7 +164,7 @@ describe('a channel', () => {
     }
 
     expect(await bounded('the reset', node.closed)).toEqual({ rstCode: 8 });
-    await expect(channel.send(itemMessage('late'))).rejects.toMatchObject({ kind: 'ended' });
+    await expect(channel.send(itemMessage('late'))).rejects.toEqual(StreamSendError.ended());
   });
 
   it('is cancelled by the id of its call', async () => {
@@ -164,10 +178,12 @@ describe('a channel', () => {
     await bounded('the cancel', cancelling);
     node.write(ended(OutcomeCode.CANCELLED));
 
-    expect(request).toMatchObject({ selector: { case: 'callId', value: CALL_ID }, reason: '' });
-    expect(await bounded('the result', channel.result())).toMatchObject({
+    expect(request).toEqual(
+      create(CancelRequestSchema, { selector: { case: 'callId', value: CALL_ID }, reason: '' }),
+    );
+    expect(await bounded('the result', channel.result())).toEqual({
       ok: false,
-      failure: { code: 'CANCELLED' },
+      failure: ostrelFailure({ code: 'CANCELLED', executed: 'unknown' }),
     });
   });
 
@@ -179,9 +195,9 @@ describe('a channel', () => {
     node.answerAtOnce([acceptedStreaming()], 14, 'draining');
 
     expect(await bounded('the call id', channel.callId())).toBe(CALL_ID);
-    expect(await bounded('the result', channel.result())).toMatchObject({
+    expect(await bounded('the result', channel.result())).toEqual({
       ok: false,
-      failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
+      failure: streamLost(StreamBroken.rpc('UNAVAILABLE', 'draining')),
     });
   });
 
@@ -209,13 +225,15 @@ describe('a channel', () => {
     const w = await streamWorld();
     const channel = w.ostrel.channel(chatOp, options);
 
-    expect(await bounded('the result', channel.result())).toMatchObject({
+    expect(await bounded('the result', channel.result())).toEqual({
       ok: false,
-      failure: {
+      failure: ostrelFailure({
+        code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
         detail,
-      },
+        interruption: { kind: 'invalid_request', cause: undefined },
+      }),
     });
     expect(w.peer.streamsReceived).toBe(0);
     expect(await bounded('the items', drain(channel))).toEqual([]);
@@ -233,7 +251,7 @@ describe('the sender of a channel that is given up', () => {
     await bounded('the abandon', stream.abandonSender());
 
     const { frame } = await bounded('the cancel', nextClientFrame(node));
-    expect(frame).toMatchObject({ case: 'cancel', value: { reason: DROPPED } });
+    expect(frame).toEqual({ case: 'cancel', value: create(CancelCallSchema, { reason: DROPPED }) });
   });
 
   it('writes nothing where the sender was closed, and the first frame the node reads after the close is the half-close', async () => {

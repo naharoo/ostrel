@@ -243,7 +243,11 @@ describe('the attempts a responder holds', () => {
     await attempts.finishedWake.wait();
     expect(seen).toEqual([{ trace_id: '0af7651916cd43dd8448eb211c80319c', baggage: { k: 'v/w' } }]);
     expect(spans[before]?.name).toBe('ostrel.handle acme.v1.Orders/Create');
-    expect(spans[before]?.options?.attributes).toMatchObject({ 'ostrel.call_id': CALL });
+    expect(spans[before]?.options?.attributes).toEqual({
+      'rpc.system': 'ostrel',
+      'ostrel.op': 'acme.v1.Orders/Create',
+      'ostrel.call_id': CALL,
+    });
     expect(spans[before]?.status).toBeUndefined();
     expect(spans[before]?.ended).toBe(1);
   });

@@ -73,7 +73,8 @@ describe('the answer of a unary handler', () => {
   const serving = unaryServing(spec, (_ctx, got) => Promise.resolve(status(got.callId)));
 
   it('is its op and shape, which the runtime routes an invocation by', () => {
-    expect(serving).toMatchObject({ op: 'acme.v1.Orders/Create', shape: 'unary' });
+    expect(serving.op).toBe('acme.v1.Orders/Create');
+    expect(serving.shape).toBe('unary');
   });
 
   it('is the response it returned, encoded', async () => {
@@ -99,7 +100,13 @@ describe('the answer of a unary handler', () => {
     const plain = unaryServing(spec, () =>
       Promise.resolve(declared<Gone>({ kind: 'gone', id: 'y' })),
     );
-    expect(await runUnary(plain, request('c_1'))).toMatchObject({ retryable: false, message: '' });
+    expect(await runUnary(plain, request('c_1'))).toEqual({
+      kind: 'declared',
+      typeName: 'acme.v1.Gone',
+      payload: bytesOf('y'),
+      retryable: false,
+      message: '',
+    });
   });
 
   it('is a failure the op does not declare when the declared error does not encode', async () => {
@@ -123,7 +130,6 @@ describe('the answer of a unary handler', () => {
 
   it('is a failure the op does not declare when the request does not decode', async () => {
     const result = await runUnary(serving, Uint8Array.from([0xff, 0xff]));
-    expect(result).toMatchObject({ kind: 'undeclared' });
     expect(result).toEqual({
       kind: 'undeclared',
       description: expect.stringMatching(
@@ -215,7 +221,8 @@ describe('the answer of a request-stream handler', () => {
       await out.send(status(got.callId));
       await out.send(status('second'));
     });
-    expect(serving).toMatchObject({ op: 'acme.v1.Orders/Create', shape: 'requestStream' });
+    expect(serving.op).toBe('acme.v1.Orders/Create');
+    expect(serving.shape).toBe('requestStream');
     const result = await serving.run(madeCtx().ctx, {
       kind: 'stream',
       request: request('c_9'),
@@ -239,9 +246,12 @@ describe('the answer of a request-stream handler', () => {
       incoming: incomingOf(),
       sender: senderTo([]),
     } as const;
-    expect(await returning.run(madeCtx().ctx, start)).toMatchObject({
+    expect(await returning.run(madeCtx().ctx, start)).toEqual({
       kind: 'declared',
       typeName: 'acme.v1.Gone',
+      payload: bytesOf('z'),
+      retryable: false,
+      message: '',
     });
     const throwing = requestStreamServing(spec, () =>
       Promise.reject(SendError.stopped({ kind: 'gone' })),
@@ -278,7 +288,10 @@ describe('the answer of a request-stream handler', () => {
         incoming: incomingOf(),
         sender: senderTo([]),
       }),
-    ).toMatchObject({ kind: 'undeclared' });
+    ).toEqual({
+      kind: 'undeclared',
+      description: expect.stringMatching(/^the request does not decode as `[^`]+`: .+/u) as string,
+    });
     expect(await serving.run(madeCtx().ctx, { kind: 'unary', payload: new Uint8Array() })).toEqual({
       kind: 'undeclared',
       description: 'a handler was started as another kind of op',
@@ -296,7 +309,7 @@ describe('the answer of a stream-request handler', () => {
   });
 
   it('reads the items of the caller decoded, and answers the response it returns', async () => {
-    expect(sum).toMatchObject({ shape: 'streamRequest' });
+    expect(sum.shape).toBe('streamRequest');
     const result = await sum.run(madeCtx().ctx, {
       kind: 'stream',
       request: new Uint8Array(),
@@ -344,7 +357,7 @@ describe('the answer of a channel handler', () => {
         await out.send(status(item.callId));
       }
     });
-    expect(serving).toMatchObject({ shape: 'channel' });
+    expect(serving.shape).toBe('channel');
     const result = await serving.run(madeCtx().ctx, {
       kind: 'stream',
       request: new Uint8Array(),

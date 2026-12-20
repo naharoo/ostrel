@@ -2,14 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import { prepareCall, type CallDeps } from './call.js';
 import { Failure, Interruption } from './outcome.js';
+import { endedBy } from './testing/failures.js';
 import { unaryOp, type CallOptions, type DeclaredErrors, type OpSpec } from './ops.js';
 import {
+  CallHeaderSchema,
   CallStatusSchema,
   GetCallRequestSchema,
   type CallStatus,
   type GetCallRequest,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { create, toBinary } from '@bufbuild/protobuf';
+import { DurationSchema } from '@bufbuild/protobuf/wkt';
 
 const NO_ERRORS: DeclaredErrors<never> = { decode: () => undefined, encode: (error) => error };
 const ID = 'acme.orders.v1.Orders/Create';
@@ -48,11 +51,7 @@ function refusal(change: Partial<Spec>, options?: CallOptions, message = request
   } catch (error) {
     if (error instanceof Interruption) {
       const failure = Failure.interrupted(error);
-      expect(failure).toMatchObject({
-        code: 'REJECTED',
-        rejectReason: 'INVALID_ARGUMENT',
-        executed: 'no',
-      });
+      expect(failure).toEqual(endedBy(error, 'REJECTED', 'no', 'INVALID_ARGUMENT'));
       return error.message;
     }
     throw error;
@@ -63,19 +62,15 @@ function refusal(change: Partial<Spec>, options?: CallOptions, message = request
 describe('the call of an op', () => {
   it('carries the op, the request and what the stub says of both, and nothing the caller left alone', () => {
     const { header, keyed, timeoutMs } = prepare();
-    expect(header).toMatchObject({
-      op: ID,
-      payload: toBinary(GetCallRequestSchema, request),
-      typeName: 'ostrel.gateway.v1.GetCallRequest',
-      descriptorHash: 'sha256:abc',
-      clientRequestId: 'request-id-1',
-      onBehalfOf: '',
-      idempotencyKey: '',
-      targetGroup: '',
-      metadata: {},
-      maxAttempts: 0,
-      initialCredits: 0,
-    });
+    expect(header).toEqual(
+      create(CallHeaderSchema, {
+        op: ID,
+        payload: toBinary(GetCallRequestSchema, request),
+        typeName: 'ostrel.gateway.v1.GetCallRequest',
+        descriptorHash: 'sha256:abc',
+        clientRequestId: 'request-id-1',
+      }),
+    );
     expect([header.timeout, header.trace, keyed, timeoutMs]).toEqual([
       undefined,
       undefined,
@@ -95,13 +90,20 @@ describe('the call of an op', () => {
         metadata: { 'x-trace': 'a', 'x-other': 'b' },
       },
     );
-    expect(header).toMatchObject({
-      onBehalfOf: 'header.body.signature',
-      timeout: { seconds: 2n, nanos: 500_500_000 },
-      targetGroup: 'billing',
-      idempotencyKey: 'order-7',
-      metadata: { 'x-trace': 'a', 'x-other': 'b' },
-    });
+    expect(header).toEqual(
+      create(CallHeaderSchema, {
+        op: ID,
+        payload: toBinary(GetCallRequestSchema, request),
+        typeName: 'ostrel.gateway.v1.GetCallRequest',
+        descriptorHash: 'sha256:abc',
+        clientRequestId: 'request-id-1',
+        onBehalfOf: 'header.body.signature',
+        timeout: { seconds: 2n, nanos: 500_500_000 },
+        targetGroup: 'billing',
+        idempotencyKey: 'order-7',
+        metadata: { 'x-trace': 'a', 'x-other': 'b' },
+      }),
+    );
     expect(timeoutMs).toBe(2_500.5);
   });
 });
@@ -251,9 +253,9 @@ describe('the options of a call that are refused', () => {
   );
 
   it('names a timeout of the longest protobuf duration', () => {
-    expect(prepare({}, { timeoutMs: 315_576_000_000_000 }).header.timeout).toMatchObject({
-      seconds: 315_576_000_000n,
-    });
+    expect(prepare({}, { timeoutMs: 315_576_000_000_000 }).header.timeout).toEqual(
+      create(DurationSchema, { seconds: 315_576_000_000n }),
+    );
   });
 
   it.each([

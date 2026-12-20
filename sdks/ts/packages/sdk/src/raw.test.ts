@@ -1,10 +1,13 @@
+import { create } from '@bufbuild/protobuf';
+import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
 
+import { Interruption } from './outcome.js';
 import { RawArgumentError } from './raw-call.js';
 import {
+  RawCallHandle,
   RawClient,
   type RawAttachment,
-  type RawCallHandle,
   type RawCompletion,
   type RawStarted,
 } from './raw.js';
@@ -18,12 +21,14 @@ import {
   ended,
   progress,
 } from './testing/frames.js';
+import { chainOf, ostrelFailure } from './testing/failures.js';
 import { cleanAfterEach, rig, type Rig } from './testing/gateway-rig.js';
 import { contextOf, inContext } from './testing/otel-context.js';
 import type { PeerStream } from './testing/scripted-peer.js';
 import { TokenError } from './token.js';
 import {
   AttachClientFrameSchema,
+  AttachHeaderSchema,
   CallState,
   CallStatusSchema,
   CancelRequestSchema,
@@ -34,6 +39,7 @@ import {
   InvokeServerFrameSchema,
   OutcomeCode,
   RejectReason,
+  TraceContextSchema,
   type CallHeader,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
@@ -87,7 +93,8 @@ describe('a raw call that is started', () => {
       await bounded('the header', arrived.nextRequest()),
     );
     const header = frame.frame.value as CallHeader;
-    expect(header).toMatchObject({ op: OP, timeout: { seconds: 2n } });
+    expect(header.op).toBe(OP);
+    expect(header.timeout).toEqual(create(DurationSchema, { seconds: 2n }));
     expect(new TextDecoder().decode(header.payload)).toBe('hello');
     expect(runningOf(await bounded('the start', starting))).toMatchObject({
       callId: CALL_ID,
@@ -102,18 +109,24 @@ describe('a raw call that is started', () => {
     const arrived = await stream(w.peer);
     arrived.open();
     arrived.write(ended(OutcomeCode.THROTTLED, { retryAfter: { seconds: 2n } }));
-    expect(await bounded('the start', starting)).toMatchObject({
+    expect(await bounded('the start', starting)).toEqual({
       ok: false,
-      failure: { code: 'THROTTLED', retryAfterMs: 2_000 },
+      failure: ostrelFailure({ code: 'THROTTLED', executed: 'unknown', retryAfterMs: 2_000 }),
     });
   });
 
   it('is refused as rejected, nothing run and nothing written, where the client has no token', async () => {
     const w = await world();
     w.tokens.failure = TokenError.unreachable('down');
-    expect(await bounded('the start', w.client.start({ op: OP }))).toMatchObject({
+    expect(await bounded('the start', w.client.start({ op: OP }))).toEqual({
       ok: false,
-      failure: { code: 'REJECTED', rejectReason: 'UNAUTHENTICATED', executed: 'no' },
+      failure: ostrelFailure({
+        code: 'REJECTED',
+        rejectReason: 'UNAUTHENTICATED',
+        executed: 'no',
+        detail: chainOf(Interruption.unauthenticated(TokenError.unreachable('down'))),
+        interruption: { kind: 'unauthenticated', cause: undefined },
+      }),
     });
     expect(w.peer.streamsReceived).toBe(0);
   });
@@ -160,9 +173,9 @@ describe('a raw call that is started', () => {
 
   it('answers a failure as the failure of the call', async () => {
     const w = await world();
-    expect(await resultOf(w, ended(OutcomeCode.RESPONDER_FAILED))).toMatchObject({
+    expect(await resultOf(w, ended(OutcomeCode.RESPONDER_FAILED))).toEqual({
       kind: 'failed',
-      failure: { code: 'RESPONDER_FAILED' },
+      failure: ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'unknown' }),
     });
   });
 
@@ -196,7 +209,9 @@ describe('a raw call that is started', () => {
     const arrived = await stream(w.peer);
     expect(
       decodeOf(CancelRequestSchema, await bounded('the request', arrived.nextRequest())),
-    ).toMatchObject({ selector: { case: 'callId', value: CALL_ID }, reason: 'why' });
+    ).toEqual(
+      create(CancelRequestSchema, { selector: { case: 'callId', value: CALL_ID }, reason: 'why' }),
+    );
     arrived.open();
     arrived.write(cancelledOf(CallState.RUNNING));
     arrived.finish(0);
@@ -232,18 +247,24 @@ describe('a raw call that is attached', () => {
       AttachClientFrameSchema,
       await bounded('the header', arrived.nextRequest()),
     );
-    expect(header.frame.value).toMatchObject({
-      callId: CALL_ID,
-      expectedOp: OP,
-      timeout: { seconds: 5n },
-    });
+    expect(header.frame.value).toEqual(
+      create(AttachHeaderSchema, {
+        callId: CALL_ID,
+        expectedOp: OP,
+        timeout: { seconds: 5n, nanos: 0 },
+      }),
+    );
     return await bounded('the attach', attached);
   }
 
   it('answers the handle of the call that is running', async () => {
     const w = await world();
     const attachment = await attaching(w, accepted({ attached: true }));
-    expect(attachment).toMatchObject({ ok: true, running: true });
+    expect(attachment).toEqual({
+      ok: true,
+      running: true,
+      handle: expect.any(RawCallHandle) as RawCallHandle,
+    });
     expect((attachment as Extract<RawAttachment, { running: true }>).handle.callId).toBe(CALL_ID);
   });
 
@@ -262,12 +283,16 @@ describe('a raw call that is attached', () => {
     const arrived = await stream(w.peer);
     arrived.open();
     arrived.write(ended(OutcomeCode.REJECTED, { rejectReason: RejectReason.INVALID_ARGUMENT }));
-    expect(await bounded('the attach', attached)).toMatchObject({
+    expect(await bounded('the attach', attached)).toEqual({
       ok: true,
       running: false,
       completion: {
         kind: 'failed',
-        failure: { code: 'REJECTED', rejectReason: 'INVALID_ARGUMENT' },
+        failure: ostrelFailure({
+          code: 'REJECTED',
+          rejectReason: 'INVALID_ARGUMENT',
+          executed: 'unknown',
+        }),
       },
     });
   });
@@ -275,9 +300,14 @@ describe('a raw call that is attached', () => {
   it('answers the failure of an attach that could not be made', async () => {
     const w = await world();
     w.tokens.failure = TokenError.unreachable('down');
-    expect(await bounded('the attach', w.client.attach(CALL_ID, {}))).toMatchObject({
+    expect(await bounded('the attach', w.client.attach(CALL_ID, {}))).toEqual({
       ok: false,
-      failure: { code: 'UNAVAILABLE', executed: 'unknown' },
+      failure: ostrelFailure({
+        code: 'UNAVAILABLE',
+        executed: 'unknown',
+        detail: chainOf(Interruption.attachUnauthenticated(TokenError.unreachable('down'))),
+        interruption: { kind: 'attach_unauthenticated', cause: undefined },
+      }),
     });
   });
 
@@ -303,7 +333,13 @@ describe('what a raw client asks of the gateway about a call', () => {
     arrived.open();
     arrived.write(cancelledOf(CallState.COMPLETED));
     arrived.finish(0);
-    expect(await bounded('the cancel', cancelling)).toMatchObject({ state: 'COMPLETED' });
+    expect(await bounded('the cancel', cancelling)).toEqual({
+      callId: CALL_ID,
+      op: OP,
+      state: 'COMPLETED',
+      cancelRequested: false,
+      completion: undefined,
+    });
   });
 
   it('is its cancellation by the key of an op', async () => {
@@ -312,14 +348,22 @@ describe('what a raw client asks of the gateway about a call', () => {
     const arrived = await stream(w.peer);
     expect(
       decodeOf(CancelRequestSchema, await bounded('the request', arrived.nextRequest())),
-    ).toMatchObject({
-      selector: { case: 'key', value: { op: OP, idempotencyKey: 'k' } },
-      reason: 'why',
-    });
+    ).toEqual(
+      create(CancelRequestSchema, {
+        selector: { case: 'key', value: { op: OP, idempotencyKey: 'k' } },
+        reason: 'why',
+      }),
+    );
     arrived.open();
     arrived.write(cancelledOf(CallState.QUEUED));
     arrived.finish(0);
-    expect(await bounded('the cancel', cancelling)).toMatchObject({ state: 'QUEUED' });
+    expect(await bounded('the cancel', cancelling)).toEqual({
+      callId: CALL_ID,
+      op: OP,
+      state: 'QUEUED',
+      cancelRequested: false,
+      completion: undefined,
+    });
   });
 
   it('refuses a reason of more than 256 characters as an argument, with nothing sent', async () => {
@@ -337,7 +381,7 @@ describe('what a raw client asks of the gateway about a call', () => {
     const arrived = await stream(w.peer);
     expect(
       decodeOf(GetCallRequestSchema, await bounded('the request', arrived.nextRequest())),
-    ).toMatchObject({ callId: CALL_ID, includeResult: true });
+    ).toEqual(create(GetCallRequestSchema, { callId: CALL_ID, includeResult: true }));
     arrived.open();
     arrived.write(
       encodeOf(CallStatusSchema, {
@@ -382,13 +426,15 @@ describe('a raw call made inside a trace', () => {
       InvokeClientFrameSchema,
       await bounded('the header', arrived.nextRequest()),
     );
-    expect((frame.frame.value as CallHeader).trace).toMatchObject({
-      tracestate: 'vendor=a',
-      baggage: 'tier=gold,user=ana%20maria',
+    expect((frame.frame.value as CallHeader).trace).toEqual({
+      ...create(TraceContextSchema, {
+        tracestate: 'vendor=a',
+        baggage: 'tier=gold,user=ana%20maria',
+      }),
+      traceparent: expect.stringMatching(
+        /^00-4bf92f3577b34da6a3ce929d0e0e4736-[0-9a-f]{16}-01$/,
+      ) as string,
     });
-    expect((frame.frame.value as CallHeader).trace?.traceparent).toMatch(
-      /^00-4bf92f3577b34da6a3ce929d0e0e4736-[0-9a-f]{16}-01$/,
-    );
     await bounded('the start', starting);
   });
 

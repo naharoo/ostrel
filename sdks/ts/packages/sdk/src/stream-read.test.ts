@@ -1,3 +1,4 @@
+import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
 import { ProtocolViolation, StreamBroken } from './outcome.js';
@@ -5,7 +6,12 @@ import { broadcastReadOf, streamReadOf } from './stream-read.js';
 import { CALL_ID, accepted, decodeOf, keepalive, progress, serverFrame } from './testing/frames.js';
 import { branchFrame, creditsFrame, itemFrame, movedFrame } from './testing/stream-frames.js';
 import { StreamEnded } from './wire/call-stream.js';
-import { InvokeServerFrameSchema } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import {
+  BranchResultSchema,
+  Executed,
+  InvokeServerFrameSchema,
+  OutcomeCode,
+} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 const stream = { keepaliveEveryMs: () => undefined };
 const frameOf = (bytes: Uint8Array) => decodeOf(InvokeServerFrameSchema, bytes);
@@ -47,9 +53,17 @@ describe('the frames of a streaming call', () => {
   });
 
   it('are read as what they carry: the acceptance with its grant, an item, credits', () => {
-    expect(streamReadOf(frameOf(accepted()), stream)).toMatchObject({
+    expect(streamReadOf(frameOf(accepted()), stream)).toEqual({
       kind: 'accepted',
-      call: { callId: CALL_ID, upCredits: 0, upCreditBytes: 0 },
+      call: {
+        callId: CALL_ID,
+        deadlineMs: 4_000_000_000_000,
+        attached: false,
+        deprecated: false,
+        keepaliveMs: 30_000,
+        upCredits: 0,
+        upCreditBytes: 0,
+      },
     });
     expect(streamReadOf(frameOf(itemFrame(1, new Uint8Array([7]))), stream)).toEqual({
       kind: 'item',
@@ -87,17 +101,27 @@ describe('the frames of a broadcast', () => {
   });
 
   it('are read as what they carry: the acceptance, a progress report, a branch', () => {
-    expect(broadcastReadOf(frameOf(accepted()), stream)).toMatchObject({
+    expect(broadcastReadOf(frameOf(accepted()), stream)).toEqual({
       kind: 'accepted',
-      call: { callId: CALL_ID },
+      call: {
+        callId: CALL_ID,
+        deadlineMs: 4_000_000_000_000,
+        attached: false,
+        deprecated: false,
+        keepaliveMs: 30_000,
+      },
     });
-    expect(broadcastReadOf(frameOf(progress(10, 'half')), stream)).toMatchObject({
+    expect(broadcastReadOf(frameOf(progress(10, 'half')), stream)).toEqual({
       kind: 'progress',
-      report: { message: 'half' },
+      report: { percent: 10, message: 'half', atMs: undefined },
     });
-    expect(broadcastReadOf(frameOf(branchFrame('east', new Uint8Array())), stream)).toMatchObject({
+    expect(broadcastReadOf(frameOf(branchFrame('east', new Uint8Array())), stream)).toEqual({
       kind: 'branch',
-      frame: { group: 'east' },
+      frame: create(BranchResultSchema, {
+        group: 'east',
+        payload: new Uint8Array(),
+        outcome: { code: OutcomeCode.OK, executed: Executed.YES },
+      }),
     });
   });
 });

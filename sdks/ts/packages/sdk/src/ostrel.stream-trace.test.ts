@@ -21,7 +21,10 @@ import {
   syncOp,
   watchOp,
 } from './testing/stream-world.js';
-import { GetCallRequestSchema } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import {
+  GetCallRequestSchema,
+  TraceContextSchema,
+} from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 cleanAfterEach();
 
@@ -85,7 +88,7 @@ describe.each(SHAPES)('the span of $name', (shape) => {
     const served = await serving(w.peer, shape.accept);
     await bounded('the open', opening);
 
-    expect(served.header.trace).toMatchObject(CARRIED);
+    expect(served.header.trace).toEqual(create(TraceContextSchema, CARRIED));
     expect(spans.length - before).toBe(1);
     const span = spans[before];
     expect(span?.name).toBe(`ostrel.call ${shape.op}`);

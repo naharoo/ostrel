@@ -58,7 +58,11 @@ describe('a contract pushed through the control port', () => {
   it('takes a descriptor set that is already base64 as it is', async () => {
     const node = await control(() => ({ status: 200, body: '{"ok":true}' }));
     await pushContract(node.url, { package: 'acme.orders.v1', descriptorSet: 'AQID' });
-    expect(JSON.parse(node.seen[0]?.body ?? '{}')).toMatchObject({ descriptor_set: 'AQID' });
+    expect(JSON.parse(node.seen[0]?.body ?? '{}')).toEqual({
+      package: 'acme.orders.v1',
+      descriptor_set: 'AQID',
+      force: false,
+    });
   });
 
   it('is refused, with what the node said, where the node does not take it', async () => {

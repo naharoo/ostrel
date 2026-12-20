@@ -1,10 +1,20 @@
-import { fromBinary, toBinary } from '@bufbuild/protobuf';
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
+import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
 
 import type { CallOptions } from './ops.js';
 import { streamRequestOp } from './ops.js';
+import { ProtocolViolation, StreamBroken } from './outcome.js';
+import { StreamSendError } from './streams.js';
 import { bounded } from './testing/bounded.js';
 import { CALL_ID, completed, ended } from './testing/frames.js';
+import {
+  brokeBeforeAccepted,
+  ostrelFailure,
+  protocolBroken,
+  streamLost,
+  thrownFailure,
+} from './testing/failures.js';
 import { cleanAfterEach } from './testing/gateway-rig.js';
 import {
   acceptedStreaming,
@@ -26,8 +36,11 @@ import {
 } from './testing/stream-world.js';
 import {
   CallStatusSchema,
+  CancelCallSchema,
+  CancelRequestSchema,
   Executed,
   GetCallRequestSchema,
+  HalfCloseSchema,
   OutcomeCode,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
@@ -61,7 +74,7 @@ describe('a stream-request that is opened', () => {
     expect(served.stream.headers['ostrel-capabilities']).toBe('streams');
     expect(served.header).toMatchObject({ op: SYNC, initialCredits: 0 });
     expect(served.header.payload).toBeUndefined();
-    expect(served.header.timeout).toMatchObject({ seconds: 9n });
+    expect(served.header.timeout).toEqual(create(DurationSchema, { seconds: 9n }));
     expect(await bounded('the call id', stream.callId())).toBe(CALL_ID);
   });
 
@@ -165,10 +178,9 @@ describe('the items of a stream-request', () => {
       acceptedStreaming({ upCredits: 1, upCreditBytes: bytes - 1 }),
     );
 
-    await expect(stream.send(itemMessage('abcd'))).rejects.toMatchObject({
-      kind: 'larger_than_the_window',
-      message: `an item of ${String(bytes)} bytes is larger than the window of ${String(bytes - 1)} bytes, so no grant can cover it`,
-    });
+    await expect(stream.send(itemMessage('abcd'))).rejects.toEqual(
+      StreamSendError.largerThanTheWindow(bytes, bytes - 1),
+    );
     await bounded('a small one', stream.send(itemMessage('a')));
 
     expect(await sentItems(node, 1)).toEqual([{ seq: 1n, name: 'a' }]);
@@ -180,14 +192,8 @@ describe('the items of a stream-request', () => {
     await serving(w.peer, acceptedStreaming({ upCredits: 1, upCreditBytes: 100 }));
     await bounded('the close', stream.close());
 
-    await expect(stream.send(itemMessage('a'))).rejects.toMatchObject({
-      kind: 'closed',
-      message: 'the sender was closed',
-    });
-    await expect(stream.close()).rejects.toMatchObject({
-      kind: 'closed',
-      message: 'the sender was closed',
-    });
+    await expect(stream.send(itemMessage('a'))).rejects.toEqual(StreamSendError.closed());
+    await expect(stream.close()).rejects.toEqual(StreamSendError.closed());
   });
 });
 
@@ -206,7 +212,7 @@ describe('the half-close of a stream-request', () => {
 
     await sentItems(node, 2);
     const { frame } = await bounded('the half-close', nextClientFrame(node));
-    expect(frame).toMatchObject({ case: 'halfClose', value: { seq: 3n } });
+    expect(frame).toEqual({ case: 'halfClose', value: create(HalfCloseSchema, { seq: 3n }) });
   });
 
   it('is written at once where the grant is used up', async () => {
@@ -216,9 +222,9 @@ describe('the half-close of a stream-request', () => {
 
     await bounded('the close', stream.close());
 
-    expect((await bounded('the half-close', nextClientFrame(node))).frame).toMatchObject({
+    expect((await bounded('the half-close', nextClientFrame(node))).frame).toEqual({
       case: 'halfClose',
-      value: { seq: 1n },
+      value: create(HalfCloseSchema, { seq: 1n }),
     });
   });
 });
@@ -233,7 +239,7 @@ describe('the response of a stream-request', () => {
     node.write(completed(responseBytes('digest')));
 
     const result = await bounded('the result', stream.result());
-    expect(result).toMatchObject({ ok: true, value: { callId: 'digest' } });
+    expect(result).toEqual({ ok: true, value: create(CallStatusSchema, { callId: 'digest' }) });
   });
 
   it('is the failure, with the execution the node decided, where the call ended so', async () => {
@@ -243,9 +249,9 @@ describe('the response of a stream-request', () => {
 
     node.write(ended(OutcomeCode.RESPONDER_FAILED, { executed: Executed.YES }));
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'RESPONDER_FAILED', executed: 'yes' },
+      failure: ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'yes' }),
     });
   });
 
@@ -256,9 +262,9 @@ describe('the response of a stream-request', () => {
 
     node.write(ended(OutcomeCode.RESPONDER_FAILED));
 
-    await expect(bounded('the result', stream.result())).rejects.toMatchObject({
-      name: 'OstrelCallError',
-    });
+    expect(await thrownFailure(bounded('the result', stream.result()))).toEqual(
+      ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'unknown' }),
+    );
   });
 
   it('may come before the caller closed, and a send then fails because the call has ended', async () => {
@@ -269,11 +275,8 @@ describe('the response of a stream-request', () => {
     node.write(completed(responseBytes('early')));
     await bounded('the result', stream.result());
 
-    await expect(stream.send(itemMessage('a'))).rejects.toMatchObject({
-      kind: 'ended',
-      message: 'the call has ended',
-    });
-    await expect(stream.close()).rejects.toMatchObject({ kind: 'ended' });
+    await expect(stream.send(itemMessage('a'))).rejects.toEqual(StreamSendError.ended());
+    await expect(stream.close()).rejects.toEqual(StreamSendError.ended());
   });
 
   it('wakes a send that waits for credit with the end of the call', async () => {
@@ -281,7 +284,7 @@ describe('the response of a stream-request', () => {
     const stream = w.ostrel.streamRequest(syncOp);
     const { stream: node } = await serving(w.peer, acceptedStreaming());
     const waiting = stream.send(itemMessage('a'));
-    const rejection = expect(waiting).rejects.toMatchObject({ kind: 'ended' });
+    const rejection = expect(waiting).rejects.toEqual(StreamSendError.ended());
 
     node.write(ended(OutcomeCode.CANCELLED));
 
@@ -295,9 +298,9 @@ describe('the response of a stream-request', () => {
 
     node.write(itemFrame(1, itemBytes('a')));
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'INTERNAL', executed: 'unknown' },
+      failure: protocolBroken(ProtocolViolation.unexpectedFrame('an item')),
     });
   });
 
@@ -308,9 +311,9 @@ describe('the response of a stream-request', () => {
 
     node.finish(0);
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
+      failure: streamLost(StreamBroken.closed()),
     });
     expect(w.peer.streamsReceived).toBe(1);
   });
@@ -328,10 +331,12 @@ describe('a stream-request that is cancelled', () => {
     await bounded('the cancel', cancelling);
     node.write(ended(OutcomeCode.CANCELLED));
 
-    expect(request).toMatchObject({ selector: { case: 'callId', value: CALL_ID }, reason: 'stop' });
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(request).toEqual(
+      create(CancelRequestSchema, { selector: { case: 'callId', value: CALL_ID }, reason: 'stop' }),
+    );
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'CANCELLED' },
+      failure: ostrelFailure({ code: 'CANCELLED', executed: 'unknown' }),
     });
   });
 });
@@ -345,9 +350,9 @@ describe('a stream-request that is not accepted', () => {
     node.answerAtOnce([acceptedStreaming()], 14, 'draining');
 
     expect(await bounded('the call id', stream.callId())).toBe(CALL_ID);
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'STREAM_INTERRUPTED', executed: 'unknown' },
+      failure: streamLost(StreamBroken.rpc('UNAVAILABLE', 'draining')),
     });
   });
 
@@ -358,11 +363,11 @@ describe('a stream-request that is not accepted', () => {
 
     node.trailersOnly(14, 'draining');
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'UNAVAILABLE', executed: 'unknown' },
+      failure: brokeBeforeAccepted(StreamBroken.rpc('UNAVAILABLE', 'draining')),
     });
-    await expect(stream.send(itemMessage('a'))).rejects.toMatchObject({ kind: 'ended' });
+    await expect(stream.send(itemMessage('a'))).rejects.toEqual(StreamSendError.ended());
     expect(w.peer.streamsReceived).toBe(1);
   });
 
@@ -371,9 +376,11 @@ describe('a stream-request that is not accepted', () => {
     w.failDials(5);
     const stream = w.ostrel.streamRequest(syncOp);
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: { code: 'UNAVAILABLE', executed: 'unknown' },
+      failure: brokeBeforeAccepted(
+        StreamBroken.rpc('UNAVAILABLE', 'the node could not be reached'),
+      ),
     });
     expect(w.dialed.count).toBe(1);
   });
@@ -404,17 +411,18 @@ describe('the options of a stream-request', () => {
     const w = await streamWorld();
     const stream = w.ostrel.streamRequest(syncOp, options);
 
-    expect(await bounded('the result', stream.result())).toMatchObject({
+    expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
-      failure: {
+      failure: ostrelFailure({
         code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
         detail,
-      },
+        interruption: { kind: 'invalid_request', cause: undefined },
+      }),
     });
     expect(w.peer.streamsReceived).toBe(0);
-    await expect(stream.send(itemMessage('a'))).rejects.toMatchObject({ kind: 'ended' });
+    await expect(stream.send(itemMessage('a'))).rejects.toEqual(StreamSendError.ended());
   });
 
   it('refuse a first item whose key field is empty, and accept a call with no first item', async () => {
@@ -433,13 +441,15 @@ describe('the options of a stream-request', () => {
     const refused = w.ostrel.streamRequest(keyed, undefined, itemMessage(''));
     const accepted = w.ostrel.streamRequest(keyed);
 
-    expect(await bounded('the refusal', refused.result())).toMatchObject({
+    expect(await bounded('the refusal', refused.result())).toEqual({
       ok: false,
-      failure: {
+      failure: ostrelFailure({
+        code: 'REJECTED',
         rejectReason: 'INVALID_ARGUMENT',
         executed: 'no',
         detail: refusal(`the idempotency key field \`call_id\` of \`${SYNC}\` is empty`),
-      },
+        interruption: { kind: 'invalid_request', cause: undefined },
+      }),
     });
     const served = await serving(w.peer, acceptedStreaming());
     expect(served.header.payload).toBeUndefined();
@@ -458,7 +468,7 @@ describe('the sender of a stream-request that is given up', () => {
     await bounded('the abandon', stream.abandonSender());
 
     const { frame } = await bounded('the cancel', nextClientFrame(node));
-    expect(frame).toMatchObject({ case: 'cancel', value: { reason: DROPPED } });
+    expect(frame).toEqual({ case: 'cancel', value: create(CancelCallSchema, { reason: DROPPED }) });
   });
 
   it('writes nothing where the sender was closed, and the first frame the node reads after the close is the half-close', async () => {
@@ -499,10 +509,13 @@ describe('the cancel of a stream-request', () => {
     const cancelling = stream.cancel('stop');
     await answeringCancel(w.peer, SYNC);
 
-    expect(await bounded('the cancel', cancelling)).toMatchObject({
+    expect(await bounded('the cancel', cancelling)).toEqual({
       callId: CALL_ID,
       op: SYNC,
       state: 'RUNNING',
+      cancelRequested: false,
+      deadlineMs: undefined,
+      completion: undefined,
     });
   });
 
