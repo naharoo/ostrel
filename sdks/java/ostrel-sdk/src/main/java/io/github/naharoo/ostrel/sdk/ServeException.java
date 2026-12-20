@@ -33,12 +33,41 @@ public final class ServeException extends RuntimeException {
   private final transient RejectReason reason;
   private final transient List<String> violations;
 
+  /** The status the node refused the session with, or null. */
+  private final String code;
+
+  /** What the node said when it refused the session, or null. */
+  private final String nodeMessage;
+
+  /** The contract package of the one registration refused, or null. */
+  private final String contract;
+
+  /** The group of the one registration refused, or null. */
+  private final String group;
+
   private ServeException(
       Kind kind, String message, Throwable cause, RejectReason reason, List<String> violations) {
+    this(kind, message, cause, reason, violations, null, null, null, null);
+  }
+
+  private ServeException(
+      Kind kind,
+      String message,
+      Throwable cause,
+      RejectReason reason,
+      List<String> violations,
+      String code,
+      String nodeMessage,
+      String contract,
+      String group) {
     super(message, cause, false, false);
     this.kind = kind;
     this.reason = reason;
     this.violations = violations;
+    this.code = code;
+    this.nodeMessage = nodeMessage;
+    this.contract = contract;
+    this.group = group;
   }
 
   static ServeException handlers(HandlersException cause) {
@@ -64,7 +93,11 @@ public final class ServeException extends RuntimeException {
         "the node refused the session " + code + ": " + message,
         null,
         null,
-        List.of());
+        List.of(),
+        code.toString(),
+        message,
+        null,
+        null);
   }
 
   static ServeException registrationRefused(RejectReason reason, List<String> violations) {
@@ -90,7 +123,11 @@ public final class ServeException extends RuntimeException {
             + String.join(", ", violations),
         null,
         reason,
-        List.copyOf(violations));
+        List.copyOf(violations),
+        null,
+        null,
+        which.contractPackage(),
+        which.group().toString());
   }
 
   static ServeException violated(SessionViolation violation) {
@@ -135,7 +172,7 @@ public final class ServeException extends RuntimeException {
    * @return the status name, or empty
    */
   public Optional<String> code() {
-    return Optional.empty();
+    return Optional.ofNullable(code);
   }
 
   /**
@@ -145,7 +182,7 @@ public final class ServeException extends RuntimeException {
    * @return the node's words, or empty
    */
   public Optional<String> nodeMessage() {
-    return Optional.empty();
+    return Optional.ofNullable(nodeMessage);
   }
 
   /**
@@ -154,7 +191,7 @@ public final class ServeException extends RuntimeException {
    * @return the contract package, or empty
    */
   public Optional<String> contract() {
-    return Optional.empty();
+    return Optional.ofNullable(contract);
   }
 
   /**
@@ -163,7 +200,7 @@ public final class ServeException extends RuntimeException {
    * @return the group, or empty
    */
   public Optional<String> group() {
-    return Optional.empty();
+    return Optional.ofNullable(group);
   }
 
   /**
