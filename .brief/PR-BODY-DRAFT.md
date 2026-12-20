@@ -200,13 +200,15 @@ Every figure here was run. The tip is named because this tree is shared and the 
 | Rust gate (`just ready`) | **exit 0** in its own `CARGO_TARGET_DIR` | `251843db7` |
 | Conformance suite, TypeScript driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
 | Conformance suite, Python driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
-| Conformance suite, Rust driver | 123/123 **[PENDING: restate on the merged tip]** | — |
 | Conformance suite, Java driver | **125 played, 0 failed** | `eea8c2f0c`, run on the merged tip |
 | Cross-language matrix | **[PENDING: restate on the merged tip]** | — |
 | `xtask` workflow tests | 50 of 50; 134 of 134 for the package | `efc4ce405` |
 | Conformance suite, Python driver, after the eager-arming change | **125 played, 0 failed**, no scenario touched | `20c0e9b05` — **not quotable for the merged tip, see below** |
 | `ostrel-codegen` + `ostrel-sdk-conformance` | **633 tests collected**, with `--all-features` | `99d0db2f1`, checked by the maintainer |
-| Rust `just ready` | **15898 tests run: 15898 passed, 0 skipped** | `5d0c6ac17`, checked by the maintainer |
+| Rust `just ready` | **16000 tests run: 16000 passed, 0 skipped** in 312 s, plus `1746 tests run: 1746 passed` | `7531512fd`–`b31e4f198`, checked by the maintainer; **15898 at the earlier `5d0c6ac17`** |
+| `ready-java` | `BUILD SUCCESSFUL in 1m 50s`, 49 tasks, 3 executed and 46 up to date | same run — **evidence only because the cold build proved those tasks from nothing** |
+| `ready-ts` | green: 79 + 4 + 2 test files | same run |
+| Conformance suite, Rust driver | **125 played, 0 failed** | same run |
 | Java gate from cold — fresh archive, fresh target and Gradle homes | **`BUILD SUCCESSFUL in 2m 30s`**, 49 actionable tasks, 49 executed | `6719232ee`, checked by the maintainer |
 
 **Two of those figures were verified by the maintainer rather than by this branch, and are attributed above rather
@@ -907,6 +909,36 @@ as the strictest assertion in the suite that produced it**, and nothing in the f
 Hence the one rule this report would put above the others for a repository with branches this large: **the gate that
 counts is the one that runs on the tip that ships.** Everything each branch proved about itself remains true and
 remains insufficient.
+
+**And "on the tip" is harder than it reads, which is a finding of its own.** The build container mounts the **live
+worktree**, so a gate started at one tip and finished after a commit is **not cleanly attributable to either** — one
+interim run on this branch spanned `7531512fd` → `b31e4f198` and its result belongs to no single tree. Tolerable for a
+diagnostic, not for the run a release rests on. **The only tip-exact run of the day was the Java cold build, because
+it built from a fresh `git archive`** — a detail that looked like hygiene at the time and turns out to be the only
+mechanism here that makes a figure and a commit the same claim. The authoritative gate takes the same approach, with
+the tip recorded before and after and both agents read-only throughout.
+
+**A total is a figure that goes stale too.** This report quoted `15898 tests run` and the number is now `16000`,
+because the Java leg, the CI rules and the `ServeException` tests landed in between. Nothing was wrong with the
+earlier figure; it was simply a measurement of a smaller repository, which is *a figure only as current as the
+strictest assertion in the suite that produced it* applied to a **denominator** rather than to an assertion.
+
+## One check that earned its keep
+
+Twenty-three instances of instruments failing deserve one counter-example, and it is not a consolation: it decided
+the shape of a fix after two people had argued for a different one.
+
+The Python fix was first proposed as *remove the yield and leave the condition* — a smaller diff, and the reviewer's
+own preference. It cannot ship in this repository, and nobody had to notice why. Coverage is configured
+`branch = true` (`sdks/python/pyproject.toml:65`) and the gate asserts **every file fully covered**. Without the
+yield, a freshly created task is never `done()` at the check, so `if not task.done():` could never take its false
+branch, and **the gate would have reported the dead branch** that an argument would otherwise have been needed to
+settle. The condition therefore goes with the yield, which is Rust's and TypeScript's shape exactly.
+
+**A gate that catches a dead branch before anyone argues about whether it matters is the opposite of every other
+instrument in this report.** The twenty-three failed by being unable to say no; this one said no about something
+nobody had asked it. That is what the configuration is for, and it is worth stating on a branch that spends this many
+words on checks that lie.
 
 ## The one that bit the reporting rather than the code
 
