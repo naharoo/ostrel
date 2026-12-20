@@ -9,7 +9,15 @@ import { details } from '../testing/ctx.js';
 import { ManualTime } from '../testing/manual-time.js';
 import { until } from '../testing/until.js';
 import { recordingLog } from '../testing/recording-log.js';
+import { declared, type DeclaredErrors, type OpSpec } from '../ops.js';
 import { waits } from '../time.js';
+import {
+  CallStatusSchema,
+  GetCallRequestSchema,
+  type CallStatus,
+  type GetCallRequest,
+} from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
+import { unaryServing } from './answer.js';
 import { Attempts, AttemptsError } from './attempts.js';
 import type { Cancelled, Ctx } from './ctx.js';
 import type { Invoked } from './frames.js';
@@ -32,6 +40,7 @@ const bytes = (...values: number[]): Uint8Array => Uint8Array.from(values);
 function invoked(
   changes: {
     attempt?: typeof REF;
+    payload?: Uint8Array;
     timeLeftMs?: number;
     stream?: StreamStart;
     trace?: { traceparent: string; tracestate: string; baggage: string };
@@ -40,7 +49,7 @@ function invoked(
   return {
     regId: REG,
     op: 'acme.v1.Orders/Create',
-    payload: bytes(9),
+    payload: changes.payload ?? bytes(9),
     timeLeftMs: changes.timeLeftMs,
     stream: changes.stream,
     details: details({ attempt: changes.attempt ?? REF, trace: changes.trace }),
@@ -742,5 +751,74 @@ describe('the start of a request-stream', () => {
     );
     await bounded('the handler', attempts.finishedWake.wait());
     expect(requests).toEqual([bytes(9)]);
+  });
+});
+
+describe('the attempts in the order of Rust, which is that of the bytes of the UTF-8 of their names', () => {
+  const FIRST = { callId: CALL, branch: '\u{ff04}', attempt: 1 };
+  const SECOND = { callId: CALL, branch: '\u{1f600}', attempt: 1 };
+
+  async function holding() {
+    const rig = made();
+    const finished = { count: 0 };
+    for (const attempt of [SECOND, FIRST]) {
+      rig.attempts.start(
+        invoked({ attempt }),
+        handler(() => {
+          finished.count += 1;
+          return Promise.resolve(response());
+        }),
+      );
+    }
+    await until('the two handlers', () => finished.count === 2);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    return rig;
+  }
+
+  it('lists the attempts in flight with U+FF04 (EF BC 84) before U+1F600 (F0 9F 98 80)', async () => {
+    const { attempts } = await holding();
+    expect(attempts.inFlight()).toEqual([FIRST, SECOND]);
+  });
+
+  it('owes the results of attempts of those branches in that order', async () => {
+    const { attempts } = await holding();
+    expect(attempts.dueResults().map(({ attempt }) => attempt)).toEqual([FIRST, SECOND]);
+  });
+});
+
+describe('the result of a declared error, sent again', () => {
+  const encoded = { count: 0 };
+  const errors: DeclaredErrors<string> = {
+    decode: () => undefined,
+    encode: (error) => {
+      encoded.count += 1;
+      return { typeName: 'acme.v1.Failure', payload: bytes(encoded.count, error.length) };
+    },
+  };
+  const spec: OpSpec<GetCallRequest, CallStatus, string> = {
+    id: 'acme.v1.Orders/Create',
+    contentHash: `sha256:${'a'.repeat(64)}`,
+    requestType: 'ostrel.gateway.v1.GetCallRequest',
+    request: GetCallRequestSchema,
+    response: CallStatusSchema,
+    errors,
+  };
+
+  it('is sent again with the bytes it was first sent with, the declared error not encoded again', async () => {
+    const { attempts } = made();
+    const serving = unaryServing(spec, () => Promise.resolve(declared('nope')));
+    attempts.start(
+      invoked({ payload: new Uint8Array() }),
+      handler((ctx, start) => serving.run(ctx, start)),
+    );
+    await attempts.finishedWake.wait();
+    const first = attempts.dueResults();
+    attempts.acknowledged(REF, { accepted: false, retry: true });
+    attempts.retryDue(100);
+    expect(attempts.dueResults()).toEqual(first);
+    expect(first).toHaveLength(1);
+    expect(encoded.count).toBe(1);
   });
 });
