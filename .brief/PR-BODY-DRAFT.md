@@ -11,7 +11,7 @@ The deliverable is four SDKs that speak one protocol. The **result** is somethin
 reviewer's time:
 
 **In one day, across tests, harnesses, gates, release scripts, a specification and this report, an instrument
-reported something untrue or failed to discriminate twenty-four times in eight directions — and every instance was
+reported something untrue or failed to discriminate twenty-five times in eight directions — and every instance was
 found.**
 
 Nineteen is **derived, not tallied**, and the rule is written out so the number can be argued with rather than
@@ -23,12 +23,12 @@ taken:
 | **Empty run** | 1 | reported an exit for work it never did, loudly |
 | **False agreement** | 3 | reported two measurements equal where neither could have differed |
 | **False red** | 1 | failed over a correct tree |
-| **False attribution** | 2 | sent the work to a file that was not at fault |
+| **False attribution** | 3 | sent the work to a file, or a cause, that was not at fault |
 | **Illegible red** | 2 | failed for the right reason and reported only that it had timed out |
 | **Undiscriminating signal** | 1 | produced byte-identical evidence for the two states someone needed to tell apart |
 | **Understated work** | 1 | reported as not done something that was done, tested and gated |
 
-**The first five are twenty, and they are the narrow claim**: an instrument reporting something untrue about the
+**The first five are twenty-one, and they are the narrow claim**: an instrument reporting something untrue about the
 code. The last three widen the definition, and the widening is argued rather than assumed. An **illegible red** is
 classed in because a check that cannot say *why* it is red only half-works: it is believed about the wrong thing,
 which is the false attribution's defect arrived at by a different route. The **undiscriminating signal** — the stall
@@ -45,13 +45,14 @@ footnote: **an overstatement invites a check from anyone who doubts it, and an u
 nobody is motivated to verify that something is unfinished.** Its cost also lands differently: not a false sense of
 safety but **wasted work**, a maintainer about to re-do or re-schedule what exists. The cause is mundane and worth
 naming for that reason — the claim was carried forward from a note written **before** the merge and never re-read
-against the tree after it, which is this report's own finding about documents applied to its own pending list. **Under the narrow definition the number is twenty; under the stated widening it is twenty-four.**
+against the tree after it, which is this report's own finding about documents applied to its own pending list. **Under the narrow definition the number is twenty-one; under the stated widening it is twenty-five.**
 Both are in the body deliberately. The **empty run** is counted with the narrow four because it is an instrument
 reporting on work it did not do — the difference being only that it was loud, which is luck rather than design.
 
 The count is given as of **`20c0e9b05`** for a reason worth stating outright: **the tally grew the whole time this
 document was being written.** Eight when the section was drafted, thirteen at the merge, fifteen when the test-count
-question was settled, twenty once the last merge was resolved, twenty-four before the day ended — and the last ten
+question was settled, twenty once the last merge was resolved, twenty-five by the time the authoritative gate was
+green — and the last eleven
 were produced by people **actively hunting the failure mode**, including inside investigations opened because a check
 had lied, one by reading a merge rather than trusting it had no conflicts, and the last two in the hour spent writing
 this section's own conclusions. That growth is the most honest
@@ -233,7 +234,7 @@ removable by construction*, which is the better of the two every time.
 | **The authoritative gate**, from a fresh `git archive` of 3962 files — tip-exact by construction | `just ready` **16000 tests run, 16000 passed, 0 skipped** plus `1746 passed`; `advisories ok, bans ok, licenses ok, sources ok`; nothing unused | `e6112631e` |
 | `just e2e` from the archive | **1569 tests run, 1569 passed, 0 skipped** — **the first tip-exact end-to-end figure this branch has had** | `e6112631e` |
 | `just demo` from the archive | exit 0 | `e6112631e` |
-| `ready-java` **cold**, on the retry | `BUILD SUCCESSFUL in 2m 29s`, 49 tasks, **43 executed** | `e6112631e` |
+| `ready-java` **cold**, on the retry | `BUILD SUCCESSFUL in 2m 29s`, 49 tasks, **43 executed**, 6 up to date — **the second cold Java build**, so spotless, javadoc and JaCoCo have run from nothing **twice** | `e6112631e` |
 | `ready-ts` from the archive | **1836 + 33 + 6 tests passed** across 85 files | `e6112631e` |
 | `sdk-versions`, `release-scripts` | exit 0 | `e6112631e` |
 | **All four conformance legs from the archive** — rust, java, ts and python | **125 played, 0 failed** each | `e6112631e` |
@@ -253,7 +254,7 @@ removable by construction*, which is the better of the two every time.
 | `ready-java` | `BUILD SUCCESSFUL in 1m 50s`, 49 tasks, 3 executed and 46 up to date | same run — **evidence only because the cold build proved those tasks from nothing** |
 | `ready-ts` | green: 79 + 4 + 2 test files | same run |
 | Conformance suite, Rust driver | **125 played, 0 failed** | same run |
-| Java gate from cold — fresh archive, fresh target and Gradle homes | **`BUILD SUCCESSFUL in 2m 30s`**, 49 actionable tasks, 49 executed | `6719232ee`, checked by the maintainer |
+| Java gate from cold — fresh archive, fresh target and Gradle homes | **`BUILD SUCCESSFUL in 2m 30s`**, 49 actionable tasks, **49 executed** — the run that proved the cold path originally | `6719232ee`, checked by the maintainer |
 
 **Two of those figures were verified by the maintainer rather than by this branch, and are attributed above rather
 than absorbed.** The 15898 matters for a reason worth one sentence: it is the difference between *a gate that exited
@@ -502,7 +503,7 @@ while contradicting the document is precisely the text-versus-code divergence th
 opposite direction. Three ports now read alike by definition rather than by luck.
 
 **Which test should have caught it: none existed.** That is the finding, and it is a sharper statement of this
-branch's thesis than any of the twenty-four instances. Rust's `settled_completes_once_enough_waits_are_asleep` caught
+branch's thesis than any of the twenty-five instances. Rust's `settled_completes_once_enough_waits_are_asleep` caught
 9d's break immediately. Python had **no test of that clause at all**, and **1659 unit tests plus 125 scenarios were
 green with the defect in place.** The mechanism of the blindness is the same as `Executed`'s: scenarios drive the
 clock *through the SDK*, where the window is closed, so **no scenario can construct the state the clause
@@ -1053,7 +1054,9 @@ untracked and `protoc` does not write ruff-formatted code, so the check was judg
 
 **The first explanation was that the worktree was warm** — that an earlier run had already reformatted those files in
 place. **That is not the cause, and the measurement says so**: deleting `fixtures/generated`, regenerating it and
-running the check in the worktree **passes**. The discriminator is elsewhere:
+running the check in the worktree **passes**. It is **the third false attribution of the day, and the second reasoned
+from a symptom's shape instead of against its rival** — made by the person who had twice that day required exactly
+that test of someone else. *The rule is not learned by having enforced it.* The discriminator is elsewhere:
 
 | How the tree is read | Result |
 |---|---|
@@ -1061,8 +1064,9 @@ running the check in the worktree **passes**. The discriminator is elsewhere:
 | The same tree, `--no-respect-gitignore` | **`3 files would be reformatted`** — the archive's failure exactly |
 
 **Ruff reads `.gitignore` only where it finds a repository.** `fixtures/generated` was excluded by
-`sdks/python/fixtures/.gitignore`, so the exclusion held everywhere there was a `.git` and **disappeared in the one
-kind of build whose figures name a commit exactly.** *An exclusion inherited from version control is an exclusion
+`sdks/python/fixtures/.gitignore` — **a tracked file, present in the archive, containing `/generated/`**, so the
+exclusion **was shipped and simply not read**: it held everywhere there was a `.git` and **disappeared in the one kind
+of build whose figures name a commit exactly.** *An exclusion inherited from version control is an exclusion
 that does not exist in an archive* — and warmth, the explanation that fitted the symptom, was ruled out by
 regenerating rather than by argument.
 
@@ -1100,7 +1104,7 @@ words on checks that lie.
 
 ## The one that bit the reporting rather than the code
 
-The other twenty-three are about instruments pointed at the repository. This one is about the instrument pointed at the
+The other twenty-four are about instruments pointed at the repository. This one is about the instrument pointed at the
 work, and it is in the report because leaving it out would be the comfortable choice.
 
 **An agent ended a turn saying it was resuming a task, and then did nothing for two and a half hours.** No shell was
@@ -1115,7 +1119,7 @@ end. Rule 8 exists for documents; nothing played that role for a status report.
 
 **And the signal could not discriminate.** From outside, *committed and done* and *never started* produce
 **byte-identical** evidence: a clean tree, no running process, no pending result. The watcher was not wrong — it was
-**incapable of telling apart the two states it was being read for**, which is the defect of the twenty-three others
+**incapable of telling apart the two states it was being read for**, which is the defect of the twenty-four others
 one level up. What finally caught it was not the watcher but an **arithmetic comparison of timestamps against expected
 activity** — the same move as printing both inputs instead of their verdict, applied to an agent rather than to a
 check. Two and a half hours were spent reading silence as progress, by someone whose instrument said nothing was
