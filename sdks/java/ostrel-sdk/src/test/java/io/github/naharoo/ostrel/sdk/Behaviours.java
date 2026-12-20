@@ -80,8 +80,20 @@ final class Behaviours {
       case "panic" -> throw new IllegalStateException("the secret the handler knew");
       case "reporting" -> {
         ctx.progress(Integer.parseInt(parts[1]), "reporting");
+        reports.add("reported:" + parts[1]);
         waitAt(ctx, parts[2]);
         yield "reported".getBytes(StandardCharsets.UTF_8);
+      }
+      case "steps" -> {
+        String[] gates = parts[1].split(",", -1);
+        ctx.progress(10, "one");
+        reports.add("reported:10");
+        waitAt(ctx, gates[0]);
+        ctx.progress(20, "two");
+        ctx.progress(30, "three");
+        reports.add("reported:30");
+        waitAt(ctx, gates[1]);
+        yield "stepped".getBytes(StandardCharsets.UTF_8);
       }
       case "progress" -> {
         ctx.progress(Integer.parseInt(parts[1]), parts.length > 2 ? parts[2] : "");

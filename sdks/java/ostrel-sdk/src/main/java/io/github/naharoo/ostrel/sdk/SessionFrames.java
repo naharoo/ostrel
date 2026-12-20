@@ -39,6 +39,12 @@ final class SessionFrames {
     return SessionClientFrame.newBuilder().setResult(reported.toWire(attempt)).build();
   }
 
+  /** The heartbeat that carries what one attempt reported, and no other attempt. */
+  @SuppressWarnings("DoNotCallSuggester")
+  static SessionClientFrame progressHeartbeat(AttemptKey attempt, Progress progress) {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
   static SessionClientFrame drain() {
     return SessionClientFrame.newBuilder().setDrain(Drain.getDefaultInstance()).build();
   }

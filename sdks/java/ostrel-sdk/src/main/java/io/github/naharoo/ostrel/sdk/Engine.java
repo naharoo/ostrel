@@ -24,6 +24,7 @@ final class Engine {
   static final Wait SESSION_HEARTBEAT = Wait.named("sdk-session-heartbeat");
   static final Wait SESSION_DRAIN = Wait.named("sdk-session-drain");
   static final Wait SESSION_SETTLE = Wait.named("sdk-session-settle");
+  static final Wait SESSION_PROGRESS = Wait.named("sdk-session-progress");
   static final Wait SESSION_RESULT_RETRY = Wait.named("sdk-session-result-retry");
 
   private static final System.Logger LOG = System.getLogger(Engine.class.getName());

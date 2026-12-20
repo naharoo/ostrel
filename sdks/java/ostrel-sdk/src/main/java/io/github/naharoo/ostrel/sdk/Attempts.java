@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * end is put on, which wakes the responder.
  */
 final class Attempts {
+  static final Duration PROGRESS_GAP = Duration.ofSeconds(1);
   static final Duration RESEND_FLOOR = Duration.ofMillis(100);
   static final Wait HANDLER_DEADLINE = Wait.named("sdk-handler-deadline");
 
@@ -39,6 +40,9 @@ final class Attempts {
 
   /** A result an attempt owes the node. */
   record DueResult(AttemptKey attempt, Reported reported) {}
+
+  /** A progress report an attempt owes the node. */
+  record DueProgress(AttemptKey attempt, Progress progress) {}
 
   private enum Phase {
     RUNNING,
@@ -351,5 +355,20 @@ final class Attempts {
     }
     attempt.forget();
     attempt.stop.stopWith(new Cancelled.Gone());
+  }
+
+  /**
+   * The progress to send now: at most one report per attempt, and only when the attempt's last was
+   * sent a gap ago.
+   */
+  @SuppressWarnings("DoNotCallSuggester")
+  List<DueProgress> dueProgress(Moment now) {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  /** When the earliest report that is waiting may be sent. */
+  @SuppressWarnings("DoNotCallSuggester")
+  Optional<Moment> nextProgressDue(Moment now) {
+    throw new UnsupportedOperationException("not built yet");
   }
 }
