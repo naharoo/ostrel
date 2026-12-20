@@ -21,7 +21,7 @@ cleanAfterEach();
 
 const OP = 'acme.orders.v1.Feed/Chat';
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
-const text = (data: Uint8Array): string => new TextDecoder().decode(data);
+const text = (data: Uint8Array = new Uint8Array()): string => new TextDecoder().decode(data);
 
 async function streamsWorld() {
   const rigged = await rig();
@@ -90,7 +90,7 @@ describe('a request-stream opened as raw bytes', () => {
     served.stream.write(
       ended(OutcomeCode.APP_ERROR, {
         executed: Executed.YES,
-        appError: { typeName: 'acme.Busy', payload: bytes('later'), retryable: true, message: 'm' },
+        appError: { type: 'acme.Busy', payload: bytes('later'), retryable: true, message: 'm' },
       }),
     );
     const step = await bounded('the end', items.next());
