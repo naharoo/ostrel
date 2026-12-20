@@ -48,16 +48,28 @@ jobs:
 
   # The protocol conformance scenarios played against the driver of each SDK; a port adds its language here when its
   # driver exists. `just ready` already plays them against the Rust SDK through cargo; this job is the command a
-  # port's own CI runs, and its JUnit report names each scenario.
+  # port's own CI runs, and its JUnit report names each scenario. Every leg plays the whole suite, so the job's time
+  # is the suite's time once per language. The recipe builds what each driver needs itself; the setup here only
+  # provides the runtime, at the version that language's own gate pins.
   sdk-conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        lang: [rust]
+        lang: [rust, ts, python]
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        if: matrix.lang == 'ts'
+        with:
+          node-version: "22.13"
+          cache: npm
+          cache-dependency-path: sdks/ts/package-lock.json
+      - uses: actions/setup-python@v7
+        if: matrix.lang == 'python'
+        with:
+          python-version: "3.11"
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
@@ -292,8 +304,14 @@ jobs:
           tool: just,cargo-zigbuild@0.25.0
       - name: Install zig
         run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      # The same pinned protoc every other job installs: this job runs the golden stub against what protoc produces,
+      # so the version that generated the committed code and the version running here must be the one version.
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | sha256sum --check
+          sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
+          sudo chmod 0755 /usr/local/bin/protoc
       - name: Make the virtual environment
         run: cd sdks/python && python3 -m venv .venv && .venv/bin/python -m pip install --quiet -e '.[dev]'
       - run: just example-tests-python

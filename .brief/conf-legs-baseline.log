@@ -1,0 +1,12 @@
+=== sdk-conformance ts
+ts exit=0
+PASS token_is_renewed_at_two_thirds_of_its_lifetime
+PASS unauthenticated_renews_the_token_once_and_starts_the_call_again
+PASS without_drain_ack_a_shutdown_deregisters_at_once
+125 played, 0 failed
+=== sdk-conformance python
+python exit=0
+PASS token_is_renewed_at_two_thirds_of_its_lifetime
+PASS unauthenticated_renews_the_token_once_and_starts_the_call_again
+PASS without_drain_ack_a_shutdown_deregisters_at_once
+125 played, 0 failed

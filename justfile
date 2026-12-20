@@ -72,7 +72,13 @@ sdk-conformance lang *args:
       ts)
         (cd sdks/ts && npm ci --no-audit --no-fund && npm run build)
         driver="node $PWD/sdks/ts/conformance/dist/main.js" ;;
-      python) driver="sdks/python/conformance/run-driver.sh" ;;
+      python)
+        venv="$PWD/sdks/python/.venv"
+        [ -x "$venv/bin/python" ] || {
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --quiet --disable-pip-version-check -e sdks/python
+        }
+        driver="sdks/python/conformance/run-driver.sh" ;;
       *) echo "there is no conformance driver for {{lang}} yet" >&2; exit 2 ;;
     esac
     cargo build --locked --package ostrel-sdk-conformance --bins
@@ -230,7 +236,7 @@ release-dry-run-image:
 
 # Every gate: the Rust workspace's, each language's, the version line of the SDKs, the publishing scripts and the
 # conformance suite played through the command a port's own gate runs
-ready-all: ready ready-java ready-ts ready-python sdk-versions release-scripts (sdk-conformance "rust")
+ready-all: ready ready-java ready-ts ready-python sdk-versions release-scripts (sdk-conformance "rust") (sdk-conformance "ts") (sdk-conformance "python")
 
 # Everything CI runs
 ci: ready e2e demo
