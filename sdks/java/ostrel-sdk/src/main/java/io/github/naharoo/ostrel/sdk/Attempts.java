@@ -1,6 +1,7 @@
 package io.github.naharoo.ostrel.sdk;
 
 import com.google.protobuf.ByteString;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -223,5 +224,32 @@ final class Attempts {
     if (attempt != null) {
       attempt.forget();
     }
+  }
+
+  /**
+   * Keeps the backoff of a result the node asks for again within the interval of the Session's
+   * heartbeat.
+   */
+  @SuppressWarnings("DoNotCallSuggester")
+  void resendWithin(Duration cap) {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  /** When the earliest result the node asked for again is due. */
+  @SuppressWarnings("DoNotCallSuggester")
+  Optional<Moment> nextRetryDue() {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  /** Makes due the results the node asked for again whose backoff has passed. */
+  @SuppressWarnings("DoNotCallSuggester")
+  void retryDue(Moment now) {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  /** Makes due every result the node did not accept yet, for a node that never saw them. */
+  @SuppressWarnings("DoNotCallSuggester")
+  void resendAll() {
+    throw new UnsupportedOperationException("not built yet");
   }
 }
