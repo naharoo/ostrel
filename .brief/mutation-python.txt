@@ -1,0 +1,683 @@
+PREFLIGHT sources=274da0563f579cf883afe4859102867cc70d0316c2c7dcbb649daf550f21bc2e
+--- run 1 begins: preflight: the selection passes untouched
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+────────────
+ Nextest run ID 4072df24-b35a-4c57-81a1-144414da9e58 with nextest profile: default
+    Starting 8 tests across 7 binaries (1543 tests skipped)
+        PASS [   0.349s] (1/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+        PASS [   0.354s] (2/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+        PASS [   0.371s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+        PASS [   0.380s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+        PASS [   2.681s] (5/8) ostrel-e2e::e2e polyglot::rust_calls_rust
+        PASS [   2.749s] (6/8) ostrel-e2e::e2e polyglot::rust_calls_python
+        PASS [   3.094s] (7/8) ostrel-e2e::e2e polyglot::python_calls_rust
+        PASS [   3.221s] (8/8) ostrel-e2e::e2e polyglot::python_calls_python
+────────────
+     Summary [   3.223s] 8 tests run: 8 passed, 1543 skipped
+--- run 1 ends exit=0
+OUTCOME CONTROL PASSED: 0. preflight, nothing mutated (exit=0, tests run=8) the selection passes with the mutation taken out
+--- run 2 begins: 1. the answer of the Python responder carries no sdk name
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+────────────
+ Nextest run ID 1ec49aaf-abe5-461f-8073-f4bbad187cdb with nextest profile: default
+    Starting 8 tests across 7 binaries (1543 tests skipped)
+        PASS [   0.289s] (1/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+        PASS [   0.328s] (2/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+        FAIL [   0.368s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_inside_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_inside_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.36s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1"] }
+
+  Cancelling due to test failure: 5 tests still running
+        FAIL [   0.369s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_deprecated ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_deprecated
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.36s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1"] }
+
+        FAIL [   1.540s] (5/8) ostrel-e2e::e2e polyglot::rust_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::rust_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::rust_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 1.53s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1"] }
+
+        FAIL [   1.676s] (6/8) ostrel-e2e::e2e polyglot::python_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::python_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::python_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 1.67s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1"] }
+
+        PASS [   2.556s] (7/8) ostrel-e2e::e2e polyglot::rust_calls_rust
+        PASS [   3.052s] (8/8) ostrel-e2e::e2e polyglot::python_calls_rust
+────────────
+     Summary [   3.053s] 8 tests run: 4 passed, 4 failed, 1543 skipped
+        FAIL [   0.368s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_inside_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_inside_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.36s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1"] }
+
+        FAIL [   0.369s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_deprecated ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_deprecated
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.36s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1"] }
+
+        FAIL [   1.540s] (5/8) ostrel-e2e::e2e polyglot::rust_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::rust_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::rust_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 1.53s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1"] }
+
+        FAIL [   1.676s] (6/8) ostrel-e2e::e2e polyglot::python_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::python_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::python_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 1.67s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1"] }
+
+error: test run failed
+--- run 2 ends exit=100
+OUTCOME CAUGHT: 1. the answer of the Python responder carries no sdk name (exit=100, tests run=8) failed: polyglot::python_calls_python polyglot::rust_calls_python polyglot_window::python_deprecated polyglot_window::python_inside_the_window 
+--- run 3 begins: 1. control
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+────────────
+ Nextest run ID d5b41ef5-6c73-4c7d-87d1-1b1d241d97ab with nextest profile: default
+    Starting 8 tests across 7 binaries (1543 tests skipped)
+        PASS [   0.285s] (1/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+        PASS [   0.327s] (2/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+        PASS [   0.361s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+        PASS [   0.364s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+        PASS [   2.585s] (5/8) ostrel-e2e::e2e polyglot::rust_calls_python
+        PASS [   2.695s] (6/8) ostrel-e2e::e2e polyglot::rust_calls_rust
+        PASS [   3.047s] (7/8) ostrel-e2e::e2e polyglot::python_calls_rust
+        PASS [   3.200s] (8/8) ostrel-e2e::e2e polyglot::python_calls_python
+────────────
+     Summary [   3.202s] 8 tests run: 8 passed, 1543 skipped
+--- run 3 ends exit=0
+OUTCOME CONTROL PASSED: 1. control (exit=0, tests run=8) the selection passes with the mutation taken out
+--- run 4 begins: 2. a refused Python responder prints its SDK's prose
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+────────────
+ Nextest run ID d93eb29b-2562-4013-8e88-c7a5f927a4f9 with nextest profile: default
+    Starting 8 tests across 7 binaries (1543 tests skipped)
+        FAIL [   0.277s] (1/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_below_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_below_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.27s
+
+  stderr ───
+
+    thread 'polyglot_window::python_below_the_window' (1955) panicked at crates/ostrel-e2e/tests/e2e/polyglot_window.rs:219:9:
+    assertion `left == right` failed: below the window
+      left: "the node refused the session FailedPrecondition: the sdk of this request is older than this release of Ostrel serves"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 7 tests still running
+        FAIL [   0.278s] (2/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_of_an_earlier_line ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_of_an_earlier_line
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.27s
+
+  stderr ───
+
+    thread 'polyglot_window::python_of_an_earlier_line' (1935) panicked at crates/ostrel-e2e/tests/e2e/polyglot_window.rs:219:9:
+    assertion `left == right` failed: of an earlier line
+      left: "the node refused the session FailedPrecondition: the sdk of this request is older than this release of Ostrel serves"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        PASS [   0.349s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+        PASS [   0.367s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+        PASS [   2.683s] (5/8) ostrel-e2e::e2e polyglot::rust_calls_rust
+        PASS [   2.729s] (6/8) ostrel-e2e::e2e polyglot::rust_calls_python
+        PASS [   3.111s] (7/8) ostrel-e2e::e2e polyglot::python_calls_rust
+        PASS [   3.182s] (8/8) ostrel-e2e::e2e polyglot::python_calls_python
+────────────
+     Summary [   3.184s] 8 tests run: 6 passed, 2 failed, 1543 skipped
+        FAIL [   0.277s] (1/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_below_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_below_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.27s
+
+  stderr ───
+
+    thread 'polyglot_window::python_below_the_window' (1955) panicked at crates/ostrel-e2e/tests/e2e/polyglot_window.rs:219:9:
+    assertion `left == right` failed: below the window
+      left: "the node refused the session FailedPrecondition: the sdk of this request is older than this release of Ostrel serves"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.278s] (2/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_of_an_earlier_line ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_of_an_earlier_line
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.27s
+
+  stderr ───
+
+    thread 'polyglot_window::python_of_an_earlier_line' (1935) panicked at crates/ostrel-e2e/tests/e2e/polyglot_window.rs:219:9:
+    assertion `left == right` failed: of an earlier line
+      left: "the node refused the session FailedPrecondition: the sdk of this request is older than this release of Ostrel serves"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+error: test run failed
+--- run 4 ends exit=100
+OUTCOME CAUGHT: 2. a refused Python responder prints its SDK's prose (exit=100, tests run=8) failed: polyglot_window::python_below_the_window polyglot_window::python_of_an_earlier_line 
+--- run 5 begins: 2. control
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+────────────
+ Nextest run ID 9c199d93-aeff-40d1-88d3-0c18160bd248 with nextest profile: default
+    Starting 8 tests across 7 binaries (1543 tests skipped)
+        PASS [   0.280s] (1/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+        PASS [   0.281s] (2/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+        PASS [   0.309s] (3/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+        PASS [   0.367s] (4/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+        PASS [   2.670s] (5/8) ostrel-e2e::e2e polyglot::rust_calls_rust
+        PASS [   2.699s] (6/8) ostrel-e2e::e2e polyglot::rust_calls_python
+        PASS [   3.062s] (7/8) ostrel-e2e::e2e polyglot::python_calls_rust
+        PASS [   3.162s] (8/8) ostrel-e2e::e2e polyglot::python_calls_python
+────────────
+     Summary [   3.164s] 8 tests run: 8 passed, 1543 skipped
+--- run 5 ends exit=0
+OUTCOME CONTROL PASSED: 2. control (exit=0, tests run=8) the selection passes with the mutation taken out
+--- run 6 begins: 4. the Python caller prints a transcript of its own
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+────────────
+ Nextest run ID 566027d1-5b37-4b4f-a5f0-48c9edf9f4ff with nextest profile: default
+    Starting 8 tests across 7 binaries (1543 tests skipped)
+        PASS [   0.284s] (1/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+        PASS [   0.285s] (2/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+        FAIL [   0.349s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_inside_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_inside_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.35s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1@ostrel-python!"] }
+
+  Cancelling due to test failure: 5 tests still running
+        FAIL [   0.352s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_deprecated ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_deprecated
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.35s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1@ostrel-python!"] }
+
+        FAIL [   1.666s] (5/8) ostrel-e2e::e2e polyglot::python_calls_rust
+  stdout ───
+
+    running 1 test
+    test polyglot::python_calls_rust ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::python_calls_rust
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 1.66s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-rust"], seen: ["response matrix-1@ostrel-rust!"] }
+
+        FAIL [   1.691s] (6/8) ostrel-e2e::e2e polyglot::python_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::python_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::python_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 1.68s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1@ostrel-python!"] }
+
+        PASS [   2.638s] (7/8) ostrel-e2e::e2e polyglot::rust_calls_rust
+        PASS [   2.688s] (8/8) ostrel-e2e::e2e polyglot::rust_calls_python
+────────────
+     Summary [   2.690s] 8 tests run: 4 passed, 4 failed, 1543 skipped
+        FAIL [   0.349s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_inside_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_inside_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.35s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1@ostrel-python!"] }
+
+        FAIL [   0.352s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_deprecated ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_deprecated
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.35s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1@ostrel-python!"] }
+
+        FAIL [   1.666s] (5/8) ostrel-e2e::e2e polyglot::python_calls_rust
+  stdout ───
+
+    running 1 test
+    test polyglot::python_calls_rust ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::python_calls_rust
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 1.66s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-rust"], seen: ["response matrix-1@ostrel-rust!"] }
+
+        FAIL [   1.691s] (6/8) ostrel-e2e::e2e polyglot::python_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::python_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::python_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 1.68s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["response matrix-1@ostrel-python"], seen: ["response matrix-1@ostrel-python!"] }
+
+error: test run failed
+--- run 6 ends exit=100
+OUTCOME CAUGHT: 4. the Python caller prints a transcript of its own (exit=100, tests run=8) failed: polyglot::python_calls_python polyglot::python_calls_rust polyglot_window::python_deprecated polyglot_window::python_inside_the_window 
+--- run 7 begins: 4. control
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+────────────
+ Nextest run ID 57530a31-2866-4098-94f5-b078088b4e84 with nextest profile: default
+    Starting 8 tests across 7 binaries (1543 tests skipped)
+        PASS [   0.279s] (1/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+        PASS [   0.282s] (2/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+        PASS [   0.347s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+        PASS [   0.349s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+        PASS [   2.665s] (5/8) ostrel-e2e::e2e polyglot::rust_calls_rust
+        PASS [   2.803s] (6/8) ostrel-e2e::e2e polyglot::rust_calls_python
+        PASS [   3.035s] (7/8) ostrel-e2e::e2e polyglot::python_calls_rust
+        PASS [   3.184s] (8/8) ostrel-e2e::e2e polyglot::python_calls_python
+────────────
+     Summary [   3.186s] 8 tests run: 8 passed, 1543 skipped
+--- run 7 ends exit=0
+OUTCOME CONTROL PASSED: 4. control (exit=0, tests run=8) the selection passes with the mutation taken out
+--- run 8 begins: 3. the Python responder fixture is not built
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+────────────
+ Nextest run ID 14e5e3f7-3c6e-4885-b378-13a66fb8a3b1 with nextest profile: default
+    Starting 8 tests across 7 binaries (1543 tests skipped)
+        FAIL [   0.005s] (1/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_below_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_below_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+  Cancelling due to test failure: 7 tests still running
+        FAIL [   0.005s] (2/8) ostrel-e2e::e2e polyglot::python_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::python_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::python_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        FAIL [   0.005s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_inside_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_inside_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        FAIL [   0.005s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_deprecated ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_deprecated
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        FAIL [   0.005s] (5/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_of_an_earlier_line ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_of_an_earlier_line
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        FAIL [   0.006s] (6/8) ostrel-e2e::e2e polyglot::rust_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::rust_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::rust_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        PASS [   2.558s] (7/8) ostrel-e2e::e2e polyglot::rust_calls_rust
+        PASS [   2.973s] (8/8) ostrel-e2e::e2e polyglot::python_calls_rust
+────────────
+     Summary [   2.975s] 8 tests run: 2 passed, 6 failed, 1543 skipped
+        FAIL [   0.005s] (1/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_below_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_below_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        FAIL [   0.005s] (2/8) ostrel-e2e::e2e polyglot::python_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::python_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::python_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        FAIL [   0.005s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_inside_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_inside_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        FAIL [   0.005s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_deprecated ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_deprecated
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        FAIL [   0.005s] (5/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+  stdout ───
+
+    running 1 test
+    test polyglot_window::python_of_an_earlier_line ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::python_of_an_earlier_line
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+        FAIL [   0.006s] (6/8) ostrel-e2e::e2e polyglot::rust_calls_python
+  stdout ───
+
+    running 1 test
+    test polyglot::rust_calls_python ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::rust_calls_python
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: NoSuchFixture { language: Python, role: Responder, variable: "OSTREL_POLYGLOT_PYTHON_RESPONDER", path: "/work/sdks/python/fixtures/responder" }
+
+error: test run failed
+--- run 8 ends exit=100
+OUTCOME CAUGHT: 3. the Python responder fixture is not built (exit=100, tests run=8) failed: polyglot::python_calls_python polyglot::rust_calls_python polyglot_window::python_below_the_window polyglot_window::python_deprecated polyglot_window::python_inside_the_window polyglot_window::python_of_an_earlier_line 
+--- run 9 begins: 3. control
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+────────────
+ Nextest run ID 1c4299c3-90c3-4095-a60d-95f99ba97f33 with nextest profile: default
+    Starting 8 tests across 7 binaries (1543 tests skipped)
+        PASS [   0.288s] (1/8) ostrel-e2e::e2e polyglot_window::python_below_the_window
+        PASS [   0.299s] (2/8) ostrel-e2e::e2e polyglot_window::python_of_an_earlier_line
+        PASS [   0.356s] (3/8) ostrel-e2e::e2e polyglot_window::python_inside_the_window
+        PASS [   0.359s] (4/8) ostrel-e2e::e2e polyglot_window::python_deprecated
+        PASS [   2.752s] (5/8) ostrel-e2e::e2e polyglot::rust_calls_rust
+        PASS [   2.942s] (6/8) ostrel-e2e::e2e polyglot::rust_calls_python
+        PASS [   3.364s] (7/8) ostrel-e2e::e2e polyglot::python_calls_rust
+        PASS [   3.402s] (8/8) ostrel-e2e::e2e polyglot::python_calls_python
+────────────
+     Summary [   3.404s] 8 tests run: 8 passed, 1543 skipped
+--- run 9 ends exit=0
+OUTCOME CONTROL PASSED: 3. control (exit=0, tests run=8) the selection passes with the mutation taken out
+CANARY tree: sources before=274da0563f579cf883afe4859102867cc70d0316c2c7dcbb649daf550f21bc2e after=274da0563f579cf883afe4859102867cc70d0316c2c7dcbb649daf550f21bc2e
+CANARY tree held: the fixtures are back as they were
+
+TOTALS indeterminate=0 survivors=0 controls_failed=0
+every mutation was caught by a named test, every control passed, the tree is back
