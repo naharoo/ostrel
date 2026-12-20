@@ -684,7 +684,7 @@ filed under to-dos. These are *text asserting behaviour the code lacks*; that is
 reader needs** — `code`, `nodeMessage`, `contract` and `group` each written into a sentence and dropped. Both are
 places where something true stops being **checkable**, and no suite can see either, for the same reason in both
 directions: a sentence that reads correctly to a scenario is indistinguishable from one assembled out of fields a
-caller can still reach. The full specification is below and at `.brief/java-serve-exception-parity.md`.
+caller can still reach. The full specification is below.
 
 ## New dependencies, with reasons
 
@@ -766,10 +766,38 @@ static ServeException refused(RpcCode code, String message) {
 ```
 
 A caller needing any of the four must **take the sentence apart**, which is precisely what the TypeScript field's own
-documentation forbids. The name must be `nodeMessage()` and not `message`, for the same reason as in JavaScript:
-`Throwable.getMessage()` already owns the prose, so the divergence is the host language's rather than ours. The full
-specification, with the two red tests it needs, the `Optional<String>` shape matching `rejectReason()`, and the
-byte-identical-sentence requirement, is at `.brief/java-serve-exception-parity.md`.
+documentation forbids — *"`message` is the sentence built from it, which no caller should take apart to get this
+back."* The name must be `nodeMessage()` and not `message`, for the same reason as in JavaScript:
+`Throwable.getMessage()` already owns the prose, so the divergence is the host language's rather than ours. Rust and
+Python keep `message`, because nothing in those languages owns it.
+
+**The whole specification, so that it lives in this pull request rather than in a note:**
+
+| What the node told the responder | TypeScript `ServeError` | Java `ServeException` |
+|---|---|---|
+| `kind` | `kind` | `kind()` |
+| the status the session was refused with | `code` | **absent** |
+| the node's own words about the refusal | `nodeMessage` | **absent** |
+| why a registration was refused | `reason` | `rejectReason()` |
+| what was wrong with it | `violations` | `violations()` |
+| the contract of the one registration refused | `contract` | **absent** |
+| its group | `group` | **absent** |
+
+1. **A red test** that a session refused with a status carries the status and the node's words separately:
+   `kind() == REFUSED`, `code()` the status, `nodeMessage()` what the node said **as it said it**, and
+   `getMessage()` the sentence built from both. It must fail before the accessors exist.
+2. **A second red test** for `oneRegistrationRefused`: `contract()` and `group()` readable without parsing the
+   sentence — the constructor already takes a `Registrations.Refused`, writes `contractPackage()` and `group()` into
+   the sentence and keeps neither.
+3. The four fields as **`Optional<String>`**, where TypeScript has `string | undefined`, matching how
+   `rejectReason()` already returns `Optional`.
+4. **Every existing sentence stays byte-identical** — conformance scenarios assert them, and this adds readable data
+   beside them rather than altering them. *This is the constraint that makes the change safe and the reason it
+   belongs to whoever knows where the sentences are asserted.*
+5. `ready-java` and the Java conformance leg.
+
+**If this does not land in this pull request it needs a sized row in `docs/DEFERRED.md`** rather than living on as an
+assignment: it is currently neither deferred nor done, which is the one state the repository has no home for.
 
 It is an instance of this milestone's pattern pointing the other way: the three text-lagging-code findings are text
 asserting behaviour the code lacks; this is **code discarding structure its reader needs**. Both are places where
@@ -1007,17 +1035,20 @@ wrong because it was structurally unable to say anything else.
   `used expect() on an Option value`. *An instrument pointed at the wrong place passes for the same reason an
   instrument that cannot run passes* — and this is the clearest instance of it in the report, because the wrong place
   was three lines from the right one.
-- The six area reviews are committed at `.brief/review-area/*.md`. They previously existed **only** under `TMPDIR`
-  while documents cited their paths as durable, and one path was recorded wrongly, which sent another agent searching
-  the tree and concluding the review did not exist. *A path recorded in a document is a claim like any other, and an
-  unverified one is how evidence disappears quietly.*
+- **The six area reviews are readings, and their findings are quoted inline above rather than cited.** Each was
+  re-verified individually and none is a measurement; what they found is in this document with its evidence, which is
+  the only form that survives. They once existed **only** under `TMPDIR` while documents cited their paths as
+  durable, and one path was recorded wrongly, which sent another agent searching the tree and concluding the review
+  did not exist. *A path recorded in a document is a claim like any other, and an unverified one is how evidence
+  disappears quietly* — which is half the argument for citing nothing outside the repository; the other half is that a
+  second copy of the evidence decays at its own rate while looking authoritative.
 
 ## Still pending
 
 | Item | Owner | Blocks |
 |---|---|---|
 | The Rust/Java scenario that passes on Java and fails 11 of 12 on Rust | 9d | — (the Java conformance figure is in) |
-| Java refusal-surface parity — **four** accessors, not one: `code`, `nodeMessage`, `contract`, `group` | 9d, specified at `.brief/java-serve-exception-parity.md` | — |
+| Java refusal-surface parity — **four** accessors, not one: `code`, `nodeMessage`, `contract`, `group` | 9d, specified in full above | a `DEFERRED.md` row if it does not land here |
 | `ready-java` from cold | **closed** — `BUILD SUCCESSFUL in 2m 30s`, 49 of 49 tasks, at `6719232ee` | — |
 | ADR 1000 → 0960 | **closed by the merge itself**; a different one, ADR 0962's invented slug, was found and fixed, and the tip's broken set is now `master`'s | — |
 | The `began` ruling's ADR | 9d | the normative-text list |
