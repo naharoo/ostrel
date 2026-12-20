@@ -84,6 +84,7 @@ public final class Ostrel implements AutoCloseable {
    */
   public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply> Res call(
       Op<Req, Res, E> op, Req request, CallOptions options) {
+    op.requirePattern("call", Op.Pattern.UNARY, Op.Pattern.BROADCAST);
     Consumer<ProgressReport> observer = options.onProgress().orElse(Ostrel::ignored);
     return switch (calls.start(op.prepare(request, options), Following.RESULT)) {
       case Started.Running running ->
@@ -124,6 +125,7 @@ public final class Ostrel implements AutoCloseable {
    */
   public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
       CallHandle<Res> start(Op<Req, Res, E> op, Req request, CallOptions options) {
+    op.requirePattern("start", Op.Pattern.UNARY, Op.Pattern.BROADCAST);
     Consumer<ProgressReport> observer = options.onProgress().orElse(Ostrel::ignored);
     return switch (calls.start(op.prepare(request, options), Following.RESULT)) {
       case Started.Running running -> new CallHandle<>(running.running(), op::resolve, observer);
@@ -146,9 +148,182 @@ public final class Ostrel implements AutoCloseable {
    */
   public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
       Attachment<Res> attach(Op<Req, Res, E> op, CallId callId) {
+    op.requirePattern("attach", Op.Pattern.UNARY, Op.Pattern.BROADCAST);
     Started started =
         calls.attach(callId, Optional.of(op.id()), Optional.empty(), Following.RESULT);
     return new Attachment<>(started, op::resolve, Ostrel::ignored);
+  }
+
+  /**
+   * Opens a request-stream call and answers once Ostrel accepted it. A streaming call is sent once
+   * and never submitted again.
+   *
+   * @param op the op
+   * @param request the request
+   * @param options what the caller tightens
+   * @param <Req> the request message
+   * @param <Res> the message of an item of the response
+   * @param <E> the errors the op declares
+   * @return the items of the response
+   * @throws CallException if the call ended before it was accepted, or an option is refused
+   */
+  public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      ServerStream<Res> requestStream(Op<Req, Res, E> op, Req request, CallOptions options) {
+    op.requirePattern("requestStream", Op.Pattern.REQUEST_STREAM);
+    return new ServerStream<>(
+        open(op.prepare(request, options), StreamingCall.Pattern.REQUEST_STREAM), op);
+  }
+
+  /**
+   * Opens a stream-request call, whose items are sent with the stream returned.
+   *
+   * @param op the op
+   * @param options what the caller tightens
+   * @param <Req> the message of an item of the request
+   * @param <Res> the response message
+   * @param <E> the errors the op declares
+   * @return the stream to send the items to
+   * @throws CallException if the call ended before it was accepted, or an option is refused
+   */
+  public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      ClientStream<Req, Res> streamRequest(Op<Req, Res, E> op, CallOptions options) {
+    op.requirePattern("streamRequest", Op.Pattern.STREAM_REQUEST);
+    return new ClientStream<>(
+        open(op.prepareOpening(options), StreamingCall.Pattern.STREAM_REQUEST), op);
+  }
+
+  /**
+   * Opens a stream-request call whose header carries {@code first} as its first item.
+   *
+   * @param op the op
+   * @param options what the caller tightens
+   * @param first the first item
+   * @param <Req> the message of an item of the request
+   * @param <Res> the response message
+   * @param <E> the errors the op declares
+   * @return the stream to send the other items to
+   * @throws CallException if the call ended before it was accepted, or an option is refused
+   */
+  public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      ClientStream<Req, Res> streamRequest(Op<Req, Res, E> op, CallOptions options, Req first) {
+    op.requirePattern("streamRequest", Op.Pattern.STREAM_REQUEST);
+    return new ClientStream<>(
+        open(op.prepareFirst(first, options), StreamingCall.Pattern.STREAM_REQUEST), op);
+  }
+
+  /**
+   * Opens a channel call, whose items both parties send with the stream returned.
+   *
+   * @param op the op
+   * @param options what the caller tightens
+   * @param <Req> the message of an item the caller sends
+   * @param <Res> the message of an item the responder sends
+   * @param <E> the errors the op declares
+   * @return the stream
+   * @throws CallException if the call ended before it was accepted, or an option is refused
+   */
+  public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      BidiStream<Req, Res> channel(Op<Req, Res, E> op, CallOptions options) {
+    op.requirePattern("channel", Op.Pattern.CHANNEL);
+    return new BidiStream<>(open(op.prepareOpening(options), StreamingCall.Pattern.CHANNEL), op);
+  }
+
+  /**
+   * Opens a channel call whose header carries {@code first} as its first item.
+   *
+   * @param op the op
+   * @param options what the caller tightens
+   * @param first the first item
+   * @param <Req> the message of an item the caller sends
+   * @param <Res> the message of an item the responder sends
+   * @param <E> the errors the op declares
+   * @return the stream
+   * @throws CallException if the call ended before it was accepted, or an option is refused
+   */
+  public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      BidiStream<Req, Res> channel(Op<Req, Res, E> op, CallOptions options, Req first) {
+    op.requirePattern("channel", Op.Pattern.CHANNEL);
+    return new BidiStream<>(
+        open(op.prepareFirst(first, options), StreamingCall.Pattern.CHANNEL), op);
+  }
+
+  private StreamingCall open(CallRequest request, StreamingCall.Pattern pattern) {
+    return switch (calls.openStreaming(request)) {
+      case Either.Left<StreamingCall.Opened, Failure> opened ->
+          StreamingCall.start(opened.value(), pattern);
+      case Either.Right<StreamingCall.Opened, Failure> failed ->
+          throw new CallException(failed.value(), failed.value().callId());
+    };
+  }
+
+  /**
+   * Starts a Broadcast and returns once Ostrel accepted it, to read its branches as each ends.
+   *
+   * @param op the op
+   * @param request the request
+   * @param options what the caller tightens
+   * @param <Req> the request message
+   * @param <Res> the response message
+   * @param <E> the errors the op declares
+   * @return the branches
+   * @throws CallException if the call ended before it was accepted, or an option is refused
+   */
+  public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      Branches<Res> branches(Op<Req, Res, E> op, Req request, CallOptions options) {
+    op.requirePattern("branches", Op.Pattern.BROADCAST);
+    Consumer<ProgressReport> observer = options.onProgress().orElse(Ostrel::ignored);
+    Started started = calls.start(op.prepare(request, options), Following.BRANCHES);
+    if (started instanceof Started.Finished finished) {
+      op.resolve(finished.completion(), Optional.empty());
+      throw new IllegalStateException("a call that ended before it was accepted has a response");
+    }
+    BroadcastCall call = BroadcastCall.of(started);
+    return new Branches<>(call, op, calls, call.callId().orElseThrow(), observer);
+  }
+
+  /**
+   * Starts a Broadcast and waits for it to be decided.
+   *
+   * @param op the op
+   * @param request the request
+   * @param options what the caller tightens
+   * @param <Req> the request message
+   * @param <Res> the response message
+   * @param <E> the errors the op declares
+   * @return how the call ended, with every branch of it; a call that ended before it was accepted
+   *     has no branch and fails from {@link Collected#response}
+   * @throws CallException if an option is refused
+   */
+  public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      Collected<Res> collect(Op<Req, Res, E> op, Req request, CallOptions options) {
+    op.requirePattern("collect", Op.Pattern.BROADCAST);
+    Consumer<ProgressReport> observer = options.onProgress().orElse(Ostrel::ignored);
+    BroadcastCall call =
+        BroadcastCall.of(calls.start(op.prepare(request, options), Following.BRANCHES));
+    BroadcastEnd end = call.collect(observer);
+    call.close();
+    return new Collected<>(end, op, call.callId());
+  }
+
+  /**
+   * Joins a Broadcast another stream or another process started: its branches as they end, with
+   * those that ended already.
+   *
+   * @param op the op the call is of, which the gateway checks
+   * @param callId the call
+   * @param <Req> the request message
+   * @param <Res> the response message
+   * @param <E> the errors the op declares
+   * @return the branches; a call that cannot be joined has none and fails from {@link
+   *     Branches#collect}
+   */
+  public <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      Branches<Res> attachBroadcast(Op<Req, Res, E> op, CallId callId) {
+    op.requirePattern("attachBroadcast", Op.Pattern.BROADCAST);
+    BroadcastCall call =
+        BroadcastCall.of(
+            calls.attach(callId, Optional.of(op.id()), Optional.empty(), Following.BRANCHES));
+    return new Branches<>(call, op, calls, callId, Ostrel::ignored);
   }
 
   /**

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
  */
 class OpPatternsTest {
   private static final String ID = "t.Svc/Echo";
+  private static final String REFUSED = "the sdk refused the request before sending it: ";
 
   private final StreamingFixture fixture = new StreamingFixture();
   private final Ostrel ostrel = new Ostrel(fixture.calls, () -> {});
@@ -41,7 +42,7 @@ class OpPatternsTest {
   private void refused(String expected, Runnable entry) {
     CallException refused = assertThrows(CallException.class, entry::run);
 
-    assertEquals(expected, refused.detail());
+    assertEquals(REFUSED + expected, refused.detail());
     assertEquals(OutcomeCode.REJECTED, refused.code());
     assertEquals(RejectReason.INVALID_ARGUMENT, refused.rejectReason());
     assertEquals(Executed.NO, refused.executed());
@@ -113,6 +114,9 @@ class OpPatternsTest {
         "`t.Svc/Echo` is a unary op, and `requestStream` serves request-stream ops",
         () -> ostrel.requestStream(unary(), StringValue.of("a"), CallOptions.none()));
     refused(
+        "`t.Svc/Echo` is a broadcast op, and `requestStream` serves request-stream ops",
+        () -> ostrel.requestStream(broadcast(), StringValue.of("a"), CallOptions.none()));
+    refused(
         "`t.Svc/Echo` is a channel op, and `streamRequest` serves stream-request ops",
         () -> ostrel.streamRequest(channel(), CallOptions.none()));
     refused(
@@ -163,7 +167,7 @@ class OpPatternsTest {
                     StringValue.of("a"),
                     CallOptions.builder().targetGroup("east").build()));
 
-    assertEquals("`t.Svc/Echo` does not target a group", refused.detail());
+    assertEquals(REFUSED + "`t.Svc/Echo` does not target a group", refused.detail());
     assertEquals(List.of(), fixture.rpcs.streamings());
   }
 }

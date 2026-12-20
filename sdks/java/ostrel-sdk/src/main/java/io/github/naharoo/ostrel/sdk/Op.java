@@ -15,6 +15,22 @@ import java.util.function.Predicate;
  * @param <E> the errors the op declares
  */
 public final class Op<Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply> {
+  /** What an op exchanges, which says which entry point of the client serves it. */
+  enum Pattern {
+    UNARY("unary"),
+    REQUEST_STREAM("request-stream"),
+    STREAM_REQUEST("stream-request"),
+    CHANNEL("channel"),
+    BROADCAST("broadcast");
+
+    private final String label;
+
+    Pattern(String label) {
+      this.label = label;
+    }
+  }
+
+  private final Pattern pattern;
   private final String id;
   private final String contentHash;
   private final String requestTypeName;
@@ -30,11 +46,13 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
   private Predicate<Req> keyFieldIsEmpty;
 
   private Op(
+      Pattern pattern,
       String id,
       String contentHash,
       String requestTypeName,
       Parser<Res> response,
       ErrorDecoder<E> errors) {
+    this.pattern = pattern;
     this.id = id;
     this.contentHash = contentHash;
     this.requestTypeName = requestTypeName;
@@ -65,6 +83,123 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
           Parser<Req> request,
           Parser<Res> response,
           ErrorDecoder<E> errors) {
+    return of(Pattern.UNARY, id, contentHash, requestTypeName, response, errors);
+  }
+
+  /**
+   * An op whose response is a stream of items: the request is sent once, in the header of the call.
+   *
+   * @param id the op id, {@code package.Service/Method}
+   * @param contentHash the content hash of the descriptor set the stub was generated from
+   * @param requestTypeName the fully-qualified protobuf type of the request
+   * @param request reads the request, which a stub passes so that the op names both messages
+   * @param response reads one item of the response
+   * @param errors decodes the errors the op declares
+   * @param <Req> the request message
+   * @param <Res> the message of an item of the response
+   * @param <E> the errors the op declares
+   * @return the op
+   * @throws IllegalArgumentException if the id, the hash or the type name is empty
+   */
+  public static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      Op<Req, Res, E> requestStream(
+          String id,
+          String contentHash,
+          String requestTypeName,
+          Parser<Req> request,
+          Parser<Res> response,
+          ErrorDecoder<E> errors) {
+    return of(Pattern.REQUEST_STREAM, id, contentHash, requestTypeName, response, errors);
+  }
+
+  /**
+   * An op whose request is a stream of items and whose response is one message.
+   *
+   * @param id the op id, {@code package.Service/Method}
+   * @param contentHash the content hash of the descriptor set the stub was generated from
+   * @param requestTypeName the fully-qualified protobuf type of an item of the request
+   * @param request reads an item of the request, which a stub passes so that the op names both
+   *     messages
+   * @param response reads the response
+   * @param errors decodes the errors the op declares
+   * @param <Req> the message of an item of the request
+   * @param <Res> the response message
+   * @param <E> the errors the op declares
+   * @return the op
+   * @throws IllegalArgumentException if the id, the hash or the type name is empty
+   */
+  public static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      Op<Req, Res, E> streamRequest(
+          String id,
+          String contentHash,
+          String requestTypeName,
+          Parser<Req> request,
+          Parser<Res> response,
+          ErrorDecoder<E> errors) {
+    return of(Pattern.STREAM_REQUEST, id, contentHash, requestTypeName, response, errors);
+  }
+
+  /**
+   * An op whose request and response are both streams of items.
+   *
+   * @param id the op id, {@code package.Service/Method}
+   * @param contentHash the content hash of the descriptor set the stub was generated from
+   * @param requestTypeName the fully-qualified protobuf type of an item of the request
+   * @param request reads an item of the request, which a stub passes so that the op names both
+   *     messages
+   * @param response reads an item of the response
+   * @param errors decodes the errors the op declares
+   * @param <Req> the message of an item of the request
+   * @param <Res> the message of an item of the response
+   * @param <E> the errors the op declares
+   * @return the op
+   * @throws IllegalArgumentException if the id, the hash or the type name is empty
+   */
+  public static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      Op<Req, Res, E> channel(
+          String id,
+          String contentHash,
+          String requestTypeName,
+          Parser<Req> request,
+          Parser<Res> response,
+          ErrorDecoder<E> errors) {
+    return of(Pattern.CHANNEL, id, contentHash, requestTypeName, response, errors);
+  }
+
+  /**
+   * An op that dispatches to every group of responders and answers one response per group.
+   *
+   * @param id the op id, {@code package.Service/Method}
+   * @param contentHash the content hash of the descriptor set the stub was generated from
+   * @param requestTypeName the fully-qualified protobuf type of the request
+   * @param request reads the request, which a stub passes so that the op names both messages
+   * @param response reads the response of a branch and of the call
+   * @param errors decodes the errors the op declares
+   * @param <Req> the request message
+   * @param <Res> the response message
+   * @param <E> the errors the op declares
+   * @return the op
+   * @throws IllegalArgumentException if the id, the hash or the type name is empty
+   */
+  public static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      Op<Req, Res, E> broadcast(
+          String id,
+          String contentHash,
+          String requestTypeName,
+          Parser<Req> request,
+          Parser<Res> response,
+          ErrorDecoder<E> errors) {
+    return of(Pattern.BROADCAST, id, contentHash, requestTypeName, response, errors);
+  }
+
+  private static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
+      Op<Req, Res, E> of(
+          Pattern pattern,
+          String id,
+          String contentHash,
+          String requestTypeName,
+          Parser<Res> response,
+          ErrorDecoder<E> errors) {
     if (id.isEmpty()) {
       throw new IllegalArgumentException("an op id is empty");
     }
@@ -74,7 +209,7 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
     if (requestTypeName.isEmpty()) {
       throw new IllegalArgumentException("a request type name is empty");
     }
-    return new Op<>(id, contentHash, requestTypeName, response, errors);
+    return new Op<>(pattern, id, contentHash, requestTypeName, response, errors);
   }
 
   /**
@@ -166,6 +301,60 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
    * takes. Every refusal is local: nothing has reached the wire.
    */
   CallRequest prepare(Req message, CallOptions options) {
+    checkOptions(options);
+    if (keyFieldIsEmpty != null && keyFieldIsEmpty.test(message)) {
+      throw refused("the idempotency key field `" + keyFieldPath + "` of `" + id + "` is empty");
+    }
+    return prepared(message.toByteArray(), options);
+  }
+
+  /**
+   * The call of a stream-request or a channel that carries no item in its header, once the options
+   * are checked.
+   */
+  CallRequest prepareOpening(CallOptions options) {
+    checkOptions(options);
+    return CallRequest.opening(id, options).requestType(requestTypeName).compiledFrom(contentHash);
+  }
+
+  /**
+   * The call of a stream-request or a channel whose header carries {@code first} as item one. The
+   * item is serialised here and nowhere else, so that the bytes written are the bytes it was.
+   */
+  CallRequest prepareFirst(MessageLite first, CallOptions options) {
+    checkOptions(options);
+    return CallRequest.of(id, first.toByteArray(), options)
+        .requestType(requestTypeName)
+        .compiledFrom(contentHash);
+  }
+
+  /** Refuses the op if its pattern is not one {@code entry} serves, before anything is sent. */
+  void requirePattern(String entry, Pattern... served) {
+    for (Pattern candidate : served) {
+      if (candidate == pattern) {
+        return;
+      }
+    }
+    StringBuilder labels = new StringBuilder();
+    for (Pattern candidate : served) {
+      if (labels.length() > 0) {
+        labels.append(" and ");
+      }
+      labels.append(candidate.label);
+    }
+    throw refused(
+        "`"
+            + id
+            + "` is a "
+            + pattern.label
+            + " op, and `"
+            + entry
+            + "` serves "
+            + labels
+            + " ops");
+  }
+
+  private void checkOptions(CallOptions options) {
     options
         .targetGroup()
         .filter(group -> !targetsGroup)
@@ -183,13 +372,11 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
             throw refused("the idempotency key of `" + id + "` is empty");
           }
         });
-    if (keyFieldIsEmpty != null && keyFieldIsEmpty.test(message)) {
-      throw refused("the idempotency key field `" + keyFieldPath + "` of `" + id + "` is empty");
-    }
+  }
+
+  private CallRequest prepared(byte[] payload, CallOptions options) {
     CallRequest call =
-        CallRequest.of(id, message.toByteArray(), options)
-            .requestType(requestTypeName)
-            .compiledFrom(contentHash);
+        CallRequest.of(id, payload, options).requestType(requestTypeName).compiledFrom(contentHash);
     if (atLeastOnce && keyedByRequest) {
       call.keyedByRequest();
     }
@@ -214,7 +401,21 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
     };
   }
 
-  private Res read(byte[] payload, Optional<CallId> callId) {
+  /**
+   * The exception a completion that is no response is, for a stream or a branch that ended in it.
+   */
+  CallException exceptionOf(Completion completion, Optional<CallId> callId) {
+    return switch (completion) {
+      case Completion.Response response ->
+          throw new IllegalStateException("a response is no exception");
+      case Completion.Declared declared -> declaredBy(declared.error(), callId);
+      case Completion.Failed failed ->
+          new CallException(failed.failure(), callId.or(() -> failed.failure().callId()));
+    };
+  }
+
+  /** The message {@code payload} is, or the invalid response it is not. */
+  Res read(byte[] payload, Optional<CallId> callId) {
     try {
       return response.parseFrom(payload);
     } catch (InvalidProtocolBufferException unreadable) {
