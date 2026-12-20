@@ -89,6 +89,7 @@ export class Serve {
   #current: Declared;
   readonly #responderLabels: [string, string][] = [];
   #ready: { signal: ReadySignal } | undefined;
+  #log: Log | undefined;
 
   constructor(deps: ServeDeps, handlers: Handlers) {
     this.#deps = deps;
@@ -134,6 +135,16 @@ export class Serve {
   /** One label the registration declared last carries, such as its `zone`. */
   label(name: string, value: string): this {
     this.#last().draft.labels = [...this.#last().draft.labels, [name, value]];
+    return this;
+  }
+
+  /**
+   * Where the responder writes what it has to say about itself, at every level. Without one it keeps warnings and
+   * errors on the console and drops the rest, so that a library nobody asked for words from stays quiet — which
+   * also means that what it says about a session it lost, and about reconnecting, is said to nobody.
+   */
+  logTo(log: Log): this {
+    this.#log = log;
     return this;
   }
 
@@ -194,7 +205,7 @@ export class Serve {
       ready?.fail(must(error, instanceOf(ServeError)));
       throw error;
     }
-    const deps = this.#deps;
+    const deps = this.#log === undefined ? this.#deps : { ...this.#deps, log: this.#log };
     const stopping = new Shutdown(shutdown, registrations.longestDrainTimeoutMs(), deps.time);
     const responder = new Responder(
       {

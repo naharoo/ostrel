@@ -351,6 +351,29 @@ describe('the opening of the session', () => {
   });
 });
 
+describe('where a responder writes what it has to say', () => {
+  it('writes every level to the log the program named, and nothing to the one it would have used', async () => {
+    const named = recordingLog();
+    const first = new FakeSession();
+    const second = new FakeSession();
+    const { serve, manual, log } = rig(() => scripted([first, second]));
+    const stop = new AbortController();
+    const running = serve().logTo(named).runUntil(stop.signal);
+    await sessionOf(first);
+
+    first.end({ kind: 'rpc', code: 'UNAVAILABLE', message: 'restarting' });
+    await bounded('the backoff', manual.untilDue(waits.reconnectBackoff, [100]));
+
+    expect(named.entries).toContainEqual({
+      level: 'info',
+      message: 'the responder reconnects: the node ended the session UNAVAILABLE: restarting',
+    });
+    expect(log.entries).toEqual([]);
+    stop.abort();
+    await running.catch(() => undefined);
+  });
+});
+
 describe('a responder that lost its session', () => {
   it('opens the next one after the backoff, which starts again once the registration was held', async () => {
     const first = new FakeSession();
