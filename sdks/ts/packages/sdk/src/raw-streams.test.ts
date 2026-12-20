@@ -115,7 +115,7 @@ describe('a request-stream opened as raw bytes', () => {
 
   it('is refused for an op that is none, before anything is sent', async () => {
     const w = await streamsWorld();
-    expect(() => w.streams.requestStream({ op: 'nope' })).toThrow(RawArgumentError);
+    await expect(w.streams.requestStream({ op: 'nope' })).rejects.toBeInstanceOf(RawArgumentError);
     expect(w.peer.streamsReceived).toBe(0);
   });
 });
