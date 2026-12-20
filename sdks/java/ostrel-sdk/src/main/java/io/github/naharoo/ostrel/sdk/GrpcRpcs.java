@@ -163,7 +163,8 @@ final class GrpcRpcs implements Rpcs, AutoCloseable {
   }
 
   /** Opens the {@code Session} of a responder with its {@code Hello}. */
-  Asking<SessionStream> session(SessionClientFrame hello, AccessToken token) {
+  @Override
+  public Asking<SessionStream> session(SessionClientFrame hello, AccessToken token) {
     ConnectionPool.Lease lease = pool.shared();
     return stream(
         GatewayGrpc.getSessionMethod(),

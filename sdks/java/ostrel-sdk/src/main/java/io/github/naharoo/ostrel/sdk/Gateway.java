@@ -5,6 +5,7 @@ import io.github.naharoo.ostrel.sdk.wire.CallHeader;
 import io.github.naharoo.ostrel.sdk.wire.CallStatus;
 import io.github.naharoo.ostrel.sdk.wire.CancelRequest;
 import io.github.naharoo.ostrel.sdk.wire.GetCallRequest;
+import io.github.naharoo.ostrel.sdk.wire.SessionClientFrame;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +22,9 @@ final class Gateway {
    * not answer.
    */
   static final Wait RPC_ATTEMPT = Wait.named("sdk-rpc-attempt");
+
+  /** What the opening of a Session waits for the node's answer under. */
+  static final Wait SESSION_OPEN = Wait.named("sdk-session-open");
 
   private static final int READ_ASKINGS = 3;
 
@@ -126,6 +130,25 @@ final class Gateway {
     } catch (AttemptFailed failed) {
       throw failed.failed();
     }
+  }
+
+  /**
+   * Opens the {@code Session} of a responder with its {@code Hello}, waiting {@code bound} for the
+   * node to answer the rpc.
+   */
+  SessionLink session(SessionClientFrame hello, Duration bound) throws RpcFailed {
+    try {
+      token();
+      return askedWithin(
+          SESSION_OPEN, bound, token -> widen(rpcs.session(hello, token)), new Renewal());
+    } catch (AttemptFailed failed) {
+      throw failed.failed();
+    }
+  }
+
+  private static Asking<SessionLink> widen(Asking<? extends SessionLink> asking) {
+    return new Asking<>(
+        asking.answer().thenApply(link -> link), asking.connected(), asking.generation());
   }
 
   /** Opens an {@code Attach} stream on the call the header names. */

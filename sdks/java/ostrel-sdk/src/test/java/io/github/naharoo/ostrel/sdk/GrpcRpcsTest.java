@@ -45,6 +45,7 @@ class GrpcRpcsTest {
     final CompletableFuture<InvokeClientFrame> invoked = new CompletableFuture<>();
     final CompletableFuture<AttachClientFrame> attached = new CompletableFuture<>();
     final CompletableFuture<SessionClientFrame> sessionOpened = new CompletableFuture<>();
+    final CompletableFuture<Void> sessionHalfClosed = new CompletableFuture<>();
     final CompletableFuture<InvokeClientFrame> invokeFrameAfterHeader = new CompletableFuture<>();
     final CompletableFuture<Boolean> invokeHalfClosed = new CompletableFuture<>();
     volatile boolean answerInvoke = true;
@@ -165,6 +166,7 @@ class GrpcRpcsTest {
 
         @Override
         public void onCompleted() {
+          sessionHalfClosed.complete(null);
           answers.onCompleted();
         }
       };
@@ -311,6 +313,24 @@ class GrpcRpcsTest {
               ? f.getWelcome().getSessionId()
               : "");
       session.cancel();
+      rpcs.close();
+    }
+  }
+
+  @Test
+  void aSessionTheResponderHalfClosesIsHalfClosedForTheNodeAndTheNodeThenEndsItsSide()
+      throws Exception {
+    Scripted script = new Scripted();
+    try (FakeNode node = new FakeNode(script)) {
+      GrpcRpcs rpcs = rpcsTo(node);
+      SessionStream session =
+          within(rpcs.session(SessionHandshake.hello(Optional.empty()), TOKEN).answer());
+      within(script.sessionOpened);
+      within(session.next());
+      session.halfClose();
+      within(script.sessionHalfClosed);
+      StreamEvent<SessionServerFrame> ended = within(session.next());
+      assertInstanceOf(StreamEvent.End.class, ended);
       rpcs.close();
     }
   }

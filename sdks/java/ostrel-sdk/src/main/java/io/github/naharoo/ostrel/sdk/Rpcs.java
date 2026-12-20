@@ -5,6 +5,7 @@ import io.github.naharoo.ostrel.sdk.wire.CallHeader;
 import io.github.naharoo.ostrel.sdk.wire.CallStatus;
 import io.github.naharoo.ostrel.sdk.wire.CancelRequest;
 import io.github.naharoo.ostrel.sdk.wire.GetCallRequest;
+import io.github.naharoo.ostrel.sdk.wire.SessionClientFrame;
 import java.util.Optional;
 
 /** What a caller does on one gateway listener; the runtime binds each to a connection. */
@@ -20,6 +21,15 @@ interface Rpcs {
 
   /** Opens an {@code Attach} stream on the call the header names. */
   Asking<Conversation> attach(AttachHeader header, AccessToken token, Following following);
+
+  /**
+   * Opens the {@code Session} of a responder with its {@code Hello}.
+   *
+   * @param hello the first frame, which every Session starts with
+   * @param token what the responder authenticates with
+   * @return the stream, once the node answered the rpc
+   */
+  Asking<? extends SessionLink> session(SessionClientFrame hello, AccessToken token);
 
   /** Asks that the call the request selects stop. */
   Asking<CallStatus> cancel(CancelRequest request, AccessToken token);

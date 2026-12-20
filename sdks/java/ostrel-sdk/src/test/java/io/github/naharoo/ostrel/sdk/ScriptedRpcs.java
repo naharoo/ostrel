@@ -5,6 +5,7 @@ import io.github.naharoo.ostrel.sdk.wire.CallHeader;
 import io.github.naharoo.ostrel.sdk.wire.CallStatus;
 import io.github.naharoo.ostrel.sdk.wire.CancelRequest;
 import io.github.naharoo.ostrel.sdk.wire.GetCallRequest;
+import io.github.naharoo.ostrel.sdk.wire.SessionClientFrame;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -35,6 +36,11 @@ final class ScriptedRpcs implements Rpcs {
   private final List<Invoked> invokes = new ArrayList<>();
   private final List<Attached> attaches = new ArrayList<>();
   private final List<Streamed> streamings = new ArrayList<>();
+
+  record Sessioned(SessionClientFrame hello, AccessToken token) {}
+
+  private final List<Sessioned> sessions = new ArrayList<>();
+  private final Deque<Asking<? extends SessionLink>> sessionAnswers = new ArrayDeque<>();
   private final List<CancelRequest> cancels = new ArrayList<>();
   private final List<GetCallRequest> statusReads = new ArrayList<>();
   private final List<Optional<Generation>> abandoned = new ArrayList<>();
@@ -81,6 +87,19 @@ final class ScriptedRpcs implements Rpcs {
   synchronized ScriptedRpcs willAttach(Asking<Conversation> asking) {
     attachAnswers.add(asking);
     return this;
+  }
+
+  synchronized ScriptedRpcs willSession(Asking<? extends SessionLink> asking) {
+    sessionAnswers.add(asking);
+    return this;
+  }
+
+  synchronized List<Sessioned> sessions() {
+    return List.copyOf(sessions);
+  }
+
+  synchronized void awaitSessions(int count) {
+    awaitSize(() -> sessions.size(), count, "sessions");
   }
 
   synchronized ScriptedRpcs willCancel(Asking<CallStatus> asking) {
@@ -180,6 +199,14 @@ final class ScriptedRpcs implements Rpcs {
     attaches.add(new Attached(header, token, following));
     notifyAll();
     return next(attachAnswers, "attach");
+  }
+
+  @Override
+  public synchronized Asking<? extends SessionLink> session(
+      SessionClientFrame hello, AccessToken token) {
+    sessions.add(new Sessioned(hello, token));
+    notifyAll();
+    return next(sessionAnswers, "session");
   }
 
   @Override
