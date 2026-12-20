@@ -157,6 +157,67 @@ class HandlerEntryRunTest {
   }
 
   @Test
+  void aRawStreamingHandlerWorksOnTheBytesOfTheItemsAndAnswersTheBytes() {
+    List<ByteString> sent = new ArrayList<>();
+    for (Op.Pattern pattern :
+        List.of(Op.Pattern.REQUEST_STREAM, Op.Pattern.STREAM_REQUEST, Op.Pattern.CHANNEL)) {
+      HandlerEntry entry =
+          HandlerEntry.rawStreaming(
+              "a.v1.S/M",
+              pattern,
+              (ctx, request, incoming, outgoing) -> {
+                outgoing.send(ByteString.copyFromUtf8("out"));
+                return (request.toStringUtf8() + incoming.next().orElseThrow().toStringUtf8())
+                    .getBytes(StandardCharsets.UTF_8);
+              });
+      assertEquals(OpId.parse("a.v1.S/M"), entry.op());
+      assertEquals(pattern, entry.pattern());
+      assertEquals(
+          new Handled.Response(ByteString.copyFromUtf8("rq-item")),
+          entry.run(
+              CTX,
+              ByteString.copyFromUtf8("rq"),
+              new Source(ByteString.copyFromUtf8("-item")),
+              sent::add));
+    }
+    assertEquals(3, sent.size());
+  }
+
+  @Test
+  void aRawStreamingHandlerThatThrowsTheCancelledErrorEndsAsStopped() {
+    HandlerEntry entry =
+        HandlerEntry.rawStreaming(
+            "a.v1.S/M",
+            Op.Pattern.CHANNEL,
+            (ctx, request, incoming, outgoing) -> {
+              throw HandlerException.cancelled();
+            });
+    assertEquals(new Handled.Stopped(), entry.run(CTX, ByteString.EMPTY, new Source(), item -> {}));
+  }
+
+  @Test
+  void aRawStreamingHandlerIsRefusedForAPatternThatIsNotStreamingAndForAnUnreadableId() {
+    HandlersException unary =
+        assertThrows(
+            HandlersException.class,
+            () ->
+                HandlerEntry.rawStreaming(
+                    "a.v1.S/M",
+                    Op.Pattern.UNARY,
+                    (ctx, request, incoming, outgoing) -> request.toByteArray()));
+    assertEquals(HandlersException.Kind.WRONG_PATTERN, unary.kind());
+    HandlersException unreadable =
+        assertThrows(
+            HandlersException.class,
+            () ->
+                HandlerEntry.rawStreaming(
+                    "no id",
+                    Op.Pattern.CHANNEL,
+                    (ctx, request, incoming, outgoing) -> request.toByteArray()));
+    assertEquals(HandlersException.Kind.OP_UNREADABLE, unreadable.kind());
+  }
+
+  @Test
   void aRequestStreamHandlerSendsItsItemsThroughTheSinkAndAnswersAnEmptyResponse() {
     List<ByteString> sent = new ArrayList<>();
     HandlerEntry entry =

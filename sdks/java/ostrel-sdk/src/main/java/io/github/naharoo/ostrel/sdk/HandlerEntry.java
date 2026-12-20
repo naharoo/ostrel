@@ -94,6 +94,13 @@ public final class HandlerEntry {
     byte[] handle(Ctx ctx, byte[] request) throws HandlerException;
   }
 
+  /** A handler of a streaming op that works on the bytes of the messages themselves. */
+  @FunctionalInterface
+  interface RawStreaming {
+    byte[] handle(Ctx ctx, ByteString request, ItemSource incoming, ItemSink outgoing)
+        throws HandlerException;
+  }
+
   /** Runs one invocation of the op with what the runtime has of it. */
   @FunctionalInterface
   interface Runner {
@@ -269,6 +276,15 @@ public final class HandlerEntry {
             answering(() ->
                 new Handled.Response(
                     ByteString.copyFrom(handler.handle(ctx, request.toByteArray())))));
+  }
+
+  /**
+   * The handler of a streaming op that works on the bytes of the messages, which a conformance
+   * driver serves with and no generated stub does.
+   */
+  @SuppressWarnings("DoNotCallSuggester")
+  static HandlerEntry rawStreaming(String id, Op.Pattern pattern, RawStreaming handler) {
+    throw new UnsupportedOperationException("not built yet");
   }
 
   OpId op() {
