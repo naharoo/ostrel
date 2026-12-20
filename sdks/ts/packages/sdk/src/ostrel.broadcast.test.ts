@@ -534,3 +534,73 @@ describe('a broadcast that is followed to its decision', () => {
     await bounded('the detach', detached);
   });
 });
+
+describe('a broadcast that is attached to', () => {
+  async function attaching(options?: CallOptions) {
+    const w = await streamWorld();
+    const attaching = w.ostrel.attachBranches(announceOp, CALL_ID, options);
+    const attach = await bounded('the attach', w.peer.nextStream());
+    return { w, attaching, attach };
+  }
+
+  it('lists the broadcast capability and names the op it expects, then joins the running call and collects the branches it carries', async () => {
+    const { attaching: pending, attach } = await attaching({ timeoutMs: 3_000 });
+    expect(attach.headers[':path']).toBe('/ostrel.gateway.v1.Gateway/Attach');
+    expect(attach.headers['ostrel-capabilities']).toBe(BROADCAST_CAPABILITIES);
+    const header = decodeOf(AttachClientFrameSchema, await attach.nextRequest()).frame;
+    expect(header).toMatchObject({ case: 'header', value: { callId: CALL_ID, expectedOp: ANNOUNCE } });
+    attach.open();
+    attach.write(accepted());
+
+    const attached = await bounded('the attach answer', pending);
+
+    if (!attached.running) {
+      throw new Error('the broadcast was running');
+    }
+    expect(attached.branches.callId).toBe(CALL_ID);
+    attach.write(branchFrame('east', responseBytes('e')));
+    attach.write(
+      decisionFrame(OutcomeCode.OK, responseBytes('chosen'), [
+        { group: 'east', payload: responseBytes('e') },
+      ]),
+    );
+    const collected = await bounded('the collect', attached.branches.collect());
+    expect(collected.decided).toBe(true);
+    expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
+  });
+
+  it('answers how the call ended, as a collected outcome with no branch, where it had ended already', async () => {
+    const { attaching: pending, attach } = await attaching();
+    attach.open();
+    attach.write(decisionFrame(OutcomeCode.OK, responseBytes('chosen'), []));
+
+    const attached = await bounded('the attach answer', pending);
+
+    expect(attached).toMatchObject({
+      running: false,
+      collected: { callId: CALL_ID, decided: true, branches: [], outcome: { ok: true } },
+    });
+  });
+
+  it('rejects with the failure of the attach where the gateway refuses it', async () => {
+    const { attaching: pending, attach } = await attaching();
+    attach.trailersOnly(5, 'no such call');
+    await expect(bounded('the attach answer', pending)).rejects.toMatchObject({
+      name: 'OstrelCallError',
+      failure: { code: 'UNAVAILABLE', executed: 'unknown' },
+    });
+  });
+
+  it.each([
+    ['an id that is no call id', 'nope', undefined],
+    ['a timeout that is nothing', CALL_ID, { timeoutMs: 0 }],
+  ])('is refused for %s, as rejected and not run', async (_what, callId, options) => {
+    const w = await streamWorld();
+    await expect(w.ostrel.attachBranches(announceOp, callId, options)).rejects.toMatchObject({
+      name: 'OstrelCallError',
+      failure: { code: 'REJECTED', rejectReason: 'INVALID_ARGUMENT', executed: 'no' },
+    });
+    expect(w.peer.streamsReceived).toBe(0);
+  });
+});
+
