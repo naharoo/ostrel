@@ -417,6 +417,20 @@ class PropagationTest {
   }
 
   @Test
+  void aBaggageKeyIsSentAsItIsAndOneThatIsNotATokenIsNotSent() {
+    Context context =
+        withBaggage(
+            withBaggage(withBaggage(Context.root(), "my.key-1", "v", ""), "bad key", "v", ""),
+            "é",
+            "v",
+            "");
+
+    String sent = within(context, () -> noTracer.begin(OP).trace()).orElseThrow().getBaggage();
+
+    assertEquals("my.key-1=v", sent);
+  }
+
+  @Test
   void theMetadataOfAMemberIsItsPropertiesOnTheWire() {
     Context context = withBaggage(Context.root(), "user", "ana", "prop=1;other");
 
@@ -663,6 +677,33 @@ class PropagationTest {
     assertEquals(
         first32.toString(),
         within(handling, () -> noTracer.begin(OP).trace()).orElseThrow().getTracestate());
+  }
+
+  /**
+   * The declared divergence from the Rust SDK: once the application edits the received trace state
+   * through the OpenTelemetry API, what is sent is OpenTelemetry's own header of it, which has lost
+   * the duplicate key that the unedited state carries on.
+   */
+  @Test
+  void
+      aReceivedTraceStateTheApplicationAddedToIsSentAsOpenTelemetryHoldsItWithItsDuplicateKeyGone() {
+    Context handling =
+        noTracer.handling(OP, Frames.CALL, HandlerTrace.of(invocationOf("vendor=1,a=1,a=2", "")));
+    SpanContext current = Span.fromContext(handling).getSpanContext();
+    SpanContext edited =
+        SpanContext.create(
+            current.getTraceId(),
+            current.getSpanId(),
+            current.getTraceFlags(),
+            current.getTraceState().toBuilder().put("z", "9").build());
+
+    String sent =
+        within(handling.with(Span.wrap(edited)), () -> noTracer.begin(OP).trace())
+            .orElseThrow()
+            .getTracestate();
+
+    assertTrue(sent.contains("z=9") && sent.contains("vendor=1") && sent.contains("a=2"), sent);
+    assertFalse(sent.contains("a=1"), sent);
   }
 
   @Test

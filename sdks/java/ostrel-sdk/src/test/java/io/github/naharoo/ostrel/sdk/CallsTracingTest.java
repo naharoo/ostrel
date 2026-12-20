@@ -399,48 +399,74 @@ class CallsTracingTest {
   }
 
   @Test
-  void theSpanOfACallIsOpenWhileItRunsAndEndsWhenItsResultIsRead() {
+  void theSpanOfACallThatIsWaitedOnEndsWhenItsResultIsRead() {
     Recorded recorded = new Recorded();
-    recorded.rpcs.willInvoke(
-        over(ScriptedConversation.open().push(Frames.accepted(), Frames.ok("x")), 1));
-    Started.Running running =
-        assertInstanceOf(
-            Started.Running.class,
-            Background.await(
-                within(
-                    in(TRACE, PARENT), () -> recorded.calls.start(unkeyed(), Following.RESULT))));
-    assertEquals(List.of(), recorded.finished());
+    ScriptedConversation stream = ScriptedConversation.open().push(Frames.accepted());
+    recorded.rpcs.willInvoke(over(stream, 1));
+    CompletableFuture<Completion> calling =
+        within(in(TRACE, PARENT), () -> recorded.calls.call(unkeyed(), report -> {}));
+    stream.awaitReaderWaiting();
 
-    Background.await(Background.run(() -> running.running().result(report -> {})));
+    assertEquals(List.of(), recorded.finished(), "the node accepted the call and has not answered");
+    stream.push(Frames.ok("x"));
+    Background.await(calling);
 
     assertEquals(1, recorded.finished().size());
     SpanData data = recorded.finished().get(0);
     assertEquals(StatusCode.UNSET, data.getStatus().getStatusCode());
+    assertEquals(
+        Frames.CALL,
+        data.getAttributes()
+            .get(io.opentelemetry.api.common.AttributeKey.stringKey("ostrel.call_id")));
     assertEquals(
         traceparentOf(TRACE, data.getSpanId()),
         recorded.rpcs.invokes().get(0).header().getTrace().getTraceparent());
   }
 
   @Test
-  void theSpanOfACallRecordsTheCallTheNodeAcceptedAndEndsWhenTheCallIsLeft() {
+  void theSpanOfACallThatFailsWhenWaitedOnEndsAsAnErrorWhenItsResultIsRead() {
     Recorded recorded = new Recorded();
-    recorded.rpcs.willInvoke(over(ScriptedConversation.open().push(Frames.accepted()), 1));
-    Started.Running running =
-        assertInstanceOf(
-            Started.Running.class,
-            Background.await(
-                Background.run(() -> recorded.calls.start(unkeyed(), Following.RESULT))));
+    recorded.rpcs.willInvoke(
+        over(
+            ScriptedConversation.open()
+                .push(
+                    Frames.accepted(),
+                    Frames.failed(
+                        io.github.naharoo.ostrel.sdk.wire.OutcomeCode.UNAVAILABLE,
+                        io.github.naharoo.ostrel.sdk.wire.Executed.UNKNOWN)),
+            1));
 
-    running.running().detach();
+    Background.await(Background.run(() -> recorded.calls.call(unkeyed(), report -> {})));
 
     assertEquals(1, recorded.finished().size());
+    assertEquals(StatusCode.ERROR, recorded.finished().get(0).getStatus().getStatusCode());
+  }
+
+  @Test
+  void theSpanOfACallThatIsStartedEndsOnceTheNodeAcceptedItAndNamesTheCall() {
+    Recorded recorded = new Recorded();
+    recorded.rpcs.willInvoke(over(ScriptedConversation.open().push(Frames.accepted()), 1));
+
+    Background.await(
+        within(in(TRACE, PARENT), () -> recorded.calls.start(unkeyed(), Following.RESULT)));
+
+    assertEquals(1, recorded.finished().size());
+    SpanData data = recorded.finished().get(0);
+    assertEquals(StatusCode.UNSET, data.getStatus().getStatusCode());
     assertEquals(
         Frames.CALL,
-        recorded
-            .finished()
-            .get(0)
-            .getAttributes()
+        data.getAttributes()
             .get(io.opentelemetry.api.common.AttributeKey.stringKey("ostrel.call_id")));
+  }
+
+  @Test
+  void theSpanOfABroadcastThatIsStartedEndsOnceTheNodeAcceptedIt() {
+    Recorded recorded = new Recorded();
+    recorded.rpcs.willInvoke(over(ScriptedConversation.open().push(Frames.accepted()), 1));
+
+    Background.await(Background.run(() -> recorded.calls.start(unkeyed(), Following.BRANCHES)));
+
+    assertEquals(1, recorded.finished().size());
   }
 
   @Test
