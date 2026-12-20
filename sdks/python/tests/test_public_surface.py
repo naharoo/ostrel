@@ -81,7 +81,7 @@ def contract() -> ostrel.Handlers:
     )
 
 
-def test_every_name_of_the_package_is_there_and_the_list_is_in_order() -> None:
+def test_every_name_of_the_package_is_there_and_none_is_listed_twice() -> None:
     assert [name for name in ostrel.__all__ if not hasattr(ostrel, name)] == []
     assert len(set(ostrel.__all__)) == len(ostrel.__all__)
 
@@ -157,3 +157,15 @@ def test_the_kinds_of_cancellation_a_handler_tells_apart_are_the_ones_the_union_
 
     assert kinds == set(get_args(ostrel.Cancelled))
     assert responder.Cancelled is ostrel.Cancelled
+
+
+@async_test
+async def test_a_responder_served_with_no_group_is_refused_before_it_reaches_a_node() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+
+        with pytest.raises(ostrel.ServeError) as heard:
+            await bounded("the refusal", wired.ostrel().serve(contract()).capacity(2).run())
+
+        assert heard.value.fault is ostrel.ServeFault.REGISTRATION
+        assert peer.connections_made() == 0
