@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * end is put on, which wakes the responder.
  */
 final class Attempts {
+  static final Wait HANDLER_DEADLINE = Wait.named("sdk-handler-deadline");
   static final Duration RESEND_FLOOR = Duration.ofMillis(100);
 
   private static final System.Logger LOG = System.getLogger(Attempts.class.getName());
@@ -289,5 +290,15 @@ final class Attempts {
     if (attempt != null) {
       attempt.forget();
     }
+  }
+
+  /**
+   * Tells the handler of an attempt why it is being stopped. The first reason is the one it keeps,
+   * but a cancel the node asked for is remembered whichever came first, and releases a cancellation
+   * the handler already returned and the attempt held.
+   */
+  @SuppressWarnings("DoNotCallSuggester")
+  void stop(AttemptKey key, Cancelled why) {
+    throw new UnsupportedOperationException("not built yet");
   }
 }
