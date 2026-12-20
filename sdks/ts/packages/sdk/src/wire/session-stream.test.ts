@@ -242,6 +242,22 @@ describe('the frames of a session that ends in one write', () => {
     });
   });
 
+  it('are read in order, and before the end, by a reader that comes once the stream has ended', async () => {
+    const wire = new FakeWire();
+    const session = new SessionStream(wire, 1024);
+    wire.deliver(written(welcome));
+    wire.deliver(written(drained));
+    wire.close(closure({ grpcStatus: 14, grpcMessage: 'gone' }));
+    await bounded('the end of the stream', session.endedBy());
+    expect(await bounded('the first frame', session.next())).toEqual(welcome);
+    expect(await bounded('the second frame', session.next())).toEqual(drained);
+    expect(((await bounded('the end', settled(session.next()))) as SessionEnd).broken).toEqual({
+      kind: 'rpc',
+      code: 'UNAVAILABLE',
+      message: 'gone',
+    });
+  });
+
   it('are read in a message that arrives in pieces', async () => {
     const wire = new FakeWire();
     const session = new SessionStream(wire, 1024);
