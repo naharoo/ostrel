@@ -61,8 +61,10 @@ may never step.
 **What would fix it is in the SDK, not the driver:** `Time.sleep_until` returning the source's
 awaitable eagerly — a plain `def` returning `Awaitable[None]`, which is exactly what the
 `TimeSource` protocol already declares at `timing.py:77`. `Time` adds a layer of laziness the
-protocol does not require. **Assembly has not made that change**: it alters when a timer becomes
-asleep and is therefore cross-port semantics, which is 9d's to rule on.
+protocol does not require. **Assembly had not made that change when this was written**: it alters
+when a timer becomes asleep and is therefore cross-port semantics, which is 9d's to rule on. It has
+since been made, at `20c0e9b05` on `wp/m9`: `Time.sleep` and `Time.sleep_until` are plain `def`s, all
+125 scenarios play with none touched, and `ready-python` passes at 1663 tests.
 
 **What remains unestablished, stated as such.** That this mechanism is what makes `began: 2` fail
 15 of 15 on Python is a **strong inference from the code and the numbers above, not a measurement**:
