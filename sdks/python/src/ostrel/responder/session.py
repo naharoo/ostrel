@@ -26,13 +26,13 @@ from ostrel.responder.ended import (
     Stalled,
 )
 from ostrel.responder.link import Link
-from ostrel.responder.stream import OutboundItem
 from ostrel.responder.registrations import ChargeError, ChargeFault
 from ostrel.responder.reported import Failed
 from ostrel.responder.serve_error import ServeError
+from ostrel.responder.stream import OutboundItem
 from ostrel.responder.violation import SessionViolation, SessionViolationKind
-from ostrel.token import TokenError
 from ostrel.timing import Elapsed, Moment
+from ostrel.token import TokenError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -70,8 +70,8 @@ async def _never() -> None:
 class Shutdown:
     """A requested shutdown of the responder, which completes once."""
 
-    def __init__(self, signal: Awaitable[None], drain_timeout: float, time: Time) -> None:
-        self._signal: asyncio.Future[None] | None = asyncio.ensure_future(signal)
+    def __init__(self, signal: asyncio.Future[None], drain_timeout: float, time: Time) -> None:
+        self._signal: asyncio.Future[None] | None = signal
         self.requested_at: Moment | None = None
         """When the shutdown was requested, which each registration's drain timeout counts from."""
         self._drain_timeout = drain_timeout
@@ -228,7 +228,7 @@ class Responder:
         self._registered_in_last_session = False
         link = Link(stream)
         try:
-            await self._carry(link, stream, resuming, shutdown)
+            await self._carry(link, stream, resuming=resuming, shutdown=shutdown)
         except EndSession as ended:
             result = ended.ended
         self.attempts.abort_streams()
@@ -261,7 +261,7 @@ class Responder:
                 try:
                     if await stream.read() is None:
                         return
-                except Exception:  # noqa: BLE001
+                except Exception:
                     return
 
         try:
@@ -270,17 +270,17 @@ class Responder:
             stream.cancel()
 
     async def _carry(
-        self, link: Link, stream: CallStream, resuming: bool, shutdown: Shutdown
+        self, link: Link, stream: CallStream, *, resuming: bool, shutdown: Shutdown
     ) -> None:
         try:
             welcomed = frames.first_welcome(await next_frame(stream))
         except SessionViolation as violation:
             raise violated(violation) from None
-        self._begin(welcomed, resuming, link)
+        self._begin(welcomed, link, resuming=resuming)
         live = _Live(link, welcomed, self.gateway.time.now())
         await self._exchange(live, stream, shutdown, resuming=resuming)
 
-    def _begin(self, welcomed: frames.Welcome, resuming: bool, link: Link) -> None:
+    def _begin(self, welcomed: frames.Welcome, link: Link, *, resuming: bool) -> None:
         """What a welcomed Session starts with: the node's view of the attempts, no credits, and a
         registration for each one the node does not re-bind."""
         if welcomed.deprecated:
@@ -393,7 +393,8 @@ class Responder:
         if live.draining is not None or shutdown.requested_at is None:
             return
         live.link.send(frames.drain())
-        live.draining = _Draining(self.registrations.drain_deadlines(shutdown.requested_at), [])
+        deadlines = self.registrations.drain_deadlines(shutdown.requested_at)
+        live.draining = _Draining([(index, Moment(due)) for index, due in deadlines], [])
 
     def _drain_expired(self, live: _Live) -> Ended | None:
         """The registrations whose drain timeout came have their handlers stopped. The Session
@@ -436,11 +437,13 @@ class Responder:
         for attempt, reported in self.attempts.due_results():
             live.link.send(frames.result(attempt, reported))
         if live.draining is None:
-            for reg_id, credits in self.registrations.grants(self.attempts.in_flight()):
-                live.link.send(frames.grant(reg_id, credits))
+            for reg_id, free in self.registrations.grants(self.attempts.in_flight()):
+                live.link.send(frames.grant(reg_id, free))
         for attempt, progress in self.attempts.due_progress(self.gateway.time.now()):
             if live.takes_progress():
-                live.link.send(frames.progress_heartbeat(attempt, progress))
+                live.link.send(
+                    frames.progress_heartbeat(attempt, progress.percent, progress.message)
+                )
 
     def _finish(self, live: _Live, *, written: bool, failure: Ended | None = None) -> Ended:
         """The end of a drain: every registration is given up and the Session closed, unless
@@ -490,7 +493,11 @@ class Responder:
             self._acked(served)
         elif isinstance(served, frames.ResultAck):
             self._result_acknowledged(served)
-        elif isinstance(served, frames.Cancel):
+        else:
+            self._handle_traffic(served, live)
+
+    def _handle_traffic(self, served: frames.Served, live: _Live) -> None:
+        if isinstance(served, frames.Cancel):
             self.attempts.stop(served.attempt, Requested(served.reason))
         elif isinstance(served, frames.ReAuthed):
             _LOG.debug("the node renewed the session's authentication")
@@ -499,7 +506,7 @@ class Responder:
         elif isinstance(served, frames.StreamItem):
             self.attempts.stream_item(served.attempt, served.seq, served.payload)
         elif isinstance(served, frames.StreamCredits):
-            self.attempts.stream_credits(served.attempt, served.items, served.bytes)
+            self.attempts.stream_credits(served.attempt, served.items, served.size)
         elif isinstance(served, frames.StreamHalfClose):
             self.attempts.stream_half_close(served.attempt, served.seq)
         elif isinstance(served, frames.StreamEnd):

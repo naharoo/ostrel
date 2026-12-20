@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import asyncio
 
-from ostrel.responder.stop import Stop
-
 from ostrel.responder.cancelled import DeadlinePassed, Gone, Requested
+from ostrel.responder.stop import Stop
 from support.aio import async_test, bounded
 
 

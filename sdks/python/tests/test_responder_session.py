@@ -3,8 +3,6 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-import pytest
-
 from ostrel import waits
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.outcome import OutcomeCode
@@ -85,7 +83,8 @@ async def test_a_registered_session_grants_credits_up_to_its_capacity() -> None:
 async def test_the_responder_heartbeats_every_interval_and_lists_the_attempts_in_flight() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
-        started, seen = asyncio.Event(), []
+        started = asyncio.Event()
+        seen: list[Cancelled] = []
         running, node = await registered(
             wired, responder(wired, serving(await holding(started, seen)))
         )
@@ -159,7 +158,8 @@ async def test_an_invocation_of_an_op_the_responder_serves_no_handler_for_is_fai
 async def test_a_cancel_the_node_asks_for_reaches_the_handler_with_its_reason() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
-        started, seen = asyncio.Event(), []
+        started = asyncio.Event()
+        seen: list[Cancelled] = []
         running, node = await registered(
             wired, responder(wired, serving(await holding(started, seen)))
         )
@@ -170,7 +170,7 @@ async def test_a_cancel_the_node_asks_for_reaches_the_handler_with_its_reason() 
         result = await node.next_of("result")
 
         assert seen == [Requested("the customer gave up")]
-        assert result.result.WhichOneof("outcome") == "cancelled"
+        assert result.result.WhichOneof("result") == "cancelled"
         await running.abandon()
 
 
@@ -178,7 +178,8 @@ async def test_a_cancel_the_node_asks_for_reaches_the_handler_with_its_reason() 
 async def test_a_cancel_the_heartbeat_answer_asks_for_reaches_the_handler_with_its_reason() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
-        started, seen = asyncio.Event(), []
+        started = asyncio.Event()
+        seen: list[Cancelled] = []
         running, node = await registered(
             wired, responder(wired, serving(await holding(started, seen)))
         )
@@ -195,12 +196,11 @@ async def test_a_cancel_the_heartbeat_answer_asks_for_reaches_the_handler_with_i
 
 
 @async_test
-async def test_an_attempt_the_node_says_is_gone_reaches_the_handler_and_its_result_is_not_sent() -> (
-    None
-):
+async def test_an_attempt_the_node_says_is_gone_reaches_the_handler_and_is_not_answered() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
-        started, seen = asyncio.Event(), []
+        started = asyncio.Event()
+        seen: list[Cancelled] = []
         running, node = await registered(
             wired, responder(wired, serving(await holding(started, seen)))
         )
@@ -209,10 +209,12 @@ async def test_an_attempt_the_node_says_is_gone_reaches_the_handler_and_its_resu
 
         node.send(s.heartbeat_ack(attempts=[(s.attempt(), pb.AttemptState.GONE, "")]))
         await eventually("the handler to be told", lambda: seen == [Gone()])
+        freed = await node.next_of("grant")
         await wired.clock.until_asleep(waits.SESSION_HEARTBEAT)
         wired.clock.advance(10.0)
         beat = await node.next_of("heartbeat")
 
+        assert grant_of(freed) == (s.REG, 1)
         assert list(beat.heartbeat.in_flight) == []
         await running.abandon()
 
@@ -231,12 +233,14 @@ async def test_the_deadline_of_the_attempt_reaches_the_handler_when_it_passes() 
 
         handlers = serving(Handler.unary(CREATE, run_to_the_deadline))
         running, node = await registered(wired, responder(wired, handlers))
-        node.send(s.invocation())
+        node.send(s.invocation(time_left=20.0))
         await bounded("the handler", started.wait())
         await wired.clock.until_asleep(waits.HANDLER_DEADLINE)
 
-        wired.clock.advance(60.0)
-        result = await node.next_of("result")
+        wired.clock.advance(20.0)
+        result = await node.next()
+        while result.WhichOneof("frame") != "result":
+            result = await node.next()
 
         assert seen == [DeadlinePassed()]
         assert result.result.payload == b"late"
@@ -339,7 +343,8 @@ async def test_a_responder_that_shuts_down_waits_for_the_handlers_and_their_ackn
 async def test_a_responder_that_is_draining_grants_no_credit_for_the_attempts_it_finishes() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
-        started, seen = asyncio.Event(), []
+        started = asyncio.Event()
+        seen: list[Cancelled] = []
         running, node = await registered(
             wired, responder(wired, serving(await holding(started, seen)))
         )
@@ -364,7 +369,8 @@ async def test_the_handlers_still_running_when_the_drain_timeout_passes_are_repo
 ):
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
-        started, seen = asyncio.Event(), []
+        started = asyncio.Event()
+        seen: list[Cancelled] = []
         handlers = serving(await holding(started, seen))
         running, node = await registered(wired, responder(wired, handlers).drain_timeout(5.0))
         node.send(s.invocation())
@@ -465,7 +471,7 @@ async def test_the_session_is_re_authenticated_once_the_token_of_the_client_was_
         await node.next_of("heartbeat")
         reauth = await node.next_of("reauth")
 
-        assert reauth.reauth.access_token == "tok-2"
+        assert reauth == frames.reauth("tok-2")
         await running.abandon()
 
 
@@ -488,15 +494,21 @@ async def test_a_channel_is_served_item_by_item_and_its_result_follows_the_last_
         node.send(channel_invocation(b"first"))
         node.send(s.item(seq=2, payload=b"second"))
         node.send(s.half_close(seq=3))
-        written = [await node.next_of("item"), await node.next_of("item")]
-        credits = await node.next_of("stream_credits")
-        result = await node.next_of("result")
+        written: list[pb.SessionClientFrame] = []
+        granted: list[pb.SessionClientFrame] = []
+        result = await node.next()
+        while result.WhichOneof("frame") != "result":
+            (written if result.WhichOneof("frame") == "item" else granted).append(result)
+            result = await node.next()
 
         assert [(frame.item.seq, frame.item.payload) for frame in written] == [
             (1, b"FIRST"),
             (2, b"SECOND"),
         ]
-        assert (credits.stream_credits.items, credits.stream_credits.bytes) == (2, 11)
+        assert (
+            sum(frame.stream_credits.items for frame in granted),
+            sum(frame.stream_credits.bytes for frame in granted),
+        ) == (2, 11)
         assert result.result.payload == b""
         await running.abandon()
 

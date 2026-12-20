@@ -1,35 +1,39 @@
 from __future__ import annotations
 
 import asyncio
-import logging
+import inspect
+from pathlib import Path
 
 import pytest
 
 from ostrel import waits
 from ostrel.bounds import Bounds
-from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.gateway_rpcs import RpcFailed
-from ostrel.outcome import RpcCode
-from ostrel.responder import frames
-from ostrel.responder.registration import RegistrationFault
+from ostrel.outcome import ProtocolViolation, RpcCode, Violation
+from ostrel.responder.registration import RegistrationError, RegistrationFault
 from ostrel.responder.serve import (
     Serve,
-    drained_of_everything,
     session_open_bound,
     transient,
     with_responder_labels,
 )
 from ostrel.responder.serve_error import ServeError, ServeFault
-from ostrel.token import AssertionEmptyError, TokenError
+from ostrel.token import AssertionEmptyError, EndpointUnreachableError, TokenError
 from support import session_frames as s
-from support.aio import async_test, bounded
+from support.aio import async_test, bounded, eventually
 from support.handlers_kit import CANCEL, CREATE, QUOTE, handlers
 from support.peer import ScriptedPeer
-from support.serving import accepted, next_session, registered, responder, run, serving
+from support.serving import (
+    accepted,
+    grant_of,
+    next_session,
+    registered,
+    responder,
+    run,
+    serving,
+)
 from support.session_node import SessionNode
 from support.wired import Wired
-from pathlib import Path
-
 
 # ---- what a responder is checked for before it reaches the node
 
@@ -45,7 +49,7 @@ async def test_a_responder_without_a_group_is_refused_before_it_reaches_the_node
         assert isinstance(error, ServeError)
         assert error.fault is ServeFault.REGISTRATION
         assert error.cause is not None
-        assert peer.connections_made == 0
+        assert peer.connections_made() == 0
 
 
 @async_test
@@ -61,7 +65,7 @@ async def test_a_second_registration_of_one_contract_in_one_group_is_refused_bef
 
         assert isinstance(error, ServeError)
         assert error.fault is ServeFault.REGISTRATION
-        assert peer.connections_made == 0
+        assert peer.connections_made() == 0
 
 
 @async_test
@@ -74,8 +78,32 @@ async def test_the_ops_of_a_responder_are_checked_against_its_handlers_before_th
 
         assert isinstance(error, ServeError)
         assert error.fault is ServeFault.REGISTRATION
-        assert getattr(error.cause, "fault", None) is RegistrationFault.OP_NOT_HANDLED
-        assert peer.connections_made == 0
+        assert isinstance(error.cause, RegistrationError)
+        assert error.cause.fault is RegistrationFault.IN_REGISTRATION
+        assert error.cause.source is not None
+        assert error.cause.source.fault is RegistrationFault.OP_NOT_HANDLED
+        assert peer.connections_made() == 0
+
+
+@async_test
+async def test_the_shutdown_of_a_responder_refused_before_it_ran_is_given_up() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        release = asyncio.Event()
+
+        async def waiting() -> None:
+            await release.wait()
+
+        shutdown = waiting()
+        serve = Serve(wired.gateway, serving()).capacity(1)
+
+        with pytest.raises(ServeError):
+            await bounded("the refusal", serve.run_until(shutdown))
+
+        await eventually(
+            "the shutdown to be given up",
+            lambda: inspect.getcoroutinestate(shutdown) == inspect.CORO_CLOSED,
+        )
 
 
 # ---- the labels of a responder
@@ -255,7 +283,7 @@ async def test_a_responder_whose_session_broke_reconnects_after_the_backoff_and_
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
-        connection = first.stream._connection  # noqa: SLF001
+        connection = first.stream._connection
         first.end(RpcCode.UNAVAILABLE.value, "going away")
         await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
 
@@ -272,7 +300,7 @@ async def test_a_go_away_sends_the_responder_to_another_node_after_the_wait_it_n
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
-        connection = first.stream._connection  # noqa: SLF001
+        connection = first.stream._connection
 
         first.send(s.go_away(5.0))
         await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
@@ -290,7 +318,7 @@ async def test_a_node_that_is_silent_for_the_lease_is_left() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
-        connection = first.stream._connection  # noqa: SLF001
+        connection = first.stream._connection
         for _ in range(3):
             await wired.clock.until_asleep(waits.SESSION_HEARTBEAT)
             wired.clock.advance(10.0)
@@ -312,7 +340,7 @@ async def test_a_result_nobody_accepted_before_the_session_broke_is_sent_again_o
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
-        connection = first.stream._connection  # noqa: SLF001
+        connection = first.stream._connection
         first.send(s.invocation(payload=b"kept"))
         await first.next_of("result")
         first.end(RpcCode.UNAVAILABLE.value, "going away")
@@ -320,7 +348,6 @@ async def test_a_result_nobody_accepted_before_the_session_broke_is_sent_again_o
         wired.clock.advance(0.1)
         second = await next_session(connection)
         second.send(s.welcome())
-        await second.next_of("register")
         second.send(s.registered())
 
         result = await second.next_of("result")
@@ -336,7 +363,7 @@ async def test_an_attempt_a_welcome_says_ended_while_the_session_was_down_is_nev
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
-        connection = first.stream._connection  # noqa: SLF001
+        connection = first.stream._connection
         first.send(s.invocation())
         await first.next_of("result")
         first.end(RpcCode.UNAVAILABLE.value, "going away")
@@ -345,13 +372,11 @@ async def test_an_attempt_a_welcome_says_ended_while_the_session_was_down_is_nev
         second = await next_session(connection)
 
         second.send(s.welcome(gone=[s.attempt()]))
-        await second.next_of("register")
         second.send(s.registered())
-        await second.next_of("grant")
-        await wired.clock.until_asleep(waits.SESSION_HEARTBEAT)
-        wired.clock.advance(10.0)
+        granted = await second.next_of("grant")
         beat = await second.next_of("heartbeat")
 
+        assert grant_of(granted) == (s.REG, 2)
         assert list(beat.heartbeat.in_flight) == []
         await running.abandon()
 
@@ -392,7 +417,7 @@ async def test_a_session_the_node_ended_unauthenticated_is_reopened_with_a_renew
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
-        connection = first.stream._connection  # noqa: SLF001
+        connection = first.stream._connection
 
         first.end(RpcCode.UNAUTHENTICATED.value, "expired")
         await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
@@ -405,17 +430,18 @@ async def test_a_session_the_node_ended_unauthenticated_is_reopened_with_a_renew
 
 
 @async_test
-async def test_a_session_the_node_ended_unauthenticated_again_after_the_renewal_ends_the_responder() -> (
-    None
-):
+async def test_an_unauthenticated_end_again_after_the_renewal_ends_the_responder() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
-        connection = first.stream._connection  # noqa: SLF001
+        connection = first.stream._connection
         first.end(RpcCode.UNAUTHENTICATED.value, "expired")
         await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
         wired.clock.advance(0.1)
         second = await next_session(connection)
+        second.send(s.welcome())
+        second.send(s.registered())
+        await second.next_of("grant")
 
         second.end(RpcCode.UNAUTHENTICATED.value, "still expired")
 
@@ -429,14 +455,20 @@ async def test_a_session_that_stayed_open_on_the_renewed_token_is_renewed_again(
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
         running, first = await registered(wired)
-        connection = first.stream._connection  # noqa: SLF001
+        connection = first.stream._connection
         first.end(RpcCode.UNAUTHENTICATED.value, "expired")
         await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
         wired.clock.advance(0.1)
         second = await next_session(connection)
         second.send(s.welcome())
-        await second.next_of("register")
-        wired.clock.advance(60.0)
+        second.send(s.registered())
+        await second.next_of("grant")
+        await second.next_of("heartbeat")
+        for _ in range(6):
+            await wired.clock.until_asleep(waits.SESSION_HEARTBEAT)
+            wired.clock.advance(10.0)
+            await second.next_of("heartbeat")
+            second.send(s.heartbeat_ack())
 
         second.end(RpcCode.UNAUTHENTICATED.value, "expired again")
         await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
@@ -489,13 +521,19 @@ def test_only_what_a_later_attempt_may_pass_is_worth_opening_a_session_for_again
     transient(RpcFailed(no_node_answered=True))
     transient(RpcFailed(unwritten="never written"))
     transient(RpcFailed(refusal=(RpcCode.UNAVAILABLE, "busy")))
-    transient(RpcFailed(token_error=TokenError("later")))
+    transient(RpcFailed(token_error=EndpointUnreachableError("later")))
     with pytest.raises(ServeError) as refused:
         transient(RpcFailed(refusal=(RpcCode.PERMISSION_DENIED, "no")))
     assert (refused.value.fault, refused.value.code) == (
         ServeFault.REFUSED,
         RpcCode.PERMISSION_DENIED,
     )
+
+
+def test_a_token_error_that_nothing_says_may_pass_is_not_worth_trying_again() -> None:
+    with pytest.raises(ServeError) as refused:
+        transient(RpcFailed(token_error=TokenError("later")))
+    assert refused.value.fault is ServeFault.NO_TOKEN
 
 
 def test_a_token_that_can_never_be_had_ends_the_responder() -> None:
@@ -506,9 +544,8 @@ def test_a_token_that_can_never_be_had_ends_the_responder() -> None:
 
 
 def test_a_gateway_that_breaks_the_call_protocol_opening_a_session_is_an_internal_refusal() -> None:
-    from ostrel.outcome import ProtocolViolation  # noqa: PLC0415
-
-    violation = ProtocolViolation("no frame")
+    violation = ProtocolViolation(Violation.FINAL_WITHOUT_OUTCOME)
     with pytest.raises(ServeError) as refused:
         transient(RpcFailed(violation=violation))
     assert (refused.value.fault, refused.value.code) == (ServeFault.REFUSED, RpcCode.INTERNAL)
+    assert str(refused.value) == f"the node refused the session Internal: {violation}"

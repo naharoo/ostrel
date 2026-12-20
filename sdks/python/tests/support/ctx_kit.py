@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from ostrel.responder.ctx import Ctx, ProgressSlot
-from ostrel.responder.stop import Stop
-
 from ostrel.responder.details import CallDetails, ForwardedToken, Identity
 from ostrel.responder.ids import AttemptRef
 from ostrel.responder.signal import Signal
+from ostrel.responder.stop import Stop
 from support import session_frames as s
 
 ATTEMPT = AttemptRef(s.CALL, "", 3)

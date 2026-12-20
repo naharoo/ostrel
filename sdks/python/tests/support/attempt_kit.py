@@ -15,7 +15,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from ostrel.responder.ctx import Ctx
-
     from ostrel.responder.handled import Handled
 
 OP = "acme.orders.v1.Orders/Create"

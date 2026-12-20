@@ -7,7 +7,6 @@ import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.responder.handled import Response
 from ostrel.responder.handlers import Handler, Handlers
 from ostrel.responder.serve import Serve
@@ -19,9 +18,10 @@ from support.session_node import SessionNode
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from ostrel.gateway.v1 import gateway_pb2 as pb
     from ostrel.responder.ctx import Ctx
     from ostrel.responder.handled import Handled
-    from support.peer import PeerConnection, ScriptedPeer
+    from support.peer import PeerConnection
     from support.wired import Wired
 
 REG_REF = "registration"
@@ -43,7 +43,7 @@ class Run:
         """How the responder ended: the error that ended it, or none for an orderly end."""
         try:
             await bounded("the responder to end", self.task)
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             return error
         return None
 
@@ -66,13 +66,17 @@ def serving(handler: Handler | None = None, *, op: str = CREATE) -> Handlers:
 
 
 def responder(wired: Wired, handlers: Handlers | None = None) -> Serve:
-    """A responder of one registration, in the group `orders`, that takes two invocations at once."""
+    """A responder of one registration, in the group `orders`, taking two invocations at once."""
     return Serve(wired.gateway, handlers or serving()).group("orders").capacity(2)
+
+
+async def _stopped(stop: asyncio.Event) -> None:
+    await stop.wait()
 
 
 def run(wired: Wired, serve: Serve) -> Run:
     stop = asyncio.Event()
-    task = asyncio.ensure_future(serve.run_until(stop.wait()))
+    task = asyncio.ensure_future(serve.run_until(_stopped(stop)))
     return Run(wired, serve, task, stop)
 
 

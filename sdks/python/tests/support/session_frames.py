@@ -82,6 +82,7 @@ def invocation(  # noqa: PLR0913
     reg_id: str | None = REG,
     payload: bytes | None = b"request",
     deadline: float | None = DEADLINE,
+    time_left: float | None = None,
     pattern: int = pb.REQUEST_RESPONSE,
     client: pb.Identity | None = None,
 ) -> pb.SessionServerFrame:
@@ -94,6 +95,8 @@ def invocation(  # noqa: PLR0913
         body.payload = payload
     if deadline is not None:
         set_time(body.deadline, deadline)
+    if time_left is not None:
+        set_duration(body.time_left, time_left)
     body.client.CopyFrom(client or identity())
     return pb.SessionServerFrame(invocation=body)
 

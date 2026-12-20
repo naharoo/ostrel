@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+
 from ostrel.responder.labels import (
     MAX_INSTANCE_LABEL_BYTES,
     MAX_INSTANCE_LABELS,

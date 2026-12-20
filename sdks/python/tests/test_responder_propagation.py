@@ -381,8 +381,10 @@ def test_the_tracestate_of_an_invalid_traceparent_is_never_read(
         )
     assert trace_of(ctx) is None
     assert [record.getMessage() for record in caplog.records if s.CALL in record.getMessage()] == [
-        "the invocation's traceparent is not a valid one, so the handler starts a trace "
-        f"(call {s.CALL})"
+        (
+            "the invocation's traceparent is not a valid one, so the handler starts a trace "
+            f"(call {s.CALL})"
+        )
     ]
 
 
@@ -518,9 +520,9 @@ def test_a_tracestate_the_handler_changed_is_sent_as_the_object_has_it() -> None
         trace.SpanContext(
             span_context.trace_id,
             span_context.span_id,
-            True,
-            span_context.trace_flags,
-            span_context.trace_state.add("b", "2"),
+            is_remote=True,
+            trace_flags=span_context.trace_flags,
+            trace_state=span_context.trace_state.add("b", "2"),
         )
     )
     sent_on = trace_of(trace.set_span_in_context(changed, ctx))

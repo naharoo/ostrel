@@ -6,13 +6,12 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from ostrel.responder.stream import IncomingError, ItemSendError, Port, RawIncoming, RawSender
-
 from ostrel.responder.handled import CancelReported, Response
 from ostrel.responder.handlers import Handler
 from ostrel.responder.pattern import UNLIMITED_ITEM_BYTES, StreamKind, StreamStart
 from ostrel.responder.signal import Signal
 from ostrel.responder.stop import Stop
+from ostrel.responder.stream import IncomingError, ItemSendError, Port, RawIncoming, RawSender
 from support.attempt_kit import STREAM_OP, invoked
 
 if TYPE_CHECKING:

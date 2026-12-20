@@ -6,7 +6,7 @@ import asyncio
 import logging
 import weakref
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ostrel import waits
 from ostrel.gateway_rpcs import OpenedSession, RpcFailed
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
     from ostrel.bounds import Bounds
     from ostrel.gateway_rpcs import Gateway
+    from ostrel.responder.ended import Broken, Ended
     from ostrel.responder.handlers import Handlers
     from ostrel.responder.ready import ReadySender
     from ostrel.timing import Time
@@ -74,7 +75,7 @@ class Serve:
         self._declared = [_Declared(handlers)]
         self._responder_labels: list[tuple[str, str]] = []
         self._ready: ReadySender | None = None
-        self._unrun: weakref.finalize[..., None] | None = None
+        self._unrun: weakref.finalize[..., Serve] | None = None
 
     def and_serve(self, handlers: Handlers) -> Serve:
         """Declares one more registration, of the handlers of another contract, which the settings
@@ -147,14 +148,16 @@ class Serve:
         if self._unrun is not None:
             self._unrun.detach()
         ready, self._ready = self._ready, None
+        signal = asyncio.ensure_future(shutdown)
         try:
             registrations = self._registrations()
         except ServeError as error:
+            signal.cancel()
             if ready is not None:
                 ready.send(error)
             raise
         gateway = self._gateway
-        stop = Shutdown(shutdown, registrations.longest_drain_timeout(), gateway.time)
+        stop = Shutdown(signal, registrations.longest_drain_timeout(), gateway.time)
         responder = Responder(gateway, registrations, ready)
         try:
             await drive(gateway, responder, stop)
@@ -252,7 +255,7 @@ async def _race_open(
     responder that shut down waits came first."""
     time = gateway.time
     opening = asyncio.ensure_future(_opened(gateway, hello, unanswered))
-    parts: list[asyncio.Future[object]] = [
+    parts: list[asyncio.Future[Any]] = [
         opening,
         asyncio.ensure_future(shutdown.requested()),
     ]
@@ -271,64 +274,102 @@ async def _race_open(
     return None
 
 
+class _Course:
+    """What the loop that keeps a responder connected remembers between sessions."""
+
+    def __init__(self) -> None:
+        self.failures = 0
+        self.unanswered = 0
+        self.renewed = False
+
+
+def _after_broken_session(
+    gateway: Gateway, course: _Course, broken: Broken, *, held_for: float
+) -> None:
+    """What a session that broke asks of the loop: a renewed token for an unauthenticated end,
+    and the end of the responder for one no other attempt would change."""
+    if held_for >= RENEWED_TOKEN_HELD:
+        course.renewed = False
+    if not isinstance(broken, Rpc):
+        return
+    if broken.code is RpcCode.UNAUTHENTICATED:
+        if course.renewed:
+            raise ServeError.refused(broken.code, broken.message)
+        course.renewed = True
+        gateway.renew_token()
+    elif not broken.code.is_transient:
+        raise ServeError.refused(broken.code, broken.message)
+
+
+async def _not_opened(
+    gateway: Gateway, course: _Course, failed: RpcFailed | None, shutdown: Shutdown
+) -> None:
+    """Counts a session that could not be opened, which ends the responder only if no other
+    attempt would change why, and waits before the next."""
+    if failed is None:
+        _LOG.info("no node answered the session; the responder opens it again on a new connection")
+        course.unanswered += 1
+    else:
+        transient(failed)
+        course.unanswered = 0
+    course.failures += 1
+    await backoff(gateway, course.failures, shutdown)
+
+
+async def _after_session(  # noqa: PLR0913
+    gateway: Gateway,
+    responder: Responder,
+    shutdown: Shutdown,
+    course: _Course,
+    ended: Ended,
+    *,
+    held_for: float,
+) -> bool:
+    """What a session that ended asks of the loop; whether the responder is done."""
+    if isinstance(ended, EndedDrained):
+        return True
+    if isinstance(ended, EndedFailed):
+        raise ended.error
+    if isinstance(ended, EndedGoAway):
+        course.failures = 0
+        if not drained_of_everything(shutdown, responder):
+            await pause(gateway.time, ended.wait, shutdown)
+        return False
+    assert isinstance(ended, EndedBroken)  # noqa: S101
+    if responder.was_registered():
+        course.failures = 0
+    _LOG.info("the responder reconnects: %s", ended.broken)
+    _after_broken_session(gateway, course, ended.broken, held_for=held_for)
+    if not drained_of_everything(shutdown, responder):
+        course.failures += 1
+        await backoff(gateway, course.failures, shutdown)
+    return False
+
+
 async def drive(gateway: Gateway, responder: Responder, shutdown: Shutdown) -> None:
-    failures = 0
-    unanswered = 0
-    renewed = False
+    course = _Course()
     time = gateway.time
     while True:
         deadline = shutdown.deadline()
         if deadline is not None and (not responder.has_attempts() or time.now() >= deadline):
             return
         opening = responder.opening()
-        raced = await _race_open(gateway, shutdown, opening.hello, unanswered, deadline)
+        raced = await _race_open(gateway, shutdown, opening.hello, course.unanswered, deadline)
         if raced is None:
             continue
         (opened,) = raced
-        if opened is None:
-            _LOG.info(
-                "no node answered the session; the responder opens it again on a new connection"
-            )
-            unanswered += 1
-            await backoff(gateway, failures := failures + 1, shutdown)
+        if not isinstance(opened, OpenedSession):
+            await _not_opened(gateway, course, opened, shutdown)
             continue
-        unanswered = 0
+        course.unanswered = 0
         session_opened = time.now()
-        if isinstance(opened, RpcFailed):
-            transient(opened)
-            failures += 1
-            await backoff(gateway, failures, shutdown)
-            continue
         ended = await responder.serve_session(
             opened.stream, resuming=opening.resuming, shutdown=shutdown
         )
-        if isinstance(ended, EndedDrained):
+        if await _after_session(
+            gateway, responder, shutdown, course, ended, held_for=time.now() - session_opened
+        ):
             return
-        if isinstance(ended, EndedFailed):
-            raise ended.error
-        if isinstance(ended, EndedGoAway):
-            failures = 0
-            if not drained_of_everything(shutdown, responder):
-                await pause(time, ended.wait, shutdown)
-            continue
-        assert isinstance(ended, EndedBroken)  # noqa: S101
-        if responder.was_registered():
-            failures = 0
-        _LOG.info("the responder reconnects: %s", ended.broken)
-        if time.now() - session_opened >= RENEWED_TOKEN_HELD:
-            renewed = False
-        broken = ended.broken
-        if isinstance(broken, Rpc):
-            if broken.code is RpcCode.UNAUTHENTICATED:
-                if renewed:
-                    raise ServeError.refused(broken.code, broken.message)
-                renewed = True
-                gateway.renew_token()
-            elif not broken.code.is_transient:
-                raise ServeError.refused(broken.code, broken.message)
-        if not drained_of_everything(shutdown, responder):
-            failures += 1
-            await backoff(gateway, failures, shutdown)
 
 
 async def backoff(gateway: Gateway, failures: int, shutdown: Shutdown) -> None:

@@ -4,8 +4,10 @@ why it never will."""
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 
-from ostrel.responder.serve_error import ServeError
+if TYPE_CHECKING:
+    from ostrel.responder.serve_error import ServeError
 
 
 class _Answer:
