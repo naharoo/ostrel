@@ -170,7 +170,8 @@ jobs:
           tool: just
       - run: just sdk-versions
 
-  # The scripts that publish, tested against stand-ins for every registry, and shellcheck over them.
+  # The scripts that publish, tested against stand-ins for every registry, and shellcheck over every shell script of
+  # the repository, which is more than this job's name suggests and is the only place any of them is checked.
   release-scripts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -182,7 +183,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just
-      - run: shellcheck -s sh -x -P SCRIPTDIR scripts/release/*.sh scripts/sdk-versions.sh scripts/sdk-versions-test.sh
+      - run: shellcheck -s sh -x -P SCRIPTDIR scripts/*.sh scripts/release/*.sh sdks/*/scripts/*.sh
       - run: just release-scripts
 
   # The gate of each SDK language, at the floor its runtime declares.
