@@ -443,6 +443,10 @@ jobs:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
           CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
 
+  # The one job that writes without holding the `release` environment, deliberately: it writes the GitHub release
+  # alone, needs no secret beyond GITHUB_TOKEN, and runs after all five registries are public, so an approval gate
+  # here would leave a version published everywhere with no release and no notes while someone waits to click —
+  # harder to explain and to repair than this write, which is the only reversible one of the release.
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [binaries, image, pypi, npm, crates-io, maven-central]
