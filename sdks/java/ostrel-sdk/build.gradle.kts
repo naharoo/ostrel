@@ -126,3 +126,5 @@ val conformanceDriver = tasks.register("conformanceDriver") {
         file.setExecutable(true)
     }
 }
+
+dependencies { "testImplementation"(sourceSets["conformance"].output) }
