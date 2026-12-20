@@ -5,7 +5,7 @@
 
 ## Context
 
-[`DEFERRED.md`](../DEFERRED.md) requires every row to say who should take it, and to have an owner before the milestone it belongs to is decomposed. M8 closed every row it inherited. M9 leaves five, and **three of them name their owner as a milestone**: *the milestone that first has a published version to consume*, *the milestone that next changes the wire enums*, and *the milestone that adds such a scenario to the suite*.
+[`DEFERRED.md`](../DEFERRED.md) requires every row to say who should take it, and to have an owner before the milestone it belongs to is decomposed. M8 closed every row it inherited. M9 leaves rows of its own, and **three of them name their owner as a milestone**: *the milestone that first has a published version to consume*, *the milestone that next changes the wire enums*, and *the milestone that adds such a scenario to the suite*.
 
 [Spec §31](../spec/31-milestones.md) ends at M9. Against that roadmap those three owners are **vacuous**: they name something that will never exist, and a row whose owner cannot exist is a row nobody will ever take. The deferral then reads as a decision to do the work later while nothing can ever be later — which is the shape of a document asserting what the repository does not do, the defect [rule 8](../../AGENTS.md) exists to prevent.
 
@@ -15,7 +15,7 @@ Two of M9's acceptance clauses are in the same position for a different reason. 
 
 ## Decision
 
-The roadmap continues past M9 with **M10**, decided by the maintainer on 2026-12-20. Its **entire content is the work M9 and its predecessors deferred**: the five rows of `DEFERRED.md` and the two acceptance clauses the first tag makes provable. It adds no protocol, no frame, no capability and no product behaviour, and nothing enters it that no row and no struck clause names.
+The roadmap continues past M9 with **M10**, decided by the maintainer on 2026-12-20. Its **entire content is the work M9 and its predecessors deferred**: the rows of `DEFERRED.md` it inherits and the two acceptance clauses the first tag makes provable. It adds no protocol, no frame, no capability and no product behaviour, and nothing enters it that no row and no struck clause names.
 
 - A row whose owner names a milestone is owned by **M10**, and says so in the row itself, before M10's packages are decomposed.
 - Each row stays the source of truth for what is missing and what waiting costs. [`docs/milestones/M10.md`](../milestones/M10.md) references each row and adds only decomposition, order, dependencies and acceptance; **the change that does the work deletes the row**, as before. The rows are not copied into the plan: `DEFERRED.md` lives outside `docs/milestones/` precisely because the rows outlive that directory.
