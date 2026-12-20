@@ -76,8 +76,11 @@ final class Invoking {
       ExchangePattern pattern,
       ByteString payload,
       int credits) {
-    return unary(call, attempt, "")
-        .setPayload(payload)
+    Invocation.Builder invocation = unary(call, attempt, "").clearPayload();
+    if (!payload.isEmpty()) {
+      invocation.setPayload(payload);
+    }
+    return invocation
         .setOp(op)
         .setExchangePattern(pattern)
         .setInitialCredits(credits)

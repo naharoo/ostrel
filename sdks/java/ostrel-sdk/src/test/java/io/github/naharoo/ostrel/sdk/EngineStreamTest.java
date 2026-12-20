@@ -172,7 +172,15 @@ class EngineStreamTest extends CallingTest {
     assertEquals("started", behaviours.report());
     fixture.serverSends(Invoking.item(CALL, 1, 2, message("y")));
     fixture.serverSends(Invoking.halfClose(CALL, 1, 3));
-    fixture.link.awaitSent(fixture.sent().size() + 1);
+    fixture.link.awaitSent(5);
+    assertEquals(
+        List.of(
+            FrameCase.REGISTER,
+            FrameCase.GRANT,
+            FrameCase.STREAM_CREDITS,
+            FrameCase.STREAM_CREDITS,
+            FrameCase.RESULT),
+        fixture.sentKinds());
     assertEquals("x,y", text(results(fixture).get(0).getPayload()));
     end(fixture, ended);
   }
@@ -192,8 +200,15 @@ class EngineStreamTest extends CallingTest {
     fixture.serverSends(Invoking.item(CALL, 1, 1, message("one")));
     assertEquals("read:one", behaviours.report());
     fixture.serverSends(Invoking.halfClose(CALL, 1, 2));
-    fixture.link.awaitSent(fixture.sent().size() + 1);
-    assertEquals(1, results(fixture).size());
+    fixture.link.awaitSent(5);
+    assertEquals(
+        List.of(
+            FrameCase.REGISTER,
+            FrameCase.GRANT,
+            FrameCase.ITEM,
+            FrameCase.STREAM_CREDITS,
+            FrameCase.RESULT),
+        fixture.sentKinds());
     end(fixture, ended);
   }
 
