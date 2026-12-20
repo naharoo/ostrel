@@ -59,11 +59,25 @@ complete.
 
 ## `just ready` and `just ready-python` on the merged tip
 
-Run as `.brief/gate-tip.sh` in the slot, output `.brief/gate-tip.txt`. **If that file ends in
-`=== GATE rust=0 python=0` the gate is green on this tip**; `WRAPPER EXIT=124/137/143` means the container was
-stopped and the gate says nothing at all — rerun it rather than reading the partial log. An earlier `just
-ready` on the pre-merge tip was killed deliberately (exit 137, `.brief/ready-tip.txt`) because the merge
-superseded it; it is not a result.
+**Both are green**, run as `.brief/gate-tip.sh`, whole output kept in `.brief/gate-tip.txt` (23338 lines):
+
+```
+=== just ready exit=0
+=== just ready-python exit=0
+=== GATE rust=0 python=0
+WRAPPER EXIT=0
+```
+
+This is the gate of the package: the Rust gate and the gate of the Python SDK, on the tree that holds both
+branches. The wheel proof above the Python line shows its two tampered cases failing and naming `Sender`,
+so that check ran rather than passing vacuously.
+
+An earlier `just ready` on the pre-merge tip was killed deliberately (exit 137, `.brief/ready-tip.txt`)
+because the merge superseded it. Under this package's own rule a 124, 137 or 143 is INDETERMINATE and never a
+result, so that run says nothing and is kept only to explain the file.
+
+The gate ran on `48f3601e1`. The commits after it change `.github/workflows/ci.yml` and this note, neither of
+which any step of either gate reads; the workflow was checked separately, below.
 
 ## Per-language cell state
 
@@ -90,26 +104,69 @@ without them.
 
 ## What is deliberately not done, and what is not covered
 
-- **The drain on `SIGTERM` is not exercised by any cell.** A matrix cell drops its `ResponderProcess`, which
-  kills (`kill_on_drop`); only a scenario that calls `terminate()` sends `SIGTERM`, and none of the polyglot
-  cells do. The Python responder implements the drain ADR 1041 asks for, and nothing here proves it works.
-  The equivalent for the Rust SDK is proven by `responder_drain.rs`; the Python equivalent belongs to the
-  SDK's own gate, not to the matrix.
+- **ADR 1041's "drains and exits on `SIGTERM`" is unproven for the Python fixture, anywhere.** This is an
+  owed item for assembly, not merely a hole in the matrix, and it was checked rather than assumed:
+  - No matrix cell can prove it: a cell drops its `ResponderProcess`, which kills (`kill_on_drop`), and only
+    a scenario calling `terminate()` sends `SIGTERM` — no polyglot cell does.
+  - The **drain the fixture delegates to is proven** in the Python suite: `Serve.run_until(shutdown)` ending
+    in a Drain and a Drained is asserted in `sdks/python/tests/test_public_surface.py:112`-`128`
+    (`stop.set()` → `await node.next_of("drain")` → `node.send(s.drained())`), and
+    `sdks/python/tests/support/serving.py:79` drives the same path for many more tests.
+  - A **signal becoming that shutdown** is proven only for `ostrel.sync`:
+    `sdks/python/tests/test_sync.py:413` (stopped from another thread) and `:429` (`SIGINT` →
+    `KeyboardInterrupt` → drains first). That is the surface 9f recorded as untried against a real node.
+  - So `SIGTERM` itself, and the async fixture's own `loop.add_signal_handler(signal.SIGTERM, stop)` wiring,
+    is exercised by nothing in this repository. The Rust equivalent is covered by `responder_drain.rs`.
 - **The fixtures have no unit tests of their own.** Their tests are the cells, and the mutation run above is
   the evidence that the cells kill defects in them.
 - Neither `ostrel.sync` nor the conformance driver is on the fixtures' path: they use the asynchronous
   surface only. So nothing here rests on what 9f flagged as untried against a real node.
-- **`ready-python` in CI has no `protoc`**, while `ready.sh` requires 28.3 and exits 1 without it. That is a
-  gap in 9f's own job, present on `wp/m9f` before this merge, and not edited here because pinning a version
-  through `taiki-e/install-action` cannot be verified from this machine. The e2e job, which this package does
-  own, installs `protoc` and Python and runs `just polyglot-fixtures` before `just e2e`.
+- **`protoc` in CI is now pinned by checksum, in both jobs that need it.** `ready-python` had none at all
+  while `ready.sh` requires exactly 28.3, so that job failed before this merge; and the end-to-end job asked
+  `taiki-e/install-action` for `protoc`, whose manifest tracks protobuf's older `3.x` numbering (its `latest`
+  is `3.37.0`, pointing at release v37.1) and cannot name 28.3 at all — so the installer could not be
+  mirrored, and a protoc of another line would also have risked a gencode-against-runtime mismatch in the
+  generated messages. Both jobs now install the pinned release by `curl` and `sha256sum --check`, which is
+  what this workflow already does for kind and kubectl, with the version and digest in the workflow's `env`.
+  The commands were run for real in the dev container: the digest matches and the installed binary reports
+  `libprotoc 28.3` (`.brief/verify-ci-protoc.txt`). **Neither step has ever run on GitHub.**
+
+## Two notes for the pull request, in their own right
+
+### The generated messages are built against a pinned compiler, and that is a correctness matter
+
+The Python fixtures import messages that `protoc` writes for `acme.orders.v1`, and the package's own wire
+modules are committed as the output of **protoc 28.3** — `sdks/python/scripts/generate-wire.sh --check`
+refuses to differ from that version by name. A job that installed a protoc of another line would have
+generated the fixtures' messages with a different compiler than the one everything else is held to, and
+protobuf's generated code carries a runtime-version check: gencode from a much later compiler asks for a
+runtime newer than the SDK's `protobuf>=5.28.3,<8` can resolve, and it fails at import, months later and far
+from the cause. That is why `protoc` is pinned by version *and* digest rather than merely installed, and why
+the pin lives once in the workflow's `env`. The archive must also be the one that carries
+`include/google/protobuf/`: `proto/ostrel/options.proto` imports `descriptor.proto`, so a lean build of
+protoc cannot compile the contract at all.
+
+### A process finding, for the way the next package reads a working step
+
+"Mirror the step that works" is only safe once the working step has been checked to work *for the reason it is
+assumed to work*. The end-to-end job asked `taiki-e/install-action` for `protoc` and passed every local run —
+because the dev container already has 28.3 on its PATH, not because the action installed it. The action's
+manifest tracks protobuf's older `3.x` numbering and would have installed 37.x on a runner. Being told to copy
+that step is what caused it to be read.
 
 ## The remaining work of 9g
 
-1. The corrected stage-2 scorer (`score_control`, `controls_failed` in `.brief/mutate-stage2-v2.sh`) is still
+1. **Owed to assembly, not done here**: ADR 1041's "drains and exits on `SIGTERM`" is unproven in Python end
+   to end — and what is unproven is `SIGTERM` *on the async surface*, the one the fixtures and real
+   deployments use, since the only signal-to-shutdown test is `ostrel.sync`'s `SIGINT`. No matrix cell can
+   reach it by construction (`kill_on_drop`, never `terminate()`). The delegate path is proven at
+   `sdks/python/tests/test_public_surface.py:112`-`128`, and the Rust equivalent by `responder_drain.rs`. If
+   assembly has no slot for the test, the pull request says this plainly rather than letting a shipped ADR
+   requirement look verified.
+2. The corrected stage-2 scorer (`score_control`, `controls_failed` in `.brief/mutate-stage2-v2.sh`) is still
    committed **unrun**. Running it should print
    `TOTALS indeterminate=0 survivors=0 controls_failed=0 canaries_failed=0`.
-2. Java and TypeScript cells, when 9d and 9e land: delete the row, add the line to `just polyglot-fixtures`,
+3. Java and TypeScript cells, when 9d and 9e land: delete the row, add the line to `just polyglot-fixtures`,
    build the two executables. Nothing else.
-3. The acceptance table of `docs/milestones/M9.md` — clause 1 needs all four languages, so its row stays
+4. The acceptance table of `docs/milestones/M9.md` — clause 1 needs all four languages, so its row stays
    open; the 9g row of the milestone table likewise.
