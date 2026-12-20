@@ -26,7 +26,7 @@ WALL_START = 1_893_456_000.0
 class _Sleeper:
     identity: int
     wait: str
-    until: float
+    until: int
     woken: asyncio.Future[None]
 
 
@@ -61,14 +61,14 @@ class ManualClock:
         return round(self._micros / 1000)
 
     def sleep_until(self, wait: Wait, until: Moment) -> _Timer:
-        return _Timer(self, wait.name, float(until))
+        return _Timer(self, wait.name, round(float(until) * 1_000_000))
 
     async def advance(self, seconds: float) -> None:
         """Moves the clock, wakes the timers it reaches and returns once each has ended or been
         dropped."""
         self._micros += round(seconds * 1_000_000)
         self._began_since_advance.clear()
-        reached = [sleeper for sleeper in self._asleep.values() if sleeper.until <= self._elapsed]
+        reached = [sleeper for sleeper in self._asleep.values() if sleeper.until <= self._micros]
         for sleeper in reached:
             del self._asleep[sleeper.identity]
             self._woken.add(sleeper.identity)
@@ -121,7 +121,7 @@ class ManualClock:
 class _Timer:
     """A wait that is registered, announced and counted only once it is first awaited."""
 
-    def __init__(self, clock: ManualClock, wait: str, until: float) -> None:
+    def __init__(self, clock: ManualClock, wait: str, until: int) -> None:
         self._clock = clock
         self._wait = wait
         self._until = until
@@ -133,7 +133,7 @@ class _Timer:
         clock = self._clock
         clock._began[self._wait] += 1
         clock._began_since_advance[self._wait] += 1
-        if self._until > clock._elapsed:
+        if self._until > clock._micros:
             woken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             identity = clock._next
             clock._next += 1
