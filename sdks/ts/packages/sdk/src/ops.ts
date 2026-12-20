@@ -42,6 +42,8 @@ export interface OpSpec<Req extends Message, Res extends Message, E> {
   readonly requestType: string;
   readonly request: GenMessage<Req>;
   readonly response: GenMessage<Res>;
+  /** Reads a response payload where the op does not carry protobuf, as a driver that carries bytes does; absent, the payload is a `response` message. */
+  readonly decodeResponse?: (payload: Uint8Array) => Res;
   readonly errors: DeclaredErrors<E>;
   readonly atLeastOnce?: boolean;
   readonly keying?: 'request' | 'header' | 'generated';

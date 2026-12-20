@@ -2,12 +2,19 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ClientId } from '@naharoo/ostrel-sdk';
+import { ClientId, StreamSendError } from '@naharoo/ostrel-sdk';
 import {
   RawArgumentError,
   ReconnectBackoff,
   connectRaw,
   type RawAttachment,
+  type RawBranch,
+  type RawBroadcast,
+  type RawEnd,
+  type RawItems,
+  type RawResponse,
+  type RawSender,
+  type RawStreamCall,
   type RawCall,
   type RawCallHandle,
   type RawClient,
@@ -136,6 +143,28 @@ function failureJson(failure: {
   };
 }
 
+function known<T>(map: ReadonlyMap<string, T>, name: string, what: string): T {
+  const found = map.get(name);
+  if (found === undefined) {
+    throw argument(`there is no ${what} named \`${name}\``);
+  }
+  return found;
+}
+
+/** A call that was never accepted is answered as the failure it ended with, which has no kind. */
+function failed(failure: Parameters<typeof failureJson>[0]): CommandError {
+  const body = failureJson(failure);
+  return new CommandError('failure', 'the call was not accepted', body);
+}
+
+function endedJson(end: RawEnd): Json {
+  return completionJson(end);
+}
+
+function branchJson(branch: RawBranch): Json {
+  return { group: branch.group, completion: completionJson(branch.completion) };
+}
+
 function snapshotJson(snapshot: RawSnapshot): Json {
   return {
     call_id: snapshot.callId,
@@ -163,21 +192,6 @@ const NOT_BUILT = (what: string): CommandError =>
     `${what} is not built in this version of the TypeScript runtime`,
   );
 
-const STREAMING = new Set([
-  'open_stream',
-  'send_item',
-  'close_sender',
-  'drop_sender',
-  'next_item',
-  'stream_response',
-  'cancel_stream',
-]);
-const BROADCAST = new Set([
-  'start_broadcast',
-  'attach_broadcast',
-  'next_branch',
-  'collect_broadcast',
-]);
 const RESPONDER = new Set(['serve', 'ready', 'shutdown', 'served', 'release', 'reports']);
 
 /** The commands of the vocabulary, run against one client on a clock the driver moves. */
@@ -186,6 +200,10 @@ export class Driver {
   #client: RawClient | undefined;
   #draw = 0;
   readonly #handles = new Map<string, RawCallHandle>();
+  readonly #streams = new Map<string, RawItems>();
+  readonly #senders = new Map<string, RawSender>();
+  readonly #responses = new Map<string, RawResponse>();
+  readonly #broadcasts = new Map<string, RawBroadcast>();
   readonly #files: string;
 
   constructor() {
@@ -252,18 +270,34 @@ export class Driver {
             await client.status(text(args, 'call_id'), optionalFlag(args, 'with_result') ?? false),
           ),
         ).then((snapshot) => ({ snapshot }));
+      case 'open_stream':
+        return await this.#openStream(args);
+      case 'send_item':
+        return await this.#sendItem(args);
+      case 'close_sender':
+        return await this.#closeSender(args);
+      case 'drop_sender':
+        return await this.#dropSender(args);
+      case 'next_item':
+        return await this.#nextItem(args);
+      case 'stream_response':
+        return await this.#streamResponse(args);
+      case 'cancel_stream':
+        return await this.#cancelStream(args);
+      case 'start_broadcast':
+        return await this.#startBroadcast(args);
+      case 'attach_broadcast':
+        return await this.#attachBroadcast(args);
+      case 'next_branch':
+        return await this.#nextBranch(args);
+      case 'collect_broadcast':
+        return await this.#collectBroadcast(args);
       default:
         throw this.#unsupported(cmd);
     }
   }
 
   #unsupported(cmd: string): CommandError {
-    if (STREAMING.has(cmd)) {
-      return NOT_BUILT('a streaming call');
-    }
-    if (BROADCAST.has(cmd)) {
-      return NOT_BUILT('a broadcast');
-    }
     if (RESPONDER.has(cmd)) {
       return NOT_BUILT('a responder');
     }
@@ -317,8 +351,14 @@ export class Driver {
   /** A call as the arguments say it, or why it cannot be one of this runtime. */
   #callOf(args: Arguments): RawCall {
     if (optionalFlag(args, 'opening') === true || args['first_item'] !== undefined) {
-      throw NOT_BUILT('a streaming call');
+      throw argument(
+        '`opening` and `first_item` belong to open_stream, not to a call that is no stream',
+      );
     }
+    return this.#plainCallOf(args);
+  }
+
+  #plainCallOf(args: Arguments): RawCall {
     const payload = optionalText(args, 'payload');
     const timeoutMs = optionalNumber(args, 'timeout_ms');
     const key = optionalText(args, 'key');
@@ -385,6 +425,154 @@ export class Driver {
     }
     this.#handles.set(name, attached.handle);
     return startedJson(attached.handle);
+  }
+
+  /** A streaming call as the arguments say it. */
+  #streamCallOf(args: Arguments): RawStreamCall {
+    const firstItem = optionalText(args, 'first_item');
+    return {
+      ...this.#plainCallOf(args),
+      ...(optionalFlag(args, 'opening') === true ? { opening: true } : {}),
+      ...(firstItem === undefined ? {} : { firstItem: bytesOf(firstItem) }),
+    };
+  }
+
+  async #openStream(args: Arguments): Promise<Json> {
+    const name = text(args, 'stream');
+    const call = this.#streamCallOf(args);
+    const streams = this.#connected().streams();
+    switch (text(args, 'pattern')) {
+      case 'request_stream': {
+        const opened = await this.#guarded(() => streams.requestStream(call));
+        if (!opened.ok) {
+          throw failed(opened.failure);
+        }
+        this.#streams.set(name, opened.stream);
+        return { opened: { call_id: opened.callId } };
+      }
+      case 'stream_request': {
+        const opened = await this.#guarded(() => streams.streamRequest(call));
+        if (!opened.ok) {
+          throw failed(opened.failure);
+        }
+        this.#senders.set(name, opened.stream.sender);
+        this.#responses.set(name, opened.stream.response);
+        return { opened: { call_id: opened.callId } };
+      }
+      case 'channel': {
+        const opened = await this.#guarded(() => streams.channel(call));
+        if (!opened.ok) {
+          throw failed(opened.failure);
+        }
+        this.#senders.set(name, opened.stream.sender);
+        this.#streams.set(name, opened.stream.items);
+        return { opened: { call_id: opened.callId } };
+      }
+      default:
+        throw argument(`the pattern \`${text(args, 'pattern')}\` is none`);
+    }
+  }
+
+  #sender(args: Arguments): RawSender {
+    return known(this.#senders, text(args, 'stream'), 'sender');
+  }
+
+  async #sendItem(args: Arguments): Promise<Json> {
+    const sender = this.#sender(args);
+    try {
+      await sender.send(bytesOf(text(args, 'item')));
+    } catch (error) {
+      if (error instanceof StreamSendError) {
+        throw new CommandError('send', error.message);
+      }
+      throw error;
+    }
+    return { sent: true };
+  }
+
+  async #closeSender(args: Arguments): Promise<Json> {
+    await this.#sender(args).close();
+    return { closed: true };
+  }
+
+  async #dropSender(args: Arguments): Promise<Json> {
+    const name = text(args, 'stream');
+    await known(this.#senders, name, 'sender').abandon();
+    this.#senders.delete(name);
+    return { dropped: true };
+  }
+
+  async #nextItem(args: Arguments): Promise<Json> {
+    const step = await known(this.#streams, text(args, 'stream'), 'stream').next();
+    if ('item' in step) {
+      return { item: textOf(step.item) };
+    }
+    return { ended: step.ended === undefined ? null : endedJson(step.ended) };
+  }
+
+  async #streamResponse(args: Arguments): Promise<Json> {
+    const name = text(args, 'stream');
+    const response = known(this.#responses, name, 'response');
+    this.#responses.delete(name);
+    return { completion: completionJson(await response.result()) };
+  }
+
+  async #cancelStream(args: Arguments): Promise<Json> {
+    const name = text(args, 'stream');
+    const reason = optionalText(args, 'reason');
+    const stream = this.#streams.get(name) ?? this.#responses.get(name);
+    if (stream === undefined) {
+      throw argument(`there is no stream named \`${name}\``);
+    }
+    return { snapshot: await this.#rpc(async () => snapshotJson(await stream.cancel(reason))) };
+  }
+
+  async #startBroadcast(args: Arguments): Promise<Json> {
+    const name = text(args, 'handle');
+    const started = await this.#guarded(() =>
+      this.#connected().streams().startBroadcast(this.#streamCallOf(args)),
+    );
+    if (!started.ok) {
+      throw failed(started.failure);
+    }
+    this.#broadcasts.set(name, started.broadcast);
+    return { started: { call_id: started.broadcast.callId } };
+  }
+
+  async #attachBroadcast(args: Arguments): Promise<Json> {
+    const name = text(args, 'handle');
+    const timeoutMs = optionalNumber(args, 'timeout_ms');
+    const attached = await this.#guarded(() =>
+      this.#connected()
+        .streams()
+        .attachBroadcast(text(args, 'call_id'), timeoutMs === undefined ? {} : { timeoutMs }),
+    );
+    if (!attached.ok) {
+      throw failed(attached.failure);
+    }
+    if (!attached.running) {
+      return { started: { call_id: null } };
+    }
+    this.#broadcasts.set(name, attached.broadcast);
+    return { started: { call_id: attached.broadcast.callId } };
+  }
+
+  async #nextBranch(args: Arguments): Promise<Json> {
+    const branch = await known(this.#broadcasts, text(args, 'handle'), 'broadcast').next();
+    return { branch: branch === undefined ? null : branchJson(branch) };
+  }
+
+  async #collectBroadcast(args: Arguments): Promise<Json> {
+    const name = text(args, 'handle');
+    const broadcast = known(this.#broadcasts, name, 'broadcast');
+    this.#broadcasts.delete(name);
+    const collected = await broadcast.collect();
+    return {
+      collected: {
+        outcome: completionJson(collected.outcome),
+        branches: collected.branches.map(branchJson),
+      },
+    };
   }
 
   #handle(args: Arguments): { name: string; handle: RawCallHandle } {

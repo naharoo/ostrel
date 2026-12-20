@@ -4,13 +4,14 @@ import { timeoutError } from './call.js';
 import type { CallState, Executed } from './codes.js';
 import { gatewayOf, type Surroundings } from './connect.js';
 import type { ProgressReport } from './conversation.js';
-import { cancelReasonOf, type CallHandle } from './handle.js';
+import type { CallHandle } from './handle.js';
 import { isCallId } from './ids.js';
-import { failureOfCompletion, type Completion } from './outcome.js';
+import { failureOfCompletion } from './outcome.js';
+import { completionOf, reasonOf, snapshotOf } from './raw-snapshot.js';
 import { preparedRawCall, RawArgumentError, type RawCall } from './raw-call.js';
+import { RawStreams } from './raw-streams.js';
 import type { Settings } from './config.js';
 import type { OstrelFailure } from './result.js';
-import type { CallSnapshot } from './snapshot.js';
 import type { Gateway } from './wire/gateway.js';
 
 export { ReconnectBackoff } from './backoff.js';
@@ -18,6 +19,17 @@ export { SDK_NAME, SDK_VERSION } from './runtime.js';
 export { Time, Wait, waits } from './time.js';
 export type { TimeSource } from './time.js';
 export { RawArgumentError } from './raw-call.js';
+export { RawBroadcast, RawItems, RawResponse, RawSender, RawStreams } from './raw-streams.js';
+export type {
+  RawBranch,
+  RawBroadcastAttachment,
+  RawBroadcastStarted,
+  RawCollected,
+  RawEnd,
+  RawItem,
+  RawOpened,
+  RawStreamCall,
+} from './raw-streams.js';
 export type { Dedup, RawCall } from './raw-call.js';
 export type { Settings, Surroundings };
 
@@ -56,48 +68,6 @@ export type RawAttachment =
   | { readonly ok: true; readonly running: true; readonly handle: RawCallHandle }
   | { readonly ok: true; readonly running: false; readonly completion: RawCompletion }
   | { readonly ok: false; readonly failure: OstrelFailure };
-
-function completionOf(completion: Completion): RawCompletion {
-  switch (completion.kind) {
-    case 'response':
-      return { kind: 'response', payload: new Uint8Array(completion.payload) };
-    case 'declared': {
-      const { error } = completion;
-      return {
-        kind: 'declared',
-        type: error.typeName,
-        payload: new Uint8Array(error.payload),
-        retryable: error.retryable,
-        message: error.message,
-        executed: error.executed,
-      };
-    }
-    case 'failed':
-      return { kind: 'failed', failure: failureOfCompletion(completion.failure) };
-  }
-}
-
-function snapshotOf(snapshot: CallSnapshot): RawSnapshot {
-  return {
-    callId: snapshot.callId,
-    op: snapshot.op,
-    state: snapshot.state,
-    cancelRequested: snapshot.cancelRequested,
-    completion: snapshot.completion === undefined ? undefined : completionOf(snapshot.completion),
-  };
-}
-
-/** The reason of a cancel, or the refusal of one the gateway could not keep. */
-function reasonOf(reason: string | undefined): string | undefined {
-  if (reason === undefined) {
-    return undefined;
-  }
-  try {
-    return cancelReasonOf(reason);
-  } catch (error) {
-    throw new RawArgumentError((error as RangeError).message);
-  }
-}
 
 /** A call the gateway accepted. */
 export class RawCallHandle {
@@ -150,9 +120,16 @@ function attachedOf(attachment: Attachment): RawAttachment {
 /** The client of a caller that names its ops by id and carries payloads as bytes, which is what a driver of a port is. */
 export class RawClient {
   readonly #client: Client;
+  readonly #streams: RawStreams;
 
   constructor(gateway: Gateway) {
     this.#client = new Client(gateway);
+    this.#streams = new RawStreams(gateway);
+  }
+
+  /** The streaming calls and the broadcast of this client, which carry payloads as bytes. */
+  streams(): RawStreams {
+    return this.#streams;
   }
 
   async start(call: RawCall): Promise<RawStarted> {

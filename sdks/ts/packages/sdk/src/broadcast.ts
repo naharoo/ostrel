@@ -1,3 +1,4 @@
+import type { CallSnapshot } from './snapshot.js';
 import { create, equals, type Message } from '@bufbuild/protobuf';
 
 import { resultOf } from './completion-result.js';
@@ -16,7 +17,7 @@ import { BranchResultSchema, FinalSchema } from './wire/gen/ostrel/gateway/v1/ga
 import type { BranchResult as WireBranch } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 /** How a broadcast ended, with the branches it holds. */
-interface Finished {
+export interface Finished {
   readonly decided: boolean;
   readonly completion: Completion;
   readonly frames: readonly WireBranch[];
@@ -24,6 +25,68 @@ interface Finished {
 
 function failedWith(violation: ProtocolViolation): Completion {
   return { kind: 'failed', failure: Failure.interrupted(Interruption.protocol(violation)) };
+}
+
+/**
+ * How a call ended that was decided as `completion`, with the branches `listed` by its final frame and those
+ * `received` before it: the branches the final lists where it lists any, else those received. A branch received
+ * that the final does not list, or lists as another, or one with no outcome, ends the call as a violation which
+ * leaves the branches received.
+ */
+export function decision(
+  received: readonly WireBranch[],
+  completion: Completion,
+  listed: readonly WireBranch[],
+): Finished {
+  const carried = listed.length === 0 ? received : listed;
+  const violated = (violation: ProtocolViolation): Finished => ({
+    decided: false,
+    completion: failedWith(violation),
+    frames: received,
+  });
+  if (listed.length > 0) {
+    for (const frame of received) {
+      const entry = listed.find((candidate) => candidate.group === frame.group);
+      if (entry === undefined) {
+        return violated(ProtocolViolation.branchNotInFinal(frame.group));
+      }
+      if (!equals(BranchResultSchema, entry, frame)) {
+        return violated(ProtocolViolation.branchDiffersFromFinal(frame.group));
+      }
+    }
+  }
+  const withoutOutcome = carried.find((frame) => frame.outcome === undefined);
+  if (withoutOutcome !== undefined) {
+    return violated(ProtocolViolation.branchWithoutOutcome(withoutOutcome.group));
+  }
+  return { decided: true, completion, frames: carried };
+}
+
+/** The branches of a broadcast as results of its op, and how it ended. */
+export function collectedOf<Req extends Message, Res extends Message, E>(
+  spec: OpSpec<Req, Res, E>,
+  callId: string,
+  finished: Finished,
+): Collected<Res, E> {
+  return {
+    callId,
+    branches: finished.frames.map((frame) => branchResultOf(spec, frame)),
+    decided: finished.decided,
+    outcome: resultOf(spec, finished.completion),
+  };
+}
+
+function branchResultOf<Req extends Message, Res extends Message, E>(
+  spec: OpSpec<Req, Res, E>,
+  frame: WireBranch,
+): BranchResult<Res, E> {
+  const result = resultOf(
+    spec,
+    completionOfFinal(create(FinalSchema, { outcome: frame.outcome, payload: frame.payload })),
+  );
+  return result.ok
+    ? { responder: frame.group, ok: true, value: result.value }
+    : { responder: frame.group, ok: false, failure: result.failure };
 }
 
 /** The branches of a broadcast Ostrel accepted, as they end, and the decision that lists them all. */
@@ -47,8 +110,8 @@ export class BroadcastRun<Req extends Message, Res extends Message, E> implement
     return this.#handle.callId;
   }
 
-  async cancel(reason?: string): Promise<void> {
-    await this.#handle.cancel(reason);
+  async cancel(reason?: string): Promise<CallSnapshot> {
+    return await this.#handle.cancel(reason);
   }
 
   detach(): Promise<void> {
@@ -133,29 +196,13 @@ export class BroadcastRun<Req extends Message, Res extends Message, E> implement
 
   /** The decision of the call, if the branches it lists agree with those received. */
   #decided(completion: Completion, listed: readonly WireBranch[]): void {
-    const carried = listed.length === 0 ? this.#received : listed;
-    if (listed.length > 0) {
-      for (const frame of this.#received) {
-        const entry = listed.find((candidate) => candidate.group === frame.group);
-        if (entry === undefined) {
-          this.#finished = this.#violated(ProtocolViolation.branchNotInFinal(frame.group));
-          return;
-        }
-        if (!equals(BranchResultSchema, entry, frame)) {
-          this.#finished = this.#violated(ProtocolViolation.branchDiffersFromFinal(frame.group));
-          return;
-        }
-      }
+    const finished = decision(this.#received, completion, listed);
+    if (finished.decided) {
+      this.#unyielded.push(
+        ...listed.filter((entry) => !this.#received.some((seen) => seen.group === entry.group)),
+      );
     }
-    const withoutOutcome = carried.find((frame) => frame.outcome === undefined);
-    if (withoutOutcome !== undefined) {
-      this.#finished = this.#violated(ProtocolViolation.branchWithoutOutcome(withoutOutcome.group));
-      return;
-    }
-    this.#unyielded.push(
-      ...listed.filter((entry) => !this.#received.some((seen) => seen.group === entry.group)),
-    );
-    this.#finished = { decided: true, completion, frames: carried };
+    this.#finished = finished;
   }
 
   /** The call ended by a violation, which leaves the caller the branches received: nothing it was sent is lost. */
@@ -169,21 +216,10 @@ export class BroadcastRun<Req extends Message, Res extends Message, E> implement
   }
 
   #resultOf(frame: WireBranch): BranchResult<Res, E> {
-    const result = resultOf(
-      this.#spec,
-      completionOfFinal(create(FinalSchema, { outcome: frame.outcome, payload: frame.payload })),
-    );
-    return result.ok
-      ? { responder: frame.group, ok: true, value: result.value }
-      : { responder: frame.group, ok: false, failure: result.failure };
+    return branchResultOf(this.#spec, frame);
   }
 
   #collected(finished: Finished): Collected<Res, E> {
-    return {
-      callId: this.callId,
-      branches: finished.frames.map((frame) => this.#resultOf(frame)),
-      decided: finished.decided,
-      outcome: resultOf(this.#spec, finished.completion),
-    };
+    return collectedOf(this.#spec, this.callId, finished);
   }
 }

@@ -1,11 +1,12 @@
-import { create, fromBinary, toBinary, type Message } from '@bufbuild/protobuf';
+import { create, toBinary, type Message } from '@bufbuild/protobuf';
 
 import { CallSpan } from './propagation.js';
 import { prepareCall, serializerOf, type CallDeps, type PreparedCall } from './call.js';
 import { cancelCall } from './handle.js';
+import type { CallSnapshot } from './snapshot.js';
 import { must } from './must.js';
 import type { CallOptions, Op, OpSpec } from './ops.js';
-import { failedResultOf, reasonOf, resultOf } from './completion-result.js';
+import { failedResultOf, reasonOf, responseOf, resultOf } from './completion-result.js';
 import {
   Failure,
   Interruption,
@@ -21,6 +22,7 @@ import { StreamSendError } from './streams.js';
 import { isStreamEnded, type CallStream, type Ended } from './wire/call-stream.js';
 import {
   CallHeaderSchema,
+  CancelCallSchema,
   CreditsSchema,
   HalfCloseSchema,
   InvokeClientFrameSchema,
@@ -28,6 +30,9 @@ import {
   type InvokeClientFrame,
 } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { isRpcFailed, type Gateway } from './wire/gateway.js';
+
+/** What the cancel frame says where the sender was given up before it was closed, in the words the Rust sender writes. */
+const DROPPED_SENDER = 'the sender was dropped before it was closed';
 
 /** The exchange patterns a streaming call has. */
 export type StreamPattern = 'requestStream' | 'streamRequest' | 'channel';
@@ -152,11 +157,11 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
   }
 
   /** Asks Ostrel to stop the call; where it was never accepted there is no call to stop. */
-  async cancel(reason?: string): Promise<void> {
+  async cancel(reason?: string): Promise<CallSnapshot | undefined> {
     const accepted = await this.#opened;
-    if (accepted !== undefined) {
-      await cancelCall(this.#init.gateway, { callId: accepted.callId }, reason);
-    }
+    return accepted === undefined
+      ? undefined
+      : await cancelCall(this.#init.gateway, { callId: accepted.callId }, reason);
   }
 
   /** Stops reading the call: its stream is closed, which the node reads as the caller leaving. */
@@ -176,7 +181,7 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
       return undefined;
     }
     try {
-      return fromBinary(this.#spec.response, payload);
+      return responseOf(this.#spec, payload);
     } catch (error) {
       this.#fail(failedWith(Interruption.unreadableResponse(reasonOf(error), 'unknown')));
       return undefined;
@@ -255,6 +260,25 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
       await this.#write({
         case: 'halfClose',
         value: create(HalfCloseSchema, { seq: BigInt(this.#nextSeq) }),
+      });
+    });
+  }
+
+  /**
+   * Gives the sending half up before it was closed, as dropping the sender does in Rust: the call is cancelled, with a
+   * cancel frame on its stream. Nothing is written where the sender was closed, and a call that ended has its stream cancelled
+   * with it, so nothing reaches the node.
+   */
+  abandonSender(): Promise<void> {
+    return this.#serialised(async () => {
+      await this.#opened;
+      if (this.#closed) {
+        return;
+      }
+      this.#closed = true;
+      await this.#write({
+        case: 'cancel',
+        value: create(CancelCallSchema, { reason: DROPPED_SENDER }),
       });
     });
   }

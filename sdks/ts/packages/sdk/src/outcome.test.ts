@@ -265,6 +265,10 @@ describe('the messages of a protocol violation', () => {
     ],
     [ProtocolViolation.acceptedTwice(), 'the gateway accepted the call twice'],
     [
+      ProtocolViolation.acceptedAfterBranch(),
+      'the gateway accepted the call after it sent a branch of it',
+    ],
+    [
       ProtocolViolation.attachedAnotherCall('c_x'),
       'the gateway attached the caller to `c_x`, which is another call',
     ],

@@ -446,3 +446,84 @@ describe('the options of a stream-request', () => {
     expect(await bounded('the call id', accepted.callId())).toBe(CALL_ID);
   });
 });
+
+describe('the sender of a stream-request that is given up', () => {
+  const DROPPED = 'the sender was dropped before it was closed';
+
+  it('cancels the call with a cancel frame, which Rust writes where its sender is dropped before it was closed', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    const { stream: node } = await serving(w.peer, acceptedStreaming());
+
+    await bounded('the abandon', stream.abandonSender());
+
+    const { frame } = await bounded('the cancel', nextClientFrame(node));
+    expect(frame).toMatchObject({ case: 'cancel', value: { reason: DROPPED } });
+  });
+
+  it('writes nothing where the sender was closed, and the first frame the node reads after the close is the half-close', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    const { stream: node } = await serving(w.peer, acceptedStreaming());
+    await bounded('the close', stream.close());
+    expect((await bounded('the half-close', nextClientFrame(node))).frame.case).toBe('halfClose');
+
+    await bounded('the abandon', stream.abandonSender());
+
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
+  });
+
+  it('writes nothing where the call has ended', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    const { stream: node } = await serving(w.peer, acceptedStreaming());
+    node.write(completed(responseBytes('done')));
+    node.finish(0);
+    await bounded('the end', stream.result());
+
+    await bounded('the abandon', stream.abandonSender());
+
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
+  });
+});
+
+describe('the cancel of a stream-request', () => {
+  it('answers where the call stands, as the node said it', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    await serving(w.peer, acceptedStreaming());
+    await bounded('the call id', stream.callId());
+
+    const cancelling = stream.cancel('stop');
+    await answeringCancel(w.peer, SYNC);
+
+    expect(await bounded('the cancel', cancelling)).toMatchObject({
+      callId: CALL_ID,
+      op: SYNC,
+      state: 'RUNNING',
+    });
+  });
+
+  it('answers nothing where the call was never accepted, as there was no call to stop', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    (await bounded('the stream', w.peer.nextStream())).trailersOnly(5, 'no node');
+
+    expect(await bounded('the cancel', stream.cancel('stop'))).toBeUndefined();
+  });
+
+  it('writes nothing where the call has ended and the node has not closed its stream yet', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    const { stream: node } = await serving(w.peer, acceptedStreaming());
+    node.write(completed(responseBytes('done')));
+    await bounded('the end', stream.result());
+
+    await bounded('the abandon', stream.abandonSender());
+
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
+  });
+});

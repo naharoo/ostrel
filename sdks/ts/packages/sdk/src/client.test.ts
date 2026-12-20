@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { Client, type Started } from './client.js';
 import { retryOf } from './handle.js';
 import { Failure, Interruption, ProtocolViolation, StreamBroken } from './outcome.js';
-import { RpcFailed } from './wire/gateway.js';
+import { RpcFailed, STREAM_CAPABILITIES } from './wire/gateway.js';
 import { prepareCall, type CallDeps, type PreparedCall } from './call.js';
 import type { Completion } from './outcome.js';
 import { unaryOp, type CallOptions, type DeclaredErrors, type OpSpec } from './ops.js';
@@ -1156,5 +1156,32 @@ describe('what ends a re-attach', () => {
       again: false,
       interruption: Interruption.protocol(ProtocolViolation.emptyFrame()),
     });
+  });
+});
+
+describe('a client that follows the streams of a call', () => {
+  it('lists the streams capability on the attach, and on the attach again of the call it joined', async () => {
+    const rigged = await rig();
+    const client = new Client(rigged.gateway).following('streams');
+    const attaching = client.attach(CALL_ID, {});
+    const first = await stream(rigged.peer);
+    expect(first.headers['ostrel-capabilities']).toBe(STREAM_CAPABILITIES);
+    first.open();
+    first.write(accepted());
+    const attached = await bounded('the attach', attaching);
+    if (!attached.ok || !attached.value.running) {
+      throw new Error('the call was running');
+    }
+    const result = attached.value.handle.result();
+
+    first.finish(14, 'draining');
+    await afterWaiting(rigged.manual, waits.reattachBackoff, 100);
+    const second = await stream(rigged.peer);
+
+    expect(second.headers['ostrel-capabilities']).toBe(STREAM_CAPABILITIES);
+    second.open();
+    second.write(accepted({ attached: true }));
+    second.write(completed(Uint8Array.from([5])));
+    expect(await bounded('the result', result)).toMatchObject({ kind: 'response' });
   });
 });
