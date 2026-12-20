@@ -361,3 +361,78 @@ describe('what the connection has not yet taken of what the responder wrote', ()
     await bounded('the wake', waiting);
   });
 });
+
+describe('a session whose head, frames and failing status came in one write', () => {
+  async function relayedOpening() {
+    const r = await rig({ relayed: true });
+    const pending = openSession(r.gateway.sessionLink, hello, CAPABILITIES, BOUND_MS);
+    const stream = await bounded('the stream', r.peer.nextStream());
+    return { ...r, pending, stream };
+  }
+
+  it('is opened with the Welcome the node wrote before the status, which then ends the session', async () => {
+    const { stream, pending, relay } = await relayedOpening();
+    await bounded('the hello', stream.requestRead);
+    relay?.arm();
+    stream.open();
+    stream.write(bytesOf(welcome));
+    stream.finish(14, 'going away');
+    const session = await bounded('the session', pending);
+    expect(relay?.releasedFrames.at(-1)).toBeGreaterThanOrEqual(3);
+    expect(await bounded('the Welcome', session.next())).toEqual(welcome);
+    const ended = await bounded('the end', settled(session.next()));
+    expect(ended).toBeInstanceOf(SessionEnd);
+    expect((ended as SessionEnd).broken).toEqual({
+      kind: 'rpc',
+      code: 'UNAVAILABLE',
+      message: 'going away',
+    });
+  });
+
+  it('is opened the same way on the new token, after the node refused the first', async () => {
+    const { stream, pending, peer, relay } = await relayedOpening();
+    stream.trailersOnly(16, 'expired');
+    const second = await bounded('the second stream', peer.nextStream());
+    await bounded('the hello again', second.requestRead);
+    relay?.arm();
+    second.open();
+    second.write(bytesOf(welcome));
+    second.finish(14, 'going away');
+    const session = await bounded('the session', pending);
+    expect(await bounded('the Welcome', session.next())).toEqual(welcome);
+    expect(((await settled(session.next())) as SessionEnd).broken).toMatchObject({
+      code: 'UNAVAILABLE',
+    });
+  });
+
+  it('is read frame by frame, in order, with the status after the last of them, where they all came in one write', async () => {
+    const { stream, pending, relay } = await relayedOpening();
+    stream.open();
+    const session = await bounded('the session', pending);
+    relay?.arm();
+    stream.write(bytesOf(welcome));
+    stream.write(bytesOf(drained));
+    stream.write(bytesOf(welcome));
+    stream.finish(14, 'going away');
+    const read = [
+      await bounded('the first frame', session.next()),
+      await bounded('the second frame', session.next()),
+      await bounded('the third frame', session.next()),
+    ];
+    expect(read).toEqual([welcome, drained, welcome]);
+    expect(((await settled(session.next())) as SessionEnd).broken).toMatchObject({
+      code: 'UNAVAILABLE',
+    });
+  });
+
+  it('is told apart from a status that came alone, which ends the session with no frame before it', async () => {
+    const { stream, pending, relay } = await relayedOpening();
+    stream.open();
+    const session = await bounded('the session', pending);
+    relay?.arm();
+    stream.finish(14, 'going away');
+    expect(((await settled(session.next())) as SessionEnd).broken).toMatchObject({
+      code: 'UNAVAILABLE',
+    });
+  });
+});
