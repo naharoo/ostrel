@@ -22,7 +22,7 @@ final class EngineFixture {
   final Time time = clock.time();
   final Mailbox mailbox = new Mailbox();
   FakeLink link = new FakeLink();
-  final Attempts attempts = new Attempts();
+  final Attempts attempts;
   final CompletableFuture<Void> ready = new CompletableFuture<>();
   final AtomicReference<Object> token = new AtomicReference<>(new AccessToken("t1"));
   final Engine engine;
@@ -30,6 +30,7 @@ final class EngineFixture {
   private CompletableFuture<Ended> serving;
 
   EngineFixture(Registrations registrations, Duration drainTimeout) {
+    this.attempts = new Attempts(time, () -> mailbox.post(new Event.Wake()));
     this.engine = new Engine(time, mailbox, this::currentToken, registrations, attempts, ready);
     this.shutdown = new Shutdown(time, mailbox, drainTimeout);
   }

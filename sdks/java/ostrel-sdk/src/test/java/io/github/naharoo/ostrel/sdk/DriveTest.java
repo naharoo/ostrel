@@ -356,7 +356,7 @@ class DriveTest {
   @Test
   void aShutdownWhileAnAttemptRunsKeepsOpeningSessionsUntilItsDrainTimeoutIsOut() {
     DriveFixture fixture = fixture();
-    fixture.attempts.begin(RUNNING);
+    Seeding.begin(fixture.attempts, RUNNING);
     Asking<SessionLink> first = fixture.willSilence();
     Asking<SessionLink> second = fixture.willSilence();
     fixture.start();
@@ -386,7 +386,7 @@ class DriveTest {
   @Test
   void aShutdownWhileTheResponderWaitsToReconnectOpensTheNextSessionAtOnceWhenAnAttemptRuns() {
     DriveFixture fixture = fixture();
-    fixture.attempts.begin(RUNNING);
+    Seeding.begin(fixture.attempts, RUNNING);
     FakeLink first = fixture.willOpen();
     FakeLink second = fixture.willOpen();
     fixture.start();
@@ -397,7 +397,8 @@ class DriveTest {
     fixture.rpcs.awaitSessions(2);
     second.serverSends(frame(welcome("s2")));
     second.awaitSent(1);
-    fixture.attempts.end(RUNNING);
+    fixture.mailbox.awaitIdle();
+    fixture.attempts.gone(RUNNING);
     second.serverEnds(CLOSED);
     fixture.clock.advance(Duration.ofMillis(100));
     result(fixture);
@@ -406,7 +407,7 @@ class DriveTest {
   @Test
   void aWaitToReconnectNeverOutlastsTheMomentAResponderThatShutDownStopsWaitingForItsHandlers() {
     DriveFixture fixture = fixture();
-    fixture.attempts.begin(RUNNING);
+    Seeding.begin(fixture.attempts, RUNNING);
     FakeLink first = fixture.willOpen();
     fixture.willOpen();
     fixture.start();

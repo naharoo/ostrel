@@ -21,7 +21,7 @@ final class DriveFixture {
           clock.time(),
           Bounds.defaults());
   final Mailbox mailbox = new Mailbox();
-  final Attempts attempts = new Attempts();
+  final Attempts attempts;
   final CompletableFuture<Void> ready = new CompletableFuture<>();
   final Engine engine;
   final Shutdown shutdown;
@@ -30,6 +30,7 @@ final class DriveFixture {
   private long generations;
 
   DriveFixture(Registrations registrations, Duration drainTimeout) {
+    this.attempts = new Attempts(clock.time(), () -> mailbox.post(new Event.Wake()));
     this.engine =
         new Engine(clock.time(), mailbox, gateway::currentToken, registrations, attempts, ready);
     this.shutdown = new Shutdown(clock.time(), mailbox, drainTimeout);

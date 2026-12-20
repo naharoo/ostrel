@@ -245,9 +245,9 @@ class EngineTest {
   @Test
   void aHeartbeatListsTheAttemptsInFlightByCallBranchAndNumber() {
     EngineFixture fixture = one();
-    fixture.attempts.begin(new AttemptKey(AttemptKeyTest.CALL_B, "", 1));
-    fixture.attempts.begin(new AttemptKey(AttemptKeyTest.CALL_A, "", 10));
-    fixture.attempts.begin(new AttemptKey(AttemptKeyTest.CALL_A, "", 9));
+    Seeding.begin(fixture.attempts, new AttemptKey(AttemptKeyTest.CALL_B, "", 1));
+    Seeding.begin(fixture.attempts, new AttemptKey(AttemptKeyTest.CALL_A, "", 10));
+    Seeding.begin(fixture.attempts, new AttemptKey(AttemptKeyTest.CALL_A, "", 9));
     CompletableFuture<Ended> ended = fixture.serve(false);
     fixture.welcomeAndRegister(welcome("s1"), ONE);
     fixture.advance(BEAT);
@@ -365,20 +365,6 @@ class EngineTest {
   }
 
   @Test
-  void aFrameOfTheInvocationHalfIsAViolationUntilThatHalfIsServed() {
-    EngineFixture fixture = one();
-    CompletableFuture<Ended> ended = fixture.serve(false);
-    fixture.welcomeAndRegister(welcome("s1"), ONE);
-    fixture.serverSends(
-        SessionServerFrame.newBuilder()
-            .setInvocation(io.github.naharoo.ostrel.sdk.wire.Invocation.getDefaultInstance())
-            .build());
-    assertEquals(
-        SessionViolation.Kind.UNEXPECTED_FRAME,
-        ((SessionViolation) failure(Background.await(ended)).getCause()).kind());
-  }
-
-  @Test
   void aStreamThatEndsIsABreakWithTheStatusItEndedWithOrAClosedOneWhenItEndedWithNone() {
     EngineFixture status = one();
     CompletableFuture<Ended> withStatus = status.serve(false);
@@ -447,8 +433,8 @@ class EngineTest {
     AttemptKey welcomed = new AttemptKey(AttemptKeyTest.CALL_A, "", 1);
     AttemptKey acked = new AttemptKey(AttemptKeyTest.CALL_B, "", 1);
     EngineFixture fixture = one();
-    fixture.attempts.begin(welcomed);
-    fixture.attempts.begin(acked);
+    Seeding.begin(fixture.attempts, welcomed);
+    Seeding.begin(fixture.attempts, acked);
     CompletableFuture<Ended> ended = fixture.serve(false);
     fixture.serverSends(frame(welcome("s1").addGone(welcomed.toWire())));
     assertEquals(List.of(acked), fixture.attempts.inFlight());

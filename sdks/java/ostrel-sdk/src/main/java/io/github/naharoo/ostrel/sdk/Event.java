@@ -25,6 +25,9 @@ sealed interface Event {
   /** The program asked the responder to shut down. */
   record ShutdownRequested() implements Event {}
 
+  /** An attempt has something the responder must look at: an end, progress or an item. */
+  record Wake() implements Event {}
+
   /**
    * The answer to a request for the client's current token.
    *

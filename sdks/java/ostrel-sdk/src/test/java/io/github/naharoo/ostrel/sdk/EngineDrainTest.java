@@ -127,7 +127,8 @@ class EngineDrainTest {
     EngineFixture fixture = one(DRAIN);
     CompletableFuture<Ended> ended = fixture.serve(false);
     fixture.welcomeAndRegister(welcome("s1", "drain_ack"), ONE);
-    fixture.attempts.begin(RUNNING);
+    fixture.quiet();
+    Seeding.begin(fixture.attempts, RUNNING);
     fixture.shutdown.request();
     fixture.serverSends(drained());
     assertFalse(ended.isDone());
@@ -157,7 +158,8 @@ class EngineDrainTest {
     CompletableFuture<Ended> ended = fixture.serve(false);
     fixture.welcomeAndRegister(welcome("s1", "drain_ack"), ONE, TWO);
     fixture.engine.registrations().charge(Optional.of(TWO), Optional.of(RUNNING));
-    fixture.attempts.begin(RUNNING);
+    fixture.quiet();
+    Seeding.begin(fixture.attempts, RUNNING);
     fixture.shutdown.request();
     fixture.serverSends(drained());
     assertEquals(List.of(at(DRAIN)), fixture.clock.pending(Engine.SESSION_DRAIN));
@@ -188,7 +190,8 @@ class EngineDrainTest {
     CompletableFuture<Ended> ended = fixture.serve(false);
     fixture.welcomeAndRegister(welcome("s1", "drain_ack"), ONE, TWO);
     fixture.engine.registrations().charge(Optional.of(ONE), Optional.of(RUNNING));
-    fixture.attempts.begin(RUNNING);
+    fixture.quiet();
+    Seeding.begin(fixture.attempts, RUNNING);
     fixture.shutdown.request();
     fixture.serverSends(drained());
     fixture.advance(DRAIN);
@@ -201,10 +204,11 @@ class EngineDrainTest {
     EngineFixture fixture = one(DRAIN);
     CompletableFuture<Ended> ended = fixture.serve(false);
     fixture.welcomeAndRegister(welcome("s1", "drain_ack"), ONE);
-    fixture.attempts.begin(RUNNING);
+    fixture.quiet();
+    Seeding.begin(fixture.attempts, RUNNING);
     fixture.shutdown.request();
     fixture.quiet();
-    fixture.attempts.end(RUNNING);
+    fixture.attempts.gone(RUNNING);
     fixture.serverSends(ack());
     assertEquals(
         List.of(FrameCase.REGISTER, FrameCase.GRANT, FrameCase.DRAIN), fixture.sentKinds());

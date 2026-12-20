@@ -46,8 +46,8 @@ class EngineResumeTest {
   @Test
   void aNodeThatListedResumeIsAskedToResumeWithTheRegistrationsItHeldAndTheAttemptsInFlight() {
     EngineFixture fixture = two();
-    fixture.attempts.begin(new AttemptKey(AttemptKeyTest.CALL_B, "", 1));
-    fixture.attempts.begin(new AttemptKey(AttemptKeyTest.CALL_A, "", 1));
+    Seeding.begin(fixture.attempts, new AttemptKey(AttemptKeyTest.CALL_B, "", 1));
+    Seeding.begin(fixture.attempts, new AttemptKey(AttemptKeyTest.CALL_A, "", 1));
     CompletableFuture<Ended> ended = fixture.serve(false);
     fixture.welcomeAndRegister(welcome("s1", "resume"), ONE, TWO);
     sessionEnds(fixture, ended);

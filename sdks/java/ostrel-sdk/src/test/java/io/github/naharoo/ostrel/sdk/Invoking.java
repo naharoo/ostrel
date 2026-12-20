@@ -34,6 +34,41 @@ final class Invoking {
     return unary(CALL, attempt, text);
   }
 
+  static SessionServerFrame ack(String call, int attempt, boolean accepted, boolean retry) {
+    return SessionServerFrame.newBuilder()
+        .setResultAck(
+            io.github.naharoo.ostrel.sdk.wire.ResultAck.newBuilder()
+                .setRef(EngineFixture.ref(call, attempt))
+                .setAccepted(accepted)
+                .setRetry(retry))
+        .build();
+  }
+
+  static SessionServerFrame cancel(String call, int attempt, String reason) {
+    return SessionServerFrame.newBuilder()
+        .setCancel(
+            io.github.naharoo.ostrel.sdk.wire.CancelInvocation.newBuilder()
+                .setRef(EngineFixture.ref(call, attempt))
+                .setReason(reason))
+        .build();
+  }
+
+  static SessionServerFrame attemptIs(
+      String call,
+      int attempt,
+      io.github.naharoo.ostrel.sdk.wire.AttemptState.State state,
+      String why) {
+    return SessionServerFrame.newBuilder()
+        .setHeartbeatAck(
+            io.github.naharoo.ostrel.sdk.wire.HeartbeatAck.newBuilder()
+                .addAttempts(
+                    io.github.naharoo.ostrel.sdk.wire.AttemptState.newBuilder()
+                        .setRef(EngineFixture.ref(call, attempt))
+                        .setState(state)
+                        .setCancelReason(why)))
+        .build();
+  }
+
   static SessionServerFrame frame(Invocation.Builder invocation) {
     return SessionServerFrame.newBuilder().setInvocation(invocation).build();
   }

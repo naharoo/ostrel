@@ -5,6 +5,7 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * The function that serves one op, which a generated stub builds from the handler interface a
@@ -276,6 +277,12 @@ public final class HandlerEntry {
 
   Op.Pattern pattern() {
     return pattern;
+  }
+
+  /** The channels an invocation of this op must carry, none for a unary one. */
+  @SuppressWarnings("DoNotCallSuggester")
+  Optional<StreamKind> streamKind() {
+    throw new UnsupportedOperationException("not built yet");
   }
 
   /**

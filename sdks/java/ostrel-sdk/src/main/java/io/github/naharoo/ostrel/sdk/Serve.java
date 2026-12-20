@@ -125,7 +125,13 @@ public final class Serve {
     Mailbox mailbox = new Mailbox();
     Shutdown shutdown = new Shutdown(time, mailbox, registrations.longestDrainTimeout());
     Engine engine =
-        new Engine(time, mailbox, gateway::currentToken, registrations, new Attempts(), ready);
+        new Engine(
+            time,
+            mailbox,
+            gateway::currentToken,
+            registrations,
+            new Attempts(time, () -> mailbox.post(new Event.Wake())),
+            ready);
     Drive drive = new Drive(gateway, engine, mailbox, shutdown);
     Thread.ofVirtual()
         .name("ostrel-responder")
