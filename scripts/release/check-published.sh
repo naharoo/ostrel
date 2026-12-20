@@ -20,13 +20,24 @@ trap 'rm -rf "$work"' EXIT INT TERM
 # Runs the command until it succeeds, at most $tries times. The command runs as the condition of a loop, which
 # suspends `set -e` inside it: every step below therefore ends each of its commands with an explicit `|| return`
 # or `|| exit`, and a step must be able to run again after it failed.
+#
+# A step says with status 4 that its answer will not change — it reached the registry and what it found is
+# wrong — and is not run again: retrying a settled answer only buys silence before telling the operator what it
+# already knew. Every wait is announced, because a silent retry loop cannot be told from a hang by someone
+# reading the log.
 patiently() {
     attempt=1
     until "$@"; do
+        settled=$?
+        if [ "$settled" = 4 ]; then
+            echo "check-published: $1 will not come right by waiting" >&2
+            return 1
+        fi
         if [ "$attempt" -ge "$tries" ]; then
             echo "check-published: gave up after $attempt tries: $*" >&2
             return 1
         fi
+        echo "check-published: $1: try $attempt of $tries did not succeed; waiting ${wait}s"
         attempt=$((attempt + 1))
         sleep "$wait"
     done
@@ -66,7 +77,7 @@ python_package() {
 }
 
 maven_artefacts() {
-    sh "$here/maven-consumer.sh" "Maven Central" || return 1
+    sh "$here/maven-consumer.sh" "Maven Central" || return $?
 }
 
 for registry in crates npm_packages python_package maven_artefacts; do

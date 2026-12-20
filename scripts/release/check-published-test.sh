@@ -341,13 +341,37 @@ run maven_with_its_dependencies 1
 check_status maven_with_its_dependencies 0
 check_says maven_with_its_dependencies "check-published: maven_artefacts at 0.1.0 installs and loads"
 
-# An Ostrel jar that is not on the classpath fails, and says which one.
+# An Ostrel jar that is not on the classpath fails, and says which one. Resolution is eventual and is retried;
+# what resolved is not, so it is asserted once: Gradle is asked exactly once however many tries are allowed,
+# because thirty more cannot change the answer and would only buy fifteen minutes of silence.
 fixture maven_without_the_sdk_jar
 resolves maven_without_the_sdk_jar ostrel-testkit-0.1.0.jar protobuf-java-4.28.3.jar
-run maven_without_the_sdk_jar 1
+run maven_without_the_sdk_jar 30
 check_status maven_without_the_sdk_jar 1
 check_says maven_without_the_sdk_jar "does not hold ostrel-sdk-0.1.0.jar"
+check_says maven_without_the_sdk_jar "check-published: maven_artefacts will not come right by waiting"
 check_does_not_say maven_without_the_sdk_jar "check-published: maven_artefacts at 0.1.0 installs and loads"
+cases=$((cases + 1))
+asked=$(grep -c '^gradlew ' "$work/maven_without_the_sdk_jar/log" || true)
+if [ "$asked" != 1 ]; then
+    fail "maven_without_the_sdk_jar: Gradle was asked $asked times for an answer that cannot change"
+fi
+
+# Resolution itself is eventual: a Maven Central that does not serve the version yet is waited for, and the
+# waiting says so rather than being silent.
+fixture maven_on_the_second_try
+fails maven_on_the_second_try gradle-resolved 1
+run maven_on_the_second_try 2
+check_status maven_on_the_second_try 0
+check_says maven_on_the_second_try "check-published: maven_artefacts: try 1 of 2 did not succeed; waiting 0s"
+check_says maven_on_the_second_try "check-published: maven_artefacts at 0.1.0 installs and loads"
+
+# Every step's waiting is audible, not only Maven's.
+fixture crates_waiting_is_audible
+fails crates_waiting_is_audible cargo-add 1
+run crates_waiting_is_audible 2
+check_status crates_waiting_is_audible 0
+check_says crates_waiting_is_audible "check-published: crates: try 1 of 2 did not succeed; waiting 0s"
 
 fixture maven_without_the_testkit_jar
 resolves maven_without_the_testkit_jar ostrel-sdk-0.1.0.jar
@@ -386,7 +410,7 @@ check_build_says maven_consumer_of_the_staged_files "file://$work/maven_consumer
 fixture maven_staged_without_the_sdk_jar
 resolves maven_staged_without_the_sdk_jar ostrel-testkit-0.1.0.jar
 run_install_maven maven_staged_without_the_sdk_jar
-check_status maven_staged_without_the_sdk_jar 1
+check_status maven_staged_without_the_sdk_jar 4
 check_says maven_staged_without_the_sdk_jar "does not hold ostrel-sdk-0.1.0.jar"
 
 if [ "$failures" != 0 ]; then

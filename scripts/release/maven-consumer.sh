@@ -9,6 +9,10 @@
 # is the files that would be sent; everything they depend on comes from Maven Central, which a consumer declaring
 # the staged files alone could not resolve at all. Without one, everything comes from Maven Central.
 #
+# Resolving may be eventual — a registry serves a version it accepted minutes later — so a caller may run this
+# again. What resolved is not eventual: a classpath missing an Ostrel jar exits 4, which says that waiting will
+# not change the answer, where any other failure may.
+#
 # Usage: scripts/release/maven-consumer.sh <what is being resolved> [<staging repository>]
 # OSTREL_GRADLEW names the Gradle wrapper, so that the test of this script reaches no network.
 set -eu
@@ -60,8 +64,10 @@ for jar in "ostrel-sdk-$version.jar" "ostrel-testkit-$version.jar"; do
     fi
 done
 if [ -n "$missing" ]; then
+    # Status 4: resolution succeeded, and what it resolved is wrong. Waiting cannot change that, where a
+    # failure to resolve at all may be a registry that has not served the version yet.
     echo "maven-consumer: $what: the runtime classpath of io.github.naharoo:ostrel-testkit:$version does not hold$missing" >&2
-    exit 1
+    exit 4
 fi
 jars=$(echo "$resolved" | grep -c '^maven-consumer: resolved ')
 echo "maven-consumer: $what: io.github.naharoo:ostrel-testkit:$version resolves, both Ostrel jars among $jars"
