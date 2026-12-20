@@ -803,6 +803,9 @@ async fn reading_request(
         tokio::select! {
             biased;
             reset = poll_fn(|cx| exchange.poll_reset(cx)), if watching_reset => if let Ok(reason) = reset {
+                if !ended && drain(&exchange, &mut body, &mut decoder) && exchange.rpc.is_streaming() {
+                    exchange.record_half_close();
+                }
                 exchange.record_reset(Some(reason));
                 return;
             } else {
@@ -976,15 +979,23 @@ fn form_decoded(text: &str) -> String {
 #[path = "node_test.rs"]
 mod node_test;
 
-/// Reads what the client sent that the connection had already delivered, once the connection is gone.
-fn drain(exchange: &Exchange, body: &mut RecvStream, decoder: &mut Decoder) {
+/// Reads what the client sent that the connection had already delivered but the reader had not taken yet:
+/// what it wrote before it ended its half, and before the connection went away. Answers whether the client's
+/// half ended, which a reset that arrived with the last frame would otherwise hide.
+fn drain(exchange: &Exchange, body: &mut RecvStream, decoder: &mut Decoder) -> bool {
     let mut context = Context::from_waker(std::task::Waker::noop());
-    while let Poll::Ready(Some(Ok(chunk))) = body.poll_data(&mut context) {
-        drop(body.flow_control().release_capacity(chunk.len()));
-        if let Ok(messages) = decoder.push(&chunk) {
-            for message in messages {
-                exchange.push(Incoming::Message(message));
+    loop {
+        match body.poll_data(&mut context) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                drop(body.flow_control().release_capacity(chunk.len()));
+                if let Ok(messages) = decoder.push(&chunk) {
+                    for message in messages {
+                        exchange.push(Incoming::Message(message));
+                    }
+                }
             }
+            Poll::Ready(None) => return true,
+            Poll::Ready(Some(Err(_))) | Poll::Pending => return false,
         }
     }
 }

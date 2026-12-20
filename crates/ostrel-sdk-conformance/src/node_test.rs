@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 
 use super::{ClientEnd, Counters, EndSought, GoAway, GrpcStatus, Incoming, Node};
 use crate::raw_client::RawClient;
@@ -699,5 +699,157 @@ fn the_counters_are_what_a_scenario_matches_a_bound_against() {
     assert_eq!(
         counters.as_json(),
         serde_json::json!({"connections": 3, "refused": 2, "live": 1, "exchanges": 5})
+    );
+}
+
+/// A proxy between a client and the node that gathers the frames a test wants the node to read together.
+/// It forwards what the client writes frame by frame until it sees the client end its half, then holds that
+/// frame and everything after it until the client resets, and writes the lot in one write. The node's
+/// connection then reads both frames before its reader runs, which is the interleaving the half-close and the
+/// reset race in: on a connection of its own the kernel decides it, and a test that writes both and hopes
+/// proves nothing.
+struct GatheringProxy {
+    address: String,
+    holding: tokio::sync::watch::Receiver<bool>,
+    work: tokio::task::JoinHandle<()>,
+}
+
+/// The HTTP/2 frame types and flags the proxy reads. It parses no further: the nine-byte header carries the
+/// length, the type and the flags, which is all the proxy needs to know where a frame ends.
+const DATA: u8 = 0x0;
+const RST_STREAM: u8 = 0x3;
+const END_STREAM: u8 = 0x1;
+const FRAME_HEADER: usize = 9;
+const PREFACE: usize = 24;
+
+impl GatheringProxy {
+    /// A proxy in front of `node_address`, listening on a port of its own.
+    async fn before(node_address: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let node_address = node_address.to_owned();
+        let (held, holding) = tokio::sync::watch::channel(false);
+        let work = tokio::spawn(async move {
+            let (client, _peer) = listener.accept().await.unwrap();
+            let node = TcpStream::connect(&node_address).await.unwrap();
+            let (mut from_client, mut to_client) = client.into_split();
+            let (mut from_node, mut to_node) = node.into_split();
+            tokio::spawn(async move {
+                drop(tokio::io::copy(&mut from_node, &mut to_client).await);
+            });
+            gather(&mut from_client, &mut to_node, &held).await;
+        });
+        Self {
+            address,
+            holding,
+            work,
+        }
+    }
+
+    /// Completes once the proxy holds the frame with which the client ended its half, so that a test resets
+    /// only when the frame it is to arrive with is on the proxy's side of the wire.
+    async fn holds_the_end(&self) {
+        let mut holding = self.holding.clone();
+        holding
+            .wait_for(|holding| *holding)
+            .await
+            .map(drop)
+            .unwrap();
+    }
+}
+
+impl Drop for GatheringProxy {
+    fn drop(&mut self) {
+        self.work.abort();
+    }
+}
+
+/// Forwards what the client writes, holding back the frame that ends its half and what follows it until the
+/// reset, which goes out with it in one write.
+async fn gather(
+    from_client: &mut tokio::net::tcp::OwnedReadHalf,
+    to_node: &mut tokio::net::tcp::OwnedWriteHalf,
+    held: &tokio::sync::watch::Sender<bool>,
+) {
+    let mut unparsed: Vec<u8> = Vec::new();
+    let mut gathered: Vec<u8> = Vec::new();
+    let mut holding = false;
+    let mut preface = false;
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let read = match from_client.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(read) => read,
+        };
+        unparsed.extend_from_slice(chunk.get(..read).unwrap_or_default());
+        while let Some(frame) = next_frame(&mut unparsed, &mut preface) {
+            let kind = frame.get(3).copied();
+            let flags = frame.get(4).copied().unwrap_or(0);
+            if !holding && kind == Some(DATA) && flags & END_STREAM != 0 {
+                holding = true;
+            }
+            if holding {
+                gathered.extend_from_slice(&frame);
+                held.send_replace(true);
+                if kind == Some(RST_STREAM) {
+                    to_node.write_all(&gathered).await.unwrap();
+                    gathered.clear();
+                    holding = false;
+                }
+            } else {
+                to_node.write_all(&frame).await.unwrap();
+            }
+        }
+    }
+}
+
+/// The next whole frame of `unparsed`, or the connection preface before the first of them; nothing while the
+/// frame is still arriving.
+fn next_frame(unparsed: &mut Vec<u8>, preface: &mut bool) -> Option<Vec<u8>> {
+    if !*preface {
+        if unparsed.len() < PREFACE {
+            return None;
+        }
+        *preface = true;
+        return Some(unparsed.drain(..PREFACE).collect());
+    }
+    let header = unparsed.get(..FRAME_HEADER)?;
+    let length = usize::from(header.first().copied()?) << 16
+        | usize::from(header.get(1).copied()?) << 8
+        | usize::from(header.get(2).copied()?);
+    let whole = FRAME_HEADER.checked_add(length)?;
+    if unparsed.len() < whole {
+        return None;
+    }
+    Some(unparsed.drain(..whole).collect())
+}
+
+/// The half-close and the reset delivered to the node in one read, which is the ordering the node cannot
+/// control and the only one in which the two arms of its reader race. The last frame the client wrote is
+/// still the scenario's to read, and the end says the half-close came first.
+#[tokio::test]
+async fn a_half_close_and_a_reset_the_node_reads_together_are_one_end_that_says_the_half_close_came_first()
+ {
+    let node = Node::start().await.unwrap();
+    let proxy = GatheringProxy::before(&node.grpc_address()).await;
+    let mut client = RawClient::connect(&proxy.address).await.unwrap();
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    exchange.send(b"accepted").await.unwrap();
+
+    stream.send_message(b"hello", true).unwrap();
+    within("the proxy to hold the half-close", proxy.holds_the_end()).await;
+    stream.reset(h2::Reason::CANCEL);
+
+    assert_eq!(
+        within("the end", exchange.until_ended(EndSought::Reset)).await,
+        ClientEnd::Reset {
+            reason: Some(h2::Reason::CANCEL),
+            after_half_close: true
+        }
+    );
+    assert_eq!(
+        exchange.unread(),
+        vec![Incoming::Message(Bytes::from_static(b"hello"))]
     );
 }
