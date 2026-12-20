@@ -1,0 +1,48 @@
+=== cold: no node_modules, no dist, as a fresh checkout
+NPM-CI 0
+READY-TS-EXIT 0
+  serve-through.ts |     100 |      100 |     100 |     100 |                   
+  serve.ts         |     100 |      100 |     100 |     100 |                   
+  serving.ts       |     100 |      100 |     100 |     100 |                   
+  session.ts       |     100 |      100 |     100 |     100 |                   
+  shutdown.ts      |     100 |      100 |     100 |     100 |                   
+  stream-credit.ts |     100 |      100 |     100 |     100 |                   
+  stream-errors.ts |     100 |      100 |     100 |     100 |                   
+  stream-start.ts  |       0 |        0 |       0 |       0 |                   
+  stream.ts        |     100 |      100 |     100 |     100 |                   
+  trace-header.ts  |     100 |      100 |     100 |     100 |                   
+  trace.ts         |     100 |      100 |     100 |     100 |                   
+ sdk/src/wire      |     100 |    98.42 |     100 |     100 |                   
+  call-stream.ts   |     100 |      100 |     100 |     100 |                   
+  connection.ts    |     100 |    94.73 |     100 |     100 | 195,210           
+  frame-tap.ts     |     100 |      100 |     100 |     100 |                   
+  gateway.ts       |     100 |    97.75 |     100 |     100 | 137,316           
+  grpc.ts          |     100 |      100 |     100 |     100 |                   
+  pool.ts          |     100 |      100 |     100 |     100 |                   
+  ...ion-stream.ts |     100 |      100 |     100 |     100 |                   
+ testkit/src       |     100 |    98.36 |     100 |     100 |                   
+  control.ts       |     100 |      100 |     100 |     100 |                   
+  index.ts         |       0 |        0 |       0 |       0 |                   
+  launch.ts        |     100 |      100 |     100 |     100 |                   
+  node-source.ts   |     100 |      100 |     100 |     100 |                   
+  node.ts          |     100 |    96.66 |     100 |     100 | 128               
+-------------------|---------|----------|---------|---------|-------------------
+
+> ostrel-sdks@0.1.0 check:golden
+> node checks/run.mjs
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/work/sdks/ts[39m
+
+ [32m✓[39m checks/golden.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m   Start at [22m 08:40:45
+[2m   Duration [22m 536ms[2m (transform 73%, import 23%, tests 4%)[22m
+
+
+> ostrel-sdks@0.1.0 licenses
+> node scripts/check-licenses.mjs
+
+licences: 2 shipped packages, every licence permitted

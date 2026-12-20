@@ -17,7 +17,7 @@
     "test": "vitest run",
     "coverage": "vitest run --coverage",
     "licenses": "node scripts/check-licenses.mjs",
-    "ready": "npm run format:check && npm run lint && npm run build && npm run coverage && npm run check:golden && npm run licenses",
+    "ready": "npm run format:check && npm run build && npm run lint && npm run coverage && npm run check:golden && npm run licenses",
     "pretest": "npm run build",
     "precoverage": "npm run build",
     "check:golden": "node checks/run.mjs"
