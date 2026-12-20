@@ -114,6 +114,14 @@ function baggageOf(header: string): Record<string, BaggageEntry> {
 
 let installed = false;
 
+/** Makes the driver an application that is itself traced, so the context a handler runs in is the one the runtime made. */
+export function installContextManager(): void {
+  if (!installed) {
+    context.setGlobalContextManager(new StorageContextManager());
+    installed = true;
+  }
+}
+
 /** Runs `run` as an application does that is inside the remote span and the baggage the argument `trace` names. */
 export function inTrace<T>(named: unknown, run: () => T): T {
   const remote = remoteOf(named);
@@ -121,10 +129,7 @@ export function inTrace<T>(named: unknown, run: () => T): T {
   if (parsed === null) {
     throw new TraceArgumentError('the `traceparent` of the argument `trace` is not a traceparent');
   }
-  if (!installed) {
-    context.setGlobalContextManager(new StorageContextManager());
-    installed = true;
-  }
+  installContextManager();
   const [, traceId = '', spanId = '', flags = ''] = parsed;
   const active = propagation.setBaggage(
     trace.setSpanContext(ROOT_CONTEXT, {

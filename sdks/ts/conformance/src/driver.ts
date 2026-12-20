@@ -25,7 +25,7 @@ import {
 
 import { DriverClock } from './clock.js';
 import { Responders, type Registration } from './responder.js';
-import { TraceArgumentError, inTrace } from './trace.js';
+import { TraceArgumentError, inTrace, installContextManager } from './trace.js';
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Arguments = Readonly<Record<string, unknown>>;
@@ -202,6 +202,7 @@ export class Driver {
 
   constructor() {
     this.#files = mkdtempSync(join(tmpdir(), 'ostrel-ts-driver-'));
+    installContextManager();
   }
 
   async run(cmd: string, args: Arguments): Promise<Json> {
