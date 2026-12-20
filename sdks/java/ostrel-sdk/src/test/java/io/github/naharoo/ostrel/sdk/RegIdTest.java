@@ -25,7 +25,7 @@ class RegIdTest {
     assertEquals("identifier must start with `r_`", refused("c_" + UUID7));
     assertEquals(
         "identifier must continue with a lowercase, hyphenated UUID",
-        refused("r_" + UUID7.toUpperCase(java.util.Locale.ROOT)));
+        refused("r_01950000-0000-7000-8000-00000000000A"));
     assertEquals(
         "identifier must continue with a lowercase, hyphenated UUID",
         refused("r_" + UUID7.replace("-", "")));

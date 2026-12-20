@@ -63,4 +63,11 @@ class AttemptKeyTest {
         keys);
     assertTrue(new AttemptKey(CALL_A, "", 1).compareTo(new AttemptKey(CALL_A, "", 1)) == 0);
   }
+
+  @Test
+  void anAttemptNumberIsAnUnsignedNumberSoTheLargestOrdersLast() {
+    AttemptKey largest = AttemptKey.parse(ref(CALL_A, "", -1));
+    assertTrue(largest.compareTo(new AttemptKey(CALL_A, "", 10)) > 0);
+    assertEquals(ref(CALL_A, "", -1), largest.toWire());
+  }
 }
