@@ -1,6 +1,6 @@
 # 0977. The Java responder runs each attempt on a virtual thread of its own and tells it why it stops by a signal it reads
 
-- Status: Accepted
+- Status: Accepted. The paragraph *No tracer* is amended by [1047](1047-the-java-sdk-sends-the-trace-context-through-the-opentelemetry-api-alone-and-ends-the-span-of-a-call-where-the-rust-sdk-does.md)
 - Date: 2026-12-20
 
 ## Context
