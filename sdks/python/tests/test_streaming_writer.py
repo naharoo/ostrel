@@ -104,3 +104,43 @@ async def test_a_sender_aborted_after_the_call_ended_writes_nothing() -> None:
     await bounded("the close", stream.aclose())
 
     assert conversation.attempts == []
+
+
+class Held(BrokenWriter):
+    """A conversation that holds a write and the end of the call until the test lets each go."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.write_released = asyncio.Event()
+        self.final_released = asyncio.Event()
+        self._frames = deque([accepted()])
+
+    async def read_streaming(self) -> StreamRead:
+        if self._frames:
+            return self._frames.popleft()
+        await self.final_released.wait()
+        return StreamFinal(Response(pb.Item(payload=b"done").SerializeToString()))
+
+    async def write(self, frame: pb.InvokeClientFrame) -> None:
+        self.attempts.append(frame)
+        self.attempted.set()
+        await self.write_released.wait()
+
+
+@async_test
+async def test_a_close_that_waits_for_a_write_is_not_cancelled_by_the_call_ending_meanwhile() -> (
+    None
+):
+    conversation = Held()
+    gateway: Any = GatewayOf(conversation)
+    stream = ClientStream(gateway, upload_op(), prepare(upload_op(), None, {}, 0.0))
+    await bounded("the open", stream.open())
+    await bounded("the send", stream.send(pb.Item(payload=b"one")))
+    await bounded("the attempt", conversation.attempted.wait())
+
+    closing = asyncio.ensure_future(stream.aclose())
+    await asyncio.sleep(0)
+    conversation.final_released.set()
+
+    await bounded("the close", closing)
+    assert (await bounded("the response", stream.result())).payload == b"done"
