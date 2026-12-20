@@ -62,6 +62,16 @@ public final class Ostrel implements AutoCloseable {
   }
 
   /**
+   * A responder of {@code handlers}, to be narrowed with the settings of {@link Serve} and started.
+   *
+   * @param handlers what the responder serves
+   * @return the builder of the responder
+   */
+  public Serve serve(Handlers handlers) {
+    return new Serve(calls.gateway(), handlers);
+  }
+
+  /**
    * A client configured from the environment of this process.
    *
    * @return the client
