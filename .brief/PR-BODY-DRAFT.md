@@ -8,16 +8,26 @@
 The deliverable is four SDKs that speak one protocol. The **result** is something else, and it is the part worth a
 reviewer's time:
 
-**In one day, the instrument lied in four distinct directions, fourteen times, across tests, harnesses, gates,
+**In one day, the instrument lied in four distinct directions, fifteen times, across tests, harnesses, gates,
 release scripts and a specification — and every instance was found.**
 
-- **Twelve checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
-  indistinguishable from a clean one.* Eleven of them returned a **false pass**. The twelfth returned something
-  worse: a **false agreement**. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
+Fifteen is the count **as of `912666ebc`**, and the number is given with a tip for a reason worth stating outright:
+**the tally grew while this document was being written.** It was eight when the section was drafted, thirteen when
+the merge landed, fifteen by the time the test-count question was settled — and two of the last three were produced
+by people actively hunting the failure mode. That growth is the most honest evidence available about how common
+these are: one day, one branch, and the count rose every time anyone looked properly.
+
+- **Thirteen checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
+  indistinguishable from a clean one.* Eleven returned a **false pass**. Two returned something worse: a **false
+  agreement**. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
   tips and matching lines counted; **both counts came back 0**, because the line pattern did not match nextest's
   list format at all. *Had the two numbers been compared as intended, `0 == 0` would have read as "no difference
   between the tips" and closed the very question the check was opened to settle.* It survived only because both
-  numbers were printed instead of their comparison.
+  numbers were printed instead of their comparison. **The second attempt at the same question made the same class of
+  mistake again**: it compared `tail -40` of each tip's output, the two tails came back byte-identical, and identical
+  tails say nothing whatever about totals. Truncation is the instrument failure this milestone had **already
+  catalogued four times** — the review reports, the CI logs, a `tail -2`, a `tail -30` an hour earlier — and it was
+  committed again *inside the investigation opened because a check had lied.*
 - **One false red**, from a stale artefact: `sed -i.bak` preserves the original's mtime, so restoring a file after a
   red proof handed cargo a source **older** than the artefact built from the broken version. Cargo did not rebuild,
   and a correct tree failed. A green rerun would have "resolved" it; the mechanism was reproduced deliberately
@@ -51,8 +61,21 @@ arbiter needs more proof than the instruments it judges, not less.
 
 The rule each direction re-earns, stated so it can be followed rather than agreed with: **prove the instrument
 against a deliberately wrong instance before believing it**, and for anything comparative, **a comparison is only as
-good as a demonstration that its inputs can differ.** A practice falls out of the second: **print both inputs, never
-only their verdict.** That is literally what saved the fourteenth. A false red is loud and gets investigated; a false green is silent and gets believed; a false attribution is
+good as a demonstration that its inputs can differ.** Two practices fall out: **print both inputs, never only their
+verdict** — which is literally what saved one of these — and **never read a truncated output as a total.**
+
+**Three independent instances now support the claim in its strongest form, and the document should refuse the
+comfortable reading.** It is tempting to conclude that careful people avoid these. The evidence says otherwise:
+
+| What the person had going for them | Instance | Enough? |
+|---|---|---|
+| **Knew** the failure mode in detail | the link scanner reporting zero | **No** |
+| Had **just written the section about it**, minutes before | the same scanner | **No** |
+| Was **actively hunting an instance of it**, twice in one investigation | the `nextest` count, then the identical tails | **No** |
+
+Knowing, having just articulated, and actively hunting are each insufficient. **Only not truncating, and only proving
+the instrument, were sufficient.** The claim is about mechanism, not diligence, and it is the most strongly supported
+thing in this report. A false red is loud and gets investigated; a false green is silent and gets believed; a false attribution is
 loud *in the wrong place*, which is worse than either, because the investigation it provokes is aimed at innocent
 code.
 
@@ -75,6 +98,7 @@ confirmed. Nothing anywhere was wrong except the inference drawn from silence.
 | 10 | A notification missing from the new `began` counter | — | **caught before it was written**, see below |
 | 11 | A broken-link scan over the merged tree | `0 broken` | `xargs -I{}` inside a nested `sh -c` never substituted; a proven scanner found ten |
 | 12 | `nextest list` counted on two tips, to audit a suspected lost-test gap | `0` and `0` | the pattern matched nothing in either; as a comparison it read `0 == 0`, "the tips agree" |
+| 13 | the second attempt at the same audit, comparing `tail -40` per tip | two byte-identical tails | identical tails say nothing about totals; truncation, already catalogued four times this milestone |
 
 **The eighth is the argument that vigilance is not a control.** A test in the *new licence suite* — written
 specifically to fix this class of bug, by an author who had just produced two red-first fixes for it — **passed on
@@ -114,10 +138,33 @@ Every figure here was run. The tip is named because this tree is shared and the 
 | Conformance suite, Java driver | **[PENDING — 9d]** | — |
 | Cross-language matrix | **[PENDING: restate on the merged tip]** | — |
 | `xtask` workflow tests | 50 of 50; 134 of 134 for the package | `efc4ce405` |
+| `ostrel-codegen` + `ostrel-sdk-conformance` on the merged tip | **633 tests collected**, with `--all-features` | `99d0db2f1` |
 
 **Per port, how many times each suite was played:** TypeScript and Python each played the 125 scenarios twice after
 the last change to their drivers, and once more after the `Executed` fix — **[PENDING: final tally on the merged
 tip]**. Rust and Java **[PENDING — 9d]**.
+
+**On that 633, because the number has a trap in it.** `ostrel-codegen` keeps **thirteen** tests behind an optional
+feature — `prost-build = ["dep:prost-build"]`, its `service_generator` module gated at `lib.rs:20`, with `docs.rs`
+configured `all-features = true`. A run without `--all-features` collects **620** and says so nowhere: it is not a
+wrong number, it is a number **measuring less than it appears to**, which is the same family as everything in the
+table above. The honest statement is therefore the full one: *the two crates hold 633 tests, thirteen of them behind
+`prost-build`, and a verification that does not pass `--all-features` does not see them.*
+
+Checked rather than assumed, two ways. `just test` passes `--all-features` (`justfile:26`), as do `test-crate`,
+`conformance`, `e2e` and `coverage` — **so a green gate covers 633 and not 620**; the single default-feature run is
+`--package ostrel`, the binary, deliberately. And the thirteen were corroborated without spending a build slot:
+`service_generator/mod_test.rs` contains exactly thirteen `#[test]` functions, which is a git-only count that cannot
+be wrong about the feature that hides them.
+
+**How the merge question was settled is worth more than its answer**, because it is the fourteenth instance's lesson
+applied one tick later. Both tips first collected the same 620 with *identical* md5s — the false-agreement shape
+exactly — and equality was **not accepted until the comparison had been shown capable of showing a difference**:
+`cargo-run.sh` mounts a separate tree and target volume per worktree, so the two runs genuinely read different
+sources, and a git-only function-name check **demonstrated its own sensitivity first** — merge-base 629 names → tip
+643, the +14 naming precisely the new tests. Only then did identical function sets, plus an empty
+`git diff --stat` for both crates, mean what they appeared to. **Equality accepted only after a sensitivity check,
+with the sensitivity check run on the comparison itself rather than on the thing compared.** No tests went missing.
 
 ### Evidence worth reading rather than counting
 
