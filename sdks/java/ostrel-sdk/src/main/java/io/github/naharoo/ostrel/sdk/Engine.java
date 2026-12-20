@@ -102,6 +102,7 @@ final class Engine {
   private String previousSessionId;
   private boolean previousResumable;
   private boolean registeredInLastSession;
+  private boolean readyOwed;
   private final List<Timer> sessionTimers = new ArrayList<>();
 
   Engine(
@@ -184,6 +185,7 @@ final class Engine {
    */
   Ended serveSession(SessionLink link, boolean resuming, Duration welcomeBound, Shutdown shutdown) {
     registeredInLastSession = false;
+    readyOwed = false;
     Object session = new Object();
     try {
       return carry(link, session, resuming, welcomeBound, shutdown);
@@ -309,6 +311,10 @@ final class Engine {
         live.draining.nextDue().ifPresent(drainTimer::at);
       }
       flush(live);
+      if (readyOwed) {
+        readyOwed = false;
+        ready.complete(null);
+      }
       if (firstBeatOwed && registrations.allConfirmed()) {
         firstBeatOwed = false;
         beat(live);
@@ -497,7 +503,7 @@ final class Engine {
     if (!heldEveryRegistration && registrations.allConfirmed()) {
       registeredInLastSession = true;
       registeredTimer.cancel();
-      ready.complete(null);
+      readyOwed = true;
     }
   }
 

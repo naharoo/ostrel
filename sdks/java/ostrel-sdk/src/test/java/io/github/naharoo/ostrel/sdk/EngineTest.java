@@ -112,6 +112,20 @@ class EngineTest {
   }
 
   @Test
+  void theResponderIsReadyOnlyOnceTheCreditsOfEveryRegistrationAreWritten() {
+    EngineFixture fixture = two();
+    java.util.concurrent.atomic.AtomicInteger writtenWhenReady =
+        new java.util.concurrent.atomic.AtomicInteger(-1);
+    CompletableFuture<Void> noted =
+        fixture.ready.thenRun(() -> writtenWhenReady.set(fixture.sent().size()));
+    CompletableFuture<Ended> ended = fixture.serve(false);
+    fixture.welcomeAndRegister(welcome("s1"), ONE, TWO);
+    Background.await(noted);
+    assertEquals(4, writtenWhenReady.get());
+    end(fixture, ended);
+  }
+
+  @Test
   void aRegisteredForARegistrationNeverAskedForChangesNothing() {
     EngineFixture fixture = one();
     CompletableFuture<Ended> ended = fixture.serve(false);
