@@ -130,6 +130,43 @@ public final class ServeException extends RuntimeException {
   }
 
   /**
+   * The status the node refused the session with, when it did.
+   *
+   * @return the status name, or empty
+   */
+  public Optional<String> code() {
+    return Optional.empty();
+  }
+
+  /**
+   * What the node said when it refused the session, as it said it. {@link #getMessage()} is the
+   * sentence built from it.
+   *
+   * @return the node's words, or empty
+   */
+  public Optional<String> nodeMessage() {
+    return Optional.empty();
+  }
+
+  /**
+   * The contract package of the one registration the node refused, when it refused one of several.
+   *
+   * @return the contract package, or empty
+   */
+  public Optional<String> contract() {
+    return Optional.empty();
+  }
+
+  /**
+   * The group of the one registration the node refused, when it refused one of several.
+   *
+   * @return the group, or empty
+   */
+  public Optional<String> group() {
+    return Optional.empty();
+  }
+
+  /**
    * What the node found wrong with a registration it refused.
    *
    * @return the violations, in the order the node named them
