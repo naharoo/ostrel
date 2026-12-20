@@ -100,6 +100,28 @@ class EngineResumeTest {
   }
 
   @Test
+  void
+      theBeatAResumedSessionWritesOnceEveryRegistrationIsBackIsFollowedByTheNextAFullIntervalLater() {
+    EngineFixture fixture = two();
+    CompletableFuture<Ended> first = fixture.serve(false);
+    fixture.welcomeAndRegister(welcome("s1", "resume"), ONE, TWO);
+    sessionEnds(fixture, first);
+
+    fixture.reconnect();
+    CompletableFuture<Ended> second = fixture.serve(true);
+    fixture.serverSends(frame(welcome("s2", "resume")));
+    fixture.advance(Duration.ofSeconds(3));
+    fixture.serverSends(registered("registration", ONE));
+    fixture.serverSends(registered("registration-1", TWO));
+    assertEquals(
+        List.of(FrameCase.GRANT, FrameCase.GRANT, FrameCase.HEARTBEAT), fixture.sentKinds());
+    assertEquals(
+        List.of(at(Duration.ofSeconds(3).plus(EngineFixture.BEAT))),
+        fixture.clock.pending(Engine.SESSION_HEARTBEAT));
+    sessionEnds(fixture, second);
+  }
+
+  @Test
   void aResumedSessionAsksForTheRegistrationsTheNodeLostAndOnlyThose() {
     EngineFixture fixture = two();
     CompletableFuture<Ended> first = fixture.serve(false);

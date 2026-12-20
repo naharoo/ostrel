@@ -284,6 +284,19 @@ class EngineTest {
   }
 
   @Test
+  void aNodeSilentForExactlyTheLeaseTtlIsGone() {
+    EngineFixture fixture = one();
+    CompletableFuture<Ended> ended = fixture.serve(false);
+    fixture.welcomeAndRegister(
+        welcome("s1").setLeaseTtl(Durations.toProto(Duration.ofSeconds(14))), ONE);
+    fixture.advance(BEAT);
+    assertFalse(ended.isDone());
+    fixture.advance(BEAT);
+    assertEquals(
+        new Ended.Broken(new Break.Silent(Duration.ofSeconds(14))), Background.await(ended));
+  }
+
+  @Test
   void aTokenTheClientRenewedIsToldToTheNodeOnceAndATokenItAlreadyHasIsNot() {
     EngineFixture fixture = one();
     CompletableFuture<Ended> ended = fixture.serve(false);
