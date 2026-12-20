@@ -44,8 +44,11 @@ describe('the execution of the wire', () => {
     [1, 'no'],
     [2, 'yes'],
     [3, 'unknown'],
-    [0, 'unknown'],
-    [9, 'unknown'],
+    // The node saying nothing is not the node saying it may have run: `unknown` forbids repeating an
+    // at-most-once call, and an absence of information is not that claim. A number this sdk does not
+    // know is the same absence, which is the face of this a conformant node can show after the enum grows.
+    [0, 'unspecified'],
+    [9, 'unspecified'],
   ] as const)('reads %i as %s', (wire, executed) => {
     expect(executedFromWire(wire)).toBe(executed);
   });
