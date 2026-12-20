@@ -169,3 +169,54 @@ async def test_a_responder_served_with_no_group_is_refused_before_it_reaches_a_n
 
         assert heard.value.fault is ostrel.ServeFault.REGISTRATION
         assert peer.connections_made() == 0
+
+
+REFUSAL = "the credential `r_1` of the tenant: expired; ask again"
+
+
+@async_test
+async def test_a_session_the_node_refuses_carries_its_message_as_a_field_and_in_the_text() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        serve = wired.ostrel().serve(contract()).group("orders").capacity(2)
+        ready = serve.ready()
+        running = asyncio.ensure_future(serve.run())
+
+        node = await accepted(wired)
+        node.end(ostrel.RpcCode.PERMISSION_DENIED.value, REFUSAL)
+
+        with pytest.raises(ostrel.ServeError) as heard:
+            await bounded("the refusal", running)
+        with pytest.raises(ostrel.ServeError) as at_ready:
+            await bounded("the refusal", ready.wait())
+
+        for error in (heard.value, at_ready.value):
+            assert error.fault is ostrel.ServeFault.REFUSED
+            assert error.code is ostrel.RpcCode.PERMISSION_DENIED
+            assert error.message == REFUSAL
+            assert REFUSAL in str(error)
+            assert str(error) != REFUSAL
+
+
+@async_test
+async def test_a_session_the_node_ends_for_good_while_open_carries_its_message_too() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        serve = wired.ostrel().serve(contract()).group("orders").capacity(2)
+        running = asyncio.ensure_future(serve.run())
+
+        node = await accepted(wired)
+        node.send(s.welcome())
+        await node.next_of("register")
+        node.send(s.registered())
+        await node.next_of("grant")
+        node.end(ostrel.RpcCode.PERMISSION_DENIED.value, REFUSAL)
+
+        with pytest.raises(ostrel.ServeError) as heard:
+            await bounded("the refusal", running)
+        assert heard.value.message == REFUSAL
+
+
+def test_a_fault_that_is_no_refusal_of_the_session_has_no_message_field() -> None:
+    error = ostrel.ServeError.stopped_before_ready()
+    assert error.message is None
