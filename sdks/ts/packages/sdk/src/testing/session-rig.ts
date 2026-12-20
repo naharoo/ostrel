@@ -2,10 +2,14 @@ import { create, toBinary } from '@bufbuild/protobuf';
 import { timestampFromMs } from '@bufbuild/protobuf/wkt';
 
 import {
+  channelHandler,
+  channelOp,
   handlers,
   unaryHandler,
   unaryOp,
   type Declared,
+  type Incoming,
+  type Sender,
   type DeclaredErrors,
   type OpSpec,
 } from '../ops.js';
@@ -21,6 +25,7 @@ import {
   CallStatusSchema,
   ExchangePattern,
   GetCallRequestSchema,
+  OutcomeCode,
   SdkStatus,
   SessionServerFrameSchema,
   type AttemptRef,
@@ -37,6 +42,7 @@ export const HASH = `sha256:${'a'.repeat(64)}`;
 export const CREATE = 'acme.v1.Orders/Create';
 export const CANCEL = 'acme.v1.Orders/Cancel';
 export const QUOTE = 'acme.v1.Quotes/Price';
+export const CHAT = 'acme.v1.Feed/Chat';
 export const CALL = 'c_01890a5d-ac96-774b-bcce-b302099a8057';
 export const CALL_TWO = 'c_01890a5d-ac96-774b-bcce-b302099a8059';
 export const REG = 'r_01890a5d-ac96-774b-bcce-b302099a8058';
@@ -50,6 +56,11 @@ const NO_ERRORS: DeclaredErrors<never> = { decode: () => undefined, encode: (err
 /** What a handler of the rig does; a test sets it. */
 export interface Behaviour {
   run: (ctx: Ctx, request: GetCallRequest) => Promise<CallStatus | Declared<never>>;
+}
+
+/** What the channel op of a rig with a channel does, which a test scripts. */
+export interface ChannelBehaviour {
+  run: (ctx: Ctx, items: Incoming<GetCallRequest>, out: Sender<CallStatus>) => Promise<undefined>;
 }
 
 export function answered(callId: string): CallStatus {
@@ -116,6 +127,7 @@ export interface ResponderRig {
   readonly tokens: FakeTokens;
   readonly log: RecordingLog;
   readonly behaviour: Behaviour;
+  readonly channel: ChannelBehaviour;
   readonly responder: Responder;
   readonly registrations: Registrations;
   readonly stop: AbortController;
@@ -126,18 +138,39 @@ export interface ResponderRig {
 }
 
 /** A responder of one registration (two where `drafts` says so) serving `Create` and `Cancel`, whose handler a test scripts. */
-export function responderRig(drafts: Partial<Draft>[] = [{}]): ResponderRig {
+export function responderRig(
+  drafts: Partial<Draft>[] = [{}],
+  options: { readonly channel?: boolean } = {},
+): ResponderRig {
   const manual = new ManualTime();
   const tokens = new FakeTokens();
   const log = recordingLog();
   const behaviour: Behaviour = {
     run: (_ctx, request) => Promise.resolve(answered(request.callId)),
   };
+  const channel: ChannelBehaviour = { run: () => Promise.resolve(undefined) };
+  const chat = channelHandler(
+    channelOp<GetCallRequest, CallStatus, never>({
+      id: CHAT,
+      contentHash: HASH,
+      requestType: 'ostrel.gateway.v1.GetCallRequest',
+      request: GetCallRequestSchema,
+      response: CallStatusSchema,
+      errors: NO_ERRORS,
+    }),
+    (ctx, items, out) => channel.run(ctx, items, out),
+  );
   const registrations = Registrations.of(
     drafts.map((changes, index) => ({
       draft: draft({ group: index === 0 ? 'billing' : 'shipping', ...changes }),
       set: handlerSetOf(
-        index === 0 ? handlersOf(behaviour, CREATE, CANCEL) : handlersOf(behaviour, QUOTE),
+        index === 0
+          ? options.channel === true
+            ? handlersOf(behaviour, CREATE, CANCEL).and(
+                handlers(HASH, Uint8Array.from([1, 2, 3]), [chat]),
+              )
+            : handlersOf(behaviour, CREATE, CANCEL)
+          : handlersOf(behaviour, QUOTE),
       ),
     })),
   );
@@ -154,6 +187,7 @@ export function responderRig(drafts: Partial<Draft>[] = [{}]): ResponderRig {
     tokens,
     log,
     behaviour,
+    channel,
     responder,
     registrations,
     stop,
@@ -255,4 +289,60 @@ export function cancelFrame(
   attempt = 1,
 ): SessionServerFrame {
   return server({ frame: { case: 'cancel', value: { ref: ref(callId, attempt), reason } } });
+}
+
+/** The invocation of the channel op, whose first item the caller sends after it. */
+export function chatInvocation(
+  changes: { callId?: string; attempt?: number } = {},
+): SessionServerFrame {
+  return server({
+    frame: {
+      case: 'invocation',
+      value: {
+        ref: ref(changes.callId ?? CALL, changes.attempt ?? 1),
+        op: CHAT,
+        exchangePattern: ExchangePattern.CHANNEL,
+        deadline: timestampFromMs(NOW_MS + 60_000),
+        client: { id: 'client-1' },
+        regId: REG,
+        initialCredits: 4,
+        initialCreditBytes: 4096n,
+        stream: { windowItems: 4, maxItemBytes: 1000n, maxItems: 0n },
+      },
+    },
+  });
+}
+
+export function itemOf(callId: string, seq: number, text: string): SessionServerFrame {
+  return server({
+    frame: {
+      case: 'item',
+      value: {
+        ref: ref(callId),
+        seq: BigInt(seq),
+        payload: toBinary(GetCallRequestSchema, create(GetCallRequestSchema, { callId: text })),
+      },
+    },
+  });
+}
+
+export function creditsOf(callId: string, items: number, bytes: number): SessionServerFrame {
+  return server({
+    frame: { case: 'streamCredits', value: { ref: ref(callId), items, bytes: BigInt(bytes) } },
+  });
+}
+
+export function halfCloseOf(callId: string, seq: number): SessionServerFrame {
+  return server({
+    frame: { case: 'halfClose', value: { ref: ref(callId), seq: BigInt(seq) } },
+  });
+}
+
+export function streamEndOf(callId: string): SessionServerFrame {
+  return server({
+    frame: {
+      case: 'streamEnd',
+      value: { ref: ref(callId), outcome: { code: OutcomeCode.CANCELLED, detailCode: 'X' } },
+    },
+  });
 }

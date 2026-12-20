@@ -237,6 +237,28 @@ describe('the first frame of a session', () => {
   });
 });
 
+describe('the first frame that is not a Welcome', () => {
+  it.each([
+    ['registered', 'a Registered'],
+    ['registerFailed', 'a RegisterFailed'],
+    ['invocation', 'an Invocation'],
+    ['heartbeatAck', 'a HeartbeatAck'],
+    ['resultAck', 'a ResultAck'],
+    ['cancel', 'a CancelInvocation'],
+    ['item', 'an item'],
+    ['streamCredits', 'stream credits'],
+    ['halfClose', 'a half-close'],
+    ['streamEnd', 'a stream end'],
+    ['reauthOk', 'a ReAuthOk'],
+    ['goAway', 'a GoAway'],
+    ['drained', 'a Drained'],
+  ] as const)('is named a %s in the violation that refuses it', (kind, name) => {
+    expect(() => firstWelcome(server({ frame: { case: kind, value: {} } }))).toThrow(
+      new SessionViolation(`the session's first frame is ${name}, not a Welcome`),
+    );
+  });
+});
+
 describe('the frames of the node, read', () => {
   it.each([
     [

@@ -134,16 +134,16 @@ function percentDecoded(text: string): string | undefined {
   const input = Buffer.from(text, 'utf8');
   const bytes: number[] = [];
   for (let at = 0; at < input.length; at += 1) {
-    const byte = input[at];
+    const byte = input.readUInt8(at);
     if (byte === 0x25) {
-      const high = hexDigit(input[at + 1]);
-      const low = hexDigit(input[at + 2]);
+      const high = hexDigit(input.at(at + 1));
+      const low = hexDigit(input.at(at + 2));
       if (high === undefined || low === undefined) {
         return undefined;
       }
       bytes.push(high * 16 + low);
       at += 2;
-    } else if (byte !== undefined) {
+    } else {
       bytes.push(byte);
     }
   }

@@ -3,6 +3,7 @@ import { attemptKey, type AttemptRef } from './attempt-ref.js';
 import { Credits, CreditsError } from './credits.js';
 import type { Handler, HandlerSet } from './handlers.js';
 import { REG_REF, Registration, RegistrationError, type Draft } from './registration.js';
+import { instanceOf, must } from '../must.js';
 
 export type ChargeErrorKind = 'unrequested' | 'unroutable' | 'unknown';
 
@@ -71,13 +72,10 @@ export class Registrations {
       try {
         registration = Registration.of(draft, set);
       } catch (error) {
-        if (error instanceof RegistrationError) {
-          const group = draft.group === undefined ? '' : ` (group \`${draft.group}\`)`;
-          throw new RegistrationError(
-            `registration ${String(index + 1)}${group}: ${error.message}`,
-          );
-        }
-        throw error;
+        const group = draft.group === undefined ? '' : ` (group \`${draft.group}\`)`;
+        throw new RegistrationError(
+          `registration ${String(index + 1)}${group}: ${must(error, instanceOf(RegistrationError)).message}`,
+        );
       }
       const earlier = held.findIndex(
         (other) =>
@@ -174,13 +172,12 @@ export class Registrations {
     if (!this.allConfirmed()) {
       return [];
     }
-    const running = this.#held.map(
-      (_held, index) =>
-        inFlight.filter((attempt) => this.#owners.get(attemptKey(attempt)) === index).length,
-    );
     return this.#held.flatMap((held, index) => {
       const regId = regIdOf(held.binding);
-      const n = held.credits.nextGrant(running[index] ?? 0);
+      const running = inFlight.filter(
+        (attempt) => this.#owners.get(attemptKey(attempt)) === index,
+      ).length;
+      const n = held.credits.nextGrant(running);
       return regId === undefined || n === undefined ? [] : [{ regId, n }];
     });
   }
@@ -214,10 +211,9 @@ export class Registrations {
     try {
       this.#held[index]?.credits.invoked();
     } catch (error) {
-      if (error instanceof CreditsError) {
-        throw new ChargeError('unrequested', error.message, { cause: error });
-      }
-      throw error;
+      throw new ChargeError('unrequested', must(error, instanceOf(CreditsError)).message, {
+        cause: error,
+      });
     }
     if (attempt !== undefined) {
       this.#owners.set(attemptKey(attempt), index);
@@ -268,8 +264,9 @@ export class Registrations {
     return owner !== undefined && indices.includes(owner);
   }
 
-  group(index: number): string | undefined {
-    return this.#held[index]?.registration.group;
+  /** The group of the registration at `index`, which is empty where there is none. */
+  group(index: number): string {
+    return this.#held[index]?.registration.group ?? '';
   }
 
   /** The ids of the registrations the node confirmed in the Session that is open. */

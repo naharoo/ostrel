@@ -24,15 +24,12 @@ function isMajorVersion(segment: string): boolean {
 }
 
 function contractError(contract: string): string | undefined {
-  if (contract === '') {
-    return 'contract package is empty';
-  }
   const segments = contract.split('.');
   const invalid = segments.find((segment) => !PROTOBUF_IDENTIFIER.test(segment));
   if (invalid !== undefined) {
     return `contract package segment \`${invalid}\` is not a protobuf identifier`;
   }
-  const last = segments.at(-1) ?? contract;
+  const last = contract.slice(contract.lastIndexOf('.') + 1);
   return isMajorVersion(last)
     ? undefined
     : `contract package must end with a major version segment such as \`v1\` or \`v2beta1\`, found \`${last}\``;

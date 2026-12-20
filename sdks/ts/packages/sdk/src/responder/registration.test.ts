@@ -9,7 +9,7 @@ import {
   type CallStatus,
   type GetCallRequest,
 } from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
-import { handlerSetOf, type HandlerSet } from './handlers.js';
+import { HandlerSet, handlerSetOf } from './handlers.js';
 import {
   DEFAULT_DRAIN_TIMEOUT_MS,
   REG_REF,
@@ -158,5 +158,14 @@ describe('the drain timeout of a registration', () => {
   it('is kept as it was given, zero included', () => {
     expect(Registration.of(draft({ drainTimeoutMs: 0 }), SET).drainTimeoutMs).toBe(0);
     expect(Registration.of(draft({ drainTimeoutMs: 1_500 }), SET).drainTimeoutMs).toBe(1_500);
+  });
+});
+
+describe('a registration of handlers that serve no op', () => {
+  it('is refused as one that names no op, where the set holds none', () => {
+    const empty = new HandlerSet(HASH, DESCRIPTORS, new Map());
+    expect(() => Registration.of(draft(), empty)).toThrow(
+      new RegistrationError('`only` names no op'),
+    );
   });
 });

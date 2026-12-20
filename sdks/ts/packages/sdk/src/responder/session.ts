@@ -9,11 +9,11 @@ import {
 import type { SessionBroken } from '../wire/session-stream.js';
 import { SessionEnd } from '../wire/session-stream.js';
 import { isElapsed, waits, type Time } from '../time.js';
-import { must } from '../must.js';
+import { instanceOf, must } from '../must.js';
 import { isTokenError, type AccessToken, type TokenError } from '../token.js';
 import type { Tokens } from '../wire/gateway.js';
 import type { AttemptRef } from './attempt-ref.js';
-import { Attempts } from './attempts.js';
+import { Attempts, AttemptsError } from './attempts.js';
 import type { Cancelled } from './ctx.js';
 import {
   deregister,
@@ -103,6 +103,9 @@ class Exit extends Error {
     super('the session ended');
   }
 }
+
+const isFrame = (event: unknown): event is Extract<Event, { kind: 'frame' }> =>
+  typeof event === 'object' && event !== null && 'kind' in event && event.kind === 'frame';
 
 function violated(violation: SessionViolation): Exit {
   return new Exit({
@@ -235,10 +238,7 @@ export class Responder {
     try {
       ended = await this.#carry(port, inbox, resuming, shutdown);
     } catch (error) {
-      if (!(error instanceof Exit)) {
-        throw error;
-      }
-      ended = error.ended;
+      ended = must(error, instanceOf(Exit)).ended;
     }
     this.#attempts.abortStreams();
     if (ended.kind === 'broken' && ended.broken.kind === 'closed') {
@@ -258,7 +258,7 @@ export class Responder {
         } catch (error) {
           inbox.push({
             kind: 'end',
-            broken: error instanceof SessionEnd ? error.broken : { kind: 'closed' },
+            broken: must(error, instanceOf(SessionEnd)).broken,
           });
           this.#wake.notify();
           return;
@@ -279,7 +279,7 @@ export class Responder {
     inbox: Event[],
     resuming: boolean,
     shutdown: Shutdown,
-  ): Promise<Ended> {
+  ): Promise<never> {
     let first: Event;
     try {
       first = await this.#time.timeout(waits.sessionWelcome, this.#welcomeWaitMs, () =>
@@ -296,17 +296,11 @@ export class Responder {
     if (first.kind === 'end') {
       throw new Exit({ kind: 'broken', broken: first.broken });
     }
-    if (first.kind !== 'frame') {
-      throw new Exit({ kind: 'broken', broken: { kind: 'closed' } });
-    }
     let welcomed: Welcomed;
     try {
-      welcomed = firstWelcome(first.frame);
+      welcomed = firstWelcome(must(first, isFrame).frame);
     } catch (error) {
-      if (error instanceof SessionViolation) {
-        throw violated(error);
-      }
-      throw error;
+      throw violated(must(error, instanceOf(SessionViolation)));
     }
     const live: Live = {
       port,
@@ -316,14 +310,13 @@ export class Responder {
     };
     this.#begin(live, resuming);
     try {
-      await this.#exchange(live, inbox, shutdown, resuming);
+      return await this.#exchange(live, inbox, shutdown, resuming);
     } catch (error) {
       if (error instanceof Exit && error.ended.kind === 'drained') {
         await this.#settle(live, inbox);
       }
       throw error;
     }
-    throw new Error('a session loop returns only by ending');
   }
 
   async #nextEvent(inbox: Event[]): Promise<Event> {
@@ -378,10 +371,7 @@ export class Responder {
     try {
       live.port.send(frame);
     } catch (error) {
-      if (error instanceof SessionEnd) {
-        throw new Exit({ kind: 'broken', broken: error.broken });
-      }
-      throw error;
+      throw new Exit({ kind: 'broken', broken: must(error, instanceOf(SessionEnd)).broken });
     }
   }
 
@@ -446,10 +436,7 @@ export class Responder {
           try {
             read = served(event.frame);
           } catch (error) {
-            if (error instanceof SessionViolation) {
-              throw violated(error);
-            }
-            throw error;
+            throw violated(must(error, instanceOf(SessionViolation)));
           }
           this.#handle(read, live);
         }
@@ -475,16 +462,18 @@ export class Responder {
         }
         continue;
       }
-      const drainDueMs = live.draining?.pending.reduce(
+      const { draining } = live;
+      const drainDueMs = draining?.pending.reduce(
         (earliest, { dueMs }) => Math.min(earliest, dueMs),
         Number.POSITIVE_INFINITY,
       );
       if (
+        draining !== undefined &&
         drainDueMs !== undefined &&
         drainDueMs !== Number.POSITIVE_INFINITY &&
         drainDueMs <= time.now()
       ) {
-        const ended = this.#drainExpired(live);
+        const ended = this.#drainExpired(live, draining);
         if (ended !== undefined) {
           throw new Exit(ended);
         }
@@ -543,11 +532,7 @@ export class Responder {
    * that a registration still waiting for its handlers owns and the node is done sending invocations, or when the
    * longest drain timeout comes, whatever the node said.
    */
-  #drainExpired(live: Live): Ended | undefined {
-    const { draining } = live;
-    if (draining === undefined) {
-      return undefined;
-    }
+  #drainExpired(live: Live, draining: Draining): Ended | undefined {
     const now = this.#time.now();
     draining.expired.push(
       ...draining.pending.filter(({ dueMs }) => dueMs <= now).map(({ index }) => index),
@@ -562,10 +547,7 @@ export class Responder {
     try {
       this.#flush(live);
     } catch (error) {
-      if (!(error instanceof Exit)) {
-        throw error;
-      }
-      flushed = error.ended;
+      flushed = must(error, instanceOf(Exit)).ended;
     }
     const waiting = this.#attempts
       .inFlight()
@@ -613,10 +595,7 @@ export class Responder {
         this.#send(live, deregister(regId));
       }
     } catch (error) {
-      if (error instanceof Exit) {
-        return error.ended;
-      }
-      throw error;
+      return must(error, instanceOf(Exit)).ended;
     }
     return { kind: 'drained' };
   }
@@ -728,7 +707,7 @@ export class Responder {
     }
     this.#log.write(
       'info',
-      `the responder is registered in the group \`${this.#registrations.group(index) ?? ''}\` as ${regId}`,
+      `the responder is registered in the group \`${this.#registrations.group(index)}\` as ${regId}`,
     );
     if (!heldEveryRegistration && this.#registrations.allConfirmed()) {
       this.#registeredInLastSession = true;
@@ -746,9 +725,7 @@ export class Responder {
         this.#send(live, deregister(regId));
       }
     } catch (error) {
-      if (!(error instanceof Exit)) {
-        throw error;
-      }
+      must(error, instanceOf(Exit));
     }
     const refused = this.#registrations.refused(regRef);
     const error =
@@ -762,15 +739,16 @@ export class Responder {
     try {
       return this.#registrations.charge(regId, attempt);
     } catch (error) {
-      if (!(error instanceof ChargeError)) {
-        throw error;
+      const charge = must(error, instanceOf(ChargeError));
+      if (charge.kind === 'unrequested') {
+        throw violated(new SessionViolation(charge.message));
       }
-      if (error.kind === 'unrequested') {
-        throw violated(new SessionViolation(error.message));
-      }
-      if (error.kind === 'unknown') {
-        this.#log.write('warn', 'an invocation names a registration this responder does not hold');
-      }
+      this.#log.write(
+        'warn',
+        charge.kind === 'unknown'
+          ? 'an invocation names a registration this responder does not hold'
+          : 'an invocation names no registration, and this responder holds several',
+      );
       return undefined;
     }
   }
@@ -790,7 +768,10 @@ export class Responder {
         this.#attempts.start(invoked, handler);
       }
     } catch (error) {
-      this.#log.write('warn', `an invocation was ignored: ${(error as Error).message}`);
+      this.#log.write(
+        'warn',
+        `an invocation was ignored: ${must(error, instanceOf(AttemptsError)).message}`,
+      );
     }
   }
 
@@ -807,7 +788,10 @@ export class Responder {
     try {
       this.#attempts.reportUnrunnable(unreadable.attempt, failed);
     } catch (error) {
-      this.#log.write('warn', `an invocation was ignored: ${(error as Error).message}`);
+      this.#log.write(
+        'warn',
+        `an invocation was ignored: ${must(error, instanceOf(AttemptsError)).message}`,
+      );
     }
   }
 

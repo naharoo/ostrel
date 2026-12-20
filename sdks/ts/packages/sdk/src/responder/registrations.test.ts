@@ -236,7 +236,7 @@ describe('the registrations of a responder', () => {
     expect(registrations.handler(0, 'acme.v2.Feed/Watch')).toBeUndefined();
     expect(registrations.handler(5, 'acme.v1.Orders/Create')).toBeUndefined();
     expect(registrations.group(1)).toBe('billing');
-    expect(registrations.group(9)).toBeUndefined();
+    expect(registrations.group(9)).toBe('');
   });
 
   it('stop waiting for their handlers each at its own drain timeout, and the responder at the longest', () => {

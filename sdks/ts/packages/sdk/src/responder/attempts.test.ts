@@ -7,6 +7,7 @@ import { installContextManager } from '../testing/otel-context.js';
 import { recordSpans } from '../testing/recording-tracer.js';
 import { details } from '../testing/ctx.js';
 import { ManualTime } from '../testing/manual-time.js';
+import { until } from '../testing/until.js';
 import { recordingLog } from '../testing/recording-log.js';
 import { waits } from '../time.js';
 import { Attempts, AttemptsError } from './attempts.js';
@@ -677,5 +678,69 @@ describe('the streams of attempts', () => {
     expect(chat.seen.ctx?.cancellation).toEqual({ kind: 'session_lost' });
     expect(unary.seen.ctx?.cancellation).toBeUndefined();
     expect(attempts.inFlight()).toEqual([OTHER]);
+  });
+});
+
+describe('the results due, in the order of their attempts', () => {
+  it('are by call id, whichever finished first', async () => {
+    const { attempts } = made();
+    const callOf = (suffix: string): string => `c_01890a5d-ac96-774b-bcce-b302099a80${suffix}`;
+    const finished = { count: 0 };
+    for (const suffix of ['59', '57', '58']) {
+      attempts.start(
+        invoked({ attempt: { callId: callOf(suffix), branch: '', attempt: 1 } }),
+        handler(() => {
+          finished.count += 1;
+          return Promise.resolve(response());
+        }),
+      );
+    }
+    await until('the three handlers', () => finished.count === 3);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(attempts.dueResults().map(({ attempt }) => attempt.callId)).toEqual([
+      callOf('57'),
+      callOf('58'),
+      callOf('59'),
+    ]);
+  });
+});
+
+describe('the progress of several attempts', () => {
+  it('is sent in the order of the attempts, whichever reported first', () => {
+    const { attempts } = made();
+    const later = gated(response());
+    const earlier = gated(response());
+    attempts.start(invoked({ attempt: OTHER }), later.handler);
+    attempts.start(invoked({ attempt: REF }), earlier.handler);
+    later.seen.ctx?.progress(1, 'x');
+    earlier.seen.ctx?.progress(2, 'y');
+    expect(attempts.dueProgress(0).map(({ attempt }) => attempt.attempt)).toEqual([2, 3]);
+  });
+});
+
+describe('the start of a request-stream', () => {
+  it('hands the handler the request the invocation carried', async () => {
+    const { attempts } = made();
+    const requests: (Uint8Array | undefined)[] = [];
+    attempts.start(
+      invoked({
+        stream: {
+          kind: 'requestStream',
+          firstItemCarried: false,
+          credits: 5,
+          creditBytes: 100,
+          maxItemBytes: Number.POSITIVE_INFINITY,
+          maxItems: undefined,
+        },
+      }),
+      handler((_ctx, start) => {
+        requests.push(start.kind === 'stream' ? start.request : undefined);
+        return Promise.resolve(response());
+      }, 'requestStream'),
+    );
+    await bounded('the handler', attempts.finishedWake.wait());
+    expect(requests).toEqual([bytes(9)]);
   });
 });

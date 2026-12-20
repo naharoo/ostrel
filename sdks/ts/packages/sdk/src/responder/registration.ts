@@ -7,6 +7,7 @@ import type { HandlerSet } from './handlers.js';
 import { InstanceLabelsError, instanceLabels } from './labels.js';
 import { OpIdError, parseOpId } from './op-id.js';
 import { ServeError } from './serve-error.js';
+import { instanceOf, must } from '../must.js';
 
 /** The reference a responder correlates the answer to its registration by. */
 export const REG_REF = 'registration';
@@ -41,10 +42,9 @@ function narrowed(only: readonly string[], set: HandlerSet): string[] {
     try {
       parseOpId(text);
     } catch (error) {
-      if (error instanceof OpIdError) {
-        throw new RegistrationError(`\`${text}\` is no op id: ${error.message}`);
-      }
-      throw error;
+      throw new RegistrationError(
+        `\`${text}\` is no op id: ${must(error, instanceOf(OpIdError)).message}`,
+      );
     }
     if (set.handler(text) === undefined) {
       throw new RegistrationError(`the handlers serve no op \`${text}\``);
@@ -106,10 +106,9 @@ export class Registration {
     try {
       capacity = capacityOf(draft.capacity);
     } catch (error) {
-      if (error instanceof CapacityError) {
-        throw new RegistrationError(`the capacity is no capacity: ${error.message}`);
-      }
-      throw error;
+      throw new RegistrationError(
+        `the capacity is no capacity: ${must(error, instanceOf(CapacityError)).message}`,
+      );
     }
     if (!Number.isSafeInteger(draft.drainTimeoutMs) || draft.drainTimeoutMs < 0) {
       throw new RegistrationError(
@@ -132,10 +131,7 @@ export class Registration {
     try {
       labels = instanceLabels(draft.labels);
     } catch (error) {
-      if (error instanceof InstanceLabelsError) {
-        throw new RegistrationError(error.message);
-      }
-      throw error;
+      throw new RegistrationError(must(error, instanceOf(InstanceLabelsError)).message);
     }
     return new Registration({
       contract,

@@ -9,6 +9,11 @@ import {
   CALL_TWO,
   CANCEL,
   CREATE,
+  chatInvocation,
+  creditsOf,
+  halfCloseOf,
+  itemOf,
+  streamEndOf,
   QUOTE,
   REG,
   REG_TWO,
@@ -1207,5 +1212,340 @@ describe('a session the node opened and said nothing in', () => {
     expect(describeBroken({ kind: 'no_welcome', waitedMs: 10_000 })).toBe(
       'the node opened the session and sent no Welcome within 10s',
     );
+  });
+});
+
+describe('the streams of a session', () => {
+  async function chatting(rig: ResponderRig, fake: FakeSession) {
+    const taken: string[] = [];
+    const seen: { ctx: Ctx | undefined } = { ctx: undefined };
+    rig.channel.run = async (ctx, items, out) => {
+      seen.ctx = ctx;
+      await out.send(create(CallStatusSchema, { callId: 'out-1' }));
+      for await (const item of items) {
+        taken.push(item.callId);
+      }
+      return undefined;
+    };
+    const { ended } = await registeredSession(rig, fake);
+    fake.deliver(chatInvocation());
+    return { ended, taken, seen };
+  }
+
+  it('hand the handler the items the node sends, write the items the handler sends and the credit for the ones it took, and answer once the node half-closed', async () => {
+    const rig = responderRig([{}], { channel: true });
+    const fake = rig.session();
+    const { ended, taken } = await chatting(rig, fake);
+    await bounded('the first item the handler sent', fake.untilSentOf('item'));
+    expect(fake.of('item')).toMatchObject([{ ref: { callId: CALL }, seq: 1n }]);
+    fake.deliver(creditsOf(CALL, 3, 3000));
+    fake.deliver(itemOf(CALL, 1, 'a'));
+    fake.deliver(itemOf(CALL, 2, 'b'));
+    fake.deliver(halfCloseOf(CALL, 3));
+    await bounded('the result', fake.untilSentOf('result'));
+    expect(taken).toEqual(['a', 'b']);
+    expect(fake.of('streamCredits').length).toBeGreaterThan(0);
+    expect(fake.of('result')).toMatchObject([{ ref: { callId: CALL } }]);
+    await endOf(fake, ended);
+  });
+
+  it('stop the handler of a stream the node ended, with the code and the detail code it gave', async () => {
+    const rig = responderRig([{}], { channel: true });
+    const fake = rig.session();
+    const { ended, seen } = await chatting(rig, fake);
+    await bounded(
+      'the handler',
+      until(() => seen.ctx !== undefined),
+    );
+    fake.deliver(streamEndOf(CALL));
+    expect(
+      await bounded('the reason', seen.ctx?.cancelled() ?? Promise.reject(new Error('no ctx'))),
+    ).toEqual({
+      kind: 'stream_ended',
+      code: 'CANCELLED',
+      detailCode: 'X',
+    });
+    await endOf(fake, ended);
+  });
+
+  it('wait for room on the connection before they write more items than it takes', async () => {
+    const rig = responderRig([{}], { channel: true });
+    const fake = rig.session();
+    fake.room = 0;
+    const { ended } = await chatting(rig, fake);
+    await bounded(
+      'the handler to be waiting for room',
+      until(() => fake.sent.filter((frame) => frame.frame.case === 'item').length === 0),
+    );
+    await Promise.resolve();
+    expect(fake.of('item')).toEqual([]);
+    fake.makeRoom(10);
+    await bounded('the item', fake.untilSentOf('item'));
+    await endOf(fake, ended);
+  });
+});
+
+describe('the corners of a session', () => {
+  it('asks for no resumption where the session ended before the node held any registration', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const ended = rig.responder.serveSession(fake, false, rig.shutdown);
+    fake.deliver(welcome());
+    await bounded('the registration', fake.untilSentOf('register'));
+    await endOf(fake, ended);
+    const { frame } = rig.responder.opening().hello;
+    expect(frame.case === 'hello' ? frame.value.resume : 'not a hello').toBeUndefined();
+  });
+
+  it('tells the node of the token it has where it had none to compare with when the session began', async () => {
+    const rig = responderRig();
+    rig.tokens.failure = TokenError.unreachable('down');
+    const fake = rig.session();
+    const { ended } = await registeredSession(rig, fake, { leaseMs: 120_000 });
+    rig.tokens.failure = undefined;
+    await bounded('the beat to be due', rig.manual.untilDue(waits.sessionHeartbeat, [10_000]));
+    rig.manual.advance(10_000);
+    await bounded('the reauth', fake.untilSentOf('reauth'));
+    expect(fake.of('reauth')).toMatchObject([{ accessToken: 'token-1' }]);
+    await endOf(fake, ended);
+  });
+
+  it('is ended by a token failure that is no token error, as itself', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const { ended } = await registeredSession(rig, fake, { leaseMs: 120_000 });
+    const bug = new RangeError('a bug of the token source');
+    rig.tokens.failure = bug;
+    await bounded('the beat to be due', rig.manual.untilDue(waits.sessionHeartbeat, [10_000]));
+    rig.manual.advance(10_000);
+    await expect(bounded('the end', ended)).rejects.toBe(bug);
+  });
+
+  it('waits for the one second a progress report must keep from the one before it', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const seen: { ctx: Ctx | undefined } = { ctx: undefined };
+    const release = deferred();
+    rig.behaviour.run = async (ctx, request) => {
+      seen.ctx = ctx;
+      await release.promise;
+      return answered(request.callId);
+    };
+    const { ended } = await registeredSession(rig, fake);
+    fake.deliver(invocation());
+    await bounded(
+      'the handler',
+      until(() => seen.ctx !== undefined),
+    );
+    seen.ctx?.progress(10, 'a');
+    await bounded('the first report', fake.untilSentOf('heartbeat'));
+    seen.ctx?.progress(20, 'b');
+    await bounded(
+      'the wait for the second',
+      until(() => rig.manual.asleep(waits.progress) === 1),
+    );
+    rig.manual.advance(1_000);
+    await bounded('the second report', fake.untilSentOf('heartbeat', 2));
+    release.resolve();
+    await endOf(fake, ended);
+  });
+});
+
+describe('a drain the node stops taking writes in', () => {
+  async function draining() {
+    const rig = responderRig([{ drainTimeoutMs: 5_000 }]);
+    const fake = rig.session();
+    const { release, seen } = gate(rig);
+    const { ended } = await registeredSession(rig, fake);
+    fake.deliver(invocation());
+    await bounded(
+      'the handler',
+      until(() => seen.ctxs.length === 1),
+    );
+    return { rig, fake, ended, release };
+  }
+
+  it('ends as the node ended it where it takes no write once the drain timeout came', async () => {
+    const { rig, fake, ended } = await draining();
+    rig.stop.abort();
+    await bounded('the drain', fake.untilSentOf('drain'));
+    fake.failSendsWith = { kind: 'closed' };
+    await bounded('the drain timer', rig.manual.untilDue(waits.drain, [5_000]));
+    rig.manual.advance(5_000);
+    expect(await bounded('the end', ended)).toEqual({ kind: 'broken', broken: { kind: 'closed' } });
+  });
+
+  it('ends as the node ended it where it takes no deregistration', async () => {
+    const { rig, fake, ended } = await draining();
+    rig.stop.abort();
+    await bounded('the drain', fake.untilSentOf('drain'));
+    fake.deliver(server({ frame: { case: 'drained', value: {} } }));
+    fake.failSendsWith = { kind: 'closed' };
+    rig.manual.advance(5_000);
+    expect(await bounded('the end', ended)).toEqual({ kind: 'broken', broken: { kind: 'closed' } });
+  });
+});
+
+describe('the corners of the frames a session carries', () => {
+  it('warns of an invocation that names no registration where the responder holds several', async () => {
+    const rig = responderRig([{}, { group: 'shipping' }]);
+    const fake = rig.session();
+    const ended = rig.responder.serveSession(fake, false, rig.shutdown);
+    fake.deliver(welcome());
+    await bounded('the registers', fake.untilSentOf('register', 2));
+    fake.deliver(registered(REG, 'registration'));
+    fake.deliver(registered(REG_TWO, 'registration-1'));
+    await bounded('the grants', fake.untilSentOf('grant', 2));
+    fake.deliver(invocation({ regId: '' }));
+    await bounded('the result', fake.untilSentOf('result'));
+    expect(rig.log.entries).toContainEqual({
+      level: 'warn',
+      message: 'an invocation names no registration, and this responder holds several',
+    });
+    await endOf(fake, ended);
+  });
+
+  it('takes a registration the node confirms again as no new readiness', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const { ended } = await registeredSession(rig, fake);
+    fake.deliver(registered());
+    await bounded(
+      'the second confirmation',
+      until(
+        () =>
+          rig.log.entries.filter(({ message }) => message.startsWith('the responder is registered'))
+            .length === 2,
+      ),
+    );
+    await endOf(fake, ended);
+  });
+
+  it('ignores, with a warning, an invocation of an attempt it already runs', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const { seen } = gate(rig);
+    const { ended } = await registeredSession(rig, fake);
+    fake.deliver(invocation());
+    await bounded(
+      'the handler',
+      until(() => seen.ctxs.length === 1),
+    );
+    fake.deliver(invocation());
+    await bounded(
+      'the warning',
+      until(() => rig.log.entries.some(({ level }) => level === 'warn')),
+    );
+    expect(rig.log.entries).toContainEqual({
+      level: 'warn',
+      message: `an invocation was ignored: the attempt ${CALL}//1 is already running`,
+    });
+    await endOf(fake, ended);
+  });
+
+  it('hands the settle of a drained session no frame that came after the Drained, and waits for the end', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const { ended } = await registeredSession(rig, fake);
+    rig.stop.abort();
+    await bounded('the drain', fake.untilSentOf('drain'));
+    fake.deliver(server({ frame: { case: 'drained', value: {} } }));
+    await bounded(
+      'the close of what the responder writes',
+      until(() => fake.finished),
+    );
+    fake.deliver(server({ frame: { case: 'heartbeatAck', value: {} } }));
+    expect(await endOf(fake, ended)).toEqual({ kind: 'drained' });
+  });
+
+  it('ends as the node ended it where it takes no deregistration of a session with nothing in flight', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const { ended } = await registeredSession(rig, fake);
+    rig.stop.abort();
+    await bounded('the drain', fake.untilSentOf('drain'));
+    fake.failSendsWith = { kind: 'closed' };
+    fake.deliver(server({ frame: { case: 'drained', value: {} } }));
+    expect(await bounded('the end', ended)).toEqual({ kind: 'broken', broken: { kind: 'closed' } });
+  });
+
+  it('ends a registration whose drain timeout came while another still waits for its handler, and only that one', async () => {
+    const rig = responderRig([{ drainTimeoutMs: 1_000 }, { drainTimeoutMs: 9_000 }]);
+    const fake = rig.session();
+    const { seen } = gate(rig);
+    const ended = rig.responder.serveSession(fake, false, rig.shutdown);
+    fake.deliver(welcome());
+    await bounded('the registers', fake.untilSentOf('register', 2));
+    fake.deliver(registered(REG, 'registration'));
+    fake.deliver(registered(REG_TWO, 'registration-1'));
+    await bounded('the grants', fake.untilSentOf('grant', 2));
+    fake.deliver(invocation({ op: QUOTE, regId: REG_TWO }));
+    await bounded(
+      'the handler',
+      until(() => seen.ctxs.length === 1),
+    );
+    rig.stop.abort();
+    await bounded('the drain', fake.untilSentOf('drain'));
+    await bounded('the first drain timer', rig.manual.untilDue(waits.drain, [1_000]));
+    rig.manual.advance(1_000);
+    await bounded('the second drain timer', rig.manual.untilDue(waits.drain, [9_000]));
+    expect(fake.of('result')).toEqual([]);
+    expect(seen.ctxs[0]?.signal.aborted).toBe(false);
+    rig.manual.advance(8_000);
+    await bounded('the result', fake.untilSentOf('result'));
+    expect(await endOf(fake, ended)).toEqual({ kind: 'drained' });
+  });
+});
+
+describe('the corners of what a session refuses and ignores', () => {
+  it('still names the registration the node refused where it takes no deregistration of the others', async () => {
+    const rig = responderRig([{}, { group: 'shipping' }]);
+    const fake = rig.session();
+    const ended = rig.responder.serveSession(fake, false, rig.shutdown);
+    fake.deliver(welcome());
+    await bounded('the registers', fake.untilSentOf('register', 2));
+    fake.deliver(registered(REG, 'registration'));
+    fake.failSendsWith = { kind: 'closed' };
+    fake.deliver(
+      server({
+        frame: {
+          case: 'registerFailed',
+          value: {
+            regRef: 'registration-1',
+            reason: RejectReason.INCOMPATIBLE_CONTRACT,
+            violations: ['v'],
+          },
+        },
+      }),
+    );
+    expect(await bounded('the end', ended)).toMatchObject({
+      kind: 'failed',
+      error: { kind: 'one_registration_refused', group: 'shipping' },
+    });
+    expect(fake.of('deregister')).toEqual([]);
+  });
+
+  it('ignores, with a warning, an unreadable invocation of an attempt it already runs', async () => {
+    const rig = responderRig();
+    const fake = rig.session();
+    const { seen } = gate(rig);
+    const { ended } = await registeredSession(rig, fake);
+    fake.deliver(invocation());
+    await bounded(
+      'the handler',
+      until(() => seen.ctxs.length === 1),
+    );
+    fake.deliver(invocation({ timeLeftMs: -1_000 }));
+    await bounded(
+      'the warning',
+      until(() => rig.log.entries.some(({ level }) => level === 'warn')),
+    );
+    expect(
+      rig.log.entries.some(
+        ({ level, message }) =>
+          level === 'warn' && message.startsWith('an invocation was ignored: the attempt'),
+      ),
+    ).toBe(true);
+    await endOf(fake, ended);
   });
 });

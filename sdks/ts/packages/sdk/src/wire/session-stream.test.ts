@@ -436,3 +436,20 @@ describe('a session whose head, frames and failing status came in one write', ()
     });
   });
 });
+
+describe('the opening of a session on a connection that takes no stream', () => {
+  it('is refused as one that never reached a node', async () => {
+    const r = await rig({ closed: true });
+    const failure = await bounded(
+      'the refusal',
+      settled(openSession(r.gateway.sessionLink, hello, CAPABILITIES, BOUND_MS)),
+    );
+    expect(failure).toBeInstanceOf(RpcFailed);
+    expect((failure as RpcFailed).failure).toEqual({
+      kind: 'refused',
+      code: 'UNAVAILABLE',
+      status: 'the connection is closed',
+      neverWritten: true,
+    });
+  });
+});
