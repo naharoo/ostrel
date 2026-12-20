@@ -182,3 +182,29 @@ export async function broadcastTypes(): Promise<void> {
 export function sendErrorTypes(): void {
   holds<Equal<sdk.StreamSendError['kind'], 'larger_than_the_window' | 'ended' | 'closed'>>();
 }
+
+export function responderSurface(): void {
+  declare_responder();
+}
+
+declare const handlers: sdk.Handlers;
+declare const ctxOf: sdk.Ctx;
+
+function declare_responder(): void {
+  const serve = ostrel.serve(handlers).group('billing').capacity(2).label('zone', 'a');
+  holds<Equal<typeof serve, sdk.Serve>>();
+  const ready = serve.ready();
+  holds<Equal<typeof ready, sdk.Ready>>();
+  holds<Equal<ReturnType<typeof serve.run>, Promise<void>>>();
+  holds<Equal<ReturnType<typeof serve.runUntil>, Promise<void>>>();
+  holds<Equal<ReturnType<typeof ready.wait>, Promise<void>>>();
+  holds<Equal<ReturnType<typeof ctxOf.cancelled>, Promise<sdk.Cancelled>>>();
+  // @ts-expect-error a responder is given handlers, not a request
+  ostrel.serve(request);
+  // @ts-expect-error a capacity is a number
+  serve.capacity('two');
+  // @ts-expect-error a label has a name and a value
+  serve.label('zone');
+  // @ts-expect-error a responder is built by an Ostrel, which gives it what it serves through
+  new sdk.Serve();
+}

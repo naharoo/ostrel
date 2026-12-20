@@ -41,6 +41,16 @@ describe('the surface of the runtime', () => {
         'streamRequestOp',
         'unaryHandler',
         'unaryOp',
+        'Attributes',
+        'CancelledError',
+        'ForwardedToken',
+        'Identity',
+        'IncomingError',
+        'Ready',
+        'SendError',
+        'Serve',
+        'ServeError',
+        'consoleLog',
       ].sort(),
     );
   });
