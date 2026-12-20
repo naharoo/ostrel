@@ -17,6 +17,7 @@ from conformance_driver.raw import Command, string_of, whole_milliseconds
 from conformance_driver.serving import RESPONDER_COMMANDS, Responders
 from conformance_driver.shapes import DriverError, Shape, refusal
 from conformance_driver.streams import Streams
+from conformance_driver.vocabulary import unknown_argument
 from ostrel import (
     ClientId,
     Config,
@@ -61,6 +62,14 @@ _STREAM_COMMANDS = frozenset(
         "cancel_stream",
     }
 )
+COMMANDS = (
+    frozenset({"connect"})
+    | _CLOCK_COMMANDS
+    | _CALL_COMMANDS
+    | _STREAM_COMMANDS
+    | RESPONDER_COMMANDS
+)
+"""Every command this driver answers; `quit` is the reader's, not the driver's."""
 
 
 class Driver:
@@ -86,6 +95,9 @@ class Driver:
         return self._ostrel
 
     async def run(self, name: str, command: Command) -> Shape:
+        unknown = unknown_argument(name, command)
+        if unknown is not None:
+            raise refusal("argument", unknown)
         trace = command.get("trace")
         if trace is None:
             return await self._dispatch(name, command)
@@ -122,6 +134,22 @@ class Driver:
             return await self._responders.run(self._ostrel, name, command)
         raise refusal("unknown_command", name)
 
+    async def _settle(self, wait: str, command: Command) -> None:
+        """Waits for what `command` asks of `wait`: timers asleep now, or timers that have begun.
+
+        `count` reads the present and `began` reads what has happened, so they are alternatives
+        rather than two bounds of one wait; asking for both names no single moment to wait for.
+        """
+        if "began" not in command:
+            await self.clock.settled(wait, command.get("count", 1))
+            return
+        if "count" in command:
+            raise refusal("argument", "`count` and `began` are alternatives")
+        begun = command["began"]
+        if isinstance(begun, bool) or not isinstance(begun, int) or begun < 1:
+            raise refusal("argument", "`began` is a positive whole number")
+        await self.clock.begun(wait, begun)
+
     async def _timing(self, name: str, command: Command) -> Shape:
         if name == "advance":
             by = whole_milliseconds(command, "ms")
@@ -131,7 +159,7 @@ class Driver:
             return {"now_ms": self.clock.elapsed_ms()}
         if name == "asleep":
             wait = string_of(command, "wait")
-            await self.clock.settled(wait, command.get("count", 1))
+            await self._settle(wait, command)
             return {"asleep": self.clock.asleep(wait), "ended": self.clock.ended(wait)}
         if name == "waits":
             return self.clock.waits()

@@ -102,6 +102,18 @@ export class DriverClock implements TimeSource {
     return { asleep: this.#asleepCount(name), ended: this.#ended.get(name) ?? 0 };
   }
 
+  /**
+   * Answers once `count` timers named `name` have begun in all, however each of them ended.
+   *
+   * `asleep` answers a question about now — how many are asleep — which a timer that was armed and
+   * dropped between two reads can answer either way. This counts what has happened, which only ever
+   * grows, so the answer does not depend on when it is asked.
+   */
+  async begun(name: string, count: number): Promise<{ asleep: number; ended: number }> {
+    await this.#until(() => (this.#began.get(name) ?? 0) >= count);
+    return { asleep: this.#asleepCount(name), ended: this.#ended.get(name) ?? 0 };
+  }
+
   waits(): {
     asleep: Record<string, number>;
     began: Record<string, number>;

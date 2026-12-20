@@ -26,6 +26,7 @@ import {
 import { DriverClock } from './clock.js';
 import { Responders, type Registration } from './responder.js';
 import { TraceArgumentError, inTrace, installContextManager } from './trace.js';
+import { unknownArgument } from './vocabulary.js';
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Arguments = Readonly<Record<string, unknown>>;
@@ -206,6 +207,10 @@ export class Driver {
   }
 
   async run(cmd: string, args: Arguments): Promise<Json> {
+    const unknown = unknownArgument(cmd, args);
+    if (unknown !== undefined) {
+      throw argument(unknown);
+    }
     const named = args['trace'];
     if (named === undefined) {
       return await this.#dispatch(cmd, args);
@@ -219,14 +224,32 @@ export class Driver {
     return await dispatching;
   }
 
+  /**
+   * Waits for what `args` asks of `wait`: timers asleep now, or timers that have begun.
+   *
+   * `count` reads the present and `began` reads what has happened, so they are alternatives rather
+   * than two bounds of one wait; asking for both names no single moment to wait for.
+   */
+  async #settle(wait: string, args: Arguments): Promise<{ asleep: number; ended: number }> {
+    if (!('began' in args)) {
+      return await this.#clock.asleep(wait, optionalNumber(args, 'count') ?? 1);
+    }
+    if ('count' in args) {
+      throw argument('`count` and `began` are alternatives');
+    }
+    const begun = args['began'];
+    if (typeof begun !== 'number' || !Number.isInteger(begun) || begun < 1) {
+      throw argument('`began` is a positive whole number');
+    }
+    return await this.#clock.begun(wait, begun);
+  }
+
   async #dispatch(cmd: string, args: Arguments): Promise<Json> {
     switch (cmd) {
       case 'advance':
         return { now_ms: await this.#clock.advance(number(args, 'ms')) };
       case 'asleep':
-        return {
-          ...(await this.#clock.asleep(text(args, 'wait'), optionalNumber(args, 'count') ?? 1)),
-        };
+        return { ...(await this.#settle(text(args, 'wait'), args)) };
       case 'waits':
         return this.#clock.waits();
       case 'jitter':

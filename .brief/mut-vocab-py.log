@@ -1,0 +1,13 @@
+CAUGHT  the driver does not refuse an unknown argument -> 1 failed
+FAILED tests/test_conformance_vocabulary.py::test_an_unknown_argument_is_refused_before_the_command_runs
+CAUGHT  began counts the timers asleep now -> 1 failed
+FAILED tests/test_conformance_vocabulary.py::test_a_wait_is_settled_by_the_timers_that_began_in_all_not_by_those_asleep_now
+CAUGHT  count and began together are accepted -> 1 failed
+FAILED tests/test_conformance_vocabulary.py::test_an_asleep_that_asks_for_both_count_and_began_is_refused
+CAUGHT  a began that is 0, negative, boolean or fractional is accepted -> 1 failed
+FAILED tests/test_conformance_vocabulary.py::test_an_asleep_whose_began_is_not_a_positive_whole_number_is_refused
+CAUGHT  the table loses a command the driver dispatches -> 1 failed
+FAILED tests/test_conformance_vocabulary.py::test_every_command_the_driver_dispatches_has_a_row
+=== restored, confirming green
+............                                                             [100%]
+12 passed in 0.09s

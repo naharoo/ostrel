@@ -88,6 +88,15 @@ class ManualClock:
 
         await self._until(done)
 
+    async def begun(self, wait: str, count: int) -> None:
+        """Returns once `count` timers named `wait` have begun in all, however each of them ended.
+
+        `settled` answers a question about now — how many are asleep — which a timer that was armed
+        and dropped between two reads can answer either way. This counts what has happened, which
+        only ever grows, so the answer does not depend on when it is asked.
+        """
+        await self._until(lambda: self._began[wait] >= count)
+
     def asleep(self, wait: str) -> int:
         return self._asleep_named(wait)
 
