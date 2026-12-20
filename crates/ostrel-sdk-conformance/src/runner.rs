@@ -516,3 +516,7 @@ fn ended(incoming: &Incoming, wanted: &str) -> Result<(), String> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "runner_test.rs"]
+mod runner_test;
