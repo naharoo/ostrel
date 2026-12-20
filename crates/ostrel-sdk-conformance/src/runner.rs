@@ -11,9 +11,10 @@ use serde_json::{Value, json};
 use crate::driver::{Completion, Driver, Identity};
 use crate::frames::Messages;
 use crate::names::{grpc_code, reason_name, reason_named};
-use crate::node::{self, Exchange, GrpcStatus, Incoming, Node};
+use crate::node::{self, ClientEnd, EndSought, Exchange, GrpcStatus, Incoming, Node};
 use crate::pattern::{Captures, Pattern, substitute};
 use crate::scenario::{Action, ConnectionMode, Counted, EndKind, Scenario};
+use h2::Reason;
 
 /// How a scenario is run.
 #[derive(Debug, Clone)]
@@ -257,15 +258,34 @@ impl Play<'_> {
 
     async fn expect(&mut self, expect: &crate::scenario::Expect) -> Result<(), String> {
         let exchange = self.exchange(&expect.from)?;
-        let incoming = self.waited(exchange.next()).await?;
         match (&expect.frame, &expect.end) {
             (Some(frame), _) => {
+                let incoming = self.waited(exchange.next()).await?;
                 let actual = self.decoded(&exchange, &incoming)?;
                 self.matched(frame, &actual)
             }
-            (None, Some(end)) => ended(&incoming, end),
+            (None, Some(end)) => self.ended_with(&exchange, end).await,
             (None, None) => Err("the step names no frame and no end".to_owned()),
         }
+    }
+
+    /// The end the step asks for, waited for by kind: a step that asks for a reset is not answered by the
+    /// half-close of a client that goes on to reset, which is the only reading that does not depend on how
+    /// the two frames were chunked. The frames the step never read are an error even though the end came,
+    /// because an end that passed over them would pass over data nothing looked at.
+    async fn ended_with(&self, exchange: &Exchange, end: &str) -> Result<(), String> {
+        let sought = match EndKind::parse(end).ok_or_else(|| format!("`{end}` is no end"))? {
+            EndKind::HalfClose => EndSought::HalfClose,
+            EndKind::Reset(_) => EndSought::Reset,
+        };
+        let actual = self.waited(exchange.until_ended(sought)).await?;
+        if let Some(unread) = exchange.unread().first() {
+            return Err(format!(
+                "the client sent {}, an end was expected",
+                self.described(exchange, unread)
+            ));
+        }
+        ended(&actual, end)
     }
 
     async fn reply(&mut self, reply: &crate::scenario::Reply) -> Result<(), String> {
@@ -305,7 +325,7 @@ impl Play<'_> {
                 reason_named(code).ok_or_else(|| format!("`{code}` is no HTTP/2 error code"))?,
             ),
             (None, true) => node::GoAway::Graceful,
-            (None, false) => node::GoAway::Abrupt(h2::Reason::NO_ERROR),
+            (None, false) => node::GoAway::Abrupt(Reason::NO_ERROR),
         };
         self.node
             .go_away(connection, how)
@@ -405,11 +425,6 @@ impl Play<'_> {
                     .map_err(|error| error.to_string()),
                 None => serde_json::from_slice(bytes).map_err(|error| error.to_string()),
             },
-            Incoming::HalfClose => Err("the client half-closed, a frame was expected".to_owned()),
-            Incoming::Reset(reason) => Err(format!(
-                "the client reset the stream{}, a frame was expected",
-                reason.map_or_else(String::new, |reason| format!(" ({})", reason_name(reason)))
-            )),
             Incoming::Violation(what) => Err(format!("the client broke the protocol: {what}")),
         }
     }
@@ -429,9 +444,6 @@ impl Play<'_> {
             Incoming::Message(_) => self
                 .decoded(exchange, incoming)
                 .map_or_else(|reason| reason, |json| json.to_string()),
-            Incoming::HalfClose => "a half-close".to_owned(),
-            Incoming::Reset(Some(reason)) => format!("a reset ({})", reason_name(*reason)),
-            Incoming::Reset(None) => "a reset".to_owned(),
             Incoming::Violation(what) => format!("a violation: {what}"),
         }
     }
@@ -495,25 +507,50 @@ impl Play<'_> {
     }
 }
 
-fn ended(incoming: &Incoming, wanted: &str) -> Result<(), String> {
+fn ended(actual: &ClientEnd, wanted: &str) -> Result<(), String> {
     let wanted = EndKind::parse(wanted).ok_or_else(|| format!("`{wanted}` is no end"))?;
-    match (incoming, wanted) {
-        (Incoming::HalfClose, EndKind::HalfClose) | (Incoming::Reset(_), EndKind::Reset(None)) => {
-            Ok(())
+    match (actual, wanted) {
+        (ClientEnd::HalfClose, EndKind::HalfClose) => Ok(()),
+        (
+            ClientEnd::Reset {
+                reason,
+                after_half_close,
+            },
+            EndKind::Reset(code),
+        ) => reset_as_wanted(*reason, *after_half_close, code.as_deref()),
+        (ClientEnd::HalfClose | ClientEnd::Reset { .. }, _) => {
+            Err(format!("the client ended otherwise: {}", named(actual)))
         }
-        (Incoming::Reset(reason), EndKind::Reset(Some(code))) => {
-            let actual = reason.map_or_else(|| "none".to_owned(), reason_name);
-            if actual == code {
-                Ok(())
-            } else {
-                Err(format!("the client reset with {actual}, expected {code}"))
-            }
-        }
-        (Incoming::Message(_), _) => Err("the client sent a frame, an end was expected".to_owned()),
-        (Incoming::Violation(what), _) => Err(format!("the client broke the protocol: {what}")),
-        (Incoming::HalfClose | Incoming::Reset(_), _) => {
-            Err(format!("the client ended otherwise: {incoming:?}"))
-        }
+    }
+}
+
+/// A reset the client sent after half-closing is reported as the two acts it was, whatever code the step
+/// asked for: a client that ends its request body and then resets has not abandoned the stream outright,
+/// and a step that let that pass would be checking nothing.
+fn reset_as_wanted(
+    reason: Option<Reason>,
+    after_half_close: bool,
+    code: Option<&str>,
+) -> Result<(), String> {
+    let actual = reason.map_or_else(|| "none".to_owned(), reason_name);
+    if after_half_close {
+        return Err(format!("the client half-closed, then reset ({actual})"));
+    }
+    match code {
+        None => Ok(()),
+        Some(code) if code == actual => Ok(()),
+        Some(code) => Err(format!("the client reset with {actual}, expected {code}")),
+    }
+}
+
+fn named(end: &ClientEnd) -> String {
+    match end {
+        ClientEnd::HalfClose => "a half-close".to_owned(),
+        ClientEnd::Reset { reason: None, .. } => "a reset".to_owned(),
+        ClientEnd::Reset {
+            reason: Some(reason),
+            ..
+        } => format!("a reset ({})", reason_name(*reason)),
     }
 }
 
