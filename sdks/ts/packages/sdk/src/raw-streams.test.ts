@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { RawArgumentError } from './raw-call.js';
 import { RawClient } from './raw.js';
-import { RawStreams } from './raw-streams.js';
+import { RawStreams, specOf } from './raw-streams.js';
 import { bounded } from './testing/bounded.js';
 import { CALL_ID, accepted, completed, decodeOf, ended } from './testing/frames.js';
 import { cleanAfterEach, rig } from './testing/gateway-rig.js';
@@ -345,5 +345,58 @@ describe('the cancel of a raw stream', () => {
 
     await expect(items.cancel('x'.repeat(257))).rejects.toBeInstanceOf(RawArgumentError);
     expect(w.peer.streamsReceived).toBe(1);
+  });
+});
+
+describe('the options of a raw streaming call', () => {
+  it('are carried by the header of the call: the timeout, the user, the group and the metadata', async () => {
+    const w = await streamsWorld();
+    const opening = w.streams.streamRequest({
+      op: OP,
+      opening: true,
+      timeoutMs: 20_000,
+      onBehalfOf: 'user-token',
+      targetGroup: 'east',
+      metadata: { 'x-trace': 'abc' },
+    });
+    const served = await serving(w.peer, acceptedStreaming());
+    await bounded('the open', opening);
+
+    expect(served.header).toMatchObject({
+      onBehalfOf: 'user-token',
+      targetGroup: 'east',
+      metadata: { 'x-trace': 'abc' },
+      timeout: { seconds: 20n },
+    });
+  });
+});
+
+describe('the errors a raw op declares', () => {
+  it('are read as the type and the bytes they came in, and written as they were read', () => {
+    const { errors } = specOf({ op: OP });
+    const read = errors.decode('acme.Busy', bytes('later'));
+
+    expect(read).toEqual({ type: 'acme.Busy', payload: bytes('later') });
+    expect(errors.encode(read ?? { type: '', payload: new Uint8Array() })).toEqual({
+      typeName: 'acme.Busy',
+      payload: bytes('later'),
+    });
+  });
+
+  it('are kept without a message where the gateway sent none', async () => {
+    const w = await streamsWorld();
+    const opening = w.streams.requestStream({ op: OP });
+    const served = await serving(w.peer, acceptedStreaming());
+    const items = expectOpened(await bounded('the open', opening));
+    served.stream.write(
+      ended(OutcomeCode.APP_ERROR, {
+        executed: Executed.YES,
+        appError: { type: 'acme.Busy', payload: bytes('later'), retryable: false },
+      }),
+    );
+
+    expect(await bounded('the end', items.next())).toMatchObject({
+      ended: { kind: 'declared', message: '' },
+    });
   });
 });

@@ -662,6 +662,12 @@ describe('a broadcast that is attached to', () => {
       'branch_repeated',
     ],
     [
+      'an accepted frame of another call',
+      [accepted({ callId: 'c_01890a5d-ac96-774b-bcce-b302099a8058' })],
+      'attached_another_call',
+    ],
+    ['a progress report before the call is accepted', [progress(10, 'a')], 'before_accepted'],
+    [
       'an accepted frame after a branch',
       [branchFrame('east', responseBytes('e')), accepted()],
       'accepted_after_branch',
@@ -674,6 +680,17 @@ describe('a broadcast that is attached to', () => {
 
     expect(failure).toMatchObject({ code: 'INTERNAL' });
     expect(protocolOf(failure)).toMatchObject({ kind: 'protocol', cause: { kind } });
+  });
+
+  it('rejects as interrupted before it was accepted where its stream ends with no frame', async () => {
+    const { attaching: pending, attach } = await attaching();
+    attach.open();
+    attach.finish(14, 'gone');
+
+    await expect(bounded('the attach answer', pending)).rejects.toMatchObject({
+      name: 'OstrelCallError',
+      failure: { interruption: { kind: 'before_accepted' } },
+    });
   });
 
   it('rejects with the failure the call ended with where it ended as one and sent no branch', async () => {
