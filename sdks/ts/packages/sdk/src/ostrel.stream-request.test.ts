@@ -513,4 +513,17 @@ describe('the cancel of a stream-request', () => {
 
     expect(await bounded('the cancel', stream.cancel('stop'))).toBeUndefined();
   });
+
+  it('writes nothing where the call has ended and the node has not closed its stream yet', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    const { stream: node } = await serving(w.peer, acceptedStreaming());
+    node.write(completed(responseBytes('done')));
+    await bounded('the end', stream.result());
+
+    await bounded('the abandon', stream.abandonSender());
+
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
+  });
 });

@@ -262,4 +262,17 @@ describe('the sender of a channel that is given up', () => {
     await bounded('the round trip', node.roundTrip());
     expect(node.unreadMessages()).toBe(0);
   });
+
+  it('writes nothing where the call has ended and the node has not closed its stream yet', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.channel(chatOp);
+    const { stream: node } = await serving(w.peer, acceptedStreaming());
+    node.write(endedOk());
+    await bounded('the end', stream.result());
+
+    await bounded('the abandon', stream.abandonSender());
+
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
+  });
 });
