@@ -543,15 +543,15 @@ async def test_a_node_that_does_not_answer_the_opening_is_tried_again_on_a_new_c
         wired = Wired(peer)
         running = run(wired, responder(wired))
         first = await accepted(wired)
-        connection = first.stream._connection
         await wired.clock.until_asleep(waits.SESSION_OPEN)
 
         wired.clock.advance(2.0)
         await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
         wired.clock.advance(0.1)
-        second = await next_session(connection)
+        second = await accepted(wired)
 
         assert second.hello == frames.hello(None)
+        assert second.stream._connection is not first.stream._connection
         await running.abandon()
 
 
@@ -683,4 +683,19 @@ async def test_an_invocation_naming_no_registration_is_unreadable_to_a_responder
 
         assert result.result.failure.detail == Failed.UNREADABLE_INVOCATION.detail
         assert caplog.messages == []
+        await running.abandon()
+
+
+@async_test
+async def test_an_opening_the_node_does_not_answer_is_one_wait_of_the_opening_bound() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        running = run(wired, responder(wired))
+        await accepted(wired)
+        await wired.clock.until_asleep(waits.SESSION_OPEN)
+
+        wired.clock.advance(wired.gateway.bounds.session_open_start)
+        await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
+
+        assert wired.clock.ended(waits.SESSION_OPEN) == 1
         await running.abandon()

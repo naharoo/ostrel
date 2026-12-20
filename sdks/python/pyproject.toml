@@ -54,7 +54,7 @@ include = ["/src", "/README.md", "/LICENSE", "/pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = ["tests", "conformance"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not example"]
 markers = ["example: an example test of a test kit, which runs against a real node"]
 xfail_strict = true

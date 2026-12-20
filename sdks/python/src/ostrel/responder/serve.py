@@ -23,7 +23,7 @@ from ostrel.responder.registration import Draft, RegistrationError
 from ostrel.responder.registrations import Registrations
 from ostrel.responder.serve_error import ServeError
 from ostrel.responder.session import Responder, Shutdown, never
-from ostrel.timing import Elapsed, Moment
+from ostrel.timing import Moment
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
@@ -234,15 +234,9 @@ async def _opened(
         return failed
     bound = session_open_bound(unanswered, gateway.bounds)
     try:
-        return await gateway.time.timeout(
-            waits.SESSION_OPEN,
-            bound,
-            gateway.session(hello, bound),
-        )
-    except Elapsed:
-        return None
+        return await gateway.session(hello, bound)
     except RpcFailed as failed:
-        return failed
+        return None if failed.no_node_answered else failed
 
 
 async def _race_open(
