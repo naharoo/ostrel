@@ -77,6 +77,17 @@ STANDIN
 chmod +x "$work/bin/curl"
 # PyPI holds files, not packages: a release can have its wheel public and its sdist missing, so the stand-in
 # answers per file, as registry_state.py's `_pypi` does, and a case scripts a state per file name.
+# The dry run of the Maven publication makes a key and verifies with it; the cases of its counting are about the
+# count, so gpg answers without a keyring.
+cat > "$work/bin/gpg" <<'STANDIN'
+#!/usr/bin/env sh
+printf 'gpg %s\n' "$*" >> "$LOG"
+case "$*" in
+    *--export-secret-keys*) echo "-----BEGIN PGP PRIVATE KEY BLOCK-----" ;;
+    *--export*) echo "-----BEGIN PGP PUBLIC KEY BLOCK-----" ;;
+esac
+STANDIN
+chmod +x "$work/bin/gpg"
 cat > "$work/state" <<'STANDIN'
 #!/usr/bin/env sh
 registry=$1
@@ -436,6 +447,78 @@ run npm_plan publish-npm.sh plan dist
 check_status npm_plan 0
 check_log npm_plan npm_plan "state npm @naharoo/ostrel-sdk
 state npm @naharoo/ostrel-testkit"
+
+# --- the dry run of the Maven publication verifies a signature of every file that needs one
+#
+# `package-maven.sh` counted the signatures it verified and printed the count. A tree it found none in — a build
+# that signed nothing, a layout its `find` no longer matches — printed "0 signatures verified" and exited 0:
+# the reassuring line was the one a failure produced. The count is now compared with the files that must be
+# signed, which is what the check was always trusted to mean.
+
+# A staged repository of $2 signed files and $3 unsigned ones, with the checksums Maven Central wants, and no
+# Gradle or gpg: `OSTREL_MAVEN_BUILD` stands in for the build, so the case is only about the counting.
+maven_tree() {
+    staged="$work/$1/staged"
+    rm -rf "$staged"
+    directory="$staged/io/github/naharoo/ostrel-sdk/0.1.0"
+    mkdir -p "$directory"
+    number=0
+    while [ "$number" -lt "$2" ]; do
+        number=$((number + 1))
+        printf 'artefact' > "$directory/signed-$number.jar"
+        printf -- '-----BEGIN PGP SIGNATURE-----\n' > "$directory/signed-$number.jar.asc"
+        printf 'deadbeef' > "$directory/signed-$number.jar.sha256"
+    done
+    number=0
+    while [ "$number" -lt "$3" ]; do
+        number=$((number + 1))
+        printf 'artefact' > "$directory/unsigned-$number.jar"
+    done
+}
+
+no_tag_env
+fixture maven_every_file_signed
+maven_tree maven_every_file_signed 3 0
+OSTREL_MAVEN_BUILD=true
+export OSTREL_MAVEN_BUILD
+run maven_every_file_signed package-maven.sh staged
+check_status maven_every_file_signed 0
+check_says maven_every_file_signed "package-maven: 3 of 3 files that must be signed have a signature verified against the key of this run"
+
+# The shape the old check could not see: nothing was signed at all.
+no_tag_env
+fixture maven_nothing_signed
+maven_tree maven_nothing_signed 0 2
+run maven_nothing_signed package-maven.sh staged
+check_status maven_nothing_signed 1
+check_says maven_nothing_signed "package-maven: 0 of 2 files that must be signed have a signature"
+
+# The purest shape of all: a build that produced nothing. Verifying every signature found is no check at all
+# when there is nothing to find.
+no_tag_env
+fixture maven_built_nothing
+maven_tree maven_built_nothing 0 0
+run maven_built_nothing package-maven.sh staged
+check_status maven_built_nothing 1
+check_says maven_built_nothing "package-maven: 0 of 0 files that must be signed have a signature"
+
+# Gradle's own index of the file repository is signed by nothing, and is not an artefact of the release.
+no_tag_env
+fixture maven_with_gradle_metadata
+maven_tree maven_with_gradle_metadata 2 0
+printf 'index' > "$work/maven_with_gradle_metadata/staged/io/github/naharoo/ostrel-sdk/maven-metadata.xml"
+run maven_with_gradle_metadata package-maven.sh staged
+check_status maven_with_gradle_metadata 0
+check_says maven_with_gradle_metadata "package-maven: 2 of 2 files that must be signed have a signature"
+
+# And the shape between them: a file the build left unsigned beside files it signed.
+no_tag_env
+fixture maven_one_file_unsigned
+maven_tree maven_one_file_unsigned 2 1
+run maven_one_file_unsigned package-maven.sh staged
+unset OSTREL_MAVEN_BUILD
+check_status maven_one_file_unsigned 1
+check_says maven_one_file_unsigned "package-maven: 2 of 3 files that must be signed have a signature"
 
 # --- npm: the dry run of the publication, on the very tarballs the release would send
 
