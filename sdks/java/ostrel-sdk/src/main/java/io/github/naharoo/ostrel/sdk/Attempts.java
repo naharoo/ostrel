@@ -42,11 +42,11 @@ final class Attempts {
   /** A progress report an attempt owes the node. */
   record DueProgress(AttemptKey attempt, Progress progress) {}
 
-  /** A result an attempt owes the node. */
-  record DueResult(AttemptKey attempt, Reported reported) {}
-
   /** A stream frame an attempt owes the node. */
   record DueFrame(AttemptKey attempt, Outbound frame) {}
+
+  /** A result an attempt owes the node. */
+  record DueResult(AttemptKey attempt, Reported reported) {}
 
   private enum Phase {
     RUNNING,
@@ -86,6 +86,7 @@ final class Attempts {
     private Delivery delivery;
     private Moment retryDue;
     private boolean cancelAsked;
+    private Port port;
     private int resends;
 
     Attempt(Runnable wake) {
@@ -140,16 +141,24 @@ final class Attempts {
       return reportUnrunnable(key, Failed.WRONG_PATTERN);
     }
     Attempt attempt = new Attempt(wake);
-    if (invoked.stream().isPresent()) {
-      throw new UnsupportedOperationException("a stream is served by a later change");
-    }
     ByteString request = invoked.payload();
+    if (invoked.stream().isPresent()) {
+      StreamStart stream = invoked.stream().get();
+      Optional<ByteString> first =
+          stream.firstItemCarried() ? Optional.of(invoked.payload()) : Optional.empty();
+      if (stream.kind() != StreamKind.REQUEST_STREAM) {
+        request = ByteString.EMPTY;
+      }
+      attempt.port = new Port(stream, first, attempt.stop, wake);
+    }
     Ctx ctx = new Ctx(invoked.details(), attempt.stop, attempt.progress);
     watchDeadline(attempt, invoked.timeLeft());
+    ByteString given = request;
+    Port port = attempt.port;
     attempt.thread =
         Thread.ofVirtual()
             .name("ostrel-handler")
-            .unstarted(() -> runHandler(key, attempt, handler, ctx, request));
+            .unstarted(() -> runHandler(key, attempt, handler, ctx, given, port));
     running.put(key, attempt);
     attempt.thread.start();
     return true;
@@ -173,11 +182,16 @@ final class Attempts {
   }
 
   private void runHandler(
-      AttemptKey key, Attempt attempt, HandlerEntry handler, Ctx ctx, ByteString request) {
+      AttemptKey key,
+      Attempt attempt,
+      HandlerEntry handler,
+      Ctx ctx,
+      ByteString request,
+      Port port) {
     Handled handled = null;
     Throwable panic = null;
     try {
-      handled = handler.run(ctx, request, null, null);
+      handled = handler.run(ctx, request, port, port);
     } catch (Throwable failed) {
       panic = failed;
     }
@@ -203,6 +217,69 @@ final class Attempts {
     attempt.delivery = Delivery.DUE;
     running.put(key, attempt);
     return true;
+  }
+
+  private Optional<Port> portOf(AttemptKey key) {
+    Attempt attempt = running.get(key);
+    if (attempt == null || attempt.port == null) {
+      LOG.log(
+          System.Logger.Level.DEBUG,
+          "a frame of a stream came for an attempt that has no stream: " + key.callId());
+      return Optional.empty();
+    }
+    return Optional.of(attempt.port);
+  }
+
+  void streamItem(AttemptKey key, long seq, ByteString payload) {
+    portOf(key).ifPresent(port -> port.item(seq, payload));
+  }
+
+  void streamCredits(AttemptKey key, int items, long bytes) {
+    portOf(key).ifPresent(port -> port.credits(items, bytes));
+  }
+
+  void streamHalfClose(AttemptKey key, long seq) {
+    portOf(key).ifPresent(port -> port.halfClose(seq));
+  }
+
+  /** The stream frames the attempts owe the node, each attempt's in the order they are due. */
+  List<DueFrame> takeStreamFrames(int room) {
+    List<DueFrame> due = new ArrayList<>();
+    for (Map.Entry<AttemptKey, Attempt> each : running.entrySet()) {
+      Port port = each.getValue().port;
+      int left = room - due.size();
+      if (port == null) {
+        continue;
+      }
+      if (left <= 0) {
+        break;
+      }
+      for (Outbound frame : port.takeOutbound(left)) {
+        due.add(new DueFrame(each.getKey(), frame));
+      }
+    }
+    return due;
+  }
+
+  boolean hasStreamBacklog() {
+    return running.values().stream().anyMatch(each -> each.port != null && each.port.hasOutbound());
+  }
+
+  /**
+   * The Session that carried the streams is lost: their handlers are stopped, their channels closed
+   * and their attempts forgotten, so that none is resumed or heard of again.
+   */
+  void abortStreams() {
+    List<AttemptKey> streams =
+        running.entrySet().stream()
+            .filter(each -> each.getValue().port != null)
+            .map(Map.Entry::getKey)
+            .toList();
+    for (AttemptKey key : streams) {
+      Attempt attempt = running.remove(key);
+      attempt.forget();
+      attempt.stop.stopWith(new Cancelled.SessionLost());
+    }
   }
 
   /** Records the end of every handler that finished, which makes its result due. */
@@ -262,6 +339,9 @@ final class Attempts {
     List<DueResult> due = new ArrayList<>();
     for (Map.Entry<AttemptKey, Attempt> each : running.entrySet()) {
       Attempt attempt = each.getValue();
+      if (attempt.port != null && attempt.port.hasOutbound()) {
+        continue;
+      }
       if (attempt.phase == Phase.REPORTED && attempt.delivery == Delivery.DUE) {
         attempt.delivery = Delivery.AWAITING;
         due.add(new DueResult(each.getKey(), attempt.reported));
@@ -415,40 +495,5 @@ final class Attempts {
         .filter(each -> each.phase == Phase.RUNNING && each.progress.isWaiting())
         .map(each -> each.lastProgressSent == null ? now : each.lastProgressSent.plus(PROGRESS_GAP))
         .min(Moment::compareTo);
-  }
-
-  @SuppressWarnings("DoNotCallSuggester")
-  void streamItem(AttemptKey key, long seq, ByteString payload) {
-    throw new UnsupportedOperationException("not built yet");
-  }
-
-  @SuppressWarnings("DoNotCallSuggester")
-  void streamCredits(AttemptKey key, int items, long bytes) {
-    throw new UnsupportedOperationException("not built yet");
-  }
-
-  @SuppressWarnings("DoNotCallSuggester")
-  void streamHalfClose(AttemptKey key, long seq) {
-    throw new UnsupportedOperationException("not built yet");
-  }
-
-  /** The stream frames the attempts owe the node, each attempt's in the order they are due. */
-  @SuppressWarnings("DoNotCallSuggester")
-  List<DueFrame> takeStreamFrames(int room) {
-    throw new UnsupportedOperationException("not built yet");
-  }
-
-  @SuppressWarnings("DoNotCallSuggester")
-  boolean hasStreamBacklog() {
-    throw new UnsupportedOperationException("not built yet");
-  }
-
-  /**
-   * The Session that carried the streams is lost: their handlers are stopped, their channels closed
-   * and their attempts forgotten, so that none is resumed or heard of again.
-   */
-  @SuppressWarnings("DoNotCallSuggester")
-  void abortStreams() {
-    throw new UnsupportedOperationException("not built yet");
   }
 }

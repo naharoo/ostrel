@@ -9,6 +9,8 @@ import io.github.naharoo.ostrel.sdk.wire.Heartbeat;
 import io.github.naharoo.ostrel.sdk.wire.ReAuth;
 import io.github.naharoo.ostrel.sdk.wire.Register;
 import io.github.naharoo.ostrel.sdk.wire.SessionClientFrame;
+import io.github.naharoo.ostrel.sdk.wire.SessionCredits;
+import io.github.naharoo.ostrel.sdk.wire.SessionItem;
 import java.util.Collection;
 import java.util.TreeSet;
 
@@ -54,15 +56,18 @@ final class SessionFrames {
   }
 
   /** One item of a stream, which the responder writes to the channel down. */
-  @SuppressWarnings("DoNotCallSuggester")
   static SessionClientFrame streamItem(AttemptKey attempt, long seq, ByteString payload) {
-    throw new UnsupportedOperationException("not built yet");
+    return SessionClientFrame.newBuilder()
+        .setItem(SessionItem.newBuilder().setRef(attempt.toWire()).setSeq(seq).setPayload(payload))
+        .build();
   }
 
   /** What the responder grants its caller to send on the channel up, added to what it granted. */
-  @SuppressWarnings("DoNotCallSuggester")
   static SessionClientFrame streamCredits(AttemptKey attempt, int items, long bytes) {
-    throw new UnsupportedOperationException("not built yet");
+    return SessionClientFrame.newBuilder()
+        .setStreamCredits(
+            SessionCredits.newBuilder().setRef(attempt.toWire()).setItems(items).setBytes(bytes))
+        .build();
   }
 
   static SessionClientFrame drain() {

@@ -214,6 +214,7 @@ final class Engine {
     try {
       return carry(link, session, resuming, welcomeBound, shutdown);
     } finally {
+      attempts.abortStreams();
       sessionTimers.forEach(Timer::cancel);
       sessionTimers.clear();
       link.cancel();
@@ -440,12 +441,22 @@ final class Engine {
   }
 
   /**
-   * Writes what is due: results, then the credits each registration's capacity leaves free, then
-   * progress. Nothing is written until the node holds every registration.
+   * Writes what is due: the items of streams, results, then the credits each registration's
+   * capacity leaves free, then progress. Nothing is written until the node holds every
+   * registration.
    */
   private void flush(Live live) {
     if (!registrations.allConfirmed()) {
       return;
+    }
+    for (Attempts.DueFrame due : attempts.takeStreamFrames(Integer.MAX_VALUE)) {
+      live.send(
+          switch (due.frame()) {
+            case Outbound.Item item ->
+                SessionFrames.streamItem(due.attempt(), item.seq(), item.payload());
+            case Outbound.Credits credits ->
+                SessionFrames.streamCredits(due.attempt(), credits.items(), credits.bytes());
+          });
     }
     for (Attempts.DueResult due : attempts.dueResults()) {
       live.send(SessionFrames.result(due.attempt(), due.reported()));
@@ -533,10 +544,14 @@ final class Engine {
       case Served.ResultAck ack -> resultAcked(ack);
       case Served.Cancel cancel ->
           attempts.stop(cancel.attempt(), new Cancelled.Requested(cancel.reason()));
-      case Served.StreamItem item -> unserved(item);
-      case Served.StreamCredits credits -> unserved(credits);
-      case Served.StreamHalfClose halfClose -> unserved(halfClose);
-      case Served.StreamEnd end -> unserved(end);
+      case Served.StreamItem item ->
+          attempts.streamItem(item.attempt(), item.seq(), item.payload());
+      case Served.StreamCredits credits ->
+          attempts.streamCredits(credits.attempt(), credits.items(), credits.bytes());
+      case Served.StreamHalfClose halfClose ->
+          attempts.streamHalfClose(halfClose.attempt(), halfClose.seq());
+      case Served.StreamEnd end ->
+          attempts.stop(end.attempt(), new Cancelled.StreamEnded(end.code(), end.detailCode()));
     }
   }
 
@@ -618,17 +633,6 @@ final class Engine {
               "the node answered a result this responder holds none of: " + ack.attempt().callId());
       case ACCEPTED, SEND_AGAIN -> {}
     }
-  }
-
-  private static void unserved(Served served) {
-    throw new EndSession(
-        new Ended.Failed(
-            ServeException.violated(
-                new SessionViolation(
-                    SessionViolation.Kind.UNEXPECTED_FRAME,
-                    "the session carried "
-                        + served.getClass().getSimpleName()
-                        + ", which this responder cannot serve yet"))));
   }
 
   /** The node holds a registration: once it holds every one the responder is ready. */
