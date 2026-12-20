@@ -353,7 +353,8 @@ class Ostrel:
         marks the op: the call says whether it may be submitted again."""
         observer = (options or {}).get("on_progress")
         span = CallSpan(op.id)
-        call = replace(call, trace=span.trace())
+        trace = span.trace()
+        call = replace(call, trace=trace)
         try:
             if call.is_keyed:
                 handle = await self._start_keyed(op, call, following, observer)
@@ -365,7 +366,7 @@ class Ostrel:
         finally:
             span.end()
         span.accepted(handle.call_id)
-        return handle
+        return handle.tracing(trace)
 
     async def _open(self, call: Call, following: Following) -> Conversation:
         try:

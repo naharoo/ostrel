@@ -117,6 +117,7 @@ class _Waiting:
         self._failures = 0
         self._last_reported: Progress | None = None
         self._observer = on_progress
+        self.trace: pb.TraceContext | None = None
 
     async def next(self, observer: Callable[[Progress], None] | None) -> _Branch | _Decided | _Over:
         """The next branch or the decision of the call, re-attaching through whatever breaks."""
@@ -177,6 +178,8 @@ class _Waiting:
         await self.gateway.time.sleep(waits.REATTACH_BACKOFF, drawn)
         micros = self._left()
         header = pb.AttachHeader(call_id=self.call.call_id)
+        if self.trace is not None:
+            header.trace.CopyFrom(self.trace)
         header.timeout.seconds, header.timeout.nanos = divmod(micros * 1000, 1_000_000_000)
         try:
             conversation = await self.gateway.time.timeout(
@@ -283,6 +286,12 @@ class CallHandle(Generic[Resp]):
     async def detach(self) -> None:
         """Stops waiting for the call without affecting it."""
         await self._waiting.detach()
+
+    def tracing(self, trace: pb.TraceContext | None) -> CallHandle[Resp]:
+        """The same handle, re-attaching with the context `trace` names, which is the one the call
+        was submitted with, so that the spans of every re-attach join the call's."""
+        self._waiting.trace = trace
+        return self
 
     def into_branches(self) -> Branches[Resp]:
         """The call read as a Broadcast: its branches as they end."""
