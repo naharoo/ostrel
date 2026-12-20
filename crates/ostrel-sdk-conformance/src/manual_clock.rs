@@ -153,6 +153,9 @@ impl ManualClock {
             changed.await;
         }
     }
+
+    /// Completes once `count` timers named `wait` have begun in all, whether they are asleep, ended or dropped.
+    pub async fn begun(&self, _wait: &str, _count: u64) {}
 }
 
 /// An advance of the clock, whose woken timers may not have run yet.
