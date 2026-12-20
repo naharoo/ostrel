@@ -173,3 +173,25 @@ async def test_a_timer_of_a_span_the_loop_never_stepped_is_counted_as_begun() ->
     assert clock.began(name) == 1, "a timer of a span the loop has not stepped was counted nowhere"
     armed.cancel()
     await asyncio.gather(armed, return_exceptions=True)
+
+
+@async_test
+async def test_a_wait_is_asked_for_even_where_the_answer_needs_no_waiting() -> None:
+    """`timeout` asks its source for the wait whether or not the answer is already there.
+
+    A read answered within one step of the loop is the ordinary case on a busy stream, and a port
+    that asks for no wait there counts fewer waits than one that asks: the count names the timer a
+    scenario then moves the clock by, so two ports reading the same frames must ask the same number
+    of times. The answer still wins the race, which is what the eager read is for.
+    """
+    clock = ManualClock()
+    time = clock.time()
+    name = waits.KEEPALIVE_SILENCE.name
+
+    answered: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    answered.set_result("here already")
+
+    assert await bounded("the answer", time.timeout(waits.KEEPALIVE_SILENCE, 10.0, answered)) == (
+        "here already"
+    )
+    assert clock.began(name) == 1, "a wait the SDK needed no answer from was never asked for"

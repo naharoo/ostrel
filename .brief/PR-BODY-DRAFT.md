@@ -9,7 +9,7 @@ The deliverable is four SDKs that speak one protocol. The **result** is somethin
 reviewer's time:
 
 **In one day, across tests, harnesses, gates, release scripts, a specification and this report, an instrument
-reported something untrue or failed to discriminate twenty times in six directions — and every instance was
+reported something untrue or failed to discriminate twenty-two times in six directions — and every instance was
 found.**
 
 Nineteen is **derived, not tallied**, and the rule is written out so the number can be argued with rather than
@@ -17,34 +17,35 @@ taken:
 
 | Direction | Count | What the instrument did |
 |---|---|---|
-| **False pass** | 12 | reported a clean result over nothing examined |
+| **False pass** | 13 | reported a clean result over nothing examined |
 | **False agreement** | 3 | reported two measurements equal where neither could have differed |
 | **False red** | 1 | failed over a correct tree |
-| **False attribution** | 1 | failed in a file the change had not touched |
+| **False attribution** | 2 | sent the work to a file that was not at fault |
 | **Illegible red** | 2 | failed for the right reason and reported only that it had timed out |
 | **Undiscriminating signal** | 1 | produced byte-identical evidence for the two states someone needed to tell apart |
 
-**The first four are seventeen, and they are the narrow claim**: an instrument reporting something untrue about the
+**The first four are nineteen, and they are the narrow claim**: an instrument reporting something untrue about the
 code. The last three widen the definition, and the widening is argued rather than assumed. An **illegible red** is
 classed in because a check that cannot say *why* it is red only half-works: it is believed about the wrong thing,
 which is the false attribution's defect arrived at by a different route. The **undiscriminating signal** — the stall
 described at the end of this report — is classed in with the most hesitation, because it is one level up: it is not
 about the code at all but about reporting on the code. It is in because the defect is identical in form, *an
 instrument that cannot distinguish the two states it is read for*, and leaving it out would protect the tally rather
-than the reader. **Under the narrow definition the number is seventeen; under the stated widening it is twenty.**
+than the reader. **Under the narrow definition the number is nineteen; under the stated widening it is twenty-two.**
 Both are in the body deliberately.
 
 The count is given as of **`20c0e9b05`** for a reason worth stating outright: **the tally grew the whole time this
 document was being written.** Eight when the section was drafted, thirteen at the merge, fifteen when the test-count
-question was settled, twenty once the last merge was resolved — and the last six were produced by people **actively
-hunting the failure mode**, including inside investigations opened because a check had lied, and the twentieth by
-reading a merge rather than trusting that it had no conflicts. That growth is the most honest
+question was settled, twenty once the last merge was resolved, twenty-two before the day ended — and the last eight
+were produced by people **actively hunting the failure mode**, including inside investigations opened because a check
+had lied, one by reading a merge rather than trusting it had no conflicts, and the last two in the hour spent writing
+this section's own conclusions. That growth is the most honest
 evidence available about how common these are: one day, one branch, and the count rose every single time anyone
 looked properly.
 
-- **Fifteen checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
-  indistinguishable from a clean one.* Twelve returned a **false pass**, two of them **caught before they could lie**.
-  Three returned something worse: a **false agreement**. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
+- **Sixteen checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
+  indistinguishable from a clean one.* Thirteen returned a **false pass**, two of them **caught before they could
+  lie**. Three returned something worse: a **false agreement**. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
   tips and matching lines counted; **both counts came back 0**, because the line pattern did not match nextest's
   list format at all. *Had the two numbers been compared as intended, `0 == 0` would have read as "no difference
   between the tips" and closed the very question the check was opened to settle.* It survived only because both
@@ -134,14 +135,15 @@ confirmed. Nothing anywhere was wrong except the inference drawn from silence.
 | 13 | the second attempt at the same audit, comparing `tail -40` per tip | two byte-identical tails | identical tails say nothing about totals; truncation, already catalogued four times this milestone |
 | 14 | an instrumented count of timer creations, read from a run capped with `head -4` | `7 of 8` | right, and unearned: a third creation could not have appeared under the cap, so the run could not have contradicted the claim |
 | 15 | CI's conformance job, after the Java driver landed | — | **caught before it ran**: `lang: [rust, ts, python]` with no `java` leg, so the job would have reported four ported SDKs green while playing three |
+| 16 | `cargo nextest run -p xtask` over a new test file | `139 tests run, 139 passed` | the gate refuses the same file: `cargo test` compiles it **without `-D warnings`**, and two `.expect` calls are denied only under the gate |
 
 Two more belong beside these although they are not checks that *could not fail* — they are checks that **half-work**,
 and the widening is stated rather than slipped in:
 
 | # | Where | What it printed | What it meant |
 |---|---|---|---|
-| 15 | the first red of the `asleep`-clause test | a 30 s timeout naming only the test | the defect was real; the test waited out its bound because `settled` returning meant the watcher it waited on never appeared |
-| 16 | a Rust test of the same family, dropped rather than rebuilt | a hang | the same illegibility in another port, the same day |
+| 17 | the first red of the `asleep`-clause test | a 30 s timeout naming only the test | the defect was real; the test waited out its bound because `settled` returning meant the watcher it waited on never appeared |
+| 18 | a Rust test of the same family, dropped rather than rebuilt | a hang | the same illegibility in another port, the same day |
 
 **A red that cannot say why it is red is a check that half-works.** A timeout naming only the test is a shrug; the
 rebuilt version races the two outcomes so whichever happens first names itself, and it fails in **0.13 s** with
@@ -189,7 +191,7 @@ Every figure here was run. The tip is named because this tree is shared and the 
 | Conformance suite, Java driver | **125 played, 0 failed** | `eea8c2f0c`, run on the merged tip |
 | Cross-language matrix | **[PENDING: restate on the merged tip]** | — |
 | `xtask` workflow tests | 50 of 50; 134 of 134 for the package | `efc4ce405` |
-| Conformance suite, Python driver, after the eager-arming change | **125 played, 0 failed**, no scenario touched | `20c0e9b05` |
+| Conformance suite, Python driver, after the eager-arming change | **125 played, 0 failed**, no scenario touched | `20c0e9b05` — **not quotable for the merged tip, see below** |
 | `ostrel-codegen` + `ostrel-sdk-conformance` | **633 tests collected**, with `--all-features` | `99d0db2f1`, checked by the maintainer |
 | Rust `just ready` | **15898 tests run: 15898 passed, 0 skipped** | `5d0c6ac17`, checked by the maintainer |
 | Java gate from cold — fresh archive, fresh target and Gradle homes | **`BUILD SUCCESSFUL in 2m 30s`**, 49 actionable tasks, 49 executed | `6719232ee`, checked by the maintainer |
@@ -325,12 +327,50 @@ Also still holding, and it is the assertion a counting change could most easily 
 `an_invocation_with_no_time_left_is_never_stopped_by_a_deadline`, which asserts `began` for `sdk-handler-deadline` is
 **absent** — so the SDK genuinely arms no deadline timer there. A result, not a passing test.
 
-**What is not established, and has not been softened.** That this mechanism is what makes 9d's `began: 2` scenario
-fail 15 of 15 on Python is a **strong inference from the code and the three numbers above — not a measurement of
-that symptom.** The scenario and the `begun` command row are not on this tip, so the 15-play probe still cannot be
-run here, and the hypothesis wording in the ruling's ADR should not be weakened on the strength of this section.
-**The mechanism is established; its responsibility for that symptom is not.**
-**[PENDING: the probe, after 9d merges.]**
+#### The hypothesis was measured after the merge, and it is refuted
+
+The `began: 2` scenario arrived with 9d's `a985a552f`, so the probe became runnable only on the merged tip. **Fifteen
+plays, with the eager-arming fix in place: 0 passed, 15 failed**, deterministically and at the same step —
+`step 10 (completes z_silent): nothing came within 30s`.
+
+**So the eager-arming mechanism is not the cause of the 15-of-15.** It was necessary — without it no port could
+honour `began: n` at all — and it is **not sufficient**, which is the second time today that sentence applies to the
+same counter. What was a hedged hypothesis is now a **settled negative**, which is worth more than the hedge was.
+
+**And the first cause reported for the remaining failure was wrong**, which is this report's second false attribution
+and the one that would have sent the work to an innocent file. The claim was that Python's read loop *does not re-arm
+after consuming a keepalive*. **The code contradicts it**: `conversation.py:210-227` is a `while True:` that builds a
+fresh `self._time.timeout(waits.KEEPALIVE_SILENCE, silence, read_frame(...))` on every iteration, structurally
+identical to Java's `CallStream.pull` and Rust's `conversation.rs:143-163`. **Three ports, one loop.** The divergence
+is one function down:
+
+| Port | What `timeout` does with the wait |
+|---|---|
+| **Rust** (`time.rs:233`) | `let elapsed = self.sleep(wait, limit);` — **asked for unconditionally**, before the select |
+| **Python** (`timing.py:142-154`) | `await asyncio.sleep(0); if not task.done(): … self.sleep(wait, limit)` — **asked for only when the answer is not already there** |
+
+**Python asks for fewer waits than the other ports, by design**, and its docstring states the optimisation as an
+intended property. The arithmetic then matches the measurement exactly: of the two reads in that scenario, the first
+is answered by the keepalive within one scheduler step, so Python asks for **one** wait where Rust asks for **two** —
+and the probe read `began` as **1** on Python against **2** on Rust at the same instant.
+
+**The rival explanation is refuted rather than left standing.** It could have been scheduler lag — the same shape as
+the cause measured above, where the second iteration's arming simply had not happened yet when the driver answered.
+That would predict `began` reaching 2 once the loop ran again, and the scenario gives it **30 seconds of real time
+against a silent stream**, which is unbounded loop steps; it stayed at 1 in **15 plays of 15**. *A lag cannot survive
+an unbounded wait.* **The measurement that discriminated is the deterministic 15-of-15 under a 30 s bound**, not the
+reading of the two functions — the reading only named which rival survived it.
+
+#### The conflict this exposes, which is not a patch
+
+`began: n` counts a timer **at the ask**. A port that declines to ask has a *legitimately* lower count under that
+definition — so **Python's documented optimisation and the normative rule are in genuine conflict**, and the scenario's
+`began: 2` quietly assumes every port asks unconditionally. The options are to make Python ask always (dropping an
+optimisation and retracting its docstring) or to weaken the assertion (restoring the Rust defect it was written to
+catch). **The recommendation is the first**, because the optimisation saves one timer creation per already-answerable
+read while uniform observable semantics are the whole point of a conformance suite — and because a rule that one port
+is exempt from is not a rule. **[PENDING: the red test is written, the fix and its ADR follow the maintainer's
+interim gate.]**
 
 #### The clause the fix nearly broke, in both halves
 
@@ -799,6 +839,27 @@ are also already a sized row in `docs/DEFERRED.md`.
 list that has to be remembered, and **the thing that remembers it is a person reviewing a 213-commit merge.** A
 dimension derived from the thing it is a dimension *of* cannot drift.
 
+## Two branches green, one regression: what only the merged tip could show
+
+Twice on this branch a defect existed **only in the combination of two branches whose own gates were green**, and in
+both cases neither side could have seen it:
+
+1. **The unplayed Java leg.** 9d's driver and this branch's CI matrix were each correct alone. The gap existed from
+   the instant they met, and it was found by reading the merge rather than by any check.
+2. **Python's conformance figure.** The `125 played, 0 failed` quoted above was measured at `20c0e9b05` — *before*
+   9d's `a985a552f` added `began: 2` to a scenario. **The assertion did not exist when Python last played the suite
+   green**, so that figure **cannot be quoted for this tip**, and the scenario fails deterministically on the merged
+   tip. The merged Python suite is at best **124 of 125**.
+
+**The second one is the sharper of the pair, because the stale figure would have read as current.** A measurement
+carries the tip it was taken at, which this report has insisted on throughout — and even with the tip attached, *what
+changed underneath it was a scenario's assertion, not a line of the code it measured.* **A figure is only as current
+as the strictest assertion in the suite that produced it**, and nothing in the figure itself says what that was.
+
+Hence the one rule this report would put above the others for a repository with branches this large: **the gate that
+counts is the one that runs on the tip that ships.** Everything each branch proved about itself remains true and
+remains insufficient.
+
 ## The one that bit the reporting rather than the code
 
 The other nineteen are about instruments pointed at the repository. This one is about the instrument pointed at the
@@ -831,6 +892,20 @@ wrong because it was structurally unable to say anything else.
 - `just release-scripts` names its test scripts explicitly, so the new Maven-consumer cases live inside
   `check-published-test.sh`. A rename or a split is wanted next time someone is in the `justfile`; nothing is untested
   because of it.
+- **A passing test suite is not evidence that the gate accepts the file.** `cargo nextest run -p xtask` reported
+  `139 tests run, 139 passed` on a new test file that `just lint` then **refused to compile**: `expect_used` is `warn`
+  in `[workspace.lints]` and `-D warnings` promotes it, so two `.expect` calls were denied **only under the gate**.
+  The two commands compile the same file with different lints, and the suite's green says nothing about the other.
+  Fixed by extracting the way every other test here does — `ok_or` and `?`, as `publish_policy.rs:18` and
+  `workflows.rs:76` do — with each failure still naming the recipe it could not find.
+
+  **The sharper half is that the proof of the fix needed proving.** The first attempt to show the clippy check was
+  sensitive put a deliberate `.expect` back **inside a `#[test]` function**, and clippy passed — because
+  `clippy.toml` sets `allow-expect-in-tests`, and **the allowance is positional**: it covers the bodies of tests and
+  **not the helpers of a test file**, which is exactly where both hits were. Re-sited into a helper it reports
+  `used expect() on an Option value`. *An instrument pointed at the wrong place passes for the same reason an
+  instrument that cannot run passes* — and this is the clearest instance of it in the report, because the wrong place
+  was three lines from the right one.
 - The six area reviews are committed at `.brief/review-area/*.md`. They previously existed **only** under `TMPDIR`
   while documents cited their paths as durable, and one path was recorded wrongly, which sent another agent searching
   the tree and concluding the review did not exist. *A path recorded in a document is a claim like any other, and an
