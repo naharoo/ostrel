@@ -294,7 +294,7 @@ class GrpcRpcsTest {
     Scripted script = new Scripted();
     try (FakeNode node = new FakeNode(script)) {
       GrpcRpcs rpcs = rpcsTo(node);
-      SessionStream session =
+      SessionLink session =
           within(rpcs.session(SessionHandshake.hello(Optional.empty()), TOKEN).answer());
       SessionClientFrame hello = within(script.sessionOpened);
       FakeNode.Arrived arrived = node.arrived("Session").get(0);
@@ -323,7 +323,7 @@ class GrpcRpcsTest {
     Scripted script = new Scripted();
     try (FakeNode node = new FakeNode(script)) {
       GrpcRpcs rpcs = rpcsTo(node);
-      SessionStream session =
+      SessionLink session =
           within(rpcs.session(SessionHandshake.hello(Optional.empty()), TOKEN).answer());
       within(script.sessionOpened);
       within(session.next());

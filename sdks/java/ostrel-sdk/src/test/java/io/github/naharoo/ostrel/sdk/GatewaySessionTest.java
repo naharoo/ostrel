@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -41,7 +42,7 @@ class GatewaySessionTest {
 
   @Test
   void aNodeThatNeverAnswersTheRpcIsLeftAfterTheBoundAndItsConnectionIsGivenUp() {
-    Asking<FakeLink> silent = ScriptedRpcs.held(4);
+    Asking<SessionLink> silent = ScriptedRpcs.held(4);
     rpcs.willSession(silent);
     CompletableFuture<RpcFailed> opening =
         Background.run(() -> assertThrows(RpcFailed.class, () -> gateway.session(HELLO, BOUND)));
@@ -53,6 +54,7 @@ class GatewaySessionTest {
     clock.advance(Duration.ofNanos(1));
     assertEquals(RpcFailed.Kind.NO_NODE_ANSWERED, Background.await(opening).kind());
     assertEquals(List.of(Optional.of(new Generation(4))), rpcs.abandoned());
+    assertTrue(silent.answer().isCancelled());
   }
 
   @Test

@@ -139,16 +139,10 @@ final class Gateway {
   SessionLink session(SessionClientFrame hello, Duration bound) throws RpcFailed {
     try {
       token();
-      return askedWithin(
-          SESSION_OPEN, bound, token -> widen(rpcs.session(hello, token)), new Renewal());
+      return askedWithin(SESSION_OPEN, bound, token -> rpcs.session(hello, token), new Renewal());
     } catch (AttemptFailed failed) {
       throw failed.failed();
     }
-  }
-
-  private static Asking<SessionLink> widen(Asking<? extends SessionLink> asking) {
-    return new Asking<>(
-        asking.answer().thenApply(link -> link), asking.connected(), asking.generation());
   }
 
   /** Opens an {@code Attach} stream on the call the header names. */

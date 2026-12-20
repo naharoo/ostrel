@@ -29,7 +29,7 @@ interface Rpcs {
    * @param token what the responder authenticates with
    * @return the stream, once the node answered the rpc
    */
-  Asking<? extends SessionLink> session(SessionClientFrame hello, AccessToken token);
+  Asking<SessionLink> session(SessionClientFrame hello, AccessToken token);
 
   /** Asks that the call the request selects stop. */
   Asking<CallStatus> cancel(CancelRequest request, AccessToken token);

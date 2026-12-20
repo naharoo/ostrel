@@ -40,7 +40,7 @@ final class ScriptedRpcs implements Rpcs {
   record Sessioned(SessionClientFrame hello, AccessToken token) {}
 
   private final List<Sessioned> sessions = new ArrayList<>();
-  private final Deque<Asking<? extends SessionLink>> sessionAnswers = new ArrayDeque<>();
+  private final Deque<Asking<SessionLink>> sessionAnswers = new ArrayDeque<>();
   private final List<CancelRequest> cancels = new ArrayList<>();
   private final List<GetCallRequest> statusReads = new ArrayList<>();
   private final List<Optional<Generation>> abandoned = new ArrayList<>();
@@ -89,7 +89,7 @@ final class ScriptedRpcs implements Rpcs {
     return this;
   }
 
-  synchronized ScriptedRpcs willSession(Asking<? extends SessionLink> asking) {
+  synchronized ScriptedRpcs willSession(Asking<SessionLink> asking) {
     sessionAnswers.add(asking);
     return this;
   }
@@ -202,8 +202,7 @@ final class ScriptedRpcs implements Rpcs {
   }
 
   @Override
-  public synchronized Asking<? extends SessionLink> session(
-      SessionClientFrame hello, AccessToken token) {
+  public synchronized Asking<SessionLink> session(SessionClientFrame hello, AccessToken token) {
     sessions.add(new Sessioned(hello, token));
     notifyAll();
     return next(sessionAnswers, "session");
