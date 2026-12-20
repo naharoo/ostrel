@@ -3,6 +3,7 @@
 //! wrote, and every frame a client wrote is kept, in order, until a scenario reads it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fmt;
 use std::future::{Future, poll_fn};
 use std::io;
 use std::net::SocketAddr;
@@ -21,6 +22,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
 use crate::grpc::{self, Decoder};
+use crate::names::reason_name;
 use crate::rpc::Rpc;
 use crate::scenario::ConnectionMode;
 
@@ -54,6 +56,28 @@ pub enum ClientEnd {
     },
 }
 
+impl fmt::Display for ClientEnd {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HalfClose => formatter.write_str("half-closed"),
+            Self::Reset {
+                reason,
+                after_half_close,
+            } => {
+                if *after_half_close {
+                    formatter.write_str("half-closed, then reset")?;
+                } else {
+                    formatter.write_str("reset")?;
+                }
+                match reason {
+                    Some(reason) => write!(formatter, " ({})", reason_name(*reason)),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+}
+
 /// The end a reader of an exchange waits for. A half-close is an end and so is a reset, so a wait for
 /// whichever comes would be answered by the half-close of a client that goes on to reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,14 +89,23 @@ pub enum EndSought {
 /// The reason a reset carried, which the peer does not always give.
 type ResetReason = Option<Reason>;
 
-/// What the reader has seen of the end of the client's half.
+/// What the reader has seen of the end of the client's half, and what of it a step has read.
 #[derive(Default)]
 struct EndState {
     half_closed: bool,
     reset: Option<ResetReason>,
+    /// The end a step read, which is no longer the scenario's to read. A client that half-closes and then
+    /// resets writes an end that is not the one a step read, and that one is unread again.
+    taken: Option<ClientEnd>,
 }
 
 impl EndState {
+    /// The end the client wrote that no step has read. A client that half-closes and then resets writes an
+    /// end that is not the one a step read, and that one is unread.
+    fn unread(&self) -> Option<ClientEnd> {
+        self.read().filter(|end| self.taken != Some(*end))
+    }
+
     fn read(&self) -> Option<ClientEnd> {
         match (self.reset, self.half_closed) {
             (Some(reason), after_half_close) => Some(ClientEnd::Reset {
@@ -158,7 +191,7 @@ enum Outbound {
     Http(Option<oneshot::Sender<HttpReply>>),
 }
 
-fn over(error: impl std::fmt::Display) -> NodeError {
+fn over(error: impl fmt::Display) -> NodeError {
     NodeError::Over(error.to_string())
 }
 
@@ -232,6 +265,16 @@ impl Exchange {
         locked(&self.ended).read()
     }
 
+    /// An end the client wrote that no step read, on a stream the node has not finished. Once the node has
+    /// finished the stream, the end the client wrote is its teardown whichever came first, and is nobody's
+    /// to read.
+    pub fn unread_end(&self) -> Option<ClientEnd> {
+        if *locked(&self.finished) {
+            return None;
+        }
+        locked(&self.ended).unread()
+    }
+
     /// Waits for `sought` and answers with the end as it stands then. A wait for a half-close is answered by
     /// a reset that came without one, because no half-close can follow a reset.
     pub async fn until_ended(&self, sought: EndSought) -> ClientEnd {
@@ -242,6 +285,7 @@ impl Exchange {
             if let Some(end) = self.client_end()
                 && (matches!(end, ClientEnd::Reset { .. }) || sought == EndSought::HalfClose)
             {
+                locked(&self.ended).taken = Some(end);
                 return end;
             }
             arrived.await;
@@ -818,9 +862,20 @@ async fn reading_request(
                 Some(Ok(chunk)) => {
                     drop(body.flow_control().release_capacity(chunk.len()));
                     match decoder.push(&chunk) {
-                        Ok(messages) => messages
-                            .into_iter()
-                            .for_each(|message| exchange.push(Incoming::Message(message))),
+                        Ok(messages) => {
+                            // The end is recorded before the frame it arrived with is readable, so that a
+                            // step which read that frame has the end behind it: otherwise whether an end
+                            // counts as unread after the last step would follow the scheduling of this task.
+                            if body.is_end_stream()
+                                && decoder.is_between_messages()
+                                && exchange.rpc.is_streaming()
+                            {
+                                exchange.record_half_close();
+                            }
+                            messages
+                                .into_iter()
+                                .for_each(|message| exchange.push(Incoming::Message(message)));
+                        }
                         Err(error) => {
                             exchange.push(Incoming::Violation(error.to_string()));
                             return;

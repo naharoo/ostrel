@@ -5,7 +5,7 @@ use bytes::Bytes;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{ClientEnd, Counters, EndSought, GoAway, GrpcStatus, Incoming, Node};
+use super::{ClientEnd, Counters, EndSought, EndState, GoAway, GrpcStatus, Incoming, Node};
 use crate::raw_client::RawClient;
 use crate::rpc::Rpc;
 use crate::scenario::ConnectionMode;
@@ -851,5 +851,114 @@ async fn a_half_close_and_a_reset_the_node_reads_together_are_one_end_that_says_
     assert_eq!(
         exchange.unread(),
         vec![Incoming::Message(Bytes::from_static(b"hello"))]
+    );
+}
+
+/// The end arrives with the frame it followed, so a step that read the frame has the end behind it: the
+/// assertion needs no wait, and would be a race if the reader recorded the end after pushing the frame.
+#[tokio::test]
+async fn the_end_a_client_wrote_with_its_last_frame_is_recorded_before_that_frame_can_be_read() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", true).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+
+    assert_eq!(
+        within("the message", exchange.next()).await,
+        Incoming::Message(Bytes::from_static(b"hello"))
+    );
+
+    assert_eq!(exchange.client_end(), Some(ClientEnd::HalfClose));
+    drop(stream);
+}
+
+#[tokio::test]
+async fn an_end_no_step_read_is_the_scenario_s_to_read() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", true).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    within("the message", exchange.next()).await;
+
+    assert_eq!(exchange.unread_end(), Some(ClientEnd::HalfClose));
+    drop(stream);
+}
+
+#[tokio::test]
+async fn an_end_a_step_read_is_no_longer_the_scenario_s_to_read() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", true).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+
+    within("the half-close", exchange.until_ended(EndSought::HalfClose)).await;
+
+    assert_eq!(exchange.unread_end(), None);
+    drop(stream);
+}
+
+/// A client that half-closes and then resets wrote two ends, and the step that read the half-close read
+/// neither the reset nor the fact that it followed one.
+#[test]
+fn a_reset_that_follows_a_half_close_a_step_read_is_unread() {
+    let mut ended = EndState::default();
+    assert_eq!(ended.unread(), None);
+
+    ended.half_closed = true;
+    assert_eq!(ended.unread(), Some(ClientEnd::HalfClose));
+
+    ended.taken = Some(ClientEnd::HalfClose);
+    assert_eq!(ended.unread(), None);
+
+    ended.reset = Some(Some(h2::Reason::CANCEL));
+    assert_eq!(
+        ended.unread(),
+        Some(ClientEnd::Reset {
+            reason: Some(h2::Reason::CANCEL),
+            after_half_close: true
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_end_on_a_stream_the_node_finished_is_teardown_and_no_step_owes_it_a_read() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", true).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    within("the message", exchange.next()).await;
+    assert_eq!(exchange.unread_end(), Some(ClientEnd::HalfClose));
+
+    exchange.finish(&GrpcStatus::new(0, "")).unwrap();
+
+    assert_eq!(exchange.unread_end(), None);
+}
+
+#[test]
+fn an_end_says_what_it_was_and_whether_a_half_close_came_first() {
+    assert_eq!(ClientEnd::HalfClose.to_string(), "half-closed");
+    assert_eq!(
+        ClientEnd::Reset {
+            reason: Some(h2::Reason::CANCEL),
+            after_half_close: false
+        }
+        .to_string(),
+        "reset (CANCEL)"
+    );
+    assert_eq!(
+        ClientEnd::Reset {
+            reason: Some(h2::Reason::CANCEL),
+            after_half_close: true
+        }
+        .to_string(),
+        "half-closed, then reset (CANCEL)"
+    );
+    assert_eq!(
+        ClientEnd::Reset {
+            reason: None,
+            after_half_close: false
+        }
+        .to_string(),
+        "reset"
     );
 }
