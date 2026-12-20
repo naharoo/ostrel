@@ -277,6 +277,8 @@ def test_what_a_bridge_does_not_offer_is_refused() -> None:
             with pytest.raises(AttributeError):
                 _ = handle._missing
             with pytest.raises(AttributeError):
+                _ = handle._waiting
+            with pytest.raises(AttributeError):
                 _ = handle.nothing_of_the_kind
             with pytest.raises(TypeError, match="is not iterable"):
                 iter(handle)
@@ -364,13 +366,14 @@ def test_a_call_that_is_waited_on_when_the_client_closes_raises_closed() -> None
     with ThreadedNode() as node:
         scene = node.play(scenario)
         client = client_of(node)
-        waiter = threading.Thread(target=calling, args=(client,))
+        waiter = threading.Thread(target=calling, args=(client,), daemon=True)
         waiter.start()
         assert held.wait(SCENARIO_GRACE)
         client.close()
         waiter.join(SCENARIO_GRACE)
         release.set()
         scene.result(SCENARIO_GRACE)
+    assert not waiter.is_alive()
     assert [type(error) for error in heard] == [sync.ClosedError]
 
 

@@ -20,22 +20,26 @@ from pathlib import Path
 from typing import Any
 
 STUB = "acme.orders.v1.orders_ostrel"
+PORT = 50051
+AVAILABLE = 2
 SERVICES = ("orders", "quotes", "ledger", "notices", "feed")
 
 
-class Missing(Exception):
+class MissingError(Exception):
     """What the installed package lacks, or does differently from what the stub needs."""
 
 
 def require(condition: object, message: str) -> None:
     if not condition:
-        raise Missing(message)
+        raise MissingError(message)
 
 
 def installed_package() -> Any:  # noqa: ANN401
     import ostrel  # noqa: PLC0415
 
-    require("site-packages" in ostrel.__file__, f"ostrel is not the installed one: {ostrel.__file__}")
+    require(
+        "site-packages" in ostrel.__file__, f"ostrel is not the installed one: {ostrel.__file__}"
+    )
     leaked = [entry for entry in sys.path if entry.endswith(("sdks/python/src", "sdks/python"))]
     require(not leaked, f"the source tree is on sys.path: {leaked}")
     return ostrel
@@ -45,7 +49,11 @@ def names_the_stub_reads(path: Path) -> set[str]:
     return set(re.findall(r"_sdk\.([A-Za-z_]+)", path.read_text(encoding="utf-8")))
 
 
-def resolve_annotations(stub: Any, ostrel: Any) -> int:  # noqa: ANN401
+def message_of(function: Any, error: Exception) -> str:  # noqa: ANN401
+    return f"{function.__qualname__} names what the installed ostrel lacks: {error}"
+
+
+def resolve_annotations(stub: Any) -> int:  # noqa: ANN401
     """Every deferred annotation of a function or method of the stub, resolved."""
     resolved = 0
     functions: list[Any] = []
@@ -58,7 +66,8 @@ def resolve_annotations(stub: Any, ostrel: Any) -> int:  # noqa: ANN401
         try:
             typing.get_type_hints(function, vars(stub))
         except (NameError, AttributeError) as error:
-            raise Missing(f"{function.__qualname__} names what the installed ostrel lacks: {error}") from error
+            message = f"{function.__qualname__} names what the installed ostrel lacks: {error}"
+            raise MissingError(message) from error
         resolved += 1
     return resolved
 
@@ -72,7 +81,7 @@ def build_handlers(stub: Any, ostrel: Any) -> int:  # noqa: ANN401
         async def nothing(*_arguments: object) -> None:
             return None
 
-        implementation = type("Implementation", (handler,), {name: nothing for name in methods})
+        implementation = type("Implementation", (handler,), dict.fromkeys(methods, nothing))
         handlers = getattr(stub, f"{service}_handlers")(implementation())
         require(isinstance(handlers, ostrel.Handlers), f"{service}_handlers is not Handlers")
         require(len(list(handlers.ops())) == len(methods), f"{service}_handlers lacks an entry")
@@ -83,7 +92,7 @@ def build_handlers(stub: Any, ostrel: Any) -> int:  # noqa: ANN401
 def prepare_keyed_calls(stub: Any, ostrel: Any) -> int:  # noqa: ANN401
     from ostrel.call import prepare  # noqa: PLC0415
 
-    messages = stub._pb0  # noqa: SLF001
+    messages = stub._pb0
     accepted = {
         "_orders_create_op": messages.CreateOrderRequest(order_id="o-1"),
         "_orders_reserve_op": messages.ReserveRequest(reservation_id="r-1"),
@@ -105,7 +114,8 @@ def prepare_keyed_calls(stub: Any, ostrel: Any) -> int:  # noqa: ANN401
                 f"{name} refused an empty key as {failure.code}, executed {failure.executed}",
             )
         else:
-            raise Missing(f"{name} took a request whose key field is empty")
+            message = f"{name} took a request whose key field is empty"
+            raise MissingError(message) from None
         call = prepare(op, request, {}, 0.0)
         require(call.op == op.id, f"{name} prepared the call of another op")
     return len(accepted)
@@ -116,16 +126,21 @@ def build_configuration(ostrel: Any) -> None:  # noqa: ANN401
         ostrel.ClientId.parse("billing"), ostrel.ClientSecret("secret")
     )
     config = ostrel.Config.new(ostrel.Endpoint.parse("http://127.0.0.1:50051"), credentials)
-    require(config.endpoint.port == 50051, "the configuration lost its endpoint")
+    require(config.endpoint.port == PORT, "the configuration lost its endpoint")
     require(ostrel.Ostrel.connect, "there is no ostrel.Ostrel.connect")
     synchronous = importlib.import_module("ostrel.sync")
-    require(hasattr(synchronous, "Ostrel") and hasattr(synchronous, "InsideEventLoopError"), "no ostrel.sync")
+    require(
+        hasattr(synchronous, "Ostrel") and hasattr(synchronous, "InsideEventLoopError"),
+        "no ostrel.sync",
+    )
 
 
 def declared_error(stub: Any, ostrel: Any) -> None:  # noqa: ANN401
-    error = stub.OrdersCreateInsufficientStock(stub._pb0.InsufficientStock(sku="s", available=2))  # noqa: SLF001
+    error = stub.OrdersCreateInsufficientStock(
+        stub._pb0.InsufficientStock(sku="s", available=AVAILABLE)
+    )
     require(isinstance(error, ostrel.DeclaredError), "a declared error is no DeclaredError")
-    require(error.payload.available == 2, "a declared error lost its payload")
+    require(error.payload.available == AVAILABLE, "a declared error lost its payload")
 
 
 def main(generated: str) -> None:
@@ -135,21 +150,21 @@ def main(generated: str) -> None:
     stub_path = Path(generated, *STUB.split(".")).with_suffix(".py")
     absent = sorted(names_the_stub_reads(stub_path) - set(ostrel.__all__))
     require(not absent, f"the stub reads names ostrel does not export: {', '.join(absent)}")
-    annotations = resolve_annotations(stub, ostrel)
+    annotations = resolve_annotations(stub)
     handlers = build_handlers(stub, ostrel)
     keyed = prepare_keyed_calls(stub, ostrel)
     declared_error(stub, ostrel)
     build_configuration(ostrel)
-    print(
+    sys.stdout.write(
         f"wheel: the golden stub's surface is used after the import: {annotations} annotated "
         f"callables resolved, {handlers} handlers built, {keyed} keyed calls prepared, "
-        f"ostrel from {Path(ostrel.__file__).parent}"
+        f"ostrel from {Path(ostrel.__file__).parent}\n"
     )
 
 
 if __name__ == "__main__":
     try:
         main(sys.argv[1])
-    except Missing as error:
-        print(f"wheel proof FAILED: {error}", file=sys.stderr)
+    except MissingError as error:
+        sys.stderr.write(f"wheel proof FAILED: {error}\n")
         raise SystemExit(1) from error

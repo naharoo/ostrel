@@ -15,7 +15,7 @@ from ostrel.outcome import Response
 from ostrel.streaming import BidiStream, ClientStream
 from ostrel.transport import TransportError
 from support import gateway as g
-from support.aio import async_test, bounded
+from support.aio import async_test, bounded, eventually
 from support.streams import chat_op, upload_op
 
 if TYPE_CHECKING:
@@ -127,10 +127,25 @@ class Held(BrokenWriter):
         await self.write_released.wait()
 
 
+def is_suspended_in_close(task: asyncio.Task[None]) -> bool:
+    """Whether `task` is suspended inside `_Running.close`, which before the call ends can only be
+    where it waits for the writer."""
+    awaiting: Any = task.get_coro()
+    while awaiting is not None:
+        if getattr(awaiting, "cr_code", None) is None:
+            return False
+        if awaiting.cr_code.co_qualname == "_Running.close":
+            return awaiting.cr_await is not None
+        awaiting = awaiting.cr_await
+    return False
+
+
 @async_test
-async def test_a_close_that_waits_for_a_write_is_not_cancelled_by_the_call_ending_meanwhile() -> (
-    None
-):
+async def test_a_close_waiting_for_a_held_write_survives_the_call_ending() -> None:
+    """Two actors: the closer, which waits for the writer to finish its write, and the reader,
+    which cancels the writer when the call ends. The write is held until the test releases it,
+    and the call is let end only once the closer is observed suspended in `close`, so the losing
+    order is the only order there is."""
     conversation = Held()
     gateway: Any = GatewayOf(conversation)
     stream = ClientStream(gateway, upload_op(), prepare(upload_op(), None, {}, 0.0))
@@ -139,7 +154,7 @@ async def test_a_close_that_waits_for_a_write_is_not_cancelled_by_the_call_endin
     await bounded("the attempt", conversation.attempted.wait())
 
     closing = asyncio.ensure_future(stream.aclose())
-    await asyncio.sleep(0)
+    await eventually("the close to wait for the writer", lambda: is_suspended_in_close(closing))
     conversation.final_released.set()
 
     await bounded("the close", closing)

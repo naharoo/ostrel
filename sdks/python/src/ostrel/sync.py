@@ -256,8 +256,8 @@ class _Bridge(Generic[T]):
         kind: type[BaseException] | None,
         error: BaseException | None,
         trace: TracebackType | None,
-    ) -> bool:
-        return bool(self._awaited("__aexit__", kind, error, trace))
+    ) -> None:
+        self._awaited("__aexit__", kind, error, trace)
 
 
 class Serve(_Bridge[AsyncServe]):
