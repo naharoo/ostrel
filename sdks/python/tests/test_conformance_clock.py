@@ -138,3 +138,38 @@ async def test_the_arming_and_the_sleeping_of_an_sdk_timer_cannot_be_told_apart(
     assert asleep_when_settled == 1, (
         f"settled answered with {asleep_when_settled} asleep, so an advance could miss the timer"
     )
+
+
+@async_test
+async def test_a_timer_the_loop_never_stepped_is_still_counted_as_begun() -> None:
+    """`arm_timers` schedules a timer and the loop steps it later, or never: a select that returns
+    on another future first leaves it cancelled, unstepped.
+
+    `began` counts a timer the SDK decided to arm, so it must count that one. It can only do so if
+    the arming reaches the clock when the SDK asks for it, rather than when the loop gets round to
+    the task — which is why `Time.sleep_until` hands back the source's wait instead of being a
+    coroutine that holds it.
+    """
+    clock = ManualClock()
+    time = clock.time()
+    name = waits.SESSION_HEARTBEAT.name
+
+    armed = asyncio.ensure_future(time.sleep_until(waits.SESSION_HEARTBEAT, time.now() + 10.0))
+
+    assert clock.began(name) == 1, "a timer the loop has not stepped was counted nowhere"
+    armed.cancel()
+    await asyncio.gather(armed, return_exceptions=True)
+
+
+@async_test
+async def test_a_timer_of_a_span_the_loop_never_stepped_is_counted_as_begun() -> None:
+    """The same of `sleep`, which is what the handler deadline and the backoffs arm."""
+    clock = ManualClock()
+    time = clock.time()
+    name = waits.HANDLER_DEADLINE.name
+
+    armed = asyncio.ensure_future(time.sleep(waits.HANDLER_DEADLINE, 10.0))
+
+    assert clock.began(name) == 1, "a timer of a span the loop has not stepped was counted nowhere"
+    armed.cancel()
+    await asyncio.gather(armed, return_exceptions=True)
