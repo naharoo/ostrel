@@ -317,7 +317,10 @@ describe('the baggage a handler received', () => {
     expect(
       receivedBaggageText(
         where(
-          base.setEntry('user', { value: 'ana/maria', metadata: baggageEntryMetadataFromString('prop=2') }),
+          base.setEntry('user', {
+            value: 'ana/maria',
+            metadata: baggageEntryMetadataFromString('prop=2'),
+          }),
         ),
       ),
     ).toBeUndefined();
