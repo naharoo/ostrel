@@ -146,6 +146,11 @@ final class Engine {
     ready.completeExceptionally(ended.orElseGet(ServeException::stoppedBeforeReady));
   }
 
+  /** The responder crashed, which a program still waiting for it to be registered is told. */
+  void crashed(Throwable crash) {
+    ready.completeExceptionally(crash);
+  }
+
   /** What the next Session is opened with. */
   Opening opening() {
     Optional<Resume> resume = resume();

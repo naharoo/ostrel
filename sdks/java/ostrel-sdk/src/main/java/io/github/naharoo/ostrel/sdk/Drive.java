@@ -82,7 +82,13 @@ final class Drive {
    * @return why the responder stopped, or nothing when it drained in order
    */
   Optional<ServeException> run() {
-    Optional<ServeException> ended = loop();
+    Optional<ServeException> ended;
+    try {
+      ended = loop();
+    } catch (RuntimeException | Error crash) {
+      engine.crashed(crash);
+      throw crash;
+    }
     engine.notReady(ended);
     return ended;
   }
@@ -142,6 +148,8 @@ final class Drive {
             mailbox.post(new Event.Opened(ticket, Optional.of(link), Optional.empty()));
           } catch (RpcFailed failed) {
             mailbox.post(new Event.Opened(ticket, Optional.empty(), Optional.of(failed)));
+          } catch (RuntimeException | Error crash) {
+            mailbox.post(new Event.Crashed(ticket, crash));
           }
         });
     boolean shutDownSeen = shutDownBefore;
@@ -154,6 +162,13 @@ final class Drive {
               .link()
               .<Open>map(link -> new Open.Linked(link, bound))
               .orElseGet(() -> new Open.Failed(answered.failed().orElseThrow()));
+        }
+        if (event instanceof Event.Crashed crashed && crashed.ticket().equals(ticket)) {
+          attempt.abandon();
+          if (crashed.cause() instanceof Error error) {
+            throw error;
+          }
+          throw (RuntimeException) crashed.cause();
         }
         boolean newShutdown = event instanceof Event.ShutdownRequested && !shutDownSeen;
         if (newShutdown || (event instanceof Event.Due due && deadlineTimer.isCurrent(due))) {

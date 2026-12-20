@@ -42,4 +42,12 @@ sealed interface Event {
    */
   record Opened(Object ticket, Optional<SessionLink> link, Optional<RpcFailed> failed)
       implements Event {}
+
+  /**
+   * The opening of a Session failed in a way no rpc status says, which ends the responder.
+   *
+   * @param ticket the opening
+   * @param cause what it failed with
+   */
+  record Crashed(Object ticket, Throwable cause) implements Event {}
 }

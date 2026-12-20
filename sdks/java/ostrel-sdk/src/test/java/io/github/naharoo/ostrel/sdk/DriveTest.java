@@ -423,6 +423,17 @@ class DriveTest {
   }
 
   @Test
+  void anOpeningThatCrashesEndsTheResponderWithWhatItCrashedWithAndTellsWhoWaitsForIt() {
+    DriveFixture fixture = fixture();
+    fixture.start();
+    AssertionError crash =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            AssertionError.class, () -> Background.await(fixture.running));
+    assertEquals("an unexpected session: the test scripted no answer for it", crash.getMessage());
+    assertTrue(fixture.ready.isCompletedExceptionally());
+  }
+
+  @Test
   void theBoundOfAnOpeningDoublesFromItsStartUpToItsCapWhateverTheCount() {
     Bounds bounds = Bounds.defaults();
     assertEquals(
