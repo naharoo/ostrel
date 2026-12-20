@@ -62,6 +62,8 @@ public final class ConformanceDriver {
     new ConformanceDriver(stdout).serve();
   }
 
+  private static final Duration FIRST_WAIT_BOUND = Duration.ofSeconds(10);
+
   private void serve() throws IOException {
     say(Map.of("ready", true, "sdk", SdkIdentity.header()));
     BufferedReader input =
@@ -81,7 +83,7 @@ public final class ConformanceDriver {
         say(done);
         return;
       }
-      Thread.ofVirtual().start(() -> answer(id, name, command));
+      FirstWait.start(() -> answer(id, name, command), FIRST_WAIT_BOUND);
     }
   }
 
