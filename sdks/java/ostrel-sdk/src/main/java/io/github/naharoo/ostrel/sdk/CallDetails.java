@@ -9,6 +9,7 @@ import java.util.SortedMap;
  * Everything the invocation told the runtime about the call, besides the request.
  *
  * @param attempt the attempt
+ * @param op the op invoked
  * @param deadline when the call ends, or the attempt if that is sooner
  * @param attemptDeadline when the attempt ends by its op's attempt timeout
  * @param declaredErrors the protobuf names of the errors the op declares
@@ -24,6 +25,7 @@ import java.util.SortedMap;
  */
 record CallDetails(
     AttemptKey attempt,
+    OpId op,
     Instant deadline,
     Optional<Instant> attemptDeadline,
     List<String> declaredErrors,

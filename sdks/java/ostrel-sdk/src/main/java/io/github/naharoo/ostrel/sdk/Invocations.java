@@ -102,6 +102,7 @@ final class Invocations {
     CallDetails details =
         new CallDetails(
             attempt,
+            op,
             effective,
             own,
             java.util.List.copyOf(invocation.getDeclaredErrorsList()),

@@ -53,6 +53,7 @@ class InvocationsTest {
     assertEquals(Optional.of(Duration.ofSeconds(30)), invoked.timeLeft());
     assertEquals(Optional.empty(), invoked.stream());
     assertEquals(new AttemptKey(Invoking.CALL, "", 2), details.attempt());
+    assertEquals(invoked.op(), details.op());
     assertEquals(Invoking.DEADLINE, details.deadline());
     assertEquals(Optional.empty(), details.attemptDeadline());
     assertEquals(List.of("OutOfStock"), details.declaredErrors());

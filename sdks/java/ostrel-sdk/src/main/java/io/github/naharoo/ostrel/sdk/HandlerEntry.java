@@ -1,5 +1,7 @@
 package io.github.naharoo.ostrel.sdk;
 
+import com.google.protobuf.ByteString;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
 import java.util.List;
 import java.util.Objects;
@@ -91,18 +93,25 @@ public final class HandlerEntry {
     byte[] handle(Ctx ctx, byte[] request) throws HandlerException;
   }
 
+  /** Runs one invocation of the op with what the runtime has of it. */
+  @FunctionalInterface
+  interface Runner {
+    Handled run(Ctx ctx, ByteString request, ItemSource incoming, ItemSink outgoing);
+  }
+
   private final OpId op;
   private final Op.Pattern pattern;
-  private final Object function;
+  private final Runner runner;
 
-  private HandlerEntry(OpId op, Op.Pattern pattern, Object function) {
+  private HandlerEntry(OpId op, Op.Pattern pattern, Runner runner) {
     this.op = op;
     this.pattern = pattern;
-    this.function = function;
+    this.runner = runner;
   }
 
   private static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
-      HandlerEntry of(Op<Req, Res, E> op, String entry, Object function, Op.Pattern... served) {
+      HandlerEntry of(
+          Op<Req, Res, E> op, String entry, Object function, Runner runner, Op.Pattern... served) {
     Objects.requireNonNull(function, "handler");
     OpId id;
     try {
@@ -132,7 +141,7 @@ public final class HandlerEntry {
               + labels
               + " ops");
     }
-    return new HandlerEntry(id, op.pattern(), function);
+    return new HandlerEntry(id, op.pattern(), runner);
   }
 
   /**
@@ -148,7 +157,17 @@ public final class HandlerEntry {
    */
   public static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
       HandlerEntry unary(Op<Req, Res, E> op, Unary<Req, Res> handler) {
-    return of(op, "unary", handler, Op.Pattern.UNARY, Op.Pattern.BROADCAST);
+    return of(
+        op,
+        "unary",
+        handler,
+        (ctx, request, incoming, outgoing) ->
+            reading(
+                op,
+                request,
+                parsed -> new Handled.Response(handler.handle(ctx, parsed).toByteString())),
+        Op.Pattern.UNARY,
+        Op.Pattern.BROADCAST);
   }
 
   /**
@@ -164,7 +183,19 @@ public final class HandlerEntry {
    */
   public static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
       HandlerEntry requestStream(Op<Req, Res, E> op, RequestStream<Req, Res> handler) {
-    return of(op, "requestStream", handler, Op.Pattern.REQUEST_STREAM);
+    return of(
+        op,
+        "requestStream",
+        handler,
+        (ctx, request, incoming, outgoing) ->
+            reading(
+                op,
+                request,
+                parsed -> {
+                  handler.handle(ctx, parsed, Items.sender(outgoing));
+                  return new Handled.Response(ByteString.EMPTY);
+                }),
+        Op.Pattern.REQUEST_STREAM);
   }
 
   /**
@@ -180,7 +211,15 @@ public final class HandlerEntry {
    */
   public static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
       HandlerEntry streamRequest(Op<Req, Res, E> op, StreamRequest<Req, Res> handler) {
-    return of(op, "streamRequest", handler, Op.Pattern.STREAM_REQUEST);
+    return of(
+        op,
+        "streamRequest",
+        handler,
+        (ctx, request, incoming, outgoing) ->
+            answering(() ->
+                new Handled.Response(
+                    handler.handle(ctx, Items.incoming(incoming, op)).toByteString())),
+        Op.Pattern.STREAM_REQUEST);
   }
 
   /**
@@ -196,7 +235,16 @@ public final class HandlerEntry {
    */
   public static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
       HandlerEntry channel(Op<Req, Res, E> op, Channel<Req, Res> handler) {
-    return of(op, "channel", handler, Op.Pattern.CHANNEL);
+    return of(
+        op,
+        "channel",
+        handler,
+        (ctx, request, incoming, outgoing) ->
+            answering(() -> {
+              handler.handle(ctx, Items.incoming(incoming, op), Items.sender(outgoing));
+              return new Handled.Response(ByteString.EMPTY);
+            }),
+        Op.Pattern.CHANNEL);
   }
 
   /**
@@ -213,7 +261,13 @@ public final class HandlerEntry {
           HandlersException.Kind.OP_UNREADABLE,
           "`" + id + "` is no op id: " + unreadable.getMessage());
     }
-    return new HandlerEntry(op, Op.Pattern.UNARY, handler);
+    return new HandlerEntry(
+        op,
+        Op.Pattern.UNARY,
+        (ctx, request, incoming, outgoing) ->
+            answering(() ->
+                new Handled.Response(
+                    ByteString.copyFrom(handler.handle(ctx, request.toByteArray())))));
   }
 
   OpId op() {
@@ -224,8 +278,47 @@ public final class HandlerEntry {
     return pattern;
   }
 
-  /** The function that serves the op, of the kind its pattern names. */
-  Object function() {
-    return function;
+  /**
+   * Runs the handler for one attempt. What it throws other than a {@link HandlerException} is a
+   * panic, which the caller of this reports.
+   */
+  Handled run(Ctx ctx, ByteString request, ItemSource incoming, ItemSink outgoing) {
+    return runner.run(ctx, request, incoming, outgoing);
+  }
+
+  private interface Body {
+    Handled run() throws HandlerException;
+  }
+
+  private interface Reading<Req extends MessageLite> {
+    Handled run(Req request) throws HandlerException;
+  }
+
+  private static <Req extends MessageLite> Handled reading(
+      Op<Req, ?, ?> op, ByteString request, Reading<Req> body) {
+    Req parsed;
+    try {
+      parsed = op.readRequest(request);
+    } catch (InvalidProtocolBufferException unreadable) {
+      return new Handled.Undeclared("the request does not decode: " + unreadable.getMessage());
+    }
+    return answering(() -> body.run(parsed));
+  }
+
+  private static Handled answering(Body body) {
+    try {
+      return body.run();
+    } catch (HandlerException ended) {
+      return switch (ended.kind()) {
+        case DECLARED ->
+            new Handled.Declared(
+                ended.error().typeName(),
+                ByteString.copyFrom(ended.error().payload()),
+                ended.isRetryable(),
+                ended.text());
+        case UNDECLARED -> new Handled.Undeclared(ended.text());
+        case CANCELLED -> new Handled.Stopped();
+      };
+    }
   }
 }

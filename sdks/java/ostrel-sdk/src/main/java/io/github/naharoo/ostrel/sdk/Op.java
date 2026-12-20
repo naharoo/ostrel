@@ -1,5 +1,6 @@
 package io.github.naharoo.ostrel.sdk;
 
+import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
 import com.google.protobuf.Parser;
@@ -38,6 +39,7 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
   private final String id;
   private final String contentHash;
   private final String requestTypeName;
+  private final Parser<Req> request;
   private final Parser<Res> response;
   private final ErrorDecoder<E> errors;
   private boolean atLeastOnce;
@@ -54,12 +56,14 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
       String id,
       String contentHash,
       String requestTypeName,
+      Parser<Req> request,
       Parser<Res> response,
       ErrorDecoder<E> errors) {
     this.pattern = pattern;
     this.id = id;
     this.contentHash = contentHash;
     this.requestTypeName = requestTypeName;
+    this.request = request;
     this.response = response;
     this.errors = errors;
   }
@@ -87,7 +91,7 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
           Parser<Req> request,
           Parser<Res> response,
           ErrorDecoder<E> errors) {
-    return of(Pattern.UNARY, id, contentHash, requestTypeName, response, errors);
+    return of(Pattern.UNARY, id, contentHash, requestTypeName, request, response, errors);
   }
 
   /**
@@ -113,7 +117,7 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
           Parser<Req> request,
           Parser<Res> response,
           ErrorDecoder<E> errors) {
-    return of(Pattern.REQUEST_STREAM, id, contentHash, requestTypeName, response, errors);
+    return of(Pattern.REQUEST_STREAM, id, contentHash, requestTypeName, request, response, errors);
   }
 
   /**
@@ -140,7 +144,7 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
           Parser<Req> request,
           Parser<Res> response,
           ErrorDecoder<E> errors) {
-    return of(Pattern.STREAM_REQUEST, id, contentHash, requestTypeName, response, errors);
+    return of(Pattern.STREAM_REQUEST, id, contentHash, requestTypeName, request, response, errors);
   }
 
   /**
@@ -167,7 +171,7 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
           Parser<Req> request,
           Parser<Res> response,
           ErrorDecoder<E> errors) {
-    return of(Pattern.CHANNEL, id, contentHash, requestTypeName, response, errors);
+    return of(Pattern.CHANNEL, id, contentHash, requestTypeName, request, response, errors);
   }
 
   /**
@@ -193,7 +197,7 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
           Parser<Req> request,
           Parser<Res> response,
           ErrorDecoder<E> errors) {
-    return of(Pattern.BROADCAST, id, contentHash, requestTypeName, response, errors);
+    return of(Pattern.BROADCAST, id, contentHash, requestTypeName, request, response, errors);
   }
 
   private static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
@@ -202,6 +206,7 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
           String id,
           String contentHash,
           String requestTypeName,
+          Parser<Req> request,
           Parser<Res> response,
           ErrorDecoder<E> errors) {
     if (id.isEmpty()) {
@@ -213,7 +218,7 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
     if (requestTypeName.isEmpty()) {
       throw new IllegalArgumentException("a request type name is empty");
     }
-    return new Op<>(pattern, id, contentHash, requestTypeName, response, errors);
+    return new Op<>(pattern, id, contentHash, requestTypeName, request, response, errors);
   }
 
   /**
@@ -302,6 +307,11 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
 
   boolean isDeprecated() {
     return deprecated;
+  }
+
+  /** The request, or an item of the caller's, as a handler is given it. */
+  Req readRequest(ByteString bytes) throws InvalidProtocolBufferException {
+    return request.parseFrom(bytes);
   }
 
   /**

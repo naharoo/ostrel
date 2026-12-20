@@ -16,14 +16,26 @@ public final class SendException extends RuntimeException {
     /** The sender was half-closed or abandoned already. */
     SENDER_CLOSED,
     /** The thread was interrupted while it waited for credit. */
-    INTERRUPTED
+    INTERRUPTED,
+    /** The handler that sends was stopped. */
+    STOPPED,
+    /** The item is larger than the op allows. */
+    ITEM_TOO_LARGE,
+    /** The op allows no more items than were sent. */
+    TOO_MANY_ITEMS
   }
 
   private final transient Kind kind;
+  private final transient Cancelled cancelled;
 
   SendException(Kind kind, String message) {
+    this(kind, message, null);
+  }
+
+  private SendException(Kind kind, String message, Cancelled cancelled) {
     super(message, null, false, false);
     this.kind = kind;
+    this.cancelled = cancelled;
   }
 
   /**
@@ -53,6 +65,35 @@ public final class SendException extends RuntimeException {
 
   static SendException callEndedBeforeClose() {
     return new SendException(Kind.CALL_ENDED, "the call ended, so the sender cannot be closed");
+  }
+
+  static SendException stopped(Cancelled why) {
+    return new SendException(Kind.STOPPED, why.describe(), why);
+  }
+
+  static SendException itemTooLarge(long size, long limit) {
+    return new SendException(
+        Kind.ITEM_TOO_LARGE,
+        "an item of "
+            + Long.toUnsignedString(size)
+            + " bytes is over the "
+            + Long.toUnsignedString(limit)
+            + " the op allows");
+  }
+
+  static SendException tooManyItems(long limit) {
+    return new SendException(
+        Kind.TOO_MANY_ITEMS,
+        "the op allows " + Long.toUnsignedString(limit) + " items and all were sent");
+  }
+
+  /**
+   * Why the handler was stopped.
+   *
+   * @return the reason, when the kind is {@link Kind#STOPPED}
+   */
+  public java.util.Optional<Cancelled> cancelled() {
+    return java.util.Optional.ofNullable(cancelled);
   }
 
   static SendException senderClosed() {
