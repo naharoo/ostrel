@@ -19,7 +19,7 @@ final class CallStream {
   /** A detaching caller waiting for the node to close the stream. */
   static final Wait DETACH_GRACE = Wait.named("sdk-detach-grace");
 
-  private static final int MISSED_KEEPALIVES = 3;
+  static final int MISSED_KEEPALIVES = 3;
   private static final Duration GRACE = Duration.ofSeconds(5);
 
   private final Conversation conversation;

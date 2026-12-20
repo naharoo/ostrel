@@ -34,7 +34,7 @@ final class Calls {
   private static final int SUBMISSIONS = 4;
 
   /** How long after its first submission a keyed call may still be submitted again. */
-  private static final Duration WINDOW = Duration.ofSeconds(60);
+  static final Duration WINDOW = Duration.ofSeconds(60);
 
   /** A call that could not be sent or followed to its acceptance, and why. */
   private static final class StartFailed extends Exception {
