@@ -1,0 +1,26 @@
+package io.github.naharoo.ostrel.sdk;
+
+import io.github.naharoo.ostrel.sdk.wire.SessionServerFrame;
+
+/** What the actor of a responder is told: everything that happens to it arrives as one of these. */
+sealed interface Event {
+  /**
+   * What the node's stream of {@code session} delivered: a frame, or the end of the stream.
+   *
+   * @param session the Session the event belongs to, which a later Session does not take for its
+   *     own
+   * @param event the frame or the end
+   */
+  record Frame(Object session, StreamEvent<SessionServerFrame> event) implements Event {}
+
+  /**
+   * A timer came due.
+   *
+   * @param timer the timer
+   * @param generation the setting of the timer that came due, which a timer set again outdates
+   */
+  record Due(Timer timer, long generation) implements Event {}
+
+  /** The program asked the responder to shut down. */
+  record ShutdownRequested() implements Event {}
+}

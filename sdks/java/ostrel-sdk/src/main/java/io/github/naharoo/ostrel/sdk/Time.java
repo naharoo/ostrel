@@ -107,6 +107,14 @@ final class Time {
     return wall.get();
   }
 
+  /**
+   * A timer that completes when {@code moment} comes, named {@code wait}. The caller cancels it
+   * when what it bounded ended first.
+   */
+  CompletableFuture<Void> timer(Wait wait, Moment moment) {
+    return source.sleepUntil(wait, moment);
+  }
+
   /** Blocks the thread for {@code span}. */
   void sleep(Wait wait, Duration span) {
     sleepUntil(wait, now().plus(span));
