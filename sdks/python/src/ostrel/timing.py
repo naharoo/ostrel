@@ -126,13 +126,18 @@ class Time:
         """The wall reading a renewal of a token is measured by, if one was given."""
         return self._wall
 
-    async def sleep(self, wait: Wait, by: float) -> None:
+    def sleep(self, wait: Wait, by: float) -> Awaitable[None]:
         """Waits `by` seconds, which ends at once for no time at all."""
-        await self.sleep_until(wait, self.now() + by)
+        return self.sleep_until(wait, self.now() + by)
 
-    async def sleep_until(self, wait: Wait, until: Moment) -> None:
-        """Waits until `until`."""
-        await self._source.sleep_until(wait, until)
+    def sleep_until(self, wait: Wait, until: Moment) -> Awaitable[None]:
+        """Waits until `until`.
+
+        The wait is asked of the source here and not inside a coroutine of this handle: a caller
+        that schedules a wait and is answered by something else first, leaving the wait unstepped,
+        has still asked for it, and a source that counts the waits it is asked for must see that.
+        """
+        return self._source.sleep_until(wait, until)
 
     async def timeout(self, wait: Wait, limit: float, within: Awaitable[T]) -> T:
         """The answer of `within`, or `Elapsed` when `limit` has passed first.
