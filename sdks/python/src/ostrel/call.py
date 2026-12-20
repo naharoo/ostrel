@@ -156,6 +156,7 @@ class Call:
     metadata: tuple[tuple[str, str], ...] = ()
     idempotency_key: str = ""
     is_keyed: bool = False
+    trace: pb.TraceContext | None = field(default=None, repr=False, compare=False)
 
     def with_timeout(self, seconds: float) -> Call:
         """This call, given `seconds` and no more."""
@@ -175,6 +176,8 @@ class Call:
         )
         if self.timeout is not None:
             header.timeout.CopyFrom(duration_of(self.timeout))
+        if self.trace is not None:
+            header.trace.CopyFrom(self.trace)
         return header
 
 

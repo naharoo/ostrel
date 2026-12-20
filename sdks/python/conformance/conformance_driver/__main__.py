@@ -40,7 +40,7 @@ async def _serve() -> None:
             continue
         name = command.get("cmd", "")
         if name == "quit":
-            driver.close()
+            await driver.close()
             write({"id": command.get("id"), "ok": None})
             return
         task = asyncio.create_task(answer(command.get("id"), name, command))

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Self, TypeVar
 
 from google.protobuf.message import DecodeError, Message
@@ -34,6 +34,7 @@ from ostrel.outcome import (
     StreamBreak,
     Violation,
 )
+from ostrel.propagation import CallSpan
 from ostrel.transport import TransportError
 
 if TYPE_CHECKING:
@@ -382,8 +383,18 @@ class _Stream(Generic[Req, Resp]):
             return self._running
 
     async def _start(self) -> _Running:
+        span = CallSpan(self._call.op)
         try:
-            conversation = await self._gateway.invoke_streaming(self._call.header())
+            return await self._opened(replace(self._call, trace=span.trace()), span)
+        except CallFailed as failure:
+            span.failed(f"the call failed with {failure.code.name}")
+            raise
+        finally:
+            span.end()
+
+    async def _opened(self, call: Call, span: CallSpan) -> _Running:
+        try:
+            conversation = await self._gateway.invoke_streaming(call.header())
         except RpcFailed as failed:
             raise CallFailed.interrupted(failed.before_accepted()) from failed
         try:
@@ -391,6 +402,7 @@ class _Stream(Generic[Req, Resp]):
         except BaseException:
             await conversation.aclose()
             raise
+        span.accepted(accepted.call_id)
         first = self._call.request if self._sends_items else None
         return _Running(
             conversation,

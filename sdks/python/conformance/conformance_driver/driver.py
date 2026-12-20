@@ -7,9 +7,14 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from opentelemetry import context as otel_context
+from opentelemetry.baggage.propagation import W3CBaggagePropagator
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
 from conformance_driver.calls import Calls
 from conformance_driver.clock import ManualClock
 from conformance_driver.raw import Command, milliseconds, string_of
+from conformance_driver.serving import RESPONDER_COMMANDS, Responders
 from conformance_driver.shapes import DriverError, Shape, refusal
 from conformance_driver.streams import Streams
 from ostrel import Ostrel
@@ -68,8 +73,10 @@ class Driver:
         self._assertion: Path | None = None
         self._calls = Calls(self.clock)
         self._streams = Streams()
+        self._responders = Responders()
 
-    def close(self) -> None:
+    async def close(self) -> None:
+        await self._responders.close()
         if self._assertion is not None:
             self._assertion.unlink(missing_ok=True)
 
@@ -84,8 +91,23 @@ class Driver:
             return await self._dispatch(name, command)
         return await self._in_trace(trace, lambda: self._dispatch(name, command))
 
-    async def _in_trace(self, trace: Any, run: Callable[[], Awaitable[Shape]]) -> Shape:  # noqa: ANN401, ARG002
-        return await run()
+    async def _in_trace(self, trace: Any, run: Callable[[], Awaitable[Shape]]) -> Shape:  # noqa: ANN401
+        """Runs the command as an application does that is inside a remote span and carries
+        baggage, entering both through the propagators of OpenTelemetry."""
+        if not isinstance(trace, dict):
+            raise refusal("argument", "`trace` is an object")
+        carrier = {
+            name: value
+            for name in ("traceparent", "tracestate", "baggage")
+            if isinstance(value := trace.get(name), str)
+        }
+        context = TraceContextTextMapPropagator().extract(carrier)
+        context = W3CBaggagePropagator().extract(carrier, context)
+        token = otel_context.attach(context)
+        try:
+            return await run()
+        finally:
+            otel_context.detach(token)
 
     async def _dispatch(self, name: str, command: Command) -> Shape:
         if name == "connect":
@@ -96,6 +118,8 @@ class Driver:
             return await self._calls.run(self.ostrel(), name, command)
         if name in _STREAM_COMMANDS:
             return await self._streams.run(self.ostrel(), name, command)
+        if name in RESPONDER_COMMANDS:
+            return await self._responders.run(self._ostrel, name, command)
         raise refusal("unknown_command", name)
 
     async def _timing(self, name: str, command: Command) -> Shape:

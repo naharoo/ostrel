@@ -264,6 +264,38 @@ def current_trace() -> pb.TraceContext | None:
     return trace_of(otel_context.get_current())
 
 
+class CallSpan:
+    """The `ostrel.call` span of a call, a child of the current span, whose ids and baggage the
+    header of the call carries.
+
+    It ends once the node answered the submission, whether with the call it accepted or with how it
+    ended; the Rust sdk ends it with the call.
+    """
+
+    def __init__(self, op: str, tracer: Tracer | None = None) -> None:
+        parent = otel_context.get_current()
+        self._span = (tracer or trace.get_tracer(TRACER)).start_span(
+            f"ostrel.call {op}",
+            context=parent,
+            kind=SpanKind.CLIENT,
+            attributes={"rpc.system": "ostrel", "ostrel.op": op},
+        )
+        self._context = trace.set_span_in_context(self._span, parent)
+
+    def trace(self) -> pb.TraceContext | None:
+        """The context the header of the call carries."""
+        return trace_of(self._context)
+
+    def accepted(self, call_id: str) -> None:
+        self._span.set_attribute("ostrel.call_id", call_id)
+
+    def failed(self, description: str) -> None:
+        self._span.set_status(Status(StatusCode.ERROR, description))
+
+    def end(self) -> None:
+        self._span.end()
+
+
 def handling(
     op: str, call_id: str, sent: pb.TraceContext | None, tracer: Tracer | None = None
 ) -> Context:

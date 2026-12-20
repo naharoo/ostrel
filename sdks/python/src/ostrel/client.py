@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ssl
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, Unpack
 
 from google.protobuf.message import Message
@@ -34,6 +34,7 @@ from ostrel.outcome import (
     Violation,
 )
 from ostrel.pool import AuthorityReloader, Pool
+from ostrel.propagation import CallSpan, current_trace
 from ostrel.streaming import BidiStream, ClientStream, ServerStream, streaming_call
 from ostrel.timing import Elapsed, Moment, Time
 from ostrel.token import ClientTokens, TokenError
@@ -321,6 +322,9 @@ class Ostrel:
         identified = call_id(id_of_call)
         timeout = timeout_of(options["timeout"]) if "timeout" in options else None
         header = pb.AttachHeader(call_id=identified, expected_op=op.id if expecting else "")
+        trace = current_trace()
+        if trace is not None:
+            header.trace.CopyFrom(trace)
         if timeout is not None:
             micros = whole_microseconds(timeout)
             assert micros is not None  # noqa: S101
@@ -348,9 +352,20 @@ class Ostrel:
         """Submits a call a program assembled itself, which is how a call is made where no stub
         marks the op: the call says whether it may be submitted again."""
         observer = (options or {}).get("on_progress")
-        if call.is_keyed:
-            return await self._start_keyed(op, call, following, observer)
-        return await self._submit(op, call, following, observer)
+        span = CallSpan(op.id)
+        call = replace(call, trace=span.trace())
+        try:
+            if call.is_keyed:
+                handle = await self._start_keyed(op, call, following, observer)
+            else:
+                handle = await self._submit(op, call, following, observer)
+        except CallFailed as failure:
+            span.failed(f"the call failed with {failure.code.name}")
+            raise
+        finally:
+            span.end()
+        span.accepted(handle.call_id)
+        return handle
 
     async def _open(self, call: Call, following: Following) -> Conversation:
         try:
