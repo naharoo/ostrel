@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.Test;
 
 class EngineDrainTimeoutTest extends CallingTest {
@@ -23,8 +24,9 @@ class EngineDrainTimeoutTest extends CallingTest {
   private EngineFixture fixture() {
     Draft draft = RegistrationTest.draft("g1", 2);
     draft.drainTimeout = DRAIN;
-    return new EngineFixture(
-        Registrations.of(List.of(new Declared(draft, behaviours.handlers(OP)))), DRAIN);
+    return behaviours.observed(
+        new EngineFixture(
+            Registrations.of(List.of(new Declared(draft, behaviours.handlers(OP)))), DRAIN));
   }
 
   private CompletableFuture<Ended> drainingWith(EngineFixture fixture) {
@@ -88,18 +90,65 @@ class EngineDrainTimeoutTest extends CallingTest {
   }
 
   @Test
+  void aHandlerThatIgnoresTheStopSignalAndBlocksIsInterruptedWhenTheDrainTimeoutPasses() {
+    CountDownLatch never = new CountDownLatch(1);
+    HandlerEntry blocking =
+        HandlerEntry.rawUnary(
+            OP,
+            (ctx, request) -> {
+              Thread self = Thread.currentThread();
+              behaviours.enter();
+              behaviours.say("started");
+              boolean interrupted =
+                  behaviours.blockedUntil(
+                      () -> self.getState() != Thread.State.WAITING,
+                      () -> {
+                        try {
+                          never.await();
+                          return false;
+                        } catch (InterruptedException cut) {
+                          return true;
+                        }
+                      });
+              behaviours.say(interrupted ? "interrupted" : "released");
+              throw ctx.cancelledError();
+            });
+    Draft draft = RegistrationTest.draft("g1", 1);
+    draft.drainTimeout = DRAIN;
+    EngineFixture fixture =
+        behaviours.observed(
+            new EngineFixture(
+                Registrations.of(
+                    List.of(
+                        new Declared(
+                            draft,
+                            Handlers.forContract(
+                                HandlersTest.HASH, new byte[] {1, 2, 3}, blocking)))),
+                DRAIN));
+    CompletableFuture<Ended> ended = drainingWith(fixture);
+    fixture.serverSends(Invoking.frame(invoke(CALL, 1, "x")));
+    assertEquals("started", behaviours.report());
+    fixture.shutdown.request();
+    fixture.advance(DRAIN);
+    assertEquals("interrupted", behaviours.report());
+    fixture.link.serverEnds(new RpcStatus(RpcCode.OK, "", true, false));
+    Background.await(ended);
+  }
+
+  @Test
   void onlyTheAttemptsOfARegistrationWhoseDrainTimeoutPassedAreFailedWhenAnotherStillWaits() {
     Draft quick = RegistrationTest.draft("g1", 1);
     quick.drainTimeout = DRAIN;
     Draft slow = RegistrationTest.draft("g2", 1);
     slow.drainTimeout = DRAIN.multipliedBy(2);
     EngineFixture fixture =
-        new EngineFixture(
-            Registrations.of(
-                List.of(
-                    new Declared(quick, behaviours.handlers(OP)),
-                    new Declared(slow, behaviours.handlers("b.v1.S/M")))),
-            DRAIN.multipliedBy(2));
+        behaviours.observed(
+            new EngineFixture(
+                Registrations.of(
+                    List.of(
+                        new Declared(quick, behaviours.handlers(OP)),
+                        new Declared(slow, behaviours.handlers("b.v1.S/M")))),
+                DRAIN.multipliedBy(2)));
     CompletableFuture<Ended> ended = fixture.serve(false);
     fixture.welcomeAndRegister(welcome("s1", "drain_ack"), ONE, TWO);
     fixture.serverSends(Invoking.frame(invoke(CALL, 1, "gate:quick")));

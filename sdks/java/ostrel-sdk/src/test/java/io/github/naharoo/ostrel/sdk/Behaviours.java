@@ -1,22 +1,46 @@
 package io.github.naharoo.ostrel.sdk;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Handlers whose behaviour a test scripts by the request text: {@code gate:n} waits for the gate
- * {@code n}, {@code cancel} waits to be stopped, {@code fail} and {@code panic} end badly, {@code
+ * {@code n}, {@code cancel} waits to be stopped, {@code stubborn:n} waits to be stopped and then
+ * for the gate {@code n} before it gives up, {@code fail} and {@code panic} end badly, {@code
  * progress:p:message} reports progress, anything else is echoed. Each says what it saw on a queue
- * the test reads with a bound.
+ * the test reads.
+ *
+ * <p>A wait for a report fails as soon as it cannot be answered: the engine is idle, every handler
+ * that was started has entered, and each is either ended or blocked on something that has not
+ * happened. The failure bound is only the backstop for a thread that hangs.
  */
 final class Behaviours {
+  private static final long POLL_MILLIS = 5;
+
   private final BlockingQueue<String> reports = new LinkedBlockingQueue<>();
   private final ConcurrentMap<String, CompletableFuture<Void>> gates = new ConcurrentHashMap<>();
+  private final AtomicInteger entered = new AtomicInteger();
+  private final List<BooleanSupplier> waits = new CopyOnWriteArrayList<>();
+  private volatile BooleanSupplier hopeless = () -> false;
+
+  /** Watches the fixture the handlers run in, so that a wait for a report can fail at once. */
+  EngineFixture observed(EngineFixture fixture) {
+    fixture.watchHandlers(() ->
+        fixture.attempts.handlersStarted() == entered.get()
+            && entered.get() == blocked() + fixture.attempts.handlersEnded());
+    hopeless = fixture::nothingMoreWillHappen;
+    return fixture;
+  }
 
   HandlerEntry entry(String id) {
     return HandlerEntry.rawUnary(id, this::run);
@@ -34,6 +58,11 @@ final class Behaviours {
     return gates.computeIfAbsent(name, ignored -> new CompletableFuture<>());
   }
 
+  /** A handler that is not scripted by its text says it entered through this. */
+  void enter() {
+    entered.incrementAndGet();
+  }
+
   /** What a handler written in a test says, in the order of the others. */
   void say(String what) {
     reports.add(what);
@@ -44,15 +73,55 @@ final class Behaviours {
     gate(name).complete(null);
   }
 
-  /** The next thing a handler said, which must come within the failure bound. */
-  String report() {
-    try {
-      String next = reports.poll(Background.FAILURE_BOUND_SECONDS, TimeUnit.SECONDS);
-      if (next == null) {
-        throw new AssertionError(
-            "no handler said anything in " + Background.FAILURE_BOUND_SECONDS + "s");
+  private int blocked() {
+    int count = 0;
+    for (BooleanSupplier ready : waits) {
+      if (!ready.getAsBoolean()) {
+        count++;
       }
-      return next;
+    }
+    return count;
+  }
+
+  /**
+   * Runs a wait the handler is blocked in until {@code ready} turns true, which is what lets a test
+   * tell a handler that cannot go on from one that was just woken and is about to.
+   */
+  <T> T blockedUntil(BooleanSupplier ready, Supplier<T> wait) {
+    waits.add(ready);
+    try {
+      return wait.get();
+    } finally {
+      waits.remove(ready);
+    }
+  }
+
+  /**
+   * The next thing a handler said, which fails at once when nothing can be said and otherwise
+   * within the failure bound.
+   */
+  String report() {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Background.FAILURE_BOUND_SECONDS);
+    try {
+      while (true) {
+        String next = reports.poll(POLL_MILLIS, TimeUnit.MILLISECONDS);
+        if (next != null) {
+          return next;
+        }
+        if (hopeless.getAsBoolean()) {
+          next = reports.poll();
+          if (next != null) {
+            return next;
+          }
+          throw new AssertionError(
+              "no handler said anything, and none can: the engine is idle and every handler"
+                  + " is ended or blocked");
+        }
+        if (System.nanoTime() > deadline) {
+          throw new AssertionError(
+              "no handler said anything in " + Background.FAILURE_BOUND_SECONDS + "s");
+        }
+      }
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       throw new AssertionError("interrupted while waiting for a handler", interrupted);
@@ -65,6 +134,7 @@ final class Behaviours {
   }
 
   private byte[] run(Ctx ctx, byte[] request) throws HandlerException {
+    enter();
     String text = new String(request, StandardCharsets.UTF_8);
     reports.add("started:" + text);
     String[] parts = text.split(":", 3);
@@ -74,8 +144,15 @@ final class Behaviours {
         yield ("released:" + parts[1]).getBytes(StandardCharsets.UTF_8);
       }
       case "cancel" -> {
-        Cancelled why = ctx.awaitCancelled();
+        Cancelled why = blockedUntil(() -> ctx.cancellation().isPresent(), ctx::awaitCancelled);
         reports.add("cancelled:" + why.describe());
+        throw ctx.cancelledError();
+      }
+      case "stubborn" -> {
+        Cancelled why = blockedUntil(() -> ctx.cancellation().isPresent(), ctx::awaitCancelled);
+        reports.add("cancelled:" + why.describe());
+        CompletableFuture<Void> gate = gate(parts[1]);
+        blockedUntil(gate::isDone, gate::join);
         throw ctx.cancelledError();
       }
       case "cancelled_now" -> throw ctx.cancelledError();
@@ -112,7 +189,9 @@ final class Behaviours {
     CompletableFuture<Void> gate = gate(name);
     CompletableFuture<Cancelled> stopped =
         CompletableFuture.supplyAsync(ctx::awaitCancelled, task -> Thread.ofVirtual().start(task));
-    CompletableFuture.anyOf(gate, stopped).join();
+    blockedUntil(
+        () -> gate.isDone() || ctx.cancellation().isPresent(),
+        () -> CompletableFuture.anyOf(gate, stopped).join());
     if (!gate.isDone()) {
       reports.add("cancelled:" + stopped.join().describe());
       throw ctx.cancelledError();

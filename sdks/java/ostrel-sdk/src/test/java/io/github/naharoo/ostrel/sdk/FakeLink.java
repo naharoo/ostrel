@@ -11,12 +11,15 @@ import java.util.concurrent.CompletableFuture;
 
 /** The two ends of a Session a test writes the node's side of. */
 final class FakeLink implements SessionLink {
+  private static final long POLL_MILLIS = 5;
+
   private final Deque<StreamEvent<SessionServerFrame>> scripted = new ArrayDeque<>();
   private final List<SessionClientFrame> sent = new ArrayList<>();
   private CompletableFuture<StreamEvent<SessionServerFrame>> waiting;
   private StreamEvent<SessionServerFrame> ended;
   private boolean halfClosed;
   private boolean cancelled;
+  private java.util.function.BooleanSupplier hopeless = () -> false;
 
   /** The node sends a frame. */
   void serverSends(SessionServerFrame frame) {
@@ -75,7 +78,14 @@ final class FakeLink implements SessionLink {
     notifyAll();
   }
 
-  /** Returns once {@code count} frames were written; fails after real time a test never reaches. */
+  /** Tells the link when nothing more can be written, so a wait for a frame fails at once. */
+  synchronized void givesUpWhen(java.util.function.BooleanSupplier hopeless) {
+    this.hopeless = hopeless;
+  }
+
+  /**
+   * Returns once {@code count} frames were written, and fails as soon as none can come any more.
+   */
   synchronized void awaitSent(int count) {
     awaitUntil(
         () -> sent.size() >= count,
@@ -90,12 +100,16 @@ final class FakeLink implements SessionLink {
       java.util.function.BooleanSupplier done, java.util.function.Supplier<String> failure) {
     long deadline = System.nanoTime() + patience().toNanos();
     while (!done.getAsBoolean()) {
+      if (hopeless.getAsBoolean() && !done.getAsBoolean()) {
+        throw new AssertionError(
+            failure.get() + ", and the engine is idle with no handler running");
+      }
       long remaining = deadline - System.nanoTime();
       if (remaining <= 0) {
         throw new AssertionError(failure.get());
       }
       try {
-        wait(remaining / 1_000_000, (int) (remaining % 1_000_000));
+        wait(Math.min(remaining / 1_000_000, POLL_MILLIS));
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
         throw new AssertionError("interrupted", interrupted);

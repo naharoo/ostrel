@@ -100,6 +100,24 @@ class EngineCancelTest extends CallingTest {
   }
 
   @Test
+  void aCancelTheNodeAskedForWhileTheHandlerRunsOnAfterTheDeadlineStopIsAnsweredWhenItEnds() {
+    EngineFixture fixture = fixture(2);
+    CompletableFuture<Ended> ended = session(fixture);
+    fixture.serverSends(
+        Invoking.frame(
+            invoke(CALL, 1, "stubborn:g").setTimeLeft(Frames.duration(Duration.ofSeconds(5)))));
+    assertEquals("started:stubborn:g", behaviours.report());
+    fixture.advance(Duration.ofSeconds(5));
+    assertEquals("cancelled:the attempt's deadline passed", behaviours.report());
+    fixture.serverSends(Invoking.cancel(CALL, 1, "now"));
+    assertEquals(List.of(), results(fixture), "the handler has not returned yet");
+    behaviours.release("g");
+    fixture.link.awaitSent(3);
+    assertEquals(Result.ResultCase.CANCELLED, results(fixture).get(0).getResultCase());
+    end(fixture, ended);
+  }
+
+  @Test
   void aHeldCancelIsDroppedWhenTheNodeSaysTheAttemptIsGone() {
     EngineFixture fixture = fixture(2);
     CompletableFuture<Ended> ended = session(fixture);
@@ -161,7 +179,7 @@ class EngineCancelTest extends CallingTest {
     fixture.advance(Duration.ofHours(1));
     assertEquals("cancelled:the attempt's deadline passed", behaviours.report());
     behaviours.release("h");
-    fixture.link.awaitSent(fixture.sent().size() + 1);
+    fixture.link.awaitSent(4);
     assertEquals(1, results(fixture).size());
     assertEquals("released:h", results(fixture).get(0).getPayload().toStringUtf8());
     assertEquals(2, results(fixture).get(0).getRef().getAttempt());

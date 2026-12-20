@@ -23,7 +23,7 @@ abstract class CallingTest {
             List.of(
                 new Registrations.Declared(
                     RegistrationTest.draft("g1", capacity), behaviours.handlers(OP))));
-    return new EngineFixture(registrations, Duration.ofSeconds(30));
+    return behaviours.observed(new EngineFixture(registrations, Duration.ofSeconds(30)));
   }
 
   static io.github.naharoo.ostrel.sdk.wire.Invocation.Builder invoke(

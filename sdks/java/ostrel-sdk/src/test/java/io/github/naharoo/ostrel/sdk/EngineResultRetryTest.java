@@ -30,7 +30,7 @@ class EngineResultRetryTest extends CallingTest {
       fixture.advance(Duration.ofNanos(1));
       written++;
       long expected = written;
-      fixture.link.awaitSent(fixture.sent().size());
+      fixture.link.awaitSent(2 + written);
       assertEquals(expected, results(fixture).size());
       assertEquals(List.of(), fixture.clock.pending(Engine.SESSION_RESULT_RETRY));
     }

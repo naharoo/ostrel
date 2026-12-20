@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 /**
@@ -105,6 +106,8 @@ final class Attempts {
   private final ConcurrentLinkedQueue<Finished> finished = new ConcurrentLinkedQueue<>();
   private final Time time;
   private final Runnable wake;
+  private final AtomicInteger handlersStarted = new AtomicInteger();
+  private final AtomicInteger handlersEnded = new AtomicInteger();
   private Duration resendCap = Duration.ofSeconds(10);
 
   /**
@@ -118,6 +121,19 @@ final class Attempts {
 
   boolean isEmpty() {
     return running.isEmpty();
+  }
+
+  /**
+   * How many handler threads were ever started, which a test compares with the handlers that
+   * entered to know that none is still on its way to run.
+   */
+  int handlersStarted() {
+    return handlersStarted.get();
+  }
+
+  /** How many handler threads ended and, if they were still wanted, woke the responder. */
+  int handlersEnded() {
+    return handlersEnded.get();
   }
 
   /** The attempts the node should hear the responder still holds, by call, branch and number. */
@@ -160,6 +176,7 @@ final class Attempts {
             .name("ostrel-handler")
             .unstarted(() -> runHandler(key, attempt, handler, ctx, given, port));
     running.put(key, attempt);
+    handlersStarted.incrementAndGet();
     attempt.thread.start();
     return true;
   }
@@ -199,6 +216,7 @@ final class Attempts {
       finished.add(new Finished(key, attempt.ticket, handled, panic));
       wake.run();
     }
+    handlersEnded.incrementAndGet();
   }
 
   /**
@@ -259,10 +277,6 @@ final class Attempts {
       }
     }
     return due;
-  }
-
-  boolean hasStreamBacklog() {
-    return running.values().stream().anyMatch(each -> each.port != null && each.port.hasOutbound());
   }
 
   /**

@@ -44,6 +44,7 @@ class EngineStreamTest extends CallingTest {
             StringValue.parser(),
             Oops::decode),
         (ctx, request, out) -> {
+          behaviours.enter();
           behaviours.say("started:" + request.getValue());
           for (String each : request.getValue().split(",", -1)) {
             out.send(StringValue.of(each));
@@ -61,6 +62,7 @@ class EngineStreamTest extends CallingTest {
             StringValue.parser(),
             Oops::decode),
         (ctx, items) -> {
+          behaviours.enter();
           behaviours.say("started");
           StringBuilder joined = new StringBuilder();
           try {
@@ -85,6 +87,7 @@ class EngineStreamTest extends CallingTest {
             StringValue.parser(),
             Oops::decode),
         (ctx, items, out) -> {
+          behaviours.enter();
           behaviours.say("started");
           out.send(StringValue.of("hi"));
           while (items.hasNext()) {
@@ -97,9 +100,10 @@ class EngineStreamTest extends CallingTest {
     Handlers handlers =
         Handlers.forContract(
             HandlersTest.HASH, new byte[] {1, 2, 3}, behaviours.entry(OP), watch(), sync(), chat());
-    return new EngineFixture(
-        Registrations.of(List.of(new Declared(RegistrationTest.draft("g1", 2), handlers))),
-        Duration.ofSeconds(30));
+    return behaviours.observed(
+        new EngineFixture(
+            Registrations.of(List.of(new Declared(RegistrationTest.draft("g1", 2), handlers))),
+            Duration.ofSeconds(30)));
   }
 
   private static List<SessionClientFrame> frames(EngineFixture fixture, FrameCase kind) {

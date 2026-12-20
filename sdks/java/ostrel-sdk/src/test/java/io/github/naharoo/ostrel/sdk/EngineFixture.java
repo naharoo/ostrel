@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * One responder engine on a manual clock, with the node's side of its Session in the test's hands.
@@ -28,11 +29,28 @@ final class EngineFixture {
   final Engine engine;
   final Shutdown shutdown;
   private CompletableFuture<Ended> serving;
+  private BooleanSupplier handlersSettled;
 
   EngineFixture(Registrations registrations, Duration drainTimeout) {
     this.attempts = new Attempts(time, () -> mailbox.post(new Event.Wake()));
     this.engine = new Engine(time, mailbox, this::currentToken, registrations, attempts, ready);
     this.shutdown = new Shutdown(time, mailbox, drainTimeout);
+    this.handlersSettled = () -> attempts.handlersStarted() == 0;
+    this.link.givesUpWhen(this::nothingMoreWillHappen);
+  }
+
+  /** Tells the fixture how to know that every handler that was started is parked or done. */
+  void watchHandlers(BooleanSupplier settled) {
+    this.handlersSettled = settled;
+  }
+
+  /**
+   * Whether no frame, no event and no handler report can still come: the engine waits with nothing
+   * to take and every handler is parked or done, while a clock only the test moves is the only
+   * thing left to wake anything.
+   */
+  boolean nothingMoreWillHappen() {
+    return mailbox.isIdle() && handlersSettled.getAsBoolean();
   }
 
   private AccessToken currentToken() throws TokenException {
@@ -46,6 +64,7 @@ final class EngineFixture {
   /** The node is reached again on a new stream. */
   void reconnect() {
     link = new FakeLink();
+    link.givesUpWhen(this::nothingMoreWillHappen);
   }
 
   static Moment at(long seconds) {
