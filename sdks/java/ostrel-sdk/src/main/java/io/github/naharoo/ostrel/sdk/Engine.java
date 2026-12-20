@@ -94,6 +94,28 @@ final class Engine {
     }
   }
 
+  /** A timer that is set again only when the moment it is wanted at changed. */
+  private static final class Rearmed {
+    private final Timer timer;
+    private Optional<Moment> at = Optional.empty();
+
+    Rearmed(Timer timer) {
+      this.timer = timer;
+    }
+
+    void at(Optional<Moment> wanted) {
+      if (wanted.equals(at)) {
+        return;
+      }
+      at = wanted;
+      if (wanted.isPresent()) {
+        timer.at(wanted.get());
+      } else {
+        timer.cancel();
+      }
+    }
+  }
+
   private final Time time;
   private final Mailbox mailbox;
   private final Tokens tokens;
@@ -301,6 +323,8 @@ final class Engine {
     Ticker beat = new Ticker(time, beatTimer, welcomed.heartbeatInterval());
     beat.start(time.now().plus(welcomed.heartbeatInterval()));
     Timer drainTimer = sessionTimer(SESSION_DRAIN);
+    Rearmed retryDue = new Rearmed(sessionTimer(SESSION_RESULT_RETRY));
+    attempts.resendWithin(welcomed.heartbeatInterval());
     boolean firstBeatOwed = resuming;
     AccessToken authenticatedWith = currentTokenOrNull();
     Object renewal = null;
@@ -312,6 +336,7 @@ final class Engine {
         live.draining.nextDue().ifPresent(drainTimer::at);
       }
       attempts.collectFinished();
+      attempts.retryDue(time.now());
       flush(live);
       if (readyOwed) {
         readyOwed = false;
@@ -325,6 +350,7 @@ final class Engine {
       if (live.nodeDoneSending() && attempts.isEmpty()) {
         throw new EndSession(finish(live));
       }
+      retryDue.at(attempts.nextRetryDue());
       Event event = mailbox.take();
       if (event instanceof Event.Frame frame) {
         if (!frame.session().equals(session)) {
@@ -578,7 +604,7 @@ final class Engine {
           LOG.log(
               System.Logger.Level.DEBUG,
               "the node answered a result this responder holds none of: " + ack.attempt().callId());
-      case ACCEPTED -> {}
+      case ACCEPTED, SEND_AGAIN -> {}
     }
   }
 
@@ -611,6 +637,7 @@ final class Engine {
             + regId);
     if (!heldEveryRegistration && registrations.allConfirmed()) {
       registeredInLastSession = true;
+      attempts.resendAll();
       registeredTimer.cancel();
       readyOwed = true;
     }

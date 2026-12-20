@@ -21,13 +21,16 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * end is put on, which wakes the responder.
  */
 final class Attempts {
+  static final Duration RESEND_FLOOR = Duration.ofMillis(100);
 
   private static final System.Logger LOG = System.getLogger(Attempts.class.getName());
+  private static final int MAX_DOUBLINGS = 20;
 
   /** What an acknowledgement did to the attempt it was about. */
   enum Acknowledged {
     ACCEPTED,
     REFUSED,
+    SEND_AGAIN,
     /** The attempt is none whose result was sent, so nothing changed. */
     UNKNOWN
   }
@@ -44,7 +47,11 @@ final class Attempts {
     /** To be sent at the next opportunity. */
     DUE,
     /** Sent, and not acknowledged yet. */
-    AWAITING
+    AWAITING,
+    /**
+     * The node asked for it again: sent when its backoff ends, which a heartbeat does not shorten.
+     */
+    RETRY
   }
 
   private record Finished(AttemptKey attempt, Object ticket, Handled handled, Throwable panic) {}
@@ -57,6 +64,8 @@ final class Attempts {
     private Phase phase = Phase.RUNNING;
     private Reported reported;
     private Delivery delivery;
+    private Moment retryDue;
+    private int resends;
 
     Attempt(Runnable wake) {
       this.progress = new ProgressSlot(wake);
@@ -69,13 +78,16 @@ final class Attempts {
 
   private final Map<AttemptKey, Attempt> running = new TreeMap<>();
   private final ConcurrentLinkedQueue<Finished> finished = new ConcurrentLinkedQueue<>();
+  private final Time time;
   private final Runnable wake;
+  private Duration resendCap = Duration.ofSeconds(10);
 
   /**
    * @param time the clock the deadlines of handlers and the backoff of results are read from
    * @param wake tells the responder that something happened it must look at
    */
   Attempts(Time time, Runnable wake) {
+    this.time = time;
     this.wake = wake;
   }
 
@@ -210,9 +222,62 @@ final class Attempts {
     if (attempt == null || attempt.phase != Phase.REPORTED) {
       return Acknowledged.UNKNOWN;
     }
+    if (!accepted && retry) {
+      Moment now = time.now();
+      attempt.delivery = Delivery.RETRY;
+      attempt.retryDue = now.plus(resendBackoff(attempt.resends));
+      attempt.resends++;
+      return Acknowledged.SEND_AGAIN;
+    }
     attempt.forget();
     running.remove(key);
     return accepted ? Acknowledged.ACCEPTED : Acknowledged.REFUSED;
+  }
+
+  /**
+   * How long a result the node has asked for again {@code resends} times waits to be sent again:
+   * the floor, doubled each time, never longer than the cap.
+   */
+  private Duration resendBackoff(int resends) {
+    Duration wait = RESEND_FLOOR.multipliedBy(1L << Math.min(resends, MAX_DOUBLINGS));
+    return wait.compareTo(resendCap) > 0 ? resendCap : wait;
+  }
+
+  /**
+   * Keeps the backoff of a result the node asks for again within the interval of the Session's
+   * heartbeat.
+   */
+  void resendWithin(Duration cap) {
+    this.resendCap = cap;
+  }
+
+  /** When the earliest result the node asked for again is due. */
+  Optional<Moment> nextRetryDue() {
+    return running.values().stream()
+        .filter(each -> each.phase == Phase.REPORTED && each.delivery == Delivery.RETRY)
+        .map(each -> each.retryDue)
+        .min(Moment::compareTo);
+  }
+
+  /** Makes due the results the node asked for again whose backoff has passed. */
+  void retryDue(Moment now) {
+    for (Attempt each : running.values()) {
+      if (each.phase == Phase.REPORTED
+          && each.delivery == Delivery.RETRY
+          && each.retryDue.compareTo(now) <= 0) {
+        each.delivery = Delivery.DUE;
+      }
+    }
+  }
+
+  /** Makes due every result the node did not accept yet, for a node that never saw them. */
+  void resendAll() {
+    for (Attempt each : running.values()) {
+      if (each.phase == Phase.REPORTED) {
+        each.delivery = Delivery.DUE;
+        each.resends = 0;
+      }
+    }
   }
 
   /**
@@ -224,32 +289,5 @@ final class Attempts {
     if (attempt != null) {
       attempt.forget();
     }
-  }
-
-  /**
-   * Keeps the backoff of a result the node asks for again within the interval of the Session's
-   * heartbeat.
-   */
-  @SuppressWarnings("DoNotCallSuggester")
-  void resendWithin(Duration cap) {
-    throw new UnsupportedOperationException("not built yet");
-  }
-
-  /** When the earliest result the node asked for again is due. */
-  @SuppressWarnings("DoNotCallSuggester")
-  Optional<Moment> nextRetryDue() {
-    throw new UnsupportedOperationException("not built yet");
-  }
-
-  /** Makes due the results the node asked for again whose backoff has passed. */
-  @SuppressWarnings("DoNotCallSuggester")
-  void retryDue(Moment now) {
-    throw new UnsupportedOperationException("not built yet");
-  }
-
-  /** Makes due every result the node did not accept yet, for a node that never saw them. */
-  @SuppressWarnings("DoNotCallSuggester")
-  void resendAll() {
-    throw new UnsupportedOperationException("not built yet");
   }
 }
