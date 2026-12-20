@@ -143,6 +143,13 @@ confirmed. Nothing anywhere was wrong except the inference drawn from silence.
 | 16 | `cargo nextest run -p xtask` over a new test file | `139 tests run, 139 passed` | the gate refuses the same file: `cargo test` compiles it **without `-D warnings`**, and two `.expect` calls are denied only under the gate |
 | 17 | an interim gate wrapped in `bash -lc`, six recipes | six exits, every one `127` | a login shell resets `PATH` in this container, so `just` was not found and **no recipe ran**: a run that reported an exit for work it never did |
 
+**The table of four ports that had two columns is the twentieth instance's twin, and it caught two people in turn.**
+The divergence in `timeout` was first reported as *unconditional Rust against conditional Python* — a two-port
+comparison stated as a four-port rule — and the reviewer who corrected it had read Java and Python and **let the Rust
+column stand unchecked** until TypeScript was read as well. *An absence proved by a search that could not have found
+the thing* now has an instance where **the search was a table with two columns**, and neither of us noticed that a
+table is a search.
+
 Two more belong beside these although they are not checks that *could not fail* — they are checks that **half-work**,
 and the widening is stated rather than slipped in:
 
@@ -369,10 +376,20 @@ it asks less because it looks later.*** The arithmetic then matches the measurem
 scenario the first is answered by a buffered keepalive within one step, so Python asks **once** where Rust asks
 **twice**, and the probe read `began` as **1** on Python against **2** on Rust at the same instant.
 
-**One consequence is a prediction worth recording before the gate settles it**: Java's pass, if it passes, is held up
-by *when* it looks rather than by what it asks, so **a Java pass on that scenario is timing-dependent rather than
-structural** — a buffered frame at the instant of the call would make Java behave as Python does. If the interim gate
-shows Java failing that scenario too, the fix is not a Python fix and the ruling is a four-port one.
+**That prediction was recorded before it was settled, and it held.** Java's pass, if it passed, would be held up by
+*when* it looks rather than by what it asks — timing-dependent rather than structural. It was then settled **from git
+rather than by a run**: `began: 2` is present in that scenario at `eea8c2f0c`, `a985a552f` introduced it and is an
+ancestor of that tip, and the Java driver played **125 of 125 there with 0 failures** — the same 125 Python played, so
+nothing was skipped on either side. **Java satisfied the assertion with the conditional arm in place**, which is only
+possible because it checks before the network can answer.
+
+**Java's fragility is recorded rather than fixed**, as a sized row in `docs/DEFERRED.md`. It passes, its observable
+behaviour matches Rust's, and **changing a green port on the strength of an argument rather than a red is the trade
+this milestone refused everywhere else.** The row says what would break it — a buffered keepalive under load, a
+future completed by a caller rather than by the network, any batching in the transport — and that it would break as a
+port-specific scenario failure three layers from its cause, exactly as the Python instance did. *A port that passes a
+conformance assertion for a reason the assertion did not intend is a latent failure, not a conformance*, and nothing
+in the suite distinguishes a port that asks from one that looked early.
 
 **The rival explanation is refuted rather than left standing.** It could have been scheduler lag — the same shape as
 the cause measured above, where the second iteration's arming simply had not happened yet when the driver answered.
