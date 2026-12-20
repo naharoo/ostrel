@@ -17,7 +17,7 @@ The facts it rests on are the dev node's: it logs one JSON line per bound port (
 - **Readiness is the node's own line**, `this node is ready`, and never earlier, for a binary and a container alike. The rule is one for all three kits and is recorded on its own, in [ADR 1054](1054-a-test-kit-takes-a-node-as-ready-at-the-line-the-node-prints-and-not-at-an-answer-from-its-control-port.md).
 - **Contracts are pushed as JSON.** `POST /api/v1/contracts:push` with `{package, descriptor_set (base64), force: false}`, over the JDK's own HTTP client, with no credentials; a refusal carries the status and the body it was refused with.
 - **The client** is a `Config` for the data port, the token endpoint that port serves and a client-secret credential for an id the test may choose — `dev` with the secret `dev` by default, neither of which a dev node checks. The same `Config` configures a Responder.
-- **Thin adapters, no coverage exclusion.** What touches the operating system and Docker is behind two seams the kit's own tests fill with stand-ins that record every call — a process spawner and a container — so no test of the kit needs a daemon. The real Testcontainers path is therefore **not exercised by any test in the repository**: the Java example tests that would exercise it are the work M10 owes.
+- **Thin adapters, no coverage exclusion.** What touches the operating system and Docker is behind two seams the kit's own tests fill with stand-ins that record every call — a process spawner and a container — so no test of the kit needs a daemon. The consequence is wider than the container: **nothing in this repository starts a real node through this kit by either path.** The container tests fill the container seam, and the binary tests fill the process spawner, so every claim this decision makes about what a node does — the lines it prints, the ports it binds, the push it accepts, the token it hands out — is proven against the code that reads them and not against a running node. Those claims were checked against the node's own source and hold; what is missing is a run. The Java example tests that would supply one are the work M10 owes.
 
 ## Consequences
 
@@ -25,7 +25,7 @@ Java reaches the same test kit the other two ports have, with the same precedenc
 
 `org.testcontainers:testcontainers` is a new dependency of the published `io.github.naharoo:ostrel-testkit` and therefore of every user of the kit, at `implementation` scope and nowhere else.
 
-The real container path having no test in this repository is the risk this decision carries. It is stated here and owned by the example tests M10 owes, rather than left to be discovered by the first user.
+No path of this kit having a test that starts a node is the risk this decision carries, and the container is only the louder half of it. It is stated here and owned by the example tests M10 owes, rather than left to be discovered by the first user.
 
 ## Alternatives considered
 
