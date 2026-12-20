@@ -28,6 +28,10 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
     Pattern(String label) {
       this.label = label;
     }
+
+    String label() {
+      return label;
+    }
   }
 
   private final Pattern pattern;
@@ -290,6 +294,10 @@ public final class Op<Req extends MessageLite, Res extends MessageLite, E extend
 
   String id() {
     return id;
+  }
+
+  Pattern pattern() {
+    return pattern;
   }
 
   boolean isDeprecated() {
