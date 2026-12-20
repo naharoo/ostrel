@@ -390,10 +390,24 @@ was seen coming.
 
 Kept in, because a report that only records its hits is not evidence of anything.
 
-**Four retractions, stated rather than quietly corrected.** The load arm; the figure of 15 broken links, corrected
-to one introduced; the `armed: n` mechanism; and 9d's own, below. A retraction stated plainly beats a number silently
-amended, and four of them are evidence that the measurements are honest rather than that they were sloppy — **every
+**Five retractions, stated rather than quietly corrected.** The load arm; the broken-link figures, twice; the
+`armed: n` mechanism; and 9d's own, below. A retraction stated plainly beats a number silently
+amended, and five of them are evidence that the measurements are honest rather than that they were sloppy — **every
 one was found by re-running something that had already been reported.**
+
+- **The broken-link claim was wrong twice, and the second time is the strongest retraction on this branch.** This
+  document shipped *master carries nine broken links and this branch adds exactly one, ADR 1000 → 0960.* Re-scanned on
+  the merged tip: **master 14, tip 14, the two sets byte-identical, none introduced** — and the **identity** was wrong
+  as well as the count. ADR 1000 → 0960 **resolved itself** when 9d's record arrived, while 9d's ADR 0962 cited
+  `0228-a-test-never-sleeps-it-orders-on-conditions.md`, a phrase from the testing rules dressed as a filename. One
+  in, one out. ***Had only the count been checked, one-in-one-out would have hidden both.*** That is the day's failure
+  mode in its purest form — **a number that agrees for the wrong reason** — and what caught it was comparing the
+  **sets** rather than the totals, with `diff`.
+
+  Two details of method belong with it. The resolver was **proven on a fixture of its own** — one good link, two
+  broken, in a throwaway repository — and the first attempt to prove it by appending a broken link to the real
+  `README.md` was **correctly blocked** before it ran. *Proving the instrument without corrupting the evidence is the
+  distinction*: an instrument proven against the artefact under test leaves no clean artefact to test.
 
 - **The load arm was decoration.** `nproc` is 12; `load=4` is four busy loops on twelve cores. Measured: Python 15 s
   at load 0 against 17 s at load 4 over 40 plays — **~13%, noise**. So every `load=4` arm in this milestone is **a
@@ -764,6 +778,22 @@ things make that test more than a restatement:
 The red is in the history as four named failures rather than as a timeout, and the leg itself follows the file's local
 conventions — tags rather than SHAs, `temurin`, the Gradle cache — rather than importing `release.yml`'s stricter
 pinning, which is a separate decision and not this branch's to make.
+
+**Why the JDK rule had to be a rule and not an edit:** GitHub Actions cannot read another job's matrix, so the leg
+must write `21` literally. The floor therefore lives in two files whatever anyone does, and **the xtask rule is the
+only thing holding them to one value** — which is why a comparison, proven able to report a difference, is the fix
+rather than a careful edit. An edit is true on the day it is made.
+
+**Where the maintainer pointed and what pointing found.** The instruction named `ci.yml`. `ready-all` was the second
+home of the same hole and was not visible from there — so the useful generalisation is not "check CI" but *a list of
+languages has as many homes as there are places that run them*, and only derivation closes all of them at once.
+
+**A cleared suspicion, which is a different object from a non-finding.** The e2e cross-language matrix was checked for
+the same hole and does not have it: Java and TypeScript are **declared gaps in the register** (`polyglot/register.rs`,
+ADR 1042), each with its reason written down, and a cell of a registered language **reports the gap and ends** rather
+than skipping silently — with a separate test failing if a row is left behind once the fixtures exist. *A gap that is
+written down is a different object from a gap nobody noticed*, and the matrix's missing cells are the first kind. They
+are also already a sized row in `docs/DEFERRED.md`.
 
 **The general lesson is about matrix jobs specifically**: a matrix whose dimension is written as a literal list is a
 list that has to be remembered, and **the thing that remembers it is a person reviewing a 213-commit merge.** A
