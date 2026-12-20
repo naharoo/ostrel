@@ -486,6 +486,15 @@ impl Play<'_> {
                     )));
                 }
             }
+            if let Some(exchange) = self.exchanges.get(name)
+                && let Some(end) = exchange.unread_end()
+            {
+                return Err(Failure::new(format!(
+                    "{LAST}: the client ended what no step read: {name} ({:?}, connection {}) {end}",
+                    exchange.rpc(),
+                    exchange.connection(),
+                )));
+            }
         }
         if let Some(path) = self.node.strays().first() {
             return Err(Failure::new(format!(

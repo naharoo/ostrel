@@ -43,6 +43,41 @@ fn an_outer_class_that_a_top_level_type_of_the_file_is_named_like_gets_outer_cla
     }
 }
 
+/// `protoc` compares the outer class name with the simple name of every message and enum of the file at any
+/// depth, so a type nested in another renames it too (protoc 28.3 writes `OrdersOuterClass.java` for each of
+/// these, which was run to establish it).
+#[test]
+fn an_outer_class_a_nested_type_of_the_file_is_named_like_gets_outer_class_appended() {
+    for body in [
+        "message Quote { message Orders {} }\nmessage M {}\nservice Quotes { rpc Create(M) returns (M); }",
+        "message Quote { enum Orders { ORDERS_UNSPECIFIED = 0; } }\nmessage M {}\nservice Quotes { rpc Create(M) returns (M); }",
+        "message A { message B { message Orders {} } }\nmessage M {}\nservice Quotes { rpc Create(M) returns (M); }",
+    ] {
+        assert_eq!(
+            outer_class_name(&source_of(ORDERS_FILE, body)),
+            "OrdersOuterClass",
+            "{body}"
+        );
+    }
+}
+
+/// What `protoc` does not compare: a field, a oneof or an enum value of the file's name leaves the outer
+/// class alone (protoc 28.3 writes `Fieldname.java`, `Oneofname.java` and `Evalue.java` for these shapes).
+#[test]
+fn a_field_a_oneof_or_an_enum_value_named_like_the_file_leaves_the_outer_class_alone() {
+    for body in [
+        "message M { string orders = 1; }\nservice Quotes { rpc Create(M) returns (M); }",
+        "message M { oneof orders { string a = 1; } }\nservice Quotes { rpc Create(M) returns (M); }",
+        "enum Kind { ORDERS = 0; }\nmessage M {}\nservice Quotes { rpc Create(M) returns (M); }",
+    ] {
+        assert_eq!(
+            outer_class_name(&source_of(ORDERS_FILE, body)),
+            "Orders",
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn an_outer_class_the_file_names_is_used_as_it_is_whatever_the_file_declares() {
     let source = source_of(

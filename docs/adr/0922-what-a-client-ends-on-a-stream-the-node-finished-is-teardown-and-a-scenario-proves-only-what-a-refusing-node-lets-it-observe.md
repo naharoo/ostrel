@@ -1,6 +1,6 @@
 # 0922. What a client ends on a stream the node finished is teardown, and a scenario proves only what a refusing node lets it observe
 
-- Status: Accepted
+- Status: Accepted. Amended by [1027](1027-the-node-reads-what-the-connection-delivered-before-it-honours-a-reset-and-an-end-no-step-read-fails-the-run.md): what makes the rule observable, and the reset that arrives with the end
 - Date: 2026-12-19
 
 ## Context
@@ -25,6 +25,9 @@ a scenario that claimed it flaked 6 runs in 10.
 ## Consequences
 
 - No scenario depends on whether a client ends a stream a moment before or after the node's last frame.
+- The rule is observable because the node records an end before the frame it arrived with can be read: a step
+  that read that frame has the end behind it, so an end left unread when a run ends is a fact of the stream
+  and not of how the node's tasks were scheduled.
 - A client that half-closes or resets where it must not is caught only when a step reads that stream before the node
   finishes it, or when the node has not finished it by the end of the scenario. After `finish`, `reset` or a `final`
   frame, an end the client wrote is teardown whichever came first, and no scenario can tell a late one from an early one.

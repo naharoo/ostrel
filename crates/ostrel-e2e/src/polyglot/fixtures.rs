@@ -18,10 +18,15 @@ pub const CI_VARIABLE: &str = "CI";
 /// whether or not a variable names them, so that a port that builds them cannot stay out of the matrix.
 /// Rust has no such tree, and its fixtures are the binaries the suite builds beside itself.
 pub fn canonical_fixture_path(root: &Path, language: Language, role: Role) -> PathBuf {
+    fixture_tree_path(root, language).join(role.slug())
+}
+
+/// Where a port keeps the matrix fixtures of its SDK, under `root`: the sources it commits and the
+/// executables its gate builds from them.
+pub fn fixture_tree_path(root: &Path, language: Language) -> PathBuf {
     root.join("sdks")
         .join(language.slug())
         .join(FIXTURES_OF_A_PORT)
-        .join(role.slug())
 }
 
 /// The root of this repository, read from where this crate is.

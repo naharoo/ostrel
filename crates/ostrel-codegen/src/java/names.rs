@@ -3,7 +3,8 @@
 //! The rules are `protoc`'s own: the package is the file's `java_package` option or else its protobuf
 //! package; the messages are nested in the file's outer class unless `java_multiple_files` makes them
 //! top-level classes; the outer class is the camel-cased file name, which gets `OuterClass` appended when
-//! a message, enum or service of the file has that name, unless the file names it itself.
+//! a message or enum of the file has that name, nested ones included, or a service does, unless the file
+//! names the outer class itself.
 
 use heck::{ToLowerCamelCase as _, ToShoutySnakeCase as _, ToUpperCamelCase as _};
 
@@ -17,7 +18,7 @@ pub(super) fn outer_class_name(source: &SourceFile) -> String {
     let file = source.name().rsplit('/').next().unwrap_or(source.name());
     let stem = file.strip_suffix(".proto").unwrap_or(file);
     let camel = underscores_to_camel(stem);
-    if source.top_level_names().contains(&camel) {
+    if source.names_the_outer_class_cannot_take().contains(&camel) {
         format!("{camel}OuterClass")
     } else {
         camel

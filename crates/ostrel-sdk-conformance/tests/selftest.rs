@@ -140,6 +140,16 @@ async fn a_frame_nobody_read_fails_the_run_after_its_last_step() {
     );
 }
 
+/// The end is recorded before the frame it arrived with can be read, so the step that read the frame has it
+/// behind it and the run reaches its end with the half-close recorded, whatever the scheduling.
+#[tokio::test]
+async fn an_end_nobody_read_fails_the_run_after_its_last_step() {
+    assert_eq!(
+        failure_of("unread_end").await.unwrap(),
+        "after the last step: the client ended what no step read: s1 (Invoke, connection 1) half-closed"
+    );
+}
+
 #[tokio::test]
 async fn an_rpc_nobody_accepted_fails_the_run_after_its_last_step() {
     assert_eq!(
