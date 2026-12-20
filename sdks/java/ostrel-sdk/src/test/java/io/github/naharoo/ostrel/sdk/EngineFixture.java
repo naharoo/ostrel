@@ -58,11 +58,19 @@ final class EngineFixture {
    * Whether no frame, no event and no handler report can still come: the engine waits with nothing
    * to take and every handler is parked or done, while a clock only the test moves is the only
    * thing left to wake anything.
+   *
+   * <p>This holds only of a state that stood still while it was read. A handler queues its result
+   * and wakes the engine before it is accounted as ended, so each reading on its own is of a
+   * different instant: the mailbox read before a wake is idle and the handlers read after it are
+   * all ended, a state in which the engine still owes the result a frame. Nothing was posted while
+   * the readings were taken is what tells the two apart, and the engine goes idle only once it has
+   * written everything that was due.
    */
   boolean nothingMoreWillHappen() {
-    boolean idle = mailbox.isIdle();
+    long woken = mailbox.postedCount();
+    boolean settled = handlersSettled.getAsBoolean();
     betweenObservations.run();
-    return idle && handlersSettled.getAsBoolean();
+    return settled && mailbox.isIdle() && mailbox.postedCount() == woken;
   }
 
   private AccessToken currentToken() throws TokenException {
