@@ -253,7 +253,7 @@ export class WireStream {
     this.#abandoning.abort();
   }
 
-  /** The body of the response; read it to the end, since the stream does not close before. */
+  /** The body of the response. A response that has a body does not close until its body is read; one with no body closes on its own once its trailers have arrived. */
   async *chunks(): AsyncGenerator<Buffer> {
     for await (const chunk of this.#raw as AsyncIterable<Buffer>) {
       yield chunk;
