@@ -35,6 +35,12 @@ test-crate crate:
 conformance:
     cargo nextest run --workspace --all-features --locked --no-tests=warn -E 'test(/conformance/)'
 
+# The fixtures every ported SDK plays the cross-language matrix with, built where the matrix looks for them.
+# A run that asks for the matrix (CI, or OSTREL_E2E_POLYGLOT) needs this first; a port adds its line here when
+# its fixtures land, and a cell whose fixture is missing fails by naming the path.
+polyglot-fixtures:
+    sdks/python/scripts/build-fixtures.sh
+
 # End-to-end tests (needs Docker); arguments go to nextest, for example: just e2e --partition count:1/3
 e2e *args:
     cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2 {{args}}

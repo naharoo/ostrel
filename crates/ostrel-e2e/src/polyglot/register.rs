@@ -14,10 +14,6 @@ const GAPS: &[(Language, &str)] = &[
         Language::TypeScript,
         "the TypeScript SDK and its matrix fixtures are built by a work package of their own and have not landed",
     ),
-    (
-        Language::Python,
-        "the Python SDK and its matrix fixtures are built by a work package of their own and have not landed",
-    ),
 ];
 
 /// The languages that are not in the matrix yet, and why.

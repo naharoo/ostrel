@@ -82,7 +82,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-nextest
+          tool: just,cargo-nextest,protoc
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      # `CI` asks for the cross-language matrix, whose cells start the fixtures of each ported SDK: a cell
+      # whose fixture is not built fails rather than leaving the matrix short of a language.
+      - run: just polyglot-fixtures
       # The runner runs the tests outside a container, so the browser's container joins the host's network.
       - run: just e2e --partition count:${{ matrix.shard }}/3
         env:
