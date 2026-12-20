@@ -528,3 +528,25 @@ def test_a_tracestate_the_handler_changed_is_sent_as_the_object_has_it() -> None
     sent_on = trace_of(trace.set_span_in_context(changed, ctx))
     assert sent_on is not None
     assert sent_on.tracestate == "b=2,a=1"
+
+
+def test_the_baggage_api_of_python_holds_a_key_that_is_no_token_until_it_is_encoded() -> None:
+    ctx = baggage.set_baggage("bad key", "v", baggage.set_baggage("k", "v", context.Context()))
+
+    assert baggage.get_baggage("bad key", ctx) == "v"
+    sent_on = trace_of(ctx)
+    assert sent_on is not None
+    assert sent_on.baggage == "k=v"
+
+
+def test_a_baggage_of_more_than_sixty_four_members_is_sent_whole_where_rust_holds_sixty_four() -> (
+    None
+):
+    ctx = context.Context()
+    for number in range(70):
+        ctx = baggage.set_baggage(f"k{number:02}", "v", ctx)
+
+    sent_on = trace_of(ctx)
+
+    assert sent_on is not None
+    assert len(sent_on.baggage.split(",")) == 70
