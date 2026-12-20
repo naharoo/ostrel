@@ -752,3 +752,75 @@ the loss, stated rather than rounded off, and it is the same shape as the losses
 cited in these notes rests on it: the bug #8 mutation results are in `.brief/bug8-mutation.log` and
 `.brief/bug8-prop-mutant.log`, both still present. Every other file in `m9/.brief/` survived, and a
 backup is now taken **before** the 9g and 9d merges.
+
+---
+
+## Part 10 — all three ports folded the node's refusal message into prose; only Python was fixed
+
+Found at assembly while sizing the TypeScript matrix cells, and it is a **parity defect against Rust in
+two shipped SDKs**, not merely a matrix inconvenience.
+
+Rust keeps both halves as fields and renders the sentence from them
+(`crates/ostrel-sdk/src/responder/serve.rs:38`):
+
+```rust
+#[error("the node refused the session {code:?}: {message}")]
+Refused { code: RpcCode, message: String },
+```
+
+The ports built the sentence instead:
+
+| Port | What a caller can read | |
+|---|---|---|
+| Rust | `code` **and** `message` as fields | reference |
+| Python | `code` and `message` as fields | **fixed this milestone**, at 9g's request, for ADR 1043 |
+| TypeScript | `code` as a field; **the message exists only inside the prose** | `sdks/ts/packages/sdk/src/responder/serve-error.ts:45-47` |
+| Java | **neither** — `refused` passes `null, null, List.of()` | `…/sdk/ServeException.java:61-68` |
+
+Java is the worse of the two: `ServeException.refused` discards the code as well as the message, so a
+caller cannot branch on *why* a node refused its session without matching an English sentence — the
+exact thing ADR 1043 forbids a fixture from doing, and the thing the standing rule says is a defect to
+fix rather than a divergence to declare.
+
+**It was found only because Python joined the matrix.** The matrix exposes SDK-*surface* defects, not
+only interop defects, and it exposes them only in the ports that join it. That is a line for the PR in
+its own right, and it is the strongest available argument for the remaining two ports joining.
+
+## Part 11 — what enabling the TypeScript matrix cells would take (sized, not started)
+
+Asked at assembly now that 9e is merged and the TypeScript row's "has not landed" reason is stale.
+**It is writing a new fixture, not wiring one that exists.**
+
+**Needs no change at all** — the harness is already language-agnostic:
+`canonical_fixture_path` looks for `sdks/<slug>/fixtures/{caller,responder}` for every language
+(`crates/ostrel-e2e/src/polyglot/fixtures.rs:20-25`); `Language::TypeScript` already carries slug `ts`
+and sdk name `ostrel-ts` (`language.rs:24`, `:33`), which is exactly what the SDK exports
+(`sdks/ts/packages/sdk/src/runtime.ts:2`); the window cells and the register work by convention, so
+joining is deleting a row and building two executables (ADR 1042).
+
+**Exists and is reusable**: the whole TypeScript SDK, including `Serve`, `Ready`, `ready()`,
+`runUntil(AbortSignal)` and the drain timeout, all exported (`index.ts:80-82`); and the TypeScript
+golden stub for `acme.orders.v1` at `crates/ostrel-codegen/tests/golden/ts/acme/orders/v1/orders_ostrel.ts`
+— the same artefact Python's build script copies.
+
+**Does not exist**:
+
+1. `sdks/ts/fixtures/` — nothing. Python's equivalent is **477 lines over five modules**
+   (`arguments`, `caller`, `responder`, `refusal`, `script`) plus a build script that generates the
+   messages with `protoc`, copies the golden stub and writes the two executable wrappers. TypeScript
+   needs the same shape with `protoc-gen-es`.
+2. A line in `just polyglot-fixtures`, which today runs one script.
+3. **The `ServeError` change in Part 10**, red-first, with export and surface tests — without it the two
+   refusal cells would have to scrape prose, which ADR 1043 forbids.
+4. The four-or-so mutations proving the new cells can fail in the direction they name, which is what
+   made 9g's Python cells evidence rather than decoration.
+
+**Cost, honestly:** this was a whole stage of 9g's work for Python, and it needs two scarce slot kinds —
+`just ready-ts` for the SDK change, and an e2e-class matrix run with three Redis nodes, which must be
+serialised. **The deciding factor is slots and the 9d critical path, not difficulty**: the pattern is
+proven end to end by Python, and the harness needs nothing.
+
+**The same question for Java, answered in advance:** `sdks/java/fixtures` does not exist either, and
+Java needs *more* of the Part 10 change than TypeScript does. Item 3 is owed by both ports **whether or
+not their cells land**, because it is a parity defect, so that part of the cost is not chargeable to the
+matrix.
