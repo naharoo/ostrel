@@ -4,7 +4,7 @@ What is left out of a milestone on purpose, and what a later milestone or a late
 
 **A change that defers something adds a row in the same change**, the way a change that adds a term updates the glossary. A row says what is missing, why it waits, who should take it, and what waiting costs. The change that does the work deletes the row.
 
-M8 closed every row it inherited: each was built, or closed by an ADR that records the stance the repository keeps from then on (a decision is reopened by a new ADR, not by a row). A new row goes in a table under a heading that says what kind of work it is, and needs an owner before the milestone it belongs to is decomposed. Every row below is owned by M10 ([ADR 1052](adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md)), which decomposes them in [`milestones/M10.md`](milestones/M10.md); the row stays the source of truth for what is missing and what waiting costs, and the change that does the work deletes it.
+M8 closed every row it inherited: each was built, or closed by an ADR that records the stance the repository keeps from then on (a decision is reopened by a new ADR, not by a row). A new row goes in a table under a heading that says what kind of work it is, and needs an owner before the milestone it belongs to is decomposed.
 
 ## Proving a published package, not only an installed one
 

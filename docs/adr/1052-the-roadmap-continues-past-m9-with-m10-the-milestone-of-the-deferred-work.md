@@ -11,7 +11,7 @@
 
 Two of M9's acceptance clauses are in the same position for a different reason. Clause 5 (each test kit against the released image) and clause 6 (all four packages installed from their real registries, running M1's first acceptance criterion) are provable in full only after the maintainer pushes the first tag, by design: before it there is no `ghcr.io/naharoo/ostrel:<version>` and no published version to resolve. Every pull request proves them up to the registry; the rest has no milestone to be proven in.
 
-[ADR 0040](0040-delivery-workflow.md) states that `docs/milestones/` is transient and is deleted once the roadmap is delivered. A milestone after M9 keeps the directory alive past the point that clause was read to mean, which is a change of meaning worth recording rather than letting it happen silently.
+[ADR 0040](0040-delivery-workflow.md) states that `docs/milestones/` is transient and is deleted once the roadmap is delivered. A milestone after M9 keeps the directory alive past the date that clause was read to fall due, which is worth recording where the clause can be read rather than leaving a reader to reconcile the two.
 
 ## Decision
 
@@ -20,7 +20,7 @@ The roadmap continues past M9 with **M10**, decided by the maintainer on 2026-12
 - A row whose owner names a milestone is owned by **M10**, and says so in the row itself, before M10's packages are decomposed.
 - Each row stays the source of truth for what is missing and what waiting costs. [`docs/milestones/M10.md`](../milestones/M10.md) references each row and adds only decomposition, order, dependencies and acceptance; **the change that does the work deletes the row**, as before. The rows are not copied into the plan: `DEFERRED.md` lives outside `docs/milestones/` precisely because the rows outlive that directory.
 - §31 carries M10's scope and acceptance, as it does for every milestone.
-- M10 starts after M9's acceptance clauses pass, and the packages that need a real registry or the released image start only after the first tag — an ordering of the plan, not a new gate.
+- M10 starts once M9 merges, and the packages that need a real registry or the released image start only after the first tag — an ordering of the plan, not a new gate. It is **not** gated on M9's acceptance clauses, which is the rule for a milestone of §31: the clauses M9 leaves open are the ones M10 closes, so gating on them would reproduce inside this decision the vacancy it exists to remove.
 - **`docs/milestones/` is deleted when the roadmap is delivered, as [0040](0040-delivery-workflow.md) says; the roadmap now ends one milestone later.** The clause is unchanged in substance and later in date. `DEFERRED.md` keeps its own home outside the directory for the same reason it always had it.
 
 ## Consequences

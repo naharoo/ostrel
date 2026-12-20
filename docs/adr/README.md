@@ -71,7 +71,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0037](0037-stop-grace-default-unset.md) | `stop_grace` is unset by default | Accepted |
 | [0038](0038-attach-and-cancel-by-creating-client.md) | Attach and cancel by the creating client | Accepted. Amended by [0276](0276-the-party-that-made-a-call-cancels-it-from-its-own-stream-whatever-the-cancel-rule-says.md) and [0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md) |
 | [0039](0039-cancelled-broadcast-outcome.md) | Outcome of a cancelled Broadcast call | Accepted |
-| [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted. Amended by 0095 |
+| [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted. Amended by [0095](0095-a-work-package-built-in-stages-on-one-branch.md) and [1052](1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md) |
 | [0041](0041-protobuf-compilation-and-internal-records.md) | Protobuf compilation and internal records | Accepted |
 | [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Accepted |
 | [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049; mirrored enums amended by 0054; secret resolution amended by 0056; inline `jwks` of `private_key_jwt` added by [0580](0580-private-key-jwt-keys-are-an-inline-jwks-or-an-https-jwks-uri-and-exactly-one-of-them.md) |
