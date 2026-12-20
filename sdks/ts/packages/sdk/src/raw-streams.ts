@@ -80,7 +80,9 @@ const rawOf = (value: Uint8Array): BytesValue => create(BytesValueSchema, { valu
 const serialize: NonNullable<CallDeps['serialize']> = (schema, message) =>
   isMessage(message, BytesValueSchema) ? message.value : toBinary(schema, message);
 
-function specOf(call: RawStreamCall): OpSpec<BytesValue, BytesValue, RawDeclared> {
+export function specOf(
+  call: Pick<RawStreamCall, 'op' | 'requestType'>,
+): OpSpec<BytesValue, BytesValue, RawDeclared> {
   return {
     id: call.op,
     contentHash: '',
