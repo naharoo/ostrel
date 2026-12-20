@@ -1021,3 +1021,155 @@ merged branch**, not only in the tree where it was found.
 That second point is the sort of thing that would have made this run a false green: a gate that read
 a file nobody thought it read, while that file was being written. The fix was cheap only because the
 test names what it reads.
+
+---
+
+## Part 18 — the conformance suite was automated for one driver of three, and ignored what it did not know
+
+Four findings of the full-branch review, all on the same seam: the suite that is supposed to prove a
+port conforms could not fail for two of the three ports, and could not fail *at all* for a primitive
+a port had never implemented.
+
+### The matrix played Rust alone
+
+`ci.yml` pinned `lang: [rust]` and `ready-all` played only the Rust leg, so two shipped drivers were
+run by nothing automated. Both legs pass the whole suite: **125 played, 0 failed** each. Setup is
+gated by leg — `setup-node` at 22.13 and `setup-python` at 3.11, the versions each language's own
+gate pins — and the `python` arm of the recipe now builds its own virtual environment the way
+`scripts/build-fixtures.sh` does, so the driver is started by the recipe alone. Neither leg needs
+protoc.
+
+**The cost is stated rather than discovered**: every leg plays all 125 scenarios, so the job's wall
+time is the suite's time once per language, three times over. That belongs in the comment because a
+reader of the PR should not find it out from a slow run.
+
+### The TypeScript driver's own tests ran in no gate
+
+`vitest.config.ts` includes `packages/*/src/**/*.test.ts`, and `conformance/vitest.config.ts` was
+invoked by nothing — `checks/run.mjs` runs the golden checks' config alone. The tests of the driver's
+clock, which implement the very `asleep`/`began` semantics this milestone has been fixing, could not
+fail anything.
+
+**Proved by making one fail**, not by observing that the config now lists the file: the gate reaches
+`test:conformance` after `format:check`, `build`, `lint` and `coverage`, exits 1 there, and never
+reaches `check:golden` or `licenses`. A correction to the review while we were there: the suite is
+**20 tests across three files**, not 15 — 15 counts `it(` occurrences and `it.each` expands.
+
+### An unpinned protoc in the one job that compares against protoc's output
+
+`example-tests-python` installed protoc with `apt-get`, while every other job uses the
+checksum-pinned 28.3. After the gencode-against-runtime finding this is a correctness matter: the job
+runs the golden stub against what protoc produces, so the version that generated the committed code
+and the version running the test have to be the one version.
+
+### The suite ignored arguments it did not know — which is the milestone's signature failure
+
+The normative sentence in `vocabulary.md` said an argument a command does not list "is ignored". In a
+conformance suite that turns *this port does not implement the primitive* into *this port passes*:
+when the `began` scenario lands, a port without `began` would play it under the old racy rule and
+answer `ok`. **Every port was compliant and the false green was in the spec.** The maintainer ruled
+the sentence changes; 9d takes Rust, Java and the vocabulary's own text, and this branch takes
+TypeScript and Python.
+
+Both drivers now carry the arguments each command lists, read from `vocabulary.md` and
+`PROTOCOL.md`, and refuse anything else with kind `argument`, naming the argument and the command. A
+command the table does not name is left alone, so `unknown_command` still answers first. `began: n`
+settles a wait by the timers of that name that have begun in all — the same per-name total `waits`
+already reports — rather than by how many are asleep at the moment of asking; `count` and `began`
+together are refused as alternatives, and a `began` that is not a positive whole number is refused as
+one. The error shapes are 9d's, so that four ports agree.
+
+**Each table is held to its driver by a test**: Python compares it with the dispatcher's own command
+sets, TypeScript reads the `case` labels out of the dispatch switch. A table copied by hand drifts,
+and the drift is invisible until a scenario uses the command that was forgotten.
+
+**Five mutations per port, all caught by name** — including the one that matters most, `began`
+counting the timers asleep now instead of those that have begun. One of the two reds was a genuine
+find rather than a formality: an explicit `"began": null` fell through to the waiting branch and hung
+the command, because absence was read with `.get` rather than `in`.
+
+**The gap check, with its answer recorded because the question had a possible bad one**: with
+refusal in, the whole suite still plays — **125 played, 0 failed** against both refusing drivers — so
+**no scenario passes an argument the vocabulary does not list**.
+
+### The open question about the result-ack pair: both ports are racy, unlike Java
+
+9d cleared the Java SDK by reading its arming, and named the condition that would make the steps racy
+elsewhere: *re-arming on every pass of the loop rather than only on a changed moment*. **Both ports do
+exactly that.**
+
+- **TypeScript**, `sdks/ts/packages/sdk/src/responder/session.ts:494-522`: every pass makes a fresh
+  `AbortController`, arms `sleep(waits.resultRetry, retryDue)` while a retry is due, races, then
+  `timers.abort()`. One `began`, then a drop, per pass.
+- **Python**, `sdks/python/src/ostrel/responder/session.py:331` with `arm_timers:637-638` and
+  `until_something_happens:644-648`: `_timers` builds a new `sleep_until` each pass and every pending
+  timer is cancelled at the end of it; `asyncio.wait` starts each one, so `_Timer._run` counts
+  `began` before the cancel lands.
+
+So the two `asleep` steps on `sdk-session-result-retry` are racy for TypeScript and Python, and the
+reasoning that cleared Java does not transfer.
+
+**And `began: n` does not fix these two steps.** The inflated count there comes from legitimate
+re-arming, not from a leaked timer, so a per-name total grows once per loop pass in both ports; a
+zero advance does not help for the same reason. The honest fix is for the scenario to stop relying on
+the racy clause on that name. The scenarios are shared, so that is 9d's to decide; nothing here
+touched them. **This is a reading, with lines, not a measurement.**
+
+## Part 19 — a second agent wrote in this worktree, and what that does to a claim
+
+While this work was in flight, a second fixer was pointed at `ostrel-wt/m9` and began writing:
+`crates/ostrel-e2e/src/polyglot/{fixtures,mod,register_test}.rs` modified, `landed.rs`,
+`landed_test.rs` and `sdks/ts/fixtures/` new, the last written five seconds before `git status` was
+read. It was moved to a worktree of its own.
+
+Nothing of it reached this branch: every commit here names its paths, and the three commits of this
+work contain only their own files, which was checked by reading `git show --name-only` for each.
+
+**What it costs is a claim, not a commit.** The conformance and unit results above stand, because
+those legs read `sdks/ts/conformance`, `sdks/python` and the runner, none of which it touched. But
+**nothing branch-wide can be claimed from a run made while the tree moved** — which is the same rule
+the `ci.yml`-mid-edit false green taught earlier in this assembly, learned twice now in one
+milestone, once from a gate reading a file nobody thought it read and once from two agents sharing a
+tree.
+
+There is a sharper hazard here than a stale result, and it is worth writing down: **`.brief` is
+force-added on this branch**, so git's refusal to overwrite untracked files does not protect
+anything under it. A `git stash`, `checkout` or merge run at the wrong moment would have taken
+another agent's uncommitted work with no warning at all.
+
+**The rule that came out of it is not "one writer per worktree".** A second fixer kept working in
+this tree throughout, deliberately, under a file split where no path belongs to two agents: it owns
+`release.yml`, `scripts/release/**` and `xtask/tests/workflows.rs`, this branch owns `ci.yml`, the
+`justfile`, the conformance drivers and these notes. That costs nothing, because a commit names its
+paths. What had to move was the agent writing *this* branch's files — and the move was not free
+either: `cargo-run.sh` keys its build volume to the worktree name, so a new worktree rebuilds from
+cold against two shared slots.
+
+So the rule is: **agents may share a tree, but not a file; and no agent runs a destructive git
+operation in a tree it shares.** `stash`, `checkout`, `restore`, `reset`, `clean` and `merge` are
+the maintainer's, with the tree quiesced.
+
+### Twice in one assembly, a snapshot was believed after it had aged
+
+The two instances above are the same mistake at different scales, and neither was bad luck:
+
+1. a gate read `ci.yml` from disk *while it was being edited* (`xtask/tests/workflows.rs:892` reads
+   every workflow at test time), so that test's result was worthless and had to be re-run against the
+   committed file;
+2. a porcelain quoted a few minutes earlier was offered as evidence that the tree was quiet, and
+   three commits had landed by the time it was read — checked rather than believed, and a file was
+   found changing hash three times in twenty-four seconds.
+
+A reader who sees one of these reads an accident. Both of them together are the finding: **a snapshot
+of a shared tree is evidence only of the moment it was taken**, and every claim built on one has to
+name the tip it was made at. That is why every result in these notes carries its commit — the
+conformance and mutation results are `a5ca9fbda`'s, not the branch's.
+
+### Read on a file this branch does not own, and reported rather than touched
+
+`xtask/tests/workflows.rs` gains a test listing the triggers a workflow may run on: push,
+pull request, **merge group** and run by hand. It passes, because it only rejects triggers outside
+that set — but `merge_group` is on **neither `ci.yml` nor `release.yml`**, which this assembly
+established separately. The test therefore describes a configuration the repository does not have,
+and anyone who later tightens it from "nothing else" into "these four" turns a green gate red. Routed
+to the agent that owns the file; nothing here touched it.

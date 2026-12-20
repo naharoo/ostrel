@@ -1,4 +1,4 @@
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
 PASS a_broadcast_attach_lists_the_broadcast_capability_and_collects_every_branch
 PASS a_broadcast_lists_the_broadcast_capability_and_yields_each_branch_as_it_ends
 PASS a_broadcast_whose_final_was_too_large_ends_responder_failed_payload_too_large_with_every_branch
