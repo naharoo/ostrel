@@ -61,6 +61,10 @@ final class Calls {
     this.gateway = gateway;
   }
 
+  Calls(Gateway gateway, Propagation propagation) {
+    this.gateway = gateway;
+  }
+
   Gateway gateway() {
     return gateway;
   }
