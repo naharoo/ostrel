@@ -441,6 +441,21 @@ describe('a session whose head, frames and failing status came in one write', ()
     });
   });
 
+  it('is opened, and ended by the status at its first read, where the head and a failing status came in one write with no message', async () => {
+    const { stream, pending, relay } = await relayedOpening();
+    await bounded('the hello', stream.requestRead);
+    relay?.arm();
+    stream.open();
+    stream.finish(14, 'draining');
+    const session = await bounded('the session', pending);
+    expect(session).toBeInstanceOf(SessionStream);
+    expect(((await settled(session.next())) as SessionEnd).broken).toEqual({
+      kind: 'rpc',
+      code: 'UNAVAILABLE',
+      message: 'draining',
+    });
+  });
+
   it('is told apart from a status that came alone, which ends the session with no frame before it', async () => {
     const { stream, pending, relay } = await relayedOpening();
     stream.open();
