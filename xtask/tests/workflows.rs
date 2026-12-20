@@ -56,6 +56,13 @@ const SECRETS_OF_A_RELEASE: [&str; 4] = [
     "MAVEN_SIGNING_PASSWORD",
 ];
 
+/// What a workflow of this repository **may** run on, and not what it must: a workflow using any subset of
+/// these passes, and no workflow here has `merge_group` today. A trigger decides what a run holds before any
+/// job's condition is read — `pull_request_target` runs the base branch's workflow, with the repository's
+/// secrets, for a pull request anyone may open, and `workflow_run` and `workflow_call` run with them too — so
+/// one nobody considered is reported rather than trusted.
+const TRIGGERS: [&str; 4] = ["push", "pull_request", "merge_group", "workflow_dispatch"];
+
 /// What a release checks and uploads before it publishes anything: the image needs both.
 const BEFORE_ANYTHING_PUBLISHES: [&str; 2] = ["preflight", "maven-validate"];
 
@@ -172,6 +179,19 @@ fn violations_of_any_workflow_that_may_mint(
 ) -> Result<Vec<String>, Box<dyn Error>> {
     let (workflow, jobs) = jobs_of(yaml)?;
     let mut found = Vec::new();
+    for trigger in workflow
+        .get("on")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(trigger, _)| trigger)
+    {
+        if !TRIGGERS.contains(&trigger.as_str()) {
+            found.push(format!(
+                "the workflow runs on `{trigger}`, and a workflow of this repository runs on a push, a pull request, a merge group or a run by hand"
+            ));
+        }
+    }
     if workflow.get("permissions").is_none() {
         found.push(
             "the workflow sets no top-level `permissions`, so its jobs get the repository's default token permissions"
@@ -231,20 +251,80 @@ fn needs_of(jobs: &Jobs, name: &str) -> String {
         .map_or_else(String::new, ToString::to_string)
 }
 
-/// The names after `secrets.` in the text, in capitals, in order, the token of the workflow aside.
-fn secrets_named(text: &str) -> Vec<String> {
+/// What a reference to the `secrets` context takes: one secret by name, or the whole context, which is every
+/// secret of the repository and not only the four a release holds.
+#[derive(Debug, PartialEq, Eq)]
+enum Reference {
+    Named(String),
+    Whole,
+}
+
+/// What the name of a secret is made of, after `secrets.` or inside `secrets[…]`.
+fn secret_named(rest: &str) -> Reference {
+    let dotted: String = rest
+        .strip_prefix('.')
+        .unwrap_or_default()
+        .chars()
+        .take_while(|character| is_identifier_character(*character))
+        .collect();
+    if !dotted.is_empty() {
+        return Reference::Named(dotted.to_ascii_uppercase());
+    }
+    let bracketed = rest
+        .strip_prefix('[')
+        .map(str::trim_start)
+        .and_then(|inside| {
+            let (quote, inside) = inside.split_at_checked(1)?;
+            if quote != "'" && quote != "\"" {
+                return None;
+            }
+            inside.split_once(quote).map(|(name, _)| name)
+        })
+        .filter(|name| !name.is_empty() && name.chars().all(is_identifier_character));
+    bracketed.map_or(Reference::Whole, |name| {
+        Reference::Named(name.to_ascii_uppercase())
+    })
+}
+
+/// Every reference to the `secrets` context in one string, in order, the token of the workflow aside. A
+/// reference is not only `secrets.NAME`: `secrets['NAME']` names one too, and `toJSON(secrets)` takes them all.
+fn references_in(text: &str) -> Vec<Reference> {
     let lowered = text.to_ascii_lowercase();
     lowered
-        .split("secrets.")
-        .skip(1)
-        .map(|rest| {
-            rest.chars()
-                .take_while(|character| is_identifier_character(*character))
-                .collect::<String>()
-                .to_ascii_uppercase()
+        .match_indices("secrets")
+        .filter_map(|(start, word)| {
+            let before = lowered
+                .get(..start)
+                .and_then(|head| head.chars().next_back());
+            if before.is_some_and(is_identifier_character) {
+                return None;
+            }
+            let rest = lowered.get(start + word.len()..).unwrap_or_default();
+            if rest.chars().next().is_some_and(is_identifier_character) {
+                return None;
+            }
+            Some(secret_named(rest))
         })
-        .filter(|name| name != "GITHUB_TOKEN")
+        .filter(|reference| reference != &Reference::Named("GITHUB_TOKEN".to_owned()))
         .collect()
+}
+
+/// Every reference to the `secrets` context the workflow makes, read from the workflow as data and not as text,
+/// so that a comment saying the word is not one.
+fn secrets_named(value: &Value) -> Vec<Reference> {
+    match value {
+        Value::String(text) => references_in(text),
+        Value::Array(items) => items.iter().flat_map(secrets_named).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .flat_map(|(key, field)| {
+                let mut found = references_in(key);
+                found.extend(secrets_named(field));
+                found
+            })
+            .collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => Vec::new(),
+    }
 }
 
 /// Every way the release workflow lets something write to a registry, take a secret or mint a token on a run that
@@ -256,11 +336,16 @@ fn violations(yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
         found.push("the workflow does not start with `permissions: {}`".to_owned());
     }
     found.extend(violations_of_any_workflow_that_may_mint(yaml, &MINTING)?);
-    for name in secrets_named(yaml) {
-        if !SECRETS_OF_A_RELEASE.contains(&name.as_str()) {
-            found.push(format!(
+    for reference in secrets_named(&workflow) {
+        match reference {
+            Reference::Named(name) if SECRETS_OF_A_RELEASE.contains(&name.as_str()) => {}
+            Reference::Named(name) => found.push(format!(
                 "the workflow names the secret {name}, and a release holds only those of Maven Central"
-            ));
+            )),
+            Reference::Whole => found.push(
+                "the workflow reads the `secrets` context as a whole, which is every secret of the repository and not only the four of a release"
+                    .to_owned(),
+            ),
         }
     }
     for (before, after) in PUBLISHING_ORDER.iter().zip(PUBLISHING_ORDER.iter().skip(1)) {
@@ -727,6 +812,8 @@ fn a_release_without_one_of_its_jobs_is_reported() -> Result<(), Box<dyn Error>>
 
 const UNGATED_JOB_HOLDS_A_PRIVILEGE: &str = "package-crates: holds an environment, a write permission or a secret and is not gated on the push of a tag";
 
+const THE_WHOLE_CONTEXT: &str = "the workflow reads the `secrets` context as a whole, which is every secret of the repository and not only the four of a release";
+
 fn in_the_dry_run_job(extra: &str) -> String {
     GOOD.replace(
         "      - run: scripts/release/build-crates.sh dir",
@@ -820,8 +907,6 @@ fn a_secret_named_in_a_way_other_than_a_dotted_name_is_reported() -> Result<(), 
     for reference in [
         "${{ secrets['MAVEN_SIGNING_KEY'] }}",
         "${{ secrets[ 'MAVEN_SIGNING_KEY' ] }}",
-        "${{ toJSON(secrets) }}",
-        "${{ format('{0}', secrets) }}",
         "${{ secrets.MAVEN_SIGNING_KEY }}",
     ] {
         let yaml = in_the_dry_run_job(&format!("        env: {{ T: \"{reference}\" }}"));
@@ -829,6 +914,15 @@ fn a_secret_named_in_a_way_other_than_a_dotted_name_is_reported() -> Result<(), 
         assert_eq!(
             violations(&yaml)?,
             [UNGATED_JOB_HOLDS_A_PRIVILEGE],
+            "{reference}"
+        );
+    }
+    for reference in ["${{ toJSON(secrets) }}", "${{ format('{0}', secrets) }}"] {
+        let yaml = in_the_dry_run_job(&format!("        env: {{ T: \"{reference}\" }}"));
+
+        assert_eq!(
+            violations(&yaml)?,
+            [UNGATED_JOB_HOLDS_A_PRIVILEGE, THE_WHOLE_CONTEXT],
             "{reference}"
         );
     }
@@ -870,6 +964,7 @@ fn a_job_that_calls_a_workflow_is_reported_with_or_without_inherited_secrets()
         [
             "package-crates: calls a workflow the test cannot read",
             UNGATED_JOB_HOLDS_A_PRIVILEGE,
+            THE_WHOLE_CONTEXT,
         ]
     );
     Ok(())
@@ -888,13 +983,75 @@ fn a_build_push_action_is_a_write() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// A trigger decides what a workflow runs with, before any job's condition is read: `pull_request_target` runs a
+/// pull request's own base-branch workflow with the repository's secrets available, and `workflow_run` runs after
+/// another workflow with the same. Neither is a gate anything here can see, so neither may appear.
+#[test]
+fn a_trigger_outside_the_allowed_set_is_reported() -> Result<(), Box<dyn Error>> {
+    for trigger in [
+        "pull_request_target",
+        "workflow_run",
+        "workflow_call",
+        "repository_dispatch",
+        "issue_comment",
+    ] {
+        let yaml = format!(
+            "on:\n  push: {{ branches: [master] }}\n  {trigger}:\npermissions: {{}}\njobs:\n  a:\n    permissions: {{ contents: read }}\n    steps:\n      - run: true\n"
+        );
+
+        assert_eq!(
+            violations_of_any_workflow(&yaml)?,
+            [format!(
+                "the workflow runs on `{trigger}`, and a workflow of this repository runs on a push, a pull request, a merge group or a run by hand"
+            )],
+            "{trigger}"
+        );
+    }
+    Ok(())
+}
+
+/// `TRIGGERS` is what a workflow **may** run on, never what it must: no workflow of this repository has
+/// `merge_group` today, and this rule does not ask for one. A workflow using any subset of the four passes.
+#[test]
+fn any_subset_of_the_allowed_triggers_passes_and_none_is_required() -> Result<(), Box<dyn Error>> {
+    let all = "on:\n  push: { branches: [master] }\n  pull_request:\n  merge_group:\n  workflow_dispatch:\npermissions: {}\njobs:\n  a:\n    permissions: { contents: read }\n    steps:\n      - run: true\n";
+    assert_eq!(violations_of_any_workflow(all)?, Vec::<String>::new());
+
+    let what_the_repository_has = all
+        .replace("  merge_group:\n", "")
+        .replace("  workflow_dispatch:\n", "");
+    assert_eq!(
+        violations_of_any_workflow(&what_the_repository_has)?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// GitHub runs a workflow whatever of the two extensions it carries, so both are read; anything else in the
+/// directory is not a workflow.
+#[test]
+fn a_workflow_of_either_extension_is_read() {
+    for name in ["ci.yml", "release.yaml"] {
+        assert!(is_a_workflow(std::path::Path::new(name)), "{name}");
+    }
+    for name in ["README.md", "dependabot.yaml.bak", "actionlint"] {
+        assert!(!is_a_workflow(std::path::Path::new(name)), "{name}");
+    }
+}
+
+/// What GitHub runs as a workflow: a file of the workflow directory carrying either extension.
+fn is_a_workflow(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "yml" || extension == "yaml")
+}
+
 #[test]
 fn every_workflow_of_the_repository_keeps_the_rules() -> Result<(), Box<dyn Error>> {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows");
     let mut checked = Vec::new();
     for entry in std::fs::read_dir(directory)? {
         let path = entry?.path();
-        if path.extension().is_some_and(|extension| extension == "yml") {
+        if is_a_workflow(&path) {
             let name = path
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
@@ -1000,14 +1157,21 @@ fn the_secrets_context_is_matched_whatever_the_case() -> Result<(), Box<dyn Erro
     for reference in [
         "${{ SECRETS.MAVEN_SIGNING_KEY }}",
         "${{ Secrets['MAVEN_SIGNING_KEY'] }}",
-        "${{ toJSON(Secrets) }}",
-        "${{ toJSON(SECRETS) }}",
     ] {
         let yaml = in_the_dry_run_job(&format!("        env: {{ T: \"{reference}\" }}"));
 
         assert_eq!(
             violations(&yaml)?,
             [UNGATED_JOB_HOLDS_A_PRIVILEGE],
+            "{reference}"
+        );
+    }
+    for reference in ["${{ toJSON(Secrets) }}", "${{ toJSON(SECRETS) }}"] {
+        let yaml = in_the_dry_run_job(&format!("        env: {{ T: \"{reference}\" }}"));
+
+        assert_eq!(
+            violations(&yaml)?,
+            [UNGATED_JOB_HOLDS_A_PRIVILEGE, THE_WHOLE_CONTEXT],
             "{reference}"
         );
     }
@@ -1028,6 +1192,65 @@ fn a_secret_of_a_registry_with_trusted_publishing_is_reported_whatever_the_case(
             "the workflow names the secret NPM_TOKEN, and a release holds only those of Maven Central"
         ]
     );
+    Ok(())
+}
+
+/// A gated job may hold a secret, so the allow-list is the only thing that keeps a stored token of a registry
+/// with trusted publishing out of the release — and a repository secret is visible to every job, not only to the
+/// four of the `release` environment. A reference written in any way but `secrets.NAME` must therefore be read
+/// too.
+#[test]
+fn a_stored_token_of_a_gated_job_is_reported_however_it_is_written() -> Result<(), Box<dyn Error>> {
+    for reference in [
+        "${{ secrets['NPM_TOKEN'] }}",
+        "${{ secrets[\"NPM_TOKEN\"] }}",
+        "${{ secrets[ 'NPM_TOKEN' ] }}",
+        "${{ SECRETS['NPM_TOKEN'] }}",
+        "${{ secrets.NPM_TOKEN }}",
+    ] {
+        let yaml = GOOD.replace(
+            "      - run: scripts/release/publish-npm.sh publish dir",
+            &format!(
+                "      - run: scripts/release/publish-npm.sh publish dir\n        env:\n          T: {reference}"
+            ),
+        );
+
+        assert_eq!(
+            violations(&yaml)?,
+            [
+                "the workflow names the secret NPM_TOKEN, and a release holds only those of Maven Central"
+            ],
+            "{reference}"
+        );
+    }
+    Ok(())
+}
+
+/// Reading the context as a whole hands the job every secret of the repository at once, which no allow-list of
+/// names can see.
+#[test]
+fn reading_the_whole_secrets_context_is_reported() -> Result<(), Box<dyn Error>> {
+    for reference in [
+        "${{ toJSON(secrets) }}",
+        "${{ toJSON(SECRETS) }}",
+        "${{ format('{0}', secrets) }}",
+        "${{ secrets[matrix.name] }}",
+    ] {
+        let yaml = GOOD.replace(
+            "      - run: scripts/release/publish-npm.sh publish dir",
+            &format!(
+                "      - run: scripts/release/publish-npm.sh publish dir\n        env: {{ T: \"{reference}\" }}"
+            ),
+        );
+
+        assert_eq!(
+            violations(&yaml)?,
+            [
+                "the workflow reads the `secrets` context as a whole, which is every secret of the repository and not only the four of a release"
+            ],
+            "{reference}"
+        );
+    }
     Ok(())
 }
 
@@ -1061,6 +1284,90 @@ fn a_workflow_without_top_level_permissions_is_reported() -> Result<(), Box<dyn 
                 .to_owned()
         )
     );
+    Ok(())
+}
+
+/// Every action a release uses, named as the workflow names it. A tag moves: the jobs that build what gets
+/// published read no secret and hold no environment, so nothing above would report a change to them, and a moved
+/// tag alters the bytes the tag publishes.
+fn unpinned_actions(yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let (_, jobs) = jobs_of(yaml)?;
+    let mut found = Vec::new();
+    for (name, job) in &jobs {
+        for step in steps(job) {
+            let Some(uses) = step.get("uses").and_then(Value::as_str) else {
+                continue;
+            };
+            let pinned = uses.split_once('@').is_some_and(|(_, reference)| {
+                reference.len() == 40 && reference.chars().all(|c| c.is_ascii_hexdigit())
+            });
+            if !pinned {
+                found.push(format!("{name}: uses {uses}, which is not a commit"));
+            }
+        }
+    }
+    Ok(found)
+}
+
+#[test]
+fn every_action_of_the_release_workflow_is_pinned_to_a_commit() -> Result<(), Box<dyn Error>> {
+    assert_eq!(unpinned_actions(RELEASE)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn an_action_taken_by_a_tag_is_reported() -> Result<(), Box<dyn Error>> {
+    let yaml = "jobs:\n  binaries:\n    steps:\n      - uses: actions/checkout@v7\n      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567\n";
+
+    assert_eq!(
+        unpinned_actions(yaml)?,
+        ["binaries: uses actions/checkout@v7, which is not a commit"]
+    );
+    Ok(())
+}
+
+/// Whether a step restores a cache: an action whose name says so, or a setup action asked for one. A cache is
+/// written by a run of the default branch and read by a later one, so its content is an input to a build that
+/// no job's condition covers.
+fn reads_a_cache(step: &Value) -> bool {
+    let uses = step.get("uses").and_then(Value::as_str).unwrap_or_default();
+    let asked = step
+        .get("with")
+        .and_then(|with| with.get("cache"))
+        .is_some_and(|cache| cache != false);
+    uses.contains("actions/cache@") || uses.contains("rust-cache@") || asked
+}
+
+/// No job that holds the environment, a secret or a token reads a cache: what those jobs publish is the files
+/// the package jobs built and uploaded, and nothing a cache could alter.
+#[test]
+fn no_job_of_the_release_environment_reads_a_cache() -> Result<(), Box<dyn Error>> {
+    let (_, jobs) = jobs_of(RELEASE)?;
+    for name in IN_THE_ENVIRONMENT {
+        let job = jobs.get(name).ok_or("no such job")?;
+        assert!(!steps(job).any(reads_a_cache), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cache_in_a_job_of_the_release_environment_would_be_reported() -> Result<(), Box<dyn Error>> {
+    for step in [
+        "uses: Swatinem/rust-cache@0123456789abcdef0123456789abcdef01234567",
+        "uses: actions/cache@0123456789abcdef0123456789abcdef01234567",
+    ] {
+        let yaml: Value = serde_saphyr::from_str(&format!("steps:\n  - {step}\n"))?;
+        assert!(steps(&yaml).any(reads_a_cache), "{step}");
+    }
+    let asked: Value = serde_saphyr::from_str(
+        "steps:\n  - uses: actions/setup-java@0123456789abcdef0123456789abcdef01234567\n    with: { cache: gradle }\n",
+    )?;
+    assert!(steps(&asked).any(reads_a_cache));
+
+    let none: Value = serde_saphyr::from_str(
+        "steps:\n  - uses: actions/setup-node@0123456789abcdef0123456789abcdef01234567\n    with: { node-version: 22 }\n",
+    )?;
+    assert!(!steps(&none).any(reads_a_cache));
     Ok(())
 }
 
@@ -1124,8 +1431,7 @@ fn pypi_is_sent_only_the_files_the_decision_staged() -> Result<(), Box<dyn Error
                 .and_then(Value::as_str)
                 .is_some_and(|uses| uses.contains("gh-action-pypi-publish"))
         })
-        .filter_map(|step| step.get("with")?.get("packages-dir")?.as_str())
-        .next()
+        .find_map(|step| step.get("with")?.get("packages-dir")?.as_str())
         .ok_or("the pypi job uploads no directory")?;
 
     assert!(
