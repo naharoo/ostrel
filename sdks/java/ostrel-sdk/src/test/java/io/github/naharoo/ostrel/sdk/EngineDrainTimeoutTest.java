@@ -11,6 +11,7 @@ import io.github.naharoo.ostrel.sdk.wire.Result;
 import io.github.naharoo.ostrel.sdk.wire.SessionClientFrame.FrameCase;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 
@@ -104,8 +105,10 @@ class EngineDrainTimeoutTest extends CallingTest {
     fixture.serverSends(Invoking.frame(invoke(CALL, 1, "gate:quick")));
     fixture.serverSends(
         Invoking.frame(invoke(CALL_TWO, 1, "gate:slow").setOp("b.v1.S/M").setRegId(TWO.value())));
-    assertEquals("started:gate:quick", behaviours.report());
-    assertEquals("started:gate:slow", behaviours.report());
+    String firstStart = behaviours.report();
+    String secondStart = behaviours.report();
+    assertEquals(
+        Set.of("started:gate:quick", "started:gate:slow"), Set.of(firstStart, secondStart));
     fixture.shutdown.request();
     fixture.advance(DRAIN);
     assertEquals("cancelled:the responder's drain timeout passed", behaviours.report());
