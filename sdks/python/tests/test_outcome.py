@@ -21,10 +21,11 @@ from ostrel.outcome import (
     ServerFrameKind,
     StreamBreak,
     Violation,
+    _Break,
     completion_of_final,
 )
 from ostrel.token import AssertionEmptyError
-from support.outcomes import why
+from support.outcomes import break_of, why
 
 
 def final(
@@ -200,6 +201,7 @@ def test_a_call_every_sending_of_which_was_never_written_was_not_executed() -> N
     )
     assert (failed.code, failed.executed) == (OutcomeCode.UNAVAILABLE, Executed.NO)
     assert failed.reject_reason is RejectReason.UNSPECIFIED
+    assert break_of(failed) == StreamBreak.never_written("nobody home")
     assert "no sending of the call reached a node: nobody home" in why(failed)
 
 
@@ -209,6 +211,8 @@ def test_a_never_written_failure_loses_its_proof_as_an_unknown_unavailable_break
     )
     unproven = proven.without_proof_of_nothing_written()
     assert (unproven.code, unproven.executed) == (OutcomeCode.UNAVAILABLE, Executed.UNKNOWN)
+    assert break_of(unproven).kind is _Break.RPC
+    assert break_of(unproven).code is RpcCode.UNAVAILABLE
     assert "stream Unavailable: nobody home" in why(unproven)
 
 

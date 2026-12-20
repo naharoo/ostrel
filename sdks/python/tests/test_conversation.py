@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+import h2.errors
 import pytest
 
 from ostrel import waits
@@ -324,6 +325,21 @@ async def test_a_caller_that_detaches_says_so_and_waits_for_the_stream_to_close(
         assert not detaching.done()
         node.seen.finish(0)
         await bounded("the detach", detaching)
+
+
+@async_test
+async def test_a_detached_stream_the_gateway_did_not_close_is_reset_when_the_grace_is_over() -> (
+    None
+):
+    async with ScriptedPeer.listen() as peer:
+        node = await opened(peer)
+        detaching = asyncio.ensure_future(node.conversation.detach())
+        await node.seen.message()
+        await node.clock.until_asleep(waits.DETACH_GRACE)
+        node.clock.advance(5.0)
+        await bounded("the detach", detaching)
+        reset = await bounded("the reset", node.seen.reset_by_client())
+        assert reset is h2.errors.ErrorCodes.CANCEL
 
 
 @async_test

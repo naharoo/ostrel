@@ -53,6 +53,7 @@ class Following(enum.Enum):
 
     RESULT = metadata.CAPABILITIES
     BRANCHES = metadata.BROADCAST_CAPABILITIES
+    STREAMS = metadata.STREAM_CAPABILITIES
 
 
 class RpcFailed(Exception):  # noqa: N818
@@ -105,10 +106,12 @@ class _Attempt(Exception):  # noqa: N818
     token_error: TokenError | None = None
     error: RpcError | None = None
 
-    def failed_sending(self) -> RpcFailed:
+    def failed_sending(self, *, proves: bool) -> RpcFailed:
         """The failure of the last sending of an `Invoke`, every earlier one of which was proven
-        never written: when this one was too, no node can have run the call."""
-        if self.error is not None and self.error.never_written:
+        never written when `proves`: when this one was too, no node can have run the call. A
+        status a node or a proxy in front of it wrote, which renewing the token answers, was read
+        by something and proves nothing for the sendings after it."""
+        if proves and self.error is not None and self.error.never_written:
             return RpcFailed(unwritten=self.error.message)
         return self.failed()
 
@@ -176,14 +179,22 @@ class Gateway:
             return await self._invoke(header, following, renewed, fresh=False)
         except _Attempt as first:
             if first.error is None or not first.error.never_written:
-                raise first.failed_sending() from None
+                raise first.failed() from None
             remaining = _with_time_left(header, self.time.now() - started)
             if remaining is None:
-                raise first.failed_sending() from None
+                raise first.failed_sending(proves=not renewed.done) from None
             try:
                 return await self._invoke(remaining, following, renewed, fresh=True)
             except _Attempt as second:
-                raise second.failed_sending() from None
+                raise second.failed_sending(proves=not renewed.done) from None
+
+    async def invoke_streaming(self, header: pb.CallHeader) -> Conversation:
+        """Opens the Invoke of a streaming call, which is sent once and never again: the token is
+        renewed once if the gateway refuses it, and no other failure is tried past."""
+        try:
+            return await self._invoke(header, Following.STREAMS, _Renewed(), fresh=False)
+        except _Attempt as failure:
+            raise failure.failed() from None
 
     async def attach(
         self, header: pb.AttachHeader, following: Following, *, bound: float | None = None

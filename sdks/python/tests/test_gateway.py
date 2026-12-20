@@ -227,6 +227,46 @@ async def test_a_call_that_is_proven_unwritten_twice_is_sent_no_third_time() -> 
 
 
 @async_test
+async def test_a_sending_a_status_answered_makes_a_later_unwritten_sending_prove_nothing() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        invoking = asyncio.ensure_future(wired.gateway.invoke(HEADER, Following.RESULT))
+        node = await wired.node()
+        (await node.invoke()).end(RpcCode.UNAUTHENTICATED.value, "expired")
+        (await node.invoke()).stream.reset(h2.errors.ErrorCodes.REFUSED_STREAM)
+        wired.fail_dials.append(ConnectionRefusedError("nobody home"))
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the failure", invoking)
+        assert raised.value.unwritten is None
+        assert raised.value.refusal is not None
+        assert raised.value.refusal[0] is RpcCode.UNAVAILABLE
+        assert wired.dials == 2
+
+
+@async_test
+async def test_a_renewed_token_then_an_unwritten_sending_with_no_time_left_proves_nothing() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        header = pb.CallHeader()
+        header.CopyFrom(HEADER)
+        header.timeout.seconds = 3
+        invoking = asyncio.ensure_future(wired.gateway.invoke(header, Following.RESULT))
+        node = await wired.node()
+        (await node.invoke()).end(RpcCode.UNAUTHENTICATED.value, "expired")
+        wired.hold_dial = asyncio.Event()
+        wired.fail_dials.append(ConnectionRefusedError("nobody home"))
+        second = await node.invoke()
+        second.stream.reset(h2.errors.ErrorCodes.REFUSED_STREAM)
+        await bounded("the dial", wired.started.wait())
+        wired.clock.advance(3.0)
+        wired.hold_dial.set()
+        with pytest.raises(RpcFailed) as raised:
+            await bounded("the failure", invoking)
+        assert raised.value.unwritten is None
+        assert raised.value.refusal is not None
+
+
+@async_test
 async def test_a_call_proven_unwritten_ends_before_accepted_as_never_written() -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)

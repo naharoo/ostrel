@@ -45,10 +45,15 @@ class _Signal:
             if not waiter.done():
                 waiter.set_result(None)
 
-    async def wait(self) -> None:
+    def waiter(self) -> asyncio.Future[None]:
+        """A future the next `notify` resolves, registered now: a wait that is registered inside a
+        task the caller starts later can miss a notify that lands in between."""
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._waiters.append(waiter)
-        await waiter
+        return waiter
+
+    async def wait(self) -> None:
+        await self.waiter()
 
 
 class PeerStream:
@@ -84,12 +89,16 @@ class PeerStream:
             if self._ended:
                 message = "the client ended its side of the stream before another message"
                 raise AssertionError(message)
-            await bounded("a message of the client", self._signal.wait())
+            await bounded("a message of the client", self._signal.waiter())
+
+    def unread(self) -> int:
+        """How many bytes the client wrote that no test read."""
+        return len(self._buffer)
 
     async def reset_by_client(self) -> h2.errors.ErrorCodes:
         """The code the client reset the stream with, waiting for the reset."""
         while self._reset_by_client is None:
-            await bounded("the client to reset the stream", self._signal.wait())
+            await bounded("the client to reset the stream", self._signal.waiter())
         return self._reset_by_client
 
     def _reset_received(self, code: h2.errors.ErrorCodes) -> None:
@@ -99,7 +108,7 @@ class PeerStream:
     async def half_closed(self) -> None:
         """Returns once the client ended its side of the stream."""
         while not self._ended:
-            await bounded("the client to end its side", self._signal.wait())
+            await bounded("the client to end its side", self._signal.waiter())
 
     def respond(self) -> None:
         """Sends the response headers, once."""
@@ -133,6 +142,21 @@ class PeerStream:
             fields = [(":status", "200"), ("content-type", "application/grpc"), *fields]
             self._responded = True
         self._connection._h2.send_headers(self._id, fields, end_stream=True)
+        self._connection._flush()
+
+    def answer_in_one_write(self, payload: bytes, status: int, message: str = "") -> None:
+        """Sends the headers, one message and the trailers in a single write, so that a client
+        reads all three at once."""
+        self._responded = True
+        h2_connection = self._connection._h2
+        h2_connection.send_headers(
+            self._id, [(":status", "200"), ("content-type", "application/grpc")]
+        )
+        h2_connection.send_data(self._id, framed(payload))
+        fields = [("grpc-status", str(status))]
+        if message:
+            fields.append(("grpc-message", message))
+        h2_connection.send_headers(self._id, fields, end_stream=True)
         self._connection._flush()
 
     def end_without_status(self) -> None:

@@ -44,6 +44,23 @@ async def test_an_opened_call_has_written_its_first_message_and_got_its_headers(
 
 
 @async_test
+async def test_a_message_that_came_with_the_status_that_ended_the_call_is_read_first() -> None:
+    async with ScriptedPeer.listen() as peer:
+        connection, node = await connected(peer)
+        task = asyncio.ensure_future(open_call(connection, PATH, pb.GetCallRequest(), METADATA))
+        seen = await node.request()
+        await seen.message()
+        seen.answer_in_one_write(pb.CallStatus(call_id="c").SerializeToString(), 14, "gone")
+        stream = await bounded("the opened call", task)
+        first = await read_frame(stream, pb.CallStatus)
+        assert first is not None
+        assert first.call_id == "c"
+        assert await read_frame(stream, pb.CallStatus) is None
+        assert stream.status is not None
+        assert stream.status.code == RpcCode.UNAVAILABLE.value
+
+
+@async_test
 async def test_a_call_a_gateway_ends_with_a_status_before_anything_else_is_that_status() -> None:
     async with ScriptedPeer.listen() as peer:
         connection, node = await connected(peer)

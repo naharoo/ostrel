@@ -183,7 +183,7 @@ def test_a_call_that_delivers_at_least_once_by_a_key_in_its_request_may_be_sent_
     assert prepare(keyed_by_request(), REQUEST, {}, WALL).is_keyed is True
 
 
-def test_a_key_in_the_request_of_an_op_that_may_run_twice_does_not_make_it_sent_again() -> None:
+def test_a_key_in_the_request_of_an_op_that_runs_at_most_once_does_not_make_it_sent_again() -> None:
     op = op_of(keying="request", key_field=KeyField(path="payload", is_empty=lambda _r: False))
     assert prepare(op, REQUEST, {}, WALL).is_keyed is False
 
@@ -265,6 +265,28 @@ def test_a_cancel_reason_is_any_text_of_up_to_two_hundred_and_fifty_six_characte
         CancelReasonError, match="a cancel reason has 257 characters, more than 256"
     ):
         cancel_reason("é" * 257)
+
+
+def test_a_key_the_caller_names_on_a_marked_op_is_kept_and_makes_the_call_sent_again() -> None:
+    op = op_of(at_least_once=True, keying="generated")
+    call = prepare(op, REQUEST, {"idempotency_key": "k-7"}, WALL)
+    assert (call.header().idempotency_key, call.is_keyed) == ("k-7", True)
+
+
+def test_a_key_in_the_request_of_a_marked_op_makes_the_call_sent_again_with_no_header_key() -> None:
+    op = op_of(
+        at_least_once=True,
+        keying="request",
+        key_field=KeyField(path="payload", is_empty=lambda _r: False),
+    )
+    call = prepare(op, REQUEST, {}, WALL)
+    assert (call.header().idempotency_key, call.is_keyed) == ("", True)
+
+
+def test_a_key_the_caller_names_on_an_unmarked_op_is_sent_and_never_makes_it_sent_again() -> None:
+    op = op_of(keying="header")
+    call = prepare(op, REQUEST, {"idempotency_key": "k-1"}, WALL)
+    assert (call.header().idempotency_key, call.is_keyed) == ("k-1", False)
 
 
 def test_an_op_that_may_run_twice_with_no_key_to_send_is_not_sent_again() -> None:

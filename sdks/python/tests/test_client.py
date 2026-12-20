@@ -11,11 +11,11 @@ from ostrel.call import CancelReasonError
 from ostrel.conversation import Progress
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.gateway_rpcs import RpcFailed
-from ostrel.outcome import CallFailed, CallState, Executed, OutcomeCode, RpcCode
+from ostrel.outcome import CallFailed, CallState, Executed, OutcomeCode, RpcCode, Violation
 from support import gateway as g
 from support.aio import async_test, bounded
 from support.ops import OP, OutOfStockError, item_bytes, keyed_op, op_of
-from support.outcomes import why
+from support.outcomes import violation_of
 from support.peer import ScriptedPeer
 from support.wired import Wired
 
@@ -137,21 +137,21 @@ async def test_a_call_completed_before_it_was_accepted_is_a_broken_protocol() ->
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert "before Ostrel accepted it" in why(raised.value)
+        assert violation_of(raised.value).kind is Violation.COMPLETED_BEFORE_ACCEPTED
 
 
 @pytest.mark.parametrize(
-    ("frame", "named"),
+    ("frame", "named", "kind"),
     [
-        (g.progress(1), "progress"),
-        (g.item(), "an item"),
-        (g.credit_frame(), "credits"),
-        (g.branch_frame("eu"), "a branch result"),
+        (g.progress(1), "progress", Violation.BEFORE_ACCEPTED),
+        (g.item(), "an item", Violation.UNEXPECTED_FRAME),
+        (g.credit_frame(), "credits", Violation.UNEXPECTED_FRAME),
+        (g.branch_frame("eu"), "a branch result", Violation.BEFORE_ACCEPTED),
     ],
 )
 @async_test
 async def test_a_frame_a_call_never_sends_before_it_is_accepted_is_a_violation(
-    frame: pb.InvokeServerFrame, named: str
+    frame: pb.InvokeServerFrame, named: str, kind: Violation
 ) -> None:
     async with ScriptedPeer.listen() as peer:
         wired = Wired(peer)
@@ -162,7 +162,8 @@ async def test_a_frame_a_call_never_sends_before_it_is_accepted_is_a_violation(
         with pytest.raises(CallFailed) as raised:
             await bounded("the failure", calling)
         assert raised.value.code is OutcomeCode.INTERNAL
-        assert named in why(raised.value)
+        assert violation_of(raised.value).kind is kind
+        assert violation_of(raised.value).subject == named
 
 
 @async_test

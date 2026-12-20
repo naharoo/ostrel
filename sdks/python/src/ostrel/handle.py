@@ -343,6 +343,17 @@ def _decided(
     return listed
 
 
+def collected_of(
+    op: Op[Any, Resp, Any], outcome: Completion, listed: list[pb.BranchResult]
+) -> Collected[Resp]:
+    """A Broadcast that had ended when it was joined, with the branches its decision lists."""
+    try:
+        branches = [BranchResult(op, *_branch_of(frame)) for frame in listed]
+    except ProtocolBroken as broken:
+        return Collected(op, _violated(broken.violation.kind, broken.violation.subject), [])
+    return Collected(op, outcome, branches)
+
+
 class Branches(Generic[Resp]):
     """A Broadcast Ostrel accepted: its branches as their frames arrive, the decided call last."""
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ssl
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, Unpack
 
 from google.protobuf.message import Message
@@ -21,8 +21,8 @@ from ostrel.conversation import (
 )
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.gateway_rpcs import Following, Gateway, RpcFailed
-from ostrel.handle import Branches, CallHandle, Collected, whole_microseconds
-from ostrel.ops import Op, result_of
+from ostrel.handle import Branches, CallHandle, Collected, collected_of, whole_microseconds
+from ostrel.ops import ChannelOp, Op, RequestStreamOp, StreamRequestOp, result_of
 from ostrel.outcome import (
     CallFailed,
     Completion,
@@ -34,6 +34,7 @@ from ostrel.outcome import (
     Violation,
 )
 from ostrel.pool import AuthorityReloader, Pool
+from ostrel.streaming import BidiStream, ClientStream, ServerStream, streaming_call
 from ostrel.timing import Elapsed, Moment, Time
 from ostrel.token import ClientTokens, TokenError
 from ostrel.token_http import token_source
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from ostrel.conversation import Conversation
     from ostrel.snapshot import CallSnapshot
 
+Req = TypeVar("Req", bound=Message)
 Resp = TypeVar("Resp", bound=Message)
 SUBMISSIONS = 4
 """How many times a call that can be recognised is submitted in all."""
@@ -60,6 +62,7 @@ class _Finished:
     """A call that had ended when its stream was joined."""
 
     outcome: Completion
+    branches: list[pb.BranchResult] = field(default_factory=list)
 
 
 class Attachment(Generic[Resp]):
@@ -219,28 +222,70 @@ class Ostrel:
             return Collected(op, failure, [])
         return await branches.collect(options.get("on_progress"))
 
+    def request_stream(
+        self,
+        op: RequestStreamOp[Any, Resp, Any],
+        request: Message,
+        **options: Unpack[CallOptions],
+    ) -> ServerStream[Resp]:
+        """A request-stream of `request`, read as its items. The call opens on the first use of the
+        stream, is sent once and is never recovered."""
+        call = streaming_call(op, "request_stream", request, options, self._gateway.now())
+        return ServerStream(self._gateway, op, call)
+
+    def stream_request(
+        self,
+        op: StreamRequestOp[Req, Resp, Any],
+        *,
+        first: Req | None = None,
+        **options: Unpack[CallOptions],
+    ) -> ClientStream[Req, Resp]:
+        """A stream-request, whose items the caller sends, `first` of them in the header of the
+        call. The call opens on the first use of the stream, is sent once and is never
+        recovered."""
+        call = streaming_call(op, "stream_request", first, options, self._gateway.now())
+        return ClientStream(self._gateway, op, call)
+
+    def channel(
+        self,
+        op: ChannelOp[Req, Resp, Any],
+        *,
+        first: Req | None = None,
+        **options: Unpack[CallOptions],
+    ) -> BidiStream[Req, Resp]:
+        """A channel, whose items go both ways, `first` of the caller's in the header of the call.
+        The call opens on the first use of the stream, is sent once and is never recovered."""
+        call = streaming_call(op, "channel", first, options, self._gateway.now())
+        return BidiStream(self._gateway, op, call)
+
     async def attach(
         self,
         op: Op[Any, Resp, Any],
         id_of_call: str,
+        *,
+        expecting: bool = True,
         **options: Unpack[CallOptions],
     ) -> Attachment[Resp]:
-        """Joins a call another stream or process started, which must be a call of `op`."""
-        identified = call_id(id_of_call)
-        timeout = timeout_of(options["timeout"]) if "timeout" in options else None
-        header = pb.AttachHeader(call_id=identified, expected_op=op.id)
-        if timeout is not None:
-            micros = whole_microseconds(timeout)
-            assert micros is not None  # noqa: S101
-            header.timeout.seconds, header.timeout.nanos = divmod(micros * 1000, 1_000_000_000)
-        try:
-            stream = await self._gateway.attach(header, Following.RESULT)
-        except RpcFailed as failed:
-            raise CallFailed.interrupted(failed.on_attach()) from failed
-        joined = await self._joined(op, stream, identified, options.get("on_progress"))
+        """Joins a call another stream or process started, which must be a call of `op` unless
+        `expecting` is false and any call will do."""
+        joined = await self._attached(op, id_of_call, Following.RESULT, expecting, options)
         if isinstance(joined, _Finished):
             return Attachment(op, None, joined.outcome)
         return Attachment(op, joined, None)
+
+    async def attach_branches(
+        self,
+        op: Op[Any, Resp, Any],
+        id_of_call: str,
+        *,
+        expecting: bool = True,
+        **options: Unpack[CallOptions],
+    ) -> Branches[Resp] | Collected[Resp]:
+        """Joins a Broadcast: its branches while it runs, or how it had ended with every one."""
+        joined = await self._attached(op, id_of_call, Following.BRANCHES, expecting, options)
+        if isinstance(joined, _Finished):
+            return collected_of(op, joined.outcome, joined.branches)
+        return joined.into_branches()
 
     async def cancel(self, id_of_call: str, reason: str = "") -> CallSnapshot:
         """Asks Ostrel to stop the call for every party waiting on it."""
@@ -265,11 +310,44 @@ class Ostrel:
         request = pb.GetCallRequest(call_id=call_id(id_of_call), include_result=include_result)
         return await self._gateway.call_status(request)
 
+    async def _attached(
+        self,
+        op: Op[Any, Resp, Any],
+        id_of_call: str,
+        following: Following,
+        expecting: bool,  # noqa: FBT001
+        options: CallOptions,
+    ) -> CallHandle[Resp] | _Finished:
+        identified = call_id(id_of_call)
+        timeout = timeout_of(options["timeout"]) if "timeout" in options else None
+        header = pb.AttachHeader(call_id=identified, expected_op=op.id if expecting else "")
+        if timeout is not None:
+            micros = whole_microseconds(timeout)
+            assert micros is not None  # noqa: S101
+            header.timeout.seconds, header.timeout.nanos = divmod(micros * 1000, 1_000_000_000)
+        try:
+            stream = await self._gateway.attach(header, following)
+        except RpcFailed as failed:
+            raise CallFailed.interrupted(failed.on_attach()) from failed
+        return await self._joined(op, stream, identified, options.get("on_progress"))
+
     async def _started(
         self, op: Op[Any, Resp, Any], request: Message, options: CallOptions, following: Following
     ) -> CallHandle[Resp]:
-        call = prepare(op, request, options, self._gateway.now())
-        observer = options.get("on_progress")
+        return await self.submit(
+            op, prepare(op, request, options, self._gateway.now()), following, options
+        )
+
+    async def submit(
+        self,
+        op: Op[Any, Resp, Any],
+        call: Call,
+        following: Following = Following.RESULT,
+        options: CallOptions | None = None,
+    ) -> CallHandle[Resp]:
+        """Submits a call a program assembled itself, which is how a call is made where no stub
+        marks the op: the call says whether it may be submitted again."""
+        observer = (options or {}).get("on_progress")
         if call.is_keyed:
             return await self._start_keyed(op, call, following, observer)
         return await self._submit(op, call, following, observer)
@@ -352,6 +430,7 @@ class Ostrel:
                 op, (attempt, following), (left, window), observer
             )
             if submitted is None:
+                written.yes = True
                 raise last_break or CallFailed.interrupted(Interruption.deadline_passed())
             answered, generation = submitted
             failures += 1
@@ -463,7 +542,7 @@ class Ostrel:
             if joining is None:
                 violation = ProtocolViolation(Violation.COMPLETED_BEFORE_ACCEPTED)
                 raise CallFailed.interrupted(Interruption.protocol(violation))
-            return _Finished(read.completion)
+            return _Finished(read.completion, read.branches if isinstance(read, Decided) else [])
         if isinstance(read, Branch):
             raise _before_accepted(ServerFrameKind.BRANCH)
         raise _before_accepted(ServerFrameKind.PROGRESS)
