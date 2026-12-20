@@ -120,7 +120,7 @@ async fn failure_of(name: &str) -> Result<String, String> {
 async fn a_rpc_nobody_opens_fails_the_step_that_waits_for_it_and_says_what_the_node_saw() {
     assert_eq!(
         failure_of("never_sent").await.unwrap(),
-        "step 1 (accept Invoke as s1): nothing came within 3s; the node has seen 0 connections, 0 refused, 0 exchanges"
+        "step 1 (accept Invoke as s1): nothing came within 3s; the node has seen 0 connections, 0 refused, 0 exchanges; the driver said nothing"
     );
 }
 

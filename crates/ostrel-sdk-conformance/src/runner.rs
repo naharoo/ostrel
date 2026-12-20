@@ -125,18 +125,37 @@ struct Play<'run> {
     started: HashMap<String, String>,
 }
 
+/// How many of the driver's last words a step that waited in vain repeats.
+const LAST_WORDS: usize = 8;
+
+/// What a step that waited in vain says: what the node saw, and the last the driver said on its standard error.
+/// The node's counters say what arrived; only the driver says what it decided not to send, which is the
+/// difference between an SDK that never noticed its connection die and one that noticed and could not dial.
+fn timed_out(bound: Duration, seen: &node::Counters, said: &str) -> String {
+    let waited = format!(
+        "nothing came within {}s; the node has seen {} connections, {} refused, {} exchanges",
+        bound.as_secs(),
+        seen.connections,
+        seen.refused,
+        seen.exchanges
+    );
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return format!("{waited}; the driver said nothing");
+    }
+    let last = lines.len().saturating_sub(LAST_WORDS);
+    let words: Vec<&str> = lines.into_iter().skip(last).collect();
+    format!("{waited}; the driver last said: {}", words.join(" | "))
+}
+
 impl Play<'_> {
     async fn waited<T>(&self, waiting: impl Future<Output = T>) -> Result<T, String> {
-        tokio::time::timeout(self.bound, waiting).await.map_err(|_elapsed| {
-            let seen = self.node.counters();
-            format!(
-                "nothing came within {}s; the node has seen {} connections, {} refused, {} exchanges",
-                self.bound.as_secs(),
-                seen.connections,
-                seen.refused,
-                seen.exchanges
-            )
-        })
+        tokio::time::timeout(self.bound, waiting)
+            .await
+            .map_err(|_elapsed| timed_out(self.bound, &self.node.counters(), &self.driver.stderr()))
     }
 
     fn exchange(&self, name: &str) -> Result<Arc<Exchange>, String> {
