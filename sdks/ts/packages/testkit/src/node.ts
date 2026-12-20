@@ -1,7 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -21,9 +20,10 @@ import {
   CONTAINER_CONTROL_PORT,
   CONTAINER_DATA_PORT,
   binaryConfig,
+  boundPorts,
+  type BoundPorts,
   containerRunArguments,
   portOfDockerAnswer,
-  type Ports,
 } from './launch.js';
 import { resolveNodeSource, type NodeSource } from './node-source.js';
 
@@ -63,22 +63,6 @@ interface Running {
   readonly endpoint: string;
   readonly controlUrl: string;
   stop(): Promise<void>;
-}
-
-async function freePorts(count: number): Promise<number[]> {
-  const servers = Array.from({ length: count }, () => createServer());
-  const ports = await Promise.all(
-    servers.map(
-      (server) =>
-        new Promise<number>((resolve) => {
-          server.listen(0, '127.0.0.1', () => {
-            resolve((server.address() as AddressInfo).port);
-          });
-        }),
-    ),
-  );
-  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
-  return ports;
 }
 
 async function answers(controlUrl: string): Promise<boolean> {
@@ -123,14 +107,41 @@ async function untilReady(
   }
 }
 
+/** Resolves with the ports the node says it bound, or says why it will not: the process ended first, or the time is up. */
+function untilBound(
+  child: ChildProcess,
+  withinMs: number,
+  ended: Promise<string>,
+): Promise<BoundPorts> {
+  const lines: string[] = [];
+  let pending = '';
+  return new Promise<BoundPorts>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`it did not say which ports it bound within ${String(withinMs)} ms`));
+    }, withinMs);
+    void ended.then((why) => {
+      clearTimeout(timer);
+      reject(new Error(why));
+    });
+    child.stdout?.on('data', (chunk: Buffer) => {
+      const parts = (pending + chunk.toString('utf8')).split('\n');
+      pending = parts.pop() ?? '';
+      lines.push(...parts);
+      const ports = boundPorts(lines);
+      if (ports !== undefined) {
+        clearTimeout(timer);
+        resolve(ports);
+      }
+    });
+  });
+}
+
 async function startBinary(path: string, withinMs: number): Promise<Running> {
-  const [data, control, ops] = (await freePorts(3)) as [number, number, number];
-  const ports: Ports = { data, control, ops };
   const directory = mkdtempSync(join(tmpdir(), 'ostrel-testkit-'));
   const config = join(directory, 'dev.yaml');
-  writeFileSync(config, binaryConfig(ports));
+  writeFileSync(config, binaryConfig());
   const child: ChildProcess = spawn(path, ['--config', config, 'dev'], {
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
   let printed = '';
   child.stderr?.on('data', (chunk: Buffer) => {
@@ -152,14 +163,15 @@ async function startBinary(path: string, withinMs: number): Promise<Running> {
     rmSync(directory, { recursive: true, force: true });
     return ended.then(() => undefined);
   };
-  const controlUrl = `http://127.0.0.1:${String(control)}`;
   try {
+    const { data, control } = await untilBound(child, withinMs, ended);
+    const controlUrl = `http://127.0.0.1:${String(control)}`;
     await untilReady(controlUrl, withinMs, ended);
+    return { endpoint: `http://127.0.0.1:${String(data)}`, controlUrl, stop };
   } catch (error) {
     await stop();
     throw error;
   }
-  return { endpoint: `http://127.0.0.1:${String(data)}`, controlUrl, stop };
 }
 
 async function startImage(image: string, docker: string, withinMs: number): Promise<Running> {

@@ -1,29 +1,71 @@
 export const CONTAINER_DATA_PORT = 7700;
 export const CONTAINER_CONTROL_PORT = 7790;
 
-export interface Ports {
+/** The ports a dev node chose for the data listener `dev` and for its control port. */
+export interface BoundPorts {
   readonly data: number;
   readonly control: number;
-  readonly ops: number;
 }
 
-/** The config of a dev node on the ports it is given, each bound on loopback. */
-export function binaryConfig(ports: Ports): string {
+const BOUND_MESSAGE = 'this node bound a port';
+const DATA_LISTENER = 'dev';
+
+/** The config of a dev node whose ports are all left to it: each is bound on loopback at port zero. */
+export function binaryConfig(): string {
   return [
     'cluster:',
     '  name: dev',
     'backend:',
     '  kind: memory',
     'listeners:',
-    '  - name: dev',
+    `  - name: ${DATA_LISTENER}`,
     '    kind: grpc',
-    `    bind: 127.0.0.1:${String(ports.data)}`,
+    '    bind: 127.0.0.1:0',
     'control:',
-    `  bind: 127.0.0.1:${String(ports.control)}`,
+    '  bind: 127.0.0.1:0',
     'ops:',
-    `  bind: 127.0.0.1:${String(ports.ops)}`,
+    '  bind: 127.0.0.1:0',
     '',
   ].join('\n');
+}
+
+interface Said {
+  readonly kind: string;
+  readonly listener: string | undefined;
+  readonly port: number;
+}
+
+function saidBy(line: string): Said | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { msg, port, address, listener } = value as Record<string, unknown>;
+  if (msg !== BOUND_MESSAGE || typeof port !== 'string' || typeof address !== 'string') {
+    return undefined;
+  }
+  const number = /:(\d+)$/u.exec(address)?.[1];
+  if (number === undefined) {
+    return undefined;
+  }
+  return {
+    kind: port,
+    listener: typeof listener === 'string' ? listener : undefined,
+    port: Number(number),
+  };
+}
+
+/** The ports a node said it bound, once it has said both the control port and the data listener; not before. */
+export function boundPorts(lines: readonly string[]): BoundPorts | undefined {
+  const said = lines.map(saidBy).filter((one) => one !== undefined);
+  const data = said.find((one) => one.kind === 'listener' && one.listener === DATA_LISTENER)?.port;
+  const control = said.find((one) => one.kind === 'control')?.port;
+  return data === undefined || control === undefined ? undefined : { data, control };
 }
 
 /** The arguments of `docker` that run the dev node of an image and publish its data and control ports on loopback. */

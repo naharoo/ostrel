@@ -11,8 +11,15 @@ const path = require('node:path');
 const args = process.argv.slice(2);
 const config = fs.readFileSync(args[args.indexOf('--config') + 1], 'utf8');
 const portOf = (pattern) => Number(pattern.exec(config)[1]);
-const data = portOf(/kind: grpc\\n    bind: 127\\.0\\.0\\.1:(\\d+)/);
-const control = portOf(/control:\\n  bind: 127\\.0\\.0\\.1:(\\d+)/);
+const asked = [
+  portOf(/kind: grpc\\n    bind: 127\\.0\\.0\\.1:(\\d+)/),
+  portOf(/control:\\n  bind: 127\\.0\\.0\\.1:(\\d+)/),
+  portOf(/ops:\\n  bind: 127\\.0\\.0\\.1:(\\d+)/),
+];
+if (asked.some((port) => port !== 0)) {
+  console.error('the config names a port: ' + asked.join(','));
+  process.exit(4);
+}
 const directory = path.dirname(process.argv[1]);
 const log = (what) => fs.appendFileSync(path.join(directory, 'seen'), JSON.stringify(what) + '\\n');
 
@@ -26,7 +33,20 @@ if (mode === 'exit') {
 if (mode === 'killed') {
   process.kill(process.pid, 'SIGKILL');
 }
-if (mode !== 'silent') {
+const say = (port, address, listener) => console.log(JSON.stringify({ msg: 'this node bound a port', port, address, ...(listener ? { listener } : {}) }));
+const closedPort = () => new Promise((resolve) => {
+  const server = require('node:net').createServer();
+  server.listen(0, '127.0.0.1', () => {
+    const { port } = server.address();
+    server.close(() => resolve(port));
+  });
+});
+if (mode === 'silent') {
+  closedPort().then((control) => {
+    say('control', '127.0.0.1:' + control);
+    say('listener', '127.0.0.1:' + control, 'dev');
+  });
+} else if (mode !== 'mute') {
   const body = (request) => new Promise((resolve) => {
     const chunks = [];
     request.on('data', (chunk) => chunks.push(chunk));
@@ -43,7 +63,10 @@ if (mode !== 'silent') {
       response.statusCode = 404;
       response.end();
     }
-  }).listen(control, '127.0.0.1');
+  }).listen(0, '127.0.0.1', function () {
+    say('ops', '127.0.0.1:1');
+    say('control', '127.0.0.1:' + this.address().port);
+  });
   http.createServer(async (request, response) => {
     if (request.method === 'POST' && request.url === '/oauth2/token') {
       log({ token: await body(request) });
@@ -53,7 +76,9 @@ if (mode !== 'silent') {
       response.statusCode = 404;
       response.end();
     }
-  }).listen(data, '127.0.0.1');
+  }).listen(0, '127.0.0.1', function () {
+    say('listener', '127.0.0.1:' + this.address().port, 'dev');
+  });
 }
 process.on('SIGTERM', () => process.exit(0));
 setInterval(() => undefined, 1 << 30);
