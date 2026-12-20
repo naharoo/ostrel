@@ -34,6 +34,11 @@ final class Behaviours {
     return gates.computeIfAbsent(name, ignored -> new CompletableFuture<>());
   }
 
+  /** What a handler written in a test says, in the order of the others. */
+  void say(String what) {
+    reports.add(what);
+  }
+
   /** Opens the gate of that name, which stays open. */
   void release(String name) {
     gate(name).complete(null);

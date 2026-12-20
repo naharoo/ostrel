@@ -45,6 +45,9 @@ final class Attempts {
   /** A result an attempt owes the node. */
   record DueResult(AttemptKey attempt, Reported reported) {}
 
+  /** A stream frame an attempt owes the node. */
+  record DueFrame(AttemptKey attempt, Outbound frame) {}
+
   private enum Phase {
     RUNNING,
     /**
@@ -412,5 +415,40 @@ final class Attempts {
         .filter(each -> each.phase == Phase.RUNNING && each.progress.isWaiting())
         .map(each -> each.lastProgressSent == null ? now : each.lastProgressSent.plus(PROGRESS_GAP))
         .min(Moment::compareTo);
+  }
+
+  @SuppressWarnings("DoNotCallSuggester")
+  void streamItem(AttemptKey key, long seq, ByteString payload) {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  @SuppressWarnings("DoNotCallSuggester")
+  void streamCredits(AttemptKey key, int items, long bytes) {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  @SuppressWarnings("DoNotCallSuggester")
+  void streamHalfClose(AttemptKey key, long seq) {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  /** The stream frames the attempts owe the node, each attempt's in the order they are due. */
+  @SuppressWarnings("DoNotCallSuggester")
+  List<DueFrame> takeStreamFrames(int room) {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  @SuppressWarnings("DoNotCallSuggester")
+  boolean hasStreamBacklog() {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  /**
+   * The Session that carried the streams is lost: their handlers are stopped, their channels closed
+   * and their attempts forgotten, so that none is resumed or heard of again.
+   */
+  @SuppressWarnings("DoNotCallSuggester")
+  void abortStreams() {
+    throw new UnsupportedOperationException("not built yet");
   }
 }

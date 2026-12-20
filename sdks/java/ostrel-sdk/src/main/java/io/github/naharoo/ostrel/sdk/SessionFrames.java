@@ -1,5 +1,6 @@
 package io.github.naharoo.ostrel.sdk;
 
+import com.google.protobuf.ByteString;
 import io.github.naharoo.ostrel.sdk.wire.AttemptHeartbeat;
 import io.github.naharoo.ostrel.sdk.wire.Deregister;
 import io.github.naharoo.ostrel.sdk.wire.Drain;
@@ -50,6 +51,18 @@ final class SessionFrames {
                 .addInFlight(
                     AttemptHeartbeat.newBuilder().setRef(attempt.toWire()).setProgress(wire)))
         .build();
+  }
+
+  /** One item of a stream, which the responder writes to the channel down. */
+  @SuppressWarnings("DoNotCallSuggester")
+  static SessionClientFrame streamItem(AttemptKey attempt, long seq, ByteString payload) {
+    throw new UnsupportedOperationException("not built yet");
+  }
+
+  /** What the responder grants its caller to send on the channel up, added to what it granted. */
+  @SuppressWarnings("DoNotCallSuggester")
+  static SessionClientFrame streamCredits(AttemptKey attempt, int items, long bytes) {
+    throw new UnsupportedOperationException("not built yet");
   }
 
   static SessionClientFrame drain() {

@@ -69,6 +69,64 @@ final class Invoking {
         .build();
   }
 
+  static Invocation.Builder stream(
+      String call,
+      int attempt,
+      String op,
+      ExchangePattern pattern,
+      ByteString payload,
+      int credits) {
+    return unary(call, attempt, "")
+        .setPayload(payload)
+        .setOp(op)
+        .setExchangePattern(pattern)
+        .setInitialCredits(credits)
+        .setInitialCreditBytes(100)
+        .setStream(
+            io.github.naharoo.ostrel.sdk.wire.StreamLimits.newBuilder().setMaxItemBytes(100));
+  }
+
+  static SessionServerFrame item(String call, int attempt, long seq, ByteString payload) {
+    return SessionServerFrame.newBuilder()
+        .setItem(
+            io.github.naharoo.ostrel.sdk.wire.SessionItem.newBuilder()
+                .setRef(EngineFixture.ref(call, attempt))
+                .setSeq(seq)
+                .setPayload(payload))
+        .build();
+  }
+
+  static SessionServerFrame halfClose(String call, int attempt, long seq) {
+    return SessionServerFrame.newBuilder()
+        .setHalfClose(
+            io.github.naharoo.ostrel.sdk.wire.SessionHalfClose.newBuilder()
+                .setRef(EngineFixture.ref(call, attempt))
+                .setSeq(seq))
+        .build();
+  }
+
+  static SessionServerFrame credits(String call, int attempt, int items, long bytes) {
+    return SessionServerFrame.newBuilder()
+        .setStreamCredits(
+            io.github.naharoo.ostrel.sdk.wire.SessionCredits.newBuilder()
+                .setRef(EngineFixture.ref(call, attempt))
+                .setItems(items)
+                .setBytes(bytes))
+        .build();
+  }
+
+  static SessionServerFrame streamEnd(String call, int attempt, String detailCode) {
+    return SessionServerFrame.newBuilder()
+        .setStreamEnd(
+            io.github.naharoo.ostrel.sdk.wire.StreamEnd.newBuilder()
+                .setRef(EngineFixture.ref(call, attempt))
+                .setOutcome(
+                    io.github.naharoo.ostrel.sdk.wire.Outcome.newBuilder()
+                        .setCode(io.github.naharoo.ostrel.sdk.wire.OutcomeCode.STREAM_INTERRUPTED)
+                        .setDetailCode(detailCode)))
+        .build();
+  }
+
   static SessionServerFrame frame(Invocation.Builder invocation) {
     return SessionServerFrame.newBuilder().setInvocation(invocation).build();
   }
