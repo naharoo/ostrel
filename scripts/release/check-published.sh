@@ -1,7 +1,8 @@
 #!/usr/bin/env sh
 # Installs every package of this version from the registry it was published to, into a consumer of its own, and
 # loads it: the crates are added to a crate and checked, the npm packages and the Python package are installed and
-# imported, the Maven artefacts are resolved from Maven Central. A registry may take minutes to serve a version it
+# imported, the Maven artefacts are resolved from Maven Central by the consumer build maven-consumer.sh writes,
+# the one install-maven.sh checks the staged files with before anything is sent. A registry may take minutes to serve a version it
 # accepted, so each registry is asked a bounded number of times (OSTREL_PUBLISHED_TRIES, 30, OSTREL_PUBLISHED_WAIT
 # seconds apart, 30). This is the first read of the real registries; it runs after the tag, and nothing proves it
 # before.
@@ -13,7 +14,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 version=$(sh "$here/../workspace-version.sh")
 tries=${OSTREL_PUBLISHED_TRIES:-30}
 wait=${OSTREL_PUBLISHED_WAIT:-30}
-gradlew=${OSTREL_GRADLEW:-$here/../../sdks/java/gradlew}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 
@@ -66,24 +66,7 @@ python_package() {
 }
 
 maven_artefacts() {
-    rm -rf "$work/maven"
-    mkdir "$work/maven" || return 1
-    printf 'rootProject.name = "consumer"\n' > "$work/maven/settings.gradle.kts"
-    cat > "$work/maven/build.gradle.kts" <<BUILD
-plugins { java }
-repositories { mavenCentral() }
-dependencies { implementation("io.github.naharoo:ostrel-testkit:$version") }
-tasks.register("resolved") {
-    val files = configurations.runtimeClasspath.map { configuration -> configuration.files.map { it.name }.sorted() }
-    doLast {
-        val expected = listOf("ostrel-sdk-$version.jar", "ostrel-testkit-$version.jar")
-        if (files.get() != expected) {
-            throw GradleException("resolved \${files.get()}, expected \$expected")
-        }
-    }
-}
-BUILD
-    "$gradlew" --warning-mode=fail --project-dir "$work/maven" --quiet resolved || return 1
+    sh "$here/maven-consumer.sh" "Maven Central" || return 1
 }
 
 for registry in crates npm_packages python_package maven_artefacts; do
