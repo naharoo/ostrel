@@ -1,6 +1,6 @@
 # 1042. A port's fixtures are found at a path the matrix knows, so a port that builds them and leaves its row in the register fails
 
-- Status: Accepted
+- Status: Accepted. Amended by [1046](1046-the-corrections-of-adrs-1001-1019-1042-and-1044-are-recorded-here-and-not-in-place.md): what the stale-row check reads
 - Date: 2026-12-19
 
 ## Context

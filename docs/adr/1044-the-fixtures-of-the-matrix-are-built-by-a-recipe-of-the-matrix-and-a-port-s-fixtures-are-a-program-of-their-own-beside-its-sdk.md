@@ -1,6 +1,6 @@
 # 1044. The fixtures of the matrix are built by a recipe of the matrix, and a port's fixtures are a program of its own beside its SDK
 
-- Status: Accepted
+- Status: Accepted. Amended by [1046](1046-the-corrections-of-adrs-1001-1019-1042-and-1044-are-recorded-here-and-not-in-place.md): the recipe is read too
 - Date: 2026-12-20
 
 ## Context
