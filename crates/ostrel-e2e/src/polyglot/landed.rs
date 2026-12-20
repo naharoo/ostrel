@@ -7,11 +7,16 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::polyglot::fixtures::{canonical_fixture_path, fixture_tree_path};
+use crate::polyglot::fixtures::{canonical_fixture_path, fixture_tree_path, sdk_tree_path};
 use crate::polyglot::language::{Language, Role};
 
 /// The recipe that builds the matrix fixtures of every ported SDK.
 pub const FIXTURES_RECIPE: &str = "polyglot-fixtures";
+
+/// The recipe that gates the SDK of `language`, which a landed port is checked by.
+pub fn gate_recipe(language: Language) -> String {
+    format!("ready-{}", language.slug())
+}
 
 /// The file that holds the recipes of this repository.
 const RECIPES: &str = "justfile";
@@ -49,6 +54,14 @@ impl Signs {
         );
         signs
     }
+}
+
+/// Whether the SDK of `language` has landed in the repository under `root`: its tree is committed and the
+/// recipes hold the gate that checks it. The gate is what tells a landed port from a directory that happens
+/// to be there, and neither reading needs anything built on this machine.
+pub fn sdk_landed(root: &Path, language: Language) -> io::Result<bool> {
+    let recipes = fs::read_to_string(root.join(RECIPES))?;
+    Ok(sdk_tree_path(root, language).is_dir() && defines(&recipes, &gate_recipe(language)))
 }
 
 /// What the repository under `root` shows of the matrix fixtures of `language`.
@@ -116,14 +129,20 @@ fn recipe_builds(recipes: &str, language: Language) -> bool {
     let tree = format!("sdks/{}/", language.slug());
     recipes
         .lines()
-        .skip_while(|line| !is_the_recipe(line))
+        .skip_while(|line| !is_the_recipe(line, FIXTURES_RECIPE))
         .skip(1)
         .take_while(|line| line.trim().is_empty() || line.starts_with(char::is_whitespace))
         .any(|line| line.contains(&tree))
 }
 
-fn is_the_recipe(line: &str) -> bool {
-    line.strip_prefix(FIXTURES_RECIPE)
+/// Whether `recipes` defines the recipe called `name`.
+fn defines(recipes: &str, name: &str) -> bool {
+    recipes.lines().any(|line| is_the_recipe(line, name))
+}
+
+/// Whether `line` opens the recipe called `name`, which a line that merely runs it is not.
+fn is_the_recipe(line: &str, name: &str) -> bool {
+    line.strip_prefix(name)
         .is_some_and(|rest| rest.starts_with(':') || rest.starts_with(' '))
 }
 

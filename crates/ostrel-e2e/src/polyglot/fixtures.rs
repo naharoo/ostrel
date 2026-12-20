@@ -24,9 +24,12 @@ pub fn canonical_fixture_path(root: &Path, language: Language, role: Role) -> Pa
 /// Where a port keeps the matrix fixtures of its SDK, under `root`: the sources it commits and the
 /// executables its gate builds from them.
 pub fn fixture_tree_path(root: &Path, language: Language) -> PathBuf {
-    root.join("sdks")
-        .join(language.slug())
-        .join(FIXTURES_OF_A_PORT)
+    sdk_tree_path(root, language).join(FIXTURES_OF_A_PORT)
+}
+
+/// Where the SDK of `language` lives, under `root`.
+pub fn sdk_tree_path(root: &Path, language: Language) -> PathBuf {
+    root.join("sdks").join(language.slug())
 }
 
 /// The root of this repository, read from where this crate is.

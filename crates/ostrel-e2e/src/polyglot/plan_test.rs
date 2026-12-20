@@ -4,12 +4,9 @@ use std::path::Path;
 
 use crate::polyglot::fixtures::RustFixtures;
 
-const JAVA_IS_LATE: &str =
-    "the Java SDK is built by a work package of its own and ships no fixture";
-const PYTHON_IS_LATE: &str =
-    "the Python SDK is built by a work package of its own and ships no fixture";
-const TS_IS_LATE: &str =
-    "the TypeScript SDK is built by a work package of its own and ships no fixture";
+const JAVA_IS_LATE: Cause = Cause::SdkUnported;
+const PYTHON_IS_LATE: Cause = Cause::SdkUnported;
+const TS_IS_LATE: Cause = Cause::FixturesUnwritten;
 const REGISTER: Register = Register::of(&[
     (Language::Java, JAVA_IS_LATE),
     (Language::TypeScript, TS_IS_LATE),
@@ -196,7 +193,9 @@ fn the_gap_says_the_pair_and_why_each_side_is_missing() {
     assert_eq!(
         gap.to_string(),
         format!(
-            "java -> python: not yet in the matrix: java: {JAVA_IS_LATE}; python: {PYTHON_IS_LATE}"
+            "java -> python: not yet in the matrix: java: {}; python: {}",
+            JAVA_IS_LATE.why(Language::Java),
+            PYTHON_IS_LATE.why(Language::Python)
         )
     );
 }

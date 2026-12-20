@@ -26,6 +26,16 @@ impl Language {
         }
     }
 
+    /// The language as people write it, which a sentence about it uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Java => "Java",
+            Self::TypeScript => "TypeScript",
+            Self::Python => "Python",
+        }
+    }
+
     /// The word that names the language in a test name, in a variable and in a verdict.
     pub fn slug(self) -> &'static str {
         match self {

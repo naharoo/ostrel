@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::polyglot::fixtures::repository_root;
-use crate::polyglot::landed::{FIXTURES_RECIPE, signs_of};
+use crate::polyglot::landed::{FIXTURES_RECIPE, gate_recipe, sdk_landed, signs_of};
 
 #[test]
 fn rust_is_never_recorded_as_a_gap() {
@@ -10,12 +10,31 @@ fn rust_is_never_recorded_as_a_gap() {
 
 #[test]
 fn every_recorded_gap_says_why_in_a_sentence_of_its_own() {
-    for (language, reason) in Register::OF_THE_MATRIX.rows() {
+    for (language, cause) in Register::OF_THE_MATRIX.rows() {
+        let reason = cause.why(*language);
         assert!(
-            reason.len() > 20,
+            reason.len() > 20 && reason.contains(language.name()),
             "the gap of {language} says only {reason:?}"
         );
     }
+}
+
+#[test]
+fn the_reason_of_a_port_that_has_not_landed_says_the_sdk_lands_with_its_fixtures() {
+    assert_eq!(
+        Cause::SdkUnported.why(Language::Java),
+        "the Java SDK is built by a work package of its own and has not landed, and its two matrix fixtures \
+         land with it"
+    );
+}
+
+#[test]
+fn the_reason_of_a_landed_port_says_the_fixtures_are_the_whole_of_the_gap() {
+    assert_eq!(
+        Cause::FixturesUnwritten.why(Language::TypeScript),
+        "the TypeScript SDK has landed and the matrix needs nothing of it that is missing: its two fixtures \
+         are unwritten, and writing them is the whole of the gap"
+    );
 }
 
 #[test]
@@ -23,7 +42,7 @@ fn no_language_is_recorded_twice() {
     let mut recorded: Vec<Language> = Register::OF_THE_MATRIX
         .rows()
         .iter()
-        .map(|(language, _reason)| *language)
+        .map(|(language, _cause)| *language)
         .collect();
     let total = recorded.len();
     recorded.sort_unstable();
@@ -33,9 +52,9 @@ fn no_language_is_recorded_twice() {
 }
 
 #[test]
-fn a_recorded_language_is_reported_with_its_reason() {
-    for (language, reason) in Register::OF_THE_MATRIX.rows() {
-        assert_eq!(Register::OF_THE_MATRIX.gap(*language), Some(*reason));
+fn a_recorded_language_is_reported_with_its_cause() {
+    for (language, cause) in Register::OF_THE_MATRIX.rows() {
+        assert_eq!(Register::OF_THE_MATRIX.gap(*language), Some(*cause));
     }
 }
 
@@ -55,13 +74,39 @@ fn a_language_no_row_names_is_no_gap() {
 fn every_recorded_gap_is_a_language_whose_fixtures_this_repository_does_not_have() {
     let root = repository_root();
 
-    for (language, _reason) in Register::OF_THE_MATRIX.rows() {
+    for (language, _cause) in Register::OF_THE_MATRIX.rows() {
         let signs = signs_of(&root, *language)
             .unwrap_or_else(|error| panic!("the repository of {language} cannot be read: {error}"));
         assert_eq!(
             signs.of_a_port_in_the_matrix(),
             Vec::<String>::new(),
             "{language} is recorded as not yet in the matrix: delete its row"
+        );
+    }
+}
+
+/// A row says what stands between its language and the matrix, and the repository is read for which of the
+/// two it is: a row that blames the port of an SDK whose tree and whose gate are in the repository fails
+/// here, which is what a reason left behind by the work package that landed the SDK looks like.
+#[test]
+fn the_cause_of_every_recorded_gap_is_the_one_this_repository_shows() {
+    let root = repository_root();
+
+    for (language, cause) in Register::OF_THE_MATRIX.rows() {
+        let landed = sdk_landed(&root, *language)
+            .unwrap_or_else(|error| panic!("the repository of {language} cannot be read: {error}"));
+        let shown = if landed {
+            Cause::FixturesUnwritten
+        } else {
+            Cause::SdkUnported
+        };
+        assert_eq!(
+            *cause,
+            shown,
+            "the gap of {language} is recorded as {cause:?}, and this repository {} its SDK: its tree and \
+             `just {}`",
+            if landed { "shows" } else { "does not show" },
+            gate_recipe(*language)
         );
     }
 }

@@ -101,6 +101,37 @@ fn a_justfile_without_the_fixtures_recipe_builds_nothing() {
 }
 
 #[test]
+fn the_gate_of_a_port_is_the_recipe_that_checks_its_language() {
+    assert_eq!(gate_recipe(Language::Java), "ready-java");
+    assert_eq!(gate_recipe(Language::TypeScript), "ready-ts");
+    assert_eq!(gate_recipe(Language::Python), "ready-python");
+}
+
+#[test]
+fn a_recipe_the_recipes_open_is_defined() {
+    assert!(defines(RECIPE, FIXTURES_RECIPE));
+    assert!(defines(RECIPE, "e2e"));
+}
+
+#[test]
+fn a_recipe_no_line_of_the_recipes_opens_is_not_defined() {
+    assert!(!defines(RECIPE, "ready-java"));
+}
+
+/// A recipe another one runs is no recipe of its own, so a gate named in the body of one is not read as
+/// defined.
+#[test]
+fn a_recipe_named_in_the_body_of_another_is_not_defined() {
+    assert!(!defines("ready:\n    just ready-java\n", "ready-java"));
+}
+
+/// A longer name that begins with the one asked for is another recipe.
+#[test]
+fn a_recipe_whose_name_begins_with_the_one_asked_for_is_another_recipe() {
+    assert!(!defines("ready-java-licences:\n    true\n", "ready-java"));
+}
+
+#[test]
 fn a_file_the_ignore_list_of_the_fixture_tree_hides_is_no_committed_source() {
     let ignored = Ignored::of("/generated/\n/caller\n/responder\n");
 

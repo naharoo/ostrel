@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::polyglot::fixtures::{Demand, Fixtures, Located, OPT_IN_VARIABLE, RustFixtures};
 use crate::polyglot::language::{Language, Role, fixture_variable};
-use crate::polyglot::register::Register;
+use crate::polyglot::register::{Cause, Register};
 
 /// The matrix as this machine can run it.
 #[derive(Debug, Clone)]
@@ -58,7 +58,7 @@ impl Matrix {
         }
     }
 
-    /// What one side of a cell is: its fixture, or the register's reason for it having none. A fixture that
+    /// What one side of a cell is: its fixture, or the register's cause for it having none. A fixture that
     /// is not built where no row records one, and a fixture that is built where a row records a gap, are both
     /// failures: the matrix never shrinks to the ports that happen to be present.
     fn side(&self, language: Language, role: Role) -> Result<Side, PlanError> {
@@ -66,12 +66,12 @@ impl Matrix {
             self.register.gap(language),
             self.fixtures.located(language, role),
         ) {
-            (Some(_reason), Located::At(path)) => Err(PlanError::StaleGap {
+            (Some(_cause), Located::At(path)) => Err(PlanError::StaleGap {
                 language,
                 role,
                 path: path.clone(),
             }),
-            (Some(reason), Located::NotAFile(_path)) => Ok(Side::Gap(reason)),
+            (Some(cause), Located::NotAFile(_path)) => Ok(Side::Gap(cause)),
             (None, Located::At(path)) => Ok(Side::Fixture(path.clone())),
             (None, Located::NotAFile(path)) => Err(PlanError::NoSuchFixture {
                 language,
@@ -85,18 +85,21 @@ impl Matrix {
 
 enum Side {
     Fixture(PathBuf),
-    Gap(&'static str),
+    Gap(Cause),
 }
 
 /// The languages of the two sides that have no fixtures, each named once.
-fn gaps(sides: [(Language, Side); 2]) -> Vec<(Language, &'static str)> {
-    let mut missing: Vec<(Language, &'static str)> = Vec::new();
+fn gaps(sides: [(Language, Side); 2]) -> Vec<(Language, Cause)> {
+    let mut missing: Vec<(Language, Cause)> = Vec::new();
     for (language, side) in sides {
-        let Side::Gap(reason) = side else {
+        let Side::Gap(cause) = side else {
             continue;
         };
-        if !missing.iter().any(|(recorded, _why)| *recorded == language) {
-            missing.push((language, reason));
+        if !missing
+            .iter()
+            .any(|(recorded, _cause)| *recorded == language)
+        {
+            missing.push((language, cause));
         }
     }
     missing
@@ -119,12 +122,12 @@ pub struct Participants {
     pub responder_fixture: PathBuf,
 }
 
-/// A cell no port serves yet, and the register's reason for each side that is missing.
+/// A cell no port serves yet, and the register's cause for each side that is missing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gap {
     pub caller: Language,
     pub responder: Language,
-    pub missing: Vec<(Language, &'static str)>,
+    pub missing: Vec<(Language, Cause)>,
 }
 
 impl fmt::Display for Gap {
@@ -132,7 +135,7 @@ impl fmt::Display for Gap {
         let missing: Vec<String> = self
             .missing
             .iter()
-            .map(|(language, reason)| format!("{language}: {reason}"))
+            .map(|(language, cause)| format!("{language}: {}", cause.why(*language)))
             .collect();
         write!(
             formatter,

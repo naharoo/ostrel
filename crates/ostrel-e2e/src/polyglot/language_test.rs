@@ -45,6 +45,14 @@ fn a_language_is_written_as_its_slug() {
 }
 
 #[test]
+fn a_sentence_names_a_language_as_people_write_it() {
+    assert_eq!(Language::Rust.name(), "Rust");
+    assert_eq!(Language::Java.name(), "Java");
+    assert_eq!(Language::TypeScript.name(), "TypeScript");
+    assert_eq!(Language::Python.name(), "Python");
+}
+
+#[test]
 fn a_role_is_written_as_its_slug() {
     assert_eq!(Role::Caller.to_string(), "caller");
     assert_eq!(Role::Responder.to_string(), "responder");
