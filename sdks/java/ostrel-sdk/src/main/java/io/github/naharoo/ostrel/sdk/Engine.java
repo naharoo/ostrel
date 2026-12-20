@@ -520,7 +520,8 @@ final class Engine {
       case Served.Invocation invocation -> invoked(invocation.invoked());
       case Served.Unreadable unreadable -> unreadable(unreadable.invocation());
       case Served.ResultAck ack -> resultAcked(ack);
-      case Served.Cancel cancel -> unserved(cancel);
+      case Served.Cancel cancel ->
+          attempts.stop(cancel.attempt(), new Cancelled.Requested(cancel.reason()));
       case Served.StreamItem item -> unserved(item);
       case Served.StreamCredits credits -> unserved(credits);
       case Served.StreamHalfClose halfClose -> unserved(halfClose);
@@ -667,8 +668,11 @@ final class Engine {
       }
     }
     for (Served.AttemptReport report : ack.attempts()) {
-      if (report.status() == Served.AttemptStatus.GONE) {
-        attempts.gone(report.attempt());
+      switch (report.status()) {
+        case RUNNING -> {}
+        case CANCEL_REQUESTED ->
+            attempts.stop(report.attempt(), new Cancelled.Requested(report.cancelReason()));
+        case GONE -> attempts.gone(report.attempt());
       }
     }
   }

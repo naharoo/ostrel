@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
@@ -21,8 +22,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * end is put on, which wakes the responder.
  */
 final class Attempts {
-  static final Wait HANDLER_DEADLINE = Wait.named("sdk-handler-deadline");
   static final Duration RESEND_FLOOR = Duration.ofMillis(100);
+  static final Wait HANDLER_DEADLINE = Wait.named("sdk-handler-deadline");
 
   private static final System.Logger LOG = System.getLogger(Attempts.class.getName());
   private static final int MAX_DOUBLINGS = 20;
@@ -41,6 +42,13 @@ final class Attempts {
 
   private enum Phase {
     RUNNING,
+    /**
+     * The handler returned its cancellation after a deadline only this runtime noticed. The node
+     * has not asked the attempt to stop, so an acknowledgement would end the call as an unrequested
+     * cancel: the attempt stays in flight, its lease kept alive by the heartbeats, until the node
+     * asks it to stop or says it is gone.
+     */
+    HELD,
     REPORTED
   }
 
@@ -62,10 +70,12 @@ final class Attempts {
     private final StopSignal stop = new StopSignal();
     private final ProgressSlot progress;
     private volatile boolean forgotten;
+    private CompletableFuture<Void> deadline;
     private Phase phase = Phase.RUNNING;
     private Reported reported;
     private Delivery delivery;
     private Moment retryDue;
+    private boolean cancelAsked;
     private int resends;
 
     Attempt(Runnable wake) {
@@ -74,6 +84,9 @@ final class Attempts {
 
     void forget() {
       forgotten = true;
+      if (deadline != null) {
+        deadline.cancel(false);
+      }
     }
   }
 
@@ -122,11 +135,29 @@ final class Attempts {
     }
     ByteString request = invoked.payload();
     Ctx ctx = new Ctx(invoked.details(), attempt.stop, attempt.progress);
+    watchDeadline(attempt, invoked.timeLeft());
     running.put(key, attempt);
     Thread.ofVirtual()
         .name("ostrel-handler")
         .start(() -> runHandler(key, attempt, handler, ctx, request));
     return true;
+  }
+
+  /**
+   * A handler is never stopped by force for its deadline: it is told, and decides how to wind down.
+   */
+  @SuppressWarnings("FutureReturnValueIgnored")
+  private void watchDeadline(Attempt attempt, Optional<Duration> left) {
+    if (left.isEmpty()) {
+      return;
+    }
+    if (left.get().isZero()) {
+      attempt.stop.stopWith(new Cancelled.DeadlinePassed());
+      return;
+    }
+    CompletableFuture<Void> timer = time.timer(HANDLER_DEADLINE, time.now().plus(left.get()));
+    attempt.deadline = timer;
+    timer.thenRun(() -> attempt.stop.stopWith(new Cancelled.DeadlinePassed()));
   }
 
   private void runHandler(
@@ -193,7 +224,16 @@ final class Attempts {
       }
       reported = Reported.of(ended.handled());
     }
+    if (attempt.deadline != null) {
+      attempt.deadline.cancel(false);
+    }
     if (attempt.phase != Phase.RUNNING) {
+      return;
+    }
+    if (reported instanceof Reported.Stopped
+        && !attempt.cancelAsked
+        && attempt.stop.why().orElse(null) instanceof Cancelled.DeadlinePassed) {
+      attempt.phase = Phase.HELD;
       return;
     }
     report(attempt, reported);
@@ -282,23 +322,34 @@ final class Attempts {
   }
 
   /**
+   * Tells the handler of an attempt why it is being stopped. The first reason is the one it keeps,
+   * but a cancel the node asked for is remembered whichever came first, and releases a cancellation
+   * the handler already returned and the attempt held.
+   */
+  void stop(AttemptKey key, Cancelled why) {
+    Attempt attempt = running.get(key);
+    if (attempt == null) {
+      return;
+    }
+    if (why instanceof Cancelled.Requested || why instanceof Cancelled.StreamEnded) {
+      attempt.cancelAsked = true;
+      if (attempt.phase == Phase.HELD) {
+        report(attempt, new Reported.Stopped());
+      }
+    }
+    attempt.stop.stopWith(why);
+  }
+
+  /**
    * The node holds the attempt no more: its handler is told, its result is never sent and its
    * credit is free at once, whether or not the handler has stopped.
    */
   void gone(AttemptKey key) {
     Attempt attempt = running.remove(key);
-    if (attempt != null) {
-      attempt.forget();
+    if (attempt == null) {
+      return;
     }
-  }
-
-  /**
-   * Tells the handler of an attempt why it is being stopped. The first reason is the one it keeps,
-   * but a cancel the node asked for is remembered whichever came first, and releases a cancellation
-   * the handler already returned and the attempt held.
-   */
-  @SuppressWarnings("DoNotCallSuggester")
-  void stop(AttemptKey key, Cancelled why) {
-    throw new UnsupportedOperationException("not built yet");
+    attempt.forget();
+    attempt.stop.stopWith(new Cancelled.Gone());
   }
 }
