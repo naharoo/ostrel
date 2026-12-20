@@ -282,9 +282,28 @@ public final class HandlerEntry {
    * The handler of a streaming op that works on the bytes of the messages, which a conformance
    * driver serves with and no generated stub does.
    */
-  @SuppressWarnings("DoNotCallSuggester")
   static HandlerEntry rawStreaming(String id, Op.Pattern pattern, RawStreaming handler) {
-    throw new UnsupportedOperationException("not built yet");
+    Objects.requireNonNull(handler, "handler");
+    OpId op;
+    try {
+      op = OpId.parse(id);
+    } catch (IllegalArgumentException unreadable) {
+      throw new HandlersException(
+          HandlersException.Kind.OP_UNREADABLE,
+          "`" + id + "` is no op id: " + unreadable.getMessage());
+    }
+    if (pattern == Op.Pattern.UNARY || pattern == Op.Pattern.BROADCAST) {
+      throw new HandlersException(
+          HandlersException.Kind.WRONG_PATTERN,
+          "`" + id + "` is a " + pattern.label() + " op, which a streaming handler does not serve");
+    }
+    return new HandlerEntry(
+        op,
+        pattern,
+        (ctx, request, incoming, outgoing) ->
+            answering(() ->
+                new Handled.Response(
+                    ByteString.copyFrom(handler.handle(ctx, request, incoming, outgoing)))));
   }
 
   OpId op() {
