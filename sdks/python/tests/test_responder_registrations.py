@@ -162,6 +162,21 @@ def test_an_attempt_counts_against_the_registration_that_took_it() -> None:
     assert not held.owned_by([1], THIRD)
 
 
+def test_the_owner_of_an_attempt_is_released_when_the_attempt_is_no_longer_in_flight() -> None:
+    held = confirmed_two()
+    held.grants([])
+    held.charge(REG, FIRST)
+    held.charge(OTHER_REG, SECOND)
+    held.grants([FIRST, SECOND])
+    assert held.owned_by([0], FIRST)
+    assert held.owned_by([1], SECOND)
+
+    held.grants([SECOND])
+
+    assert not held.owned_by([0], FIRST)
+    assert held.owned_by([1], SECOND)
+
+
 def test_an_invocation_that_names_no_registration_goes_to_the_only_one() -> None:
     held = Registrations.of([(draft(), handlers(CREATE))])
     held.fresh_registers()
