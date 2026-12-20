@@ -986,3 +986,38 @@ The row stays, because the fixtures are genuinely unwritten and the register's o
 repository to check that claim: a port that builds its fixtures and leaves its row behind fails. The
 **Java row carries the same stale reason** and comes true or false only when 9d merges; it is on the
 owed list for that merge.
+
+---
+
+## Part 17 — the integration branch gated from cold, all three languages
+
+Run on the free slot before 9d lands, because "each package was green" and "the branch is green from
+cold" are different claims and only the second one is the PR's.
+
+| Gate | How cold | Result |
+|---|---|---|
+| `ready-ts` | no `node_modules`, no `dist`, no `*.tsbuildinfo`, then `npm ci` | **exit 0** — 79 test files, 1836 tests, 100 % lines |
+| `ready-python` | no `.venv`, no generated wire modules, no built fixture executables | **exit 0** — 1646 passed, 7 deselected, every file fully covered |
+| `just ready` | `CARGO_TARGET_DIR` of its own, so nothing was reused | **exit 0** — through fmt, lint, arch, test, doc, deny and machete |
+
+The TypeScript one is the one that mattered: it shows the ordering fix of Part 15 holds **on the
+merged branch**, not only in the tree where it was found.
+
+**Two honesties about this run.**
+
+1. **The Rust per-step counts were not captured.** The three gates wrote their output to `/tmp`
+   *inside* the container, which is gone; what survives is the exit code of each, the tail of the
+   Rust log — deny's `advisories ok, bans ok, licenses ok, sources ok`, machete's `didn't find any
+   unused dependencies`, then `Done!` — and the TypeScript and Python summaries grepped while the
+   container lived. So the Rust claim here is *the gate passed end to end*, not a test count. The
+   final gate before the PR states the counts.
+2. **The tree moved under the run.** `ci.yml` and `.brief/*.md` were edited while the Rust gate was
+   building. Neither is read by `fmt-check`, `lint`, `arch`, `doc`, `deny` or `machete` — but
+   `xtask/tests/workflows.rs:892` **reads every `.github/workflows/*.yml` from disk at test time**,
+   so that one test ran against a `ci.yml` that was mid-edit and its result was worthless. Re-run
+   afterwards against the committed file, hashes matched host to container:
+   **40 tests run, 40 passed**, including `every_workflow_of_the_repository_keeps_the_rules`.
+
+That second point is the sort of thing that would have made this run a false green: a gate that read
+a file nobody thought it read, while that file was being written. The fix was cheap only because the
+test names what it reads.
