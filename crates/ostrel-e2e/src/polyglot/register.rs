@@ -12,7 +12,8 @@ const GAPS: &[(Language, &str)] = &[
     ),
     (
         Language::TypeScript,
-        "the TypeScript SDK and its matrix fixtures are built by a work package of their own and have not landed",
+        "the TypeScript SDK has landed and the matrix needs nothing of it that is missing: its two fixtures are \
+         unwritten, and writing them is the whole of the gap",
     ),
 ];
 
