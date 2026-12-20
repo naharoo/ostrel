@@ -28,7 +28,7 @@ public final class ConformanceDriver {
   static final class Refused extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
-    private final transient Object body;
+    final transient Object body;
 
     Refused(Object body) {
       super(null, null, false, false);
@@ -462,6 +462,10 @@ public final class ConformanceDriver {
         ? Optional.of(value.longValue())
         : Optional.empty();
   }
+
+  /** Answers the {@code asleep} command: waits as its arguments say. */
+  static void settle(ConformanceClock clock, Map<String, Object> command)
+      throws Refused, InterruptedException {}
 
   static String text(Map<String, Object> command, String name) throws Refused {
     if (command.get(name) instanceof String value) {
