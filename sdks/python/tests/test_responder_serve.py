@@ -549,3 +549,5 @@ def test_a_gateway_that_breaks_the_call_protocol_opening_a_session_is_an_interna
         transient(RpcFailed(violation=violation))
     assert (refused.value.fault, refused.value.code) == (ServeFault.REFUSED, RpcCode.INTERNAL)
     assert str(refused.value) == f"the node refused the session Internal: {violation}"
+    assert refused.value.message == violation.message
+    assert refused.value.message != str(refused.value)
