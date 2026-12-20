@@ -568,6 +568,22 @@ class PropagationTest {
   }
 
   @Test
+  void aHandlerThatPutsTheMembersItReceivedBackInAnotherOrderStillForwardsTheHeaderAsItCame() {
+    Context handling =
+        noTracer.handling(OP, Frames.CALL, HandlerTrace.of(wire("", "", "z=1, a=2")));
+    Context rebuilt =
+        Baggage.builder()
+            .put("a", "2", BaggageEntryMetadata.empty())
+            .put("z", "1", BaggageEntryMetadata.empty())
+            .build()
+            .storeInContext(handling);
+
+    String sent = within(rebuilt, () -> noTracer.begin(OP).trace()).orElseThrow().getBaggage();
+
+    assertEquals("z=1, a=2", sent);
+  }
+
+  @Test
   void baggageAHandlerChangedIsSentWithEveryMembersPropertiesAndTheDroppedMembersAreLost() {
     Context handling =
         noTracer.handling(
