@@ -1,3 +1,4 @@
+import type { CallSnapshot } from './snapshot.js';
 import type { CallFailure, Result } from './result.js';
 
 /** How one branch of a broadcast ended; `responder` names the group of Responders that served it. */
@@ -14,7 +15,7 @@ export interface Branches<R, E> extends AsyncIterable<BranchResult<R, E>> {
   /** How the call ended with every branch of it, waiting for the decision if the branches were not read to the end. */
   collect(): Promise<Collected<R, E>>;
   /** Asks Ostrel to stop the call, for every party waiting on it. */
-  cancel(reason?: string): Promise<void>;
+  cancel(reason?: string): Promise<CallSnapshot>;
   /** Tells the gateway this caller stops waiting, which leaves the call running. */
   detach(): Promise<void>;
 }
@@ -31,11 +32,16 @@ export interface Collected<R, E> {
   readonly outcome: Result<R, E>;
 }
 
+/** A broadcast that was attached to: its branches as they end, or how it ended where it had ended already. */
+export type BroadcastAttachment<R, E> =
+  | { readonly running: true; readonly branches: Branches<R, E> }
+  | { readonly running: false; readonly collected: Collected<R, E> };
+
 /** The items a responder sends for one request. */
 export interface ServerStream<R, E> extends AsyncIterable<R> {
   /** The id of the call Ostrel accepted, or nothing where it was never accepted: `result` says why. */
   callId(): Promise<string | undefined>;
-  cancel(reason?: string): Promise<void>;
+  cancel(reason?: string): Promise<CallSnapshot | undefined>;
   /** How the call ended, once the items not yet taken are taken and dropped. */
   result(): Promise<Result<void, E>>;
 }
@@ -45,7 +51,9 @@ export interface ClientStream<I, R, E> {
   callId(): Promise<string | undefined>;
   send(item: I): Promise<void>;
   close(): Promise<void>;
-  cancel(reason?: string): Promise<void>;
+  /** Gives the sending half up before it was closed, as a Rust sender dropped unclosed does: the call is cancelled. Nothing where it was closed or the call ended. */
+  abandonSender(): Promise<void>;
+  cancel(reason?: string): Promise<CallSnapshot | undefined>;
   result(): Promise<Result<R, E>>;
 }
 
@@ -54,7 +62,9 @@ export interface BidiStream<I, R, E> extends AsyncIterable<R> {
   callId(): Promise<string | undefined>;
   send(item: I): Promise<void>;
   close(): Promise<void>;
-  cancel(reason?: string): Promise<void>;
+  /** Gives the sending half up before it was closed, as a Rust sender dropped unclosed does: the call is cancelled. Nothing where it was closed or the call ended. */
+  abandonSender(): Promise<void>;
+  cancel(reason?: string): Promise<CallSnapshot | undefined>;
   /** How the call ended, once the items not yet taken are taken and dropped. */
   result(): Promise<Result<void, E>>;
 }

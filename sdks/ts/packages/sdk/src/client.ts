@@ -138,7 +138,11 @@ export class Client {
     });
     let opened: Opened;
     try {
-      opened = await this.#gateway.attach(header, 'result', this.#gateway.bounds.attemptMs);
+      opened = await this.#gateway.attach(
+        header,
+        this.#following,
+        this.#gateway.bounds.attemptMs,
+      );
     } catch (error) {
       return fail(must(error, isRpcFailed).onAttach());
     }
@@ -220,7 +224,10 @@ export class Client {
     switch (read.kind) {
       case 'accepted':
         return read.call.callId === callId
-          ? ok({ running: true, handle: new CallHandle(this.#gateway, read.call, opened, trace) })
+          ? ok({
+              running: true,
+              handle: new CallHandle(this.#gateway, read.call, opened, trace, this.#following),
+            })
           : fail(Interruption.protocol(ProtocolViolation.attachedAnotherCall(read.call.callId)));
       case 'completed':
         return ok({ running: false, completion: read.completion });

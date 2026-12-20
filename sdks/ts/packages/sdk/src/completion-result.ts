@@ -48,6 +48,16 @@ export function failedResultOf<Req extends Message, Res extends Message, E>(
   return { ok: false, failure };
 }
 
+/** The response a payload carries, read as the op reads it. */
+export function responseOf<Req extends Message, Res extends Message, E>(
+  spec: OpSpec<Req, Res, E>,
+  payload: Uint8Array,
+): Res {
+  return spec.decodeResponse === undefined
+    ? fromBinary(spec.response, payload)
+    : spec.decodeResponse(payload);
+}
+
 /** How a call ended, as the op's own types: its response, the error it declares, or the failure of the call. */
 export function resultOf<Req extends Message, Res extends Message, E>(
   spec: OpSpec<Req, Res, E>,
@@ -57,7 +67,7 @@ export function resultOf<Req extends Message, Res extends Message, E>(
     return failedResultOf(spec, completion);
   }
   try {
-    return { ok: true, value: fromBinary(spec.response, completion.payload) };
+    return { ok: true, value: responseOf(spec, completion.payload) };
   } catch (error) {
     return unreadable(reasonOf(error), completion.executed);
   }

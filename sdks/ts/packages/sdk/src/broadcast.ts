@@ -1,3 +1,4 @@
+import type { CallSnapshot } from './snapshot.js';
 import { create, equals, type Message } from '@bufbuild/protobuf';
 
 import { resultOf } from './completion-result.js';
@@ -47,8 +48,8 @@ export class BroadcastRun<Req extends Message, Res extends Message, E> implement
     return this.#handle.callId;
   }
 
-  async cancel(reason?: string): Promise<void> {
-    await this.#handle.cancel(reason);
+  async cancel(reason?: string): Promise<CallSnapshot> {
+    return await this.#handle.cancel(reason);
   }
 
   detach(): Promise<void> {

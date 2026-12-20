@@ -58,6 +58,7 @@ export type { ProgressReport } from './conversation.js';
 export type {
   BidiStream,
   BranchResult,
+  BroadcastAttachment,
   Branches,
   ClientStream,
   Collected,

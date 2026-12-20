@@ -1,3 +1,4 @@
+import type { CallSnapshot } from './snapshot.js';
 import type { Message } from '@bufbuild/protobuf';
 
 import type { Result } from './result.js';
@@ -55,7 +56,7 @@ export class ServerStreamOf<Req extends Message, Res extends Message, E> impleme
     return this.#call.callId();
   }
 
-  cancel(reason?: string): Promise<void> {
+  cancel(reason?: string): Promise<CallSnapshot | undefined> {
     return this.#call.cancel(reason);
   }
 
@@ -92,7 +93,11 @@ export class ClientStreamOf<Req extends Message, Res extends Message, E> impleme
     return this.#call.close();
   }
 
-  cancel(reason?: string): Promise<void> {
+  abandonSender(): Promise<void> {
+    return this.#call.abandonSender();
+  }
+
+  cancel(reason?: string): Promise<CallSnapshot | undefined> {
     return this.#call.cancel(reason);
   }
 
@@ -125,7 +130,11 @@ export class BidiStreamOf<Req extends Message, Res extends Message, E> implement
     return this.#call.close();
   }
 
-  cancel(reason?: string): Promise<void> {
+  abandonSender(): Promise<void> {
+    return this.#call.abandonSender();
+  }
+
+  cancel(reason?: string): Promise<CallSnapshot | undefined> {
     return this.#call.cancel(reason);
   }
 

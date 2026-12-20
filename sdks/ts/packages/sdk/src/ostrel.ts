@@ -20,7 +20,14 @@ import {
 import type { Op, OpShape, CallOptions, OpSpec } from './ops.js';
 import type { Result } from './result.js';
 import type { CallSnapshot } from './snapshot.js';
-import type { BidiStream, Branches, ClientStream, Collected, ServerStream } from './streams.js';
+import type {
+  BidiStream,
+  BroadcastAttachment,
+  Branches,
+  ClientStream,
+  Collected,
+  ServerStream,
+} from './streams.js';
 import type { Gateway } from './wire/gateway.js';
 
 /**
@@ -220,6 +227,41 @@ export class Ostrel {
       throw new OstrelCallError(failureOfCompletion(started.failure));
     }
     return new BroadcastRun(started.value, op.spec, options);
+  }
+
+  /**
+   * Joins a broadcast another stream or process started, which must be of the op: its branches as they end, or how it
+   * ended where it had ended already, which carries no branch (the attachment holds the completion only).
+   */
+  async attachBranches<Req extends Message, Res extends Message, E>(
+    op: Op<Req, Res, E, 'broadcast'>,
+    callId: string,
+    options?: CallOptions,
+  ): Promise<BroadcastAttachment<Res, E>> {
+    const refused = this.#refusedAttach(callId, options?.timeoutMs);
+    if (refused !== undefined) {
+      throw new OstrelCallError(failureOfCompletion(refused));
+    }
+    const attached = await this.#broadcasts.attach(callId, {
+      expectedOp: op.spec.id,
+      ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    });
+    if (!attached.ok) {
+      throw new OstrelCallError(failureOfCompletion(attached.failure));
+    }
+    const { value } = attached;
+    if (value.running) {
+      return { running: true, branches: new BroadcastRun(value.handle, op.spec, options) };
+    }
+    return {
+      running: false,
+      collected: {
+        callId,
+        branches: [],
+        decided: true,
+        outcome: resultOf(op.spec, value.completion),
+      },
+    };
   }
 
   /** Submits a broadcast and waits for how it ended, with every branch of it. */
