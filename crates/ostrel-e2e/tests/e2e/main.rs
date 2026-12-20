@@ -96,6 +96,8 @@ mod otlp_trace;
 mod party_wakes;
 mod payload_caps;
 mod payload_limits;
+mod polyglot;
+mod polyglot_window;
 mod progress;
 mod protocol;
 mod queue_wakes;

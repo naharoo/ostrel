@@ -1,0 +1,842 @@
+
+=== canary: a case whose verdict is wrong must be reported by a named test
+
+--- run 1 begins: cargo nextest run -p ostrel-e2e --lib --all-features --locked --no-fail-fast -E test(/polyglot::window::/)
+   Compiling ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.97s
+────────────
+ Nextest run ID 022f0e2b-8dda-4feb-b204-5ad0f401589c with nextest profile: default
+    Starting 14 tests across 1 binary (777 tests skipped)
+        PASS [   0.003s] ( 1/14) ostrel-e2e polyglot::window::window_test::a_release_that_refuses_the_stamp_refuses_it_with_that_message
+        FAIL [   0.004s] ( 2/14) ostrel-e2e polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says' (117) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:34:9:
+    assertion `left == right` failed: inside the window: the release 0.1.0 of the stamp 0.1.0
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        PASS [   0.004s] ( 3/14) ostrel-e2e polyglot::window::window_test::a_case_the_window_serves_is_one_it_does_not_refuse
+        PASS [   0.004s] ( 4/14) ostrel-e2e polyglot::window::window_test::a_release_below_the_window_is_the_first_minor_past_the_deprecated_band
+        PASS [   0.005s] ( 5/14) ostrel-e2e polyglot::window::window_test::a_release_inside_the_window_is_the_stamps_own
+        FAIL [   0.004s] ( 6/14) ostrel-e2e polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it' (122) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:168:9:
+    assertion `left == right` failed: inside the window
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        PASS [   0.004s] ( 7/14) ostrel-e2e polyglot::window::window_test::every_case_of_the_window_is_in_the_table
+        PASS [   0.005s] ( 8/14) ostrel-e2e polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window
+        PASS [   0.005s] ( 9/14) ostrel-e2e polyglot::window::window_test::the_refusal_is_the_message_a_node_gives_an_sdk_it_no_longer_serves
+        PASS [   0.006s] (10/14) ostrel-e2e polyglot::window::window_test::no_two_cases_say_the_same_thing
+        PASS [   0.005s] (11/14) ostrel-e2e polyglot::window::window_test::no_two_cases_name_the_same_release
+        PASS [   0.005s] (12/14) ostrel-e2e polyglot::window::window_test::a_release_of_an_earlier_line_is_the_next_major
+        PASS [   0.003s] (13/14) ostrel-e2e polyglot::window::window_test::the_stamp_of_the_build_is_the_version_the_sdk_announces
+        FAIL [   0.004s] (14/14) ostrel-e2e polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language' (129) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:50:13:
+    assertion `left == right` failed: inside the window: rust
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   0.011s] 14 tests run: 11 passed, 3 failed, 777 skipped
+        FAIL [   0.004s] ( 2/14) ostrel-e2e polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says' (117) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:34:9:
+    assertion `left == right` failed: inside the window: the release 0.1.0 of the stamp 0.1.0
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.004s] ( 6/14) ostrel-e2e polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it' (122) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:168:9:
+    assertion `left == right` failed: inside the window
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.004s] (14/14) ostrel-e2e polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language' (129) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:50:13:
+    assertion `left == right` failed: inside the window: rust
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+error: test run failed
+--- run 1 ends exit=100
+OUTCOME CAUGHT: canary: the window selection can fail (exit=100, tests run=14) failed: polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language 
+CANARY behaviour held: every_case_is_a_release_the_window_treats_as_the_case_says reported the break
+
+=== 1. a deprecated case whose release in fact supports the stamp
+
+--- run 2 begins: cargo nextest run -p ostrel-e2e --lib --all-features --locked --no-fail-fast -E test(/polyglot::window::/)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+────────────
+ Nextest run ID 9a8a12e5-02d9-46e4-9c62-46480802a0e7 with nextest profile: default
+    Starting 14 tests across 1 binary (777 tests skipped)
+        PASS [   0.005s] ( 1/14) ostrel-e2e polyglot::window::window_test::a_release_of_an_earlier_line_is_the_next_major
+        PASS [   0.004s] ( 2/14) ostrel-e2e polyglot::window::window_test::the_refusal_is_the_message_a_node_gives_an_sdk_it_no_longer_serves
+        PASS [   0.006s] ( 3/14) ostrel-e2e polyglot::window::window_test::a_case_the_window_serves_is_one_it_does_not_refuse
+        PASS [   0.007s] ( 4/14) ostrel-e2e polyglot::window::window_test::a_release_inside_the_window_is_the_stamps_own
+        PASS [   0.008s] ( 5/14) ostrel-e2e polyglot::window::window_test::no_two_cases_say_the_same_thing
+        PASS [   0.005s] ( 6/14) ostrel-e2e polyglot::window::window_test::the_stamp_of_the_build_is_the_version_the_sdk_announces
+        PASS [   0.009s] ( 7/14) ostrel-e2e polyglot::window::window_test::every_case_of_the_window_is_in_the_table
+        PASS [   0.014s] ( 8/14) ostrel-e2e polyglot::window::window_test::a_release_that_refuses_the_stamp_refuses_it_with_that_message
+        FAIL [   0.012s] ( 9/14) ostrel-e2e polyglot::window::window_test::no_two_cases_name_the_same_release
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::no_two_cases_name_the_same_release ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::no_two_cases_name_the_same_release
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::no_two_cases_name_the_same_release' (414) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:107:5:
+    assertion `left == right` failed: [SdkVersion { major: 0, minor: 1, patch: 0 }, SdkVersion { major: 0, minor: 8, patch: 0 }, SdkVersion { major: 1, minor: 0, patch: 0 }]
+      left: 3
+     right: 4
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        PASS [   0.014s] (10/14) ostrel-e2e polyglot::window::window_test::a_release_below_the_window_is_the_first_minor_past_the_deprecated_band
+        FAIL [   0.014s] (11/14) ostrel-e2e polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says' (420) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:34:9:
+    assertion `left == right` failed: deprecated: the release 0.1.0 of the stamp 0.1.0
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.013s] (12/14) ostrel-e2e polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it' (423) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:168:9:
+    assertion `left == right` failed: deprecated
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.009s] (13/14) ostrel-e2e polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language' (421) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:50:13:
+    assertion `left == right` failed: deprecated: rust
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.014s] (14/14) ostrel-e2e polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window' (413) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:72:5:
+    assertion `left == right` failed
+      left: 1
+     right: 6
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   0.016s] 14 tests run: 9 passed, 5 failed, 777 skipped
+        FAIL [   0.012s] ( 9/14) ostrel-e2e polyglot::window::window_test::no_two_cases_name_the_same_release
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::no_two_cases_name_the_same_release ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::no_two_cases_name_the_same_release
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::no_two_cases_name_the_same_release' (414) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:107:5:
+    assertion `left == right` failed: [SdkVersion { major: 0, minor: 1, patch: 0 }, SdkVersion { major: 0, minor: 8, patch: 0 }, SdkVersion { major: 1, minor: 0, patch: 0 }]
+      left: 3
+     right: 4
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.014s] (11/14) ostrel-e2e polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says' (420) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:34:9:
+    assertion `left == right` failed: deprecated: the release 0.1.0 of the stamp 0.1.0
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.013s] (12/14) ostrel-e2e polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it' (423) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:168:9:
+    assertion `left == right` failed: deprecated
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.009s] (13/14) ostrel-e2e polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language' (421) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:50:13:
+    assertion `left == right` failed: deprecated: rust
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   0.014s] (14/14) ostrel-e2e polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window' (413) panicked at crates/ostrel-e2e/src/polyglot/window_test.rs:72:5:
+    assertion `left == right` failed
+      left: 1
+     right: 6
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+error: test run failed
+--- run 2 ends exit=100
+OUTCOME CAUGHT: 1a. the derivation of the releases (exit=100, tests run=14) failed: polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says polyglot::window::window_test::no_two_cases_name_the_same_release polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language 
+
+--- run 3 begins: env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast -E test(/^polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated$/)
+   Compiling ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 11s
+────────────
+ Nextest run ID b0c6fc87-0df3-4134-ad6b-8468794d2210 with nextest profile: default
+    Starting 1 test across 7 binaries (1550 tests skipped)
+        FAIL [   0.589s] (1/1) ostrel-e2e::e2e polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated
+  stdout ───
+
+    running 1 test
+    test polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.58s
+
+  stderr ───
+
+    thread 'polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated' (763) panicked at crates/ostrel-e2e/tests/e2e/polyglot_window.rs:138:9:
+    assertion `left == right` failed: deprecated
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   0.593s] 1 test run: 0 passed, 1 failed, 1550 skipped
+        FAIL [   0.589s] (1/1) ostrel-e2e::e2e polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated
+  stdout ───
+
+    running 1 test
+    test polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.58s
+
+  stderr ───
+
+    thread 'polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated' (763) panicked at crates/ostrel-e2e/tests/e2e/polyglot_window.rs:138:9:
+    assertion `left == right` failed: deprecated
+      left: Supported
+     right: Deprecated
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+error: test run failed
+--- run 3 ends exit=100
+OUTCOME CAUGHT: 1b. the welcome read at the wire (exit=100, tests run=1) failed: polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated 
+CANARY tree: binaries mutated=8375c6466fbd19192e51a5ecec2fcf9a4922588e049a8536fdf56d0ec1efec75+b61138bbbf76f8e20aae995000a28087ef8918a59973c4343b1bd6a1b6ee6e95 restored=bf1cd50ac5c89baa2cee9213723e59049b314b48bb12c30c18d1dac99adccd9a+c0031e423db1c6be333d87e873eb841d258a2bd1590f4a8158b3075394799b49; source before=1b775c8bbd9606a47a076fa9726b3d5565f34b09af2dfa621ebae91b394d4baa after=1b775c8bbd9606a47a076fa9726b3d5565f34b09af2dfa621ebae91b394d4baa
+CANARY tree held: the mutation was compiled in, and the source is back
+
+=== 1. control: the same selections with the release put back
+
+--- run 4 begins: cargo nextest run -p ostrel-e2e --lib --all-features --locked --no-fail-fast -E test(/polyglot::window::/)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+────────────
+ Nextest run ID 1954bba6-2b8d-4b3b-9629-ab6fdfdf793e with nextest profile: default
+    Starting 14 tests across 1 binary (777 tests skipped)
+        PASS [   0.004s] ( 1/14) ostrel-e2e polyglot::window::window_test::every_case_of_the_window_is_in_the_table
+        PASS [   0.004s] ( 2/14) ostrel-e2e polyglot::window::window_test::a_case_the_window_serves_is_one_it_does_not_refuse
+        PASS [   0.004s] ( 3/14) ostrel-e2e polyglot::window::window_test::the_refusal_is_the_message_a_node_gives_an_sdk_it_no_longer_serves
+        PASS [   0.004s] ( 4/14) ostrel-e2e polyglot::window::window_test::no_two_cases_say_the_same_thing
+        PASS [   0.005s] ( 5/14) ostrel-e2e polyglot::window::window_test::a_release_inside_the_window_is_the_stamps_own
+        PASS [   0.005s] ( 6/14) ostrel-e2e polyglot::window::window_test::a_release_of_an_earlier_line_is_the_next_major
+        PASS [   0.002s] ( 7/14) ostrel-e2e polyglot::window::window_test::the_stamp_of_the_build_is_the_version_the_sdk_announces
+        PASS [   0.012s] ( 8/14) ostrel-e2e polyglot::window::window_test::a_deprecated_release_is_the_first_minor_past_the_window
+        PASS [   0.012s] ( 9/14) ostrel-e2e polyglot::window::window_test::a_release_below_the_window_is_the_first_minor_past_the_deprecated_band
+        PASS [   0.008s] (10/14) ostrel-e2e polyglot::window::window_test::the_verdict_of_a_case_is_the_same_for_every_language
+        PASS [   0.012s] (11/14) ostrel-e2e polyglot::window::window_test::every_case_is_a_release_the_window_treats_as_the_case_says
+        PASS [   0.012s] (12/14) ostrel-e2e polyglot::window::window_test::no_two_cases_name_the_same_release
+        PASS [   0.013s] (13/14) ostrel-e2e polyglot::window::window_test::a_release_that_serves_the_stamp_admits_it
+        PASS [   0.014s] (14/14) ostrel-e2e polyglot::window::window_test::a_release_that_refuses_the_stamp_refuses_it_with_that_message
+────────────
+     Summary [   0.015s] 14 tests run: 14 passed, 777 skipped
+--- run 4 ends exit=0
+OUTCOME CONTROL PASSED: 1a. control (exit=0, tests run=14) the selection passes with the mutation taken out
+
+--- run 5 begins: env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast -E test(/^polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated$/)
+   Compiling ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 54s
+────────────
+ Nextest run ID 8e82aa27-d00b-4d89-9c86-e2ce701eeb7f with nextest profile: default
+    Starting 1 test across 7 binaries (1550 tests skipped)
+        PASS [   0.463s] (1/1) ostrel-e2e::e2e polyglot_window::a_session_below_the_window_of_a_release_is_welcomed_as_deprecated
+────────────
+     Summary [   0.467s] 1 test run: 1 passed, 1550 skipped
+--- run 5 ends exit=0
+OUTCOME CONTROL PASSED: 1b. control (exit=0, tests run=1) the selection passes with the mutation taken out
+
+=== 2. a release below the window that in fact serves the stamp
+
+--- run 6 begins: env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast -E test(/^polyglot_window::(rust_below_the_window|a_session_below_what_a_release_serves_is_refused)$/)
+warning: constant `DEPRECATED_BAND` is never used
+  --> crates/ostrel-e2e/src/polyglot/window.rs:17:7
+   |
+17 | const DEPRECATED_BAND: u32 = 2;
+   |       ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `ostrel-e2e` (lib) generated 1 warning
+   Compiling ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 08s
+────────────
+ Nextest run ID 05aa0352-af54-4be5-a0f7-b3b5e95dff58 with nextest profile: default
+    Starting 2 tests across 7 binaries (1549 tests skipped)
+        FAIL [   0.207s] (1/2) ostrel-e2e::e2e polyglot_window::a_session_below_what_a_release_serves_is_refused
+  stdout ───
+
+    running 1 test
+    test polyglot_window::a_session_below_what_a_release_serves_is_refused ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::a_session_below_what_a_release_serves_is_refused
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.20s
+
+  stderr ───
+    Error: NotRefused
+
+        FAIL [   0.460s] (2/2) ostrel-e2e::e2e polyglot_window::rust_below_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::rust_below_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::rust_below_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.45s
+
+  stderr ───
+    Error: "below the window: the responder was not refused: Ok(())"
+
+────────────
+     Summary [   0.490s] 2 tests run: 0 passed, 2 failed, 1549 skipped
+        FAIL [   0.207s] (1/2) ostrel-e2e::e2e polyglot_window::a_session_below_what_a_release_serves_is_refused
+  stdout ───
+
+    running 1 test
+    test polyglot_window::a_session_below_what_a_release_serves_is_refused ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::a_session_below_what_a_release_serves_is_refused
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.20s
+
+  stderr ───
+    Error: NotRefused
+
+        FAIL [   0.460s] (2/2) ostrel-e2e::e2e polyglot_window::rust_below_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::rust_below_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::rust_below_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.45s
+
+  stderr ───
+    Error: "below the window: the responder was not refused: Ok(())"
+
+error: test run failed
+--- run 6 ends exit=100
+OUTCOME CAUGHT: 2. the refused cell and the refused session (exit=100, tests run=2) failed: polyglot_window::a_session_below_what_a_release_serves_is_refused polyglot_window::rust_below_the_window 
+CANARY tree: binaries mutated=ada68c3e1e1b877e68d05b6528b01c3fb26ccd475847a352afde4f3f2c77974a+3f18be35a4770961f38e6593887dbc2f860dca97dbd3e5cc28155be8844c437f restored=bf1cd50ac5c89baa2cee9213723e59049b314b48bb12c30c18d1dac99adccd9a+c0031e423db1c6be333d87e873eb841d258a2bd1590f4a8158b3075394799b49; source before=1b775c8bbd9606a47a076fa9726b3d5565f34b09af2dfa621ebae91b394d4baa after=1b775c8bbd9606a47a076fa9726b3d5565f34b09af2dfa621ebae91b394d4baa
+CANARY tree held: the mutation was compiled in, and the source is back
+
+=== 2. control: the same cells with the release put back
+
+--- run 7 begins: env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast -E test(/^polyglot_window::(rust_below_the_window|a_session_below_what_a_release_serves_is_refused)$/)
+   Compiling ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 17s
+────────────
+ Nextest run ID 3f201110-05ac-45b1-b884-b45881d88182 with nextest profile: default
+    Starting 2 tests across 7 binaries (1549 tests skipped)
+        PASS [   0.186s] (1/2) ostrel-e2e::e2e polyglot_window::a_session_below_what_a_release_serves_is_refused
+        PASS [   0.403s] (2/2) ostrel-e2e::e2e polyglot_window::rust_below_the_window
+────────────
+     Summary [   0.408s] 2 tests run: 2 passed, 1549 skipped
+--- run 7 ends exit=0
+OUTCOME CONTROL PASSED: 2. control (exit=0, tests run=2) the selection passes with the mutation taken out
+
+=== 3. a responder that says its own words instead of the message of the node
+
+--- run 8 begins: cargo nextest run -p ostrel-e2e --lib --all-features --locked --no-fail-fast -E test(/polyglot::refusal::/)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+────────────
+ Nextest run ID ace4fd1c-290a-4c94-bf4c-1ff97624d9ba with nextest profile: default
+    Starting 8 tests across 1 binary (783 tests skipped)
+        PASS [   0.004s] (1/8) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own
+        PASS [   0.004s] (2/8) ostrel-e2e polyglot::refusal::refusal_test::a_failure_that_is_no_refusal_of_a_node_carries_no_message
+        FAIL [   0.004s] (3/8) ostrel-e2e polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone
+  stdout ───
+
+    running 1 test
+    test polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone' (2853) panicked at crates/ostrel-e2e/src/polyglot/refusal_test.rs:61:5:
+    assertion `left == right` failed
+      left: "the call did not complete: the gateway ended the call's stream FailedPrecondition: the sdk of this request is older than this release of Ostrel serves"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        PASS [   0.006s] (4/8) ostrel-e2e polyglot::refusal::refusal_test::what_a_fixture_says_of_its_own_failure_is_the_whole_chain
+        PASS [   0.013s] (5/8) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_refused_session_is_the_nodes_own
+        PASS [   0.012s] (6/8) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_refused_call_is_the_nodes_own
+        PASS [   0.013s] (7/8) ostrel-e2e polyglot::refusal::refusal_test::a_refusal_is_found_however_deep_the_failure_carries_it
+        PASS [   0.014s] (8/8) ostrel-e2e polyglot::refusal::refusal_test::a_call_the_node_described_with_nothing_is_said_in_full
+────────────
+     Summary [   0.015s] 8 tests run: 7 passed, 1 failed, 783 skipped
+        FAIL [   0.004s] (3/8) ostrel-e2e polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone
+  stdout ───
+
+    running 1 test
+    test polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone' (2853) panicked at crates/ostrel-e2e/src/polyglot/refusal_test.rs:61:5:
+    assertion `left == right` failed
+      left: "the call did not complete: the gateway ended the call's stream FailedPrecondition: the sdk of this request is older than this release of Ostrel serves"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+error: test run failed
+--- run 8 ends exit=100
+OUTCOME CAUGHT: 3a. what a fixture says of a refusal (exit=100, tests run=8) failed: polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone 
+
+--- run 9 begins: env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast -E test(/^polyglot_window::rust_of_an_earlier_line$/)
+   Compiling ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 06s
+────────────
+ Nextest run ID c9b69820-06eb-4b46-90a3-18c4c527c0b6 with nextest profile: default
+    Starting 1 test across 7 binaries (1550 tests skipped)
+        FAIL [   0.581s] (1/1) ostrel-e2e::e2e polyglot_window::rust_of_an_earlier_line
+  stdout ───
+
+    running 1 test
+    test polyglot_window::rust_of_an_earlier_line ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::rust_of_an_earlier_line
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.57s
+
+  stderr ───
+
+    thread 'polyglot_window::rust_of_an_earlier_line' (3194) panicked at crates/ostrel-e2e/tests/e2e/polyglot_window.rs:219:9:
+    assertion `left == right` failed: of an earlier line
+      left: "the node refused the session FailedPrecondition: the sdk of this request is older than this release of Ostrel serves"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   0.584s] 1 test run: 0 passed, 1 failed, 1550 skipped
+        FAIL [   0.581s] (1/1) ostrel-e2e::e2e polyglot_window::rust_of_an_earlier_line
+  stdout ───
+
+    running 1 test
+    test polyglot_window::rust_of_an_earlier_line ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::rust_of_an_earlier_line
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.57s
+
+  stderr ───
+
+    thread 'polyglot_window::rust_of_an_earlier_line' (3194) panicked at crates/ostrel-e2e/tests/e2e/polyglot_window.rs:219:9:
+    assertion `left == right` failed: of an earlier line
+      left: "the node refused the session FailedPrecondition: the sdk of this request is older than this release of Ostrel serves"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+error: test run failed
+--- run 9 ends exit=100
+OUTCOME CAUGHT: 3b. the refused responder of a cell (exit=100, tests run=1) failed: polyglot_window::rust_of_an_earlier_line 
+CANARY tree: binaries mutated=c5ba9f1c5d8fdc5b8f5cf0e98fc163157e1000ceda758fba7e1fd1faa1aa8833+7e6cda3a913c9069bfc96e7a80de9db0a4299d1eaebe98ba024219490a33b0be restored=bf1cd50ac5c89baa2cee9213723e59049b314b48bb12c30c18d1dac99adccd9a+c0031e423db1c6be333d87e873eb841d258a2bd1590f4a8158b3075394799b49; source before=54589f447a155db331131b029280c08f10bd11cc523ad304a19d159e2cefa994 after=54589f447a155db331131b029280c08f10bd11cc523ad304a19d159e2cefa994
+CANARY tree held: the mutation was compiled in, and the source is back
+
+=== 3. control: the same with the message of the node put back
+
+--- run 10 begins: env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast -E test(/^polyglot_window::rust_of_an_earlier_line$/)
+   Compiling ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 12s
+────────────
+ Nextest run ID c5516bb3-1cff-4eb0-a1f0-28d394b453a7 with nextest profile: default
+    Starting 1 test across 7 binaries (1550 tests skipped)
+        PASS [   0.472s] (1/1) ostrel-e2e::e2e polyglot_window::rust_of_an_earlier_line
+────────────
+     Summary [   0.474s] 1 test run: 1 passed, 1550 skipped
+--- run 10 ends exit=0
+OUTCOME CONTROL PASSED: 3b. control (exit=0, tests run=1) the selection passes with the mutation taken out
+
+=== 4. a caller that says what its own sdk made of the refused outcome
+
+--- run 11 begins: cargo nextest run -p ostrel-e2e --lib --all-features --locked --no-fail-fast -E test(/polyglot::refusal::/)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+────────────
+ Nextest run ID 08fc110a-cb82-4da5-9a92-d32e9957e1c7 with nextest profile: default
+    Starting 8 tests across 1 binary (783 tests skipped)
+        PASS [   0.004s] (1/8) ostrel-e2e polyglot::refusal::refusal_test::what_a_fixture_says_of_a_refusal_is_the_message_alone
+        PASS [   0.004s] (2/8) ostrel-e2e polyglot::refusal::refusal_test::a_failure_that_is_no_refusal_of_a_node_carries_no_message
+        PASS [   0.004s] (3/8) ostrel-e2e polyglot::refusal::refusal_test::what_a_fixture_says_of_its_own_failure_is_the_whole_chain
+        PASS [   0.009s] (4/8) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_refused_call_is_the_nodes_own
+        PASS [   0.009s] (5/8) ostrel-e2e polyglot::refusal::refusal_test::a_refusal_is_found_however_deep_the_failure_carries_it
+        PASS [   0.009s] (6/8) ostrel-e2e polyglot::refusal::refusal_test::a_call_the_node_described_with_nothing_is_said_in_full
+        PASS [   0.009s] (7/8) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_refused_session_is_the_nodes_own
+        FAIL [   0.009s] (8/8) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own
+  stdout ───
+
+    running 1 test
+    test polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own' (4070) panicked at crates/ostrel-e2e/src/polyglot/refusal_test.rs:79:5:
+    assertion `left == right` failed
+      left: "the whole failure"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   0.011s] 8 tests run: 7 passed, 1 failed, 783 skipped
+        FAIL [   0.009s] (8/8) ostrel-e2e polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own
+  stdout ───
+
+    running 1 test
+    test polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own ... FAILED
+
+    failures:
+
+    failures:
+        polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 790 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own' (4070) panicked at crates/ostrel-e2e/src/polyglot/refusal_test.rs:79:5:
+    assertion `left == right` failed
+      left: "the whole failure"
+     right: "the sdk of this request is older than this release of Ostrel serves"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+error: test run failed
+--- run 11 ends exit=100
+OUTCOME CAUGHT: 4a. the rule the message of a refused call follows (exit=100, tests run=8) failed: polyglot::refusal::refusal_test::the_message_of_a_call_the_node_described_is_the_nodes_own 
+
+--- run 12 begins: env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast -E test(/^polyglot_window::rust_below_the_window$/)
+   Compiling ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 01s
+────────────
+ Nextest run ID 0970fc10-dff1-4c2a-9f58-60a8c4b506a2 with nextest profile: default
+    Starting 1 test across 7 binaries (1550 tests skipped)
+        FAIL [   0.547s] (1/1) ostrel-e2e::e2e polyglot_window::rust_below_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::rust_below_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::rust_below_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.54s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["failed: the sdk of this request is older than this release of Ostrel serves"], seen: ["failed: Ostrel(Failure { code: Rejected, executed: No, reject_reason: SdkUnsupported, detail: \"the sdk of this request is older than this release of Ostrel serves\", detail_code: \"\", attempts: 0, retry_after: None, interruption: None })"] }
+
+────────────
+     Summary [   0.552s] 1 test run: 0 passed, 1 failed, 1550 skipped
+        FAIL [   0.547s] (1/1) ostrel-e2e::e2e polyglot_window::rust_below_the_window
+  stdout ───
+
+    running 1 test
+    test polyglot_window::rust_below_the_window ... FAILED
+
+    failures:
+
+    failures:
+        polyglot_window::rust_below_the_window
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 759 filtered out; finished in 0.54s
+
+  stderr ───
+    Error: Mismatch { exchange: RequestResponse, expected: ["failed: the sdk of this request is older than this release of Ostrel serves"], seen: ["failed: Ostrel(Failure { code: Rejected, executed: No, reject_reason: SdkUnsupported, detail: \"the sdk of this request is older than this release of Ostrel serves\", detail_code: \"\", attempts: 0, retry_after: None, interruption: None })"] }
+
+error: test run failed
+--- run 12 ends exit=100
+OUTCOME CAUGHT: 4b. the refused caller of a cell (exit=100, tests run=1) failed: polyglot_window::rust_below_the_window 
+CANARY tree: binaries mutated=832bf2ea7902c968ba19856dff42119f4b29be219c5d9c5a0e2d779bd8ee8110+a7520f7059fd7e0065cc3e13811728f13099754f8479e922824b793f459dc070 restored=bf1cd50ac5c89baa2cee9213723e59049b314b48bb12c30c18d1dac99adccd9a+c0031e423db1c6be333d87e873eb841d258a2bd1590f4a8158b3075394799b49; source before=54589f447a155db331131b029280c08f10bd11cc523ad304a19d159e2cefa994 after=54589f447a155db331131b029280c08f10bd11cc523ad304a19d159e2cefa994
+CANARY tree held: the mutation was compiled in, and the source is back
+
+=== 4. control: the same with the detail of the outcome put back
+
+--- run 13 begins: env OSTREL_E2E_POLYGLOT=1 cargo nextest run -p ostrel-e2e --all-features --locked --no-fail-fast -E test(/^polyglot_window::rust_below_the_window$/)
+   Compiling ostrel-e2e v0.1.0 (/work/crates/ostrel-e2e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 35s
+────────────
+ Nextest run ID c1d087df-6d39-423d-a5b6-cb4f281caaf3 with nextest profile: default
+    Starting 1 test across 7 binaries (1550 tests skipped)
+        PASS [   0.435s] (1/1) ostrel-e2e::e2e polyglot_window::rust_below_the_window
+────────────
+     Summary [   0.437s] 1 test run: 1 passed, 1550 skipped
+--- run 13 ends exit=0
+OUTCOME CONTROL PASSED: 4b. control (exit=0, tests run=1) the selection passes with the mutation taken out
+
+=== the tree after the mutations
+fatal: not a git repository: /Users/naharoo/Projects/octobi/ostrel/.git/worktrees/m9g
+
+TOTALS indeterminate=0 survivors=0 controls_failed=0 canaries_failed=0
+every mutation was caught by a named test, every control passed, both canaries held

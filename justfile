@@ -35,6 +35,12 @@ test-crate crate:
 conformance:
     cargo nextest run --workspace --all-features --locked --no-tests=warn -E 'test(/conformance/)'
 
+# The fixtures every ported SDK plays the cross-language matrix with, built where the matrix looks for them.
+# A run that asks for the matrix (CI, or OSTREL_E2E_POLYGLOT) needs this first; a port adds its line here when
+# its fixtures land, and a cell whose fixture is missing fails by naming the path.
+polyglot-fixtures:
+    sdks/python/scripts/build-fixtures.sh
+
 # End-to-end tests (needs Docker); arguments go to nextest, for example: just e2e --partition count:1/3
 e2e *args:
     cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2 {{args}}
@@ -66,10 +72,15 @@ sdk-conformance lang *args:
       ts)
         (cd sdks/ts && npm ci --no-audit --no-fund && npm run build)
         driver="node $PWD/sdks/ts/conformance/dist/main.js" ;;
+      python) driver="sdks/python/conformance/run-driver.sh" ;;
       *) echo "there is no conformance driver for {{lang}} yet" >&2; exit 2 ;;
     esac
     cargo build --locked --package ostrel-sdk-conformance --bins
     "$target/debug/ostrel-sdk-conformance" run --driver "$driver" --scenarios sdks/conformance/scenarios --junit "$target/sdk-conformance-{{lang}}.xml" {{args}}
+
+# The example tests of the Python test kit against the image of this commit (the script builds it unless OSTREL_IMAGE or OSTREL_BIN is set)
+example-tests-python:
+    sdks/python/scripts/example-tests.sh
 
 # API docs, rustdoc warnings denied
 doc:

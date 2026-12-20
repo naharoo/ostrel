@@ -1,0 +1,6 @@
+Auto-merging .brief/handoff.md
+CONFLICT (add/add): Merge conflict in .brief/handoff.md
+Auto-merging .github/workflows/ci.yml
+Auto-merging docs/adr/README.md
+Auto-merging justfile
+Automatic merge failed; fix conflicts and then commit the result.

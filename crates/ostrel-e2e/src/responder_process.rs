@@ -95,6 +95,14 @@ impl ResponderProcess {
         Self::spawn(command)
     }
 
+    /// Starts the responder that is the executable `binary` with `arguments`, such as a fixture of another
+    /// language, which says it is ready and ends on `SIGTERM` as this crate's own responder does.
+    pub fn start_with(binary: &Path, arguments: &[String]) -> std::io::Result<Self> {
+        let mut command = Command::new(binary);
+        command.args(arguments);
+        Self::spawn(command)
+    }
+
     /// As [`ResponderProcess::start`], for a responder whose timers follow the manual clock `clock`.
     pub fn start_following(
         binary: &Path,
