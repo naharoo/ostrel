@@ -1176,9 +1176,13 @@ to the agent that owns the file; nothing here touched it.
 
 ## Part 20 — a tool that cannot run returns nothing, and nothing reads as a pass
 
-One failure mode was found five times in one day, by five people looking at five unrelated things. It is worth stating once, as one finding, because every instance of it was invisible for the same reason and would have stayed invisible under a reviewer who read the output rather than the mechanism.
+One failure mode was found seven times in one day, by several people looking at unrelated things. It is worth stating once, as one finding, because every instance of it was invisible for the same reason and would have stayed invisible under a reviewer who read the output rather than the mechanism.
 
 **A check that cannot run returns an empty result, and an empty result is indistinguishable from a clean one.**
+
+The cleanest specimen is the one that cost the least and says the most. `npx vitest run | grep FAIL` printed nothing, twice, while the `Executed` fix was being made. Read as output it said every test passed. It was a **startup error**: `rolldown`'s native binding was missing, so no test had run at all. The grep was correct. The pipeline was correct. `vitest` itself exited 1, as a later check confirmed. Every other instance below had something subtly wrong in the instrument; this one had nothing wrong anywhere except the inference drawn from silence.
+
+The other six:
 
 | Where | What it printed | What it meant |
 |---|---|---|
@@ -1187,16 +1191,18 @@ One failure mode was found five times in one day, by five people looking at five
 | The mutation sweep | `SURVIVED` | the test class it needed was missing, so no mutant was ever killed or could be |
 | A gate's arithmetic | an empty line | `bc` was not installed in the image, and the comparison it guarded always "passed" |
 | A `grep --include=*.$ext` in this audit | no matches | the shell did not expand the variable, so the search could not have matched anything — and the absence it "proved" was about to become a finding stating the TypeScript SDK never sets `client_request_id`, which it does at `call.ts:147` and `raw-call.ts:83` |
+| `check-licenses.mjs` on an empty listing | `0 shipped packages, every licence permitted`, exit 0 | nothing was examined, and the count was printed in the same breath as the verdict that ignored it |
+| `check-coverage.py` on a report holding no file | `every file is fully covered`, exit 0 | nothing was measured |
 
-A sixth arrived while the `Executed` fix was being made, and it is the cleanest specimen of all: `npx vitest run | grep FAIL` printed nothing, twice. Read as output it said every test passed. Read in full it was a **startup error** — `rolldown`'s native binding was missing, so no test had run at all. The grep was correct, the pipeline was correct, and the conclusion would have been exactly backwards.
-
-What the six have in common is that **the signal for "it worked" and the signal for "it could not run" are the same signal**. The defence is not more care in reading; it is to make the two differ:
+What the seven have in common is that **the signal for "it worked" and the signal for "it could not run" are the same signal**. The defence is not more care in reading; it is to make the two differ:
 
 - **Prove the negative could have been positive.** An absence found by a search is only as good as evidence that the search could have found the thing. Every "absent" in this milestone's audit was re-checked with a literal, single-path search after the first false negative, and the five earlier ones were re-checked afterwards too — all five held, but they held by luck until they were checked.
 - **Count what was examined, and fail on zero.** A check that says *40 files, exit 0* cannot be confused with one that found no files. `cargo nextest` runs are read for "more than zero tests ran" in this repository for the same reason.
 - **Make the tool's absence an error, not a silence.** `bc` missing should have failed the gate, not evaluated to nothing.
 
 The generalisation that covers the lot: **a tool that cannot run must say so louder than a tool that found nothing**, and until it does, a green result from it is not evidence.
+
+An eighth turned up inside the fix for the sixth and seventh, which is the best argument there is that the rule needs to be mechanical rather than remembered: the first test of the new licence suite passed on its very first run, before the script could read a given listing at all, because the script ignored the argument and read the real one — which holds exactly the two packages that case names.
 
 ## Part 21 — a path recorded in a document is a claim like any other
 
@@ -1219,6 +1225,8 @@ One finding, now fixed, and four areas clean:
 | Empty and unexpected frame kinds | Agree, all three |
 | Cancel-reason limit | Agree, and deliberately: all three count **code points** (`chars().count()`, `Array.from(…).length`, `len(str)`). A naive JavaScript `.length` would have counted UTF-16 units and diverged from the other two on any astral character |
 | `CallState`, resubmission count, `client_request_id` across resubmissions, half-close `seq` | Agree, all three |
+
+**The ten fixtures the fix touched are a finding, not churn.** Each stand-in node omitted `executed` on an outcome §12.5 says a node always sets, and each test passed **only because the SDK papered over the omission**: the leniency in the implementation is what allowed the test data to be wrong, and the wrongness was invisible for exactly as long as the leniency was. It is the same shape as the `vocabulary.md` sentence that said an unknown argument is "ignored" — a tolerant reader makes a malformed input undetectable, including a malformed input in its own tests. The proof that the fixtures were lying rather than the assertions is that two expectations had to move from `'unknown'` to `'no'`: once the stand-ins sent what §12.5 requires, the assertions that had agreed with the old reading disagreed with the wire. The Rust and Python fixtures had been sending `executed=NO` for a pre-acceptance end all along (`stub_long_call.rs:847,858`, `test_client.py:123`), so the TypeScript suite was alone in never having been held to it.
 
 **Wire ordering was read in full as a second pass**, after being reported half-read rather than left under a green table. Eight rules, all three ports:
 
@@ -1249,3 +1257,59 @@ Neither is a defect; both are the sort of thing that costs someone an hour if th
 
 - **`build-npm.sh` contains the literal text `npm publish --dry-run`**, and the job that runs it is ungated. It is deliberate and credential-free — a dry run is how the packaging is proven — but anyone auditing publication by grepping for `npm publish` will hit it and have to read the script to learn it publishes nothing. The workflow test's `WRITES` list has never looked inside scripts, by design, so the test will not flag it either.
 - **`just release-scripts` names its test scripts explicitly**, so the new Maven-consumer cases had to be added inside `check-published-test.sh` rather than given a file of their own. The recipe wants a glob or a split next time someone is in the `justfile`; it is not urgent and nothing is untested because of it.
+
+## Part 25 — the exit-code sweep: two checks that passed on nothing, and the rest proven safe
+
+The `rolldown` incident said the inference might live in the repository's tooling and not only in a command typed once. Everything this branch owns was swept for the shape where success is inferred from **absent output** rather than from an exit code: the `justfile`, `ci.yml`, all nine shell scripts of the two SDKs, every npm script, the Node check scripts, the vitest configs and the two conformance drivers.
+
+**Two hits, both mine, both now fixed test-first.** Each was *proven* by running it on an empty input before the fix, not argued from reading:
+
+| Check | What it printed on nothing | Status |
+|---|---|---|
+| `sdks/ts/scripts/check-licenses.mjs` | `licences: 0 shipped packages, every licence permitted`, exit 0 — the count was in the message and nothing read it | Refuses a listing holding no package; takes a listing as an argument so a test can hand it one |
+| `sdks/python/scripts/check-coverage.py` | `coverage: every file is fully covered`, exit 0, from a report holding no file at all | Counts what it measured, refuses a report holding none, and says how many (`66 of them` on the real run) |
+
+The licence one produced a seventh instance of the failure mode **inside its own fix**: the first test of the new suite passed on the first run, before the script could read a listing at all — because the script ignored the argument, ran the real `npm ls`, and the real listing happens to hold exactly the two packages the case names. A passing test that proved nothing, for the same reason as all the others.
+
+**What the sweep cleared, with the reason rather than a shrug.** Every one of these was run, not reasoned about:
+
+- `echo "$SHA  file" | sha256sum --check` in `ci.yml` with an empty digest → **exit 1**, `no properly formatted checksum lines found`. Fails closed.
+- `git ls-files … | xargs -0 shellcheck` with no input → **non-zero**. Fails closed.
+- `npx vitest run` on a startup error → **exit 1**. So `npm run ready` *would* have caught the `rolldown` failure. The hazard was entirely in the ad-hoc `| grep`, which is the sharpest form of the lesson: the tooling was right and only the inference was wrong.
+- The conformance runner on a directory with no scenarios → **exit 2, `no scenario is chosen`**. It refuses to pass on nothing. (Not my file; recorded as a cross-read for the harness fixer.)
+- All nine shell scripts set `set -eu`; only two contain a pipeline, and in both the final command is the decision. **`pipefail` is deliberately not added**: they are `#!/usr/bin/env sh` and `pipefail` is not POSIX, so it would break under `dash`.
+- Both vitest configs set `passWithNoTests: false` explicitly — the already-correct instance of this exact hazard.
+- `check-wheel.sh` carries its own negative control: it breaks the installed package two ways and requires the proof to fail naming `Sender` each time.
+- `example-tests.sh` reads an image revision with `|| true`; the empty result compares unequal to `HEAD` and rebuilds, so it fails **safe**, doing more work rather than less.
+- The vocabulary tables return "nothing to report" for a command they do not name, which looks like the shape and is not: the reason is written at the function, the dispatcher answers `unknown_command`, and five mutations per port proved the tables are held to the drivers.
+
+One thing observed and not mine: the `coverage` job of `ci.yml` is `continue-on-error: true`, so its failure never fails the build. That is a tolerated failure rather than a vacuous pass, and it is visible in the workflow, but it is worth knowing it cannot break CI.
+
+## Part 26 — the `Duration` inventory: what every wait in these SDKs orders on
+
+The last item of the review's "could not check" list. Every `Duration`, `sleep`, `setTimeout`, `timeout`, polling interval and bounded wait in the TypeScript and Python SDKs, their test suites, their testkits, their conformance drivers and the matrix fixtures — classified by whether it orders on a **condition** or on **time**.
+
+| Location | What it waits for | Verdict |
+|---|---|---|
+| `tests/support/aio.py` `bounded`, `GRACE = 30 s` | the awaitable; the bound only decides how a failure is reported | **Condition.** The bound never decides what passes, and the failure names what was waited for |
+| `tests/support/aio.py` `eventually` | a predicate, yielding with `asyncio.sleep(0)` between passes | **Condition.** No wall clock at any point |
+| `packages/sdk/src/testing/bounded.ts`, `GRACE_MS = 10 s` | the promise; the timer only names what was waited for | **Condition**, same shape as Python's |
+| `conformance/src/clock.ts`, `conformance_driver/clock.py` | a scenario moving the clock; it "stands still until it is moved" | **Condition.** The drivers contain no real timer at all |
+| `tests/test_timing.py` and every `ManualTime` test | `until_asleep(<name>)` — the timer being *asleep* — and only then advances | **Condition.** This is the model the rest are measured against |
+| `tests/test_matrix_signals.py` (the SIGTERM drain) | `which_came_first(the drain, the fallback handler)` — a race between two conditions | **Condition.** The negative is read only after the opposite had its chance, and the comment says so |
+| `testkit/_process.py`, `ready_within = 60 s` | a **line the child prints**, read with a deadline | **Condition**, and the announce pattern: the child says it is up, the bound only fails |
+| `testkit/src/node.ts` `untilBound`, 30 s | the **ports the child prints on stdout** | **Condition.** The same shape 9e used to remove the `freePorts` race structurally |
+| `testkit/src/node.ts` readiness probe, `PROBE_PAUSE_MS = 25`, within 30 s | polls the control port until it answers 200 | **Time, and unavoidable.** Justified below |
+| `testkit/_control.py` `HTTP_BOUND = 30 s` | a socket read; bounds a hang | **Time, as a failure bound only.** Nothing passes because of it |
+| `fixtures/matrix/script.py` `CALL_TIMEOUT = 600 s` | nothing — it is set past the matrix's own bound on purpose | **Time, justified in the source**: "a cell fails by its transcript, never by a bound of the fixture's own" |
+| `fixtures/matrix/script.py` `DRAIN_TIMEOUT = 3 s` | nothing; it is a parameter of the behaviour under test | **Not a wait.** No assertion depends on real time passing |
+| `tests/testkit/test_process.py`, a child that sleeps 600 s | nothing; the child is meant never to exit on its own | **Not a wait.** The test orders on the parent killing it |
+| `testing/fake-node.ts` `setInterval(…, 1 << 30)` | nothing; it keeps the event loop alive | **Not a wait** |
+
+**The one that orders on time, and why it stays.** The readiness probe asks the node's control port every 25 ms, for up to 30 s, until it answers 200. There is no event to wait for: the node announces the **ports** it bound on stdout, and `untilBound` already waits on that condition, but it announces nothing when it becomes *ready*. So the condition can only be sampled.
+
+What makes it acceptable under the skill's rule is that **no passing path depends on the duration**: a node ready in one millisecond passes on the first probe, and the 30 s is reached only when the node never becomes ready, where it fails naming the URL and the bound. The 25 ms is a sampling interval, not a guess at how long readiness takes, and shortening or lengthening it changes nothing but how quickly a ready node is noticed.
+
+It could be removed entirely, and the right fix is not in these SDKs: if the node printed a readiness line as it prints its ports, both waits would be conditions and the probe would go. That belongs to the node's own startup contract, so it is recorded here rather than patched from the SDK side.
+
+**Scope, stated plainly.** This covers `sdks/ts/**` and `sdks/python/**`, which is what this branch owns. The Rust end-to-end harness — `crates/ostrel-e2e` and the conformance runner — belongs to the harness fixer, whose byte-level proxy waiting on *the proxy seeing the frame* is the other worked example this table was measured against. Nothing in it was audited here, and nobody should read this table as covering it.
