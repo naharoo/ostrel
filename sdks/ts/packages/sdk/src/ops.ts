@@ -141,6 +141,19 @@ export function handlers(
   return handlersOf([{ contentHash, descriptorSet, entries }]);
 }
 
+/** The handlers of servings a driver writes by hand, which carry bytes where a generated handler carries messages. */
+export function rawHandlers(
+  contentHash: string,
+  descriptorSet: Uint8Array,
+  servings: readonly Serving[],
+): Handlers {
+  return handlers(
+    contentHash,
+    descriptorSet,
+    servings.map((serving) => ({ [entryBrand]: serving.shape, [servingKey]: serving })),
+  );
+}
+
 /** The contract-and-entries parts the handlers were made of, which the runtime checks and serves. */
 export function handlerParts(handled: Handlers): readonly [Part, ...Part[]] {
   return handled[partsKey];

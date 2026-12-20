@@ -17,7 +17,7 @@ import {
   isInterruption,
   failureOfCompletion,
 } from './outcome.js';
-import type { Op, OpShape, CallOptions, OpSpec } from './ops.js';
+import type { Handlers, Op, OpShape, CallOptions, OpSpec } from './ops.js';
 import type { Result } from './result.js';
 import type { CallSnapshot } from './snapshot.js';
 import type {
@@ -29,6 +29,8 @@ import type {
   ServerStream,
 } from './streams.js';
 import type { Gateway } from './wire/gateway.js';
+import type { Serve } from './responder/serve.js';
+import { serveThrough } from './responder/serve-through.js';
 
 /**
  * `Yes` where `throwOnError` is the literal `true`, `No` where it is the literal `false` or absent, and either where it
@@ -143,6 +145,14 @@ export class Ostrel {
     this.#client = new Client(gateway);
     this.#broadcasts = this.#client.following('branches');
     this.#deps = deps;
+  }
+
+  /**
+   * A responder of these handlers, which serves through the Session of this client's gateway once it runs. It is built
+   * and not yet running: set its group and capacity, then `run` it or `runUntil` a signal.
+   */
+  serve(handlers: Handlers): Serve {
+    return serveThrough(this.#gateway, handlers);
   }
 
   /** Submits the call and answers how it ended. */

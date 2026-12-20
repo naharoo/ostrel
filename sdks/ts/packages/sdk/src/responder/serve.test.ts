@@ -537,3 +537,87 @@ describe('the shutdown of a responder', () => {
     expect(await settled(running)).toBe('ended');
   });
 });
+
+describe('a responder that was told to stop while its session was lost', () => {
+  /** A responder whose first session was lost with a handler that never returns, and whose second opens as the test says. */
+  async function reconnecting() {
+    const first = new FakeSession();
+    const later: {
+      resolve: (session: OpenedSession) => void;
+      reject: (error: unknown) => void;
+    } = {
+      resolve: () => undefined,
+      reject: () => undefined,
+    };
+    const calls = { count: 0 };
+    const { serve, manual, behaviour, openings } = rig(() => {
+      calls.count += 1;
+      return calls.count === 1
+        ? Promise.resolve(first)
+        : new Promise<OpenedSession>((resolve, reject) => {
+            later.resolve = resolve;
+            later.reject = reject;
+          });
+    });
+    const started = { count: 0 };
+    behaviour.run = () => {
+      started.count += 1;
+      return new Promise(() => undefined);
+    };
+    const stop = new AbortController();
+    const running = serve().drainTimeoutMs(5_000).runUntil(stop.signal);
+    await sessionOf(first);
+    first.deliver(invocation());
+    await until('the handler', () => started.count === 1);
+    stop.abort();
+    await bounded('the drain', first.untilSentOf('drain'));
+    first.end({ kind: 'closed' });
+    await bounded('the backoff', manual.untilDue(waits.reconnectBackoff, [100]));
+    manual.advance(100);
+    await until('the second opening', () => openings.length === 2);
+    return { running, manual, later };
+  }
+
+  it('gives up opening a session when the drain timeout passes, and cancels one that opens after', async () => {
+    const { running, manual, later } = await reconnecting();
+    await bounded('the wait for the deadline', manual.untilAsleep(waits.reconnectDeadline, 1));
+    manual.advance(4_900);
+    expect(await settled(running)).toBe('ended');
+    const late = new FakeSession();
+    later.resolve(late);
+    await until('the cancel', () => late.cancelled);
+  });
+
+  it('lets a failure of the opening it gave up be', async () => {
+    const { running, manual, later } = await reconnecting();
+    await bounded('the wait for the deadline', manual.untilAsleep(waits.reconnectDeadline, 1));
+    manual.advance(4_900);
+    expect(await settled(running)).toBe('ended');
+    later.reject(refused('UNAVAILABLE'));
+    await Promise.resolve();
+  });
+
+  it('serves the session that opens before the drain timeout passes', async () => {
+    const { running, later } = await reconnecting();
+    const second = new FakeSession();
+    later.resolve(second);
+    second.deliver(welcome({ sessionId: 's_2' }));
+    second.deliver(registered());
+    second.end({ kind: 'rpc', code: 'PERMISSION_DENIED', message: 'done' });
+    expect(await settled(running)).toMatchObject({ kind: 'refused' });
+  });
+});
+
+describe('a session the node breaks the protocol of', () => {
+  it('ends the responder with the violation, which no other session would change', async () => {
+    const fake = new FakeSession();
+    const { serve } = rig(() => Promise.resolve(fake));
+    const running = serve().run();
+    fake.deliver(server({ frame: { case: 'drained', value: {} } }));
+    expect(await settled(running)).toMatchObject({
+      kind: 'violated',
+      message:
+        "the node broke the session protocol: the session's first frame is a Drained, not a Welcome",
+    });
+  });
+});

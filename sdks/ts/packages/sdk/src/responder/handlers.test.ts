@@ -134,3 +134,17 @@ describe('the handlers a responder serves', () => {
     );
   });
 });
+
+describe('the order of the ops of a set, which is the order of Rust and not that of the text', () => {
+  it('is by package, then service, then method, where a package is a prefix of another', () => {
+    const set = handlerSetOf(
+      made('a.v1.sub.v1.Svc/M', 'a.v1.zed/M', 'a.v1.Svc/M', 'a.v1.zed.v1.Svc/M'),
+    );
+    expect(set.ops()).toEqual([
+      'a.v1.Svc/M',
+      'a.v1.zed/M',
+      'a.v1.sub.v1.Svc/M',
+      'a.v1.zed.v1.Svc/M',
+    ]);
+  });
+});

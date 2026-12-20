@@ -366,3 +366,18 @@ describe('the report of a scripted handler on the trace it runs in', () => {
     expect(traceReport()).toEqual({ trace_id: null, baggage: {} });
   });
 });
+
+describe('the order of the baggage a handler reports', () => {
+  it('is by the bytes of the UTF-8 of the keys: U+FF04 (EF BC 84) before U+1F600 (F0 9F 98 80), whatever order they were set in', () => {
+    const active = propagation.setBaggage(
+      context.active(),
+      propagation.createBaggage({
+        '\u{1f600}': { value: 'grinning face' },
+        b: { value: 'b' },
+        '\u{ff04}': { value: 'fullwidth dollar sign' },
+        a: { value: 'a' },
+      }),
+    );
+    expect(Object.keys(traceReport(active).baggage)).toEqual(['a', 'b', '\u{ff04}', '\u{1f600}']);
+  });
+});

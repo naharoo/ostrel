@@ -9,3 +9,10 @@ export function must<T>(error: unknown, expected: (error: unknown) => error is T
   }
   throw error;
 }
+
+/** The guard of the errors that are instances of `type`, for {@link must}. */
+export function instanceOf<T>(
+  type: abstract new (...args: never[]) => T,
+): (error: unknown) => error is T {
+  return (error: unknown): error is T => error instanceof type;
+}

@@ -34,11 +34,11 @@ import {
 import type { Duration } from '@bufbuild/protobuf/wkt';
 import type { AttemptRef } from './attempt-ref.js';
 import { Attributes, type AttributeKind } from './attributes.js';
-import { CreditsError } from './credits.js';
 import { ForwardedToken, Identity, type CallDetails, type Progress } from './ctx.js';
 import { parseOpId, OpIdError } from './op-id.js';
 import { resultOf, type Reported } from './reported.js';
 import type { StreamKind, StreamStart } from './stream-start.js';
+import { instanceOf, must } from '../must.js';
 
 /** The protocol a responder speaks, which the path of the rpc names too. */
 const PROTOCOL = 'ostrel.gateway.v1';
@@ -196,10 +196,6 @@ export class SessionViolation extends Error {
   static welcomeTwice(): SessionViolation {
     return new SessionViolation('the node welcomed the session twice');
   }
-
-  static credits(error: CreditsError): SessionViolation {
-    return new SessionViolation(error.message);
-  }
 }
 
 /** What a frame of the node's says, once it is read. */
@@ -298,10 +294,11 @@ export interface UnreadableInvocation {
   readonly fault: string;
 }
 
-function kindOf(wireFrame: SessionServerFrame['frame']): string {
+/** What a frame of the node is called, where it is none of the two kinds that need no naming: a Welcome and no frame. */
+function kindOf(
+  wireFrame: Exclude<SessionServerFrame['frame'], { case: 'welcome' | undefined }>,
+): string {
   switch (wireFrame.case) {
-    case 'welcome':
-      return 'a Welcome';
     case 'registered':
       return 'a Registered';
     case 'registerFailed':
@@ -328,8 +325,6 @@ function kindOf(wireFrame: SessionServerFrame['frame']): string {
       return 'a GoAway';
     case 'drained':
       return 'a Drained';
-    case undefined:
-      return 'nothing';
   }
 }
 
@@ -547,10 +542,8 @@ function invokedFrom(invocation: Invocation): Served {
   try {
     parseOpId(invocation.op);
   } catch (error) {
-    if (error instanceof OpIdError) {
-      return unreadable(attempt, `the invocation names \`${invocation.op}\`, which is no op id`);
-    }
-    throw error;
+    must(error, instanceOf(OpIdError));
+    return unreadable(attempt, `the invocation names \`${invocation.op}\`, which is no op id`);
   }
   if (namedRegistration === undefined) {
     return unreadable(

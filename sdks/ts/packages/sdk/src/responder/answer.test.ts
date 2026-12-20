@@ -156,6 +156,22 @@ describe('the answer of a unary handler', () => {
     });
   });
 
+  it.each([
+    ['null', null, 'null'],
+    ['a text', 'text', 'a string'],
+    ['a number', 7, 'a number'],
+  ])(
+    'is a failure the op does not declare when the handler answers %s',
+    async (_name, answer, named) => {
+      // @ts-expect-error plain JavaScript may answer what is no response
+      const wrong = unaryServing(spec, () => Promise.resolve(answer));
+      expect(await runUnary(wrong, request('c_1'))).toEqual({
+        kind: 'undeclared',
+        description: `the handler answered ${named}, which is neither an \`ostrel.gateway.v1.CallStatus\` nor a declared error`,
+      });
+    },
+  );
+
   it('is a failure the op does not declare when the handler answers what is no response of the op', async () => {
     // @ts-expect-error plain JavaScript may answer what is no response
     const wrong = unaryServing(spec, () => Promise.resolve(undefined));
@@ -349,5 +365,19 @@ describe('the answer of a channel handler', () => {
         sender: senderTo([]),
       }),
     ).toEqual({ kind: 'cancelled' });
+  });
+});
+
+describe('a handler started as another kind of op', () => {
+  const unary = { kind: 'unary', payload: new Uint8Array() } as const;
+
+  it.each([
+    ['a stream-request', streamRequestServing(spec, () => Promise.resolve(status('x')))],
+    ['a channel', channelServing(spec, () => Promise.resolve(undefined))],
+  ])('is refused as the answer of %s handler, which needs a stream', async (_name, serving) => {
+    expect(await serving.run(madeCtx().ctx, unary)).toEqual({
+      kind: 'undeclared',
+      description: 'a handler was started as another kind of op',
+    });
   });
 });

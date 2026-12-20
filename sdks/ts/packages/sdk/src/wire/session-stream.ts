@@ -84,6 +84,7 @@ export class SessionStream {
   readonly #items: Item[] = [];
   #waiting: ((item: Item) => void) | undefined;
   #ended: SessionBroken | undefined;
+  readonly #pumped: Promise<SessionBroken>;
   #pending = 0;
   #closed = false;
   readonly #roomWaiters: (() => void)[] = [];
@@ -91,7 +92,7 @@ export class SessionStream {
   constructor(wire: SessionWire, limitBytes: number) {
     this.#wire = wire;
     this.#limitBytes = limitBytes;
-    void this.#pump();
+    this.#pumped = this.#pump();
     void wire.closed.then(() => {
       this.#closed = true;
       this.#wakeRoomWaiters();
@@ -164,18 +165,8 @@ export class SessionStream {
    * Why the stream ended, which a write that found it closed asks for: the status the node ended it with is
    * read behind the frames the responder had not read, and a stream that ended with no status is a closed one.
    */
-  async endedBy(): Promise<SessionBroken> {
-    await this.#wire.closed;
-    for (;;) {
-      const item = this.#items.shift();
-      if (item === undefined) {
-        break;
-      }
-      if ('ended' in item) {
-        return item.ended;
-      }
-    }
-    return this.#ended ?? { kind: 'closed' };
+  endedBy(): Promise<SessionBroken> {
+    return this.#pumped;
   }
 
   #take(): Promise<Item> {
@@ -201,7 +192,7 @@ export class SessionStream {
     }
   }
 
-  async #pump(): Promise<void> {
+  async #pump(): Promise<SessionBroken> {
     const reader = new MessageReader(this.#limitBytes);
     let ended: SessionBroken | undefined;
     try {
@@ -223,6 +214,7 @@ export class SessionStream {
         : { kind: 'closed' };
     this.#ended ??= ended;
     this.#deliver({ ended: this.#ended });
+    return this.#ended;
   }
 }
 

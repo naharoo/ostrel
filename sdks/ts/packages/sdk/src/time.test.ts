@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { bounded } from './testing/bounded.js';
 import { ManualTime } from './testing/manual-time.js';
-import { Elapsed, RUNTIME_TIME, Wait } from './time.js';
+import { Elapsed, RUNTIME_TIME, Wait, waits } from './time.js';
 
 const TEST_WAIT = Wait.named('sdk-token-request');
 const OTHER_WAIT = Wait.named('sdk-detach-grace');
@@ -188,5 +188,16 @@ describe('the runtime time', () => {
       (e: unknown) => e,
     );
     expect(failure).toBeInstanceOf(Error);
+  });
+});
+
+describe('the names of the waits of a responder, which the scenarios of the conformance suite sleep on', () => {
+  it.each([
+    ['drain', waits.drain, 'sdk-session-drain'],
+    ['settle', waits.settle, 'sdk-session-settle'],
+    ['resultRetry', waits.resultRetry, 'sdk-session-result-retry'],
+    ['progress', waits.progress, 'sdk-session-progress'],
+  ])('names the wait of %s as the other sdks do', (_what, wait, name) => {
+    expect(wait.name).toBe(name);
   });
 });

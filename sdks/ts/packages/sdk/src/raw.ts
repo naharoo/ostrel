@@ -13,6 +13,18 @@ import { RawStreams } from './raw-streams.js';
 import type { Settings } from './config.js';
 import type { OstrelFailure } from './result.js';
 import type { Gateway } from './wire/gateway.js';
+import { rawHandlers, type Handlers } from './ops.js';
+import type { Serve } from './responder/serve.js';
+import { serveThrough } from './responder/serve-through.js';
+export { traceReport } from './responder/trace.js';
+export { rawHandlers };
+export type {
+  Handled as RawHandled,
+  RawIncoming as RawServedIncoming,
+  RawSender as RawServedSender,
+  Serving as RawServing,
+  Start as RawServingStart,
+} from './responder/serving.js';
 
 export { ReconnectBackoff } from './backoff.js';
 export { SDK_NAME, SDK_VERSION } from './runtime.js';
@@ -119,12 +131,19 @@ function attachedOf(attachment: Attachment): RawAttachment {
 
 /** The client of a caller that names its ops by id and carries payloads as bytes, which is what a driver of a port is. */
 export class RawClient {
+  readonly #gateway: Gateway;
   readonly #client: Client;
   readonly #streams: RawStreams;
 
   constructor(gateway: Gateway) {
+    this.#gateway = gateway;
     this.#client = new Client(gateway);
     this.#streams = new RawStreams(gateway);
+  }
+
+  /** A responder of these handlers, which serves through the Session of this client's gateway once it runs. */
+  serve(handlers: Handlers): Serve {
+    return serveThrough(this.#gateway, handlers);
   }
 
   /** The streaming calls and the broadcast of this client, which carry payloads as bytes. */

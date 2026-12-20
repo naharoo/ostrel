@@ -1,6 +1,7 @@
 import type { ReconnectBackoff } from '../backoff.js';
 import type { Bounds } from '../bounds.js';
 import { deferred } from '../deferred.js';
+import { instanceOf, must } from '../must.js';
 import { isTransient } from '../wire/grpc.js';
 import type { SessionClientFrame } from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { RpcFailed, type Tokens } from '../wire/gateway.js';
@@ -85,25 +86,24 @@ function declaredOf(handlers: Handlers): Declared {
 export class Serve {
   readonly #deps: ServeDeps;
   readonly #declared: Declared[];
+  #current: Declared;
   readonly #responderLabels: [string, string][] = [];
   #ready: { signal: ReadySignal } | undefined;
 
   constructor(deps: ServeDeps, handlers: Handlers) {
     this.#deps = deps;
-    this.#declared = [declaredOf(handlers)];
+    this.#current = declaredOf(handlers);
+    this.#declared = [this.#current];
   }
 
   #last(): Declared {
-    const last = this.#declared.at(-1);
-    if (last === undefined) {
-      throw new Error('a responder declares at least one registration');
-    }
-    return last;
+    return this.#current;
   }
 
   /** Declares one more registration, of the handlers of another contract, which the settings that follow narrow instead of the one before. */
   andServe(handlers: Handlers): this {
-    this.#declared.push(declaredOf(handlers));
+    this.#current = declaredOf(handlers);
+    this.#declared.push(this.#current);
     return this;
   }
 
@@ -191,9 +191,7 @@ export class Serve {
         })),
       );
     } catch (error) {
-      if (error instanceof ServeError) {
-        ready?.fail(error);
-      }
+      ready?.fail(must(error, instanceOf(ServeError)));
       throw error;
     }
     const deps = this.#deps;
@@ -212,10 +210,7 @@ export class Serve {
     try {
       await drive(deps, responder, stopping);
     } catch (error) {
-      if (!(error instanceof ServeError)) {
-        throw error;
-      }
-      failure = error;
+      failure = must(error, instanceOf(ServeError));
     }
     responder.notReady(failure);
     if (failure !== undefined) {
@@ -249,7 +244,7 @@ function transient(failed: RpcFailed, log: Log): void {
     case 'no_node_answered':
       log.write(
         'info',
-        'no node answered the opening of the session within the bound of an attempt',
+        'no node answered the session; the responder opens it again on a new connection',
       );
       return;
     case 'unwritten':
@@ -272,10 +267,11 @@ function transient(failed: RpcFailed, log: Log): void {
   }
 }
 
+const isRpcFailed = (error: unknown): error is RpcFailed => error instanceof RpcFailed;
+
 type Opened =
   | { readonly kind: 'opened'; readonly stream: OpenedSession }
-  | { readonly kind: 'failed'; readonly failed: RpcFailed }
-  | { readonly kind: 'shutdown' };
+  | { readonly kind: 'failed'; readonly failed: RpcFailed };
 
 async function drive(deps: ServeDeps, responder: Responder, shutdown: Shutdown): Promise<void> {
   const { time, bounds } = deps;
@@ -318,10 +314,7 @@ async function drive(deps: ServeDeps, responder: Responder, shutdown: Shutdown):
       .then(
         (stream): Opened => ({ kind: 'opened', stream }),
         (error: unknown): Opened => {
-          if (error instanceof RpcFailed) {
-            return { kind: 'failed', failed: error };
-          }
-          throw error;
+          return { kind: 'failed', failed: must(error, isRpcFailed) };
         },
       );
     const sleeping = new AbortController();
@@ -348,20 +341,9 @@ async function drive(deps: ServeDeps, responder: Responder, shutdown: Shutdown):
       });
       continue;
     }
-    if (opened.kind === 'shutdown') {
-      continue;
-    }
     if (opened.kind === 'failed') {
-      if (opened.failed.failure.kind === 'no_node_answered') {
-        log.write(
-          'info',
-          'no node answered the session; the responder opens it again on a new connection',
-        );
-        unanswered += 1;
-      } else {
-        unanswered = 0;
-        transient(opened.failed, log);
-      }
+      unanswered = opened.failed.failure.kind === 'no_node_answered' ? unanswered + 1 : 0;
+      transient(opened.failed, log);
       await backoff();
       continue;
     }

@@ -427,6 +427,42 @@ describe('a connection the peer is leaving', () => {
   });
 });
 
+describe('a stream of a connection, written to, discarded and closed with it', () => {
+  it('calls the callback of a write once the connection has taken the bytes', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = connection.request(PATH, {});
+    const taken = deferred();
+    stream.write(encodeMessage(Uint8Array.from([1])), taken.resolve);
+    await bounded('the write to be taken', taken.promise);
+    stream.cancel();
+    await closing(stream);
+  });
+
+  it('closes a stream that has a body once its response is discarded unread', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = send(connection);
+    const arrived = await bounded('the stream to arrive', peer.nextStream());
+    arrived.respond(Buffer.from('a body nobody reads'));
+    await bounded('the head', stream.responded);
+    stream.discard();
+    expect(await closing(stream)).toMatchObject({ grpcStatus: 0, httpStatus: 200 });
+  });
+
+  it('closes every stream in flight where the connection is closed', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const first = send(connection);
+    const second = send(connection);
+    await bounded('the first to arrive', peer.nextStream());
+    await bounded('the second to arrive', peer.nextStream());
+    connection.close();
+    await closing(first);
+    await closing(second);
+  });
+});
+
 describe('the message of a status', () => {
   it('is percent-decoded', () => {
     expect(decodeGrpcMessage('not%20found%3A%20caf%C3%A9')).toBe('not found: café');

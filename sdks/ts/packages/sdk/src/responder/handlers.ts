@@ -2,6 +2,8 @@ import { entryServing, handlerParts, type Handlers, type OpShape } from '../ops.
 import { parseOpId, OpIdError } from './op-id.js';
 import { ServeError } from './serve-error.js';
 import type { Serving } from './serving.js';
+import { instanceOf, must } from '../must.js';
+import { sortedOps } from '../order.js';
 
 const ALGORITHM_PREFIX = 'sha256:';
 const DIGEST_LENGTH = 64;
@@ -21,9 +23,9 @@ function contentHashError(hash: string): string | undefined {
     return `content hash must start with \`${ALGORITHM_PREFIX}\``;
   }
   const digest = Array.from(hash.slice(ALGORITHM_PREFIX.length));
-  const at = digest.findIndex((character) => !LOWERCASE_HEX.test(character));
-  if (at >= 0) {
-    return `content hash digest may contain only lowercase hex digits, found '${digest[at] ?? ''}' at character ${String(at)}`;
+  const bad = digest.find((character) => !LOWERCASE_HEX.test(character));
+  if (bad !== undefined) {
+    return `content hash digest may contain only lowercase hex digits, found '${bad}' at character ${String(digest.indexOf(bad))}`;
   }
   return digest.length === DIGEST_LENGTH
     ? undefined
@@ -52,7 +54,7 @@ export class HandlerSet {
 
   /** The ops that have a handler, in op id order. */
   ops(): string[] {
-    return [...this.#byOp.keys()].sort();
+    return sortedOps([...this.#byOp.keys()]);
   }
 
   handler(op: string): Handler | undefined {
@@ -69,10 +71,9 @@ function handlerOf(serving: Serving): Handler {
       run: (ctx, start) => serving.run(ctx, start),
     };
   } catch (error) {
-    if (error instanceof OpIdError) {
-      throw new HandlersError(`\`${serving.op}\` is no op id: ${error.message}`);
-    }
-    throw error;
+    throw new HandlersError(
+      `\`${serving.op}\` is no op id: ${must(error, instanceOf(OpIdError)).message}`,
+    );
   }
 }
 

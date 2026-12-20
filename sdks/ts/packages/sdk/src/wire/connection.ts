@@ -40,7 +40,7 @@ export interface StreamClosure {
    * stream `REFUSED_STREAM`. Anything else, a GOAWAY and a lost connection included, proves nothing.
    */
   readonly neverWritten: boolean;
-  /** The peer sent a RST_STREAM frame for the stream, as opposed to the connection ending the stream locally. */
+  /** The peer sent a RST_STREAM frame for the stream. */
   readonly remoteReset: boolean;
   readonly resetCode: number | undefined;
   readonly grpcStatus: number | undefined;
@@ -49,7 +49,7 @@ export interface StreamClosure {
   readonly httpStatus: number | undefined;
 }
 
-/** One HTTP/2 connection of the SDK, which it opened itself and never reopens or retries on. */
+/** One HTTP/2 connection of the SDK, which it opened itself. */
 export class Connection {
   readonly #session: http2.ClientHttp2Session;
   readonly #tap: FrameTap;
@@ -150,7 +150,7 @@ export class Connection {
   }
 }
 
-/** One request stream: its bytes go out as written, and what became of it is told once, when it closes. */
+/** One request stream: its bytes go out as written, and `closed` tells what became of it when it closes. */
 export class WireStream {
   readonly closed: Promise<StreamClosure>;
   /** The head of the response, or nothing when the stream closed before any. */
@@ -244,16 +244,12 @@ export class WireStream {
     this.#raw.resume();
   }
 
-  /**
-   * Gives the stream up: the peer is told it is cancelled, and nothing more is read of it. The stream is aborted
-   * rather than closed because closing ends the request first, and whether that END_STREAM goes out before the
-   * reset depends on whether a write is still pending.
-   */
+  /** Gives the stream up: the peer is told it is cancelled, with no END_STREAM before the reset, and nothing more is read of it. */
   cancel(): void {
     this.#abandoning.abort();
   }
 
-  /** The body of the response; read it to the end, since the stream does not close before. */
+  /** The body of the response. A response that has a body does not close until its body is read; one with no body closes on its own once its trailers have arrived. */
   async *chunks(): AsyncGenerator<Buffer> {
     for await (const chunk of this.#raw as AsyncIterable<Buffer>) {
       yield chunk;
@@ -310,7 +306,7 @@ function dial(target: Target, address: string, givenUp: () => ConnectFailed): Pr
 function tapped(socket: net.Socket, tap: FrameTap): Duplex {
   const duplex: Duplex = new Duplex({
     read() {
-      // the session reads eagerly, and HTTP/2 flow control bounds what the peer may send
+      // nothing to pull: the socket pushes what it receives
     },
     write(chunk: Buffer, _encoding, done) {
       tap.feedOutbound(chunk);

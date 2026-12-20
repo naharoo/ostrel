@@ -27,12 +27,9 @@ import {
 const TRACER = 'ostrel-sdk';
 const RECEIVED = createContextKey('ostrel.received_baggage');
 
+/** Members of one baggage are told apart by their key, which is unique in it, so the key alone orders them. */
 function compareMembers(left: BaggageMember, right: BaggageMember): number {
-  return (
-    compareUtf8(left[0], right[0]) ||
-    compareUtf8(left[1], right[1]) ||
-    compareUtf8(left[2], right[2])
-  );
+  return compareUtf8(left[0], right[0]);
 }
 
 /** The members of the baggage of a context, in the order of their bytes. */

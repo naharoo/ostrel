@@ -1,4 +1,4 @@
-import { create } from '@bufbuild/protobuf';
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
 import { handlers, unaryHandler, unaryOp, type DeclaredErrors, type OpSpec } from '../ops.js';
@@ -9,7 +9,7 @@ import {
   type CallStatus,
   type GetCallRequest,
 } from '../wire/gen/ostrel/gateway/v1/gateway_pb.js';
-import { handlerSetOf, type HandlerSet } from './handlers.js';
+import { HandlerSet, handlerSetOf } from './handlers.js';
 import {
   DEFAULT_DRAIN_TIMEOUT_MS,
   REG_REF,
@@ -158,5 +158,35 @@ describe('the drain timeout of a registration', () => {
   it('is kept as it was given, zero included', () => {
     expect(Registration.of(draft({ drainTimeoutMs: 0 }), SET).drainTimeoutMs).toBe(0);
     expect(Registration.of(draft({ drainTimeoutMs: 1_500 }), SET).drainTimeoutMs).toBe(1_500);
+  });
+});
+
+describe('a registration of handlers that serve no op', () => {
+  it('is refused as one that names no op, where the set holds none', () => {
+    const empty = new HandlerSet(HASH, DESCRIPTORS, new Map());
+    expect(() => Registration.of(draft(), empty)).toThrow(
+      new RegistrationError('`only` names no op'),
+    );
+  });
+});
+
+describe('the order of the labels of a Register, which is that of the bytes of their UTF-8', () => {
+  it('puts U+FF04, whose UTF-8 is EF BC 84, before U+1F600, whose UTF-8 is F0 9F 98 80, which UTF-16 orders the other way', () => {
+    const registration = Registration.of(
+      draft({
+        labels: [
+          ['\u{1f600}', 'grinning face'],
+          ['\u{ff04}', 'fullwidth dollar sign'],
+          ['b', 'b'],
+          ['a', 'a'],
+        ],
+      }),
+      SET,
+    );
+    const onTheWire = fromBinary(
+      RegisterSchema,
+      toBinary(RegisterSchema, registration.toWire(undefined)),
+    );
+    expect(Object.keys(onTheWire.labels)).toEqual(['a', 'b', '\u{ff04}', '\u{1f600}']);
   });
 });

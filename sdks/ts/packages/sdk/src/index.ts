@@ -70,3 +70,15 @@ export { Bounds, BoundsError } from './bounds.js';
 export { ClientId, ClientSecret, ConfigError, Endpoint, EndpointError } from './config.js';
 export type { Settings } from './config.js';
 export { TokenError } from './token.js';
+
+export { Attributes } from './responder/attributes.js';
+export { CancelledError } from './responder/cancelled-error.js';
+export { ForwardedToken, Identity } from './responder/ctx.js';
+export type { Cancelled, TraceContext } from './responder/ctx.js';
+export { consoleLog } from './responder/log.js';
+export type { Log, LogLevel } from './responder/log.js';
+export { Ready, Serve } from './responder/serve.js';
+export { ServeError } from './responder/serve-error.js';
+export type { ServeErrorKind } from './responder/serve-error.js';
+export { IncomingError, SendError } from './responder/stream-errors.js';
+export type { IncomingErrorKind, SendErrorKind } from './responder/stream-errors.js';
