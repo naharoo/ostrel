@@ -543,8 +543,9 @@ Run on the host: `shellcheck sdks/python/scripts/check-licenses.sh` exits 1 with
 - It is genuinely a false positive *about intent* (`$project` expands and `[testkit]` is literal, giving
   `ostrel[testkit]`), but CI's shellcheck set is
   `scripts/release/*.sh scripts/sdk-versions.sh scripts/sdk-versions-test.sh`
-  (`.github/workflows/ci.yml:168`), so the file is outside it only by the shape of that glob. Anyone who
-  widens it turns CI red on a shellcheck *error* in a shipped script.
+  (`.github/workflows/ci.yml:184` — the earlier note cited `:168`, which is the `sdk-versions` job),
+  so the file is outside it only by the shape of that glob. **Done, at `f8ba3b059`**; see Part 12 for
+  what running shellcheck over everything the glob leaves out then showed.
 
 **Recommendation: fix it**, `"$project[testkit]"` → `"${project}[testkit]"`, one brace, behaviour
 identical. **Deliberately not done yet**: 9f and 9g both modify this file (the shipped/testkit licence
@@ -706,8 +707,9 @@ after the eight-step pre-tag list in `docs/milestones/M9.md`.
 - *(pending)* **The `asleep` zero-advance scenario diff, when 9d hands it over**, must be played by
   Rust, TypeScript and Python — the scenario is shared and 9d owns none of those worktrees. First use
   of `ms: 0` in any scenario; TypeScript's and Python's `advance` have not been read for it.
-- *(pending)* **The one-brace SC1087 fix** in `sdks/python/scripts/check-licenses.sh:28`, held until
-  after the 9g merge so it does not manufacture a conflict in a file 9f and 9g both change.
+- *(done, `f8ba3b059`)* **The one-brace SC1087 fix** in `sdks/python/scripts/check-licenses.sh:28`.
+  The file is clean under `shellcheck -s sh -x -P SCRIPTDIR` after it and exits 1 before it, and the
+  check still installs both environments.
 - *(pending)* **Re-run the broken-link scan at the final gate.** Two links in ADR 1000 dangle until 9d
   and 9g land; if a package does not land, they are removed rather than shipped.
 - *(pending)* **The deterministic-tests reviewer pass across the three SDKs' tests has not been done.**
@@ -824,3 +826,84 @@ proven end to end by Python, and the harness needs nothing.
 Java needs *more* of the Part 10 change than TypeScript does. Item 3 is owed by both ports **whether or
 not their cells land**, because it is a parity defect, so that part of the cost is not chargeable to the
 matrix.
+
+---
+
+## Part 12 — CI shellchecks seven scripts of thirty-odd, and the rest happen to be clean
+
+The brace fix was one line, but it raised the question the earlier note had not asked: **what else is
+outside that glob?** The answer, read at `.github/workflows/ci.yml:184`, is that CI runs shellcheck
+over `scripts/release/*.sh scripts/sdk-versions.sh scripts/sdk-versions-test.sh` and nothing else.
+Grepping the tree for any second invocation found none: every other mention of shellcheck in the
+repository is a `# shellcheck disable=…` directive inside a script. So **every `sdks/*/scripts/*.sh`
+and every `scripts/*.sh` outside those two names — including `scripts/kind-acceptance.sh` — is
+unchecked.**
+
+Running the same command the workflow runs over all of them:
+
+- the only finding in the whole set was the SC1087 now fixed;
+- every other script is clean, and the set CI *does* check exits 0 as a control.
+
+So the gate hole is real but **currently costless, and closing it would cost one line and pass
+today** — `shellcheck -s sh -x -P SCRIPTDIR scripts/*.sh scripts/release/*.sh sdks/*/scripts/*.sh`.
+Left for the maintainer rather than done here, because widening a CI job's scope is a gate decision
+and not assembly's to take; it is recorded with the evidence that it is green, so it is a one-line
+decision rather than an investigation.
+
+The shape of this is the same as the ADR index find: the *completeness* question ("what is outside
+the check?") paid, where the *correctness* question ("does the check pass?") had nothing to say.
+
+## Part 13 — the `SIGTERM` drain test, and the two things it does not prove
+
+Owed since 9g, and the last of the Python work. ADR 1041 has a responder fixture of the matrix drain
+and exit on `SIGTERM`; the drain is the SDK's and is covered by `test_public_surface.py`, but **the
+step before it — a signal becoming the shutdown `run_until` waits on — was reached by nothing.** No
+matrix cell can reach it either: a cell drops its responder process, which kills it, and no cell
+sends `SIGTERM`.
+
+**The test exercises the fixture's own code, not a copy of it.** The wiring sat inline in
+`fixtures/matrix/responder.py`, a module whose imports are generated, so a test could not import it.
+It moved to a proto-free `fixtures/matrix/signals.py` (`stop_on_sigterm`), the fixture now calls it,
+and `fixtures` joined pytest's `pythonpath` and mypy's path. A copied-out version of the wiring would
+have tested the copy and proved nothing about what ships.
+
+Red first, at `063a921c1`, with the module declared and unwired so the failure is the named condition
+rather than an import error. Two details were worth the trouble:
+
+- **An unhandled `SIGTERM` kills the test run.** The first red did exactly that — `Terminated`,
+  exit 143, no test report at all. A fallback handler now sits under the one the test expects, so an
+  unwired signal is absorbed and becomes a failure of one test.
+- **The second red failed as a 30-second timeout naming only the test**, which says nothing about the
+  cause. The test now races the drain against the fallback having taken the signal and fails on
+  whichever arrives, so **both outcomes are conditions** and neither is read by waiting out a bound.
+  The final red fails in 0.18 s with `the fallback took the signal, so nothing wired it to the loop`.
+
+Green at `687889d21`; `./ready.sh` passes on the moved code — 1646 passed, every file fully covered.
+
+**The guard has a test of its own**: deleting `if not stopping.done()` — the one line making a second
+signal ask for nothing more — fails the second test by name with the `InvalidStateError` the loop
+reports, while the first test still passes. Without that mutation the second test would have been
+decoration, since it passes on code that does not have the guard's behaviour in any other respect.
+
+**What it does not prove, stated because the PR should not imply it:**
+
+1. **Not that the fixture process exits.** The test drives `Serve` on the fixture's wiring in-process;
+   the exit code a cell would see comes from `matrix/responder.py`'s `main`, which is not exercised.
+2. **Not the real-node path.** The node here is `ScriptedPeer`, so what is pinned is the frames the
+   responder sends on a signal, not a gateway's handling of them.
+
+Both are reachable only by a matrix cell that signals its responder, which no cell does today. That is
+a sized, named gap, not a defect.
+
+## Part 14 — the refusal-surface parity fix, owed by two ports
+
+From Part 10, now scheduled rather than merely found:
+
+- **TypeScript, this milestone**: `ServeError` carries `code` *and* `message` as fields, matching
+  Rust's `serve.rs:38` and Python's post-1043 shape. Test-first, and the test asserts that a caller
+  can branch on the refusal without reading prose — that is the behaviour the defect denies.
+- **Java, immediately after 9d merges**: the same shape, the same test, in `ServeException.refused`,
+  which today discards the code as well as the message.
+
+Both follow ADR 1043's existing rationale rather than inventing one; a new ADR only if the Java or
+TypeScript case decides something 1043 did not.
