@@ -135,7 +135,7 @@ All through `just` (the same recipes run in CI):
 | `just ready` | The full done-gate of the Rust workspace: format, lints, architecture check, tests, docs, dependency policy |
 | `just ready-java` | The gate of the Java SDK in `sdks/java` (JDK 21): spotless, `javac -Werror` with Error Prone, JUnit 5, JaCoCo, javadoc and the licences of what ships |
 | `just ready-ts` | The gate of the TypeScript SDK in `sdks/ts` (Node 22.13 or later): prettier, eslint, `tsc --strict`, vitest with coverage and the licences of what ships |
-| `just ready-python` | The gate of the Python SDK in `sdks/python` (Python 3.11): ruff, `mypy --strict`, pytest with coverage and the licences of what ships and of the `testkit` extra |
+| `just ready-python` | The gate of the Python SDK in `sdks/python` (Python 3.11): ruff, `mypy --strict`, pytest with coverage and the licences of what ships and of the `testkit` extra. It builds the matrix fixtures first, because the modules they import are generated and their types cannot be read without them |
 | `just sdk-versions` | Every SDK manifest, and every dependency between packages of the workspace, is at the workspace version; the script that says so is itself tested |
 | `just ready-all` | `ready`, the three language gates, `sdk-versions`, `release-scripts` and `sdk-conformance rust` |
 
