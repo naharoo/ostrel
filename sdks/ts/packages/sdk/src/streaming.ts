@@ -266,12 +266,13 @@ export class StreamCall<Req extends Message, Res extends Message, E> {
 
   /**
    * Gives the sending half up before it was closed, as dropping the sender does in Rust: the call is cancelled, with a
-   * cancel frame on its stream. Nothing is written where the sender was closed or the call ended.
+   * cancel frame on its stream. Nothing is written where the sender was closed, and a call that ended has its stream cancelled
+   * with it, so nothing reaches the node.
    */
   abandonSender(): Promise<void> {
     return this.#serialised(async () => {
       await this.#opened;
-      if (this.#closed || this.#end !== undefined) {
+      if (this.#closed) {
         return;
       }
       this.#closed = true;
