@@ -24,6 +24,7 @@ import {
 } from '@naharoo/ostrel-sdk/raw';
 
 import { DriverClock } from './clock.js';
+import { Responders, type Registration } from './responder.js';
 import { TraceArgumentError, inTrace } from './trace.js';
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -186,14 +187,6 @@ function dedupOf(args: Arguments): Dedup | undefined {
   return value;
 }
 
-const NOT_BUILT = (what: string): CommandError =>
-  new CommandError(
-    'unknown_command',
-    `${what} is not built in this version of the TypeScript runtime`,
-  );
-
-const RESPONDER = new Set(['serve', 'ready', 'shutdown', 'served', 'release', 'reports']);
-
 /** The commands of the vocabulary, run against one client on a clock the driver moves. */
 export class Driver {
   readonly #clock = new DriverClock();
@@ -204,6 +197,7 @@ export class Driver {
   readonly #senders = new Map<string, RawSender>();
   readonly #responses = new Map<string, RawResponse>();
   readonly #broadcasts = new Map<string, RawBroadcast>();
+  readonly #responders = new Responders();
   readonly #files: string;
 
   constructor() {
@@ -292,15 +286,25 @@ export class Driver {
         return await this.#nextBranch(args);
       case 'collect_broadcast':
         return await this.#collectBroadcast(args);
+      case 'serve':
+        return this.#serve(args);
+      case 'ready':
+        return await this.#ready(args);
+      case 'shutdown':
+        return await this.#shutdown(args);
+      case 'served':
+        return await this.#served(args);
+      case 'release':
+        this.#responders.release(text(args, 'gate'));
+        return { released: true };
+      case 'reports':
+        return { reports: await this.#responders.reports(optionalNumber(args, 'count') ?? 1) };
       default:
         throw this.#unsupported(cmd);
     }
   }
 
   #unsupported(cmd: string): CommandError {
-    if (RESPONDER.has(cmd)) {
-      return NOT_BUILT('a responder');
-    }
     return new CommandError('unknown_command', `\`${cmd}\` is no command of the driver`);
   }
 
@@ -629,6 +633,80 @@ export class Driver {
       }
       throw new CommandError('rpc', error instanceof Error ? error.message : String(error));
     }
+  }
+
+  #registrationOf(args: Arguments): Registration {
+    const ops = args['ops'];
+    if (!Array.isArray(ops) || ops.some((op) => typeof op !== 'string')) {
+      throw argument('the argument `ops` is no list of op names');
+    }
+    const group = optionalText(args, 'group');
+    const capacity = optionalNumber(args, 'capacity');
+    const drainTimeoutMs = optionalNumber(args, 'drain_timeout_ms');
+    const labels = optionalTexts(args, 'labels');
+    return {
+      ops: ops.filter((op): op is string => typeof op === 'string'),
+      ...(group === undefined ? {} : { group }),
+      ...(capacity === undefined ? {} : { capacity }),
+      ...(drainTimeoutMs === undefined ? {} : { drainTimeoutMs }),
+      ...(labels === undefined ? {} : { labels }),
+    };
+  }
+
+  #serve(args: Arguments): Json {
+    const also = args['and'];
+    if (also !== undefined && !Array.isArray(also)) {
+      throw argument('the argument `and` is no list');
+    }
+    const more = (also ?? []).map((entry: unknown) => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw argument('an entry of the argument `and` is no object');
+      }
+      return this.#registrationOf(Object.fromEntries(Object.entries(entry)));
+    });
+    this.#responders.serve(this.#connected(), text(args, 'as'), [
+      this.#registrationOf(args),
+      ...more,
+    ]);
+    return { serving: true };
+  }
+
+  #responder(args: Arguments) {
+    const running = this.#responders.get(text(args, 'serve'));
+    if (running === undefined) {
+      throw argument('no such responder');
+    }
+    return running;
+  }
+
+  async #ready(args: Arguments): Promise<Json> {
+    try {
+      await this.#responder(args).ready.wait();
+    } catch (error) {
+      if (error instanceof CommandError) {
+        throw error;
+      }
+      throw new CommandError('serve', error instanceof Error ? error.message : String(error));
+    }
+    return { ready: true };
+  }
+
+  async #shutdown(args: Arguments): Promise<Json> {
+    const running = this.#responder(args);
+    running.stop.abort();
+    return await this.#ended(running.ended);
+  }
+
+  async #served(args: Arguments): Promise<Json> {
+    return await this.#ended(this.#responder(args).ended);
+  }
+
+  async #ended(ended: Promise<{ readonly error: Error | undefined }>): Promise<Json> {
+    const { error } = await ended;
+    if (error !== undefined) {
+      throw new CommandError('serve', error.message);
+    }
+    return { ended: true };
   }
 
   async #guarded<T>(work: () => Promise<T>): Promise<T> {
