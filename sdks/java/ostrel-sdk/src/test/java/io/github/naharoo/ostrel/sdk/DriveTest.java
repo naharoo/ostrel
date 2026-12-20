@@ -65,8 +65,7 @@ class DriveTest {
     fixture.start();
     fixture.rpcs.awaitSessions(1);
     registeredSession(link);
-    assertTrue(fixture.ready.isDone());
-    assertFalse(fixture.ready.isCompletedExceptionally());
+    Background.await(fixture.ready);
     ScriptedRpcs.Sessioned opened = fixture.rpcs.sessions().get(0);
     assertEquals(new AccessToken("tok-1"), opened.token());
     assertFalse(opened.hello().getHello().hasResume());

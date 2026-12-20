@@ -99,8 +99,7 @@ class EngineTest {
     assertFalse(fixture.engine.wasRegistered());
 
     fixture.serverSends(registered("registration-1", TWO));
-    assertTrue(fixture.ready.isDone());
-    assertFalse(fixture.ready.isCompletedExceptionally());
+    Background.await(fixture.ready);
     assertTrue(fixture.engine.wasRegistered());
     List<SessionClientFrame> sent = fixture.sent();
     assertEquals(4, sent.size());
