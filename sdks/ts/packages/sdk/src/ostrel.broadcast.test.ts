@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { BroadcastRun } from './broadcast.js';
-import { Failure, OstrelCallError, ProtocolViolation } from './outcome.js';
+import { OstrelCallError } from './outcome.js';
+import type { Result } from './result.js';
 import { waits } from './time.js';
 import type { CallOptions } from './ops.js';
 import { bounded } from './testing/bounded.js';
@@ -53,17 +53,16 @@ describe('a broadcast that is started', () => {
   });
 });
 
-/** The kind of protocol violation a broadcast ended with, as the failure holds it apart from the words it says it in. */
-function violationOf(branches: unknown): string {
-  const ended = branches instanceof BroadcastRun ? branches.endedAs() : undefined;
-  if (
-    ended?.kind !== 'failed' ||
-    !(ended.failure instanceof Failure) ||
-    !(ended.failure.interruption?.cause instanceof ProtocolViolation)
-  ) {
-    throw new Error('the broadcast was to end in a protocol violation');
+/** The kind of protocol violation a broadcast ended with, as the public failure of its outcome names it. */
+function violationOf(collected: {
+  readonly outcome: Result<unknown, unknown>;
+}): string | undefined {
+  const { outcome } = collected;
+  if (outcome.ok || outcome.failure.kind !== 'ostrel') {
+    throw new Error('the broadcast was to end in a failure of Ostrel');
   }
-  return ended.failure.interruption.cause.kind;
+  const { interruption } = outcome.failure;
+  return interruption?.kind === 'protocol' ? interruption.cause?.kind : undefined;
 }
 
 describe('the branches of a broadcast', () => {
@@ -150,7 +149,7 @@ describe('the branches of a broadcast', () => {
 
     const collected = await bounded('the collect', branches.collect());
     expect(collected.decided).toBe(false);
-    expect(violationOf(branches)).toBe('branch_differs_from_final');
+    expect(violationOf(collected)).toBe('branch_differs_from_final');
     expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
     expect(collected.outcome).toMatchObject({
       ok: false,
@@ -173,7 +172,7 @@ describe('the branches of a broadcast', () => {
 
     const collected = await bounded('the collect', branches.collect());
     expect(collected.decided).toBe(false);
-    expect(violationOf(branches)).toBe('branch_repeated');
+    expect(violationOf(collected)).toBe('branch_repeated');
     expect(collected.outcome).toMatchObject({
       ok: false,
       failure: {
@@ -450,7 +449,7 @@ describe('the violations of a broadcast', () => {
 
     const collected = await bounded('the collect', collecting);
 
-    expect(violationOf(branches)).toBe('branch_changed');
+    expect(violationOf(collected)).toBe('branch_changed');
     expect(collected.decided).toBe(false);
     expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
   });
@@ -465,7 +464,7 @@ describe('the violations of a broadcast', () => {
 
     const collected = await bounded('the collect', branches.collect());
 
-    expect(violationOf(branches)).toBe('branch_without_outcome');
+    expect(violationOf(collected)).toBe('branch_without_outcome');
     expect(collected.decided).toBe(false);
     expect(collected.branches).toEqual([]);
   });
@@ -481,7 +480,7 @@ describe('the violations of a broadcast', () => {
 
     const collected = await bounded('the collect', branches.collect());
 
-    expect(violationOf(branches)).toBe('branch_not_in_final');
+    expect(violationOf(collected)).toBe('branch_not_in_final');
     expect(collected.decided).toBe(false);
     expect(collected.branches.map((branch) => branch.responder)).toEqual(['east']);
   });
@@ -503,7 +502,7 @@ describe('the violations of a broadcast', () => {
 
     const collected = await bounded('the collect', branches.collect());
 
-    expect(violationOf(branches)).toBe('branch_without_outcome');
+    expect(violationOf(collected)).toBe('branch_without_outcome');
     expect(collected.decided).toBe(false);
   });
 });

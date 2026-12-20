@@ -383,3 +383,52 @@ describe('the public failure of a failure', () => {
     });
   });
 });
+
+describe('the interruption a public failure names', () => {
+  it('is nothing for a call a final frame of the gateway decided', () => {
+    const failure = failed(
+      completionOfFinal(final({ code: WireCode.REJECTED, executed: WireExecuted.NO })),
+    );
+    expect(failureOfCompletion(failure).interruption).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'a break of the stream before the call was accepted',
+      Interruption.beforeAccepted(StreamBroken.closed()),
+      { kind: 'before_accepted', cause: { kind: 'closed', code: undefined } },
+    ],
+    [
+      'a break the gateway ended with a code',
+      Interruption.beforeAccepted(StreamBroken.rpc('UNAVAILABLE', 'gone')),
+      { kind: 'before_accepted', cause: { kind: 'rpc', code: 'UNAVAILABLE' } },
+    ],
+    [
+      'a re-attach that could not be made',
+      Interruption.reattach(StreamBroken.silent(15_000)),
+      { kind: 'reattach', cause: { kind: 'silent', code: undefined } },
+    ],
+    [
+      'a deadline that passed while re-attaching, which has no cause',
+      Interruption.deadlinePassed(),
+      { kind: 'deadline_passed', cause: undefined },
+    ],
+    [
+      'a violation of the call protocol',
+      Interruption.protocol(ProtocolViolation.branchRepeated('east')),
+      { kind: 'protocol', cause: { kind: 'branch_repeated', code: undefined } },
+    ],
+    [
+      'a stream that broke after the call was accepted',
+      Interruption.streamLost(StreamBroken.closed()),
+      { kind: 'stream_lost', cause: { kind: 'closed', code: undefined } },
+    ],
+    [
+      'a caller with no token, whose cause is no break and no violation',
+      Interruption.unauthenticated('no token'),
+      { kind: 'unauthenticated', cause: undefined },
+    ],
+  ])('is %s', (_what, interruption, expected) => {
+    expect(failureOfCompletion(Failure.interrupted(interruption)).interruption).toEqual(expected);
+  });
+});
