@@ -899,11 +899,59 @@ a sized, named gap, not a defect.
 
 From Part 10, now scheduled rather than merely found:
 
-- **TypeScript, this milestone**: `ServeError` carries `code` *and* `message` as fields, matching
-  Rust's `serve.rs:38` and Python's post-1043 shape. Test-first, and the test asserts that a caller
-  can branch on the refusal without reading prose — that is the behaviour the defect denies.
+- **TypeScript — done**, red at `fd385d685`, green at `a65ede800`. `ServeError.nodeMessage` carries
+  what the node said, as it said it; `message` stays the sentence built from the status and those
+  words. `Error.message` is the prose in JavaScript, so the field could not take Python's name for
+  it. The test's words are chosen so that no way of recovering them from the prose works: they carry
+  the separator the sentence uses and repeat the sentence's own opening. Dropping the one line that
+  carries them is the red, so the field has a test of its own. The whole TypeScript gate passes on a
+  cold tree: 79 files, 1836 tests, `serve-error.ts` at 100 %.
 - **Java, immediately after 9d merges**: the same shape, the same test, in `ServeException.refused`,
   which today discards the code as well as the message.
 
 Both follow ADR 1043's existing rationale rather than inventing one; a new ADR only if the Java or
 TypeScript case decides something 1043 did not.
+
+---
+
+## Part 15 — `just ready-ts` had never passed from cold, and CI runs it only from cold
+
+Found by running the TypeScript gate for the refusal fix, and it is the most serious thing assembly
+has turned up after the refusal surface itself.
+
+`npm run ready` ran `format:check && lint && build && …`. eslint is type-checked here, and the
+packages reach each other through their published entry points, so **with no `dist` every
+cross-package type resolves to `error`** and the lint reports hundreds of failures about code that is
+fine. The build that would have produced those declarations runs *after* the lint.
+
+That is exactly the sequence CI runs: checkout, `npm ci`, `just ready-ts`
+(`.github/workflows/ci.yml:215-233`, `justfile:186-187`), on a runner with no `dist` and no cache of
+one. Reproduced in the container from a tree with **no `node_modules` and no `dist`**: the gate
+stopped at lint with **308 errors**, none in a file this branch touched. With the build first, the
+same cold tree passes every step — format, build, lint, 1836 tests with coverage, the golden check
+and the licences, exit 0.
+
+**Fixed at `21cf91ff8`**, by moving `build` before `lint` in the one script. No lint rule, no
+configuration and no source changed.
+
+Why nobody saw it: locally the tree has been built, so `dist` is there and the order never matters.
+**There is no `master` baseline to compare against** — `sdks/ts` does not exist on `master` at all
+(`git ls-tree master sdks/` is empty; the TypeScript skeleton is `2586257ce`, this milestone), so
+this is a gate that M9 adds and that would have gone red on its own first CI run. Both halves of that
+sentence matter for the PR: the defect ships with the gate, and the PR is the first thing that would
+have run it.
+
+**Owed, and recorded so it cannot be lost:** the same question for `ready-java` and for
+`ready-python` from cold. Python is answered — `ready.sh` builds its venv and its fixtures as its
+first two steps, and it has been run from a bare tree here. Java is 9d's and is unread.
+
+## Part 16 — the TypeScript row of the register now says what is true
+
+`crates/ostrel-e2e/src/polyglot/register.rs` said the TypeScript SDK "ha[s] not landed". It has. The
+row now says that the SDK has landed, that the matrix needs nothing of it that is missing, and that
+writing the two fixtures is the whole of the gap — which is what Part 11 sized.
+
+The row stays, because the fixtures are genuinely unwritten and the register's own test reads the
+repository to check that claim: a port that builds its fixtures and leaves its row behind fails. The
+**Java row carries the same stale reason** and comes true or false only when 9d merges; it is on the
+owed list for that merge.
