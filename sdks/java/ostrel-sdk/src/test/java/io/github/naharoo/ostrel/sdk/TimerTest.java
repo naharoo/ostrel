@@ -72,6 +72,7 @@ class TimerTest {
   void whatAnotherTimerToldIsNotCurrentForThisOne() {
     Timer mine = new Timer(time, mailbox, WAIT);
     Timer other = new Timer(time, mailbox, WAIT);
+    mine.at(at(100));
     other.at(at(1));
     clock.advance(Duration.ofSeconds(1));
     Event.Due told = due();
