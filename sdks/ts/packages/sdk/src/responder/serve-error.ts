@@ -12,6 +12,7 @@ export type ServeErrorKind =
 
 interface Detail {
   readonly code?: string;
+  readonly nodeMessage?: string;
   readonly reason?: string;
   readonly violations?: readonly string[];
   readonly contract?: string;
@@ -24,6 +25,11 @@ export class ServeError extends Error {
   readonly kind: ServeErrorKind;
   /** The status a node refused the session with. */
   readonly code: string | undefined;
+  /**
+   * What the node said about the refusal, as it said it; `message` is the sentence built from it,
+   * which no caller should take apart to get this back.
+   */
+  readonly nodeMessage: string | undefined;
   /** Why a node refused a registration. */
   readonly reason: string | undefined;
   readonly violations: readonly string[] | undefined;
@@ -35,6 +41,7 @@ export class ServeError extends Error {
     super(message, options);
     this.kind = kind;
     this.code = options?.code;
+    this.nodeMessage = options?.nodeMessage;
     this.reason = options?.reason;
     this.violations = options?.violations;
     this.contract = options?.contract;
@@ -43,7 +50,10 @@ export class ServeError extends Error {
 
   /** The node refused the session with a status no other attempt would change. */
   static refused(code: string, message: string): ServeError {
-    return new ServeError('refused', `the node refused the session ${code}: ${message}`, { code });
+    return new ServeError('refused', `the node refused the session ${code}: ${message}`, {
+      code,
+      nodeMessage: message,
+    });
   }
 
   static noToken(cause: TokenError): ServeError {

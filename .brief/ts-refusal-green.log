@@ -1,0 +1,20 @@
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/work/sdks/ts[39m
+
+ [32m✓[39m packages/sdk/src/responder/serve-error.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m8 passed[39m[22m[90m (8)[39m
+[2m   Start at [22m 08:40:59
+[2m   Duration [22m 103ms[2m (import 45%, transform 25%, tests 17%, worker 12%)[22m
+
+npm notice
+npm notice New major version of npm available! 10.9.9 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+---- whole suite head/tail
+[2m Test Files [22m [1m[32m79 passed[39m[22m[90m (79)[39m
+[2m      Tests [22m [1m[32m1836 passed[39m[22m[90m (1836)[39m
+All files          |     100 |    98.93 |     100 |     100 |                   
+  serve-error.ts   |     100 |      100 |     100 |     100 |                   
