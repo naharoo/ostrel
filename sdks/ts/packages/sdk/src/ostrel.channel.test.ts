@@ -1,6 +1,7 @@
 import { create, fromBinary } from '@bufbuild/protobuf';
 import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
+import { Executed as WireExecuted } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 import type { CallOptions } from './ops.js';
 import { StreamBroken } from './outcome.js';
@@ -139,7 +140,7 @@ describe('a channel', () => {
     const channel = w.ostrel.channel(chatOp);
     const { stream: node } = await serving(w.peer, acceptedStreaming());
 
-    node.write(ended(OutcomeCode.RESPONDER_FAILED));
+    node.write(ended(OutcomeCode.RESPONDER_FAILED, { executed: WireExecuted.UNKNOWN }));
 
     expect(await bounded('the items', drain(channel))).toEqual([]);
     expect(await bounded('the result', channel.result())).toEqual({
@@ -176,7 +177,7 @@ describe('a channel', () => {
     const cancelling = channel.cancel();
     const request = await answeringCancel(w.peer, CHAT);
     await bounded('the cancel', cancelling);
-    node.write(ended(OutcomeCode.CANCELLED));
+    node.write(ended(OutcomeCode.CANCELLED, { executed: WireExecuted.UNKNOWN }));
 
     expect(request).toEqual(
       create(CancelRequestSchema, { selector: { case: 'callId', value: CALL_ID }, reason: '' }),

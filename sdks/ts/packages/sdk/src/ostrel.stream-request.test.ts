@@ -1,6 +1,7 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
+import { Executed as WireExecuted } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 import type { CallOptions } from './ops.js';
 import { streamRequestOp } from './ops.js';
@@ -260,7 +261,7 @@ describe('the response of a stream-request', () => {
     const stream = w.ostrel.streamRequest(syncOp, { throwOnError: true });
     const { stream: node } = await serving(w.peer, acceptedStreaming());
 
-    node.write(ended(OutcomeCode.RESPONDER_FAILED));
+    node.write(ended(OutcomeCode.RESPONDER_FAILED, { executed: WireExecuted.UNKNOWN }));
 
     expect(await thrownFailure(bounded('the result', stream.result()))).toEqual(
       ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'unknown' }),
@@ -286,7 +287,7 @@ describe('the response of a stream-request', () => {
     const waiting = stream.send(itemMessage('a'));
     const rejection = expect(waiting).rejects.toEqual(StreamSendError.ended());
 
-    node.write(ended(OutcomeCode.CANCELLED));
+    node.write(ended(OutcomeCode.CANCELLED, { executed: WireExecuted.UNKNOWN }));
 
     await bounded('the send', rejection);
   });
@@ -329,7 +330,7 @@ describe('a stream-request that is cancelled', () => {
     const cancelling = stream.cancel('stop');
     const request = await answeringCancel(w.peer, SYNC);
     await bounded('the cancel', cancelling);
-    node.write(ended(OutcomeCode.CANCELLED));
+    node.write(ended(OutcomeCode.CANCELLED, { executed: WireExecuted.UNKNOWN }));
 
     expect(request).toEqual(
       create(CancelRequestSchema, { selector: { case: 'callId', value: CALL_ID }, reason: 'stop' }),

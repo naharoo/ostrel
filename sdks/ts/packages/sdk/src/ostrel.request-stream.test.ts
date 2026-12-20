@@ -1,6 +1,7 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
+import { Executed as WireExecuted } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 import type { CallOptions } from './ops.js';
 import { OstrelCallError, ProtocolViolation, StreamBroken } from './outcome.js';
@@ -86,7 +87,7 @@ describe('the items of a request stream', () => {
 
     node.write(itemFrame(1, itemBytes('a')));
     node.write(itemFrame(2, itemBytes('b')));
-    node.write(ended(OutcomeCode.RESPONDER_FAILED));
+    node.write(ended(OutcomeCode.RESPONDER_FAILED, { executed: WireExecuted.UNKNOWN }));
 
     expect(names(await bounded('the items', drain(stream)))).toEqual(['a', 'b']);
     expect(await bounded('the result', stream.result())).toEqual({
@@ -100,7 +101,7 @@ describe('the items of a request stream', () => {
     const stream = w.ostrel.requestStream(watchOp, itemMessage('r'), { throwOnError: true });
     const { stream: node } = await serving(w.peer, acceptedStreaming());
     node.write(itemFrame(1, itemBytes('a')));
-    node.write(ended(OutcomeCode.RESPONDER_FAILED));
+    node.write(ended(OutcomeCode.RESPONDER_FAILED, { executed: WireExecuted.UNKNOWN }));
     const taken: string[] = [];
 
     const draining = (async () => {
@@ -438,14 +439,19 @@ describe('a request stream that is not accepted', () => {
     const node = await bounded('the stream', w.peer.nextStream());
     node.open();
 
-    node.write(ended(OutcomeCode.REJECTED, { rejectReason: RejectReason.PERMISSION_DENIED }));
+    node.write(
+      ended(OutcomeCode.REJECTED, {
+        executed: WireExecuted.NO,
+        rejectReason: RejectReason.PERMISSION_DENIED,
+      }),
+    );
 
     expect(await bounded('the result', stream.result())).toEqual({
       ok: false,
       failure: ostrelFailure({
         code: 'REJECTED',
         rejectReason: 'PERMISSION_DENIED',
-        executed: 'unknown',
+        executed: 'no',
       }),
     });
   });

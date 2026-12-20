@@ -1,5 +1,6 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
+import { Executed as WireExecuted } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 import { OstrelCallError } from './outcome.js';
 import { Ostrel, type CallHandle } from './ostrel.js';
@@ -262,23 +263,25 @@ describe('a call that ends without a response', () => {
     const w = await world();
     const outcome = await answered(
       w,
-      finalOf(OutcomeCode.THROTTLED, { retryAfter: { seconds: 2n } }),
+      finalOf(OutcomeCode.THROTTLED, { executed: WireExecuted.NO, retryAfter: { seconds: 2n } }),
     );
     expect(outcome).toEqual({
       ok: false,
-      failure: ostrelFailure({ code: 'THROTTLED', executed: 'unknown', retryAfterMs: 2_000 }),
+      failure: ostrelFailure({ code: 'THROTTLED', executed: 'no', retryAfterMs: 2_000 }),
     });
   });
 
   it('is thrown, with the failure on it, where the caller asked for it to throw', async () => {
     const w = await world();
-    const thrown = await answered(w, finalOf(OutcomeCode.THROTTLED), { throwOnError: true }).catch(
-      (error: unknown) => error,
-    );
+    const thrown = await answered(
+      w,
+      finalOf(OutcomeCode.THROTTLED, { executed: WireExecuted.NO }),
+      { throwOnError: true },
+    ).catch((error: unknown) => error);
     expect(thrown).toBeInstanceOf(OstrelCallError);
-    expect((thrown as OstrelCallError).message).toBe('the call ended THROTTLED, executed UNKNOWN');
+    expect((thrown as OstrelCallError).message).toBe('the call ended THROTTLED, executed NO');
     expect((thrown as OstrelCallError).failure).toEqual(
-      ostrelFailure({ code: 'THROTTLED', executed: 'unknown' }),
+      ostrelFailure({ code: 'THROTTLED', executed: 'no' }),
     );
   });
 

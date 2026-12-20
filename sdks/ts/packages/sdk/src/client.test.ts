@@ -1,6 +1,7 @@
 import { create } from '@bufbuild/protobuf';
 import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
+import { Executed as WireExecuted } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 import { Client, type Started } from './client.js';
 import { retryOf } from './handle.js';
@@ -170,13 +171,15 @@ describe('a call that is started', () => {
     const starting = client.start(call());
     const arrived = await stream(peer);
     arrived.open();
-    arrived.write(ended(OutcomeCode.THROTTLED, { retryAfter: { seconds: 2n } }));
+    arrived.write(
+      ended(OutcomeCode.THROTTLED, { executed: WireExecuted.NO, retryAfter: { seconds: 2n } }),
+    );
     const started = await bounded('the start', starting);
     expect(started).toEqual({
       ok: false,
       failure: {
         code: 'THROTTLED',
-        executed: 'unknown',
+        executed: 'no',
         rejectReason: undefined,
         detail: '',
         detailCode: '',

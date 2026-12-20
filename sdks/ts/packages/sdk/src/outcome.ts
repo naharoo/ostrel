@@ -521,11 +521,11 @@ export class Failure implements FailureFields {
       case 'invalid_request':
         return ['REJECTED', 'no', 'INVALID_ARGUMENT', ''];
       case 'unreadable_response':
-        return ['INTERNAL', interruption.executed ?? 'unknown', undefined, INVALID_RESPONSE];
+        return ['INTERNAL', interruption.executed ?? 'unspecified', undefined, INVALID_RESPONSE];
       case 'undeclared_error':
         return [
           'RESPONDER_FAILED',
-          interruption.executed ?? 'unknown',
+          interruption.executed ?? 'unspecified',
           undefined,
           UNDECLARED_ERROR,
         ];

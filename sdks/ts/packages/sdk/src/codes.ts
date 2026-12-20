@@ -23,8 +23,13 @@ export type OutcomeCode =
   | 'RESULT_EXPIRED'
   | 'INTERNAL';
 
-/** Whether the op's handler ran; what the node says nothing readable about is `unknown`. */
-export type Executed = 'yes' | 'no' | 'unknown';
+/**
+ * Whether the op's handler ran.
+ *
+ * `unspecified` is the node having said nothing readable, which is **not** `unknown`: `unknown` is the node
+ * saying the handler may have run, and that is what forbids repeating an at-most-once call.
+ */
+export type Executed = 'yes' | 'no' | 'unknown' | 'unspecified';
 
 export type RejectReason =
   | 'UNAUTHENTICATED'
@@ -52,14 +57,17 @@ export function outcomeCodeFromWire(value: number): OutcomeCode | undefined {
   return WireOutcomeCode[value] as OutcomeCode | undefined;
 }
 
+/** `unspecified` for a number that names no value, the unspecified one included. */
 export function executedFromWire(value: number): Executed {
   switch (value) {
     case plain(WireExecuted.NO):
       return 'no';
     case plain(WireExecuted.YES):
       return 'yes';
-    default:
+    case plain(WireExecuted.UNKNOWN):
       return 'unknown';
+    default:
+      return 'unspecified';
   }
 }
 

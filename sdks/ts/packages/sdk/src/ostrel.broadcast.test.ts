@@ -1,6 +1,7 @@
 import { create } from '@bufbuild/protobuf';
 import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
+import { Executed as WireExecuted } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 import { OstrelCallError, ProtocolViolation } from './outcome.js';
 import type { Result } from './result.js';
@@ -349,7 +350,7 @@ describe('a broadcast that is collected', () => {
     const collecting = w.ostrel.collect(announceOp, request);
     const node = await bounded('the stream', w.peer.nextStream());
     node.open();
-    node.write(ended(OutcomeCode.REJECTED));
+    node.write(ended(OutcomeCode.REJECTED, { executed: WireExecuted.NO }));
 
     const collected = await bounded('the collect', collecting);
 
@@ -359,7 +360,7 @@ describe('a broadcast that is collected', () => {
       decided: false,
       outcome: {
         ok: false,
-        failure: ostrelFailure({ code: 'REJECTED', executed: 'unknown' }),
+        failure: ostrelFailure({ code: 'REJECTED', executed: 'no' }),
       },
     });
   });
@@ -791,9 +792,11 @@ describe('a broadcast that is attached to', () => {
   });
 
   it('rejects with the failure the call ended with where it ended as one and sent no branch', async () => {
-    expect(await thrownFailure(attachedWith([ended(OutcomeCode.CANCELLED)]))).toEqual(
-      ostrelFailure({ code: 'CANCELLED', executed: 'unknown' }),
-    );
+    expect(
+      await thrownFailure(
+        attachedWith([ended(OutcomeCode.CANCELLED, { executed: WireExecuted.UNKNOWN })]),
+      ),
+    ).toEqual(ostrelFailure({ code: 'CANCELLED', executed: 'unknown' }));
   });
 
   it('lists the broadcast capability again where the stream of an attached broadcast breaks, and reads the branches on the new stream', async () => {

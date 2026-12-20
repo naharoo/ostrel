@@ -64,6 +64,8 @@ Legend — *Level*: A = attempt-level (produced by a responder attempt), C = cal
 
 Per attempt: `OK`/non-retryable `APP_ERROR` → YES; retryable `APP_ERROR` → NO; claimed then lost/failed/timed-out/cancel-acked → UNKNOWN; never claimed → NO. The call's `executed` is the final attempt's value if YES; otherwise UNKNOWN if any attempt was UNKNOWN or YES; otherwise NO. For broadcast: per branch the same; call-level `executed` = YES if any branch YES, else UNKNOWN if any UNKNOWN, else NO.
 
+A node that keeps this section never sends `EXECUTED_UNSPECIFIED` in a `Final`, so a caller reads it only from a node that does not, or from one whose `Executed` has grown a value this SDK's version does not know. **An SDK reports both as `EXECUTED_UNSPECIFIED` and neither as UNKNOWN**: UNSPECIFIED is the absence of an answer, while UNKNOWN is the node answering that the handler may have run, and it is that answer, not the absence, which says a call of an at-most-once op must not be repeated. An SDK that folds the two together makes a claim on the node's behalf that the node did not make, and silently turns a call the caller could have repeated into one it believes it cannot [SD].
+
 ## 12.6 Error detail sanitization
 
 - `detail` strings from responders are truncated to 1 KiB [SD], control characters removed. Stack traces are never forwarded to callers; SDKs log them locally on the responder side.

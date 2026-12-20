@@ -1,6 +1,7 @@
 import { create } from '@bufbuild/protobuf';
 import { DurationSchema } from '@bufbuild/protobuf/wkt';
 import { describe, expect, it } from 'vitest';
+import { Executed as WireExecuted } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 import { Interruption } from './outcome.js';
 import { RawArgumentError } from './raw-call.js';
@@ -108,10 +109,12 @@ describe('a raw call that is started', () => {
     const starting = w.client.start({ op: OP });
     const arrived = await stream(w.peer);
     arrived.open();
-    arrived.write(ended(OutcomeCode.THROTTLED, { retryAfter: { seconds: 2n } }));
+    arrived.write(
+      ended(OutcomeCode.THROTTLED, { executed: WireExecuted.NO, retryAfter: { seconds: 2n } }),
+    );
     expect(await bounded('the start', starting)).toEqual({
       ok: false,
-      failure: ostrelFailure({ code: 'THROTTLED', executed: 'unknown', retryAfterMs: 2_000 }),
+      failure: ostrelFailure({ code: 'THROTTLED', executed: 'no', retryAfterMs: 2_000 }),
     });
   });
 
@@ -173,7 +176,9 @@ describe('a raw call that is started', () => {
 
   it('answers a failure as the failure of the call', async () => {
     const w = await world();
-    expect(await resultOf(w, ended(OutcomeCode.RESPONDER_FAILED))).toEqual({
+    expect(
+      await resultOf(w, ended(OutcomeCode.RESPONDER_FAILED, { executed: WireExecuted.UNKNOWN })),
+    ).toEqual({
       kind: 'failed',
       failure: ostrelFailure({ code: 'RESPONDER_FAILED', executed: 'unknown' }),
     });
@@ -282,7 +287,12 @@ describe('a raw call that is attached', () => {
     const attached = w.client.attach(CALL_ID, {});
     const arrived = await stream(w.peer);
     arrived.open();
-    arrived.write(ended(OutcomeCode.REJECTED, { rejectReason: RejectReason.INVALID_ARGUMENT }));
+    arrived.write(
+      ended(OutcomeCode.REJECTED, {
+        executed: WireExecuted.NO,
+        rejectReason: RejectReason.INVALID_ARGUMENT,
+      }),
+    );
     expect(await bounded('the attach', attached)).toEqual({
       ok: true,
       running: false,
@@ -291,7 +301,7 @@ describe('a raw call that is attached', () => {
         failure: ostrelFailure({
           code: 'REJECTED',
           rejectReason: 'INVALID_ARGUMENT',
-          executed: 'unknown',
+          executed: 'no',
         }),
       },
     });

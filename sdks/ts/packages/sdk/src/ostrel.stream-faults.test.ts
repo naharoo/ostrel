@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Executed as WireExecuted } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 
 import { ProtocolViolation, StreamBroken } from './outcome.js';
 import { bounded } from './testing/bounded.js';
@@ -25,7 +26,7 @@ describe('a request stream that its consumer stops reading', () => {
     const w = await streamWorld();
     const stream = w.ostrel.requestStream(watchOp, itemMessage('r'));
     const { stream: node } = await serving(w.peer, acceptedStreaming());
-    node.write(ended(OutcomeCode.RESPONDER_FAILED));
+    node.write(ended(OutcomeCode.RESPONDER_FAILED, { executed: WireExecuted.UNKNOWN }));
     const iterator = stream[Symbol.asyncIterator]();
     expect((await bounded('the end', iterator.next())).done).toBe(true);
 
