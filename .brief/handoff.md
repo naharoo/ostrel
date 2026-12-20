@@ -163,9 +163,23 @@ that step is what caused it to be read.
    `sdks/python/tests/test_public_surface.py:112`-`128`, and the Rust equivalent by `responder_drain.rs`. If
    assembly has no slot for the test, the pull request says this plainly rather than letting a shipped ADR
    requirement look verified.
-2. The corrected stage-2 scorer (`score_control`, `controls_failed` in `.brief/mutate-stage2-v2.sh`) is still
-   committed **unrun**. Running it should print
-   `TOTALS indeterminate=0 survivors=0 controls_failed=0 canaries_failed=0`.
+2. **Done.** The corrected stage-2 scorer (`score_control`, `controls_failed` in
+   `.brief/mutate-stage2-v2.sh`) has had its green pass on the merged tip. Raw log
+   `.brief/mutation-stage2-v2.txt`, which now holds this run rather than the one scored by the defective
+   rule. Verbatim:
+
+   ```
+   TOTALS indeterminate=0 survivors=0 controls_failed=0 canaries_failed=0
+   every mutation was caught by a named test, every control passed, both canaries held
+   ```
+
+   Eight mutation and canary selections, eight CAUGHT by a named failing test (14, 14, 1, 2, 8, 1, 8, 1 tests
+   run — never zero), five controls all `CONTROL PASSED` where the earlier rule had called them survivors,
+   nothing INDETERMINATE. Both canaries held: the *tree* canary shows mutated and restored binaries differing
+   in every section with the source hash back where it started, and the *behaviour* canary shows a deliberate
+   break of `WindowCase::Inside` killed by the named
+   `every_case_is_a_release_the_window_treats_as_the_case_says` through the same selection the real mutations
+   use. Neither canary says the suite is complete.
 3. Java and TypeScript cells, when 9d and 9e land: delete the row, add the line to `just polyglot-fixtures`,
    build the two executables. Nothing else.
 4. The acceptance table of `docs/milestones/M9.md` — clause 1 needs all four languages, so its row stays
