@@ -1111,6 +1111,30 @@ fn a_package_job_that_installs_before_it_uploads_is_reported() -> Result<(), Box
     Ok(())
 }
 
+/// `PyPI` refuses a file it already holds, and the upload sends a whole directory, so a release whose wheel is
+/// public and whose sdist is not can only be completed by sending the directory the decision staged: the files
+/// `PyPI` does not hold yet.
+#[test]
+fn pypi_is_sent_only_the_files_the_decision_staged() -> Result<(), Box<dyn Error>> {
+    let (_, jobs) = jobs_of(RELEASE)?;
+    let job = jobs.get("pypi").ok_or("no pypi job")?;
+    let directory = steps(job)
+        .filter(|step| {
+            step.get("uses")
+                .and_then(Value::as_str)
+                .is_some_and(|uses| uses.contains("gh-action-pypi-publish"))
+        })
+        .filter_map(|step| step.get("with")?.get("packages-dir")?.as_str())
+        .next()
+        .ok_or("the pypi job uploads no directory")?;
+
+    assert!(
+        directory.contains("steps.decision.outputs.packages-dir"),
+        "{directory}"
+    );
+    Ok(())
+}
+
 #[test]
 fn the_npm_cli_of_the_publishing_job_is_an_exact_version_installed_without_scripts()
 -> Result<(), Box<dyn Error>> {

@@ -63,11 +63,14 @@ case "$*" in
 esac
 STANDIN
 chmod +x "$work/bin/curl"
+# PyPI holds files, not packages: a release can have its wheel public and its sdist missing, so the stand-in
+# answers per file, as registry_state.py's `_pypi` does, and a case scripts a state per file name.
 cat > "$work/state" <<'STANDIN'
 #!/usr/bin/env sh
 registry=$1
 case "$registry" in
     maven) package=$3 ;;
+    pypi) package=$(basename "$4") ;;
     *) package=$2 ;;
 esac
 printf 'state %s %s\n' "$registry" "$package" >> "$LOG"
@@ -151,6 +154,19 @@ $output
 expected
 $2"
     fi
+}
+
+check_says() {
+    cases=$((cases + 1))
+    case "$output" in
+        *"$2"*) ;;
+        *)
+            fail "$1: the output does not say
+$2
+it was
+$output"
+            ;;
+    esac
 }
 
 no_tag_env() {
@@ -409,39 +425,87 @@ check_status npm_plan 0
 check_log npm_plan npm_plan "state npm @naharoo/ostrel-sdk
 state npm @naharoo/ostrel-testkit"
 
-# --- PyPI: the script only decides, and says so in the file the workflow reads
+# --- PyPI: the script decides per file, stages the files that are free, and says so in the file the workflow
+# reads. PyPI refuses a file it already holds, so a release whose wheel is public and whose sdist is not can only
+# be completed by uploading the sdist alone.
+
+the_wheel=ostrel-0.1.0-py3-none-any.whl
+the_sdist=ostrel-0.1.0.tar.gz
+
+# What the publishing step would send, one file a line.
+check_uploads() {
+    cases=$((cases + 1))
+    directory=$(sed -n 's/^packages-dir=//p' "$work/$1/output")
+    if [ -z "$directory" ] || [ ! -d "$directory" ]; then
+        fail "$1: the decision named no directory of files to upload"
+        return
+    fi
+    actual=$(cd "$directory" && ls -A | sort | tr '\n' ' ')
+    if [ "$actual" != "$2" ]; then
+        fail "$1: the step would upload '$actual', expected '$2'"
+    fi
+}
 
 no_tag_env
 as_the_tag
 fixture pypi_free
+printf 'x' > "$work/pypi_free/dist/$the_wheel"
+printf 'x' > "$work/pypi_free/dist/$the_sdist"
 GITHUB_OUTPUT="$work/pypi_free/output"
 export GITHUB_OUTPUT
 run pypi_free publish-pypi.sh publish dist
 check_status pypi_free 0
-check_log pypi_free pypi_free "state pypi ostrel
-state pypi ostrel"
-cases=$((cases + 1))
-if [ "$(cat "$work/pypi_free/output")" != "skip=false" ]; then
-    fail "pypi_free: the output file says $(cat "$work/pypi_free/output")"
-fi
+check_log pypi_free pypi_free "state pypi $the_wheel
+state pypi $the_sdist"
+check_says pypi_free "publish-pypi: skip=false"
+check_uploads pypi_free "$the_wheel $the_sdist "
 
 no_tag_env
 as_the_tag
 fixture pypi_done
-printf 'ostrel same\n' > "$work/pypi_done/states"
+printf 'x' > "$work/pypi_done/dist/$the_wheel"
+printf 'x' > "$work/pypi_done/dist/$the_sdist"
+printf '%s same\n%s same\n' "$the_wheel" "$the_sdist" > "$work/pypi_done/states"
 GITHUB_OUTPUT="$work/pypi_done/output"
 export GITHUB_OUTPUT
 run pypi_done publish-pypi.sh publish dist
 check_status pypi_done 0
-cases=$((cases + 1))
-if [ "$(cat "$work/pypi_done/output")" != "skip=true" ]; then
-    fail "pypi_done: the output file says $(cat "$work/pypi_done/output")"
-fi
+check_says pypi_done "publish-pypi: skip=true"
+
+# The half-finished release the operations guide tells an operator to re-run: PyPI holds the wheel and not the
+# sdist. Sending both again is refused by PyPI for the wheel, so only the sdist goes.
+no_tag_env
+as_the_tag
+fixture pypi_half_done
+printf 'x' > "$work/pypi_half_done/dist/$the_wheel"
+printf 'x' > "$work/pypi_half_done/dist/$the_sdist"
+printf '%s same\n' "$the_wheel" > "$work/pypi_half_done/states"
+GITHUB_OUTPUT="$work/pypi_half_done/output"
+export GITHUB_OUTPUT
+run pypi_half_done publish-pypi.sh publish dist
+check_status pypi_half_done 0
+check_says pypi_half_done "publish-pypi: skip=false"
+check_uploads pypi_half_done "$the_sdist "
+
+# And the other way round, so that neither file is the one the script happens to handle.
+no_tag_env
+as_the_tag
+fixture pypi_half_done_the_other_way
+printf 'x' > "$work/pypi_half_done_the_other_way/dist/$the_wheel"
+printf 'x' > "$work/pypi_half_done_the_other_way/dist/$the_sdist"
+printf '%s same\n' "$the_sdist" > "$work/pypi_half_done_the_other_way/states"
+GITHUB_OUTPUT="$work/pypi_half_done_the_other_way/output"
+export GITHUB_OUTPUT
+run pypi_half_done_the_other_way publish-pypi.sh publish dist
+check_status pypi_half_done_the_other_way 0
+check_uploads pypi_half_done_the_other_way "$the_wheel "
 
 no_tag_env
 as_the_tag
 fixture pypi_changed
-printf 'ostrel different\n' > "$work/pypi_changed/states"
+printf 'x' > "$work/pypi_changed/dist/$the_wheel"
+printf 'x' > "$work/pypi_changed/dist/$the_sdist"
+printf '%s different\n' "$the_wheel" > "$work/pypi_changed/states"
 GITHUB_OUTPUT="$work/pypi_changed/output"
 export GITHUB_OUTPUT
 run pypi_changed publish-pypi.sh publish dist
