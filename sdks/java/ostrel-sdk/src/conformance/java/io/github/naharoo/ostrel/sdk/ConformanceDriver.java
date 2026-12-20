@@ -39,6 +39,8 @@ public final class ConformanceDriver {
   private final PrintStream out;
   private final ConformanceClock clock = new ConformanceClock();
   private final Map<String, RunningCall> handles = new ConcurrentHashMap<>();
+  private final Map<String, StreamingCall> streams = new ConcurrentHashMap<>();
+  private final Map<String, BroadcastCall> broadcasts = new ConcurrentHashMap<>();
   private volatile double draw;
   private volatile Ostrel client;
   private volatile Path assertionFile;
@@ -161,8 +163,146 @@ public final class ConformanceDriver {
               client()
                   .calls()
                   .status(callId(command), Boolean.TRUE.equals(command.get("with_result"))));
+      case "open_stream" -> openStream(command);
+      case "send_item" -> sendItem(command);
+      case "close_sender" -> {
+        try {
+          stream(command, false).halfClose();
+        } catch (SendException closed) {
+          throw refused("send", closed.getMessage());
+        }
+        yield Map.of("closed", true);
+      }
+      case "drop_sender" -> {
+        stream(command, false).abandon();
+        yield Map.of("dropped", true);
+      }
+      case "next_item" -> nextItem(command);
+      case "stream_response" -> Map.of("completion", completion(stream(command, true).response()));
+      case "cancel_stream" -> {
+        StreamingCall stream = stream(command, false);
+        yield snapshot(() -> stream.cancel(reason(command)));
+      }
+      case "start_broadcast" -> startBroadcast(command);
+      case "attach_broadcast" -> attachBroadcast(command);
+      case "next_branch" -> nextBranch(command);
+      case "collect_broadcast" -> collectBroadcast(command);
       default -> throw refused("unknown_command", name);
     };
+  }
+
+  private StreamingCall stream(Map<String, Object> command, boolean consume) throws Refused {
+    String name = text(command, "stream");
+    StreamingCall stream = consume ? streams.remove(name) : streams.get(name);
+    if (stream == null) {
+      throw refused("argument", "no such stream");
+    }
+    return stream;
+  }
+
+  private Object openStream(Map<String, Object> command) throws Refused {
+    StreamingCall.Pattern pattern =
+        switch (text(command, "pattern")) {
+          case "request_stream" -> StreamingCall.Pattern.REQUEST_STREAM;
+          case "stream_request" -> StreamingCall.Pattern.STREAM_REQUEST;
+          case "channel" -> StreamingCall.Pattern.CHANNEL;
+          default ->
+              throw refused("argument", "pattern: `" + command.get("pattern") + "` is no pattern");
+        };
+    return switch (client().calls().openStreaming(request(command))) {
+      case Either.Left<StreamingCall.Opened, Failure> opened -> {
+        StreamingCall stream = StreamingCall.start(opened.value(), pattern);
+        streams.put(text(command, "stream"), stream);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("call_id", stream.callId().value());
+        yield Map.of("opened", body);
+      }
+      case Either.Right<StreamingCall.Opened, Failure> failed ->
+          throw new Refused(failure(failed.value()));
+    };
+  }
+
+  private Object sendItem(Map<String, Object> command) throws Refused {
+    StreamingCall stream = stream(command, false);
+    try {
+      stream.send(com.google.protobuf.ByteString.copyFromUtf8(text(command, "item")));
+    } catch (SendException unsent) {
+      throw refused("send", unsent.getMessage());
+    }
+    return Map.of("sent", true);
+  }
+
+  private Object nextItem(Map<String, Object> command) throws Refused {
+    Map<String, Object> body = new LinkedHashMap<>();
+    switch (stream(command, false).next()) {
+      case StreamingCall.Taken.Item item -> body.put("item", item.payload().toStringUtf8());
+      case StreamingCall.Taken.End end -> body.put("ended", null);
+      case StreamingCall.Taken.Failed failed -> body.put("ended", completion(failed.completion()));
+    }
+    return body;
+  }
+
+  private Object startBroadcast(Map<String, Object> command) throws Refused {
+    return broadcastStarted(client().calls().start(request(command), Following.BRANCHES), command);
+  }
+
+  private Object attachBroadcast(Map<String, Object> command) throws Refused {
+    return broadcastStarted(
+        client()
+            .calls()
+            .attach(callId(command), Optional.empty(), Optional.empty(), Following.BRANCHES),
+        command);
+  }
+
+  private Object broadcastStarted(Started started, Map<String, Object> command) throws Refused {
+    if (started instanceof Started.Finished finished
+        && finished.completion() instanceof Completion.Failed failed
+        && finished.received().isEmpty()
+        && finished.listed().isEmpty()) {
+      throw new Refused(failure(failed.failure()));
+    }
+    BroadcastCall call = BroadcastCall.of(started);
+    broadcasts.put(text(command, "handle"), call);
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("call_id", call.callId().map(CallId::value).orElse(null));
+    return Map.of("started", body);
+  }
+
+  private BroadcastCall broadcast(Map<String, Object> command, boolean consume) throws Refused {
+    String name = text(command, "handle");
+    BroadcastCall call = consume ? broadcasts.remove(name) : broadcasts.get(name);
+    if (call == null) {
+      throw refused("argument", "no such handle");
+    }
+    return call;
+  }
+
+  private static Map<String, Object> branch(BranchEnd branch) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("group", branch.group());
+    body.put("completion", completion(branch.completion()));
+    return body;
+  }
+
+  private Object nextBranch(Map<String, Object> command) throws Refused {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put(
+        "branch",
+        broadcast(command, false)
+            .nextBranch(report -> {})
+            .map(ConformanceDriver::branch)
+            .orElse(null));
+    return body;
+  }
+
+  private Object collectBroadcast(Map<String, Object> command) throws Refused {
+    BroadcastCall call = broadcast(command, true);
+    BroadcastEnd end = call.collect(report -> {});
+    call.close();
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("outcome", completion(end.outcome()));
+    body.put("branches", end.branches().stream().map(ConformanceDriver::branch).toList());
+    return Map.of("collected", body);
   }
 
   private Ostrel client() throws Refused {
@@ -351,7 +491,9 @@ public final class ConformanceDriver {
   private static CallRequest request(Map<String, Object> command) throws Refused {
     String op = op(text(command, "op"));
     byte[] payload =
-        (command.get("payload") instanceof String text ? text : "")
+        (command.get("first_item") instanceof String first
+                ? first
+                : command.get("payload") instanceof String text ? text : "")
             .getBytes(StandardCharsets.UTF_8);
     CallOptions options;
     try {
@@ -375,7 +517,10 @@ public final class ConformanceDriver {
     } catch (IllegalArgumentException refusedOption) {
       throw refused("argument", refusedOption.getMessage());
     }
-    CallRequest call = CallRequest.of(op, payload, options);
+    CallRequest call =
+        Boolean.TRUE.equals(command.get("opening"))
+            ? CallRequest.opening(op, options)
+            : CallRequest.of(op, payload, options);
     if (command.get("request_type") instanceof String type) {
       call.requestType(type);
     }
