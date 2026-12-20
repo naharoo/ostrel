@@ -13,7 +13,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M6 — Operations | [M6.md](M6.md) | Delivered |
 | M7 — Security and the UI | [M7.md](M7.md) | Delivered |
 | M8 — Same-node locality | [M8.md](M8.md) | Delivered |
-| M9 — Polyglot SDKs | [M9.md](M9.md) | In progress: planned, work package 9a first |
+| M9 — Polyglot SDKs | [M9.md](M9.md) | Delivered: four SDKs, the conformance suite played 125 scenarios against all four ports with no failure, in one pull request |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. M2-5 is not a milestone of §31: it is the step that closes what M1 and M2 deferred, and M3 waits for it. A milestone's plan is approved by the maintainer before its first work package starts.
 
