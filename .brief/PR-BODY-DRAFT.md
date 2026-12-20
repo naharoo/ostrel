@@ -19,12 +19,20 @@ release scripts and a specification — and every instance was found and fixed.*
   instead, and cleared with `touch`.
 - **One false attribution**, manufactured by a test of ours (below).
 
-A **thirteenth** arrived while this very section was being written, which is the most useful thing in it. A one-line
-broken-link scan over the merged tree reported **zero broken links** — and zero was false: the `xargs -I{}`
-substitution inside a nested `sh -c` never did what it was written to do. A scanner proven against a deliberately
-broken link found **ten**. The report had just been written; the author was the person who wrote it; the result was
-still believed for as long as it took to notice that zero contradicted an earlier count. **This is not a story about
-carelessness — it is the evidence that the rule has to be mechanical.**
+A **thirteenth** arrived while this very section was being written, and it is the most valuable one in the set. A
+one-line broken-link scan over the merged tree reported **zero broken links**. Zero was false: the `xargs -I{}`
+substitution inside a nested `sh -c` never did what it was written to do. A scanner **proven against a deliberately
+broken link** then found **ten**.
+
+What makes it the most valuable is the timing. **The section you are reading had just been written — about this exact
+failure mode — by the person who then believed the zero**, for as long as it took to notice that zero contradicted an
+earlier count. Attention was not low; attention was at its maximum and pointed directly at this. A reader who takes
+this for carelessness will draw the wrong lesson, so it is worth saying plainly:
+
+**Twelve instances say checks lie. The thirteenth says that knowing it is not protection.** The only thing that
+worked was the mechanical rule the other twelve had already taught — prove the instrument against a deliberately
+broken instance before believing what it reports. Unproven, the scanner found zero; proven, it found ten. Nothing
+about the author's understanding changed in between.
 
 The three kinds belong together because they are one blindness with different signs, and **only one of the three
 announces itself.** A false red is loud and gets investigated; a false green is silent and gets believed; a false attribution is
@@ -173,6 +181,11 @@ Kept in, because a report that only records its hits is not evidence of anything
   because like-for-like before-and-after is exactly what those comparisons need. **What does not:** the claim of
   having tested under load, which was never earned. *A condition you never measured is a condition you did not test;*
   the knob passed as a second condition all milestone because it had a name and a number.
+**Three retractions, stated rather than quietly corrected.** The load arm below; the figure of 15 broken links,
+corrected to one introduced; and the `armed: n` mechanism. A retraction stated plainly beats a number silently
+amended, and three of them are evidence that the measurements are honest, not evidence that they were sloppy — each
+one was found by re-running something that had already been reported.
+
 **Three calibration tallies, which should be read against each other rather than averaged**, because they were
 earned in different ways and only one of them is worth much:
 
@@ -354,6 +367,34 @@ port-and-load configurations, and settled by a never-arms mutant); `Executed`'s 
 resolved in favour of modelling all four wire values and writing the missing spec sentence rather than aligning code
 alone.
 
+## The Java refusal surface, specified and blocked
+
+The Java SDK on this branch is a **four-file skeleton** and holds no `ServeException`; the real one, 271 Java files,
+arrives with 9d. So this fix is **sequenced after that merge and before the final gate**, and was not independent of
+it as had been assumed.
+
+Reading 9d's `ServeException` against TypeScript's `ServeError` — **read, not run** — the gap is **four accessors,
+not one**: `code`, `nodeMessage`, `contract` and `group`. Every one is data the constructor already holds and
+concatenates into prose, then drops:
+
+```java
+static ServeException refused(RpcCode code, String message) {
+  return new ServeException(
+      Kind.REFUSED, "the node refused the session " + code + ": " + message, null, null, List.of());
+}
+```
+
+A caller needing any of the four must **take the sentence apart**, which is precisely what the TypeScript field's own
+documentation forbids. The name must be `nodeMessage()` and not `message`, for the same reason as in JavaScript:
+`Throwable.getMessage()` already owns the prose, so the divergence is the host language's rather than ours. The full
+specification, with the two red tests it needs and the requirement that every existing sentence stays byte-identical
+because scenarios assert them, is at `.brief/java-serve-exception-parity.md`.
+
+It is an instance of this milestone's pattern pointing the other way: the three text-lagging-code findings are text
+asserting behaviour the code lacks; this is **code discarding structure its reader needs**. Both are places where
+something true stops being checkable, and the suite sees neither — a sentence that reads correctly to a scenario is
+indistinguishable from one built from fields a caller can still reach.
+
 ## Observations for other owners
 
 Neither is work this PR owes.
@@ -400,6 +441,11 @@ deliberately broken link, run over `master` and the tip by the same method:
 An earlier figure of 15 in this branch's notes was wrong, as was the zero mentioned above; this is the number from the
 proven scanner.
 
+**That `master` carries nine broken links of its own matters for how the tenth should be read**: the one this branch
+adds is not noise against a clean baseline, and the nine are a follow-up the maintainer may take or leave — they are
+slug drift from before this milestone and none of them is ours. Repairing them here would have mixed an unrelated
+sweep into a branch that is already large.
+
 **The ADR renumber:** the harness fixer's three records moved 1045–1047 → **1027–1029**, by `git mv`, so the diff
 reads as three renames (`R097`, `R098`, `R098`). The reason is cost, not precedence: 9d already holds 1045 and 1048
 and is cited for them across several documents and a measurement write-up, while the fixer's numbers were cited only
@@ -428,7 +474,7 @@ correct a number. Any claim that every reference was updated must carry that exc
 | Item | Owner | Blocks |
 |---|---|---|
 | The Rust/Java scenario that passes on Java and fails 11 of 12 on Rust | 9d | the Java conformance figure |
-| Java `ServeException` refusal-surface parity (same shape and test as TypeScript's `nodeMessage`) | this branch, after 9d merges | — |
+| Java refusal-surface parity — **four** accessors, not one: `code`, `nodeMessage`, `contract`, `group` | this branch, after 9d merges | — |
 | `ready-java` from cold | 9d | the Java gate figure |
 | ADR 1000 → 0960, the one broken link this branch introduced | this branch, after 9d merges | the link scan |
 | The vocabulary's "ignored" sentence | 9d | rule 8 |
