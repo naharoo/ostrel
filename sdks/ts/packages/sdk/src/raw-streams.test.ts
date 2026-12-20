@@ -14,7 +14,7 @@ import {
   itemFrame,
   nextClientFrame,
 } from './testing/stream-frames.js';
-import { serving } from './testing/stream-world.js';
+import { answeringCancel, serving } from './testing/stream-world.js';
 import {
   AttachClientFrameSchema,
   Executed,
@@ -304,5 +304,46 @@ describe('the streams of a raw client', () => {
       .requestStream({ op: OP, opening: true });
     await serving(rigged.peer, acceptedStreaming());
     expect(await bounded('the open', opening)).toMatchObject({ ok: true, callId: CALL_ID });
+  });
+});
+
+describe('the cancel of a raw stream', () => {
+  async function cancelledAs(
+    target: { cancel(reason: string): Promise<unknown> },
+    w: Awaited<ReturnType<typeof streamsWorld>>,
+  ) {
+    const cancelling = target.cancel('stop');
+    const request = await answeringCancel(w.peer, OP);
+    expect(request).toMatchObject({ selector: { case: 'callId', value: CALL_ID }, reason: 'stop' });
+    expect(await bounded('the cancel', cancelling)).toMatchObject({
+      callId: CALL_ID,
+      op: OP,
+      state: 'RUNNING',
+      cancelRequested: false,
+    });
+  }
+
+  it('asks Ostrel to stop the call of the items of a request-stream by its id, and answers where the node says it stands', async () => {
+    const w = await streamsWorld();
+    const opening = w.streams.requestStream({ op: OP, opening: true });
+    await serving(w.peer, acceptedStreaming());
+    await cancelledAs(expectOpened(await bounded('the open', opening)), w);
+  });
+
+  it('asks Ostrel to stop the call of the response of a stream-request by its id, and answers where the node says it stands', async () => {
+    const w = await streamsWorld();
+    const opening = w.streams.streamRequest({ op: OP, opening: true });
+    await serving(w.peer, acceptedStreaming());
+    await cancelledAs(expectOpened(await bounded('the open', opening)).response, w);
+  });
+
+  it('is refused as an argument, and nothing is sent, where the reason is over what the gateway keeps', async () => {
+    const w = await streamsWorld();
+    const opening = w.streams.requestStream({ op: OP, opening: true });
+    await serving(w.peer, acceptedStreaming());
+    const items = expectOpened(await bounded('the open', opening));
+
+    await expect(items.cancel('x'.repeat(257))).rejects.toBeInstanceOf(RawArgumentError);
+    expect(w.peer.streamsReceived).toBe(1);
   });
 });
