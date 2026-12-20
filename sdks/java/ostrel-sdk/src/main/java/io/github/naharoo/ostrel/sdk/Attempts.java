@@ -38,11 +38,11 @@ final class Attempts {
     UNKNOWN
   }
 
-  /** A result an attempt owes the node. */
-  record DueResult(AttemptKey attempt, Reported reported) {}
-
   /** A progress report an attempt owes the node. */
   record DueProgress(AttemptKey attempt, Progress progress) {}
+
+  /** A result an attempt owes the node. */
+  record DueResult(AttemptKey attempt, Reported reported) {}
 
   private enum Phase {
     RUNNING,
@@ -74,6 +74,7 @@ final class Attempts {
     private final StopSignal stop = new StopSignal();
     private final ProgressSlot progress;
     private volatile boolean forgotten;
+    private Moment lastProgressSent;
     private CompletableFuture<Void> deadline;
     private Phase phase = Phase.RUNNING;
     private Reported reported;
@@ -361,14 +362,29 @@ final class Attempts {
    * The progress to send now: at most one report per attempt, and only when the attempt's last was
    * sent a gap ago.
    */
-  @SuppressWarnings("DoNotCallSuggester")
   List<DueProgress> dueProgress(Moment now) {
-    throw new UnsupportedOperationException("not built yet");
+    List<DueProgress> due = new ArrayList<>();
+    for (Map.Entry<AttemptKey, Attempt> each : running.entrySet()) {
+      Attempt attempt = each.getValue();
+      boolean allowed =
+          attempt.lastProgressSent == null
+              || now.since(attempt.lastProgressSent).compareTo(PROGRESS_GAP) >= 0;
+      if (attempt.phase == Phase.RUNNING && allowed) {
+        Optional<Progress> progress = attempt.progress.take();
+        if (progress.isPresent()) {
+          attempt.lastProgressSent = now;
+          due.add(new DueProgress(each.getKey(), progress.get()));
+        }
+      }
+    }
+    return due;
   }
 
   /** When the earliest report that is waiting may be sent. */
-  @SuppressWarnings("DoNotCallSuggester")
   Optional<Moment> nextProgressDue(Moment now) {
-    throw new UnsupportedOperationException("not built yet");
+    return running.values().stream()
+        .filter(each -> each.phase == Phase.RUNNING && each.progress.isWaiting())
+        .map(each -> each.lastProgressSent == null ? now : each.lastProgressSent.plus(PROGRESS_GAP))
+        .min(Moment::compareTo);
   }
 }

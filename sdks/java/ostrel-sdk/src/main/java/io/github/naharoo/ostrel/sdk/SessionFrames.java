@@ -40,9 +40,16 @@ final class SessionFrames {
   }
 
   /** The heartbeat that carries what one attempt reported, and no other attempt. */
-  @SuppressWarnings("DoNotCallSuggester")
   static SessionClientFrame progressHeartbeat(AttemptKey attempt, Progress progress) {
-    throw new UnsupportedOperationException("not built yet");
+    io.github.naharoo.ostrel.sdk.wire.Progress.Builder wire =
+        io.github.naharoo.ostrel.sdk.wire.Progress.newBuilder().setMessage(progress.message());
+    progress.percent().ifPresent(wire::setPercent);
+    return SessionClientFrame.newBuilder()
+        .setHeartbeat(
+            Heartbeat.newBuilder()
+                .addInFlight(
+                    AttemptHeartbeat.newBuilder().setRef(attempt.toWire()).setProgress(wire)))
+        .build();
   }
 
   static SessionClientFrame drain() {

@@ -324,6 +324,7 @@ final class Engine {
     Ticker beat = new Ticker(time, beatTimer, welcomed.heartbeatInterval());
     beat.start(time.now().plus(welcomed.heartbeatInterval()));
     Timer drainTimer = sessionTimer(SESSION_DRAIN);
+    Rearmed progressDue = new Rearmed(sessionTimer(SESSION_PROGRESS));
     Rearmed retryDue = new Rearmed(sessionTimer(SESSION_RESULT_RETRY));
     attempts.resendWithin(welcomed.heartbeatInterval());
     boolean firstBeatOwed = resuming;
@@ -351,6 +352,8 @@ final class Engine {
       if (live.nodeDoneSending() && attempts.isEmpty()) {
         throw new EndSession(finish(live));
       }
+      progressDue.at(
+          registrations.allConfirmed() ? attempts.nextProgressDue(time.now()) : Optional.empty());
       retryDue.at(attempts.nextRetryDue());
       Event event = mailbox.take();
       if (event instanceof Event.Frame frame) {
@@ -437,8 +440,8 @@ final class Engine {
   }
 
   /**
-   * Writes what is due: results, then the credits each registration's capacity leaves free. Nothing
-   * is written until the node holds every registration.
+   * Writes what is due: results, then the credits each registration's capacity leaves free, then
+   * progress. Nothing is written until the node holds every registration.
    */
   private void flush(Live live) {
     if (!registrations.allConfirmed()) {
@@ -450,6 +453,11 @@ final class Engine {
     if (live.draining == null) {
       for (Registrations.Grant grant : registrations.grants(attempts.inFlight())) {
         live.send(SessionFrames.grant(grant.regId(), grant.credits()));
+      }
+    }
+    for (Attempts.DueProgress due : attempts.dueProgress(time.now())) {
+      if (live.welcomed.takesProgress()) {
+        live.send(SessionFrames.progressHeartbeat(due.attempt(), due.progress()));
       }
     }
   }
