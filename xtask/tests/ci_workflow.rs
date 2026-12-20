@@ -198,3 +198,208 @@ fn ready_all_plays_the_conformance_suite_of_every_language() -> Result<(), Box<d
     }
     Ok(())
 }
+
+/// Which `just` recipes end up running `protoc`, and whether every job that runs one installs it. A recipe
+/// reaches `protoc` through layers of its own — a shell script, an npm script, a script those call — so the
+/// answer is resolved through those layers rather than listed, because a list is what was already wrong: the
+/// `ready-ts` job's own comment said it installed "the same pinned protoc every other job installs", and it did
+/// not.
+mod protoc {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::error::Error;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use serde_json::Value;
+
+    use super::{CI, JUSTFILE, job_of, steps_of, text};
+
+    /// The Gradle build resolves a `protoc` of its own into its build directory — the cold run's artefacts name
+    /// the executable it downloads — so a recipe that only calls `./gradlew` needs none on the path, which is
+    /// why the resolution below does not follow Gradle tasks.
+    const NOT_FOLLOWED: &str = "./gradlew";
+
+    fn root() -> PathBuf {
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+    }
+
+    /// The recipes of the justfile, each as the lines of its body.
+    fn recipes() -> BTreeMap<String, Vec<String>> {
+        let mut recipes = BTreeMap::new();
+        let mut current: Option<String> = None;
+        for line in JUSTFILE.lines() {
+            if line.starts_with(char::is_alphabetic) {
+                current = line
+                    .split_once(':')
+                    .map(|(head, _rest)| head.split_whitespace().next().unwrap_or(head).to_owned());
+                if let Some(name) = &current {
+                    recipes.entry(name.clone()).or_insert_with(Vec::new);
+                }
+            } else if line.starts_with(' ') || line.starts_with('\t') {
+                if let Some(name) = &current {
+                    recipes
+                        .entry(name.clone())
+                        .or_insert_with(Vec::new)
+                        .push(line.trim().to_owned());
+                }
+            } else {
+                current = None;
+            }
+        }
+        recipes
+    }
+
+    /// Where a line runs, after any `cd <dir> &&` it begins with.
+    fn directory_of(line: &str, from: &Path) -> PathBuf {
+        line.strip_prefix("cd ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .map_or_else(|| from.to_path_buf(), |dir| from.join(dir))
+    }
+
+    /// The files and npm scripts a line reaches, each with the directory it would run in.
+    fn reached_by(line: &str, from: &Path) -> Vec<(PathBuf, String)> {
+        let here = directory_of(line, from);
+        let mut reached = Vec::new();
+
+        for token in line.split(|character: char| character.is_whitespace() || character == '\'') {
+            let candidate = token.trim_matches(|character| character == '"' || character == '`');
+            if ["sh", "mjs", "js", "py"]
+                .iter()
+                .any(|extension| candidate.ends_with(&format!(".{extension}")))
+            {
+                for base in [here.clone(), root()] {
+                    let path = base.join(candidate);
+                    if path.is_file() {
+                        if let Ok(text) = fs::read_to_string(&path) {
+                            let directory = path.parent().map_or(base, Path::to_path_buf);
+                            reached.push((directory, text));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut rest = line;
+        while let Some((_before, after)) = rest.split_once("npm run ") {
+            rest = after;
+            let script = after
+                .split(|character: char| character.is_whitespace() || character == '&')
+                .next()
+                .unwrap_or_default();
+            let manifest = here.join("package.json");
+            if let Ok(text) = fs::read_to_string(&manifest)
+                && let Ok(package) = serde_json::from_str::<Value>(&text)
+                && let Some(body) = package
+                    .get("scripts")
+                    .and_then(|scripts| scripts.get(script))
+                    .and_then(Value::as_str)
+            {
+                reached.push((here.clone(), body.to_owned()));
+            }
+        }
+        reached
+    }
+
+    /// Whether running `recipe` reaches `protoc`, through every layer it calls.
+    fn reaches_protoc(body: &[String]) -> bool {
+        let mut pending: Vec<(PathBuf, String)> =
+            body.iter().map(|line| (root(), line.clone())).collect();
+        let mut seen = BTreeSet::new();
+
+        while let Some((directory, text)) = pending.pop() {
+            if !seen.insert((directory.clone(), text.clone())) {
+                continue;
+            }
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with('#') || line.starts_with("//") || line.contains(NOT_FOLLOWED) {
+                    continue;
+                }
+                if line.contains("protoc ")
+                    || line.contains("protoc\"")
+                    || line.contains("'protoc'")
+                    || line.contains("PROTOC")
+                {
+                    return true;
+                }
+                pending.extend(reached_by(line, &directory));
+            }
+        }
+        false
+    }
+
+    fn needing_protoc() -> BTreeSet<String> {
+        recipes()
+            .into_iter()
+            .filter(|(_name, body)| reaches_protoc(body))
+            .map(|(name, _body)| name)
+            .collect()
+    }
+
+    /// The recipes each job runs with `just`.
+    fn recipes_of(job: &Value) -> BTreeSet<String> {
+        steps_of(job)
+            .iter()
+            .filter_map(|step| {
+                let run = text(step, "run");
+                run.strip_prefix("just ")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .map(ToOwned::to_owned)
+            })
+            .collect()
+    }
+
+    fn installs_protoc(job: &Value) -> bool {
+        steps_of(job)
+            .iter()
+            .any(|step| text(step, "run").contains("protoc.zip"))
+    }
+
+    /// Asserted before anything is derived from it: a resolution that reached no recipe would make the rule
+    /// below pass over every job in the workflow.
+    #[test]
+    fn the_resolution_finds_the_recipes_that_run_protoc() {
+        let needing = needing_protoc();
+
+        assert!(
+            needing.contains("ready-ts") && needing.contains("ready-python"),
+            "the resolution did not reach `protoc` through the recipes known to run it: {needing:?}"
+        );
+    }
+
+    #[test]
+    fn every_job_running_a_recipe_that_needs_protoc_installs_protoc() -> Result<(), Box<dyn Error>>
+    {
+        let needing = needing_protoc();
+        let workflow: Value = serde_saphyr::from_str(CI)?;
+        let names: Vec<String> = workflow
+            .get("jobs")
+            .and_then(Value::as_object)
+            .ok_or("the workflow has no jobs")?
+            .keys()
+            .cloned()
+            .collect();
+
+        let mut asked = 0_usize;
+        for name in names {
+            let job = job_of(&name)?;
+            let wanted: BTreeSet<String> =
+                recipes_of(&job).intersection(&needing).cloned().collect();
+            if wanted.is_empty() {
+                continue;
+            }
+            asked += 1;
+            assert!(
+                installs_protoc(&job),
+                "the `{name}` job runs {wanted:?}, which reaches `protoc`, and installs none"
+            );
+        }
+
+        assert!(
+            asked > 0,
+            "no job was found running a recipe that needs `protoc`, so this rule asked nothing"
+        );
+        Ok(())
+    }
+}
