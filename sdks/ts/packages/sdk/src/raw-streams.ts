@@ -169,13 +169,16 @@ interface Cancels {
   cancel(reason?: string): Promise<CallSnapshot | undefined>;
 }
 
+function isSnapshot(value: unknown): value is CallSnapshot {
+  return !(value instanceof Error);
+}
+
 /** Asks Ostrel to stop a call that was accepted, and answers where the node says it stands. */
 async function cancelled(stream: Cancels, reason: string | undefined): Promise<RawSnapshot> {
   const snapshot = await stream.cancel(reasonOf(reason));
-  if (snapshot === undefined) {
-    throw new RawArgumentError('the call was never accepted, so there is no call to stop');
-  }
-  return snapshotOf(snapshot);
+  return snapshotOf(
+    must(snapshot ?? new Error('a raw stream is made of an accepted call'), isSnapshot),
+  );
 }
 
 interface ReadsItems extends Cancels {
