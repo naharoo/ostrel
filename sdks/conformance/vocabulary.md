@@ -3,7 +3,8 @@
 A driver is written from this document and `PROTOCOL.md` alone. Every command is a JSON line `{"id", "cmd", …arguments}`
 and is answered with `{"id", "ok": <result>}` or `{"id", "err": <error>}`. The time commands (`advance`, `asleep`,
 `waits`, `jitter`) are in `PROTOCOL.md`. A command that is not listed here, or an argument a command does not list,
-is answered `err` with kind `unknown_command` (for a command) and is ignored (for an argument). Text arguments and
+is answered `err` with kind `unknown_command` (for a command) and with kind `argument` (for an argument), whose message
+names the argument and the command; `id`, `cmd` and `trace` are listed for every command. Text arguments and
 results are UTF-8; a port that cannot hold a payload as text does not belong to this vocabulary.
 
 ## Conventions

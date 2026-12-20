@@ -14,7 +14,7 @@ steps:
   - accept: {rpc: Invoke, as: s1}
   - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
   - send: {to: s1, frame: {keepalive: {}}}
-  - command: {cmd: asleep, as: z_silent, wait: false, with: {wait: sdk-keepalive-silence}}
+  - command: {cmd: asleep, as: z_silent, wait: false, with: {wait: sdk-keepalive-silence, began: 2}}
   - label: silent
     completes: {command: z_silent}
   - command: {cmd: advance, with: {ms: 89999}}

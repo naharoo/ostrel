@@ -26,6 +26,7 @@ use ostrel_sdk::{
     RawIncoming, RawSender, Ready,
 };
 use ostrel_sdk_conformance::manual_clock::ManualClock;
+use ostrel_sdk_conformance::vocabulary::unknown_argument;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
@@ -560,6 +561,9 @@ impl Driver {
     }
 
     async fn run(&self, name: &str, command: &Value) -> Reply {
+        if let Some(refusal) = unknown_argument(name, command) {
+            return Err(failure("argument", refusal));
+        }
         match command.get("trace") {
             Some(trace) => {
                 let context = context_of(trace)?;
@@ -582,8 +586,21 @@ impl Driver {
             }
             "asleep" => {
                 let wait = string_of(command, "wait")?;
-                let count = command.get("count").and_then(Value::as_u64).unwrap_or(1);
-                self.clock.settled(wait, count).await;
+                match (command.get("count"), command.get("began")) {
+                    (Some(_), Some(_)) => {
+                        return Err(failure("argument", "`count` and `began` are alternatives"));
+                    }
+                    (None, Some(began)) => {
+                        let began = began.as_u64().filter(|began| *began > 0).ok_or_else(|| {
+                            failure("argument", "`began` is a positive whole number")
+                        })?;
+                        self.clock.begun(wait, began).await;
+                    }
+                    (count, None) => {
+                        let count = count.and_then(Value::as_u64).unwrap_or(1);
+                        self.clock.settled(wait, count).await;
+                    }
+                }
                 let waits = self.clock.waits();
                 Ok(json!({
                     "asleep": waits.asleep.get(wait).copied().unwrap_or(0),

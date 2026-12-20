@@ -36,7 +36,7 @@ struct State {
     asleep: Vec<Sleeper>,
     began: BTreeMap<String, u64>,
     ended: BTreeMap<String, u64>,
-    began_since_advance: BTreeMap<String, u64>,
+    polled_since_advance: BTreeMap<String, u64>,
     woken: BTreeSet<u64>,
 }
 
@@ -94,7 +94,7 @@ impl ManualClock {
         let (due, woken): (Vec<Waker>, BTreeSet<u64>) = {
             let mut state = self.state();
             state.elapsed = state.elapsed.saturating_add(by);
-            state.began_since_advance.clear();
+            state.polled_since_advance.clear();
             let now = Moment::after_start(state.elapsed);
             let (reached, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.asleep)
                 .into_iter()
@@ -136,8 +136,8 @@ impl ManualClock {
             .filter(|sleeper| sleeper.wait.as_str() == wait)
             .count();
         let asleep = u64::try_from(asleep).unwrap_or(u64::MAX);
-        let began = state.began_since_advance.get(wait).copied().unwrap_or(0);
-        asleep >= wanted || (began >= wanted && asleep == 0)
+        let polled = state.polled_since_advance.get(wait).copied().unwrap_or(0);
+        asleep >= wanted || (polled >= wanted && asleep == 0)
     }
 
     /// Completes once at least `count` timers named `wait` are asleep, however long ago each began, or `count` began
@@ -148,6 +148,19 @@ impl ManualClock {
             tokio::pin!(changed);
             changed.as_mut().enable();
             if self.is_settled(wait, count) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Completes once `count` timers named `wait` have begun in all, whether they are asleep, ended or dropped.
+    pub async fn begun(&self, wait: &str, count: u64) {
+        loop {
+            let changed = self.shared.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.state().began.get(wait).copied().unwrap_or(0) >= count {
                 return;
             }
             changed.await;
@@ -195,12 +208,16 @@ impl TimeSource for ManualClock {
     }
 
     fn sleep_until(&self, wait: Wait, until: Moment) -> Sleep {
+        {
+            let mut state = self.state();
+            count(&mut state.began, wait);
+        }
         Box::pin(Sleeping {
             clock: self.clone(),
             until,
             wait,
             id: None,
-            begun: false,
+            polled: false,
         })
     }
 }
@@ -210,17 +227,17 @@ struct Sleeping {
     until: Moment,
     wait: Wait,
     id: Option<u64>,
-    begun: bool,
+    polled: bool,
 }
 
 impl Future for Sleeping {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let first_poll = !std::mem::replace(&mut self.polled, true);
         let mut state = self.clock.state();
-        if !self.begun {
-            count(&mut state.began, self.wait);
-            count(&mut state.began_since_advance, self.wait);
+        if first_poll {
+            count(&mut state.polled_since_advance, self.wait);
         }
         if let Some(id) = self.id {
             state.asleep.retain(|sleeper| sleeper.id != id);
@@ -229,7 +246,6 @@ impl Future for Sleeping {
         if Moment::after_start(state.elapsed) >= self.until {
             count(&mut state.ended, self.wait);
             drop(state);
-            self.begun = true;
             self.id = None;
             self.clock.shared.changed.notify_waiters();
             return Poll::Ready(());
@@ -243,7 +259,6 @@ impl Future for Sleeping {
             waker: context.waker().clone(),
         });
         drop(state);
-        self.begun = true;
         self.id = Some(id);
         self.clock.shared.changed.notify_waiters();
         Poll::Pending

@@ -69,6 +69,9 @@ sdk-conformance lang *args:
     target="${CARGO_TARGET_DIR:-target}"
     case "{{lang}}" in
       rust) driver="$target/debug/ostrel-sdk-conformance-rust-driver" ;;
+      java)
+        (cd sdks/java && ./gradlew --quiet --warning-mode=fail :ostrel-sdk:conformanceDriver)
+        driver="$PWD/sdks/java/ostrel-sdk/build/conformance/driver.sh" ;;
       ts)
         (cd sdks/ts && npm ci --no-audit --no-fund && npm run build)
         driver="node $PWD/sdks/ts/conformance/dist/main.js" ;;
