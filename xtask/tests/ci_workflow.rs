@@ -62,6 +62,14 @@ fn steps_of(job: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// A YAML scalar as the word it holds: `21` and `"21"` are one version written two ways, and a rule about
+/// versions that reads them as different reports a difference nobody made.
+fn scalar(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), ToOwned::to_owned)
+}
+
 fn text(step: &Value, key: &str) -> String {
     step.get(key)
         .and_then(Value::as_str)
@@ -146,8 +154,8 @@ fn the_java_leg_runs_the_jdk_the_java_gate_runs() -> Result<(), Box<dyn Error>> 
         .and_then(|matrix| matrix.get("java"))
         .and_then(Value::as_array)
         .and_then(|versions| versions.first())
-        .ok_or("the `ready-java` job has no `java` matrix")?
-        .to_string();
+        .map(scalar)
+        .ok_or("the `ready-java` job has no `java` matrix")?;
 
     let job = job_of(JOB)?;
     let setup = steps_of(&job)
@@ -157,8 +165,8 @@ fn the_java_leg_runs_the_jdk_the_java_gate_runs() -> Result<(), Box<dyn Error>> 
     let version = setup
         .get("with")
         .and_then(|with| with.get("java-version"))
-        .ok_or("the `actions/setup-java` step pins no `java-version`")?
-        .to_string();
+        .map(scalar)
+        .ok_or("the `actions/setup-java` step pins no `java-version`")?;
 
     assert_eq!(
         version, floor,
