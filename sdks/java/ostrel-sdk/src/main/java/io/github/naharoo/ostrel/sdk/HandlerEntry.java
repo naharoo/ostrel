@@ -85,6 +85,12 @@ public final class HandlerEntry {
     void handle(Ctx ctx, Incoming<Req> items, Sender<Res> out) throws HandlerException;
   }
 
+  /** A handler of a unary op that reads and answers the bytes of the messages themselves. */
+  @FunctionalInterface
+  interface RawUnary {
+    byte[] handle(Ctx ctx, byte[] request) throws HandlerException;
+  }
+
   private final OpId op;
   private final Op.Pattern pattern;
   private final Object function;
@@ -191,6 +197,23 @@ public final class HandlerEntry {
   public static <Req extends MessageLite, Res extends MessageLite, E extends DeclaredReply>
       HandlerEntry channel(Op<Req, Res, E> op, Channel<Req, Res> handler) {
     return of(op, "channel", handler, Op.Pattern.CHANNEL);
+  }
+
+  /**
+   * The handler of a unary op that works on the bytes of the messages, which a conformance driver
+   * serves with and no generated stub does.
+   */
+  static HandlerEntry rawUnary(String id, RawUnary handler) {
+    Objects.requireNonNull(handler, "handler");
+    OpId op;
+    try {
+      op = OpId.parse(id);
+    } catch (IllegalArgumentException unreadable) {
+      throw new HandlersException(
+          HandlersException.Kind.OP_UNREADABLE,
+          "`" + id + "` is no op id: " + unreadable.getMessage());
+    }
+    return new HandlerEntry(op, Op.Pattern.UNARY, handler);
   }
 
   OpId op() {

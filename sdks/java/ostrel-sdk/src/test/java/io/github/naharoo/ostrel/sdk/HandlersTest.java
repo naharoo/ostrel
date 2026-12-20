@@ -211,4 +211,17 @@ class HandlersTest {
     assertEquals("the op `a.v1.S/M` has two handlers", twice.getMessage());
     assertTrue(first.handler(OpId.parse("a.v1.S/M")).isPresent());
   }
+
+  @Test
+  void aRawHandlerServesAUnaryOpByItsIdAndAnIdThatIsNoOpIsRefused() {
+    HandlerEntry entry = HandlerEntry.rawUnary("a.v1.S/M", (ctx, request) -> request);
+    assertEquals("a.v1.S/M", entry.op().toString());
+    assertEquals(Op.Pattern.UNARY, entry.pattern());
+    HandlersException unreadable =
+        assertThrows(
+            HandlersException.class,
+            () -> HandlerEntry.rawUnary("nothing", (ctx, request) -> request));
+    assertEquals(HandlersException.Kind.OP_UNREADABLE, unreadable.kind());
+    assertTrue(unreadable.getMessage().startsWith("`nothing` is no op id: "));
+  }
 }

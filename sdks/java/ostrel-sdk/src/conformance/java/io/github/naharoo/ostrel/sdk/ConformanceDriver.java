@@ -25,7 +25,7 @@ public final class ConformanceDriver {
       Pattern.compile("[A-Za-z_][A-Za-z0-9_.]*/[A-Za-z_][A-Za-z0-9_]*");
 
   /** A command that ends in an error the scenario may expect. */
-  private static final class Refused extends RuntimeException {
+  static final class Refused extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
     private final transient Object body;
@@ -38,6 +38,7 @@ public final class ConformanceDriver {
 
   private final PrintStream out;
   private final ConformanceClock clock = new ConformanceClock();
+  private final ConformanceResponders responders = new ConformanceResponders();
   private final Map<String, RunningCall> handles = new ConcurrentHashMap<>();
   private final Map<String, StreamingCall> streams = new ConcurrentHashMap<>();
   private final Map<String, BroadcastCall> broadcasts = new ConcurrentHashMap<>();
@@ -111,7 +112,7 @@ public final class ConformanceDriver {
     return body;
   }
 
-  private static Refused refused(String kind, String message) {
+  static Refused refused(String kind, String message) {
     return new Refused(problem(kind, message));
   }
 
@@ -141,6 +142,12 @@ public final class ConformanceDriver {
         draw = fraction.doubleValue();
         yield Map.of("draw", draw);
       }
+      case "serve" -> responders.serve(client(), command);
+      case "ready" -> responders.ready(command);
+      case "shutdown" -> responders.shutdown(command);
+      case "served" -> responders.served(command);
+      case "release" -> responders.release(text(command, "gate"));
+      case "reports" -> responders.reports(number(command, "count").orElse(1L).intValue());
       case "call" -> call(command);
       case "start" ->
           started(client().calls().start(request(command), Following.RESULT), command, false);
@@ -454,11 +461,25 @@ public final class ConformanceDriver {
         : Optional.empty();
   }
 
-  private static String text(Map<String, Object> command, String name) throws Refused {
+  static String text(Map<String, Object> command, String name) throws Refused {
     if (command.get(name) instanceof String value) {
       return value;
     }
     throw refused("argument", "`" + name + "` is a required string");
+  }
+
+  static List<String> strings(Map<String, Object> command, String name) throws Refused {
+    if (command.get(name) instanceof List<?> items) {
+      List<String> texts = new ArrayList<>();
+      for (Object item : items) {
+        if (!(item instanceof String text)) {
+          throw refused("argument", "`" + name + "` is a list of text");
+        }
+        texts.add(text);
+      }
+      return texts;
+    }
+    throw refused("argument", "`" + name + "` is a required list");
   }
 
   private static String op(String name) throws Refused {

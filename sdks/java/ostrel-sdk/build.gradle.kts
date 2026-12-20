@@ -43,8 +43,17 @@ dependencies {
     testImplementation("io.netty:netty-transport")
 }
 
+val exampleContract = tasks.register<Sync>("exampleContractDescriptor") {
+    description = "The descriptor set of the example contract the conformance driver serves, as the code generation wrote it."
+    from(rootProject.layout.projectDirectory.dir("../../crates/ostrel-codegen/tests/golden/java/io/acme/orders")) {
+        include("AcmeOrdersV1Descriptor.java")
+    }
+    into(layout.buildDirectory.dir("generated/example-contract/io/acme/orders"))
+}
+
 sourceSets {
     create("conformance") {
+        java.srcDir(layout.buildDirectory.dir("generated/example-contract"))
         compileClasspath += sourceSets.main.get().output + sourceSets.main.get().compileClasspath
         runtimeClasspath += output + compileClasspath + sourceSets.main.get().runtimeClasspath
     }
@@ -89,6 +98,10 @@ tasks.jacocoTestReport {
     classDirectories.setFrom(
         files(classDirectories.files.map { fileTree(it) { exclude("io/github/naharoo/ostrel/sdk/wire/**") } })
     )
+}
+
+tasks.named("compileConformanceJava") {
+    dependsOn(exampleContract)
 }
 
 val sdkVersion = project.version.toString()
