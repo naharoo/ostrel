@@ -3,7 +3,7 @@
 use bytes::Bytes;
 use ostrel_backend::types::{ForwardedToken, Next, Resolve, ResolveReason, ResolveTarget};
 use ostrel_crypto::Purpose;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use super::attempt_live::attempt_is_live;
 use super::{Invocation, ResponderSessions};

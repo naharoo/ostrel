@@ -5,8 +5,8 @@ use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished, Polled, Waiting};
 use ostrel_core::cancellation::CallRole;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, BranchResult, CancelCall, InvokeServerFrame,
     attach_client_frame, invoke_server_frame::Frame,
 };
@@ -558,7 +558,7 @@ async fn an_attachment_takes_a_detach_from_its_own_stream() {
         .client
         .send(AttachClientFrame {
             frame: Some(attach_client_frame::Frame::Detach(
-                ostrel_proto::ostrel::gateway::v1::Detach {},
+                ostrel_gateway_proto::ostrel::gateway::v1::Detach {},
             )),
         })
         .await
@@ -732,12 +732,12 @@ async fn an_attachment_that_lists_broadcast_to_a_finished_call_with_no_branch_is
 
 fn reported(percent: u32, message: &str) -> ostrel_core::attachments::Reported {
     ostrel_core::attachments::Reported {
-        report: ostrel_proto::ostrel::gateway::v1::Progress {
+        report: ostrel_gateway_proto::ostrel::gateway::v1::Progress {
             percent: Some(percent),
             message: message.to_owned(),
             at: None,
         },
-        read_at: ostrel_proto::identifiers::Ts::try_from(10_000_000_i64).expect("an instant"),
+        read_at: ostrel_values::Ts::try_from(10_000_000_i64).expect("an instant"),
     }
 }
 
@@ -1027,7 +1027,7 @@ async fn an_attach_that_ended_gives_its_stream_slot_back() {
         .client
         .send(AttachClientFrame {
             frame: Some(attach_client_frame::Frame::Detach(
-                ostrel_proto::ostrel::gateway::v1::Detach {},
+                ostrel_gateway_proto::ostrel::gateway::v1::Detach {},
             )),
         })
         .await

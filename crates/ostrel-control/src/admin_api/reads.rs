@@ -16,8 +16,8 @@ use ostrel_core::live_counts::LiveCounts;
 use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
 pub use ostrel_core::op_listing::OpView;
 use ostrel_core::stream_view::StreamView;
-use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 /// What a read can fail with, as the Admin API reports it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

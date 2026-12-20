@@ -1,6 +1,6 @@
 use ostrel_core::call_conversation::{BranchSink as _, Open, PartyLink as _};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Progress};
 
 use super::EventLink;
 use crate::sse::sse_channel;

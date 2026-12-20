@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::Backend;
 use ostrel_backend::types::{Page, RegFilter};
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use super::FakeBackend;
 

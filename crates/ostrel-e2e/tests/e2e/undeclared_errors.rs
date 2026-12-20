@@ -3,7 +3,9 @@
 
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    Executed as WireExecuted, OutcomeCode as WireCode,
+};
 use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{

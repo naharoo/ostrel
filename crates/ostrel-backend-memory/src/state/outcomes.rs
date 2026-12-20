@@ -3,8 +3,8 @@
 //! executed).
 
 use ostrel_backend::types::{AppErrorBlobError, AttemptResult};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode};
 
 /// The detail code of a `Cancelled` result for an attempt nobody asked to stop.
 const UNREQUESTED_CANCEL: &str = "UNREQUESTED_CANCEL";

@@ -1,7 +1,7 @@
 use ostrel_backend::types::{CallStatus, StatusPolicy, UnicastStatus};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::Dispatch;
 use redis::Value;
 
 use crate::call_record::{decided_outcome, flag, progress, state};

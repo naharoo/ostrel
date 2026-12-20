@@ -817,6 +817,62 @@ fn the_data_flag_opens_the_data_port_and_nothing_else_the_other_binds_are_still_
 }
 
 #[test]
+fn a_grpc_bind_the_flag_did_not_give_is_refused_by_the_loopback_check() {
+    let mut forgot_the_flag = DevSettings::built_in();
+    forgot_the_flag.config.listeners[0].bind = bind("10.0.0.1:7701");
+
+    assert_eq!(
+        forgot_the_flag
+            .loopback_only()
+            .err()
+            .map(|refusal| refusal.to_string()),
+        Some(
+            "`listeners[0].bind` is `10.0.0.1:7701`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_exposure_that_is_not_the_bind_of_the_grpc_listener_does_not_open_it() {
+    let mut settings = DevSettings::built_in()
+        .with_data_bind(bind("10.0.0.1:7701"))
+        .expect("the built-in settings have one gRPC Listener");
+    settings.config.listeners[0].bind = bind("10.0.0.2:7701");
+
+    assert_eq!(
+        settings
+            .loopback_only()
+            .err()
+            .map(|refusal| refusal.to_string()),
+        Some(
+            "`listeners[0].bind` is `10.0.0.2:7701`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_http_listener_on_the_address_the_data_flag_exposed_is_refused() {
+    let mut settings = DevSettings::built_in()
+        .with_data_bind(bind("10.0.0.1:7701"))
+        .expect("the built-in settings have one gRPC Listener");
+    settings.config.listeners[1].bind = bind("10.0.0.1:7701");
+
+    assert_eq!(settings.config.listeners[1].kind, ListenerKind::Http);
+    assert_eq!(
+        settings
+            .loopback_only()
+            .err()
+            .map(|refusal| refusal.to_string()),
+        Some(
+            "`listeners[1].bind` is `10.0.0.1:7701`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
 fn a_data_port_the_flag_exposed_stays_exposed_when_every_port_is_left_to_the_operating_system() {
     let freed = loaded_with_data_bind("0.0.0.0:7701").on_free_ports();
 

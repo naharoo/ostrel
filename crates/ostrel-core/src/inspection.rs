@@ -11,9 +11,9 @@ use bytes::Bytes;
 use ostrel_backend::types::{CallRecord, CallState};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_crypto::Purpose;
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use crate::call_revision::{CallRevisions, RevisionOfCall, RevisionUnread, TellingRefused};

@@ -3,8 +3,9 @@ use std::time::Duration;
 use std::num::NonZeroU64;
 
 use ostrel_backend::types::{ReportId, ReportedProgress, SessionId};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
-use ostrel_proto::ostrel::gateway::v1::Progress;
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
+use ostrel_values::{NodeId, Ts};
 use prost::Message as _;
 
 use super::*;

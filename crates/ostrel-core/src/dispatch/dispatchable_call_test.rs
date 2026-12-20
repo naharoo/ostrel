@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use std::time::Duration;
 
 use std::collections::BTreeMap;
@@ -7,12 +7,13 @@ use ostrel_backend::types::{
     AttemptRecord, BranchRecord, CallState, GroupLimits, GroupLimitsError, InstancePreference,
     SessionId,
 };
-use ostrel_proto::identifiers::{
-    AttemptNumber, Branch, CallId, GroupNameError, NodeId, OpIdError, RegId,
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, Branch, CallId, GroupNameError, OpIdError, RegId,
 };
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::group_selection::Mode;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::admission::AdmittedCall;

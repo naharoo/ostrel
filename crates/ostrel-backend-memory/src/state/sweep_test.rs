@@ -5,8 +5,8 @@ use ostrel_backend::types::{
     AttemptResult, CallSelector, CallState, CancelRequest, Channel, DedupSpec, Event, NewCall,
     Next, NodeInfo, SweepKind,
 };
-use ostrel_proto::identifiers::{NodeId, Ts};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_values::{NodeId, Ts};
 
 use crate::state::State;
 use crate::state::test_support::{
@@ -24,7 +24,7 @@ fn expiry_after(completed_at: i64) -> Ts {
 }
 
 /// Admits a call at 0 and cancels it at `cancelled_at`, which completes it.
-fn cancelled(state: &mut State, cancelled_at: i64) -> ostrel_proto::identifiers::CallId {
+fn cancelled(state: &mut State, cancelled_at: i64) -> ostrel_gateway_proto::identifiers::CallId {
     let call = new_call(&create(), ts(1_000));
     state.admit(call.clone(), ts(0)).unwrap();
     state

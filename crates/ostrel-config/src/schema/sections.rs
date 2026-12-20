@@ -1,6 +1,6 @@
 //! Small top-level sections that each hold a handful of plain settings.
 
-use ostrel_proto::identifiers::GroupName;
+use ostrel_gateway_proto::identifiers::GroupName;
 use serde::{Deserialize, Serialize};
 
 use crate::{ByteSize, CelExpression, ConfigDuration, OpGlob};

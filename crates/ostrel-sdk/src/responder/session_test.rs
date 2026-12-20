@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::result::Result as Answer;
-use ostrel_proto::ostrel::gateway::v1::session_client_frame as client;
-use ostrel_proto::ostrel::gateway::v1::session_server_frame as server;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::result::Result as Answer;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_client_frame as client;
+use ostrel_gateway_proto::ostrel::gateway::v1::session_server_frame as server;
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, advance};
 use tonic::Status;
@@ -3481,7 +3481,9 @@ async fn a_registrations_own_value_of_a_label_wins_over_the_one_of_the_whole_res
 
 mod on_a_time_source {
     use super::*;
-    use crate::manual_time::ManualTime;
+    use crate::bounds::Bounds;
+    use crate::manual_time::{ManualTime, poll_now};
+    use crate::responder::session::Shutdown;
     use crate::responder::test_support::serving_on;
     use crate::time::{Moment, waits};
 
@@ -3959,6 +3961,135 @@ mod on_a_time_source {
         assert_eq!(again, first);
         assert_eq!(third, first);
         assert_eq!(session.grant().await.n, 1);
+    }
+
+    /// The Welcome a node owes the session it opened. A node that accepts the stream and then says nothing
+    /// held the responder for ever: it neither served nor failed, and no heartbeat bounded it, because the
+    /// heartbeat interval is what the Welcome carries.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_opens_a_session_and_sends_no_welcome_ends_it_at_the_bound_and_the_responder_reconnects()
+     {
+        let (logs, _logging) = captured();
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let _running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut first = node.session().await;
+        first.hello().await;
+        within_real_time(
+            "the wait for the welcome asleep",
+            manual.until_asleep(waits::SESSION_WELCOME, 1),
+        )
+        .await;
+
+        manual.advance(Bounds::DEFAULT_SESSION_OPEN_CAP);
+
+        within_real_time(
+            "the reconnect wait asleep",
+            manual.until_asleep(waits::RECONNECT_BACKOFF, 1),
+        )
+        .await;
+        assert!(
+            logs.text()
+                .contains("the node opened the session and sent no Welcome within 10s"),
+            "{}",
+            logs.text()
+        );
+        assert!(first.closed_by_the_sdk().await);
+        manual.advance(Duration::from_millis(100));
+        let mut second = within_real_time("a new session", node.session()).await;
+        assert_eq!(second.hello().await.protocol, "ostrel.gateway.v1");
+    }
+
+    /// A nanosecond under the bound is still the node's to answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_welcomes_a_nanosecond_before_the_bound_keeps_its_session() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut session = node.session().await;
+        session.hello().await;
+        within_real_time(
+            "the wait for the welcome asleep",
+            manual.until_asleep(waits::SESSION_WELCOME, 1),
+        )
+        .await;
+
+        manual.advance(Bounds::DEFAULT_SESSION_OPEN_CAP.saturating_sub(Duration::from_nanos(1)));
+        session.send(server::Frame::Welcome(welcome())).await;
+
+        let register = within_real_time("the register", session.register()).await;
+        assert_eq!(register.ops.len(), 1);
+        assert!(running.is_serving());
+    }
+
+    /// A responder parked on that wait is also a responder nothing can stop: the wait was the only thing
+    /// `carry` awaited, and the stop signal is read around the opening of a session, not inside one.
+    #[tokio::test(start_paused = true)]
+    async fn a_responder_waiting_for_a_welcome_that_is_asked_to_stop_stops_without_waiting_out_the_bound()
+     {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut session = node.session().await;
+        session.hello().await;
+        within_real_time(
+            "the wait for the welcome asleep",
+            manual.until_asleep(waits::SESSION_WELCOME, 1),
+        )
+        .await;
+
+        running.shut_down();
+
+        assert_eq!(
+            within_real_time("the responder stops", running.ended()).await,
+            Ok(())
+        );
+        assert_eq!(
+            manual.asleep(waits::SESSION_WELCOME),
+            0,
+            "the wait was dropped by the stop; the clock never moved, so the bound never came"
+        );
+    }
+
+    /// Every arm that reads the stop — the serve loop's open, the exchange's select, and the wait for the
+    /// Welcome — is correct only because this completes once. A stop that stayed ready, as a cancellation
+    /// token, a watch channel or a flag would be, is ready every time round a loop whose other arms wait on
+    /// a node, so the loop would take that arm again and again instead of waiting.
+    #[tokio::test]
+    async fn a_stop_is_delivered_once_and_every_later_read_of_it_waits_for_ever() {
+        let manual = ManualTime::new();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        stop.send(()).expect("the shutdown is asked for");
+        let mut shutdown = Shutdown::new(
+            async move {
+                let _asked = stopped.await;
+            },
+            Duration::from_secs(30),
+            manual.time(),
+        );
+
+        within_real_time("the stop", shutdown.requested()).await;
+        assert_eq!(shutdown.requested_at(), Some(Moment::START));
+
+        let mut again = std::pin::pin!(shutdown.requested());
+        assert!(poll_now(&mut again).is_pending());
+        manual.advance(Duration::MAX);
+        assert!(
+            poll_now(&mut again).is_pending(),
+            "a stop read a second time waits for ever, however far the clock moves"
+        );
     }
 }
 

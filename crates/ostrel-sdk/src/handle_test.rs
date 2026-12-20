@@ -2,7 +2,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 
 use futures_core::Stream;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Accepted as AcceptedFrame, CallStatus, cancel_request, invoke_server_frame::Frame,
 };
 use tokio::sync::mpsc::{Receiver, channel};

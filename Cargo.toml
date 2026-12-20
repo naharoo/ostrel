@@ -17,10 +17,12 @@ default-members = [
     "crates/ostrel-crypto",
     "crates/ostrel-edge-grpc",
     "crates/ostrel-edge-http",
+    "crates/ostrel-gateway-proto",
     "crates/ostrel-proto",
     "crates/ostrel-registry",
     "crates/ostrel-sdk",
     "crates/ostrel-testkit",
+    "crates/ostrel-values",
     "xtask",
 ]
 
@@ -29,6 +31,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
+repository = "https://github.com/naharoo/ostrel"
 publish = false
 
 [workspace.dependencies]

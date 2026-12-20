@@ -10,8 +10,9 @@ use ostrel_backend::types::{
     Cursor, DispatchSpec, ForwardedToken, Invocation, Moved, NewCall, Page, Paged, QueueGroup,
     SpanId, StoredResult, Target, TtlError, check_time_range,
 };
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
+use ostrel_values::Ts;
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::{CallSnapshot, CallSnapshotError};

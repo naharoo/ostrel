@@ -8,7 +8,8 @@ use futures_util::StreamExt as _;
 use futures_util::future::{AbortHandle, Abortable};
 use futures_util::stream::FuturesUnordered;
 use ostrel_backend::types::{Completion, LedTo, Made, Moved, Resolve, ResolveTarget, Transition};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_values::Ts;
 use tokio::sync::mpsc;
 
 use super::{DispatchError, Dispatched, Dispatcher};

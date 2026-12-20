@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, ContractPackage, GroupName, OpId, RegId};
-use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::identifiers::{AttemptRef, ContractPackage, GroupName, OpId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 
 use crate::responder::credits::{Credits, CreditsError};
 use crate::responder::handlers::{Handler, Handlers};

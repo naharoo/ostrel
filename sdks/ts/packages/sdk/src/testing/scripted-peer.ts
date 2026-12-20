@@ -12,13 +12,19 @@ export class PeerStream {
   readonly requestRead: Promise<void>;
   /** Resolves once the peer has read the whole request body. */
   readonly requestEnded: Promise<void>;
+  /** Resolves when the stream closes, with the code it was reset with. */
+  readonly closed: Promise<{ rstCode: number | undefined }>;
   readonly headers: http2.IncomingHttpHeaders;
   readonly #raw: http2.ServerHttp2Stream;
+  readonly #session: http2.Http2Session | undefined;
   readonly #arrived: Uint8Array[] = [];
   readonly #asking: ((message: Uint8Array) => void)[] = [];
+  readonly #bodyWaiters: { readonly atLeast: number; readonly resolve: () => void }[] = [];
+  #bodyBytes = 0;
 
   constructor(raw: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders = {}) {
     this.#raw = raw;
+    this.#session = raw.session;
     this.headers = headers;
     raw.on('error', () => undefined);
     const reader = new MessageReader(Number.MAX_SAFE_INTEGER);
@@ -31,8 +37,21 @@ export class PeerStream {
         resolve();
       });
     });
+    this.closed = new Promise((resolve) => {
+      raw.once('close', () => {
+        resolve({ rstCode: raw.rstCode });
+      });
+    });
     raw.on('data', (chunk: Buffer) => {
       firstByte();
+      this.#bodyBytes += chunk.length;
+      for (const waiter of this.#bodyWaiters.splice(0)) {
+        if (this.#bodyBytes >= waiter.atLeast) {
+          waiter.resolve();
+        } else {
+          this.#bodyWaiters.push(waiter);
+        }
+      }
       for (const message of reader.push(chunk)) {
         const asking = this.#asking.shift();
         if (asking === undefined) {
@@ -42,6 +61,32 @@ export class PeerStream {
         }
       }
     });
+  }
+
+  /**
+   * Settles once the client answered a PING sent now. The client answers after it took every frame the peer sent before,
+   * and what the client wrote before it read the ping reaches the peer before the answer, so a message the client had to
+   * write by then has arrived: what is absent afterwards was not sent.
+   */
+  roundTrip(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (this.#session === undefined) {
+        reject(new Error('the session of the stream is gone'));
+        return;
+      }
+      this.#session.ping((error) => {
+        if (error === null) {
+          resolve();
+        } else {
+          reject(error);
+        }
+      });
+    });
+  }
+
+  /** How many messages of the request body arrived that the test has not taken; reading it takes none. */
+  unreadMessages(): number {
+    return this.#arrived.length;
   }
 
   /** The next message of the request body that the test has not taken. */
@@ -55,12 +100,44 @@ export class PeerStream {
     });
   }
 
-  /** Answers the headers of a response whose messages and status follow. */
-  open(): void {
+  /** Stops reading the request body, so that the window of the stream is not opened again. */
+  hold(): void {
+    this.#raw.pause();
+  }
+
+  /** Reads the request body again. */
+  release(): void {
+    this.#raw.resume();
+  }
+
+  /** Resolves once the peer has read `atLeast` bytes of the request body, framing included. */
+  untilBodyBytes(atLeast: number): Promise<void> {
+    if (this.#bodyBytes >= atLeast) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.#bodyWaiters.push({ atLeast, resolve });
+    });
+  }
+
+  /** Answers the headers of a response whose messages and status follow; `extra` adds headers to it. */
+  open(extra: Readonly<Record<string, string>> = {}): void {
     this.#raw.respond(
-      { ':status': 200, 'content-type': 'application/grpc' },
+      { ':status': 200, 'content-type': 'application/grpc', ...extra },
       { waitForTrailers: true },
     );
+  }
+
+  /**
+   * Answers the headers, every message and the status in one go, which a node that has the whole answer at hand
+   * writes as one batch of frames.
+   */
+  answerAtOnce(messages: readonly Uint8Array[], grpcStatus: number, grpcMessage?: string): void {
+    this.open();
+    for (const message of messages) {
+      this.write(message);
+    }
+    this.finish(grpcStatus, grpcMessage);
   }
 
   write(message: Uint8Array): void {

@@ -5,10 +5,10 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use ostrel_proto::canonical_descriptor_set::ContentHash;
-use ostrel_proto::identifiers::{GroupName, OpId};
-use ostrel_proto::ostrel::gateway::v1::{CallHeader, TraceContext};
-use ostrel_proto::reserved_metadata::is_reserved;
+use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{CallHeader, TraceContext};
+use ostrel_gateway_proto::reserved_metadata::is_reserved;
 use uuid::{Builder, Uuid};
 
 /// One request-response call a caller makes, with the options it tightens. Every value it carries was parsed

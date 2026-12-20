@@ -204,8 +204,6 @@ pub enum ConnectionMode {
     Accept,
     /// Takes the TCP connection and drops it at once, counting it as refused.
     Refuse,
-    /// Refuses the next connection as `Refuse` does, then accepts every one after it.
-    RefuseOnce,
     /// Stops listening, for good: the operating system refuses every connection and the node counts none.
     Closed,
 }

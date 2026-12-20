@@ -24,9 +24,9 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::call_use_cases::Admit;
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::waits::Wait;
-use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, METHOD_NOT_ALLOWED};
-use ostrel_proto::identifiers::NodeId;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::detail_code::{ACCEPT_UNSUPPORTED, METHOD_NOT_ALLOWED};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
+use ostrel_values::NodeId;
 
 pub use crate::event_streams::EventStreamSlot;
 

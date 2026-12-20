@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use prost::Message as _;
 use prost_reflect::{ReflectMessage as _, Value};
 

@@ -1,5 +1,5 @@
-use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::canonical_descriptor_set::{ContentHash, canonicalize};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 use ostrel_sdk::{CallError, Client, Ctx, Declared, Executed, HandlerError};
 
 use super::*;

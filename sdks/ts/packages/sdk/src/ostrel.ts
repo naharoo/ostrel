@@ -1,20 +1,24 @@
-import { fromBinary, type Message } from '@bufbuild/protobuf';
+import { type Message } from '@bufbuild/protobuf';
 
 import { timeoutError, prepareCall, type CallDeps } from './call.js';
-import { Client } from './client.js';
+import { BroadcastRun } from './broadcast.js';
+import { Client, type Started } from './client.js';
+import { failed, resultOf } from './completion-result.js';
 import type { CallHandle as AcceptedCall } from './handle.js';
 import { isCallId } from './ids.js';
+import { StreamCall } from './streaming.js';
+import { BidiStreamOf, ClientStreamOf, ServerStreamOf } from './stream-handles.js';
 import { must } from './must.js';
+import { CallSpan } from './propagation.js';
 import {
   Failure,
   Interruption,
   OstrelCallError,
   isInterruption,
   failureOfCompletion,
-  type Completion,
 } from './outcome.js';
 import type { Op, OpShape, CallOptions, OpSpec } from './ops.js';
-import type { CallFailure, Result } from './result.js';
+import type { Result } from './result.js';
 import type { CallSnapshot } from './snapshot.js';
 import type { BidiStream, Branches, ClientStream, Collected, ServerStream } from './streams.js';
 import type { Gateway } from './wire/gateway.js';
@@ -74,59 +78,6 @@ function settle(options: CallOptions | undefined, result: Result<unknown, unknow
   return result.value;
 }
 
-function failed<E>(failure: Failure): Result<never, E> {
-  return { ok: false, failure: failureOfCompletion(failure) };
-}
-
-function unreadable<E>(reason: unknown, completion: Completion): Result<never, E> {
-  const executed =
-    completion.kind === 'failed'
-      ? 'unknown'
-      : completion.kind === 'declared'
-        ? completion.error.executed
-        : completion.executed;
-  return failed(Failure.interrupted(Interruption.unreadableResponse(String(reason), executed)));
-}
-
-/** How a call ended, as the op's own types: its response, the error it declares, or the failure of the call. */
-function resultOf<Req extends Message, Res extends Message, E>(
-  spec: OpSpec<Req, Res, E>,
-  completion: Completion,
-): Result<Res, E> {
-  switch (completion.kind) {
-    case 'failed':
-      return { ok: false, failure: failureOfCompletion(completion.failure) };
-    case 'response':
-      try {
-        return { ok: true, value: fromBinary(spec.response, completion.payload) };
-      } catch (error) {
-        return unreadable(error instanceof Error ? error.message : error, completion);
-      }
-    case 'declared': {
-      const { error } = completion;
-      let decoded: E | undefined;
-      try {
-        decoded = spec.errors.decode(error.typeName, error.payload);
-      } catch (cause) {
-        return unreadable(cause instanceof Error ? cause.message : cause, completion);
-      }
-      if (decoded === undefined) {
-        return failed(
-          Failure.interrupted(Interruption.undeclaredError(error.typeName, error.executed)),
-        );
-      }
-      const failure: CallFailure<E> = {
-        kind: 'declared',
-        error: decoded,
-        message: error.message === '' ? undefined : error.message,
-        retryable: error.retryable,
-        executed: error.executed,
-      };
-      return { ok: false, failure };
-    }
-  }
-}
-
 class OpHandle<
   Req extends Message,
   Res extends Message,
@@ -136,11 +87,18 @@ class OpHandle<
   readonly #accepted: AcceptedCall;
   readonly #spec: OpSpec<Req, Res, E>;
   readonly #options: O | undefined;
+  readonly #span: CallSpan | undefined;
 
-  constructor(accepted: AcceptedCall, spec: OpSpec<Req, Res, E>, options: O | undefined) {
+  constructor(
+    accepted: AcceptedCall,
+    spec: OpSpec<Req, Res, E>,
+    options: O | undefined,
+    span?: CallSpan,
+  ) {
     this.#accepted = accepted;
     this.#spec = spec;
     this.#options = options;
+    this.#span = span;
   }
 
   get callId(): string {
@@ -149,6 +107,11 @@ class OpHandle<
 
   async result(): Promise<Outcome<Res, E, O>> {
     const completion = await this.#accepted.result(this.#options?.onProgress);
+    if (completion.kind === 'declared') {
+      this.#span?.failed('the op answered with a declared error');
+    } else if (completion.kind === 'failed') {
+      this.#span?.failedWith(completion.failure.code);
+    }
     return settle(this.#options, resultOf(this.#spec, completion));
   }
 
@@ -161,26 +124,17 @@ class OpHandle<
   }
 }
 
-/** Why an op of a shape this runtime does not call yet is refused. */
-class NotBuilt extends Error {
-  override readonly name = 'NotBuilt';
-
-  /** What the call was made with, which the runtime does not use. */
-  readonly given: readonly unknown[];
-
-  constructor(shape: string, op: string, given: readonly unknown[]) {
-    super(`a call of ${shape}, \`${op}\`, is not built in this version of the runtime`);
-    this.given = given;
-  }
-}
-
 /** The client a stub calls. */
 export class Ostrel {
+  readonly #gateway: Gateway;
   readonly #client: Client;
+  readonly #broadcasts: Client;
   readonly #deps: CallDeps | undefined;
 
   constructor(gateway: Gateway, deps?: CallDeps) {
+    this.#gateway = gateway;
     this.#client = new Client(gateway);
+    this.#broadcasts = this.#client.following('branches');
     this.#deps = deps;
   }
 
@@ -190,11 +144,16 @@ export class Ostrel {
     request: Req,
     options?: O,
   ): Promise<Outcome<Res, E, O>> {
-    const started = await this.#started(op, request, options);
-    if (!started.ok) {
-      return settle<O, Res, E>(options, { ok: false, failure: started.failure });
+    const span = CallSpan.begin(op.spec.id);
+    try {
+      const started = await this.#started(op, request, options, span);
+      if (!started.ok) {
+        return settle<O, Res, E>(options, { ok: false, failure: started.failure });
+      }
+      return await started.value.result();
+    } finally {
+      span.end();
     }
-    return await started.value.result();
   }
 
   /** Submits the call and answers once Ostrel accepted it. */
@@ -203,7 +162,12 @@ export class Ostrel {
     request: Req,
     options?: O,
   ): Promise<StartOutcome<Res, E, O>> {
-    return settle(options, await this.#started(op, request, options));
+    const span = CallSpan.begin(op.spec.id);
+    try {
+      return settle(options, await this.#started(op, request, options, span));
+    } finally {
+      span.end();
+    }
   }
 
   /** Joins a call another stream or process started, which must be of the op. */
@@ -242,50 +206,104 @@ export class Ostrel {
     return this.#client.callStatus(callId, includeResult);
   }
 
-  branches<Req extends Message, Res extends Message, E>(
+  /**
+   * Submits a broadcast and answers once Ostrel accepted it, with its branches as they end. A broadcast that fails
+   * before it is accepted has no branch to read: the promise is rejected with the failure.
+   */
+  async branches<Req extends Message, Res extends Message, E>(
     op: Op<Req, Res, E, 'broadcast'>,
     request: Req,
     options?: CallOptions,
   ): Promise<Branches<Res, E>> {
-    return Promise.reject(new NotBuilt('a broadcast', op.spec.id, [request, options]));
+    const started = await this.#broadcastStarted(op, request, options);
+    if (!started.ok) {
+      throw new OstrelCallError(failureOfCompletion(started.failure));
+    }
+    return new BroadcastRun(started.value, op.spec, options);
   }
 
-  collect<Req extends Message, Res extends Message, E>(
+  /** Submits a broadcast and waits for how it ended, with every branch of it. */
+  async collect<Req extends Message, Res extends Message, E>(
     op: Op<Req, Res, E, 'broadcast'>,
     request: Req,
     options?: CallOptions,
   ): Promise<Collected<Res, E>> {
-    return Promise.reject(new NotBuilt('a broadcast', op.spec.id, [request, options]));
+    const started = await this.#broadcastStarted(op, request, options);
+    if (started.ok) {
+      return await new BroadcastRun(started.value, op.spec, options).collect();
+    }
+    const failure = failureOfCompletion(started.failure);
+    if (options?.throwOnError === true) {
+      throw new OstrelCallError(failure);
+    }
+    return {
+      callId: undefined,
+      branches: [],
+      decided: false,
+      outcome: { ok: false, failure },
+    };
   }
 
+  /** Opens a request-stream, whose items the responder sends for the request. */
   requestStream<Req extends Message, Res extends Message, E>(
     op: Op<Req, Res, E, 'requestStream'>,
     request: Req,
     options?: CallOptions,
   ): ServerStream<Res, E> {
-    throw new NotBuilt('a request stream', op.spec.id, [request, options]);
+    return new ServerStreamOf(
+      new StreamCall({ gateway: this.#gateway, op, request, options, deps: this.#deps }),
+    );
   }
 
+  /** Opens a stream-request, whose items the caller sends for one response; `first` is its first item. */
   streamRequest<Req extends Message, Res extends Message, E>(
     op: Op<Req, Res, E, 'streamRequest'>,
     options?: CallOptions,
     first?: Req,
   ): ClientStream<Req, Res, E> {
-    throw new NotBuilt('a client stream', op.spec.id, [options, first]);
+    return new ClientStreamOf(
+      new StreamCall({ gateway: this.#gateway, op, request: first, options, deps: this.#deps }),
+    );
   }
 
+  /** Opens a channel, with items in both directions; `first` is the first item the caller sends. */
   channel<Req extends Message, Res extends Message, E>(
     op: Op<Req, Res, E, 'channel'>,
     options?: CallOptions,
     first?: Req,
   ): BidiStream<Req, Res, E> {
-    throw new NotBuilt('a channel', op.spec.id, [options, first]);
+    return new BidiStreamOf(
+      new StreamCall({ gateway: this.#gateway, op, request: first, options, deps: this.#deps }),
+    );
+  }
+
+  /** Submits a broadcast inside the `ostrel.call` span of the context the caller is in, which ends once the open returns. */
+  async #broadcastStarted<Req extends Message, Res extends Message, E>(
+    op: Op<Req, Res, E, 'broadcast'>,
+    request: Req,
+    options: CallOptions | undefined,
+  ): Promise<Started<AcceptedCall>> {
+    const span = CallSpan.begin(op.spec.id);
+    try {
+      let prepared;
+      try {
+        prepared = prepareCall(op, request, options, this.#deps);
+      } catch (error) {
+        const failure = Failure.interrupted(must(error, isInterruption));
+        span.failedWith(failure.code);
+        return { ok: false, failure };
+      }
+      return await this.#broadcasts.startIn(span, prepared);
+    } finally {
+      span.end();
+    }
   }
 
   async #started<Req extends Message, Res extends Message, E, O extends CallOptions>(
     op: Op<Req, Res, E, OpShape>,
     request: Req,
     options: O | undefined,
+    span: CallSpan,
   ): Promise<Result<OpHandle<Req, Res, E, O>, E>> {
     let prepared;
     try {
@@ -293,10 +311,11 @@ export class Ostrel {
     } catch (error) {
       return failed(Failure.interrupted(must(error, isInterruption)));
     }
-    const started = await this.#client.start(prepared);
-    return started.ok
-      ? { ok: true, value: new OpHandle(started.value, op.spec, options) }
-      : failed(started.failure);
+    const started = await this.#client.startIn(span, prepared);
+    if (!started.ok) {
+      return failed(started.failure);
+    }
+    return { ok: true, value: new OpHandle(started.value, op.spec, options, span) };
   }
 
   #refusedAttach(callId: string, timeoutMs: number | undefined): Failure | undefined {

@@ -5,7 +5,7 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawError, RawStream, hello};
 use ostrel_e2e::wait::{GRACE, read_within};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Executed as WireExecuted, Final, InvokeClientFrame,
     OutcomeCode as WireCode, Register, RejectReason as WireReason, SessionClientFrame,
     SessionServerFrame, invoke_client_frame, session_client_frame,

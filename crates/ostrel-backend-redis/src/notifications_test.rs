@@ -6,7 +6,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use ostrel_backend::types::{StreamDirection, StreamRef};
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use super::*;
 use crate::keys::KeyPrefix;
@@ -123,7 +123,7 @@ fn reads_an_enqueued_invocation_of_a_group_queue_or_the_unassigned_queue() {
 
 #[test]
 fn reads_a_call_change() {
-    let call_id = ostrel_proto::identifiers::CallId::generate();
+    let call_id = ostrel_gateway_proto::identifiers::CallId::generate();
     let payload = format!(r#"{{"event":"CallChanged","call_id":"{call_id}","state":"QUEUED"}}"#);
 
     assert_eq!(
@@ -137,7 +137,7 @@ fn reads_a_call_change() {
 
 #[test]
 fn reads_a_cancel_of_an_attempt() {
-    let call_id = ostrel_proto::identifiers::CallId::generate();
+    let call_id = ostrel_gateway_proto::identifiers::CallId::generate();
     let payload = format!(
         r#"{{"event":"CancelAttempt","call_id":"{call_id}","branch":"","attempt":"2","reason":"caller gave up"}}"#
     );
@@ -147,7 +147,7 @@ fn reads_a_cancel_of_an_attempt() {
         Ok(Event::CancelAttempt {
             attempt: AttemptRef {
                 call_id,
-                branch: ostrel_proto::identifiers::Branch::Unicast,
+                branch: ostrel_gateway_proto::identifiers::Branch::Unicast,
                 attempt: AttemptNumber::try_from(2).unwrap(),
             },
             reason: "caller gave up".to_owned(),
@@ -157,7 +157,7 @@ fn reads_a_cancel_of_an_attempt() {
 
 #[test]
 fn a_cancel_of_an_attempt_with_an_invalid_attempt_is_no_event() {
-    let call_id = ostrel_proto::identifiers::CallId::generate();
+    let call_id = ostrel_gateway_proto::identifiers::CallId::generate();
     let cancel = |branch: &str, attempt: &str| {
         format!(
             r#"{{"event":"CancelAttempt","call_id":"{call_id}","branch":"{branch}","attempt":"{attempt}","reason":"r"}}"#
@@ -191,7 +191,7 @@ fn a_cancel_of_an_attempt_with_an_invalid_attempt_is_no_event() {
 
 #[test]
 fn a_queue_or_call_change_with_an_invalid_field_is_no_event() {
-    let call_id = ostrel_proto::identifiers::CallId::generate();
+    let call_id = ostrel_gateway_proto::identifiers::CallId::generate();
     let cases = [
         (
             br#"{"event":"Enqueued","op":"acme.orders.v1.Orders\/Create","group":"not a group"}"#
@@ -556,7 +556,7 @@ async fn a_subscription_without_channels_is_invalid() {
     assert_eq!(detail, "a subscription needs at least one channel");
 }
 
-fn call_id() -> ostrel_proto::identifiers::CallId {
+fn call_id() -> ostrel_gateway_proto::identifiers::CallId {
     "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".parse().unwrap()
 }
 
@@ -865,8 +865,8 @@ async fn unsubscribing_from_no_channel_is_invalid() {
 }
 
 /// Sixteen calls whose channels the two pub/sub connections of a node with two share.
-fn calls_on_two_connections() -> Vec<ostrel_proto::identifiers::CallId> {
-    let calls: Vec<ostrel_proto::identifiers::CallId> = (0..16)
+fn calls_on_two_connections() -> Vec<ostrel_gateway_proto::identifiers::CallId> {
+    let calls: Vec<ostrel_gateway_proto::identifiers::CallId> = (0..16)
         .map(|n| {
             format!("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e{n:02x}")
                 .parse()
@@ -885,7 +885,7 @@ fn calls_on_two_connections() -> Vec<ostrel_proto::identifiers::CallId> {
     calls
 }
 
-fn queued(call_id: ostrel_proto::identifiers::CallId) -> Event {
+fn queued(call_id: ostrel_gateway_proto::identifiers::CallId) -> Event {
     Event::CallChanged {
         call_id,
         state: CallState::Queued,
@@ -1343,8 +1343,8 @@ async fn a_dropped_subscription_leaves_a_channel_another_one_holds_subscribed() 
 
 /// Two calls whose channels the two connections own, one each.
 fn a_call_of_each_connection() -> (
-    ostrel_proto::identifiers::CallId,
-    ostrel_proto::identifiers::CallId,
+    ostrel_gateway_proto::identifiers::CallId,
+    ostrel_gateway_proto::identifiers::CallId,
 ) {
     let two = NonZeroU32::new(2).unwrap();
     let calls = calls_on_two_connections();
@@ -1357,7 +1357,7 @@ fn a_call_of_each_connection() -> (
     (owned_by(0), owned_by(1))
 }
 
-fn connection_of_call(call_id: ostrel_proto::identifiers::CallId) -> usize {
+fn connection_of_call(call_id: ostrel_gateway_proto::identifiers::CallId) -> usize {
     connection_of(&format!("test:call:{call_id}"), NonZeroU32::new(2).unwrap())
 }
 

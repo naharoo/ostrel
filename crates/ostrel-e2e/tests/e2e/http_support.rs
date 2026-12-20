@@ -10,7 +10,7 @@ use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::RawClient;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, AttemptRef, Invocation, Register, Result as WireResult, SessionClientFrame,
     result as wire_result, session_client_frame, session_server_frame,
 };

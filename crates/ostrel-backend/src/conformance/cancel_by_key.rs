@@ -3,9 +3,10 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, NodeId, OpId};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::NodeId;
 
 use super::dedup::{KEY, SCOPE, TERMS, concurrently, idempotent, in_flight, keyed_with, record};
 use super::event_stream::{assert_injector_discards, assert_silent, heartbeat};
@@ -44,7 +45,7 @@ fn cancelled(
     call_id: CallId,
     executed: Executed,
     attempts: u32,
-) -> ostrel_proto::ostrel::gateway::v1::Outcome {
+) -> ostrel_gateway_proto::ostrel::gateway::v1::Outcome {
     call_outcome(call_id, OutcomeCode::Cancelled, executed, attempts)
 }
 

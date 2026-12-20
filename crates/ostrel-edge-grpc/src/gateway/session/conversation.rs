@@ -11,9 +11,9 @@ use ostrel_core::stop_notices::StopInbox;
 use ostrel_core::stream_reader::StreamItem;
 use ostrel_core::stream_writer::WriteRefused;
 use ostrel_core::trace_context::attempt_context;
-use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::Outcome;
 use tokio::task::{Id as TaskId, JoinError, JoinSet};
 use tonic::Status;
 
@@ -841,9 +841,11 @@ async fn ask_to_interrupt_for_a_gap(
     flight: &mut Flight,
     attempt: &AttemptRef,
 ) {
-    let asked =
-        (service.calls.interrupt_stream)(attempt.call_id, Some(ostrel_proto::detail_code::SEQ_GAP))
-            .await;
+    let asked = (service.calls.interrupt_stream)(
+        attempt.call_id,
+        Some(ostrel_gateway_proto::detail_code::SEQ_GAP),
+    )
+    .await;
     flight.set_gap_interrupt_owed(attempt, asked.is_err());
     if let Err(error) = asked {
         flight.log_context(attempt).span().in_scope(

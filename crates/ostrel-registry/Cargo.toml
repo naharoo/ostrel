@@ -12,7 +12,8 @@ futures-core = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-config = { path = "../ostrel-config" }
-ostrel-proto = { path = "../ostrel-proto" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+ostrel-values = { path = "../ostrel-values" }
 prost-reflect = { workspace = true }
 regex = { workspace = true }
 thiserror = { workspace = true }

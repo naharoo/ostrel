@@ -29,7 +29,8 @@ export class StreamBroken extends Error {
   override readonly name = 'StreamBroken';
 
   private constructor(
-    readonly kind: 'rpc' | 'never_written' | 'no_node_answered' | 'closed' | 'silent' | 'moved',
+    readonly kind:
+      'rpc' | 'never_written' | 'no_node_answered' | 'closed' | 'silent' | 'moved' | 'abandoned',
     message: string,
     readonly code: RpcCode | undefined,
   ) {
@@ -69,6 +70,14 @@ export class StreamBroken extends Error {
     return new StreamBroken(
       'silent',
       `the call's stream carried no frame for ${String(Math.floor(withoutAFrameMs / 1000))}s, so the gateway serving it is gone`,
+      undefined,
+    );
+  }
+
+  static abandoned(): StreamBroken {
+    return new StreamBroken(
+      'abandoned',
+      "the caller stopped reading the call's stream, which the node reads as the caller leaving",
       undefined,
     );
   }
@@ -196,6 +205,48 @@ export class ProtocolViolation extends Error {
     return new ProtocolViolation(
       'status_deadline_not_a_time',
       'the deadline of the call the gateway reports the status of is no point in time',
+    );
+  }
+
+  static payloadOnAStreamEnd(): ProtocolViolation {
+    return new ProtocolViolation(
+      'payload_on_a_stream_end',
+      'a call that answers in items ended OK with a payload, which it never carries',
+    );
+  }
+
+  static branchRepeated(group: string): ProtocolViolation {
+    return new ProtocolViolation(
+      'branch_repeated',
+      `the branch of \`${group}\` came twice on one stream`,
+    );
+  }
+
+  static branchChanged(group: string): ProtocolViolation {
+    return new ProtocolViolation(
+      'branch_changed',
+      `the branch of \`${group}\` came again with another outcome`,
+    );
+  }
+
+  static branchNotInFinal(group: string): ProtocolViolation {
+    return new ProtocolViolation(
+      'branch_not_in_final',
+      `the branch of \`${group}\` was sent, and the decision of the call does not list it`,
+    );
+  }
+
+  static branchDiffersFromFinal(group: string): ProtocolViolation {
+    return new ProtocolViolation(
+      'branch_differs_from_final',
+      `the branch of \`${group}\` was sent as another outcome than the decision of the call lists`,
+    );
+  }
+
+  static branchWithoutOutcome(group: string): ProtocolViolation {
+    return new ProtocolViolation(
+      'branch_without_outcome',
+      `the branch of \`${group}\` carries no outcome`,
     );
   }
 

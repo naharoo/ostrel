@@ -9,8 +9,8 @@ use ostrel::dev::settings::DevSettings;
 use ostrel::node::StartupAbort;
 use ostrel::node::serving::BindFailed;
 use ostrel_backend::{Clock, ManualClock, SystemClock};
-use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
-use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+use ostrel_gateway_proto::ostrel::gateway::v1::GetCallRequest;
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_sdk::{
     Attachment, Call, CallError, ClientId, Ctx, Executed, HandlerError, OutcomeCode,
     RegistrationError, RejectReason,

@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use bytes::Bytes;
 use ostrel_backend::types::{DedupRecordState, ForwardedToken, Made};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 use crate::state::test_support::{DEDUP_KEY, DEDUP_SCOPE, create, idempotent_call, op, ts};

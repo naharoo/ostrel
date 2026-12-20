@@ -5,13 +5,13 @@
 //! stub cannot express — a type of another package, a key on a stream — is
 //! refused here, so the emitter only ever writes code that compiles.
 
-use ostrel_proto::canonical_descriptor_set::{
+use ostrel_gateway_proto::canonical_descriptor_set::{
     CanonicalDescriptorSet, CanonicalizeError, canonicalize,
 };
-use ostrel_proto::identifiers::{ContractPackage, ContractPackageError, OpId, OpIdError};
-use ostrel_proto::op_options::{is_deprecated, read_op_options, read_service_defaults};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::{
+use ostrel_gateway_proto::identifiers::{ContractPackage, ContractPackageError, OpId, OpIdError};
+use ostrel_gateway_proto::op_options::{is_deprecated, read_op_options, read_service_defaults};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::{
     Delivery, Dispatch, Idempotency, OpOptions, group_selection, idempotency,
 };
 use prost_reflect::prost::DecodeError;

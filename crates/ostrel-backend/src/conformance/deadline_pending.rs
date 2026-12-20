@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::retrying::{
     ONE_MICROSECOND, TimedOut, branch_of, by_id, cancel_request, deadline_of, dispatch_attempt,
@@ -155,7 +155,7 @@ impl Standing {
         self.stopped.first()
     }
 
-    fn deadline(&self) -> ostrel_proto::identifiers::Ts {
+    fn deadline(&self) -> ostrel_values::Ts {
         self.stopped.running.call.deadline
     }
 
@@ -194,9 +194,9 @@ async fn pending_of<B: Backend>(
 }
 
 fn moment(
-    deadline: ostrel_proto::identifiers::Ts,
+    deadline: ostrel_values::Ts,
     after_the_deadline: bool,
-) -> (ostrel_proto::identifiers::Ts, &'static str) {
+) -> (ostrel_values::Ts, &'static str) {
     if after_the_deadline {
         (later(deadline, AFTER_THE_DEADLINE), "after the deadline")
     } else {

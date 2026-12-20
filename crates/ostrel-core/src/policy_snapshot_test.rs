@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ostrel_config::{AuthzDefaults, ByteSize, CelExpression, ConfigDuration};
-use ostrel_proto::ostrel::internal::v1::policy_snapshot;
-use ostrel_proto::ostrel::{
+use ostrel_gateway_proto::ostrel::{
     Delivery, Dispatch, Jitter, JsonUnknownFields, Quota, RetryOn, collect, group_selection, quota,
 };
+use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 use ostrel_registry::op_policy::{
     IdempotencyKeySource, PolicyField, SourceLayer, Sourced, builtin_policy,
 };

@@ -3,8 +3,8 @@ use ostrel_backend::types::{
     AppendResult, CallSelector, CancelRequest, ExpiryKind, StreamDirection, StreamItem, StreamRef,
     StreamState,
 };
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 use super::*;

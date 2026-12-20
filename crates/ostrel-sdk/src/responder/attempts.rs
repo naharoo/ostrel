@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::identifiers::AttemptRef;
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, Id, JoinSet};
 

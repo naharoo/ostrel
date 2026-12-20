@@ -1,6 +1,6 @@
 use ostrel_backend::types::{AppErrorBlobError, AttemptResult, Completion, Next, NextError};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::identifiers::AttemptRef;
 use redis::Value;
 
 use crate::continuation::Continuation;

@@ -4,11 +4,11 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ostrel_proto::canonical_descriptor_set::ContentHash;
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
+use ostrel_gateway_proto::identifiers::{
     ContractPackage, GroupName, GroupNameError, OpId, OpIdError, RegId,
 };
-use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 
 use crate::responder::credits::{Capacity, CapacityError};
 use crate::responder::handlers::Handlers;

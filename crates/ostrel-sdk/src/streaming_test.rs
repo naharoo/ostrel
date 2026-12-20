@@ -2,9 +2,9 @@ use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::task::Poll;
 
-use ostrel_proto::ostrel::gateway::v1::invoke_client_frame::Frame as Sent;
-use ostrel_proto::ostrel::gateway::v1::invoke_server_frame::Frame as Told;
-use ostrel_proto::ostrel::gateway::v1::{CancelCall, Credits, HalfClose, Item};
+use ostrel_gateway_proto::ostrel::gateway::v1::invoke_client_frame::Frame as Sent;
+use ostrel_gateway_proto::ostrel::gateway::v1::invoke_server_frame::Frame as Told;
+use ostrel_gateway_proto::ostrel::gateway::v1::{CancelCall, Credits, HalfClose, Item};
 use tonic::{Code, Status};
 
 use super::*;

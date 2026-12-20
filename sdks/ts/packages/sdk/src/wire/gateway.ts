@@ -19,9 +19,11 @@ import {
   AttachClientFrameSchema,
   CallHeaderSchema,
   CallStatusSchema,
+  CancelResponseSchema,
   InvokeClientFrameSchema,
   type AttachHeader,
   type CallHeader,
+  type CallStatus,
   type CancelRequest,
   type GetCallRequest,
 } from './gen/ostrel/gateway/v1/gateway_pb.js';
@@ -34,13 +36,15 @@ const SERVICE = '/ostrel.gateway.v1.Gateway';
 export const CAPABILITIES = 'attach,cancel_by_key,moved,progress';
 /** The features a caller lists when it follows a broadcast's branches. */
 export const BROADCAST_CAPABILITIES = 'attach,broadcast,cancel_by_key,moved,progress';
+/** The feature a caller lists when it opens a streaming call. */
+export const STREAM_CAPABILITIES = 'streams';
 /** How many times a cancel or a status read is asked of nodes that do not answer. */
 const READ_ASKINGS = 3;
 const HTTP_OK = 200;
 const HEADER_VALUE = /^[\x21-\x7e]+$/u;
 
 /** What the handle that reads a call's stream can follow, which the rpc that opened the stream lists as its features. */
-export type Following = 'result' | 'branches';
+export type Following = 'result' | 'branches' | 'streams';
 
 type Link = 'shared' | 'fresh';
 
@@ -346,14 +350,42 @@ export class Gateway {
     }) as Promise<Opened>;
   }
 
+  /**
+   * Opens the `Invoke` stream of a streaming call: one sending, never sent again on a connection of its own, since a
+   * streaming call is never submitted twice. Nothing it fails with proves the request never written.
+   */
+  async invokeStreaming(header: CallHeader): Promise<Opened> {
+    const call = msOfDuration(header.timeout);
+    const bound =
+      call === undefined ? this.#bounds.attemptMs : Math.min(call, this.#bounds.attemptMs);
+    return (await this.#asked(
+      bound,
+      'shared',
+      { done: false },
+      {
+        path: `${SERVICE}/Invoke`,
+        capabilities: capabilitiesOf('streams'),
+        first: toBinary(
+          InvokeClientFrameSchema,
+          create(InvokeClientFrameSchema, { frame: { case: 'header', value: header } }),
+        ),
+        detach: new Uint8Array(),
+        kind: 'stream',
+        wait: waits.rpcAttempt,
+      },
+    )) as Opened;
+  }
+
   /** Asks that the call the request selects stop, and answers where it stands afterwards. */
   async cancel(request: CancelRequest): Promise<CallSnapshot> {
-    return this.#read('Cancel', CancelRequestSchema, request);
+    return this.#read('Cancel', CancelRequestSchema, request, statusOfCancelAnswer);
   }
 
   /** Where the call the request names stands. */
   async callStatus(request: GetCallRequest): Promise<CallSnapshot> {
-    return this.#read('GetCall', GetCallRequestSchema, request);
+    return this.#read('GetCall', GetCallRequestSchema, request, (answer) =>
+      fromBinary(CallStatusSchema, answer),
+    );
   }
 
   /** Fetches the token if the client holds none that is current, so that the bound of an rpc is what the node takes. */
@@ -565,6 +597,7 @@ export class Gateway {
     method: string,
     schema: GenMessage<T>,
     request: T,
+    callStatusOf: (answer: Uint8Array) => CallStatus,
   ): Promise<CallSnapshot> {
     await this.#token();
     const renewed = { done: false };
@@ -578,7 +611,7 @@ export class Gateway {
           kind: 'unary',
           wait: waits.rpcAttempt,
         })) as Uint8Array;
-        return this.#snapshot(answer);
+        return this.#snapshot(answer, callStatusOf);
       } catch (error) {
         if (!(error instanceof RpcFailed) || error.failure.kind !== 'no_node_answered') {
           throw error;
@@ -588,10 +621,13 @@ export class Gateway {
     throw RpcFailed.noNodeAnswered();
   }
 
-  #snapshot(answer: Uint8Array): CallSnapshot {
+  #snapshot(answer: Uint8Array, callStatusOf: (answer: Uint8Array) => CallStatus): CallSnapshot {
     try {
-      return snapshotOf(fromBinary(CallStatusSchema, answer));
+      return snapshotOf(callStatusOf(answer));
     } catch (error) {
+      if (error instanceof RpcFailed) {
+        throw error;
+      }
       if (error instanceof ProtocolViolation) {
         throw RpcFailed.violated(error);
       }
@@ -612,6 +648,22 @@ export class Gateway {
   }
 }
 
+/** The call status a Cancel answers, one level down in its CancelResponse. */
+function statusOfCancelAnswer(answer: Uint8Array): CallStatus {
+  const { status } = fromBinary(CancelResponseSchema, answer);
+  if (status === undefined) {
+    throw RpcFailed.refused('INTERNAL', 'a cancel answered no call status', false);
+  }
+  return status;
+}
+
 function capabilitiesOf(following: Following): string {
-  return following === 'result' ? CAPABILITIES : BROADCAST_CAPABILITIES;
+  switch (following) {
+    case 'result':
+      return CAPABILITIES;
+    case 'branches':
+      return BROADCAST_CAPABILITIES;
+    case 'streams':
+      return STREAM_CAPABILITIES;
+  }
 }

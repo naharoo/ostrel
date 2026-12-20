@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{
-    AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
-};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
+use ostrel_values::{DekId, NodeId, Ts};
 
-use ostrel_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 
 use crate::Result;
 use crate::types::{

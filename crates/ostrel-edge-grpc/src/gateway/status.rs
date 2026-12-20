@@ -8,10 +8,10 @@ use ostrel_core::cancellation::{CancelReason, CancelReasonError};
 use ostrel_core::responders::InvalidProgressReport;
 use ostrel_core::sdk_support::SdkError;
 use ostrel_core::stream_writer::WriteRefused;
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::identifiers::{
     AttemptNumberError, CallId, GroupNameError, IdError, OpId, OpIdError,
 };
-use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, RejectReason};
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::{Code, Status};
 

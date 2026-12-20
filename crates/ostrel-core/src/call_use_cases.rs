@@ -17,7 +17,7 @@ use crate::cancellation::{CallRole, CancelReason, CancelResult, KeyCancelRefused
 use crate::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use crate::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_config::{ListenerConfig, ListenerKind};
-use ostrel_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 
 /// What a use case answers once it has read the Backend.
 type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -141,7 +141,7 @@ pub type InterruptStream = Arc<
 pub type EndStreamViolating = Arc<
     dyn Fn(
             CallId,
-            ostrel_proto::ostrel::gateway::v1::Outcome,
+            ostrel_gateway_proto::ostrel::gateway::v1::Outcome,
         ) -> Answer<Result<(), crate::responders::BackendError>>
         + Send
         + Sync,

@@ -1,5 +1,5 @@
 use ostrel_backend::types::ExpirySubjectKind;
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
 
 use super::*;
 

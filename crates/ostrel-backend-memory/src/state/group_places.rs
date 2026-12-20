@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId};
 
 /// The attempts of each op that run in each group, which `group_max_in_flight` counts. An attempt enters when it
 /// is claimed and leaves when it ends; what the set holds is checked against the call every time it is counted, so

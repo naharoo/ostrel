@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use ostrel_config::{ByteSize, CelExpression, ConfigDuration};
-use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel::{
+use ostrel_gateway_proto::identifiers::GroupName;
+use ostrel_gateway_proto::ostrel::{
     Delivery, Dispatch, Jitter, JsonUnknownFields, Quota, RetryOn, collect, group_selection,
 };
 

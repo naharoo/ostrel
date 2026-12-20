@@ -286,7 +286,7 @@ async fn backend_holding_the_forwarding_contract() -> Result<DecorateBackend, Bo
             manifest.join("../../proto"),
         ],
     )?;
-    let canonical = ostrel_proto::canonical_descriptor_set::canonicalize(&compiled)?;
+    let canonical = ostrel_gateway_proto::canonical_descriptor_set::canonicalize(&compiled)?;
     let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
     memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
     memory
@@ -1199,10 +1199,10 @@ async fn backend_holding_a_registration() -> Result<DecorateBackend, Box<dyn Err
     memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
     memory
         .register(ostrel_backend::types::Registration {
-            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            reg_id: ostrel_gateway_proto::identifiers::RegId::generate(),
             client_id: "orders-app".to_owned(),
             session_id: ostrel_backend::types::SessionId::try_from("session-1")?,
-            node_id: ostrel_proto::identifiers::NodeId::generate(),
+            node_id: ostrel_values::NodeId::generate(),
             group: "blue".parse()?,
             ops: vec!["acme.orders.v1.Orders/Create".parse()?],
             capacity: 4,
@@ -1586,8 +1586,8 @@ where
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_grpc_listener_counts_a_call_credential_it_refuses_under_the_grpc_surface() -> Ok {
-    use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
-    use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+    use ostrel_gateway_proto::ostrel::gateway::v1::GetCallRequest;
+    use ostrel_gateway_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 
     let (before, after) = scraped_around_a_call_without_a_credential(
         "serving-grpc-call-credential",

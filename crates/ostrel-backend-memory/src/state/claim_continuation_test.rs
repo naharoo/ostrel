@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::RegId;
+use ostrel_gateway_proto::identifiers::RegId;
 
 use super::*;
 use crate::state::test_support::{create, group, op};

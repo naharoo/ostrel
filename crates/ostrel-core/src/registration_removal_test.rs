@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{Registration, SessionId};
-use ostrel_proto::identifiers::{NodeId, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{OpId, RegId};
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};

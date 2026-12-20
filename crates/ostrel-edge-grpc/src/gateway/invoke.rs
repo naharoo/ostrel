@@ -6,7 +6,7 @@ use ostrel_core::attachments::Attachment;
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::cancellation::CallRole;
 use ostrel_core::capabilities::StreamsCapability;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
 };
 use tonic::Status;

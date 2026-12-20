@@ -8,7 +8,7 @@ use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::raw_client::hello;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed as WireExecuted, Hello, OutcomeCode as WireCode, Register,
     RejectReason as WireReason, session_client_frame,
 };
@@ -58,10 +58,10 @@ async fn cluster_with_streaming_ops() -> Result<(Cluster, Contract), Box<dyn std
     Ok((cluster, contract))
 }
 
-fn call_of(op: &str) -> ostrel_proto::ostrel::gateway::v1::InvokeClientFrame {
-    ostrel_proto::ostrel::gateway::v1::InvokeClientFrame {
+fn call_of(op: &str) -> ostrel_gateway_proto::ostrel::gateway::v1::InvokeClientFrame {
+    ostrel_gateway_proto::ostrel::gateway::v1::InvokeClientFrame {
         frame: Some(
-            ostrel_proto::ostrel::gateway::v1::invoke_client_frame::Frame::Header(
+            ostrel_gateway_proto::ostrel::gateway::v1::invoke_client_frame::Frame::Header(
                 ostrel_e2e::raw_client::call_header(op, Vec::new()),
             ),
         ),
@@ -172,7 +172,7 @@ async fn a_unary_call_is_served_whatever_its_caller_lists() -> Test {
 }
 
 /// The `Hello` of this release naming `protocol`.
-fn hello_naming(protocol: &str) -> ostrel_proto::ostrel::gateway::v1::SessionClientFrame {
+fn hello_naming(protocol: &str) -> ostrel_gateway_proto::ostrel::gateway::v1::SessionClientFrame {
     let mut opening = hello();
     if let Some(session_client_frame::Frame::Hello(Hello {
         protocol: named, ..

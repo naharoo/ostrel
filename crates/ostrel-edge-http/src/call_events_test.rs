@@ -6,10 +6,11 @@ use axum::http::{Method, Response, StatusCode};
 use futures_util::{Stream, StreamExt as _};
 use ostrel_core::attachments::{Attached, Attachment, CallRefused, Polled, Reported, Waiting};
 use ostrel_core::call_revision::CallTelling;
-use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, BranchResult, Executed, Outcome, OutcomeCode, Progress,
 };
+use ostrel_values::Ts;
 use serde_json::{Value, json};
 
 use crate::http_calls_support::{

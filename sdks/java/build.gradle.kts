@@ -3,3 +3,7 @@ tasks.register("ready") {
     description = "The gate of the Java SDK: formatting, compilation with every lint an error, tests, coverage, javadoc and licences."
     dependsOn(subprojects.map { "${it.path}:check" })
 }
+
+subprojects {
+    pluginManager.apply("ostrel.publishing-conventions")
+}

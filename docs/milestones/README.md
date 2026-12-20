@@ -33,7 +33,7 @@ A milestone is split into **work packages** (WPs). A WP is what the maintainer r
 
 - Built test-first ([`TESTING.md`](../TESTING.md)): the branch's first commit, and the first commit of each stage, is the failing tests (`test(<crate>): …`, red output in the body), the code follows in separate commits, and the PR description summarises the red.
 - Every module with logic has a sibling `_test.rs`; the PR lists per-file line coverage of the changed crates, and every uncovered line is either tested or removed as dead code.
-- `just ready` passes.
+- `just ready` passes. A change under `sdks/<lang>` also passes `just ready-<lang>` (`ready-java`, `ready-ts`, `ready-python`), and a change to the version of any SDK manifest or workspace dependency passes `just sdk-versions`; `just ready-all` runs every gate.
 - Glossary terms used throughout; new terms added to [`GLOSSARY.md`](../GLOSSARY.md) in the same change.
 - Every spec default the WP had to interpret, and every choice where the spec is silent, is recorded as an ADR.
 - Spec, glossary and architecture docs updated if the WP changed what they describe (they must never contradict the code).

@@ -10,8 +10,9 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::admission::caller::CallerAuth;
@@ -1389,7 +1390,7 @@ async fn the_admission_hands_the_dispatch_the_instant_it_admitted_the_call() {
 }
 
 mod retries {
-    use ostrel_proto::ostrel::RetryOn;
+    use ostrel_gateway_proto::ostrel::RetryOn;
     use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 
     use super::*;

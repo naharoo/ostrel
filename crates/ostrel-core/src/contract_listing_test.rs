@@ -1,5 +1,5 @@
 use ostrel_backend::types::RevisionNumber;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend};

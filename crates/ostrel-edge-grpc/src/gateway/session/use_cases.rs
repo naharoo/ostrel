@@ -15,7 +15,7 @@ use ostrel_core::responders::{
     ResumeRequest, Resumed, RevisionNumber, SessionId, SessionRegistrations, SessionTerms,
     SessionToken, StreamUnreadable, Unauthenticated,
 };
-use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, OpId, RegId};
 
 use super::seating::Seating;
 

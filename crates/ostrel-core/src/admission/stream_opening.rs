@@ -6,9 +6,9 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::group_selection;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::group_selection;
 use ostrel_registry::op_policy::{EffectiveOpPolicy, EffectiveStream, PolicyField, SourceLayer};
 
 use crate::admission::caller_options::CallOptions;

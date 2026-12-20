@@ -63,6 +63,9 @@ sdk-conformance lang *args:
     target="${CARGO_TARGET_DIR:-target}"
     case "{{lang}}" in
       rust) driver="$target/debug/ostrel-sdk-conformance-rust-driver" ;;
+      ts)
+        (cd sdks/ts && npm ci --no-audit --no-fund && npm run build)
+        driver="node $PWD/sdks/ts/conformance/dist/main.js" ;;
       *) echo "there is no conformance driver for {{lang}} yet" >&2; exit 2 ;;
     esac
     cargo build --locked --package ostrel-sdk-conformance --bins
@@ -167,7 +170,7 @@ ready: fmt-check lint arch test doc deny machete
 ready-java:
     cd sdks/java && ./gradlew --warning-mode=fail ready
 
-# The gate of the TypeScript SDK in sdks/ts (needs Node 22): prettier, eslint, tsc --strict, vitest with coverage
+# The gate of the TypeScript SDK in sdks/ts (needs Node 22.13 or later): prettier, eslint, tsc --strict, vitest with coverage
 # and the licences of what ships
 ready-ts:
     cd sdks/ts && npm ci --no-audit --no-fund && npm run ready
@@ -182,8 +185,41 @@ sdk-versions:
     scripts/sdk-versions-test.sh
     scripts/sdk-versions.sh
 
-# Every gate: the Rust workspace's, each language's, and the version line of the SDKs
-ready-all: ready ready-java ready-ts ready-python sdk-versions
+# The scripts that publish, and the checks of what they publish, against stand-ins for every registry: the case of
+# each script is what it sends, in what order, and that nothing is sent without the push of a version tag. Reaches
+# no network.
+release-scripts:
+    scripts/release/publish-test.sh
+    scripts/release/check-published-test.sh
+    python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
+
+# The dry run of the publications that need no Docker, into target/release-dry-run: each package is built as its
+# registry would hold it, what is inside is checked against what the release promises, and each is installed into a
+# clean consumer. Needs cargo, JDK 21, Node 22, Python 3.11 and gpg; sends nothing anywhere and signs the Maven
+# artefacts with a key made for the run.
+release-dry-run:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/release-dry-run"
+    scripts/release/build-crates.sh "$out/crates"
+    scripts/release/package-maven.sh "$out/maven"
+    scripts/release/install-maven.sh "$out/maven"
+    scripts/release/build-npm.sh "$out/npm"
+    scripts/release/install-npm.sh "$out/npm"
+    scripts/release/build-python.sh "$out/python"
+    scripts/release/install-python.sh "$out/python"
+
+# The dry run of the image publication (run `just dist` first; needs QEMU for arm64 and a buildx builder of the
+# docker-container driver, which the OCI exporter needs and the default `docker` driver is not; CI makes one with
+# docker/setup-buildx-action, and BUILDX_BUILDER names another by hand): both
+# architectures built into an OCI archive in target/release-dry-run/image, whose platforms, labels and user are
+# checked. Pushes nothing.
+release-dry-run-image:
+    scripts/release/build-image.sh "${CARGO_TARGET_DIR:-target}/release-dry-run/image"
+
+# Every gate: the Rust workspace's, each language's, the version line of the SDKs, the publishing scripts and the
+# conformance suite played through the command a port's own gate runs
+ready-all: ready ready-java ready-ts ready-python sdk-versions release-scripts (sdk-conformance "rust")
 
 # Everything CI runs
 ci: ready e2e demo

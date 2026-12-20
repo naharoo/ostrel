@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
 use super::ContractDescriptors;

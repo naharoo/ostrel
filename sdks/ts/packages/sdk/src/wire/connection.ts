@@ -103,6 +103,11 @@ export class Connection {
     return new Connection(session, tap);
   }
 
+  /** The frames of the connection, as they passed in both directions. */
+  get frames(): FrameTap {
+    return this.#tap;
+  }
+
   /** Whether a request can be made on the connection: it is neither closed nor being left by its peer. */
   get isUsable(): boolean {
     return !this.#isClosed && !this.#isGoingAway;
@@ -121,15 +126,20 @@ export class Connection {
     if (this.#isGoingAway) {
       throw new ConnectionUnavailable('the connection is going away');
     }
+    const abandoning = new AbortController();
     return new WireStream(
-      this.#session.request({
-        ':method': 'POST',
-        ':path': path,
-        'content-type': 'application/grpc',
-        te: 'trailers',
-        ...headers,
-      }),
+      this.#session.request(
+        {
+          ':method': 'POST',
+          ':path': path,
+          'content-type': 'application/grpc',
+          te: 'trailers',
+          ...headers,
+        },
+        { signal: abandoning.signal },
+      ),
       this.#tap,
+      abandoning,
     );
   }
 
@@ -146,9 +156,11 @@ export class WireStream {
   /** The head of the response, or nothing when the stream closed before any. */
   readonly responded: Promise<ResponseHead | undefined>;
   readonly #raw: http2.ClientHttp2Stream;
+  readonly #abandoning: AbortController;
 
-  constructor(raw: http2.ClientHttp2Stream, tap: FrameTap) {
+  constructor(raw: http2.ClientHttp2Stream, tap: FrameTap, abandoning: AbortController) {
     this.#raw = raw;
+    this.#abandoning = abandoning;
     let grpcStatus: number | undefined;
     let grpcMessage: string | undefined;
     let httpStatus: number | undefined;
@@ -193,6 +205,11 @@ export class WireStream {
     });
   }
 
+  /** The id of the stream on its connection. */
+  get id(): number {
+    return this.#raw.id ?? 0;
+  }
+
   /** Writes the bytes; `flushed` is called once the connection has taken them. */
   write(bytes: Uint8Array, flushed?: () => void): void {
     this.#raw.write(
@@ -205,6 +222,18 @@ export class WireStream {
     );
   }
 
+  /**
+   * Writes bytes and settles once the connection took them, which is after the window of the stream let them go: a
+   * writer that waits for it is slowed to the pace its peer reads at. It settles where the stream closed under it.
+   */
+  send(bytes: Uint8Array): Promise<void> {
+    return new Promise((resolve) => {
+      this.#raw.write(bytes, () => {
+        resolve();
+      });
+    });
+  }
+
   end(): void {
     this.#raw.end();
   }
@@ -215,9 +244,13 @@ export class WireStream {
     this.#raw.resume();
   }
 
-  /** Gives the stream up: the peer is told it is cancelled, and nothing more is read of it. */
+  /**
+   * Gives the stream up: the peer is told it is cancelled, and nothing more is read of it. The stream is aborted
+   * rather than closed because closing ends the request first, and whether that END_STREAM goes out before the
+   * reset depends on whether a write is still pending.
+   */
   cancel(): void {
-    this.#raw.close(http2.constants.NGHTTP2_CANCEL);
+    this.#abandoning.abort();
   }
 
   /** The body of the response; read it to the end, since the stream does not close before. */

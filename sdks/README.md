@@ -8,7 +8,7 @@ The Ostrel SDKs for Java, TypeScript and Python. The Rust SDK is the crate `ostr
 | [`ts/`](ts) | npm `@naharoo/ostrel-sdk` and `@naharoo/ostrel-testkit` | Node 22 | `just ready-ts` |
 | [`python/`](python) | PyPI `ostrel`; the test kit is the `testkit` extra | Python 3.11 | `just ready-python` |
 
-`just ready` stays the gate of the Rust workspace; `just ready-all` runs it and the three gates above and the check of the version line (`just sdk-versions`). CI runs each gate on its language's floor.
+`just ready` stays the gate of the Rust workspace; `just ready-all` runs it, the three gates above, the check of the version line (`just sdk-versions`), the publishing scripts and the conformance suite as a port runs it (`just sdk-conformance rust`). CI runs each gate on its language's floor.
 
 What each gate runs ([ADR 0909](../docs/adr/0909-each-sdk-language-has-its-own-quality-gate-and-just-ready-stays-the-rust-gate.md)):
 

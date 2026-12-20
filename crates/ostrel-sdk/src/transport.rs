@@ -10,8 +10,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
-use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, CancelRequest, Detach, GetCallRequest, InvokeClientFrame,
     SessionClientFrame, attach_client_frame, invoke_client_frame,
 };

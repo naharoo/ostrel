@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Channel, ClaimContinuation, ClaimId, RegRenewal, SessionId};
 use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
-use ostrel_proto::identifiers::{AttemptRef, RegId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, RegId};
 
 use super::heartbeat::{AttemptHeartbeat, ProgressReport};
 use super::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket};

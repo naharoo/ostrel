@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 
 /// What a call ended with, by the names of the spec's outcome catalogue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -210,7 +210,7 @@ display_by_name!(OutcomeCode, Executed, RejectReason, CallState);
 
 #[cfg(test)]
 mod to_wire {
-    use ostrel_proto::ostrel::gateway::v1 as wire;
+    use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
 
     use super::{CallState, Executed, OutcomeCode, RejectReason};
 

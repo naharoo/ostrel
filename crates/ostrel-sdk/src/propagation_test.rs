@@ -3,8 +3,8 @@ use opentelemetry::trace::{
 };
 use opentelemetry::{Context, KeyValue, baggage::BaggageExt};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
-use ostrel_proto::identifiers::OpId;
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
 
 use super::*;
 use crate::call::Call;
@@ -472,7 +472,7 @@ async fn a_handler_that_is_dropped_before_it_finishes_has_an_error_span() {
 #[test]
 fn a_call_span_is_an_error_when_the_op_answered_with_a_declared_error() {
     let exporter = recording();
-    let ostrel_proto::ostrel::gateway::v1::invoke_server_frame::Frame::Final(frame) =
+    let ostrel_gateway_proto::ostrel::gateway::v1::invoke_server_frame::Frame::Final(frame) =
         crate::test_support::declared("acme.orders.v1.OutOfStock")
     else {
         panic!("a declared error is a final frame");

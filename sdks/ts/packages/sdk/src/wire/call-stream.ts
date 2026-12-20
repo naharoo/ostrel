@@ -112,6 +112,16 @@ export class CallStream {
     }
   }
 
+  /** Writes one client frame of the call, already encoded; settles once the connection took it. */
+  write(frame: Uint8Array): Promise<void> {
+    return this.#wire.send(encodeMessage(frame));
+  }
+
+  /** Closes the stream, which the gateway reads as the caller leaving; no frame says why. */
+  abandon(): void {
+    this.#wire.cancel();
+  }
+
   #end(ended: Ended): StreamEnded {
     this.#ended ??= ended;
     return new StreamEnded(this.#ended);
