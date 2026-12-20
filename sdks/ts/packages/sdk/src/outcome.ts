@@ -6,7 +6,7 @@ import {
   type OutcomeCode,
   type RejectReason,
 } from './codes.js';
-import type { CallFailure, OstrelFailure, QuotaLimit } from './result.js';
+import type { CallFailure, InterruptionInfo, OstrelFailure, QuotaLimit } from './result.js';
 import type { RpcCode } from './wire/grpc.js';
 import type { AppError, Final, Outcome } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import { OutcomeCode as WireOutcomeCode } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
@@ -594,6 +594,23 @@ export function failureOfCompletion(failure: Failure): OstrelFailure {
     attempts: failure.attempts,
     retryAfterMs: failure.retryAfterMs,
     quotaLimit: failure.quotaLimit,
+    interruption: interruptionInfo(failure.interruption),
+  };
+}
+
+function interruptionInfo(interruption: Interruption | undefined): InterruptionInfo | undefined {
+  if (interruption === undefined) {
+    return undefined;
+  }
+  const { cause } = interruption;
+  return {
+    kind: interruption.kind,
+    cause:
+      cause instanceof StreamBroken
+        ? { kind: cause.kind, code: cause.code }
+        : cause instanceof ProtocolViolation
+          ? { kind: cause.kind, code: undefined }
+          : undefined,
   };
 }
 
