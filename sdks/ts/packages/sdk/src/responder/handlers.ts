@@ -3,6 +3,7 @@ import { parseOpId, OpIdError } from './op-id.js';
 import { ServeError } from './serve-error.js';
 import type { Serving } from './serving.js';
 import { instanceOf, must } from '../must.js';
+import { sortedOps } from '../order.js';
 
 const ALGORITHM_PREFIX = 'sha256:';
 const DIGEST_LENGTH = 64;
@@ -53,7 +54,7 @@ export class HandlerSet {
 
   /** The ops that have a handler, in op id order. */
   ops(): string[] {
-    return [...this.#byOp.keys()].sort();
+    return sortedOps([...this.#byOp.keys()]);
   }
 
   handler(op: string): Handler | undefined {

@@ -8,6 +8,7 @@ import { InstanceLabelsError, instanceLabels } from './labels.js';
 import { OpIdError, parseOpId } from './op-id.js';
 import { ServeError } from './serve-error.js';
 import { instanceOf, must } from '../must.js';
+import { compareUtf8, sortedOps } from '../order.js';
 
 /** The reference a responder correlates the answer to its registration by. */
 export const REG_REF = 'registration';
@@ -54,7 +55,7 @@ function narrowed(only: readonly string[], set: HandlerSet): string[] {
     }
     ops.add(text);
   }
-  return [...ops].sort();
+  return sortedOps([...ops]);
 }
 
 /**
@@ -155,7 +156,9 @@ export class Registration {
       capacity: this.capacity,
       descriptorSet: this.#descriptorSet,
       descriptorHash: this.#contentHash,
-      labels: Object.fromEntries(this.#labels),
+      labels: Object.fromEntries(
+        [...this.#labels].sort(([left], [right]) => compareUtf8(left, right)),
+      ),
     });
   }
 }

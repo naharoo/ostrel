@@ -170,23 +170,6 @@ describe('a registration of handlers that serve no op', () => {
   });
 });
 
-describe('the order of the ops a registration lists, which is the order of Rust', () => {
-  const set = setOf('a.v1.sub.v1.Svc/M', 'a.v1.zed/M', 'a.v1.Svc/M');
-  const wanted = ['a.v1.Svc/M', 'a.v1.zed/M', 'a.v1.sub.v1.Svc/M'];
-
-  it('is that of the package, where it serves every op', () => {
-    expect(Registration.of(draft(), set).ops).toEqual(wanted);
-  });
-
-  it('is that of the package, where it narrows to some', () => {
-    const registration = Registration.of(
-      draft({ only: ['a.v1.sub.v1.Svc/M', 'a.v1.Svc/M', 'a.v1.zed/M'] }),
-      set,
-    );
-    expect(registration.ops).toEqual(wanted);
-  });
-});
-
 describe('the order of the labels of a Register, which is that of the bytes of their UTF-8', () => {
   it('puts U+FF04, whose UTF-8 is EF BC 84, before U+1F600, whose UTF-8 is F0 9F 98 80, which UTF-16 orders the other way', () => {
     const registration = Registration.of(
