@@ -9,7 +9,8 @@ import {
   type Opened,
 } from './wire/gateway.js';
 import type { PreparedCall } from './call.js';
-import { readFrame, type Read } from './conversation.js';
+import { readFrame } from './conversation.js';
+import { readBroadcastFrame } from './stream-read.js';
 import { cancelCall, CallHandle, leftMs } from './handle.js';
 import { durationOfMs } from './duration.js';
 import {
@@ -24,6 +25,7 @@ import { isElapsed, waits } from './time.js';
 import { must } from './must.js';
 import { currentTrace, type CallSpan } from './propagation.js';
 import { isStreamEnded } from './wire/call-stream.js';
+import type { BranchResult } from './wire/gen/ostrel/gateway/v1/gateway_pb.js';
 import {
   AttachHeaderSchema,
   CallHeaderSchema,
@@ -41,7 +43,15 @@ const RESUBMISSION_WINDOW_MS = 60_000;
 /** What a caller that joined a call holds: the handle it waits on, or how the call had already ended. */
 export type Attachment =
   | { readonly running: true; readonly handle: CallHandle }
-  | { readonly running: false; readonly completion: Completion };
+  | {
+      readonly running: false;
+      readonly completion: Completion;
+      /** What a node that finished a broadcast sent: the branches before the final, and the ones the final lists. */
+      readonly branches?: {
+        readonly received: readonly BranchResult[];
+        readonly listed: readonly BranchResult[];
+      };
+    };
 
 /** What a step of a call answered: its value, or the failure the sdk ends the call with. */
 export type Started<T> =
@@ -174,9 +184,12 @@ export class Client {
   }
 
   /** The first frame of a stream, or why the stream carries none. */
-  async #first(opened: Opened): Promise<Started<Read>> {
+  async #first<R>(
+    opened: Opened,
+    read: (stream: Opened['stream']) => Promise<R>,
+  ): Promise<Started<R>> {
     try {
-      return ok(await readFrame(opened.stream));
+      return ok(await read(opened.stream));
     } catch (error) {
       const { ended } = must(error, isStreamEnded);
       return 'broken' in ended
@@ -187,7 +200,7 @@ export class Client {
 
   /** The handle of the call a stream accepted, or how the call ended before that. */
   async #accepted(opened: Opened, trace: TraceContext | undefined): Promise<Started<CallHandle>> {
-    const first = await this.#first(opened);
+    const first = await this.#first(opened, readFrame);
     if (!first.ok) {
       return first;
     }
@@ -212,7 +225,10 @@ export class Client {
     callId: string,
     trace: TraceContext | undefined,
   ): Promise<Started<Attachment>> {
-    const first = await this.#first(opened);
+    if (this.#following === 'branches') {
+      return this.#joinedToBranches(opened, callId, trace);
+    }
+    const first = await this.#first(opened, readFrame);
     if (!first.ok) {
       return first;
     }
@@ -231,6 +247,51 @@ export class Client {
         return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('progress')));
       case 'branch':
         return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('a branch result')));
+    }
+  }
+
+  /**
+   * The first frames of a stream that was to join the broadcast `callId`: the accepted call, or how it had already
+   * ended, which a node answers with the branches it owes a caller that follows them and the final frame.
+   */
+  async #joinedToBranches(
+    opened: Opened,
+    callId: string,
+    trace: TraceContext | undefined,
+  ): Promise<Started<Attachment>> {
+    const received: BranchResult[] = [];
+    for (;;) {
+      const first = await this.#first(opened, readBroadcastFrame);
+      if (!first.ok) {
+        return first;
+      }
+      const read = first.value;
+      switch (read.kind) {
+        case 'accepted':
+          if (received.length > 0) {
+            return fail(Interruption.protocol(ProtocolViolation.acceptedAfterBranch()));
+          }
+          return read.call.callId === callId
+            ? ok({
+                running: true,
+                handle: new CallHandle(this.#gateway, read.call, opened, trace, this.#following),
+              })
+            : fail(Interruption.protocol(ProtocolViolation.attachedAnotherCall(read.call.callId)));
+        case 'decided':
+          return ok({
+            running: false,
+            completion: read.completion,
+            branches: { received, listed: read.branches },
+          });
+        case 'progress':
+          return fail(Interruption.protocol(ProtocolViolation.beforeAccepted('progress')));
+        case 'branch':
+          if (received.some((seen) => seen.group === read.frame.group)) {
+            return fail(Interruption.protocol(ProtocolViolation.branchRepeated(read.frame.group)));
+          }
+          received.push(read.frame);
+          break;
+      }
     }
   }
 

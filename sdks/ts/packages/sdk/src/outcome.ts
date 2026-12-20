@@ -134,6 +134,13 @@ export class ProtocolViolation extends Error {
     return new ProtocolViolation('accepted_twice', 'the gateway accepted the call twice');
   }
 
+  static acceptedAfterBranch(): ProtocolViolation {
+    return new ProtocolViolation(
+      'accepted_after_branch',
+      'the gateway accepted the call after it sent a branch of it',
+    );
+  }
+
   static attachedAnotherCall(callId: string): ProtocolViolation {
     return new ProtocolViolation(
       'attached_another_call',

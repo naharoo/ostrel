@@ -1,7 +1,7 @@
 import { type Message } from '@bufbuild/protobuf';
 
 import { timeoutError, prepareCall, type CallDeps } from './call.js';
-import { BroadcastRun } from './broadcast.js';
+import { BroadcastRun, collectedOf, decision } from './broadcast.js';
 import { Client, type Started } from './client.js';
 import { failed, resultOf } from './completion-result.js';
 import type { CallHandle as AcceptedCall } from './handle.js';
@@ -253,15 +253,15 @@ export class Ostrel {
     if (value.running) {
       return { running: true, branches: new BroadcastRun(value.handle, op.spec, options) };
     }
-    return {
-      running: false,
-      collected: {
-        callId,
-        branches: [],
-        decided: true,
-        outcome: resultOf(op.spec, value.completion),
-      },
-    };
+    const { received = [], listed = [] } = value.branches ?? {};
+    if (value.completion.kind === 'failed' && received.length === 0 && listed.length === 0) {
+      throw new OstrelCallError(failureOfCompletion(value.completion.failure));
+    }
+    const finished = decision(received, value.completion, listed);
+    if (finished.completion.kind === 'failed' && !finished.decided) {
+      throw new OstrelCallError(failureOfCompletion(finished.completion.failure));
+    }
+    return { running: false, collected: collectedOf(op.spec, callId, finished) };
   }
 
   /** Submits a broadcast and waits for how it ended, with every branch of it. */
