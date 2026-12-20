@@ -28,12 +28,13 @@ const SETUP: [(&str, &str); 3] = [
     ("java", "actions/setup-java"),
 ];
 
-fn languages_of_the_recipe() -> BTreeSet<String> {
+fn languages_of_the_recipe() -> Result<BTreeSet<String>, Box<dyn Error>> {
     let body = JUSTFILE
         .split_once(RECIPE)
-        .expect("the justfile has an sdk-conformance recipe")
+        .ok_or_else(|| format!("the justfile has no `{RECIPE}` recipe"))?
         .1;
-    body.lines()
+    Ok(body
+        .lines()
         .take_while(|line| line.trim_start() != "esac")
         .filter_map(|line| {
             let arm = line.trim_start();
@@ -43,7 +44,7 @@ fn languages_of_the_recipe() -> BTreeSet<String> {
                 && arm.starts_with(name))
             .then(|| name.to_owned())
         })
-        .collect()
+        .collect())
 }
 
 fn job_of(name: &str) -> Result<Value, Box<dyn Error>> {
@@ -80,8 +81,8 @@ fn text(step: &Value, key: &str) -> String {
 /// The arms the recipe is expected to have, asserted before anything is derived from them: an arm the parse
 /// misses would otherwise be a language the rules below never ask about.
 #[test]
-fn the_recipe_names_the_four_ported_languages() {
-    let languages = languages_of_the_recipe();
+fn the_recipe_names_the_four_ported_languages() -> Result<(), Box<dyn Error>> {
+    let languages = languages_of_the_recipe()?;
 
     assert_eq!(
         languages,
@@ -92,11 +93,12 @@ fn the_recipe_names_the_four_ported_languages() {
         "the languages read from the recipe are not the ones expected, so every rule derived from them is \
          asking about the wrong set"
     );
+    Ok(())
 }
 
 #[test]
 fn every_language_the_recipe_plays_is_a_leg_of_the_job() -> Result<(), Box<dyn Error>> {
-    let languages = languages_of_the_recipe();
+    let languages = languages_of_the_recipe()?;
     let job = job_of(JOB)?;
     let legs: BTreeSet<String> = job
         .get("strategy")
@@ -178,20 +180,21 @@ fn the_java_leg_runs_the_jdk_the_java_gate_runs() -> Result<(), Box<dyn Error>> 
 /// `ready-all` is the local aggregate of what CI runs, and the one command a contributor is told plays
 /// everything: a language missing from it is a language nobody plays before pushing either.
 #[test]
-fn ready_all_plays_the_conformance_suite_of_every_language() {
+fn ready_all_plays_the_conformance_suite_of_every_language() -> Result<(), Box<dyn Error>> {
     let recipe = JUSTFILE
         .split_once("\nready-all:")
-        .expect("the justfile has a ready-all recipe")
+        .ok_or("the justfile has no `ready-all` recipe")?
         .1
         .lines()
         .next()
         .unwrap_or_default()
         .to_owned();
 
-    for language in languages_of_the_recipe() {
+    for language in languages_of_the_recipe()? {
         assert!(
             recipe.contains(&format!("(sdk-conformance \"{language}\")")),
             "`ready-all` does not play the conformance suite of `{language}`: {recipe}"
         );
     }
+    Ok(())
 }
