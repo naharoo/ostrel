@@ -32,6 +32,7 @@ final class Behaviours {
   private final AtomicInteger entered = new AtomicInteger();
   private final List<BooleanSupplier> waits = new CopyOnWriteArrayList<>();
   private volatile BooleanSupplier hopeless = () -> false;
+  private volatile java.util.function.IntSupplier startedCount = () -> 0;
 
   /** Watches the fixture the handlers run in, so that a wait for a report can fail at once. */
   EngineFixture observed(EngineFixture fixture) {
@@ -39,6 +40,7 @@ final class Behaviours {
         fixture.attempts.handlersStarted() == entered.get()
             && entered.get() == blocked() + fixture.attempts.handlersEnded());
     hopeless = fixture::nothingMoreWillHappen;
+    startedCount = fixture.attempts::handlersStarted;
     return fixture;
   }
 
@@ -114,8 +116,9 @@ final class Behaviours {
             return next;
           }
           throw new AssertionError(
-              "no handler said anything, and none can: the engine is idle and every handler"
-                  + " is ended or blocked");
+              "no handler said anything, and none can: the engine is idle and every one of the "
+                  + startedCount.getAsInt()
+                  + " handlers started is ended or blocked");
         }
         if (System.nanoTime() > deadline) {
           throw new AssertionError(
