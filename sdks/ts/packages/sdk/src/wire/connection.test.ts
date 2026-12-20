@@ -354,6 +354,25 @@ describe('a connection lost under a request', () => {
     });
   });
 
+  /**
+   * The cut a node makes when it simply goes away: the link ends, nothing is reset. It reaches an HTTP/2 client
+   * by a different path from a reset — as an end of the socket's reading side rather than as an error — and on
+   * Node below 22.16 that path reached a session whose socket is the frame tap's wrapping duplex **not at all**,
+   * so a caller waited for an answer that could never come and a responder never reconnected. Every other test
+   * of a lost connection here cuts by destroying the peer's session, which resets, and so passes over the one
+   * shape that cannot show it. This test can only fail below 22.16, which is the floor the gates run.
+   */
+  it('proves nothing when the peer hung the connection up without resetting anything', async () => {
+    const peer = await startPeer();
+    const connection = await openTo(peer);
+    const stream = send(connection);
+    const arrived = await bounded('the stream to arrive', peer.nextStream());
+    await bounded('the peer to read the request', arrived.requestRead);
+    peer.hangUp();
+    expect((await closing(stream)).neverWritten).toBe(false);
+    expect(connection.isUsable).toBe(false);
+  });
+
   it('is never written for a request still waiting for a stream slot when the connection is lost', async () => {
     const peer = await startPeer({ maxConcurrentStreams: 1 });
     const connection = await openTo(peer);

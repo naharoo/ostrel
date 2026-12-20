@@ -1,5 +1,5 @@
 import http2 from 'node:http2';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 
 import { MessageReader, encodeMessage } from '../wire/grpc.js';
 import type { Issued } from './certificate.js';
@@ -203,6 +203,7 @@ export class ScriptedPeer {
   readonly port: number;
   readonly #server: http2.Http2Server | http2.Http2SecureServer;
   readonly #sessions: http2.ServerHttp2Session[] = [];
+  readonly #links: Socket[] = [];
   readonly #received: PeerStream[] = [];
   readonly #waiting: ((stream: PeerStream) => void)[] = [];
   #taken = 0;
@@ -210,6 +211,10 @@ export class ScriptedPeer {
   private constructor(server: http2.Http2Server | http2.Http2SecureServer, port: number) {
     this.#server = server;
     this.port = port;
+    server.on('connection', (link: Socket) => {
+      link.on('error', () => undefined);
+      this.#links.push(link);
+    });
     server.on('session', (session) => {
       session.on('error', () => undefined);
       this.#sessions.push(session);
@@ -267,8 +272,18 @@ export class ScriptedPeer {
     this.#sessions.at(-1)?.goaway(constants.NGHTTP2_NO_ERROR, lastStreamId);
   }
 
+  /** Ends the connection as a session the peer destroys does: its streams are reset. */
   dropConnection(): void {
     this.#sessions.at(-1)?.destroy();
+  }
+
+  /**
+   * Ends the connection as a node that goes away without a word does: the link is closed, nothing is reset, and
+   * the only thing the caller ever learns is that the socket ended. A peer that resets says what happened; one
+   * that hangs up says nothing, and the two reach an HTTP/2 client by different paths.
+   */
+  hangUp(): void {
+    this.#links.at(-1)?.end();
   }
 
   async stop(): Promise<void> {
