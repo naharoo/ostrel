@@ -1,4 +1,4 @@
-# M9 — four SDKs, and eight checks that could not fail
+# M9 — four SDKs, and the instruments that could not fail
 
 > **Draft.** Placeholders marked **[PENDING]** wait on `wp/m9d` and on the maintainer's push. Every claim below
 > names the tip it was verified at; claims made by reading say so in the sentence that makes them.
@@ -8,17 +8,41 @@
 The deliverable is four SDKs that speak one protocol. The **result** is something else, and it is the part worth a
 reviewer's time:
 
-**In one day, the instrument lied in four distinct directions, fifteen times, across tests, harnesses, gates,
-release scripts and a specification — and every instance was found.**
+**In one day, across tests, harnesses, gates, release scripts, a specification and this report, an instrument
+reported something untrue or failed to discriminate nineteen times in six directions — and every instance was
+found.**
 
-Fifteen is the count **as of `912666ebc`**, and the number is given with a tip for a reason worth stating outright:
-**the tally grew while this document was being written.** It was eight when the section was drafted, thirteen when
-the merge landed, fifteen by the time the test-count question was settled — and two of the last three were produced
-by people actively hunting the failure mode. That growth is the most honest evidence available about how common
-these are: one day, one branch, and the count rose every time anyone looked properly.
+Nineteen is **derived, not tallied**, and the rule is written out so the number can be argued with rather than
+taken:
 
-- **Thirteen checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
-  indistinguishable from a clean one.* Eleven returned a **false pass**. Two returned something worse: a **false
+| Direction | Count | What the instrument did |
+|---|---|---|
+| **False pass** | 11 | reported a clean result over nothing examined |
+| **False agreement** | 3 | reported two measurements equal where neither could have differed |
+| **False red** | 1 | failed over a correct tree |
+| **False attribution** | 1 | failed in a file the change had not touched |
+| **Illegible red** | 2 | failed for the right reason and reported only that it had timed out |
+| **Undiscriminating signal** | 1 | produced byte-identical evidence for the two states someone needed to tell apart |
+
+**The first four are sixteen, and they are the narrow claim**: an instrument reporting something untrue about the
+code. The last three widen the definition, and the widening is argued rather than assumed. An **illegible red** is
+classed in because a check that cannot say *why* it is red only half-works: it is believed about the wrong thing,
+which is the false attribution's defect arrived at by a different route. The **undiscriminating signal** — the stall
+described at the end of this report — is classed in with the most hesitation, because it is one level up: it is not
+about the code at all but about reporting on the code. It is in because the defect is identical in form, *an
+instrument that cannot distinguish the two states it is read for*, and leaving it out would protect the tally rather
+than the reader. **Under the narrow definition the number is sixteen; under the stated widening it is nineteen.**
+Both are in the body deliberately.
+
+The count is given as of **`20c0e9b05`** for a reason worth stating outright: **the tally grew the whole time this
+document was being written.** Eight when the section was drafted, thirteen at the merge, fifteen when the test-count
+question was settled, nineteen by the end of the day — and the last five were produced by people **actively hunting
+the failure mode**, including inside investigations opened because a check had lied. That growth is the most honest
+evidence available about how common these are: one day, one branch, and the count rose every single time anyone
+looked properly.
+
+- **Fourteen checks that could not fail** — *a check that cannot run returns an empty result, and an empty result is
+  indistinguishable from a clean one.* Eleven returned a **false pass**. Three returned something worse: a **false
   agreement**. To settle whether a merge had lost 13 tests, `cargo nextest list` was run on both
   tips and matching lines counted; **both counts came back 0**, because the line pattern did not match nextest's
   list format at all. *Had the two numbers been compared as intended, `0 == 0` would have read as "no difference
@@ -27,14 +51,21 @@ these are: one day, one branch, and the count rose every time anyone looked prop
   mistake again**: it compared `tail -40` of each tip's output, the two tails came back byte-identical, and identical
   tails say nothing whatever about totals. Truncation is the instrument failure this milestone had **already
   catalogued four times** — the review reports, the CI logs, a `tail -2`, a `tail -30` an hour earlier — and it was
-  committed again *inside the investigation opened because a check had lied.*
+  committed again *inside the investigation opened because a check had lied.* The third false agreement is the same
+  shape in another hand: an instrumented count of timer creations, reported as **7 plays of 8**, had been read from a
+  run capped with `head -4`. Uncapped over the same eight plays the number **survived** — but it had never been
+  **earned**, because under a four-line cap a third creation *could not have appeared*, so the run was incapable of
+  contradicting the claim it was quoted for. *A number that is right for reasons the measurement did not establish is
+  not evidence*, and the honest entry names the cap and not only the result. That is this milestone's **sixth**
+  catalogued truncation.
 - **One false red**, from a stale artefact: `sed -i.bak` preserves the original's mtime, so restoring a file after a
   red proof handed cargo a source **older** than the artefact built from the broken version. Cargo did not rebuild,
   and a correct tree failed. A green rerun would have "resolved" it; the mechanism was reproduced deliberately
   instead, and cleared with `touch`.
 - **One false attribution**, manufactured by a test of ours (below).
 
-A **thirteenth** arrived while this very section was being written, and it is the most valuable one in the set. A
+A further instance — the thirteenth at the time, though the count has moved since — arrived while this very section
+was being written, and it is the most valuable one in the set. A
 one-line broken-link scan over the merged tree reported **zero broken links**. Zero was false: the `xargs -I{}`
 substitution inside a nested `sh -c` never did what it was written to do. A scanner **proven against a deliberately
 broken link** then found **ten**.
@@ -44,7 +75,7 @@ failure mode — by the person who then believed the zero**, for as long as it t
 earlier count. Attention was not low; attention was at its maximum and pointed directly at this. A reader who takes
 this for carelessness will draw the wrong lesson, so it is worth saying plainly:
 
-**Twelve instances say checks lie. The thirteenth says that knowing it is not protection.** The only thing that
+**The instances before it say that checks lie. That one says that knowing it is not protection.** The only thing that
 worked was the mechanical rule the other twelve had already taught — prove the instrument against a deliberately
 broken instance before believing what it reports. Unproven, the scanner found zero; proven, it found ten. Nothing
 about the author's understanding changed in between.
@@ -72,8 +103,9 @@ comfortable reading.** It is tempting to conclude that careful people avoid thes
 | **Knew** the failure mode in detail | the link scanner reporting zero | **No** |
 | Had **just written the section about it**, minutes before | the same scanner | **No** |
 | Was **actively hunting an instance of it**, twice in one investigation | the `nextest` count, then the identical tails | **No** |
+| Was **verifying a number already reported**, deliberately | the `head -4` creation count | **No** |
 
-Knowing, having just articulated, and actively hunting are each insufficient. **Only not truncating, and only proving
+Knowing, having just articulated, actively hunting and deliberately re-verifying are each insufficient. **Only not truncating, and only proving
 the instrument, were sufficient.** The claim is about mechanism, not diligence, and it is the most strongly supported
 thing in this report. A false red is loud and gets investigated; a false green is silent and gets believed; a false attribution is
 loud *in the wrong place*, which is worse than either, because the investigation it provokes is aimed at innocent
@@ -99,6 +131,22 @@ confirmed. Nothing anywhere was wrong except the inference drawn from silence.
 | 11 | A broken-link scan over the merged tree | `0 broken` | `xargs -I{}` inside a nested `sh -c` never substituted; a proven scanner found ten |
 | 12 | `nextest list` counted on two tips, to audit a suspected lost-test gap | `0` and `0` | the pattern matched nothing in either; as a comparison it read `0 == 0`, "the tips agree" |
 | 13 | the second attempt at the same audit, comparing `tail -40` per tip | two byte-identical tails | identical tails say nothing about totals; truncation, already catalogued four times this milestone |
+| 14 | an instrumented count of timer creations, read from a run capped with `head -4` | `7 of 8` | right, and unearned: a third creation could not have appeared under the cap, so the run could not have contradicted the claim |
+
+Two more belong beside these although they are not checks that *could not fail* — they are checks that **half-work**,
+and the widening is stated rather than slipped in:
+
+| # | Where | What it printed | What it meant |
+|---|---|---|---|
+| 15 | the first red of the `asleep`-clause test | a 30 s timeout naming only the test | the defect was real; the test waited out its bound because `settled` returning meant the watcher it waited on never appeared |
+| 16 | a Rust test of the same family, dropped rather than rebuilt | a hang | the same illegibility in another port, the same day |
+
+**A red that cannot say why it is red is a check that half-works.** A timeout naming only the test is a shrug; the
+rebuilt version races the two outcomes so whichever happens first names itself, and it fails in **0.13 s** with
+`the asleep clause was answered by a timer that is not asleep`. That is a diagnosis. The encouraging half, worth as
+much as the finding: **both instances were caught by the people who wrote them, before anyone relied on either** —
+which is what the mechanical rules are for, and the only part of this report where the mechanism worked before the
+damage.
 
 **The eighth is the argument that vigilance is not a control.** A test in the *new licence suite* — written
 specifically to fix this class of bug, by an author who had just produced two red-first fixes for it — **passed on
@@ -131,6 +179,7 @@ Every figure here was run. The tip is named because this tree is shared and the 
 |---|---|---|
 | TypeScript gate, from cold (`npm run ready`) | **exit 0** — 1836 unit, 33 conformance-driver, 6 check, 2 golden tests; licences over 2 shipped packages | `efc4ce405` for `sdks/ts/**` |
 | Python gate, from cold (`./ready.sh`) | **exit 0** — 1657 passed, coverage 100% over 66 files | `efc4ce405` for `sdks/python/**` |
+| Python gate, after the `began` and eager-arming changes | **exit 0** — 1663 passed, coverage 100% over 66 files | `20c0e9b05` |
 | Rust gate (`just ready`) | **exit 0** in its own `CARGO_TARGET_DIR` | `251843db7` |
 | Conformance suite, TypeScript driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
 | Conformance suite, Python driver | **125 played, 0 failed** | `701c3bb68` for `sdks/**` |
@@ -138,7 +187,19 @@ Every figure here was run. The tip is named because this tree is shared and the 
 | Conformance suite, Java driver | **[PENDING — 9d]** | — |
 | Cross-language matrix | **[PENDING: restate on the merged tip]** | — |
 | `xtask` workflow tests | 50 of 50; 134 of 134 for the package | `efc4ce405` |
-| `ostrel-codegen` + `ostrel-sdk-conformance` on the merged tip | **633 tests collected**, with `--all-features` | `99d0db2f1` |
+| Conformance suite, Python driver, after the eager-arming change | **125 played, 0 failed**, no scenario touched | `20c0e9b05` |
+| `ostrel-codegen` + `ostrel-sdk-conformance` | **633 tests collected**, with `--all-features` | `99d0db2f1`, checked by the maintainer |
+| Rust `just ready` | **15898 tests run: 15898 passed, 0 skipped** | `5d0c6ac17`, checked by the maintainer |
+| Java gate from cold — fresh archive, fresh target and Gradle homes | **`BUILD SUCCESSFUL in 2m 30s`**, 49 actionable tasks, 49 executed | `6719232ee`, checked by the maintainer |
+
+**Two of those figures were verified by the maintainer rather than by this branch, and are attributed above rather
+than absorbed.** The 15898 matters for a reason worth one sentence: it is the difference between *a gate that exited
+0* and *a gate that ran*, which is the distinction eleven false passes in the table above were made of. And the Java
+cold gate is **a first, not a repeat** — `spotlessCheck`, `javadoc` and `jacocoTestReport` had never run from a clean
+tree before, and all three ran with real outputs on disk. A related inference was also replaced by evidence: the dev
+container does ship a `protoc` at `/opt/protoc/bin/protoc`, printed rather than assumed, and the build **resolved its
+own anyway** — `protoc-4.28.3-linux-aarch_64.exe` and `protoc-gen-grpc-java-1.86.0-linux-aarch_64.exe` downloaded into
+the fresh Gradle home — so the system one is irrelevant to the result.
 
 **Per port, how many times each suite was played:** TypeScript and Python each played the 125 scenarios twice after
 the last change to their drivers, and once more after the `Executed` fix — **[PENDING: final tally on the merged
@@ -157,8 +218,8 @@ Checked rather than assumed, two ways. `just test` passes `--all-features` (`jus
 `service_generator/mod_test.rs` contains exactly thirteen `#[test]` functions, which is a git-only count that cannot
 be wrong about the feature that hides them.
 
-**How the merge question was settled is worth more than its answer**, because it is the fourteenth instance's lesson
-applied one tick later. Both tips first collected the same 620 with *identical* md5s — the false-agreement shape
+**How the merge question was settled is worth more than its answer**, because it is the false-agreement lesson
+applied one tick after the false agreement. Both tips first collected the same 620 with *identical* md5s — the false-agreement shape
 exactly — and equality was **not accepted until the comparison had been shown capable of showing a difference**:
 `cargo-run.sh` mounts a separate tree and target volume per worktree, so the two runs genuinely read different
 sources, and a git-only function-name check **demonstrated its own sensitivity first** — merge-base 629 names → tip
@@ -203,18 +264,106 @@ that a timer was *used*.
 **125 green scenarios never noticed**, on any port, for the whole milestone — which is the same blindness as the
 `Executed` divergence and the same reason: the suite agrees with itself.
 
-The Python half is in this branch (`12bccaa8d`): counted in `_Timer.__init__`, for both `began` and
-`began_since_advance`. **Stated precisely, because it matters:** what is established is that Python counted at the
-first await and now counts at the arming. **That Python diverged for the same reason as Rust — a timer created and
-never polled — is a hypothesis, not a fact**: 9d's instrument has not been run on Python, and 9d's `began: 2`
-scenario and the `begun` command row are not on this tip, so the 15-play probe cannot be run here.
-**[PENDING: the probe, after 9d merges. If Python turns out to diverge for a different reason, that is a finding of
-its own and belongs here.]**
+#### The two divergences had different causes, and that is the result worth leading with
 
-What the change was held to meanwhile: Python conformance **125 played, 0 failed**, including
-`an_invocation_with_no_time_left_is_never_stopped_by_a_deadline`, which asserts that `began` for
-`sdk-handler-deadline` is **absent**. That is the assertion a counting change could most easily have broken, and it
-still holds — so the SDK genuinely arms no deadline timer there. A result, not a passing test.
+The ruling is the smaller half of this story. **Rust and Python disagreed with the other two ports for different
+mechanical reasons**, and only one of them is about where a count is taken.
+
+**Rust's was where**: the count was taken at the first poll, so it moved with executor scheduling.
+
+**Python's is that the thing armed was never a timer at all.** `Time.sleep_until` was an `async def`, so what the
+SDK arms is a **coroutine of the handle**, and `ManualClock.sleep_until` — the only place the driver can count
+anything — does not run until the event loop first *steps* that task. Measured, three lines, on this branch:
+
+```
+began before the loop steps the task: 0
+began after the task is cancelled:    0
+began after one step:                 1
+```
+
+So **a timer the SDK arms and the select never reaches was counted nowhere, under either definition of `began`.**
+That is the shape of `Session.arm_timers` (`responder/session.py:637`), which schedules each timer with
+`ensure_future` and leaves it unstepped wherever the select is answered by something else first.
+
+The consequence is the sentence this section exists for, and it is about a change in this branch: **`12bccaa8d`,
+which moved Python's count to the arming, was necessary for the definition and insufficient for the symptom.**
+Counting in `_Timer.__init__` cannot help a timer whose `_Timer` is never constructed, because that construction
+sits inside the un-stepped coroutine. No amount of care in the driver could have reached it; the layer that hid it
+was in the SDK.
+
+#### The fix, which removes a divergence from an interface this repository already wrote down
+
+`TimeSource.sleep_until` is declared `-> Awaitable[None]` at `timing.py:77`. `Time` wrapped it in an `async def` and
+so added **a laziness the protocol it implements never required**. `Time.sleep_until` and `Time.sleep` are now plain
+`def`s that hand back the source's wait, which makes the handle conform to its own declared protocol rather than
+introducing anything new — and makes `began: n`, a row `PROTOCOL.md` already defines as counting a timer "begun in
+all, whether they are asleep, ended or dropped", satisfiable in Python **at all**. Without it, `began: n` would have
+shipped as a documented contract one port is structurally unable to honour — the same defect as the text findings
+below, added in the very change that ruled on the words.
+
+The red was legible and two-faced, in 0.45 s, because `sleep` and `sleep_until` are separate entry points and the
+handler deadline and the backoffs arm by span (`attempts.py:156`, `handle.py:178`):
+
+```
+AssertionError: a timer the loop has not stepped was counted nowhere
+assert 0 == 1
+AssertionError: a timer of a span the loop has not stepped was counted nowhere
+assert 0 == 1
+2 failed, 8 passed in 0.45s
+```
+
+**What the change was held to, at `20c0e9b05`: the 125 scenarios replayed, 125 played and 0 failed, with no scenario
+touched.** That last clause is the evidence, and it is worth separating from the counts: this change moves *when a
+timer becomes asleep*, and `asleep` is what the scenarios assert, so the thing that had to be shown is that **nothing
+was adjusted to accommodate it** — not that a green run happened. The replay was in fact run twice; the second run
+adds nothing on its own and is not offered as corroboration. `ready-python` **exit 0**, 1663 passed, coverage 100%
+over 66 files.
+
+Also still holding, and it is the assertion a counting change could most easily have broken:
+`an_invocation_with_no_time_left_is_never_stopped_by_a_deadline`, which asserts `began` for `sdk-handler-deadline` is
+**absent** — so the SDK genuinely arms no deadline timer there. A result, not a passing test.
+
+**What is not established, and has not been softened.** That this mechanism is what makes 9d's `began: 2` scenario
+fail 15 of 15 on Python is a **strong inference from the code and the three numbers above — not a measurement of
+that symptom.** The scenario and the `begun` command row are not on this tip, so the 15-play probe still cannot be
+run here, and the hypothesis wording in the ruling's ADR should not be weakened on the strength of this section.
+**The mechanism is established; its responsibility for that symptom is not.**
+**[PENDING: the probe, after 9d merges.]**
+
+#### The clause the fix nearly broke, in both halves
+
+Moving `began` to the arming moved the *since-advance* counter with it, and that counter is read by the second clause
+of `asleep`: *enough begun since the last advance and none asleep*. An armed-but-unpolled timer satisfies both halves
+— the counter is up, nothing is asleep — so the clause answers, and the `advance` that follows wakes only what is in
+`_asleep` and **misses that timer**. 9d hit exactly this in Rust, where an existing test caught it at once, and
+warned that a port counting at construction must check the clause. The warning was right and **the condition held
+here**.
+
+Both halves belong in the record, because the second one is the judgement call:
+
+1. **Broken in definition.** The clause was answerable by a timer that was not asleep. Fixed by 9d's split and with
+   9d's names — `began` at the arming, `polled_since_advance` at the first poll — so three ports and `PROTOCOL.md`
+   read alike.
+2. **Unreachable through the seam the SDK uses.** No `await` falls between `_Timer.__init__` and the registration
+   into `_asleep`, so the arming and the sleeping happen in one synchronous step and nothing can observe the gap —
+   established by reading every `await` in the class *and* by a probe in which `settled` answered with the timer
+   already asleep and the following `advance` did not miss it.
+
+It would have been defensible to close this as unreachable. It was fixed anyway, and the load-bearing reason is not
+caution: **`PROTOCOL.md` and the ruling's ADR now define the two counts differently, so a port agreeing by accident
+while contradicting the document is precisely the text-versus-code divergence this milestone has found four times.**
+*Unreachable is not the same as correct* — which is the distinction the `armed: n` decision turned on, in the
+opposite direction. Three ports now read alike by definition rather than by luck.
+
+**Which test should have caught it: none existed.** That is the finding, and it is a sharper statement of this
+branch's thesis than any of the nineteen instances. Rust's `settled_completes_once_enough_waits_are_asleep` caught
+9d's break immediately. Python had **no test of that clause at all**, and **1659 unit tests plus 125 scenarios were
+green with the defect in place.** The mechanism of the blindness is the same as `Executed`'s: scenarios drive the
+clock *through the SDK*, where the window is closed, so **no scenario can construct the state the clause
+mishandles.** A suite that cannot reach a state cannot defend it, and **green over an unreachable defect is
+indistinguishable from green over a correct one.** The suite was not badly written here — it was *structurally
+incapable*, and no amount of care inside it would have helped. Had the work stopped at green, that green would have
+been the next instance in the table rather than evidence.
 
 ### The two findings from the `began` fix, which are better than the fix
 
@@ -239,6 +388,11 @@ was seen coming.
 
 Kept in, because a report that only records its hits is not evidence of anything.
 
+**Four retractions, stated rather than quietly corrected.** The load arm; the figure of 15 broken links, corrected
+to one introduced; the `armed: n` mechanism; and 9d's own, below. A retraction stated plainly beats a number silently
+amended, and four of them are evidence that the measurements are honest rather than that they were sloppy — **every
+one was found by re-running something that had already been reported.**
+
 - **The load arm was decoration.** `nproc` is 12; `load=4` is four busy loops on twelve cores. Measured: Python 15 s
   at load 0 against 17 s at load 4 over 40 plays — **~13%, noise**. So every `load=4` arm in this milestone is **a
   second sample of the unloaded case, not a second condition**; read "160 plays at load 0 and 4" as *160 plays under
@@ -246,10 +400,14 @@ Kept in, because a report that only records its hits is not evidence of anything
   because like-for-like before-and-after is exactly what those comparisons need. **What does not:** the claim of
   having tested under load, which was never earned. *A condition you never measured is a condition you did not test;*
   the knob passed as a second condition all milestone because it had a name and a number.
-**Three retractions, stated rather than quietly corrected.** The load arm below; the figure of 15 broken links,
-corrected to one introduced; and the `armed: n` mechanism. A retraction stated plainly beats a number silently
-amended, and three of them are evidence that the measurements are honest, not evidence that they were sloppy — each
-one was found by re-running something that had already been reported.
+- **The Java side does have a licence gate.** 9d had reported none. There is one: `checkLicense`, wired into
+  `check`, enforcing `config/allowed-licenses.json`, with a generated report of **39 runtime entries** — 37
+  Apache-2.0, one BSD-3 (`protobuf-java`), one MIT (`animal-sniffer-annotations`), and
+  `dependenciesWithoutAllowedLicenses: []`. The retraction makes the real limit **narrower and sharper** than the
+  claim it replaces, which is the useful kind: the gate covers **`runtimeClasspath` only**, so the test-only
+  dependencies, the Gradle plugins, Error Prone, JaCoCo and the protoc artefacts are **unchecked**, and the EPL-2.0
+  of JUnit and JaCoCo is held from memory rather than from the report. "They are test and build tooling and are not
+  shipped" is **an argument, not a check** — and this branch spent the day on the difference.
 
 **Three calibration tallies, which should be read against each other rather than averaged**, because they were
 earned in different ways and only one of them is worth much:
@@ -285,6 +443,15 @@ Together, not scattered, because each one is a sentence a reader might otherwise
    wire ordering read in full across eight rules and three ports with no divergence. Read, at `2453c0c34`.
 7. **Five earlier "absent" claims were re-checked and all held** — but the honest verdict is that *they held by luck
    until they were checked*.
+8. **The Java cold build is not hermetic.** It passes from a clean tree, but it requires `gradlePluginPortal()` and
+   `mavenCentral()` and downloads its own protoc. **An offline or mirrored build was never tested**, and the earlier
+   cold attempt's network failure was called transient and **never diagnosed** — so what is proven is "builds cold
+   with a network", not "builds cold".
+9. **The Java licence gate covers `runtimeClasspath` only**, as the retraction above sets out: build and test
+   dependencies are unchecked, and the case for them is an argument rather than a check.
+10. **Python's eager arming is proven by the suite and the unit tests, not by a consumer.** 125 scenarios and 1663
+    tests exercise it; no Python program outside this repository has called an operation through the changed handle,
+    which is limit 2 in a specific place.
 
 ## Normative text changed
 
@@ -351,17 +518,23 @@ Three changes, two of them normative:
 The reasoning inside a `[SD]` clause was checked against the tool rather than taken on trust, which is the same
 discipline as the rest of this branch applied to prose.
 
-### 4. `sdks/conformance/vocabulary.md` — **a contradiction still live on this branch**
+### 4. `sdks/conformance/vocabulary.md` — the contradiction, now closed
 
-The vocabulary says, at line 6, that an argument a command does not list **"is ignored"**. Both the TypeScript and
-Python drivers now **refuse** it, with kind `argument` and a message naming the argument and the command — a change
-made because a lenient reader makes a malformed input undetectable, which is this branch's whole subject.
+The vocabulary said that an argument a command does not list **"is ignored"**, while the drivers **refuse** it — a
+change made because a lenient reader makes a malformed input undetectable, which is this branch's whole subject. The
+text was the last of the four normative changes to land, and it has landed:
 
-**As of the merged tip `99d0db2f1` the normative text and two of the implementations disagree** — the
-sentence is unchanged by the merge, verified at `vocabulary.md:6`. The vocabulary text is 9d's to
-change, and the refusal's exact shape is 9d's decision; this is recorded as an action, not a defect of the drivers.
-**[PENDING — 9d: the sentence, and the wording reconciled across all four ports.]** Rule 8 is not satisfied until it
-lands.
+| Before | After |
+|---|---|
+| "…is answered `err` with kind `unknown_command` (for a command) and **is ignored** (for an argument)." | "…is answered `err` with kind `unknown_command` (for a command) and **with kind `argument`** (for an argument), **whose message names the argument and the command; `id`, `cmd` and `trace` are listed for every command**." |
+
+Two things beyond the wording. The clause about `id`, `cmd` and `trace` is the part that makes the rule *applicable*:
+without it, every command would refuse the three arguments every command receives. And the kind string was checked
+**against all four ports rather than against the two this branch owns** — Rust `failure("argument", …)`, Java
+`refused("argument", …)`, TypeScript `new CommandError('argument', …)`, Python `refusal("argument", unknown)`, with
+`unknown_command` likewise in all four. **No divergence.** That check was run by the maintainer, not by this branch,
+and is recorded here as a verified negative on their authority: a negative of exactly the kind this report elsewhere
+refuses to accept unproven. Rule 8 is satisfied for this sentence.
 
 ### Not normative, but the same pattern a fourth time
 
@@ -369,6 +542,13 @@ lands.
 registered, announced **or counted** before it is first awaited" — which was the old counting behaviour stated as a
 contract. It now says what laziness is (nothing registered with the source, nothing announced to its watchers) and
 where an arming is counted.
+
+A **fifth** was found later the same day, and it is the only one where the text was not prose at all.
+`TimeSource.sleep_until` is declared at `timing.py:77` as returning `Awaitable[None]`; `Time`, which implements it,
+wrapped the call in an `async def` and so added a laziness the declaration does not describe — and that laziness is
+what made `began: n` unsatisfiable in Python. **An interface declaration is an assertion like any other, and this
+one had gone unread against its own implementation for the whole milestone.** It is in the `began` section above
+rather than here because the finding is mechanical rather than editorial, but it belongs to this list.
 
 That makes **four places this milestone where text described behaviour the code no longer had, or never had**:
 `vocabulary.md`'s "ignored", §31's unqualified clause 6, §30.8's wrong rationale, and this docstring. Three are
@@ -406,12 +586,16 @@ HTTP/2 the gateway protocol runs on), `opentelemetry-api>=1.28,<2` (trace contex
 (the generated modules' runtime). The `testkit` extra adds `testcontainers>=4.13,<5`. Build and test only:
 `coverage`, `mypy`, `opentelemetry-sdk`, `pytest`, `pytest-cov`, `ruff`, `types-protobuf`.
 
-**Java** — `sdks/java/ostrel-sdk` ships with **no runtime dependencies at all**. Build and test only: `junit-bom`
-6.1.3, `error_prone_core` 2.54.0, JaCoCo 0.8.16, google-java-format 2.0.0. **[PENDING — 9d: `protobuf-java`, which
-the Maven consumer check was fixed in anticipation of; list it here with its reason when it lands.]**
+**Java** — the four-file skeleton on this branch's own tip ships **no runtime dependencies**; the real SDK arrives
+with the merge and does. Its generated licence report at `6719232ee`, checked by the maintainer, lists **39 runtime
+entries**: 37 Apache-2.0, one BSD-3 (`protobuf-java`, which the Maven consumer check was fixed in anticipation of)
+and one MIT (`animal-sniffer-annotations`), with `dependenciesWithoutAllowedLicenses: []`. Build and test only:
+`junit-bom` 6.1.3, `error_prone_core` 2.54.0, JaCoCo 0.8.16, google-java-format 2.0.0 — **none of which the gate
+checks**, per the limit above. **[PENDING — the direct additions to list for approval, with their reasons, once the
+merge makes them readable here.]**
 
-Every licence is permitted by `deny.toml` and by each language's own licence check, each of which now refuses to pass
-on an empty set.
+Every licence is permitted by `deny.toml` and by each language's own licence check — the Rust, TypeScript and Python
+ones now refusing to pass on an empty set, and the Java one covering the runtime classpath only.
 
 ## Deferred, sized — and what was closed by decision instead
 
@@ -527,6 +711,29 @@ rather than leaving to be discovered: **the commit bodies that landed those ADRs
 branch was unpushed and history could have been rewritten; it was not, on the grounds that history is no place to
 correct a number. Any claim that every reference was updated must carry that exception.
 
+## The one that bit the reporting rather than the code
+
+The other eighteen are about instruments pointed at the repository. This one is about the instrument pointed at the
+work, and it is in the report because leaving it out would be the comfortable choice.
+
+**An agent ended a turn saying it was resuming a task, and then did nothing for two and a half hours.** No shell was
+stuck, nothing was pending, and no work was lost — the previous commits were complete. It simply did not continue.
+Independently, in the same interval, another agent on this milestone ended a turn with "I'll start the cold run" and
+made no tool call either. **Two agents, the same failure, the same shape.**
+
+The shape is worth naming precisely, because it is this report's subject pointed at its own reporting: **a statement
+about the future that nothing made true.** A report asserting behaviour that does not exist is the same defect as a
+document asserting behaviour the code lacks — the four text-versus-code findings above, arrived at from the other
+end. Rule 8 exists for documents; nothing played that role for a status report.
+
+**And the signal could not discriminate.** From outside, *committed and done* and *never started* produce
+**byte-identical** evidence: a clean tree, no running process, no pending result. The watcher was not wrong — it was
+**incapable of telling apart the two states it was being read for**, which is the defect of the eighteen others one
+level up. What finally caught it was not the watcher but an **arithmetic comparison of timestamps against expected
+activity** — the same move as printing both inputs instead of their verdict, applied to an agent rather than to a
+check. Two and a half hours were spent reading silence as progress, by someone whose instrument said nothing was
+wrong because it was structurally unable to say anything else.
+
 ## Housekeeping a reviewer should know
 
 - The `coverage` job is `continue-on-error: true` and now carries a comment saying why: `just coverage` writes
@@ -547,9 +754,8 @@ correct a number. Any claim that every reference was updated must carry that exc
 |---|---|---|
 | The Rust/Java scenario that passes on Java and fails 11 of 12 on Rust | 9d | the Java conformance figure |
 | Java refusal-surface parity — **four** accessors, not one: `code`, `nodeMessage`, `contract`, `group` | this branch, after 9d merges | — |
-| `ready-java` from cold | 9d | the Java gate figure |
+| `ready-java` from cold | **closed** — `BUILD SUCCESSFUL in 2m 30s`, 49 of 49 tasks, at `6719232ee` | — |
 | ADR 1000 → 0960, the one broken link this branch introduced | this branch, after 9d merges | the link scan |
-| The vocabulary's "ignored" sentence | 9d | rule 8 |
 | The `began` ruling's ADR | 9d | the normative-text list |
 | The `began: 2` 15-play probe on Python | this branch, after 9d merges | the hypothesis above |
 | Final cold gates on the merged tip | this branch | the measurement table |
