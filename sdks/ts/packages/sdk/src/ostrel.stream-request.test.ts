@@ -446,3 +446,46 @@ describe('the options of a stream-request', () => {
     expect(await bounded('the call id', accepted.callId())).toBe(CALL_ID);
   });
 });
+
+describe('the sender of a stream-request that is given up', () => {
+  const DROPPED = 'the sender was dropped before it was closed';
+
+  it('cancels the call with a cancel frame, which Rust writes where its sender is dropped before it was closed', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    const { stream: node } = await serving(w.peer, acceptedStreaming());
+
+    await bounded('the abandon', stream.abandonSender());
+
+    const { frame } = await bounded('the cancel', nextClientFrame(node));
+    expect(frame).toMatchObject({ case: 'cancel', value: { reason: DROPPED } });
+  });
+
+  it('writes nothing where the sender was closed, and the first frame the node reads after the close is the half-close', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    const { stream: node } = await serving(w.peer, acceptedStreaming());
+    await bounded('the close', stream.close());
+    expect((await bounded('the half-close', nextClientFrame(node))).frame.case).toBe('halfClose');
+
+    await bounded('the abandon', stream.abandonSender());
+
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
+  });
+
+  it('writes nothing where the call has ended', async () => {
+    const w = await streamWorld();
+    const stream = w.ostrel.streamRequest(syncOp);
+    const { stream: node } = await serving(w.peer, acceptedStreaming());
+    node.write(completed(responseBytes('done')));
+    node.finish(0);
+    await bounded('the end', stream.result());
+
+    await bounded('the abandon', stream.abandonSender());
+
+    await bounded('the round trip', node.roundTrip());
+    expect(node.unreadMessages()).toBe(0);
+  });
+});
+
