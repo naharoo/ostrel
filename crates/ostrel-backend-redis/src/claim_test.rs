@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{ClaimContinuation, ClaimId, RevisionNumber, SessionId};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use prost::Message as _;
 

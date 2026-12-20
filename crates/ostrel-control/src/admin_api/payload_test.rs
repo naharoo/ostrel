@@ -4,7 +4,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use ostrel_core::audit::BackendError;
 use ostrel_core::inspection::{Clearance, Inspected, InspectionRefused, PayloadPart};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use serde_json::{Value, json};
 
 use super::*;

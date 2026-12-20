@@ -7,7 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-ostrel-proto = { path = "../ostrel-proto" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+ostrel-values = { path = "../ostrel-values" }
 serde = { workspace = true }
 serde-saphyr = { workspace = true }
 serde_json = { workspace = true }

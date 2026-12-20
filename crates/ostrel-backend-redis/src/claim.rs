@@ -5,8 +5,9 @@ use ostrel_backend::types::{
     ClaimContinuation, ClaimId, ClaimRequest, Claimed, Invocation, RevisionNumber, expires_at,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{AttemptRef, OpId, RegId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{AttemptRef, OpId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::Ts;
 use redis::Value;
 
 use crate::reply::Fields;

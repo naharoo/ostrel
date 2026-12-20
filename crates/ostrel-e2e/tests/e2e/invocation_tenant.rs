@@ -5,7 +5,7 @@ use std::error::Error;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::node_config::Extra;
-use ostrel_proto::ostrel::gateway::v1::{Invocation, session_server_frame};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Invocation, session_server_frame};
 
 use crate::session::{
     Answer, billing_registration, grant_credits, next_frame, open_with_welcome, register,

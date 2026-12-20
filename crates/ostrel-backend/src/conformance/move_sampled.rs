@@ -4,9 +4,9 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::AttemptRef;
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 
 use super::broadcast::broadcast_to;
 use super::move_identity::{

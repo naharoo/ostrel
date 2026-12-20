@@ -286,7 +286,7 @@ fn service_source(
         ops(contract, service, &class, &descriptor, body);
     });
     let body = body.finish();
-    check_packages_are_not_hidden(contract, service, &body)?;
+    check_packages_are_not_hidden(contract, service, package, &body)?;
     let mut source = Source::new("    ");
     for line in header(contract) {
         source.line(line);
@@ -302,53 +302,99 @@ fn service_source(
     Ok(text)
 }
 
-/// The qualifiers of the JDK classes a stub names in full.
-const JDK_QUALIFIERS: [&str; 2] = ["java.util.concurrent.", "java.util."];
+/// The classes of `java.lang`, which every compilation unit has in scope.
+const JAVA_LANG_TYPES: [&str; 14] = [
+    "Boolean",
+    "Byte",
+    "Character",
+    "Double",
+    "Exception",
+    "Float",
+    "Integer",
+    "Long",
+    "Math",
+    "Object",
+    "Override",
+    "Short",
+    "String",
+    "System",
+];
 
-/// Refuses a message whose package starts with a name the stub declares as a field, a parameter or a type:
-/// in an expression, such a name stands for the declaration and not for the package.
+/// The parameters of the stub's methods whose bodies name a message class in an expression
+/// (`X.parseFrom(payload)` in an error interface's `decode`).
+const PARAMETERS_BESIDE_MESSAGE_EXPRESSIONS: [&str; 2] = ["typeName", "payload"];
+
+/// Refuses a message whose package starts with a name that stands for something else where the stub writes
+/// the message's class. A type in scope hides a package wherever the name is ambiguous, in a signature as in
+/// an expression; a variable (a constant, a parameter) only in an expression. In scope in a service's file
+/// are the types and constants it declares, the parameters of its `decode`, every top-level class of the stub
+/// package (the contract's other services, the descriptor class, the classes `protoc` writes there), the
+/// runtime types it imports, and `java.lang`. `java.lang` is listed in part: a package starting with one of
+/// its other classes does not compile in `protoc-java`'s own output either, so the message never reaches a stub.
 fn check_packages_are_not_hidden(
     contract: &Contract,
     service: &Service,
+    package: &str,
     body: &str,
 ) -> Result<(), NameError> {
-    let messages: Vec<&MessageType> = service
-        .ops()
+    let code = code_of(body);
+    let mut obscuring: Vec<String> = PARAMETERS_BESIDE_MESSAGE_EXPRESSIONS
         .iter()
-        .flat_map(|op| {
-            [op.request_type(), op.response_type()]
-                .into_iter()
-                .chain(op.declared_errors())
-        })
+        .chain(&JAVA_LANG_TYPES)
+        .map(|name| (*name).to_owned())
         .collect();
-    let mut qualifiers: Vec<String> = messages
-        .iter()
-        .map(|message| class_of(contract, message))
-        .collect();
-    qualifiers.sort_by_key(|qualifier| std::cmp::Reverse(qualifier.len()));
-    let mut rest = code_of(body);
-    for qualifier in JDK_QUALIFIERS
-        .iter()
-        .copied()
-        .chain(qualifiers.iter().map(String::as_str))
-    {
-        rest = rest.replace(qualifier, "");
-    }
-    let names: Vec<&str> = rest
-        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .collect();
-    for message in messages {
-        let class = class_of(contract, message);
-        let first = class.split('.').next().unwrap_or_default();
-        if names.contains(&first) {
-            return Err(NameError::Obscured {
-                language: Language::Java,
-                name: first.to_owned(),
-                element: message.full_name().to_owned(),
-            });
+    obscuring.extend(imports_used_by(body).into_iter().map(str::to_owned));
+    obscuring.extend(types_declared_by(&code));
+    obscuring.extend(
+        contract
+            .services()
+            .iter()
+            .map(|other| names::type_name(other.name())),
+    );
+    obscuring.push(names::descriptor_class_name(contract));
+    obscuring.extend(
+        names::top_level_classes(contract)
+            .into_iter()
+            .filter(|(message_package, _)| message_package == package)
+            .map(|(_, class)| class),
+    );
+    obscuring.extend(
+        service
+            .ops()
+            .iter()
+            .map(|op| names::constant_name(op.method())),
+    );
+    for op in service.ops() {
+        for message in [op.request_type(), op.response_type()]
+            .into_iter()
+            .chain(op.declared_errors())
+        {
+            let class = class_of(contract, message);
+            let first = class.split('.').next().unwrap_or_default();
+            if obscuring.iter().any(|name| name == first) {
+                return Err(NameError::Obscured {
+                    language: Language::Java,
+                    name: first.to_owned(),
+                    element: message.full_name().to_owned(),
+                });
+            }
         }
     }
     Ok(())
+}
+
+/// The names of the classes, interfaces, records and enums a body declares.
+fn types_declared_by(code: &str) -> Vec<String> {
+    let words: Vec<&str> = code
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words
+        .iter()
+        .zip(words.iter().skip(1))
+        .filter(|(keyword, _)| matches!(**keyword, "class" | "interface" | "record" | "enum"))
+        .map(|(_, name)| (*name).to_owned())
+        .collect()
 }
 
 /// The lines of a body without its string literals and its comments, which hold no name of the code.
@@ -769,8 +815,8 @@ fn modifiers_of(op: &Op) -> Vec<String> {
 fn empty_key(key: &KeyField) -> Option<String> {
     let mut terms: Vec<String> = Vec::new();
     let mut holder = "request".to_owned();
-    for message in key.messages() {
-        let accessor = names::accessor_name(message);
+    for (message, place) in key.messages().iter().zip(key.places()) {
+        let accessor = names::accessor_name(message, place);
         terms.push(format!("!{holder}.has{accessor}()"));
         holder = format!("{holder}.get{accessor}()");
     }
@@ -781,7 +827,7 @@ fn empty_key(key: &KeyField) -> Option<String> {
 }
 
 fn empty_leaf(holder: &str, leaf: &KeyFieldLeaf) -> Option<String> {
-    let accessor = names::accessor_name(leaf.name());
+    let accessor = names::accessor_name(leaf.name(), leaf.place());
     match (leaf.kind(), leaf.has_explicit_presence()) {
         (ScalarKind::Text | ScalarKind::Bytes, _) => {
             Some(format!("{holder}.get{accessor}().isEmpty()"))

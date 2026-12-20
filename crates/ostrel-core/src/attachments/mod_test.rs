@@ -8,11 +8,12 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
-use ostrel_proto::identifiers::{Branch, CallId, Ts};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{Branch, CallId};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason,
 };
+use ostrel_values::Ts;
 
 use super::*;
 use crate::test_support::reported;
@@ -1870,8 +1871,8 @@ async fn a_call_of_an_op_the_node_no_longer_knows_is_looked_up_and_attached_to_a
     }
 }
 
-fn half_done() -> ostrel_proto::ostrel::gateway::v1::Progress {
-    ostrel_proto::ostrel::gateway::v1::Progress {
+fn half_done() -> ostrel_gateway_proto::ostrel::gateway::v1::Progress {
+    ostrel_gateway_proto::ostrel::gateway::v1::Progress {
         percent: Some(50),
         message: "half".to_owned(),
         at: None,
@@ -1896,7 +1897,7 @@ impl Node {
 
     fn reported_now(&self) -> Reported {
         Reported {
-            report: ostrel_proto::ostrel::gateway::v1::Progress {
+            report: ostrel_gateway_proto::ostrel::gateway::v1::Progress {
                 at: Some(self.reported_at.into()),
                 ..half_done()
             },
@@ -2802,7 +2803,7 @@ async fn a_re_attach_to_a_call_whose_record_keeps_no_trace_answers_none() {
 mod opened_results {
     use ostrel_backend::types::AppErrorBlob;
     use ostrel_crypto::Purpose;
-    use ostrel_proto::ostrel::gateway::v1::AppError;
+    use ostrel_gateway_proto::ostrel::gateway::v1::AppError;
     use prost::Message as _;
 
     use super::*;

@@ -2679,10 +2679,12 @@ dependencies = [
  "ostrel-crypto",
  "ostrel-edge-grpc",
  "ostrel-edge-http",
+ "ostrel-gateway-proto",
  "ostrel-proto",
  "ostrel-registry",
  "ostrel-sdk",
  "ostrel-testkit",
+ "ostrel-values",
  "pprof",
  "prost",
  "prost-types",
@@ -2715,7 +2717,7 @@ dependencies = [
  "chrono",
  "glob",
  "ostrel-config",
- "ostrel-proto",
+ "ostrel-gateway-proto",
  "prost-reflect",
  "protox",
  "reqwest",
@@ -2736,7 +2738,9 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures-core",
+ "ostrel-gateway-proto",
  "ostrel-proto",
+ "ostrel-values",
  "prost",
  "prost-types",
  "sha2",
@@ -2752,7 +2756,9 @@ dependencies = [
  "bytes",
  "futures-core",
  "ostrel-backend",
+ "ostrel-gateway-proto",
  "ostrel-proto",
+ "ostrel-values",
  "prost",
  "thiserror",
  "tokio",
@@ -2767,7 +2773,9 @@ dependencies = [
  "futures-core",
  "ostrel-backend",
  "ostrel-config",
+ "ostrel-gateway-proto",
  "ostrel-proto",
+ "ostrel-values",
  "prost",
  "rcgen",
  "redis",
@@ -2794,8 +2802,10 @@ dependencies = [
  "ostrel-contract-fixtures",
  "ostrel-core",
  "ostrel-e2e",
+ "ostrel-gateway-proto",
  "ostrel-proto",
  "ostrel-sdk",
+ "ostrel-values",
  "prost",
  "reqwest",
  "serde_json",
@@ -2809,7 +2819,7 @@ name = "ostrel-codegen"
 version = "0.1.0"
 dependencies = [
  "heck",
- "ostrel-proto",
+ "ostrel-gateway-proto",
  "prost",
  "prost-build",
  "prost-reflect",
@@ -2823,7 +2833,8 @@ dependencies = [
 name = "ostrel-config"
 version = "0.1.0"
 dependencies = [
- "ostrel-proto",
+ "ostrel-gateway-proto",
+ "ostrel-values",
  "proptest",
  "serde",
  "serde-saphyr",
@@ -2837,7 +2848,7 @@ name = "ostrel-contract-fixtures"
 version = "0.1.0"
 dependencies = [
  "ostrel-codegen",
- "ostrel-proto",
+ "ostrel-gateway-proto",
  "ostrel-sdk",
  "prost",
  "prost-build",
@@ -2858,9 +2869,11 @@ dependencies = [
  "ostrel-auth",
  "ostrel-config",
  "ostrel-core",
+ "ostrel-gateway-proto",
  "ostrel-proto",
  "ostrel-registry",
  "ostrel-testkit",
+ "ostrel-values",
  "ring",
  "rmcp",
  "serde",
@@ -2885,8 +2898,10 @@ dependencies = [
  "ostrel-backend",
  "ostrel-config",
  "ostrel-crypto",
+ "ostrel-gateway-proto",
  "ostrel-proto",
  "ostrel-registry",
+ "ostrel-values",
  "prometheus-client",
  "proptest",
  "prost",
@@ -2948,9 +2963,11 @@ dependencies = [
  "ostrel-contract-fixtures",
  "ostrel-core",
  "ostrel-crypto",
+ "ostrel-gateway-proto",
  "ostrel-proto",
  "ostrel-sdk",
  "ostrel-testkit",
+ "ostrel-values",
  "prost",
  "prost-reflect",
  "prost-types",
@@ -2979,8 +2996,10 @@ dependencies = [
  "ostrel-auth",
  "ostrel-config",
  "ostrel-core",
+ "ostrel-gateway-proto",
  "ostrel-proto",
  "ostrel-registry",
+ "ostrel-values",
  "prost",
  "prost-reflect",
  "prost-types",
@@ -3004,7 +3023,8 @@ dependencies = [
  "ostrel-auth",
  "ostrel-config",
  "ostrel-core",
- "ostrel-proto",
+ "ostrel-gateway-proto",
+ "ostrel-values",
  "percent-encoding",
  "prost",
  "prost-types",
@@ -3018,7 +3038,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ostrel-proto"
+name = "ostrel-gateway-proto"
 version = "0.1.0"
 dependencies = [
  "proptest",
@@ -3035,6 +3055,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostrel-proto"
+version = "0.1.0"
+dependencies = [
+ "ostrel-gateway-proto",
+ "prost",
+ "prost-build",
+ "prost-types",
+ "protox",
+]
+
+[[package]]
 name = "ostrel-registry"
 version = "0.1.0"
 dependencies = [
@@ -3044,7 +3075,8 @@ dependencies = [
  "ostrel-auth",
  "ostrel-backend",
  "ostrel-config",
- "ostrel-proto",
+ "ostrel-gateway-proto",
+ "ostrel-values",
  "proptest",
  "prost-reflect",
  "protox",
@@ -3069,7 +3101,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
  "ostrel-contract-fixtures",
- "ostrel-proto",
+ "ostrel-gateway-proto",
  "ostrel-testkit",
  "proptest",
  "prost",
@@ -3101,7 +3133,7 @@ dependencies = [
  "http",
  "opentelemetry",
  "ostrel-contract-fixtures",
- "ostrel-proto",
+ "ostrel-gateway-proto",
  "ostrel-sdk",
  "percent-encoding",
  "prost",
@@ -3132,9 +3164,10 @@ dependencies = [
  "ostrel-contract-fixtures",
  "ostrel-core",
  "ostrel-crypto",
- "ostrel-proto",
+ "ostrel-gateway-proto",
  "ostrel-registry",
  "ostrel-sdk",
+ "ostrel-values",
  "prost",
  "reqwest",
  "ring",
@@ -3142,6 +3175,17 @@ dependencies = [
  "thiserror",
  "tokio",
  "tonic",
+]
+
+[[package]]
+name = "ostrel-values"
+version = "0.1.0"
+dependencies = [
+ "ostrel-gateway-proto",
+ "proptest",
+ "prost-types",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -5368,6 +5412,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "toml",
 ]

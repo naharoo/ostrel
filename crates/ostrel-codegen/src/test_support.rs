@@ -1,6 +1,6 @@
 //! Requests built from inline `.proto` sources, as `protoc` hands them to a plugin.
 
-use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
+use ostrel_gateway_proto::ostrel::FILE_DESCRIPTOR_SET;
 use prost::Message as _;
 use prost_reflect::{DynamicMessage, ReflectMessage as _, Value};
 use protox::Compiler;

@@ -1,6 +1,6 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved, Transition};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use redis::Value;
 
 use super::*;
@@ -8,7 +8,7 @@ use crate::error::RedisBackendError;
 use crate::scripts::ScriptArgs;
 use crate::test_support::{CREATE, MOVED_ADMITTED_AT, create, ts};
 use crate::ttl::MAX_EXACT_INTEGER;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 

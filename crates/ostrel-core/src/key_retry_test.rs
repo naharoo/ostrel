@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use ostrel_crypto::{DekError, ProviderError};
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::test_support::{auto_local_clock, backend_clock};

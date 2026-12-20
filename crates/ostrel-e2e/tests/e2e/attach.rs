@@ -10,8 +10,8 @@ use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::RawError;
 use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, GetCallRequest,
     OutcomeCode as WireCode, RejectReason as WireReason, cancel_request,
 };
@@ -74,7 +74,7 @@ async fn a_client_that_did_not_make_the_call_cannot_attach_to_it_nor_read_it_and
         })
         .await;
 
-    let refusal = |done: &ostrel_proto::ostrel::gateway::v1::Final| {
+    let refusal = |done: &ostrel_gateway_proto::ostrel::gateway::v1::Final| {
         done.outcome.as_ref().map(|outcome| {
             (
                 outcome.code(),
@@ -145,8 +145,8 @@ async fn the_client_that_made_a_call_attaches_to_it_from_any_node_and_is_answere
 }
 
 fn outcome_of_final(
-    done: &ostrel_proto::ostrel::gateway::v1::Final,
-) -> Result<&ostrel_proto::ostrel::gateway::v1::Outcome, Box<dyn std::error::Error>> {
+    done: &ostrel_gateway_proto::ostrel::gateway::v1::Final,
+) -> Result<&ostrel_gateway_proto::ostrel::gateway::v1::Outcome, Box<dyn std::error::Error>> {
     done.outcome
         .as_ref()
         .ok_or_else(|| "the final frame has no outcome".into())
@@ -360,7 +360,7 @@ async fn a_listener_that_hides_an_op_neither_reads_nor_attaches_to_its_call_and_
         refused(read_unknown)?,
         (Code::NotFound, "unknown call".to_owned())
     );
-    let rejection = |done: &ostrel_proto::ostrel::gateway::v1::Final| {
+    let rejection = |done: &ostrel_gateway_proto::ostrel::gateway::v1::Final| {
         done.outcome.as_ref().map(|outcome| {
             (
                 outcome.code(),

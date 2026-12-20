@@ -4,7 +4,7 @@
 
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState, CancelRequest, Executed as WireExecuted, GetCallRequest, OutcomeCode as WireCode,
     RejectReason, cancel_request,
 };

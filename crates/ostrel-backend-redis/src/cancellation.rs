@@ -2,8 +2,8 @@ use ostrel_backend::Result;
 use ostrel_backend::types::{
     CallSelector, CancelReason, CancelReasonError, CancelRequest, CancelResult,
 };
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 use redis::Value;
 
 use crate::dedup::DedupLookup;

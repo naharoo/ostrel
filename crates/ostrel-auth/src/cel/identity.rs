@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map;
 
-use ostrel_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 
 /// The calling client as CEL's `client` sees it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

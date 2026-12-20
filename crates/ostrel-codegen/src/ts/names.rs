@@ -62,9 +62,8 @@ pub(super) fn message_type(nesting: &[String]) -> String {
 /// The properties of every JavaScript object, which a field named like one gets a `$` after.
 const FIELDS_WITH_ESCAPED_PROPERTIES: [&str; 4] = ["constructor", "toString", "toJSON", "valueOf"];
 
-/// The property protobuf-es gives a field: `protoCamelCase` of its name, escaped where it is the name of a
-/// property every object has.
-pub(super) fn field_name(proto_name: &str) -> String {
+/// protobuf-es's `protoCamelCase`.
+fn proto_camel_case(proto_name: &str) -> String {
     let mut property = String::new();
     let mut capitalise_next = false;
     for character in proto_name.chars() {
@@ -82,10 +81,22 @@ pub(super) fn field_name(proto_name: &str) -> String {
             capitalise_next = false;
         }
     }
+    property
+}
+
+/// The property protobuf-es gives a field or a `oneof`: `protoCamelCase` of its name, escaped where it is the
+/// name of a property every object has.
+pub(super) fn field_name(proto_name: &str) -> String {
+    let mut property = proto_camel_case(proto_name);
     if FIELDS_WITH_ESCAPED_PROPERTIES.contains(&property.as_str()) {
         property.push('$');
     }
     property
+}
+
+/// The `case` protobuf-es gives a member of a `oneof`, which is no property and so is never escaped.
+pub(super) fn oneof_case(proto_name: &str) -> String {
+    proto_camel_case(proto_name)
 }
 
 /// The name of a type or a constant object the stub generates for a service or an op.

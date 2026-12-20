@@ -1,10 +1,16 @@
 [package]
 name = "ostrel-sdk"
+description = "The Rust SDK of Ostrel, an RPC gateway: call and serve operations, with durable connections, resubmission and Broadcast"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["ostrel", "rpc", "sdk", "grpc"]
+categories = ["network-programming", "api-bindings"]
+publish = true
+include = ["/src", "/README.md", "/LICENSE"]
 
 [features]
 # Seams for a test that breaks a connection at a moment no network offers on demand. Never on in a release build.
@@ -18,7 +24,7 @@ http = { workspace = true }
 hyper = { workspace = true, features = ["client", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 opentelemetry = { workspace = true }
-ostrel-proto = { path = "../ostrel-proto" }
+ostrel-gateway-proto = { version = "=0.1.0", path = "../ostrel-gateway-proto" }
 prost-types = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

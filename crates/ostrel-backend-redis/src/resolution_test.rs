@@ -1,12 +1,12 @@
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, LedTo, Made, Moved};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::error::RedisBackendError;
 use crate::outcomes::{DecidedOutcomeError, encoded_details};
 use crate::test_support::{CREATE, MOVED_ADMITTED_AT, MOVED_GROUP, create, moved_group, ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -473,7 +473,7 @@ fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
         target: ResolveTarget::Branch {
             call_id: call_id(),
             branch: Branch::Group("blue".parse().unwrap()),
-            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+            attempt: ostrel_gateway_proto::identifiers::AttemptNumber::FIRST,
         },
         next: Next::Final,
     };
@@ -499,7 +499,7 @@ fn the_failure_of_a_branch_is_sent_with_its_branch_and_its_continuation() {
         target: ResolveTarget::Branch {
             call_id: call_id(),
             branch: Branch::Group("blue".parse().unwrap()),
-            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+            attempt: ostrel_gateway_proto::identifiers::AttemptNumber::FIRST,
         },
         next: Next::RetryAt(ts(5)),
     };

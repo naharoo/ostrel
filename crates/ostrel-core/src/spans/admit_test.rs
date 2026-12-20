@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ostrel_auth::cel::AttributeValue;
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::call_log::{CUT_MARK, MAX_LOGGED_LIST_ENTRIES};

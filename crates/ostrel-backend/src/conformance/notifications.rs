@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
+use ostrel_values::NodeId;
 
 use super::events::{await_event, next_event};
 use super::samples::{
@@ -21,7 +22,7 @@ use crate::types::{
 };
 use crate::{Backend, BackendError};
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> ostrel_gateway_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 

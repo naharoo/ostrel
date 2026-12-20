@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::NodeId;
 
 use super::faults::InjectedFault;
 use super::samples::{
@@ -19,7 +20,7 @@ use crate::{Backend, BackendError};
 
 const QUEUE_TTL: Duration = Duration::from_secs(5);
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> ostrel_gateway_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 

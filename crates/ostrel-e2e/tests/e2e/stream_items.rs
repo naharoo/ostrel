@@ -12,8 +12,8 @@ use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::raw_client::{RawClient, RawError, RawStream, call_header};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptRef, Credits, HalfClose, Invocation, InvokeClientFrame, InvokeServerFrame, Item,
     OutcomeCode, SessionClientFrame, SessionCredits, SessionHalfClose, SessionItem,
     invoke_client_frame, invoke_server_frame, session_client_frame, session_server_frame,
@@ -117,9 +117,9 @@ pub(crate) async fn open_stream_with(
     initial: (u32, u64),
     idle_timeout: Option<&'static str>,
     stop_grace: Option<Duration>,
-    adjust: impl FnOnce(&mut ostrel_proto::ostrel::gateway::v1::CallHeader),
+    adjust: impl FnOnce(&mut ostrel_gateway_proto::ostrel::gateway::v1::CallHeader),
 ) -> Result<Stream, Box<dyn std::error::Error>> {
-    let windowed = move |options: &mut ostrel_proto::ostrel::OpOptions| {
+    let windowed = move |options: &mut ostrel_gateway_proto::ostrel::OpOptions| {
         windowed(options);
         if let Some(stream) = options.stream.as_mut() {
             stream.idle_timeout = idle_timeout.map(str::to_owned);
@@ -654,11 +654,11 @@ async fn a_gap_in_the_channel_a_caller_reads_ends_the_call_interrupted_seq_gap_a
     assert_eq!(stopped.r#ref, Some(stream.attempt.clone()));
     stream
         .responder_sends(session_client_frame::Frame::Result(
-            ostrel_proto::ostrel::gateway::v1::Result {
+            ostrel_gateway_proto::ostrel::gateway::v1::Result {
                 r#ref: Some(stream.attempt.clone()),
                 result: Some(
-                    ostrel_proto::ostrel::gateway::v1::result::Result::Cancelled(
-                        ostrel_proto::ostrel::gateway::v1::CancelAck {},
+                    ostrel_gateway_proto::ostrel::gateway::v1::result::Result::Cancelled(
+                        ostrel_gateway_proto::ostrel::gateway::v1::CancelAck {},
                     ),
                 ),
             },
@@ -681,7 +681,7 @@ async fn a_gap_in_the_channel_a_caller_reads_ends_the_call_interrupted_seq_gap_a
         .cluster
         .raw_client(0)
         .await?
-        .get_call(ostrel_proto::ostrel::gateway::v1::GetCallRequest {
+        .get_call(ostrel_gateway_proto::ostrel::gateway::v1::GetCallRequest {
             call_id: stream.call_id.to_string(),
             include_result: false,
             on_behalf_of: String::new(),

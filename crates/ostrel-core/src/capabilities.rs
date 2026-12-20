@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 /// The name of the capability that makes a client able to be served a streaming exchange pattern.
 pub const STREAMS: &str = "streams";

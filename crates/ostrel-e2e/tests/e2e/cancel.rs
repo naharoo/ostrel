@@ -10,8 +10,8 @@ use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_e2e::raw_client::RawError;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, CallStatus, CancelRequest, Executed as WireExecuted, GetCallRequest,
     KeySelector, OutcomeCode as WireCode, cancel_request,
 };

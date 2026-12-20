@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ostrel_core::local_seats::{Enrolment, LocalDelivery, LocalSeats, SeatTerms};
 use ostrel_core::responders::{Registered, SessionId, SessionRegistrations};
-use ostrel_proto::identifiers::RegId;
+use ostrel_gateway_proto::identifiers::RegId;
 use tokio::sync::mpsc;
 
 /// How many invocations the node may have claimed for a Session's seats that the Session has not yet read. A

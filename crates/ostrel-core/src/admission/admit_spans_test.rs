@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ostrel_backend::types::{Admission, DedupRecordState, Made};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode, TraceContext};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode, TraceContext};
 use ostrel_proto::ostrel::internal::v1::{
     TraceUserAttribute, TraceUserAttributes, trace_user_attribute,
 };

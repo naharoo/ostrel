@@ -3,8 +3,8 @@
 
 use std::future::Future;
 
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use crate::admission::AdmittedCall;
 use crate::call_conversation::{Cause, Drained, Open};
@@ -161,9 +161,11 @@ impl CallerStream {
         self.forward = Some(forward);
         if passed.gap && !self.gap_ended {
             self.gap_ended = true;
-            if let Err(failed) =
-                (calls.interrupt_stream)(self.call_id, Some(ostrel_proto::detail_code::SEQ_GAP))
-                    .await
+            if let Err(failed) = (calls.interrupt_stream)(
+                self.call_id,
+                Some(ostrel_gateway_proto::detail_code::SEQ_GAP),
+            )
+            .await
             {
                 self.gap_ended = false;
                 tracing::warn!(reason = %failed, call_id = %self.call_id, "the call whose stream holds a gap could not be ended; the next pass asks again");

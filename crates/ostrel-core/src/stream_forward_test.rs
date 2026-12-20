@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::responders::BackendError;
 use crate::stream_reader::{Batch, Forward, ReadFailed};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 use crate::test_support::plain_place;

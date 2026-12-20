@@ -2,7 +2,7 @@
 //! ones that wait for a time, the time.
 
 use ostrel_backend::types::{Next, NextError, SpanId};
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use crate::scripts::ScriptArgs;
 

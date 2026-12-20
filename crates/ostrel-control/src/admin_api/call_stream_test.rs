@@ -4,8 +4,8 @@ use axum::Router;
 use axum::http::StatusCode;
 use ostrel_core::call_listing::CallRecord;
 use ostrel_core::stream_view::{ChannelView, StreamView};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use serde_json::json;
 
 use super::*;

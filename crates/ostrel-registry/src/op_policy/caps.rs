@@ -1,7 +1,7 @@
 use std::fmt;
 
 use ostrel_config::{ByteSize, CapsConfig, ConfigDuration};
-use ostrel_proto::identifiers::GroupName;
+use ostrel_gateway_proto::identifiers::GroupName;
 
 use super::non_empty::NonEmpty;
 use super::{EffectiveOpPolicy, PolicyField, SourceLayer, Sourced};

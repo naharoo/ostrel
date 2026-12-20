@@ -1,8 +1,8 @@
 //! The outcomes of an attempt that ended before any responder claimed it.
 
 use ostrel_backend::types::GroupInfo;
-use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::GroupName;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 /// How an attempt ended before a responder claimed it. It is the outcome of that attempt, not of its call: the
 /// retry algorithm decides what follows it.

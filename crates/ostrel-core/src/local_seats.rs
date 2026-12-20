@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use ostrel_backend::types::{Invocation, SessionId};
-use ostrel_proto::identifiers::{GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
 use tokio::sync::mpsc;
 
 /// What a Session says of one of its registrations when it takes a seat.

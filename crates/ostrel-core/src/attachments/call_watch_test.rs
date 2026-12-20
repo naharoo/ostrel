@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{CallState, Channel, Event, StreamDirection, StreamRef};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend};

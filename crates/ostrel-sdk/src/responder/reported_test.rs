@@ -1,5 +1,5 @@
-use ostrel_proto::ostrel::gateway::v1 as wire;
-use ostrel_proto::ostrel::gateway::v1::result::Result as Answer;
+use ostrel_gateway_proto::ostrel::gateway::v1 as wire;
+use ostrel_gateway_proto::ostrel::gateway::v1::result::Result as Answer;
 
 use super::*;
 use crate::responder::handlers::{DeclaredReply, Handled};

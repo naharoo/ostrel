@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use ostrel_backend::types::AppErrorBlobError;
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 use crate::state::test_support::{

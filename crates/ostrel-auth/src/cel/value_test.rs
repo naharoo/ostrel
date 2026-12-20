@@ -4,7 +4,7 @@ use std::time::Duration;
 use cel::common::types::CelStruct;
 use cel::objects::Opaque;
 use chrono::TimeZone;
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use prost_reflect::MessageDescriptor;
 
 use super::super::test_support::{empty, message, order, scalars};

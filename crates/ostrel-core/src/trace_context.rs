@@ -4,8 +4,8 @@ use std::fmt;
 
 use ostrel_backend::Backend;
 use ostrel_backend::types::{CallRecord, SpanId};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
 
 /// The id of the trace a call belongs to: 16 bytes that are not all zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

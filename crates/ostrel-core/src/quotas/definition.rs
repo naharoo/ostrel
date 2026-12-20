@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use ostrel_backend::types::{QuotaTermsError, RateTerms};
 use ostrel_config::{CelExpression, QuotaConfig, QuotaKind, QuotaMode};
-use ostrel_proto::identifiers::OpId;
-use ostrel_proto::ostrel::{Quota, quota};
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_gateway_proto::ostrel::{Quota, quota};
 use ostrel_registry::op_policy::EffectiveOpPolicy;
 
 /// What a quota limits, with the numbers its kind needs.

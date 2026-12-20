@@ -14,7 +14,7 @@ use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::RawClient;
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode as WireCode;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode as WireCode;
 use ostrel_sdk::{AttributeValue, Ctx, HandlerError};
 use prost::Message as _;
 use serde_json::json;

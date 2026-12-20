@@ -2,8 +2,8 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ostrel_core::responders::{AttemptHeartbeat as ReportedAttempt, ProgressReport, ReportId};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AppError, AttemptHeartbeat, CancelAck, Deregister, Failure, GrantInvocations, Heartbeat,
     Progress, ReAuth, SessionClientFrame, SessionCredits, SessionHalfClose, SessionItem,
     session_client_frame::Frame,

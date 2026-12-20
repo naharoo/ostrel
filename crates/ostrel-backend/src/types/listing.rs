@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::opaque_id::Cursor;
 

@@ -8,7 +8,7 @@ use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptHeartbeat, CallState as WireState, Executed as WireExecuted, Heartbeat,
     OutcomeCode as WireCode, attempt_state, session_client_frame, session_server_frame,
 };

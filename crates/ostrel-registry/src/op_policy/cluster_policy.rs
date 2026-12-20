@@ -1,8 +1,8 @@
 use std::collections::btree_map::Entry;
 
 use ostrel_config::{AuthzDefaults, CapsConfig, ClusterConfig, GroupOverride, OpPolicyDefaults};
-use ostrel_proto::identifiers::{GroupName, OpId};
-use ostrel_proto::ostrel as proto;
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::ostrel as proto;
 
 use super::caps::{cap_violations, group_limit_violation};
 use super::layer::PolicyLayer;

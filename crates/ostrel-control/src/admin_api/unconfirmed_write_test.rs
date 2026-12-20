@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use ostrel_core::call_listing::CallFilter;
 use ostrel_core::cancellation::CancelReason;
-use ostrel_proto::identifiers::{CallId, ContractPackage, RegId};
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, RegId};
 use serde_json::{Value, json};
 
 use super::*;

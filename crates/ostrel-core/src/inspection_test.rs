@@ -1,8 +1,8 @@
 use bytes::Bytes;
 use ostrel_backend::types::{AppErrorBlob, AttemptResult, ForwardedToken, Next};
 use ostrel_crypto::Purpose;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, ExchangePattern, Outcome, OutcomeCode};
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 use serde_json::json;

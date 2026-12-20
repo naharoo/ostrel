@@ -5,8 +5,8 @@ use ostrel_backend::types::{
     AttemptMove, AttemptPhase, CallMove, CallSummary, CancelResult, ForwardedToken, LedTo, Made,
     Moved, QueueGroup, StoppingMark, StoredResult,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Progress};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Progress};
 
 use super::*;
 use crate::state::call_effects::{CallEffects, CancelNotice, Enqueue, StoppedAttempt};

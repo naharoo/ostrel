@@ -1,5 +1,5 @@
-use ostrel_proto::identifiers::NodeId;
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::NodeId;
 
 use super::samples::new_call;
 use super::samples::{claim_request, group, nobody, op, registration, session};

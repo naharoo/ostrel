@@ -5,8 +5,8 @@ use ostrel_backend::{Backend, BackendError, Clock, system_time};
 use std::sync::Arc;
 
 use ostrel_config::{ListenerConfig, ListenerKind};
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, RejectReason};
 
 pub use ostrel_backend::types::{
     CallMove, CancelReason, CancelReasonError, CancelResult, LedTo, Made, Moved,

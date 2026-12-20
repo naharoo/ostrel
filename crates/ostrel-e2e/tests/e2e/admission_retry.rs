@@ -32,7 +32,7 @@ fn retrying_admission(nodes: usize) -> ostrel_e2e::cluster::ClusterOptions {
         initial: Duration::from_millis(500),
         multiplier: 1,
         max: Duration::from_millis(500),
-        jitter: ostrel_proto::ostrel::Jitter::None,
+        jitter: ostrel_gateway_proto::ostrel::Jitter::None,
         max_redeliveries: None,
         prefer_different_responder: None,
     });

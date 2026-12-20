@@ -9,7 +9,9 @@ use ostrel_core::call_conversation::{
 pub(crate) use ostrel_core::call_conversation::{BranchFrames, Given, Open, ProgressFrames};
 use ostrel_core::caller_stream::{CallerStream, StreamFrame, Takes};
 use ostrel_core::cancellation::{CallRole, CancelReason};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame, Outcome, Progress};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    BranchResult, InvokeServerFrame, Outcome, Progress,
+};
 use tonic::Status;
 
 use crate::gateway::GatewayService;

@@ -1,10 +1,4 @@
-//! Wire and internal protobuf definitions, their generated types, and descriptor canonicalisation with content hashing.
+//! The internal records the nodes store in a Backend, with their generated types. They are not a public contract:
+//! the gateway and options protos that SDKs and contracts use are in `ostrel-gateway-proto`.
 
-pub mod canonical_descriptor_set;
-pub mod detail_code;
-pub mod frame_bounds;
-pub mod identifiers;
-mod literals;
-pub mod op_options;
 pub mod ostrel;
-pub mod reserved_metadata;

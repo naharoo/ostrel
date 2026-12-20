@@ -7,10 +7,10 @@ use std::time::SystemTime;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::{CelCompiler, ClientIdentity};
 use ostrel_config::{CapsConfig, RespondersConfig};
-use ostrel_proto::identifiers::{
+use ostrel_gateway_proto::identifiers::{
     ContractPackage, GroupName, GroupNameError, IdError, OpId, OpIdError, RegId,
 };
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, RejectReason};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, RejectReason};
 use ostrel_registry::breaking_changes::{
     ContractDescriptors, IncompatibleContract, ReadContractError, check_responder_compatibility,
 };

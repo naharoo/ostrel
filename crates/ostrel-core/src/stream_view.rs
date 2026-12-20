@@ -2,8 +2,8 @@
 
 use ostrel_backend::types::{StreamDirection, StreamRef, StreamState};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 /// One channel of a streaming call, as the Backend holds it now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

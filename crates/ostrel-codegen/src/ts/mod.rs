@@ -473,9 +473,18 @@ fn key_field(key: &KeyField, terms: &[String], request: &str, source: &mut Sourc
 fn empty_terms(key: &KeyField) -> Option<Vec<String>> {
     let mut terms: Vec<String> = Vec::new();
     let mut holder = "request".to_owned();
-    for message in key.messages() {
-        holder = format!("{holder}.{}", names::field_name(message));
-        terms.push(format!("{holder} === undefined"));
+    for (message, place) in key.messages().iter().zip(key.places()) {
+        if let Some(oneof) = place.oneof() {
+            let group = format!("{holder}.{}", names::field_name(oneof));
+            terms.push(format!(
+                "{group}.case !== \"{}\"",
+                names::oneof_case(message)
+            ));
+            holder = format!("{group}.value");
+        } else {
+            holder = format!("{holder}.{}", names::field_name(message));
+            terms.push(format!("{holder} === undefined"));
+        }
     }
     if let Some(term) = empty_leaf(&holder, key.leaf()) {
         terms.extend(term);
@@ -484,6 +493,9 @@ fn empty_terms(key: &KeyField) -> Option<Vec<String>> {
 }
 
 fn empty_leaf(holder: &str, leaf: &KeyFieldLeaf) -> Option<Vec<String>> {
+    if let Some(oneof) = leaf.oneof() {
+        return Some(empty_oneof_member(holder, oneof, leaf));
+    }
     let field = format!("{holder}.{}", names::field_name(leaf.name()));
     let value = match leaf.kind() {
         ScalarKind::Text => format!("{field} === \"\""),
@@ -499,6 +511,22 @@ fn empty_leaf(holder: &str, leaf: &KeyFieldLeaf) -> Option<Vec<String>> {
     } else {
         vec![value]
     })
+}
+
+/// A member of a `oneof` is absent unless the `oneof`'s case is the member, and then its value is read
+/// as a field of its kind.
+fn empty_oneof_member(holder: &str, oneof: &str, leaf: &KeyFieldLeaf) -> Vec<String> {
+    let group = format!("{holder}.{}", names::field_name(oneof));
+    let mut terms = vec![format!(
+        "{group}.case !== \"{}\"",
+        names::oneof_case(leaf.name())
+    )];
+    match leaf.kind() {
+        ScalarKind::Text => terms.push(format!("{group}.value === \"\"")),
+        ScalarKind::Bytes => terms.push(format!("{group}.value.length === 0")),
+        ScalarKind::Integer => {}
+    }
+    terms
 }
 
 fn client(service: &Service, messages: &Messages, source: &mut Source) {

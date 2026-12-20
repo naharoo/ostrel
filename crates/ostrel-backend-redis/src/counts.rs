@@ -1,6 +1,6 @@
 use ostrel_backend::Result;
 use ostrel_backend::types::{ClusterCounts, QueueGroup};
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 use redis::Value;
 
 use crate::reply::Fields;

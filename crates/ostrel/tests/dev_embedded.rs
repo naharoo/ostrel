@@ -11,7 +11,7 @@ use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
 use ostrel::node::serving::BindFailed;
 use ostrel::node::{StartStep, StartupAbort};
 use ostrel_backend::{Backend as _, ManualClock};
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;

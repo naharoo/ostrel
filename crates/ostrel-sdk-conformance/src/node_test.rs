@@ -5,7 +5,7 @@ use bytes::Bytes;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
-use super::{Counters, GoAway, GrpcStatus, Incoming, Node};
+use super::{ClientEnd, Counters, EndSought, GoAway, GrpcStatus, Incoming, Node};
 use crate::raw_client::RawClient;
 use crate::rpc::Rpc;
 use crate::scenario::ConnectionMode;
@@ -99,8 +99,8 @@ async fn the_messages_of_a_client_are_read_in_order_and_its_half_close_after_the
         Incoming::Message(Bytes::from_static(b"two"))
     );
     assert_eq!(
-        within("the end", exchange.next()).await,
-        Incoming::HalfClose
+        within("the end", exchange.until_ended(EndSought::HalfClose)).await,
+        ClientEnd::HalfClose
     );
 }
 
@@ -207,13 +207,18 @@ async fn a_reset_by_the_client_is_read_with_its_code() {
     stream.reset(h2::Reason::CANCEL);
 
     assert_eq!(
-        within("the reset", exchange.next()).await,
-        Incoming::Reset(Some(h2::Reason::CANCEL))
+        within("the reset", exchange.until_ended(EndSought::Reset)).await,
+        ClientEnd::Reset {
+            reason: Some(h2::Reason::CANCEL),
+            after_half_close: false
+        }
     );
 }
 
+/// The two frames in separate reads, which is the order the node cannot control: the half-close is waited
+/// for before the reset is sent, so the reader has seen it and the race is held open rather than timed.
 #[tokio::test]
-async fn a_reset_that_follows_the_half_close_of_the_client_is_read_after_it() {
+async fn a_reset_that_follows_a_half_close_is_one_end_that_says_the_half_close_came_first() {
     let (node, mut client) = node_and_client().await;
     let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
     stream.send_message(b"hello", true).unwrap();
@@ -224,15 +229,42 @@ async fn a_reset_that_follows_the_half_close_of_the_client_is_read_after_it() {
         Incoming::Message(Bytes::from_static(b"hello"))
     );
     assert_eq!(
-        within("the half-close", exchange.next()).await,
-        Incoming::HalfClose
+        within("the half-close", exchange.until_ended(EndSought::HalfClose)).await,
+        ClientEnd::HalfClose
     );
 
     stream.reset(h2::Reason::CANCEL);
 
     assert_eq!(
-        within("the reset", exchange.next()).await,
-        Incoming::Reset(Some(h2::Reason::CANCEL))
+        within("the reset", exchange.until_ended(EndSought::Reset)).await,
+        ClientEnd::Reset {
+            reason: Some(h2::Reason::CANCEL),
+            after_half_close: true
+        }
+    );
+}
+
+/// A reset is the last thing a stream can carry, so a wait for a half-close that will never come ends on it
+/// rather than running out the harness's bound.
+#[tokio::test]
+async fn a_wait_for_a_half_close_on_a_stream_the_client_reset_without_one_ends_on_the_reset() {
+    let (node, mut client) = node_and_client().await;
+    let mut stream = client.open(Rpc::Invoke, &[]).await.unwrap();
+    stream.send_message(b"hello", false).unwrap();
+    let exchange = within("the invoke", node.accept(Rpc::Invoke)).await;
+    assert_eq!(
+        within("the message", exchange.next()).await,
+        Incoming::Message(Bytes::from_static(b"hello"))
+    );
+
+    stream.reset(h2::Reason::CANCEL);
+
+    assert_eq!(
+        within("the end", exchange.until_ended(EndSought::HalfClose)).await,
+        ClientEnd::Reset {
+            reason: Some(h2::Reason::CANCEL),
+            after_half_close: false
+        }
     );
 }
 
@@ -472,8 +504,10 @@ async fn a_half_close_that_arrived_before_the_node_finished_the_stream_is_teardo
         within("the message", exchange.next()).await,
         Incoming::Message(Bytes::from_static(b"hello"))
     );
-    within("the half-close to arrive", exchange.until_unread(1)).await;
-    assert_eq!(exchange.unread(), vec![Incoming::HalfClose]);
+    assert_eq!(
+        within("the half-close", exchange.until_ended(EndSought::HalfClose)).await,
+        ClientEnd::HalfClose
+    );
 
     exchange.last_frame_sent();
 
@@ -548,8 +582,11 @@ async fn finishing_an_exchange_the_client_already_reset_is_not_an_error() {
     stream.reset(h2::Reason::CANCEL);
     within("the message", exchange.next()).await;
     assert_eq!(
-        within("the reset", exchange.next()).await,
-        Incoming::Reset(Some(h2::Reason::CANCEL))
+        within("the reset", exchange.until_ended(EndSought::Reset)).await,
+        ClientEnd::Reset {
+            reason: Some(h2::Reason::CANCEL),
+            after_half_close: false
+        }
     );
 
     exchange.finish(&GrpcStatus::new(0, "")).unwrap();
@@ -662,27 +699,5 @@ fn the_counters_are_what_a_scenario_matches_a_bound_against() {
     assert_eq!(
         counters.as_json(),
         serde_json::json!({"connections": 3, "refused": 2, "live": 1, "exchanges": 5})
-    );
-}
-
-#[tokio::test]
-async fn a_node_that_refuses_once_drops_the_next_connection_and_takes_the_one_after() {
-    let node = Node::start().await.unwrap();
-    node.connections(ConnectionMode::RefuseOnce);
-
-    let first = RawClient::connect(&node.grpc_address()).await.unwrap();
-    within("the refusal", node.until(|counters| counters.refused == 1)).await;
-    assert!(within("the connection", first.closed()).await.is_err());
-    let _second = RawClient::connect(&node.grpc_address()).await.unwrap();
-
-    within(
-        "the connection",
-        node.until(|counters| counters.connections == 1),
-    )
-    .await;
-    assert_eq!(
-        node.counters().refused,
-        1,
-        "only the first connection was refused"
     );
 }

@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use ostrel_backend::types::{Channel, EventStream};
-use ostrel_proto::identifiers::{GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
 
 use super::queue_wakes::{Enrollment, QueueWakes};
 use crate::subscriptions::Subscriptions;

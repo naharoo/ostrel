@@ -8,9 +8,9 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::raw_client::{RawStream, call_header};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::StreamOptions;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::StreamOptions;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Credits, Invocation, InvokeClientFrame, InvokeServerFrame, Item, SessionCredits,
     invoke_client_frame, invoke_server_frame, session_client_frame, session_server_frame,
 };
@@ -27,7 +27,7 @@ use crate::support::{
 
 /// The window of the op of these scenarios: four items and twenty bytes, which four items of five bytes use up
 /// and three of them leave five bytes of.
-fn window_of_four_items_and_twenty_bytes(options: &mut ostrel_proto::ostrel::OpOptions) {
+fn window_of_four_items_and_twenty_bytes(options: &mut ostrel_gateway_proto::ostrel::OpOptions) {
     options.stream = Some(StreamOptions {
         window_items: Some(4),
         window_bytes: Some(20),

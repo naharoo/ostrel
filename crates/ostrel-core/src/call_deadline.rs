@@ -4,7 +4,7 @@ use ostrel_backend::types::{
     ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 /// What the call deadline did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -296,7 +296,7 @@ pub(super) fn state_class(state: &str) -> &'static str {
 
 /// The tone of the badge of an outcome code; a code this UI does not know is neutral, never the colour of a known one.
 pub(super) fn outcome_tone(code: &str) -> &'static str {
-    use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+    use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
     let Some(known) = OutcomeCode::from_str_name(code) else {
         return "oc-unknown";
     };

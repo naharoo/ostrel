@@ -4,9 +4,10 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::{self, idempotency::Source};
+use ostrel_values::Ts;
 
 use super::retrying::of_unclaimed;
 use super::samples::{
@@ -753,7 +754,7 @@ async fn stopped_call<F: BackendFactory>(
     Ok((fixture, call, attempt))
 }
 
-type AttemptRefOf = ostrel_proto::identifiers::AttemptRef;
+type AttemptRefOf = ostrel_gateway_proto::identifiers::AttemptRef;
 
 #[derive(Debug, Clone, Copy)]
 enum Stop {

@@ -21,7 +21,7 @@ use ostrel_e2e::keycloak::{
 };
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::RawClient;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Executed as WireExecuted, OutcomeCode as WireCode, RejectReason as WireReason,
     session_server_frame,
 };

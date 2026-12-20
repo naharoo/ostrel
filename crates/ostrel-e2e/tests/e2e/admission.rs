@@ -12,7 +12,7 @@ use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions, Limits};
 use ostrel_e2e::node_config::{CLIENT_ID, Extra};
 use ostrel_e2e::raw_client::{RawClient, call_header};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallHeader, Executed as WireExecuted, InvokeClientFrame, InvokeServerFrame, Outcome,
     OutcomeCode as WireCode, RejectReason as WireReason, invoke_client_frame, invoke_server_frame,
 };

@@ -5,9 +5,10 @@ use ostrel_backend::types::{
     AttemptRecord, AttemptResult, CallState, CancelMark, CancelResult, CollectRule, Completion,
     Made, Next,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, NodeId, RegId};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, RegId};
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_values::NodeId;
 
 use super::*;
 use crate::state::stored::Seen;

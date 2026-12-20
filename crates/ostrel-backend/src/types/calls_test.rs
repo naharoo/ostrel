@@ -1,9 +1,10 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{NodeId, RegId};
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{AppError, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::RegId;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::{AppError, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_values::NodeId;
 
 use super::*;
 

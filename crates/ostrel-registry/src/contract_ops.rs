@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use ostrel_proto::identifiers::{ContractPackage, OpId};
-use ostrel_proto::ostrel::OpOptions;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
+use ostrel_gateway_proto::ostrel::OpOptions;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::prost::DecodeError;
 use prost_reflect::{DescriptorPool, MessageDescriptor, MethodDescriptor, ServiceDescriptor};
 

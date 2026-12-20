@@ -18,9 +18,9 @@ use ostrel_core::caller_stream::CallerStream;
 use ostrel_core::cancellation::CallRole;
 use ostrel_core::waits::Waits;
 use ostrel_core::wire_time::timestamp;
-use ostrel_proto::detail_code::ACCEPT_UNSUPPORTED;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
+use ostrel_gateway_proto::detail_code::ACCEPT_UNSUPPORTED;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, RejectReason};
 use serde_json::json;
 use tracing::{Instrument as _, Span};
 

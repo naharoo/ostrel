@@ -11,8 +11,10 @@ use ostrel_core::call_revision::CallTelling;
 use ostrel_core::call_use_cases::CallUseCases;
 use ostrel_core::caller_stream::{CallerStream, StreamSink};
 use ostrel_core::stream_reader::Credits;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode, Progress};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    BranchResult, Executed, Outcome, OutcomeCode, Progress,
+};
 use serde_json::json;
 
 use crate::call_document::{

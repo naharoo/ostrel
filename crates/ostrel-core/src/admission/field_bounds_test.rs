@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use ostrel_auth::cel::{AttributeValue, Attributes};
-use ostrel_proto::frame_bounds::{MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_USER_TOKEN_BYTES};
-use ostrel_proto::ostrel::gateway::v1::{RejectReason, TraceContext};
+use ostrel_gateway_proto::ostrel::gateway::v1::{RejectReason, TraceContext};
+use ostrel_values::frame_bounds::{MAX_IDENTITY_BYTES, MAX_TENANT_BYTES, MAX_USER_TOKEN_BYTES};
 
 use super::*;
 use crate::admission::rejection::Rejection;
@@ -181,13 +181,13 @@ mod worst_case_frame {
     use std::collections::HashMap;
 
     use ostrel_config::{MetadataConfig, least_message_bytes};
-    use ostrel_proto::frame_bounds::{
-        MAX_IDEMPOTENCY_KEY_BYTES, MAX_TENANT_BYTES, MAX_TRACE_CONTEXT_BYTES, MAX_USER_TOKEN_BYTES,
-    };
-    use ostrel_proto::identifiers::MAX_OP_NAMES_BYTES;
-    use ostrel_proto::ostrel::gateway::v1::{
+    use ostrel_gateway_proto::identifiers::MAX_OP_NAMES_BYTES;
+    use ostrel_gateway_proto::ostrel::gateway::v1::{
         AttemptRef, CallHeader, ExchangePattern, Identity, InvokeClientFrame, SessionServerFrame,
         StreamLimits, invoke_client_frame, session_server_frame,
+    };
+    use ostrel_values::frame_bounds::{
+        MAX_IDEMPOTENCY_KEY_BYTES, MAX_TENANT_BYTES, MAX_TRACE_CONTEXT_BYTES, MAX_USER_TOKEN_BYTES,
     };
     use prost_types::{Duration, Timestamp};
 
@@ -266,7 +266,7 @@ mod worst_case_frame {
     fn an_invocation_with_every_bounded_field_at_its_bound_and_a_payload_at_the_cap_fits_the_floor()
     {
         let (op, request_type, response_type, declared_errors) = names_at_their_bound();
-        let invocation = ostrel_proto::ostrel::gateway::v1::Invocation {
+        let invocation = ostrel_gateway_proto::ostrel::gateway::v1::Invocation {
             r#ref: Some(AttemptRef {
                 call_id: format!("c_{}", "0".repeat(36)),
                 branch: String::new(),

@@ -9,7 +9,8 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::Cursor;
 use ostrel_core::membership_listing::{RegFilter, Registration, RegistrationInfo};
-use ostrel_proto::identifiers::{GroupName, NodeId, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
+use ostrel_values::NodeId;
 use serde::Serialize;
 
 use super::AdminApiState;

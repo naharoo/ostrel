@@ -1,7 +1,7 @@
 use std::time::SystemTime;
 
 use ostrel_config::CelExpression;
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 use prost_reflect::{DynamicMessage, MessageDescriptor};
 
 use super::attach::is_anonymous;

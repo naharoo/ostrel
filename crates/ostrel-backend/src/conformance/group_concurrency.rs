@@ -5,9 +5,10 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
+use ostrel_values::{NodeId, Ts};
 
 use super::dedup::concurrently;
 use super::events::next_event;
