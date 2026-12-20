@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# The gate of the Python SDK: formatting, lint, types, tests with coverage and licences, in a virtual
+# The gate of the Python SDK: formatting, lint, types, tests with coverage, the generated wire modules and licences, in a virtual
 # environment of its own. Usage: ./ready.sh (from sdks/python)
 set -eu
 
@@ -10,5 +10,8 @@ python3 -m venv .venv
 .venv/bin/ruff check
 .venv/bin/mypy
 .venv/bin/pytest --cov --cov-report=term-missing --cov-report=xml
+.venv/bin/python scripts/check-coverage.py
+scripts/generate-wire.sh --check
 scripts/check-licenses-test.sh
 PATH="$PWD/.venv/bin:$PATH" scripts/check-licenses.sh
+scripts/check-wheel.sh

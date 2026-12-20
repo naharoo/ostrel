@@ -11,8 +11,8 @@ project=${1:-.}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 
-permissive="MIT;MIT License;Apache-2.0;Apache Software License;BSD-2-Clause;BSD-3-Clause;BSD License;ISC;ISC License (ISCL);Zlib;CC0-1.0;Unicode-3.0;Unicode-DFS-2016"
-test_only="Mozilla Public License 2.0 (MPL 2.0);MPL-2.0;PSF-2.0;Python Software Foundation License"
+permissive="MIT;MIT License;MIT-0;Apache-2.0;Apache-2.0 OR BSD-3-Clause;Apache Software License;BSD-2-Clause;BSD-3-Clause;BSD License;ISC;ISC License (ISCL);Zlib;PSF-2.0;CC0-1.0;Unicode-3.0;Unicode-DFS-2016"
+test_only="Mozilla Public License 2.0 (MPL 2.0);MPL-2.0;Python Software Foundation License"
 
 python3 -m venv "$work/tool"
 "$work/tool/bin/python" -m pip install --quiet --disable-pip-version-check pip-licenses==5.5.5

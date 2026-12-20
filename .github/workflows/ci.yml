@@ -251,6 +251,30 @@ jobs:
           path: sdks/python/coverage.xml
           if-no-files-found: ignore
 
+  # The example tests of the Python test kit against the node image built from this commit.
+  example-tests-python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Make the virtual environment
+        run: cd sdks/python && python3 -m venv .venv && .venv/bin/python -m pip install --quiet -e '.[dev]'
+      - run: just example-tests-python
+
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 60
