@@ -699,3 +699,26 @@ async def test_an_opening_the_node_does_not_answer_is_one_wait_of_the_opening_bo
 
         assert wired.clock.ended(waits.SESSION_OPEN) == 1
         await running.abandon()
+
+
+@async_test
+async def test_an_opening_nobody_answers_doubles_the_bound_of_the_next() -> None:
+    async with ScriptedPeer.listen() as peer:
+        wired = Wired(peer)
+        running = run(wired, responder(wired))
+        await accepted(wired)
+        await wired.clock.until_asleep(waits.SESSION_OPEN)
+        start = wired.gateway.bounds.session_open_start
+        wired.clock.advance(start)
+        await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
+        wired.clock.advance(0.1)
+        await accepted(wired)
+        await wired.clock.until_asleep(waits.SESSION_OPEN)
+
+        wired.clock.advance(start)
+
+        assert wired.clock.asleep(waits.SESSION_OPEN) == 1
+        wired.clock.advance(start)
+        await wired.clock.until_asleep(waits.RECONNECT_BACKOFF)
+        assert wired.clock.ended(waits.SESSION_OPEN) == 2
+        await running.abandon()

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from conformance_driver.clock import ManualClock
+from conformance_driver.clock import WALL_START, ManualClock
 from ostrel import waits
 from ostrel.timing import Moment
 from support.aio import async_test, bounded
@@ -44,3 +44,12 @@ async def test_a_moment_a_millisecond_ahead_is_not_due() -> None:
 
     assert due > clock.now()
     assert clock.now() == Moment(0) + 0.3
+
+
+@async_test
+async def test_the_wall_clock_moves_with_the_milliseconds_advanced() -> None:
+    clock = ManualClock()
+
+    await clock.advance(2500)
+
+    assert clock.wall() == WALL_START + 2.5

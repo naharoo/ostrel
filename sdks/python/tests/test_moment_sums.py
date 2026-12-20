@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import math
 
 import pytest
 
 from ostrel import waits
 from ostrel.responder.attempts import resend_backoff
-from ostrel.timing import Elapsed, Moment, Time
+from ostrel.timing import HORIZON, Elapsed, Moment, Time
 from support.aio import async_test, bounded
 from support.manual_time import ManualTime
 
@@ -45,3 +46,29 @@ async def test_a_result_backed_off_from_a_tenth_is_due_when_the_clock_has_counte
     clock.advance(0.05)
 
     await bounded("the retry", sleeping)
+
+
+def test_a_span_is_rounded_to_the_nearest_nanosecond_not_cut() -> None:
+    assert Moment(0) + 1.001 == Moment(1_001_000_000)
+
+
+def test_a_negative_span_adds_nothing() -> None:
+    assert Moment(5) + -1.0 == Moment(5)
+
+
+def test_a_span_without_end_is_the_horizon() -> None:
+    assert Moment(0) + math.inf == Moment(HORIZON)
+
+
+def test_a_moment_never_passes_the_horizon() -> None:
+    assert Moment(1) + 1e30 == Moment(HORIZON)
+    assert Moment(HORIZON) + 1.0 == Moment(HORIZON)
+
+
+def test_the_runtime_source_counts_from_its_own_start() -> None:
+    assert Time.runtime().now() - Moment(0) < 1.0
+
+
+def test_the_seconds_between_two_moments_are_signed() -> None:
+    later = Moment(0) + 2.5
+    assert (later - Moment(0), Moment(0) - later) == (2.5, -2.5)

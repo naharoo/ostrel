@@ -424,3 +424,16 @@ async def test_giving_up_before_any_connection_was_made_is_no_error() -> None:
         pool = pool_of(peer, Dials(peer))
         await pool.abandon(0)
         await pool.aclose()
+
+
+@async_test
+async def test_a_connection_retired_takes_no_new_call() -> None:
+    async with ScriptedPeer.listen() as peer:
+        pool = pool_of(peer, Dials(peer))
+        first, _generation = await bounded("the first", pool.connection())
+        before = first.is_usable
+
+        first.retire()
+
+        assert (before, first.is_usable) == (True, False)
+        await pool.aclose()
