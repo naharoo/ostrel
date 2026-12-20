@@ -1,9 +1,10 @@
 #!/usr/bin/env sh
-# Tests scripts/release/check-published.sh with stand-ins for every tool that would reach a registry: `cargo`,
-# `npm`, `node`, `python3`, `sleep` and the Gradle wrapper are programs of this test that answer what the case
-# scripted, each modelling the failure the real tool gives for a version a registry does not serve. What a case
-# proves is that a registry which does not serve the version fails the script, loudly and naming the step, and
-# that a registry which serves it on a later try passes. No case reaches a network.
+# Tests scripts/release/check-published.sh, and the consumer build it shares with install-maven.sh, with
+# stand-ins for every tool that would reach a registry: `cargo`, `npm`, `node`, `python3`, `sleep` and the Gradle
+# wrapper are programs of this test that answer what the case scripted, each modelling the failure the real tool
+# gives for a version a registry does not serve. What a case proves is that a registry which does not serve the
+# version fails the script, loudly and naming the step, that a registry which serves it on a later try passes,
+# and what the consumer build the Gradle wrapper is handed actually says. No case reaches a network.
 # Usage: scripts/release/check-published-test.sh
 set -eu
 
@@ -115,13 +116,30 @@ INNER
 fi
 STANDIN
 
+# The Gradle stand-in reads the consumer build it is handed — which is the thing under test — and answers with
+# the runtime classpath the case scripted, one jar a line in $RESOLVES.
 cat > "$work/bin/gradlew" <<'STANDIN'
 #!/usr/bin/env sh
 printf 'gradlew %s\n' "$*" >> "$LOG"
+project=
+while [ $# -gt 0 ]; do
+    if [ "$1" = "--project-dir" ]; then
+        project=$2
+    fi
+    shift
+done
+if [ -n "$project" ] && [ -f "$project/build.gradle.kts" ]; then
+    cat "$project/build.gradle.kts" >> "$BUILDS"
+fi
 if ! countdown gradle-resolved; then
     echo "Could not find io.github.naharoo:ostrel-testkit:0.1.0." >&2
     exit 1
 fi
+while read -r jar; do
+    if [ -n "$jar" ]; then
+        echo "maven-consumer: resolved $jar"
+    fi
+done < "$RESOLVES"
 STANDIN
 
 cat > "$work/bin/sleep" <<'STANDIN'
@@ -141,6 +159,18 @@ fixture() {
     printf '[workspace.package]\nversion = "0.1.0"\n' > "$root/Cargo.toml"
     cp "$here/../workspace-version.sh" "$root/scripts/workspace-version.sh"
     : > "$root/log"
+    : > "$root/builds"
+    printf 'ostrel-sdk-0.1.0.jar\nostrel-testkit-0.1.0.jar\n' > "$root/resolves"
+}
+
+# The runtime classpath the Gradle stand-in answers with, one jar a line: resolves <case> <jar>...
+resolves() {
+    name=$1
+    shift
+    : > "$work/$name/resolves"
+    for jar; do
+        echo "$jar" >> "$work/$name/resolves"
+    done
 }
 
 # The number of times a tool fails before it answers: fails <case> <tool> <count>.
@@ -157,10 +187,41 @@ run() {
     output=$(
         cd "$root"
         PATH="$work/bin:$PATH" LOG="$root/log" FAILS="$root/fails" \
+            BUILDS="$root/builds" RESOLVES="$root/resolves" \
             OSTREL_GRADLEW="$work/bin/gradlew" \
             OSTREL_PUBLISHED_TRIES="$tries" OSTREL_PUBLISHED_WAIT=0 \
             sh "$here/check-published.sh" 2>&1
     ) || status=$?
+}
+
+# Runs install-maven.sh, the other user of the shared consumer build, over a staged repository of the fixture $1.
+run_install_maven() {
+    name=$1
+    root="$work/$name"
+    mkdir -p "$root/staging"
+    status=0
+    output=$(
+        cd "$root"
+        PATH="$work/bin:$PATH" LOG="$root/log" FAILS="$root/fails" \
+            BUILDS="$root/builds" RESOLVES="$root/resolves" \
+            OSTREL_GRADLEW="$work/bin/gradlew" \
+            sh "$here/install-maven.sh" staging 2>&1
+    ) || status=$?
+}
+
+# What the Gradle wrapper was handed as the consumer's build.
+check_build_says() {
+    cases=$((cases + 1))
+    build=$(cat "$work/$1/builds")
+    case "$build" in
+        *"$2"*) ;;
+        *)
+            fail "$1: the consumer build does not say
+$2
+it was
+$build"
+            ;;
+    esac
 }
 
 check_status() {
@@ -264,6 +325,69 @@ run maven_absent 1
 check_status maven_absent 1
 check_says maven_absent "check-published: gave up after 1 tries: maven_artefacts"
 check_does_not_say maven_absent "check-published: maven_artefacts at 0.1.0 installs and loads"
+
+# --- the consumer build both scripts share: what it asserts, and what it can resolve
+#
+# The Java SDK declares protobuf-java, three gRPC modules, three Netty modules and opentelemetry-api, so a
+# runtime classpath of the test kit holds far more than the two Ostrel jars. A check that it holds nothing else
+# fails the moment the Java SDK lands — after Maven Central, crates.io, npm and PyPI are all public, where
+# nothing can be withdrawn.
+fixture maven_with_its_dependencies
+resolves maven_with_its_dependencies \
+    grpc-api-1.68.1.jar grpc-netty-shaded-1.68.1.jar grpc-protobuf-1.68.1.jar grpc-stub-1.68.1.jar \
+    netty-common-4.1.115.Final.jar opentelemetry-api-1.45.0.jar ostrel-sdk-0.1.0.jar ostrel-testkit-0.1.0.jar \
+    protobuf-java-4.28.3.jar
+run maven_with_its_dependencies 1
+check_status maven_with_its_dependencies 0
+check_says maven_with_its_dependencies "check-published: maven_artefacts at 0.1.0 installs and loads"
+
+# An Ostrel jar that is not on the classpath fails, and says which one.
+fixture maven_without_the_sdk_jar
+resolves maven_without_the_sdk_jar ostrel-testkit-0.1.0.jar protobuf-java-4.28.3.jar
+run maven_without_the_sdk_jar 1
+check_status maven_without_the_sdk_jar 1
+check_says maven_without_the_sdk_jar "does not hold ostrel-sdk-0.1.0.jar"
+check_does_not_say maven_without_the_sdk_jar "check-published: maven_artefacts at 0.1.0 installs and loads"
+
+fixture maven_without_the_testkit_jar
+resolves maven_without_the_testkit_jar ostrel-sdk-0.1.0.jar
+run maven_without_the_testkit_jar 1
+check_status maven_without_the_testkit_jar 1
+check_says maven_without_the_testkit_jar "does not hold ostrel-testkit-0.1.0.jar"
+
+# A Gradle that resolves nothing and exits 0 does not pass: the check reads what was resolved, and an empty
+# classpath is not two jars.
+fixture maven_resolves_nothing
+resolves maven_resolves_nothing
+run maven_resolves_nothing 1
+check_status maven_resolves_nothing 1
+check_says maven_resolves_nothing "does not hold ostrel-sdk-0.1.0.jar ostrel-testkit-0.1.0.jar"
+
+# The consumer of the published artefacts resolves them, and their dependencies, from Maven Central.
+fixture maven_consumer_of_central
+run maven_consumer_of_central 1
+check_status maven_consumer_of_central 0
+check_build_says maven_consumer_of_central "mavenCentral()"
+check_build_says maven_consumer_of_central 'implementation("io.github.naharoo:ostrel-testkit:0.1.0")'
+
+# install-maven.sh resolves the same consumer from the files that would be sent: the Ostrel artefacts come from
+# the staged repository and nowhere else, and everything they depend on from Maven Central — which a consumer
+# declaring the staged repository alone cannot resolve at all.
+fixture maven_consumer_of_the_staged_files
+resolves maven_consumer_of_the_staged_files \
+    ostrel-sdk-0.1.0.jar ostrel-testkit-0.1.0.jar protobuf-java-4.28.3.jar
+run_install_maven maven_consumer_of_the_staged_files
+check_status maven_consumer_of_the_staged_files 0
+check_build_says maven_consumer_of_the_staged_files "mavenCentral()"
+check_build_says maven_consumer_of_the_staged_files 'includeGroup("io.github.naharoo")'
+check_build_says maven_consumer_of_the_staged_files "file://$work/maven_consumer_of_the_staged_files/staging"
+
+# And it makes the same assertion: an Ostrel jar missing from the staged files fails before anything is sent.
+fixture maven_staged_without_the_sdk_jar
+resolves maven_staged_without_the_sdk_jar ostrel-testkit-0.1.0.jar
+run_install_maven maven_staged_without_the_sdk_jar
+check_status maven_staged_without_the_sdk_jar 1
+check_says maven_staged_without_the_sdk_jar "does not hold ostrel-sdk-0.1.0.jar"
 
 if [ "$failures" != 0 ]; then
     echo "check-published-test: $failures of $cases checks failed" >&2
