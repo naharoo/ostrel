@@ -1,10 +1,10 @@
-"""The blocking sdk, used only through `ostrel.sync` and `ostrel`, against a fake node that runs on a
-loop of its own: the thread of the test blocks in the sdk while the node answers."""
+"""The blocking sdk, used only through `ostrel.sync` and `ostrel`, against a fake node that runs on
+a loop of its own: the thread of the test blocks in the sdk while the node answers."""
 
 from __future__ import annotations
 
-import _thread
 import asyncio
+import signal
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -13,9 +13,10 @@ import pytest
 import ostrel
 from ostrel import sync
 from ostrel.gateway.v1 import gateway_pb2 as pb
+from ostrel.streaming import DROPPED_SENDER
 from support import gateway as g
 from support import session_frames as s
-from support.ops import OutOfStockError, broadcast_op, item_bytes, op_of
+from support.ops import OP, OutOfStockError, broadcast_op, item_bytes, op_of
 from support.serving import serving
 from support.session_node import SessionNode
 from support.streams import (
@@ -23,6 +24,7 @@ from support.streams import (
     declared,
     granting,
     item,
+    sent_cancel,
     sent_half_close,
     sent_item,
     upload_op,
@@ -37,11 +39,22 @@ if TYPE_CHECKING:
 REQUEST = pb.Item(payload=b"order")
 
 
+class BoomError(Exception):
+    pass
+
+
 async def one_answer(node: GatewayNode, *frames: pb.InvokeServerFrame) -> Invocation:
     invocation = await node.invoke()
     invocation.accept()
     for frame in frames:
         invocation.send(frame)
+    return invocation
+
+
+async def opened_with_credit(node: GatewayNode) -> Invocation:
+    invocation = await node.invoke()
+    invocation.respond()
+    invocation.send(granting(2, 100))
     return invocation
 
 
@@ -95,20 +108,30 @@ def test_a_started_call_is_a_handle_whose_result_blocks_and_whose_call_id_is_an_
         scene.result(SCENARIO_GRACE)
 
 
-async def answer_rpcs(gateway: GatewayNode, count: int) -> list[bytes]:
+async def answer_rpcs(gateway: GatewayNode, *replies: Any) -> list[bytes]:  # noqa: ANN401
     heard = []
-    for _ in range(count):
+    for reply in replies:
         stream = await gateway.node.request()
         heard.append(await stream.message())
         stream.respond()
-        stream.send(pb.CallStatus(call_id=g.CALL, op=g.OP, state=pb.COMPLETED).SerializeToString())
+        stream.send(reply.SerializeToString())
         stream.finish(0)
     return heard
 
 
+def standing() -> pb.CallStatus:
+    return pb.CallStatus(call_id=g.CALL, op=OP, state=pb.COMPLETED)
+
+
+def cancelled() -> pb.CancelResponse:
+    return pb.CancelResponse(status=standing())
+
+
 def test_cancelling_and_asking_for_the_status_of_a_call_are_blocking_rpcs() -> None:
     with ThreadedNode() as node:
-        scene = node.play(lambda gateway: answer_rpcs(gateway, 3))
+        scene = node.play(
+            lambda gateway: answer_rpcs(gateway, cancelled(), cancelled(), standing())
+        )
         with client_of(node) as client:
             assert client.cancel(g.CALL, "no").state is ostrel.CallState.COMPLETED
             assert client.cancel_by_key(op_of(), "key").state is ostrel.CallState.COMPLETED
@@ -122,7 +145,7 @@ def test_cancelling_and_asking_for_the_status_of_a_call_are_blocking_rpcs() -> N
 def test_a_handle_cancels_its_call_with_a_blocking_rpc() -> None:
     async def scenario(gateway: GatewayNode) -> bytes:
         await one_answer(gateway)
-        return (await answer_rpcs(gateway, 1))[0]
+        return (await answer_rpcs(gateway, cancelled()))[0]
 
     with ThreadedNode() as node:
         scene = node.play(scenario)
@@ -182,6 +205,7 @@ def test_a_running_broadcast_joined_by_attach_is_a_bridged_branch_iterator() -> 
         scene = node.play(scenario)
         with client_of(node) as client:
             joined = client.attach_branches(broadcast_op(), g.CALL)
+            assert not isinstance(joined, ostrel.Collected)
             assert [result.group for result in joined] == ["eu"]
         scene.result(SCENARIO_GRACE)
 
@@ -189,14 +213,11 @@ def test_a_running_broadcast_joined_by_attach_is_a_bridged_branch_iterator() -> 
 def test_a_server_stream_is_iterated_and_a_stream_request_and_a_channel_are_blocks() -> None:
     async def scenario(gateway: GatewayNode) -> None:
         await one_answer(gateway, item(b"a", 1), item(b"b", 2), g.final())
-        uploading = await one_answer(gateway)
-        uploading.send(granting(2, 100))
+        uploading = await opened_with_credit(gateway)
         assert await written(uploading) == sent_item(1, b"up")
         assert await written(uploading) == sent_half_close(2)
         uploading.send(final_item(4))
-        chatting = await gateway.invoke()
-        chatting.respond()
-        chatting.send(granting(2, 100))
+        chatting = await opened_with_credit(gateway)
         chatting.send(item(b"hello", 1))
         assert await written(chatting) == sent_item(1, b"hi")
         chatting.send(g.final())
@@ -254,7 +275,7 @@ def test_what_a_bridge_does_not_offer_is_refused() -> None:
         with client_of(node) as client:
             handle = client.start(op_of(), REQUEST)
             with pytest.raises(AttributeError):
-                _ = handle._target  # noqa: SLF001
+                _ = handle._missing
             with pytest.raises(AttributeError):
                 _ = handle.nothing_of_the_kind
             with pytest.raises(TypeError, match="is not iterable"):
@@ -265,19 +286,22 @@ def test_what_a_bridge_does_not_offer_is_refused() -> None:
         scene.result(SCENARIO_GRACE)
 
 
+def send_then_fail(client: sync.Ostrel) -> None:
+    with client.stream_request(upload_op()) as upload:
+        upload.send(pb.Item(payload=b"up"))
+        raise BoomError
+
+
 def test_a_block_that_raises_leaves_the_stream_to_the_error() -> None:
     async def scenario(gateway: GatewayNode) -> None:
-        uploading = await one_answer(gateway)
-        uploading.send(granting(2, 100))
-        await uploading.stream.reset_by_client()
-
-    class Boom(Exception):  # noqa: N818
-        pass
+        opened = await opened_with_credit(gateway)
+        assert await written(opened) == sent_item(1, b"up")
+        assert await written(opened) == sent_cancel(DROPPED_SENDER)
 
     with ThreadedNode() as node:
         scene = node.play(scenario)
-        with client_of(node) as client, pytest.raises(Boom), client.stream_request(upload_op()):
-            raise Boom
+        with client_of(node) as client, pytest.raises(BoomError):
+            send_then_fail(client)
         scene.result(SCENARIO_GRACE)
 
 
@@ -303,8 +327,10 @@ def test_a_blocking_method_called_from_a_running_loop_fails_before_it_waits() ->
                 sync.Ostrel.connect(node.config())
 
         asyncio.run(inside())
+        assert len(sync_threads()) == 1
         assert client.call(op_of(), REQUEST) == pb.Item(seq=3)
         client.close()
+        assert sync_threads() == []
         scene.result(SCENARIO_GRACE)
 
 
@@ -332,7 +358,7 @@ def test_a_call_that_is_waited_on_when_the_client_closes_raises_closed() -> None
     def calling(client: sync.Ostrel) -> None:
         try:
             client.call(op_of(), REQUEST)
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             heard.append(error)
 
     with ThreadedNode() as node:
@@ -351,14 +377,13 @@ def test_a_call_that_is_waited_on_when_the_client_closes_raises_closed() -> None
 def test_an_interrupt_of_the_waiting_thread_cancels_the_call_and_is_raised() -> None:
     held = threading.Event()
 
-    async def scenario(gateway: GatewayNode) -> int:
-        invocation = await one_answer(gateway)
+    async def scenario(gateway: GatewayNode) -> None:
+        await one_answer(gateway)
         held.set()
-        return int(await invocation.stream.reset_by_client())
 
     def interrupting() -> None:
         assert held.wait(SCENARIO_GRACE)
-        _thread.interrupt_main()
+        signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
 
     with ThreadedNode() as node:
         scene = node.play(scenario)
@@ -404,7 +429,7 @@ def test_an_interrupt_of_the_thread_that_runs_a_responder_stops_it_and_drains_fi
     def interrupting(ready: Any) -> None:  # noqa: ANN401
         ready.wait()
         interrupted.set()
-        _thread.interrupt_main()
+        signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
 
     with ThreadedNode() as node:
         scene = node.play(serve_one_session)

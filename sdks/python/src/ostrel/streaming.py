@@ -230,7 +230,7 @@ class _Running:
         a sender aborted just before reaches it."""
         if not self.ended:
             self._outbox.put_nowait(None)
-            await self._writer
+            await asyncio.wait({self._writer})
         self._pump.cancel()
         self._writer.cancel()
         self.end(None)

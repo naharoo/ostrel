@@ -5,7 +5,6 @@ the node's loop while the test thread blocks in the sdk."""
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import contextlib
 import json
 import threading
@@ -17,6 +16,7 @@ from support.http1 import HttpPeer
 from support.peer import ScriptedPeer
 
 if TYPE_CHECKING:
+    import concurrent.futures
     from collections.abc import Awaitable, Callable
     from types import TracebackType
 
@@ -33,6 +33,7 @@ class ThreadedNode:
         self.node: GatewayNode | None = None
         self.token_requests = 0
         self.refuse_tokens = False
+        self._granting: asyncio.Future[None]
 
     def _serve(self) -> None:
         asyncio.set_event_loop(self._loop)
@@ -47,7 +48,7 @@ class ThreadedNode:
     async def _open(self) -> None:
         self.peer = await self._stack.enter_async_context(ScriptedPeer.listen())
         self.tokens = await self._stack.enter_async_context(HttpPeer.listen())
-        asyncio.ensure_future(self._grant_tokens())  # noqa: RUF006
+        self._granting = asyncio.ensure_future(self._grant_tokens())
 
     async def _grant_tokens(self) -> None:
         while True:
@@ -70,9 +71,20 @@ class ThreadedNode:
         error: BaseException | None,
         trace: TracebackType | None,
     ) -> None:
-        self.on_loop(self._stack.aclose()).result(SCENARIO_GRACE)
+        self.on_loop(self._close()).result(SCENARIO_GRACE)
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join()
+        self._loop.close()
+
+    async def _close(self) -> None:
+        self._granting.cancel()
+        await asyncio.gather(self._granting, return_exceptions=True)
+        await self._stack.aclose()
+        current = asyncio.current_task()
+        rest = [task for task in asyncio.all_tasks() if task is not current]
+        for task in rest:
+            task.cancel()
+        await asyncio.gather(*rest, return_exceptions=True)
 
     def config(self) -> ostrel.Config:
         credentials = ostrel.ClientSecretCredentials(
@@ -85,13 +97,13 @@ class ThreadedNode:
         return ostrel.Config.new(endpoint, credentials).with_token_endpoint(tokens)
 
     def play(
-        self, scenario: Callable[[GatewayNode], Awaitable[None]]
+        self, scenario: Callable[[GatewayNode], Awaitable[Any]]
     ) -> concurrent.futures.Future[Any]:
         """Starts `scenario` on the node's loop with the gateway side of the client's connection."""
 
-        async def scene() -> None:
+        async def scene() -> Any:  # noqa: ANN401
             if self.node is None:
                 self.node = GatewayNode(await self.peer.connection())
-            await scenario(self.node)
+            return await scenario(self.node)
 
         return self.on_loop(scene())

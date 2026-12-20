@@ -36,6 +36,7 @@ class ServeError(Exception):
         *,
         cause: Exception | None = None,
         code: RpcCode | None = None,
+        node_message: str | None = None,
         reason: RejectReason | None = None,
         violations: Sequence[str] = (),
         contract: str | None = None,
@@ -45,6 +46,7 @@ class ServeError(Exception):
         self.fault = fault
         self.cause = cause
         self.code = code
+        self.message = node_message
         self.reason = reason
         self.violations = tuple(violations)
         self.contract = contract
@@ -64,6 +66,7 @@ class ServeError(Exception):
             ServeFault.REFUSED,
             f"the node refused the session {code.debug_name}: {message}",
             code=code,
+            node_message=message,
         )
 
     @classmethod
