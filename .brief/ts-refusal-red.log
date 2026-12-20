@@ -1,0 +1,42 @@
+v22.24.0
+[31m     [31m×[31m carries what the node said about the refusal where a caller can branch on it[39m[32m 3[2mms[22m[39m
+     [32m✓[39m is a token the responder cannot have, with the reason as its cause[32m 0[2mms[22m[39m
+     [32m✓[39m is a registration the node refused, with the reason and every violation[32m 0[2mms[22m[39m
+     [32m✓[39m names the contract and the group where the responder holds several registrations[32m 0[2mms[22m[39m
+     [32m✓[39m is a node that broke the protocol of the session[32m 0[2mms[22m[39m
+     [32m✓[39m is a responder that stopped before the node accepted every registration[32m 0[2mms[22m[39m
+     [32m✓[39m has no detail of a kind it is not[32m 0[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m packages/sdk/src/responder/serve-error.test.ts[2m > [22mwhy a responder stopped serving[2m > [22mcarries what the node said about the refusal where a caller can branch on it
+[31m[1mAssertionError[22m: expected undefined to be 'the node refused the session: quota e…' // Object.is equality[39m
+
+[32m- Expected:[39m
+"the node refused the session: quota exhausted, retry: never"
+
+[31m+ Received:[39m
+undefined
+
+[36m [2m❯[22m packages/sdk/src/responder/serve-error.test.ts:[2m22:31[22m[39m
+    [90m 20|[39m
+    [90m 21|[39m     [34mexpect[39m(error[33m.[39mcode)[33m.[39m[34mtoBe[39m([32m'RESOURCE_EXHAUSTED'[39m)[33m;[39m
+    [90m 22|[39m     [34mexpect[39m(error[33m.[39mnodeMessage)[33m.[39m[34mtoBe[39m(said)[33m;[39m
+    [90m   |[39m                               [31m^[39m
+    [90m 23|[39m     [34mexpect[39m(error[33m.[39mnodeMessage)[33m.[39mnot[33m.[39m[34mtoBe[39m(error[33m.[39mmessage)[33m;[39m
+    [90m 24|[39m   })[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m7 passed[39m[22m[90m (8)[39m
+[2m   Start at [22m 08:36:03
+[2m   Duration [22m 199ms[2m (transform 73%, import 14%, tests 8%, worker 5%)[22m
+
+npm notice
+npm notice New major version of npm available! 10.9.9 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+VITEST-EXIT 0

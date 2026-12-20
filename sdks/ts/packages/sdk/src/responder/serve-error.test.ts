@@ -12,6 +12,17 @@ describe('why a responder stopped serving', () => {
     expect(error).toBeInstanceOf(ServeError);
   });
 
+  it('carries what the node said about the refusal where a caller can branch on it', () => {
+    // The words of the node are chosen to defeat every way of recovering them from the prose: they
+    // contain the separator the sentence uses and repeat the sentence's own opening.
+    const said = 'the node refused the session: quota exhausted, retry: never';
+    const error = ServeError.refused('RESOURCE_EXHAUSTED', said);
+
+    expect(error.code).toBe('RESOURCE_EXHAUSTED');
+    expect(error.nodeMessage).toBe(said);
+    expect(error.nodeMessage).not.toBe(error.message);
+  });
+
   it('is a token the responder cannot have, with the reason as its cause', () => {
     const cause = TokenError.unreachable('down');
     const error = ServeError.noToken(cause);
@@ -59,6 +70,7 @@ describe('why a responder stopped serving', () => {
   it('has no detail of a kind it is not', () => {
     const error = ServeError.violated('x');
     expect(error.code).toBeUndefined();
+    expect(error.nodeMessage).toBeUndefined();
     expect(error.reason).toBeUndefined();
     expect(error.violations).toBeUndefined();
     expect(error.contract).toBeUndefined();
