@@ -125,6 +125,10 @@ public final class ConformanceDriver {
   @SuppressWarnings("try")
   private Object run(String name, Map<String, Object> command)
       throws Refused, InterruptedException {
+    Optional<String> unknown = ConformanceVocabulary.unknownArgument(name, command);
+    if (unknown.isPresent()) {
+      throw refused("argument", unknown.get());
+    }
     try (Scope inTrace = callerContext(command).makeCurrent()) {
       return dispatch(name, command);
     }
