@@ -518,7 +518,7 @@ public final class ConformanceDriver {
       throw refused("argument", refusedOption.getMessage());
     }
     CallRequest call =
-        Boolean.TRUE.equals(command.get("opening"))
+        Boolean.TRUE.equals(command.get("opening")) && !(command.get("first_item") instanceof String)
             ? CallRequest.opening(op, options)
             : CallRequest.of(op, payload, options);
     if (command.get("request_type") instanceof String type) {
