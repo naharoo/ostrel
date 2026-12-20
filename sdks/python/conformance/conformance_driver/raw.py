@@ -6,15 +6,14 @@ import uuid
 from typing import TYPE_CHECKING, Any, cast
 
 from conformance_driver.shapes import refusal
-from ostrel.call import CallOptions, assemble, is_op_id
-from ostrel.ops import UnaryOp
-from ostrel.outcome import CallFailed
+from ostrel import CallFailed, CallOptions, UnaryOp
+from ostrel.call import assemble, is_op_id
 
 if TYPE_CHECKING:
     from google.protobuf.message import Message
 
+    from ostrel import Op
     from ostrel.call import Call
-    from ostrel.ops import Op
 
 Command = dict[str, Any]
 

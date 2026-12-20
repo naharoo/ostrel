@@ -4,12 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ostrel.outcome import CallFailed, ReportedError, Response
+from ostrel import CallFailed, CompletionResponse, ReportedError
 
 if TYPE_CHECKING:
-    from ostrel.handle import BranchResult, Collected
-    from ostrel.outcome import Completion
-    from ostrel.snapshot import CallSnapshot
+    from ostrel import BranchResult, CallSnapshot, Collected, Completion
 
 Shape = dict[str, Any]
 
@@ -53,7 +51,7 @@ def declared_shape(declared: ReportedError) -> Shape:
 
 
 def completion_shape(completion: Completion) -> Shape:
-    if isinstance(completion, Response):
+    if isinstance(completion, CompletionResponse):
         return {"response": text_of(completion.payload)}
     if isinstance(completion, ReportedError):
         return {"declared": declared_shape(completion)}

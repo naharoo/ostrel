@@ -17,15 +17,15 @@ from conformance_driver.raw import Command, string_of, whole_milliseconds
 from conformance_driver.serving import RESPONDER_COMMANDS, Responders
 from conformance_driver.shapes import DriverError, Shape, refusal
 from conformance_driver.streams import Streams
-from ostrel import Ostrel
-from ostrel.backoff import ReconnectBackoff
-from ostrel.config import (
+from ostrel import (
     ClientId,
     Config,
     ConfigError,
     Endpoint,
     EndpointError,
     FederationCredentials,
+    Ostrel,
+    ReconnectBackoff,
 )
 
 if TYPE_CHECKING:

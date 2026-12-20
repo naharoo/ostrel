@@ -21,16 +21,23 @@ from conformance_driver.shapes import (
     refusal,
     snapshot_shape,
 )
-from ostrel.call import CallIdError, CancelReasonError
-from ostrel.gateway_rpcs import RpcFailed
-from ostrel.ops import ChannelOp, Declared, Op, RequestStreamOp, StreamRequestOp
-from ostrel.outcome import CallFailed
-from ostrel.streaming import SendError
+from ostrel import (
+    CallFailed,
+    CallIdError,
+    CancelReasonError,
+    ChannelOp,
+    Declared,
+    Op,
+    RequestStreamOp,
+    RpcFailed,
+    SendError,
+    StreamRequestOp,
+)
 
 if TYPE_CHECKING:
     from google.protobuf.message import Message
 
-    from ostrel.client import Ostrel
+    from ostrel import Ostrel
 
 _OPS: dict[str, type[Op[Any, Any, Any]]] = {
     "request_stream": RequestStreamOp,

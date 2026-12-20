@@ -11,12 +11,13 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ostrel.timing import NANOSECONDS, Moment, Time
+from ostrel import Moment, Time
+from ostrel.timing import NANOSECONDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    from ostrel.timing import Wait
+    from ostrel import Wait
 
 WALL_START = 1_893_456_000.0
 """2030-01-01T00:00:00Z, so that a scenario names the deadlines it sends."""

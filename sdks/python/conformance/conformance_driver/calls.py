@@ -15,15 +15,12 @@ from conformance_driver.shapes import (
     refusal,
     snapshot_shape,
 )
-from ostrel.call import CallIdError, CancelReasonError
-from ostrel.gateway_rpcs import Following, RpcFailed
-from ostrel.outcome import CallFailed
+from ostrel import CallFailed, CallIdError, CancelReasonError, RpcFailed
+from ostrel.gateway_rpcs import Following
 
 if TYPE_CHECKING:
     from conformance_driver.clock import ManualClock
-    from ostrel.client import Ostrel
-    from ostrel.conversation import Progress
-    from ostrel.handle import Branches, CallHandle, Collected
+    from ostrel import Branches, CallHandle, Collected, Ostrel, Progress
 
 
 class Calls:
