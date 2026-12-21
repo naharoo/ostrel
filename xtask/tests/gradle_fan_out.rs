@@ -32,15 +32,11 @@ type Failure = Box<dyn Error>;
 
 const JDK_SETUP: &str = "actions/setup-java@";
 const GRADLE_SETUP: &str = "gradle/actions/setup-gradle@";
+const CACHE_ACTION: &str = "actions/cache@";
 
 /// The builds one pull-request event starts, by job, and the reason each is allowed. A job added to a workflow
 /// that runs Gradle fails the test below until it is listed here, which is the moment to ask whether it must be a
 /// separate build.
-/// Jobs that run Gradle as a consumer of the release and not as a build of it: each resolves in a Gradle home of its
-/// own, never the runner's, so a restored cache could not meet it and the restore keys have nothing to restore into.
-/// Restoring one anyway would let a cached copy of a version stand in for the registry that should have refused it.
-const CONSUMER_JOBS: [&str; 1] = ["ci/consumers-java"];
-
 const BUILDS: [(&str, usize); 6] = [
     ("ci/consumers-java", 1),
     ("ci/example-tests-java", 1),
@@ -1047,9 +1043,6 @@ fn violations(name: &str, yaml: &str) -> Result<Vec<String>, Failure> {
         if !starts_on_a_pull_request(job) || builds_of_job(&job_name, job, &reach)? == 0 {
             continue;
         }
-        if CONSUMER_JOBS.contains(&job_name.as_str()) {
-            continue;
-        }
         let steps = steps(job);
         let position_of = |action: &str| {
             steps
@@ -1097,6 +1090,21 @@ fn violations(name: &str, yaml: &str) -> Result<Vec<String>, Failure> {
             found.push(format!(
                 "`{job_name}` caches the Gradle home twice: `setup-java` has a `cache`"
             ));
+        }
+        for step in steps
+            .iter()
+            .filter(|step| text(step, "uses").starts_with(CACHE_ACTION))
+        {
+            let path = step
+                .get("with")
+                .and_then(|with| with.get("path"))
+                .map(scalar)
+                .unwrap_or_default();
+            if path.contains(".gradle") {
+                found.push(format!(
+                    "`{job_name}` caches the Gradle home twice: `actions/cache` has a path in `.gradle`"
+                ));
+            }
         }
         let with = gradle_step.get("with");
         for (key, forbidden) in [
@@ -1229,7 +1237,8 @@ fn the_recipe_a_run_names_is_followed_with_the_arguments_it_is_given() -> Result
 }
 
 #[test]
-fn a_job_named_as_a_consumer_is_held_to_the_same_rule_as_every_other_gradle_job() -> Result<(), Failure> {
+fn a_job_named_as_a_consumer_is_held_to_the_same_rule_as_every_other_gradle_job()
+-> Result<(), Failure> {
     let job = |id: &str| {
         format!(
             "on: pull_request\njobs:\n  {id}:\n    steps:\n      - uses: actions/setup-java@v6\n      - run: ./gradlew build\n"
