@@ -68,7 +68,7 @@ protobuf {
     }
 }
 
-tasks.withType<JavaCompile>().configureEach {
+tasks.withType<JavaCompile>().matching { it.name == "compileExampleJava" }.configureEach {
     options.errorprone {
         disableWarningsInGeneratedCode = true
         excludedPaths = ".*/build/generated/.*"
