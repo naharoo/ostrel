@@ -38,25 +38,54 @@ class BinaryStarterTest {
           "{\"msg\":\"not a bound port\"}",
           READY);
 
+  private static final class ManualClock implements PollClock {
+    long now;
+
+    @Override
+    public long nanoTime() {
+      return now;
+    }
+
+    @Override
+    public void pause() {
+      throw new AssertionError("the starter waits on the process, never on a pause");
+    }
+  }
+
   private static final class FakeDevProcess implements DevProcess {
+    private final ManualClock clock = new ManualClock();
     private final Iterator<String> lines;
     private final boolean held;
     private final int exitCode;
+    private final Duration pace;
     private boolean terminated;
     private boolean killed;
 
     FakeDevProcess(List<String> lines, boolean held, int exitCode) {
+      this(lines, held, exitCode, Duration.ZERO);
+    }
+
+    /**
+     * A process that takes {@code pace} of the clock to say each line, as a real one takes time.
+     */
+    FakeDevProcess(List<String> lines, boolean held, int exitCode, Duration pace) {
       this.lines = lines.iterator();
       this.held = held;
       this.exitCode = exitCode;
+      this.pace = pace;
     }
 
     @Override
     public LineOutcome nextLine(Duration timeout) {
       if (lines.hasNext()) {
+        clock.now += pace.toNanos();
         return new LineOutcome.Line(lines.next());
       }
-      return held ? new LineOutcome.TimedOut() : new LineOutcome.Ended();
+      if (held) {
+        clock.now += timeout.toNanos();
+        return new LineOutcome.TimedOut();
+      }
+      return new LineOutcome.Ended();
     }
 
     @Override
@@ -102,7 +131,8 @@ class BinaryStarterTest {
   }
 
   private static BinaryStarter starter(FakeProcessSpawner spawn) {
-    return new BinaryStarter(spawn, Duration.ofMillis(400), Duration.ofSeconds(5));
+    return new BinaryStarter(
+        spawn, Duration.ofMillis(400), Duration.ofSeconds(5), spawn.process.clock);
   }
 
   @Test
@@ -152,6 +182,21 @@ class BinaryStarterTest {
 
     assertEquals(
         "it did not say it was ready within 400 ms; its output so far:\nbanner",
+        error.getMessage());
+    assertTrue(process.killed);
+  }
+
+  @Test
+  void aNodeThatKeepsTalkingWithoutSayingItIsReadyFailsOnceTheBoundHasPassedOnTheClock() {
+    List<String> lines = List.of("banner", "still starting", "still starting", "still starting");
+    FakeDevProcess process = new FakeDevProcess(lines, false, 0, Duration.ofMillis(150));
+    FakeProcessSpawner spawn = new FakeProcessSpawner(process);
+
+    NodeLaunchError error = assertThrows(NodeLaunchError.class, () -> starter(spawn).start(BINARY));
+
+    assertEquals(
+        "it did not say it was ready within 400 ms; its output so far:\n"
+            + "banner\nstill starting\nstill starting",
         error.getMessage());
     assertTrue(process.killed);
   }
