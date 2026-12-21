@@ -743,6 +743,111 @@ mod collecting {
     }
 
     #[test]
+    fn a_directory_named_like_a_root_only_ignore_is_collected_below_the_root() {
+        let root = tree(
+            "root-only",
+            &[
+                "docs/capture/a.md",
+                "sdks/ts/coverage/b.md",
+                "docs/target/c.md",
+                "sdks/dist/d.md",
+                "docs/.brief/e.md",
+                "capture/f.md",
+            ],
+        );
+
+        assert_eq!(
+            found(&root),
+            [
+                "docs/.brief/e.md",
+                "docs/capture/a.md",
+                "docs/target/c.md",
+                "sdks/dist/d.md",
+                "sdks/ts/coverage/b.md",
+            ]
+        );
+        drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn a_directory_ignored_at_any_depth_is_skipped_at_every_depth() {
+        let root = tree(
+            "any-depth",
+            &[
+                "docs/a.md",
+                "__pycache__/x.md",
+                "sdks/python/__pycache__/x.md",
+                "a/b/node_modules/x.md",
+                "a/b/c/.git/x.md",
+            ],
+        );
+
+        assert_eq!(found(&root), ["docs/a.md"]);
+        drop(fs::remove_dir_all(&root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_is_carried_and_never_followed() {
+        let root = tree("symlink", &["docs/a.md", "elsewhere/b.md"]);
+        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("docs/dir")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere/b.md"), root.join("docs/file.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("docs"), root.join("docs/loop")).unwrap();
+
+        let carried = collect(&root).unwrap();
+
+        assert_eq!(
+            carried
+                .docs
+                .keys()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>(),
+            ["docs/a.md", "elsewhere/b.md"]
+        );
+        assert!(carried.entries.contains(Path::new("docs/dir")));
+        assert!(carried.entries.contains(Path::new("docs/file.md")));
+        assert!(!carried.entries.contains(Path::new("docs/dir/b.md")));
+        drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn every_file_and_directory_the_repository_carries_is_an_entry_and_what_it_ignores_is_not() {
+        let root = tree(
+            "entries",
+            &[
+                "crates/x/src/lib.rs",
+                "docs/a.md",
+                "lcov.info",
+                "docs/.DS_Store",
+                "target/debug/x.txt",
+                "sdks/ts/node_modules/p/i.js",
+            ],
+        );
+
+        let carried = collect(&root).unwrap();
+
+        let entries: Vec<_> = carried
+            .entries
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                "crates",
+                "crates/x",
+                "crates/x/src",
+                "crates/x/src/lib.rs",
+                "docs",
+                "docs/a.md",
+                "sdks",
+                "sdks/ts",
+            ]
+        );
+        drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
     fn a_root_that_cannot_be_read_is_an_error_and_not_an_empty_repository() {
         let root = std::env::temp_dir().join(format!("xtask-links-{}-absent", std::process::id()));
 
