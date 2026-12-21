@@ -59,6 +59,19 @@ pub enum RawFormError {
     },
 }
 
+/// Whether `value` holds a raw form anywhere, as a key of an object at any depth.
+pub fn holds_a_form(value: &Value) -> bool {
+    match value {
+        Value::Object(members) => {
+            members.contains_key(RAW_ENUM)
+                || members.contains_key(UNSET)
+                || members.values().any(holds_a_form)
+        }
+        Value::Array(elements) => elements.iter().any(holds_a_form),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    }
+}
+
 /// `frame` with each raw form resolved: a raw enum as its number, an unset field removed.
 pub fn resolve(descriptor: &MessageDescriptor, frame: &Value) -> Result<Value, RawFormError> {
     message(descriptor, frame, "")

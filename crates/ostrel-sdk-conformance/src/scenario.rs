@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::frames::Messages;
 use crate::pattern::Pattern;
+use crate::raw_forms;
 use crate::rpc::Rpc;
 
 /// A scenario that cannot be run, refused when it is loaded and never while it runs.
@@ -464,9 +465,13 @@ impl Validation {
     }
 
     fn frame(step: usize, rpc: Rpc, frame: &Value) -> Result<(), Problem> {
-        let Some(type_name) = rpc.server_type() else {
-            return Ok(());
-        };
+        match rpc.server_type() {
+            Some(type_name) => Self::checked(step, type_name, frame),
+            None => Ok(()),
+        }
+    }
+
+    fn checked(step: usize, type_name: &str, frame: &Value) -> Result<(), Problem> {
         Messages::gateway()
             .check_forms(type_name, frame)
             .map_err(|error| Problem::BadFrame {
@@ -555,7 +560,31 @@ impl Validation {
                 name: id.clone(),
             });
         }
+        if command.cmd == "raw_invoke" {
+            Self::raw_invoke_frames(step, command)?;
+        }
         parse_patterns(step, [command.result.as_ref(), command.error.as_ref()])
+    }
+
+    /// The client frames the selftest driver writes for a `raw_invoke` are resolved by the driver the way the
+    /// runner resolves a frame the node sends, so they are checked here the same way.
+    fn raw_invoke_frames(step: usize, command: &Command) -> Result<(), Problem> {
+        let Some(with) = &command.with else {
+            return Ok(());
+        };
+        let Some(type_name) = with
+            .get("rpc")
+            .and_then(|rpc| serde_json::from_value::<Rpc>(rpc.clone()).ok())
+            .and_then(Rpc::client_type)
+        else {
+            return Ok(());
+        };
+        let Some(Value::Array(frames)) = with.get("send") else {
+            return Ok(());
+        };
+        frames
+            .iter()
+            .try_for_each(|frame| Self::checked(step, type_name, frame))
     }
 
     fn completes(&self, step: usize, completes: &Completes) -> Result<(), Problem> {
@@ -626,17 +655,23 @@ impl Validation {
 
     fn reply(&self, step: usize, reply: &Reply) -> Result<(), Problem> {
         match self.exchange(step, &reply.to)? {
-            Rpc::Cancel | Rpc::GetCall => {
-                if reply.message.is_none() || reply.http_status.is_some() || reply.body.is_some() {
-                    return Err(misplaced(step, "the reply of a gateway rpc is a `message`"));
+            rpc @ (Rpc::Cancel | Rpc::GetCall) => match &reply.message {
+                Some(message) if reply.http_status.is_none() && reply.body.is_none() => {
+                    Self::frame(step, rpc, message)
                 }
-                Ok(())
-            }
+                Some(_) | None => Err(misplaced(step, "the reply of a gateway rpc is a `message`")),
+            },
             Rpc::Token => {
                 if reply.http_status.is_none() || reply.message.is_some() {
                     return Err(misplaced(
                         step,
                         "the reply of a token request is an `http_status` and a `body`",
+                    ));
+                }
+                if reply.body.as_ref().is_some_and(raw_forms::holds_a_form) {
+                    return Err(misplaced(
+                        step,
+                        "the body of a token reply is literal JSON and takes no `$raw_enum` or `$unset`",
                     ));
                 }
                 Ok(())
