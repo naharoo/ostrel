@@ -55,10 +55,10 @@ mutate() {
 }
 refuses stubs-from-the-repository "words.rs: a generated stub lies in the consumer's own tree"
 
-mutate() { printf '\n[patch.crates-io]\n' >> "$1/Cargo.toml"; }
+mutate() { printf '\n[patch.crates-io]\n' >> "$1/Cargo.toml.in"; }
 refuses a-patch-section "the manifest has a [patch] section"
 
-mutate() { sed -i.bak 's|^@DEPENDENCIES@|ostrel-sdk = { path = "/work/crates/ostrel-sdk" }|' "$1/Cargo.toml"; rm "$1/Cargo.toml.bak"; }
+mutate() { sed -i.bak 's|^@DEPENDENCIES@|ostrel-sdk = { path = "/work/crates/ostrel-sdk" }|' "$1/Cargo.toml.in"; rm "$1/Cargo.toml.in.bak"; }
 refuses a-path-dependency "ostrel-sdk: the manifest takes it from a path"
 
 [ "$failures" -eq 0 ] || exit 1

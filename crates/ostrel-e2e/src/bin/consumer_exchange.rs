@@ -23,19 +23,32 @@ const GROUP: &str = "consumers";
 #[tokio::main]
 async fn main() -> ExitCode {
     let Some(consumer) = std::env::args().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: ostrel-e2e-consumer-exchange <consumer>");
-        return ExitCode::from(2);
+        return refused(&"usage: ostrel-e2e-consumer-exchange <consumer>", 2);
     };
     match exchange(&consumer).await {
         Ok(summary) => {
-            println!("{summary}");
+            report(&summary);
             ExitCode::SUCCESS
         }
-        Err(failure) => {
-            eprintln!("consumer exchange: {failure}");
-            ExitCode::FAILURE
-        }
+        Err(failure) => refused(&format!("consumer exchange: {failure}"), 1),
     }
+}
+
+#[expect(
+    clippy::print_stdout,
+    reason = "the verdict of the harness is its standard output, which the recipe and the job log read"
+)]
+fn report(summary: &str) {
+    println!("{summary}");
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the reason a consumer was refused is said on the error stream of the harness, which the recipe and the job log read"
+)]
+fn refused(why: &dyn std::fmt::Display, code: u8) -> ExitCode {
+    eprintln!("{why}");
+    ExitCode::from(code)
 }
 
 fn credentials(endpoint: &str) -> Vec<String> {
@@ -69,7 +82,10 @@ async fn exchange(consumer: &Path) -> Result<String, Box<dyn std::error::Error>>
     let descriptor = work.join("words.descriptor");
     let (described, said) = attempt_of(
         consumer,
-        &["describe".to_owned(), descriptor.to_string_lossy().into_owned()],
+        &[
+            "describe".to_owned(),
+            descriptor.to_string_lossy().into_owned(),
+        ],
     )
     .await?;
     if !described.answered {
@@ -79,7 +95,11 @@ async fn exchange(consumer: &Path) -> Result<String, Box<dyn std::error::Error>>
         .push_everywhere(0, PACKAGE, &std::fs::read(&descriptor)?)
         .await?;
     if pushed.status != 200 {
-        return Err(format!("the nodes refused the contract of the consumer: {:?}", pushed.body).into());
+        return Err(format!(
+            "the nodes refused the contract of the consumer: {:?}",
+            pushed.body
+        )
+        .into());
     }
 
     let responder_node = cluster.node(1).data_endpoint();
@@ -95,7 +115,13 @@ async fn exchange(consumer: &Path) -> Result<String, Box<dyn std::error::Error>>
     caller_arguments.extend(request_arguments());
     let (called, _said) = attempt_of(consumer, &caller_arguments).await?;
     let handled = handled_line();
-    if called.answered && called.transcript.lines().iter().any(|line| line.starts_with("reply ")) {
+    if called.answered
+        && called
+            .transcript
+            .lines()
+            .iter()
+            .any(|line| line.starts_with("reply "))
+    {
         responder.until_count(&handled, 1, GRACE).await?;
     }
     let observed = Observed {

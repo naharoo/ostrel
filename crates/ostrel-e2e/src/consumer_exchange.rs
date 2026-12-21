@@ -18,7 +18,8 @@ const BLOB: [u8; 5] = [0x00, 0xff, 0x10, 0x80, 0x7f];
 fn hex(octets: impl IntoIterator<Item = u8>) -> String {
     octets
         .into_iter()
-        .map(|octet| format!("{octet:02x}"))
+        .flat_map(|octet| [octet >> 4, octet & 0x0f])
+        .filter_map(|digit| char::from_digit(u32::from(digit), 16))
         .collect()
 }
 
@@ -93,10 +94,7 @@ pub fn judge(observed: &Observed) -> Result<(), Refusal> {
     }
     let expected = expected_reply_prefix();
     let got = reply.cloned().unwrap_or_default();
-    if !got
-        .strip_prefix(&expected)
-        .is_some_and(|sdk| !sdk.is_empty())
-    {
+    if got.strip_prefix(&expected).is_none_or(str::is_empty) {
         return Err(Refusal::WrongReply { expected, got });
     }
     if observed.responder_handled != [handled_line()] {
@@ -182,11 +180,12 @@ impl NodeSource {
             .copy_file_from(BINARY_IN_THE_IMAGE, target.as_path())
             .await
             .map_err(failed)?;
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
-            .map_err(|source| NodeUnavailable::Unrunnable {
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).map_err(
+            |source| NodeUnavailable::Unrunnable {
                 path: target.clone(),
                 source,
-            })?;
+            },
+        )?;
         Ok(target)
     }
 }

@@ -130,7 +130,13 @@ fn the_node_comes_from_the_binary_first_then_the_image_then_the_released_image_o
 #[test]
 fn an_image_reference_splits_at_its_tag_and_not_at_the_port_of_its_registry() {
     assert_eq!(name_and_tag("ostrel:0.1.0"), ("ostrel", "0.1.0"));
-    assert_eq!(name_and_tag("ghcr.io/naharoo/ostrel:0.1.0"), ("ghcr.io/naharoo/ostrel", "0.1.0"));
-    assert_eq!(name_and_tag("localhost:5000/ostrel"), ("localhost:5000/ostrel", "latest"));
+    assert_eq!(
+        name_and_tag("ghcr.io/naharoo/ostrel:0.1.0"),
+        ("ghcr.io/naharoo/ostrel", "0.1.0")
+    );
+    assert_eq!(
+        name_and_tag("localhost:5000/ostrel"),
+        ("localhost:5000/ostrel", "latest")
+    );
     assert_eq!(name_and_tag("ostrel"), ("ostrel", "latest"));
 }

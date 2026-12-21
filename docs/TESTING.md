@@ -120,6 +120,19 @@ A chaos scenario ([ADR 0184](adr/0184-a-seed-chooses-what-chaos-hits-and-at-whic
 
 - **A kept failure: `chaos::no_second_execution::seed_6`.** It failed once with "the token endpoint cannot be reached" while a client was set up, on a machine so starved that every test took more than sixty seconds. The SDK bounds its token request at ten seconds, a product constant equal to `GRACE`, so that bound is a failure bound of the scenario: a starved machine reaches it. The SDK now tells the two causes apart: a request that was not answered within the bound reports "the token endpoint cannot be reached: the request was not answered in time", and a connection that was refused or reset reports the error of the connection. The failure of that run was recorded before the change and does not say which it was, so the scenario is not rerun to green; a recurrence will.
 
+## Consumers of the published packages
+
+A consumer is a program built from nothing but the artefacts of a release that makes M1's first call: a responder on one node and a caller on another, through three nodes on Redis. Its harness is `scripts/consumers/`, its recipes `just consume-rust` (the consumer built from the packed crates) and `just consume-rust-test` (the consumers that must be refused), and its decisions [ADR 1080](adr/1080-the-consumer-exchange-is-m1-s-first-criterion-three-nodes-on-redis-with-the-responder-and-the-caller-on-different-nodes-and-the-harness-judges-it.md), [1081](adr/1081-a-consumer-counts-only-if-its-resolution-and-its-stubs-read-back-as-the-release-s-and-no-path-link-editable-or-workspace-source-can-pass.md) and [1082](adr/1082-the-source-of-a-consumer-s-artefacts-is-one-input-a-directory-of-the-packed-files-so-that-pointing-the-harness-at-a-registry-changes-that-input-and-nothing-else.md).
+
+What is shared by every language, and written once:
+
+- the contract, `scripts/consumers/contract/consumer/words/v1/words.proto`, and the request and the reply it decides, in `crates/ostrel-e2e/src/consumer_exchange.rs`;
+- the exchange, `ostrel-e2e-consumer-exchange <consumer>`: Redis, three nodes, the node from `OSTREL_BIN` or `OSTREL_IMAGE` or the released image, the verdict;
+- the commands a consumer takes, which make it an executable of any language: `describe <file>`, `respond --endpoint --client-id --secret --group`, `call --endpoint --client-id --secret --text --numbers --blob-hex`, printing `ready`, `handled <text>` and `reply reversed=… sum=… blob=… by=<SDK name>`;
+- the provenance rule and its checks, `scripts/consumers/provenance.py`.
+
+To add a language: write the consumer in a directory of `scripts/consumers/<language>/` that builds the stubs of the contract with the installed generator; write `consume-<language>.sh` that installs the artefacts of the release into an environment of its own, reads the resolution and the stubs back as the table of ADR 1081 says, and runs the exchange on the built consumer; add the case files of `<language>-test.sh` (a consumer that calls nothing, one whose stubs are a file of its own tree, one that takes an ostrel package from a path or a link) and show each refused naming its reason before the harness is believed; add the recipe and a job beside `consumers-rust` in `ci.yml`.
+
 ## Commands
 
 All through `just` (the same recipes run in CI):

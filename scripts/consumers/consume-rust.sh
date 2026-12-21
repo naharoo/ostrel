@@ -56,7 +56,7 @@ pin() { printf '%s = { version = "=%s", registry = "ostrel-local"%s }\n' "$1" "$
             @BUILD_DEPENDENCIES@) pin ostrel-codegen ', features = ["prost-build"]' ;;
             *) printf '%s\n' "$line" ;;
         esac
-    done < "$template/Cargo.toml"
+    done < "$template/Cargo.toml.in"
 } > "$consumer/Cargo.toml"
 local_registry_config "$consumer"
 
