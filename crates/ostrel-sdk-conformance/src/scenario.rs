@@ -48,6 +48,8 @@ pub enum Problem {
     AbsenceAcrossAnAdvance { step: usize, after: String },
     #[error("step {step}: {reason}")]
     BadPattern { step: usize, reason: String },
+    #[error("step {step}: {reason}")]
+    BadFrame { step: usize, reason: String },
 }
 
 /// One step, with the label other steps name it by.

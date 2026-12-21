@@ -1,0 +1,26 @@
+name: selftest_forbidden_frames
+summary: a frame with an enum number the proto does not name, and one with a field left unset, reach the client as written
+steps:
+  - command:
+      cmd: raw_invoke
+      as: c1
+      wait: false
+      with:
+        rpc: Invoke
+        headers: {ostrel-sdk: ostrel-selftest/1.0.0}
+        send: [{header: {op: acme.orders.v1.Orders/Create, timeout: 30s}}]
+        half_close: true
+        read_frames: 2
+  - accept: {rpc: Invoke, as: s1, headers: {ostrel-sdk: {$any: true}}}
+  - expect: {from: s1, frame: {header: {op: $op}}}
+  - expect: {from: s1, end: half_close}
+  - send: {to: s1, frame: {final: {outcome: {code: {$raw_enum: 99}, executed: {$raw_enum: -1}}}}}
+  - send: {to: s1, frame: {final: {outcome: {$unset: true}}}}
+  - finish: {stream: s1}
+  - completes:
+      command: c1
+      result:
+        frames:
+          - {final: {outcome: {code: 99, executed: -1}}}
+          - {final: {outcome: null}}
+        trailers: {grpc-status: '0'}

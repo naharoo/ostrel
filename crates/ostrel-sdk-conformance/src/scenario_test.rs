@@ -369,3 +369,36 @@ fn an_absence_is_read_after_the_step_that_followed_the_last_advance() {
     );
     assert!(scenario.is_ok(), "{scenario:?}");
 }
+
+#[test]
+fn a_send_with_a_raw_enum_of_a_number_the_proto_names_is_refused_at_load() {
+    let problem = problem_of(
+        "  - accept: {rpc: Invoke, as: s1}\n  - send: {to: s1, frame: {final: {outcome: {code: {$raw_enum: 1}}}}}\n",
+    );
+    assert_eq!(
+        problem.to_string(),
+        "step 2: the frame is no `ostrel.gateway.v1.InvokeServerFrame`: `final.outcome.code` is `OK` for 1: write the name, `$raw_enum` is only for a number the enum does not name"
+    );
+}
+
+#[test]
+fn a_send_with_a_raw_enum_of_a_number_the_proto_does_not_name_loads() {
+    let scenario = loaded(
+        "  - accept: {rpc: Invoke, as: s1}\n  - send: {to: s1, frame: {final: {outcome: {code: {$raw_enum: 99}, executed: {$raw_enum: 40}}}}}\n",
+    );
+    assert!(scenario.is_ok(), "{scenario:?}");
+}
+
+#[test]
+fn a_send_with_an_unset_field_loads_and_one_with_a_false_unset_is_refused() {
+    assert!(
+        loaded("  - accept: {rpc: Invoke, as: s1}\n  - send: {to: s1, frame: {final: {outcome: {$unset: true}}}}\n").is_ok()
+    );
+    let problem = problem_of(
+        "  - accept: {rpc: Invoke, as: s1}\n  - send: {to: s1, frame: {final: {outcome: {$unset: false}}}}\n",
+    );
+    assert_eq!(
+        problem.to_string(),
+        "step 2: the frame is no `ostrel.gateway.v1.InvokeServerFrame`: `$unset` on `final.outcome` takes `true` and nothing beside it"
+    );
+}

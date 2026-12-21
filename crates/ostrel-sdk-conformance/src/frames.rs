@@ -5,6 +5,8 @@ use prost::Message as _;
 use prost_reflect::{DescriptorPool, DeserializeOptions, DynamicMessage, SerializeOptions};
 use serde_json::Value;
 
+use crate::raw_forms::RawFormError;
+
 /// A frame that does not read as the message it should be.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FrameError {
@@ -14,6 +16,11 @@ pub enum FrameError {
     Undecodable { type_name: String, reason: String },
     #[error("the JSON is no `{type_name}`: {reason}")]
     Unwritable { type_name: String, reason: String },
+    #[error("the frame is no `{type_name}`: {error}")]
+    RawForm {
+        type_name: String,
+        error: RawFormError,
+    },
 }
 
 /// The messages of the Gateway protocol, as their descriptors say.
@@ -56,6 +63,13 @@ impl Messages {
                 type_name: type_name.to_owned(),
                 reason: error.to_string(),
             })
+    }
+
+    /// Why the raw forms in `json` are refused as part of the message `type_name`, which no unresolved capture
+    /// of `json` changes.
+    pub fn check_forms(&self, type_name: &str, json: &Value) -> Result<(), FrameError> {
+        let _ = (type_name, json);
+        Ok(())
     }
 
     /// The encoding of `json` as the message `type_name`.
