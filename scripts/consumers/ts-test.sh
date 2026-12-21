@@ -40,6 +40,17 @@ OSTREL_CONSUMER_WORK=$work/clean sh "$here/consume-ts.sh" "$artefacts" > "$work/
     fail "the consumer as the release holds it does not pass"
 }
 
+# The name of a run is drawn, and the name a stub gives its enum values depends on what the name begins with: the
+# first character of its hex digits is a digit or a letter, and a consumer must print the name either way.
+for run in RUN_0123456789ABCDEF RUN_ABCDEF0123456789; do
+    if OSTREL_CONSUMER_RUN=$run sh "$here/consume-ts.sh" "$artefacts" > "$work/$run.log" 2>&1; then
+        echo "ok: a-run-named-$run"
+    else
+        sed 's/^/    /' "$work/$run.log" >&2
+        fail "a-run-named-$run: the consumer does not print the name of its run"
+    fi
+done
+
 # The consumer made of the template with one mutation, run against the tarballs: it must fail with $2 in what it said.
 refuses() {
     name=$1

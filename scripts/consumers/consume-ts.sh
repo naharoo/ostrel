@@ -8,7 +8,8 @@
 # the image's binary only, and a binary named by OSTREL_BIN is refused for it.
 # Reads npm for the third-party dependencies and the node's image where it is not local; sends nothing anywhere.
 # Usage: scripts/consumers/consume-ts.sh <directory of the tarballs> [<consumer directory>]
-# OSTREL_CONSUMER_WORK names a directory to build in and keep; OSTREL_CONSUMER_EXCHANGE a built harness.
+# OSTREL_CONSUMER_WORK names a directory to build in and keep; OSTREL_CONSUMER_EXCHANGE a built harness;
+# OSTREL_CONSUMER_RUN the name of the run (RUN_ and sixteen hex digits), which is drawn when it is not named.
 set -eu
 
 here=$(cd "$(dirname "$0")/../release" && pwd)
@@ -59,7 +60,7 @@ consumer=$work/consumer
 mkdir -p "$consumer"
 cp -R "$template"/. "$consumer/"
 # The contract of this run names the run, so that only a stub generated from it can print the name.
-run=$(python3 -I "$consumers/provenance.py" run-name)
+run=${OSTREL_CONSUMER_RUN:-$(python3 -I "$consumers/provenance.py" run-name)}
 python3 -I "$consumers/provenance.py" contract "$consumers/contract" "$consumer/contract" --run "$run"
 
 python3 -I "$consumers/provenance.py" ancestors "$consumer" || exit 1
