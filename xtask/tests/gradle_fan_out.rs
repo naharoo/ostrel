@@ -44,16 +44,14 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 fn steps(job: &Value) -> Vec<&Value> {
     job.get("steps")
         .and_then(Value::as_array)
-        .map(|steps| steps.iter().collect())
-        .unwrap_or_default()
+        .map_or_default(|steps| steps.iter().collect())
 }
 
 fn jobs(workflow: &Value) -> Vec<(&String, &Value)> {
     workflow
         .get("jobs")
         .and_then(Value::as_object)
-        .map(|jobs| jobs.iter().collect())
-        .unwrap_or_default()
+        .map_or_default(|jobs| jobs.iter().collect())
 }
 
 /// Whether the workflow starts on a pull request at all.
@@ -235,9 +233,10 @@ fn violations(name: &str, yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
     let mut found = Vec::new();
     for (id, job) in jobs(&workflow) {
         let steps = steps(job);
-        let Some(jdk) = steps
+        let Some((jdk, jdk_step)) = steps
             .iter()
-            .position(|step| text(step, "uses").starts_with(JDK_SETUP))
+            .enumerate()
+            .find(|(_, step)| text(step, "uses").starts_with(JDK_SETUP))
         else {
             continue;
         };
@@ -245,9 +244,10 @@ fn violations(name: &str, yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
             continue;
         }
         let job_name = format!("{name}/{id}");
-        let Some(gradle) = steps
+        let Some((gradle, gradle_step)) = steps
             .iter()
-            .position(|step| text(step, "uses").starts_with(GRADLE_SETUP))
+            .enumerate()
+            .find(|(_, step)| text(step, "uses").starts_with(GRADLE_SETUP))
         else {
             found.push(format!(
                 "`{job_name}` runs Gradle and has no `setup-gradle` step"
@@ -259,14 +259,15 @@ fn violations(name: &str, yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
                 "`{job_name}` sets up Gradle before it sets up the JDK"
             ));
         }
-        if let Some(run) = steps.iter().position(|step| step.get("run").is_some())
-            && run < gradle
+        if steps
+            .get(jdk..gradle)
+            .is_some_and(|between| between.iter().any(|step| step.get("run").is_some()))
         {
             found.push(format!(
-                "`{job_name}` runs a command before `setup-gradle` has restored the cache"
+                "`{job_name}` runs a command between the JDK and `setup-gradle`, before the cache is restored"
             ));
         }
-        if steps[jdk]
+        if jdk_step
             .get("with")
             .and_then(|with| with.get("cache"))
             .is_some()
@@ -275,7 +276,7 @@ fn violations(name: &str, yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
                 "`{job_name}` caches the Gradle home twice: `setup-java` has a `cache`"
             ));
         }
-        let with = steps[gradle].get("with");
+        let with = gradle_step.get("with");
         for (key, forbidden) in [
             ("cache-provider", "basic"),
             ("cache-provider", "external"),
@@ -332,8 +333,8 @@ fn a_gradle_job_that_caches_by_setup_java_or_without_setup_gradle_is_reported()
     let early = "
   early:
     steps:
-      - run: ./gradlew --version
       - uses: actions/setup-java@v6
+      - run: ./gradlew --version
       - uses: gradle/actions/setup-gradle@v6
 ";
 
@@ -350,7 +351,7 @@ fn a_gradle_job_that_caches_by_setup_java_or_without_setup_gradle_is_reported()
     );
     assert_eq!(
         violations("ci", &format!("jobs:{early}"))?,
-        vec!["`ci/early` runs a command before `setup-gradle` has restored the cache".to_owned()]
+        vec!["`ci/early` runs a command between the JDK and `setup-gradle`, before the cache is restored".to_owned()]
     );
     Ok(())
 }
