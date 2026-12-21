@@ -40,6 +40,12 @@ Every port implements these; the SDK under test is built with the seam described
 The commands that start a call, serve, cancel and so on are listed beside the scenarios that use them, in
 `vocabulary.md`.
 
+## Frames a scenario writes that the proto's names cannot
+
+The runner, not the driver, resolves `{$raw_enum: N}` and `{$unset: true}` in a frame the scripted node sends, so the
+driver sees only the bytes: an enum field carrying a number its SDK's enum does not name, or a field not present. A
+driver adds nothing for them. The forms and what is refused are in `README.md`, "Frames and patterns".
+
 ### Implementing the clock
 
 - `advance` takes the timers whose moment it reached out of the asleep set, remembers them as woken, wakes them, and

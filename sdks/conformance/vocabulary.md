@@ -201,3 +201,9 @@ when it is in no valid trace; `baggage` is an object name → text (the decoded 
 for any reason this document does not name (no scenario matches it, so a new reason fails loudly).
 
 A scenario that does not read a report writes `{$any: true}` for it.
+
+## Frames that are not commands
+
+A `send` step may write `{$raw_enum: N}` and `{$unset: true}` as the value of a field of a frame. They belong to the
+runner and not to a driver, so no command lists them; `README.md`, "Frames and patterns", gives them and what is
+refused.

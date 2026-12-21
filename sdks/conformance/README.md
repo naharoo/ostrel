@@ -93,6 +93,20 @@ there), or one of these:
 | `{$set: [p, …]}` | an array of exactly that many items in any order, each pattern matching a distinct item (what a protocol calls a set: capabilities) |
 | `{$utf8: text}` | base64 bytes of the text |
 
+A frame the node **sends** may also say what a conformant node never does, with two forms that stand in place
+of a field's value and are meant to look out of place:
+
+| Form | Writes |
+|---|---|
+| `{$raw_enum: N}` | on a singular enum field, the whole number `N` (32 bits, negative allowed) the proto does not name: `code: {$raw_enum: 99}` |
+| `{$unset: true}` | on a singular field, no value at all: `outcome: {$unset: true}` leaves a message absent where `outcome: {}` is present, and `final: {$unset: true}` leaves the oneof unset |
+
+Both are refused when the scenario loads, naming the path of the field: `$raw_enum` on a field that is not an enum,
+on a number the enum names (write the name; that includes 0 while the enum names it), on anything but one whole
+number of 32 bits, or with another key beside it; `$unset` with anything but `true`, or with another key beside it;
+either inside a repeated field or a map. Neither is a pattern: a frame the scenario reads is matched as before,
+where an enum number the proto does not name reads back as that number and a field left unset as `$absent`.
+
 Values bound by a capture are used in later steps as templates: `send: {frame: {accepted: {call_id: $id}}}`.
 
 The runner binds three captures before the first step, from the `sdk` of the driver's ready line
