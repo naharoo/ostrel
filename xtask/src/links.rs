@@ -137,27 +137,27 @@ fn prose_lines(markdown: &str) -> impl Iterator<Item = (usize, &str)> {
 
 /// The fence character, the length of its run, and whether nothing but spaces follows the run.
 fn fence_of(line: &str) -> Option<(char, usize, bool)> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
+    let rest = line.trim_start_matches(' ');
+    if line.len() - rest.len() > 3 {
         return None;
     }
-    let rest = &line[indent..];
     let mark = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let run = rest.chars().take_while(|c| *c == mark).count();
-    (run >= 3).then(|| (mark, run, rest[run..].trim().is_empty()))
+    let after = rest.trim_start_matches(mark);
+    let run = rest.chars().count() - after.chars().count();
+    (run >= 3).then(|| (mark, run, after.trim().is_empty()))
 }
 
 /// The GitHub anchor of a heading's text.
 pub(crate) fn slug(heading: &str) -> String {
     let mut text = heading.to_owned();
-    while let Some(middle) = text.find("](") {
-        let Some(open) = text[..middle].rfind('[') else {
+    while let Some((before, after)) = text.split_once("](") {
+        let Some((outside, label)) = before.rsplit_once('[') else {
             break;
         };
-        let Some(close) = text[middle..].find(')').map(|at| at + middle) else {
+        let Some((_, rest)) = after.split_once(')') else {
             break;
         };
-        text = format!("{}{}{}", &text[..open], &text[open + 1..middle], &text[close + 1..]);
+        text = format!("{outside}{label}{rest}");
     }
     text.to_lowercase()
         .chars()
@@ -186,16 +186,20 @@ pub(crate) fn headings(markdown: &str) -> Vec<String> {
 }
 
 fn heading_text(line: &str) -> Option<String> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
+    let rest = line.trim_start_matches(' ');
+    if line.len() - rest.len() > 3 {
         return None;
     }
-    let rest = &line[indent..];
-    let level = rest.chars().take_while(|c| *c == '#').count();
-    let text = rest[level..].strip_prefix([' ', '\t']).or_else(|| rest[level..].is_empty().then_some(""))?;
+    let after = rest.trim_start_matches('#');
+    let level = rest.chars().count() - after.chars().count();
     if !(1..=6).contains(&level) {
         return None;
     }
+    let text = if after.is_empty() {
+        ""
+    } else {
+        after.strip_prefix([' ', '\t'])?
+    };
     let text = text.trim();
     let without_closing = text.trim_end_matches('#');
     let text = if without_closing.is_empty() || without_closing.ends_with(' ') {
@@ -212,7 +216,9 @@ pub(crate) fn links(markdown: &str) -> Vec<Link> {
         .flat_map(|(line, text)| {
             targets_of(text)
                 .into_iter()
-                .filter(|target| !PLACEHOLDER_TARGETS.contains(&target.as_str()) && !is_external(target))
+                .filter(|target| {
+                    !PLACEHOLDER_TARGETS.contains(&target.as_str()) && !is_external(target)
+                })
                 .map(move |target| Link { line, target })
         })
         .collect()
@@ -220,25 +226,25 @@ pub(crate) fn links(markdown: &str) -> Vec<Link> {
 
 fn targets_of(line: &str) -> Vec<String> {
     let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(at) = line[from..].find("](") {
-        let start = from + at + 2;
-        from = start;
-        if let Some((target, end)) = parse_target(&line[start..]) {
-            if !target.is_empty() {
-                found.push(target);
+    let mut remaining = line;
+    while let Some((_, after)) = remaining.split_once("](") {
+        remaining = match parse_target(after) {
+            Some((target, rest)) => {
+                if !target.is_empty() {
+                    found.push(target.to_owned());
+                }
+                rest
             }
-            from = start + end;
-        }
+            None => after,
+        };
     }
     found
 }
 
 /// The target at the start of `rest`, and how much of `rest` the link's closing parenthesis ends at.
-fn parse_target(rest: &str) -> Option<(String, usize)> {
+fn parse_target(rest: &str) -> Option<(&str, &str)> {
     let (target, after) = if let Some(inner) = rest.strip_prefix('<') {
-        let close = inner.find('>')?;
-        (&inner[..close], 1 + close + 1)
+        inner.split_once('>')?
     } else {
         let mut depth = 0_usize;
         let mut end = rest.len();
@@ -257,20 +263,15 @@ fn parse_target(rest: &str) -> Option<(String, usize)> {
                 _ => {}
             }
         }
-        (&rest[..end], end)
+        rest.split_at_checked(end)?
     };
-    let tail = &rest[after..];
-    let trimmed = tail.trim_start();
-    let skipped = tail.len() - trimmed.len();
-    if trimmed.starts_with(')') {
-        return Some((target.to_owned(), after + skipped + 1));
+    let trimmed = after.trim_start();
+    if let Some(next) = trimmed.strip_prefix(')') {
+        return Some((target, next));
     }
     let quote = trimmed.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let title_end = trimmed[1..].find(quote)? + 2;
-    let closing = trimmed[title_end..].trim_start();
-    closing
-        .starts_with(')')
-        .then(|| (target.to_owned(), rest.len() - closing.len() + 1))
+    let (_, after_title) = trimmed.strip_prefix(quote)?.split_once(quote)?;
+    Some((target, after_title.trim_start().strip_prefix(')')?))
 }
 
 fn is_external(target: &str) -> bool {
@@ -286,28 +287,36 @@ fn is_external(target: &str) -> bool {
 /// The path and the fragment of a target, the query dropped, neither percent-decoded.
 fn split_target(target: &str) -> (&str, &str) {
     let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
-    (path.split_once('?').map_or(path, |(path, _)| path), fragment)
+    (
+        path.split_once('?').map_or(path, |(path, _)| path),
+        fragment,
+    )
 }
 
 fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let escaped = (bytes[index] == b'%')
-            .then(|| bytes.get(index + 1..index + 3))
-            .flatten()
-            .and_then(|hex| std::str::from_utf8(hex).ok())
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        if let Some(byte) = escaped {
-            decoded.push(byte);
-            index += 3;
-        } else {
-            decoded.push(bytes[index]);
-            index += 1;
+    let mut bytes = text.bytes();
+    let mut decoded = Vec::with_capacity(text.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut ahead = bytes.clone();
+            let escaped = ahead
+                .next()
+                .zip(ahead.next())
+                .and_then(|(high, low)| hex_pair(high, low));
+            if let Some(escaped) = escaped {
+                decoded.push(escaped);
+                bytes = ahead;
+                continue;
+            }
         }
+        decoded.push(byte);
     }
     String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn hex_pair(high: u8, low: u8) -> Option<u8> {
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    u8::try_from(digit(high)? * 16 + digit(low)?).ok()
 }
 
 /// The repository-relative path a link written in `file` points at, or `None` when it climbs out of the repository.
@@ -336,10 +345,7 @@ fn resolve(file: &Path, path: &str) -> Option<PathBuf> {
 }
 
 /// Resolves every link of `docs`, keyed by repository-relative path; `exists` answers for what is not Markdown.
-pub(crate) fn check(
-    docs: &BTreeMap<PathBuf, String>,
-    exists: impl Fn(&Path) -> bool,
-) -> Report {
+pub(crate) fn check(docs: &BTreeMap<PathBuf, String>, exists: impl Fn(&Path) -> bool) -> Report {
     let mut report = Report {
         files: docs.len(),
         ..Report::default()
@@ -369,11 +375,15 @@ pub(crate) fn check(
             };
             let target_text = docs.get(&resolved);
             if target_text.is_none() && !exists(&resolved) {
-                report.violations.push(violation(resolved, Problem::MissingFile));
-            } else if let Some(text) = target_text.filter(|_| !fragment.is_empty()) {
-                if !headings(text).contains(&fragment.to_lowercase()) {
-                    report.violations.push(violation(resolved, Problem::MissingAnchor));
-                }
+                report
+                    .violations
+                    .push(violation(resolved, Problem::MissingFile));
+            } else if target_text.is_some_and(|text| {
+                !fragment.is_empty() && !headings(text).contains(&fragment.to_lowercase())
+            }) {
+                report
+                    .violations
+                    .push(violation(resolved, Problem::MissingAnchor));
             }
         }
     }

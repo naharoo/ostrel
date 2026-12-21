@@ -64,7 +64,10 @@ fn arch_checks_every_crate_of_this_repository() {
 fn links_fails_naming_each_broken_link_of_the_repository_it_runs_in() {
     let root = repository(
         "broken",
-        &[("README.md", "[ok](docs/a.md)\n[bad](docs/gone.md)"), ("docs/a.md", "[bad](#nowhere)")],
+        &[
+            ("README.md", "[ok](docs/a.md)\n[bad](docs/gone.md)"),
+            ("docs/a.md", "[bad](#nowhere)"),
+        ],
     )
     .unwrap();
 
@@ -82,7 +85,11 @@ fn links_fails_naming_each_broken_link_of_the_repository_it_runs_in() {
 
 #[test]
 fn links_succeeds_when_every_link_of_the_repository_it_runs_in_resolves() {
-    let root = repository("clean", &[("README.md", "[ok](docs/a.md)"), ("docs/a.md", "# A")]).unwrap();
+    let root = repository(
+        "clean",
+        &[("README.md", "[ok](docs/a.md)"), ("docs/a.md", "# A")],
+    )
+    .unwrap();
 
     let output = xtask_in(&["links"], &root).unwrap();
 

@@ -286,14 +286,25 @@ fn finish_fails_when_the_clean_report_cannot_be_printed() {
 
 #[test]
 fn finish_fails_when_the_failure_cannot_be_printed() {
-    let code = finish(Err::<Report, _>(anyhow!("root cause")), &mut Vec::new(), &mut Closed);
+    let code = finish(
+        Err::<Report, _>(anyhow!("root cause")),
+        &mut Vec::new(),
+        &mut Closed,
+    );
 
     assert_eq!(code, ExitCode::FAILURE);
 }
 
 #[test]
 fn links_task_reports_a_tree_whose_links_all_resolve_as_clean() {
-    let report = links_task(&tree("clean", &[("README.md", "[d](docs/a.md)"), ("docs/a.md", "# A\n[up](../README.md)")])).unwrap();
+    let report = links_task(&tree(
+        "clean",
+        &[
+            ("README.md", "[d](docs/a.md)"),
+            ("docs/a.md", "# A\n[up](../README.md)"),
+        ],
+    ))
+    .unwrap();
 
     assert!(report.is_ok(), "{report}");
 }
@@ -303,7 +314,11 @@ fn links_task_reports_a_broken_link_of_the_tree() {
     let report = links_task(&tree("broken", &[("README.md", "[d](docs/gone.md)")])).unwrap();
 
     assert!(!report.is_ok());
-    assert!(report.to_string().starts_with("README.md:1: docs/gone.md: no such file"));
+    assert!(
+        report
+            .to_string()
+            .starts_with("README.md:1: docs/gone.md: no such file")
+    );
 }
 
 #[test]
@@ -331,8 +346,14 @@ fn finish_prints_a_clean_links_report_to_stdout_and_a_broken_one_to_stderr() {
     let ok = finish_into_buffers(Ok(clean));
     let failed = finish_into_buffers(Ok(broken));
 
-    assert_eq!((ok.code, failed.code), (ExitCode::SUCCESS, ExitCode::FAILURE));
-    assert_eq!(ok.stdout, "1 Markdown file, 0 intra-repository links: every one resolves\n");
+    assert_eq!(
+        (ok.code, failed.code),
+        (ExitCode::SUCCESS, ExitCode::FAILURE)
+    );
+    assert_eq!(
+        ok.stdout,
+        "1 Markdown file, 0 intra-repository links: every one resolves\n"
+    );
     assert!(failed.stderr.starts_with("a.md:1: gone.md: no such file\n"));
 }
 
