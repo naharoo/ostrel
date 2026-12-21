@@ -215,8 +215,12 @@ machete:
     command -v cargo-machete >/dev/null || cargo binstall -y cargo-machete@0.10.1 || cargo install cargo-machete --locked --version 0.10.1
     cargo machete
 
+# Every tracked shell script through the pinned shellcheck, the check CI's release-scripts job runs
+shellcheck:
+    scripts/shellcheck.sh
+
 # The done-gate of the Rust workspace: everything a change to it must pass
-ready: fmt-check lint arch links test doc deny machete
+ready: fmt-check lint arch links shellcheck test doc deny machete
 
 # The gate of the Java SDK in sdks/java (needs JDK 21): spotless, javac with every lint an error, Error Prone,
 # JUnit 5, JaCoCo, javadoc and the licences of what ships
