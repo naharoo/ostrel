@@ -1,6 +1,6 @@
 # Milestones and work packages
 
-This directory is **transient**: it drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md) and is deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered — which is now the delivery of M10 ([ADR 0040](../adr/0040-delivery-workflow.md), [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md)).
+This directory is **transient**: it drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md) and is deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered — which is now the delivery of M11 ([ADR 0040](../adr/0040-delivery-workflow.md), [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md), [ADR 1200](../adr/1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md)).
 
 | Milestone | Plan | Status |
 |---|---|---|
@@ -15,6 +15,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M8 — Same-node locality | [M8.md](M8.md) | Delivered |
 | M9 — Polyglot SDKs | [M9.md](M9.md) | Delivered: four SDKs, the conformance suite played 125 scenarios against all four ports with no failure, in one pull request; the TypeScript port's 6 failures on CI are fixed and re-measured on the runtime CI pins, whose confirming run is pending |
 | M10 — What the roadmap deferred | [M10.md](M10.md) | Planned: every row of [`DEFERRED.md`](../DEFERRED.md) and the two acceptance clauses the first tag makes provable |
+| M11 — Measured on AWS | [M11.md](M11.md) | Planned and approved: the harness's remote rig, an OpenTofu bench environment of three ECS nodes on ElastiCache for Valkey, and the matrix measured on it |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. M2-5 is not a milestone of §31: it is the step that closes what M1 and M2 deferred, and M3 waits for it. A milestone's plan is approved by the maintainer before its first work package starts.
 

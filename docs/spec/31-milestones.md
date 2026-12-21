@@ -52,6 +52,23 @@ Scope: the work M9 and its predecessors deferred, and nothing of its own ([ADR 1
 Acceptance: (1) a consumer of each of the four languages, built only from the artefacts a release would hold, runs M1's first acceptance criterion as M1 states it, through three nodes on Redis; (2) the three crates are installed from an index into a clean consumer at their exact pins and compile against them; (3) a frame the spec forbids is played against all four ports for every enum they decode, and each port's reading is asserted; (4) `began` in Java counts the timer of a wait whose answer was already complete at the instant of the call, shown by a test that fails without the change; (5) a test over the workflows counts the Gradle builds one pull-request event starts and fails when the count rises; (6) M9's acceptance clause (2) is green in continuous integration for all four runtimes; (7) each of the three container-based test kits runs its language's example tests against the image of the commit, through a recipe that takes the image by name; (8) M9's acceptance clause (5) is proven against the released image and clause (6) against the real registries, each package installed at the published version and running M1's first acceptance criterion; (9) the gate fails on a broken intra-repository link, and the eight the documentation carries are repaired; (10) a test kit takes the node as ready at the line it prints, in all three languages, and a node that serves its endpoints without having said it is not taken as ready; (11) every cell of the cross-language matrix and every window case runs, for every pattern and for Broadcast, with no language left in the register; (12) `DEFERRED.md` holds no row M10 inherited.
 Not in M10: any protocol, frame, capability or product behaviour, and anything no deferred row and no struck acceptance clause of an earlier milestone names.
 
+## M11 — Measured on AWS
+Scope ([ADR 1200](../adr/1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md), the plan in [`docs/milestones/M11.md`](../milestones/M11.md)):
+- a **remote rig** for the benchmark harness, which measures an already-running cluster through its endpoints, its credentials and the Backend's address. It starts no process and reads none, refuses every benchmark and option that needs a node's process or a per-run change of its config, and checks the nodes' version against the support window before it measures;
+- a **bench environment** in OpenTofu, in the repository, with no AWS account detail in any tracked file. It holds three nodes of the released image as ECS services on dedicated 2-vCPU hosts (`c7i.large` or `c7g.large`, one architecture at a time), ElastiCache for Valkey with cluster mode disabled, `noeviction`, TLS and the operations guide's ACL rule, and a bench host reached over SSH through Session Manager that runs the harness and its Responders;
+- a guard in the gate that fails on an account detail in a tracked file;
+- the environment's invariants checked by `tofu test` with mocked providers in the gate;
+- a fixed matrix measured on the environment, with its record.
+
+Acceptance:
+1. The remote rig, given only a local cluster's endpoints, credentials and Backend URL, produces rows for every benchmark it allows, and refuses each other benchmark, each per-run option and a node outside the support window with an exact error.
+2. The local rig's figures are unchanged by the remote rig's arrival.
+3. `just ready`, and CI with no AWS credentials, run `tofu fmt -check`, `tofu validate` and `tofu test`, which assert the environment's invariants.
+4. The account guard fails on each pattern it names and passes on the repository.
+5. Three nodes on each architecture are measured against `cache.t4g.medium` and `cache.m7g.large`, and the record gives the per-node figures, Valkey's CPU, and each target met or missed with its condition.
+
+Not in M11: any protocol, frame, capability or product behaviour; a change to the targets; an open-loop load generator; Responders on compute of their own; an agent applying or destroying infrastructure.
+
 ## Performance targets (all milestones)
 
 Non-binding, not a CI gate ([ADR 0028](../adr/0028-performance-targets.md)): ≤ 5 ms p99 added latency per unary call in-cluster with Redis; ≥ 5 000 unary calls/s per 2-vCPU node; ≥ 20 000 concurrent connections per node. A benchmark harness exists from M2 onward and also runs against a resource-constrained Redis comparable to AWS ElastiCache `cache.t4g.medium` (2 vCPU, ~3 GiB memory), e.g. a container with matching CPU and memory limits, to validate behaviour and sizing guidance on small instances.
