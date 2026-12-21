@@ -267,6 +267,42 @@ jobs:
           OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-python
           OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-python-test
 
+  # A TypeScript consumer made only of the packed tarball of this commit, calling a responder through three nodes on
+  # Redis, with its stubs written by the binary the image of this commit carries, and the consumers that harness must
+  # refuse.
+  consumers-ts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - name: Install protoc
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | sha256sum --check
+          sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
+          sudo chmod 0755 /usr/local/bin/protoc
+      - run: just dist
+      - run: just image
+      - name: Make the consumer of the packed tarball call through the image of this commit
+        run: |
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-ts
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-ts-test
+
   # The gate of each SDK language, at the floor its runtime declares.
   ready-java:
     name: ready-java (JDK ${{ matrix.java }})

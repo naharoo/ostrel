@@ -285,6 +285,27 @@ consume-python-test:
     scripts/release/build-python.sh "$out/python"
     scripts/consumers/python-test.sh "$out/python"
 
+# A TypeScript consumer made only of the packed tarball of a release, calling a responder through three nodes on Redis:
+# the SDK is installed by npm from the artefact directory into a project of its own, its stubs are written by the
+# generator of the released image (OSTREL_IMAGE or the released image; a binary named by OSTREL_BIN is refused for the
+# generator), what the compiler read and what Node loaded in every command are read back, and the exchange is judged
+# by the harness. Needs Docker, protoc, Node 22 and Python 3.11; reads npm for the dependencies; sends nothing.
+consume-ts:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-npm.sh "$out/npm"
+    scripts/consumers/consume-ts.sh "$out/npm"
+
+# The harness of `consume-ts` shown unable to pass on what the repository built or without a call: each consumer
+# that is wrong in one way must be refused naming it. Needs what `consume-ts` needs.
+consume-ts-test:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-npm.sh "$out/npm"
+    scripts/consumers/ts-test.sh "$out/npm"
+
 # The dry run of the image publication (run `just dist` first; needs QEMU for arm64 and a buildx builder of the
 # docker-container driver, which the OCI exporter needs and the default `docker` driver is not; CI makes one with
 # docker/setup-buildx-action, and BUILDX_BUILDER names another by hand): both
