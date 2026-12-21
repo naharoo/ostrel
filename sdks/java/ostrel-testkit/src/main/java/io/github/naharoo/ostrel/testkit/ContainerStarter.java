@@ -13,6 +13,7 @@ import org.testcontainers.containers.wait.strategy.WaitStrategy;
  */
 final class ContainerStarter implements NodeStarter {
   private static final Duration DEFAULT_READY_WITHIN = Duration.ofSeconds(60);
+  private static final long PROBE_PAUSE_MILLIS = 25;
 
   private final Function<String, DevContainer> containers;
   private final BiFunction<String, Duration, WaitStrategy> strategy;
@@ -56,7 +57,6 @@ final class ContainerStarter implements NodeStarter {
   @Override
   public RunningNode start(NodeSource source) {
     NodeSource.Image image = requireImage(source);
-    java.util.Objects.requireNonNull(probe, "probe");
     DevContainer container =
         containers
             .apply(image.reference())
@@ -81,7 +81,40 @@ final class ContainerStarter implements NodeStarter {
             container.getHost(),
             container.getMappedPort(DevNodeProtocol.CONTAINER_DATA_PORT),
             container.getMappedPort(DevNodeProtocol.CONTAINER_CONTROL_PORT));
+    try {
+      untilAccepting(endpoints.host(), endpoints.dataPort());
+      untilAccepting(endpoints.host(), endpoints.controlPort());
+    } catch (NodeLaunchError failure) {
+      String output = container.getLogs();
+      container.stop();
+      throw new NodeLaunchError(failure.getMessage() + "; its output:\n" + output);
+    }
     return new RunningContainer(container, endpoints);
+  }
+
+  /**
+   * The line a node prints says it is ready; the host reaches it by a published port, which the
+   * Docker host opens a moment after, so a port is waited on until it accepts a connection.
+   */
+  private void untilAccepting(String host, int port) {
+    long deadline = System.nanoTime() + readyWithin.toNanos();
+    while (!probe.accepts(host, port)) {
+      if (System.nanoTime() >= deadline) {
+        throw new NodeLaunchError(
+            "the published port "
+                + host
+                + ":"
+                + port
+                + " accepted no connection within "
+                + readyWithin);
+      }
+      try {
+        Thread.sleep(PROBE_PAUSE_MILLIS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new NodeLaunchError("interrupted while waiting for " + host + ":" + port);
+      }
+    }
   }
 
   private static NodeSource.Image requireImage(NodeSource source) {
