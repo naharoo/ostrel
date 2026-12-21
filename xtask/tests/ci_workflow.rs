@@ -403,3 +403,68 @@ mod protoc {
         Ok(())
     }
 }
+
+/// The `polyglot-fixtures` recipe builds the matrix fixtures of each ported SDK, and the `e2e` job runs it before
+/// the cross-language cells: a runtime the fixtures need and the job does not set up is a cell that cannot start.
+/// The languages are read from the scripts the recipe calls, and the runtimes from the same table the
+/// conformance job is held to.
+#[test]
+fn the_e2e_job_sets_up_the_runtime_of_every_fixture_the_recipe_builds() -> Result<(), Box<dyn Error>>
+{
+    let body = JUSTFILE
+        .split_once("\npolyglot-fixtures:")
+        .ok_or("the justfile has no `polyglot-fixtures` recipe")?
+        .1
+        .lines()
+        .skip(1)
+        .take_while(|line| line.starts_with(' '))
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    let languages: BTreeSet<&str> = body
+        .iter()
+        .filter_map(|line| {
+            line.strip_prefix("sdks/")?
+                .split_once('/')
+                .map(|(lang, _)| lang)
+        })
+        .collect();
+    assert_eq!(
+        languages,
+        ["java", "python", "ts"]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        "the recipe builds fixtures of other languages than expected, so the rule below asks about the wrong set"
+    );
+
+    let steps = steps_of(&job_of("e2e")?);
+    for language in languages {
+        let (_, action) = SETUP
+            .iter()
+            .find(|(name, _)| *name == language)
+            .ok_or_else(|| format!("no runtime action is known for `{language}`"))?;
+        assert!(
+            steps
+                .iter()
+                .any(|step| text(step, "uses").starts_with(&format!("{action}@"))),
+            "the `e2e` job runs `just polyglot-fixtures` but has no `{action}` step, so the `{language}` fixtures \
+             cannot be built"
+        );
+    }
+    Ok(())
+}
+
+/// The fixtures are built by the floor each SDK declares, so the `e2e` job must not drift from the gates.
+#[test]
+fn the_e2e_job_builds_the_fixtures_on_the_floors_of_the_gates() -> Result<(), Box<dyn Error>> {
+    let steps = steps_of(&job_of("e2e")?);
+    let version_of = |action: &str, key: &str| -> Result<String, Box<dyn Error>> {
+        Ok(steps
+            .iter()
+            .find(|step| text(step, "uses").starts_with(&format!("{action}@")))
+            .and_then(|step| step.get("with")?.get(key).map(scalar))
+            .ok_or_else(|| format!("the `e2e` job has no `{action}` step pinning `{key}`"))?)
+    };
+    assert_eq!(version_of("actions/setup-java", "java-version")?, "21");
+    assert_eq!(version_of("actions/setup-node", "node-version")?, "22.13");
+    Ok(())
+}
