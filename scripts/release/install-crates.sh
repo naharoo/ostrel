@@ -76,7 +76,7 @@ fi
 python3 -I "$here/crates_index.py" lock Cargo.lock --source "$registry_url" --names "$names" \
     --crates "$crates" --version "$version" || exit 1
 # Cargo unpacks the crates of a registry under the cargo home; a pin compiled from anywhere else was swapped.
-cargo metadata --format-version 1 --locked --offline > "$work/metadata.json"
+cargo metadata --format-version 1 --locked --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > "$work/metadata.json"
 python3 -I "$here/crates_index.py" sources "$work/metadata.json" --root "$CARGO_HOME/registry/src" --names "$names" || exit 1
 for name in $(echo "$names" | tr ',' ' '); do
     echo "install-crates: $name@=$version resolves from the local index and compiles"
