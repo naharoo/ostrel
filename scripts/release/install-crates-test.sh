@@ -21,29 +21,115 @@ fail() {
 }
 
 # A stand-in crate $1 at version $2 into the directory $3, laid out as `cargo package` does: one directory
-# <name>-<version> holding the normalised manifest and the sources. $4, when given, is a dependency table of the
-# manifest.
-stand_in() {
+# <name>-<version> holding the normalised manifest and the sources. $4 is what follows `[package]` in the manifest,
+# $5 the source of the library and $6, when given, a build script.
+pack() {
     name=$1
     crate_version=$2
     target=$3
-    dependencies=${4:-}
     tree=$(mktemp -d "$work/tree.XXXXXX")
     mkdir -p "$tree/$name-$crate_version/src"
-    printf '[package]\nname = "%s"\nversion = "%s"\nedition = "2021"\n\n[dependencies]\n%s\n' \
-        "$name" "$crate_version" "$dependencies" > "$tree/$name-$crate_version/Cargo.toml"
-    printf 'pub const NAME: &str = "%s";\n' "$name" > "$tree/$name-$crate_version/src/lib.rs"
+    printf '[package]\nname = "%s"\nversion = "%s"\nedition = "2021"\n%s\n' \
+        "$name" "$crate_version" "$4" > "$tree/$name-$crate_version/Cargo.toml"
+    printf '%s\n' "$5" > "$tree/$name-$crate_version/src/lib.rs"
+    if [ -n "${6:-}" ]; then
+        printf '%s\n' "$6" > "$tree/$name-$crate_version/build.rs"
+    fi
     mkdir -p "$target"
     tar -czf "$target/$name-$crate_version.crate" -C "$tree" "$name-$crate_version"
     rm -rf "$tree"
 }
 
-# A directory $1 of the three stand-ins: the sdk and the codegen depend on the proto, as the real ones do.
+# The three stand-ins carry the items the consumer touches and the shapes of manifest the real crates use, so that
+# the writer of the index meets cargo with each of them: a library of generated code written by a build script, a
+# `links` key, a build dependency, a dependency of a target, an optional dependency renamed, with another crate's
+# defaults off and a feature of it on, and enabled by a `dep:` feature, and features that gate a module.
+proto_manifest='links = "ostrel_stand_in"
+
+[features]
+default = []
+wire = []
+
+[dependencies]'
+proto_lib='pub mod detail_code {
+    pub const SEQ_GAP: &str = "SEQ_GAP";
+}
+pub mod ostrel {
+    pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ostrel.fds.bin"));
+    pub mod gateway {
+        pub mod v1 {
+            include!(concat!(env!("OUT_DIR"), "/ostrel.gateway.v1.rs"));
+        }
+    }
+}'
+proto_build='fn main() {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    std::fs::write(out.join("ostrel.fds.bin"), b"set").unwrap();
+    std::fs::write(out.join("ostrel.gateway.v1.rs"), "#[derive(Debug, Default)] pub struct Item { pub seq: u64 }").unwrap();
+}'
+codegen_manifest='
+[features]
+extra = []
+prost-build = ["dep:prost-build"]
+
+[dependencies]
+prost-build = { package = "ostrel-gateway-proto", version = "=0.1.0", default-features = false, features = ["wire"], optional = true }'
+# A case puts text into the module the feature `prost-build` gates, or into the library beside it, through
+# service_generator_extra and codegen_extra.
+service_generator_extra=''
+codegen_extra=''
+codegen_lib() {
+    cat <<LIB
+pub mod parameters {
+    #[derive(Debug)]
+    pub struct MessagesPath;
+    impl MessagesPath {
+        pub fn this_module() -> Self {
+            Self
+        }
+    }
+}
+#[cfg(feature = "prost-build")]
+pub mod service_generator {
+    $service_generator_extra
+}
+$codegen_extra
+LIB
+}
+stub_service_generator='#[derive(Debug)]
+    pub struct StubServiceGenerator(pub Vec<u8>);
+    impl StubServiceGenerator {
+        pub fn new(set: Vec<u8>, _messages: crate::parameters::MessagesPath) -> Self {
+            Self(set)
+        }
+    }'
+service_generator_extra=$stub_service_generator
+sdk_manifest='build = "build.rs"
+
+[features]
+test-hooks = []
+
+[dependencies]
+ostrel-gateway-proto = "=0.1.0"
+
+[target.'"'"'cfg(unix)'"'"'.dependencies]
+ostrel-codegen = "=0.1.0"
+
+[build-dependencies]
+ostrel-gateway-proto = "=0.1.0"'
+sdk_lib='#[derive(Debug, Clone, Copy)]
+pub enum RpcCode {
+    Ok,
+}'
+sdk_build='fn main() {}'
+
+# A directory $1 of the three stand-ins, each of which a case may replace: a case sets proto_lib, codegen_lib,
+# sdk_lib, service_generator_extra or codegen_extra before calling and restores them after.
 crates_dir() {
     rm -rf "$1"
-    stand_in ostrel-gateway-proto "$version" "$1"
-    stand_in ostrel-sdk "$version" "$1" "ostrel-gateway-proto = \"=$version\""
-    stand_in ostrel-codegen "$version" "$1" "ostrel-gateway-proto = \"=$version\""
+    pack ostrel-gateway-proto "$version" "$1" "$proto_manifest" "$proto_lib" "$proto_build"
+    pack ostrel-sdk "$version" "$1" "$sdk_manifest" "$sdk_lib" "$sdk_build"
+    pack ostrel-codegen "$version" "$1" "$codegen_manifest" "$(codegen_lib)"
 }
 
 # A fixture tree whose Cargo.toml is a workspace at the version, the current directory of the case, as the
@@ -117,7 +203,7 @@ check_names unreadable "ostrel-sdk@=$version"
 
 fixture another_version
 crates_dir "$work/another_version-crates"
-stand_in ostrel-sdk 0.9.9 "$work/another_version-scratch"
+pack ostrel-sdk 0.9.9 "$work/another_version-scratch" "$sdk_manifest" "$sdk_lib" "$sdk_build"
 cp "$work/another_version-scratch/ostrel-sdk-0.9.9.crate" "$work/another_version-crates/ostrel-sdk-$version.crate"
 run another_version "$work/another_version-crates"
 check_status another_version 1
@@ -127,7 +213,8 @@ check_names another_version "ostrel-sdk@=$version"
 # resolution, and the failure names the local index, never crates.io, which the three names must not reach.
 fixture unsatisfiable
 crates_dir "$work/unsatisfiable-crates"
-stand_in ostrel-sdk "$version" "$work/unsatisfiable-crates" 'ostrel-gateway-proto = "=9.9.9"'
+pack ostrel-sdk "$version" "$work/unsatisfiable-crates" '[dependencies]
+ostrel-gateway-proto = "=9.9.9"' "$sdk_lib"
 run unsatisfiable "$work/unsatisfiable-crates"
 check_status unsatisfiable 1
 check_names unsatisfiable "ostrel-gateway-proto"
@@ -191,6 +278,54 @@ crates_dir "$work/outside-crates"
 run outside "$work/outside-crates"
 check_status outside 0
 check_does_not_name outside "workspace"
+
+# The consumer compiles what a consumer uses of each crate, and touches an item of each. A case that breaks one
+# item, or one module, of one stand-in fails naming it: with nothing referenced, the three would compile as
+# empty crates.
+expect_compile_failure() {
+    case_name=$1
+    named=$2
+    crates_dir "$work/$case_name-crates"
+    fixture "$case_name"
+    run "$case_name" "$work/$case_name-crates"
+    check_status "$case_name" 1
+    check_names "$case_name" "the consumer does not resolve and compile"
+    check_names "$case_name" "$named"
+    check_does_not_name "$case_name" "resolves from the local index"
+}
+
+# The module of a feature of the codegen is compiled, with a broken module inside it...
+service_generator_extra='compile_error!("the service generator was compiled");'
+expect_compile_failure service_generator_compiled "the service generator was compiled"
+service_generator_extra=$stub_service_generator
+
+# ... and so is every other feature of every crate, not only the one a consumer's build script turns on.
+codegen_extra='#[cfg(feature = "extra")]
+compile_error!("the extra feature was compiled");'
+expect_compile_failure every_codegen_feature_compiled "the extra feature was compiled"
+codegen_extra=''
+sdk_lib_default=$sdk_lib
+sdk_lib='#[cfg(feature = "test-hooks")]
+compile_error!("the test hooks were compiled");
+'"$sdk_lib_default"
+expect_compile_failure every_sdk_feature_compiled "the test hooks were compiled"
+sdk_lib=$sdk_lib_default
+
+# Each item the consumer touches is needed: one missing from its crate fails, named.
+service_generator_extra=''
+expect_compile_failure codegen_without_stub_service_generator "StubServiceGenerator"
+service_generator_extra=$stub_service_generator
+sdk_lib='pub enum Other {}'
+expect_compile_failure sdk_without_rpc_code "RpcCode"
+sdk_lib=$sdk_lib_default
+proto_lib_default=$proto_lib
+proto_lib=$(printf '%s' "$proto_lib_default" | sed 's/pub const SEQ_GAP: &str = "SEQ_GAP";//')
+expect_compile_failure proto_without_seq_gap "SEQ_GAP"
+proto_lib=$(printf '%s' "$proto_lib_default" | sed 's|include!(concat!(env!("OUT_DIR"), "/ostrel.gateway.v1.rs"));||')
+expect_compile_failure proto_without_generated_item "Item"
+proto_lib=$(printf '%s' "$proto_lib_default" | sed 's|pub const FILE_DESCRIPTOR_SET.*||')
+expect_compile_failure proto_without_descriptor_set "FILE_DESCRIPTOR_SET"
+proto_lib=$proto_lib_default
 
 # No directory is a usage error.
 fixture usage
