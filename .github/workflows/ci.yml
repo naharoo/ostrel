@@ -357,7 +357,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v6
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-zigbuild@0.25.0

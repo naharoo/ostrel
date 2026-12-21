@@ -36,6 +36,11 @@ const GRADLE_SETUP: &str = "gradle/actions/setup-gradle@";
 /// The builds one pull-request event starts, by job, and the reason each is allowed. A job added to a workflow
 /// that runs Gradle fails the test below until it is listed here, which is the moment to ask whether it must be a
 /// separate build.
+/// Jobs that run Gradle as a consumer of the release and not as a build of it: each resolves in a Gradle home of its
+/// own, never the runner's, so a restored cache could not meet it and the restore keys have nothing to restore into.
+/// Restoring one anyway would let a cached copy of a version stand in for the registry that should have refused it.
+const CONSUMER_JOBS: [&str; 1] = ["ci/consumers-java"];
+
 const BUILDS: [(&str, usize); 6] = [
     ("ci/consumers-java", 1),
     ("ci/example-tests-java", 1),
@@ -1042,6 +1047,9 @@ fn violations(name: &str, yaml: &str) -> Result<Vec<String>, Failure> {
         if !starts_on_a_pull_request(job) || builds_of_job(&job_name, job, &reach)? == 0 {
             continue;
         }
+        if CONSUMER_JOBS.contains(&job_name.as_str()) {
+            continue;
+        }
         let steps = steps(job);
         let position_of = |action: &str| {
             steps
@@ -1217,5 +1225,25 @@ fn the_recipe_a_run_names_is_followed_with_the_arguments_it_is_given() -> Result
         &Cell::from([("lang".to_owned(), "python".to_owned())])
     ));
     assert!(reach.run_reaches_gradle("just ready-all", &nothing));
+    Ok(())
+}
+
+#[test]
+fn a_consumer_job_restores_no_gradle_home_and_a_build_job_of_the_same_shape_is_reported() -> Result<(), Failure> {
+    let job = |id: &str| {
+        format!(
+            "on: pull_request\njobs:\n  {id}:\n    steps:\n      - uses: actions/setup-java@v6\n      - run: ./gradlew build\n"
+        )
+    };
+
+    assert_eq!(violations("ci", &job("consumers-java"))?, Vec::<String>::new());
+    assert_eq!(
+        violations("ci", &job("other"))?,
+        ["`ci/other` runs Gradle and has no `setup-gradle` step"]
+    );
+    assert_eq!(
+        violations("release", &job("consumers-java"))?,
+        ["`release/consumers-java` runs Gradle and has no `setup-gradle` step"]
+    );
     Ok(())
 }
