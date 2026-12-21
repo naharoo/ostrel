@@ -631,6 +631,13 @@ describe('an invocation, read', () => {
       ATTEMPT,
       'the invocation of a request-stream carries no request',
     ],
+    ...[ExchangePattern.UNSPECIFIED, 99, -1].map(
+      (exchangePattern): [InvocationInit, typeof ATTEMPT, string] => [
+        { exchangePattern },
+        ATTEMPT,
+        'the invocation names no exchange pattern this sdk knows',
+      ],
+    ),
   ] satisfies [MessageInitShape<typeof InvocationSchema>, typeof ATTEMPT | undefined, string][])(
     'is unreadable, and names the attempt it can still fail, for case %#',
     (changes, attempt, fault) => {
