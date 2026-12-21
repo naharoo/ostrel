@@ -180,4 +180,52 @@ class ContainerStarterTest {
     assertEquals(
         "a container starter runs an image, not OSTREL_BIN=/opt/ostrel", error.getMessage());
   }
+
+  private static final class Probes implements PortProbe {
+    final List<String> attempts = new ArrayList<>();
+    final int refusals;
+    final int neverAccepted;
+
+    Probes(int refusals, int neverAccepted) {
+      this.refusals = refusals;
+      this.neverAccepted = neverAccepted;
+    }
+
+    @Override
+    public boolean accepts(String host, int port) {
+      String address = host + ":" + port;
+      long before = attempts.stream().filter(address::equals).count();
+      attempts.add(address);
+      return port != neverAccepted && before >= refusals;
+    }
+  }
+
+  @Test
+  void theNodeIsNotTakenAsReadyUntilBothPublishedPortsAcceptAConnection() {
+    FakeContainers containers = new FakeContainers();
+    Probes probes = new Probes(3, -1);
+
+    RunningNode running =
+        new ContainerStarter(containers, new Strategies(), Duration.ofSeconds(7), probes)
+            .start(IMAGE);
+
+    assertEquals(new Endpoints("172.17.0.1", 55000, 55001), running.endpoints());
+    assertEquals(4, probes.attempts.stream().filter("172.17.0.1:55000"::equals).count());
+    assertEquals(4, probes.attempts.stream().filter("172.17.0.1:55001"::equals).count());
+  }
+
+  @Test
+  void aPublishedPortThatNeverAcceptsFailsNamingItWithTheLogsAndTheContainerIsRemoved() {
+    FakeContainers containers = new FakeContainers();
+    Probes probes = new Probes(0, 55001);
+    ContainerStarter starter =
+        new ContainerStarter(containers, new Strategies(), Duration.ofMillis(100), probes);
+
+    NodeLaunchError error = assertThrows(NodeLaunchError.class, () -> starter.start(IMAGE));
+
+    assertEquals(
+        "the published port 172.17.0.1:55001 accepted no connection within PT0.1S; its output:\nout\nerr",
+        error.getMessage());
+    assertEquals(1, containers.made.get(0).stopped);
+  }
 }

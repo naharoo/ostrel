@@ -17,18 +17,32 @@ final class ContainerStarter implements NodeStarter {
   private final Function<String, DevContainer> containers;
   private final BiFunction<String, Duration, WaitStrategy> strategy;
   private final Duration readyWithin;
+  private final PortProbe probe;
 
   ContainerStarter() {
-    this(GenericDevContainer::new, ContainerStarter::logStrategy, DEFAULT_READY_WITHIN);
+    this(
+        GenericDevContainer::new,
+        ContainerStarter::logStrategy,
+        DEFAULT_READY_WITHIN,
+        PortProbe.real());
   }
 
   ContainerStarter(
       Function<String, DevContainer> containers,
       BiFunction<String, Duration, WaitStrategy> strategy,
       Duration readyWithin) {
+    this(containers, strategy, readyWithin, (host, port) -> true);
+  }
+
+  ContainerStarter(
+      Function<String, DevContainer> containers,
+      BiFunction<String, Duration, WaitStrategy> strategy,
+      Duration readyWithin,
+      PortProbe probe) {
     this.containers = containers;
     this.strategy = strategy;
     this.readyWithin = readyWithin;
+    this.probe = probe;
   }
 
   /**
@@ -42,6 +56,7 @@ final class ContainerStarter implements NodeStarter {
   @Override
   public RunningNode start(NodeSource source) {
     NodeSource.Image image = requireImage(source);
+    java.util.Objects.requireNonNull(probe, "probe");
     DevContainer container =
         containers
             .apply(image.reference())
