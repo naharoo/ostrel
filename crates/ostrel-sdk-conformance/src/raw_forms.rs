@@ -7,7 +7,6 @@ use serde_json::{Map, Number, Value};
 
 const RAW_ENUM: &str = "$raw_enum";
 const UNSET: &str = "$unset";
-const WELL_KNOWN_PREFIX: &str = "google.protobuf.";
 
 /// A frame that is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -159,15 +158,12 @@ fn element(kind: &Kind, member: &Value, path: &str) -> Result<Value, RawFormErro
 
 fn value(kind: &Kind, member: &Value, path: &str) -> Result<Value, RawFormError> {
     match kind {
-        Kind::Message(descriptor) if !descriptor.full_name().starts_with(WELL_KNOWN_PREFIX) => {
-            message(descriptor, member, path)
-        }
+        Kind::Message(descriptor) => message(descriptor, member, path),
         Kind::Enum(descriptor) => {
             checked_enum(descriptor, member, path)?;
             Ok(member.clone())
         }
-        Kind::Message(_)
-        | Kind::Double
+        Kind::Double
         | Kind::Float
         | Kind::Int32
         | Kind::Int64
