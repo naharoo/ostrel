@@ -190,6 +190,12 @@ mutate() { replace "$1/src/app.ts" "async function respond(read: Map<string, str
   await import(decoy);"; }
 refuses a-module-loaded-from-outside-by-respond-alone "respond: loaded $work/decoy.mjs, which is outside the consumer's node_modules and its own build"
 
+mutate() { set_dependency "$1" "left-pad" "$repository/sdks/ts/packages/sdk"; }
+refuses a-bare-path-dependency "left-pad: $repository/sdks/ts/packages/sdk: a path, which npm links or copies from where it lies and not from the staged artefacts"
+
+mutate() { set_dependency "$1" "left-pad" "naharoo/ostrel"; }
+refuses a-repository-shorthand-dependency "left-pad: naharoo/ostrel: a repository shorthand, which npm fetches from a repository and not from the staged artefacts"
+
 # A packed tarball of the artefact directory is the correct consumer, and passes.
 consumer=$work/a-file-tarball-dependency
 cp -R "$here/typescript" "$consumer"
@@ -199,6 +205,25 @@ if sh "$here/consume-ts.sh" "$artefacts" "$consumer" > "$work/tarball.log" 2>&1;
 else
     sed 's/^/    /' "$work/tarball.log" >&2
     fail "a-file-tarball-dependency: the correct way to install the packed tarball was refused"
+fi
+
+# The artefacts named awkwardly are the correct consumer all the same: npm writes the path into the lock as it was
+# given, relative to the consumer and with the link, the space and the `..` kept, so nothing may be read from its text
+# alone.
+mkdir -p "$work/an artefact directory/elsewhere"
+cp -R "$artefacts" "$work/an artefact directory/tarballs"
+ln -s "$work/an artefact directory/tarballs" "$work/tarballs-by-link"
+if (cd "$work" && sh "$here/consume-ts.sh" "an artefact directory/elsewhere/../tarballs" > "$work/dot-dot.log" 2>&1); then
+    echo "ok: artefacts-named-with-a-space-and-a-dot-dot passed"
+else
+    sed 's/^/    /' "$work/dot-dot.log" >&2
+    fail "artefacts-named-with-a-space-and-a-dot-dot: the correct install was refused"
+fi
+if sh "$here/consume-ts.sh" "$work/tarballs-by-link" > "$work/link.log" 2>&1; then
+    echo "ok: artefacts-named-through-a-link passed"
+else
+    sed 's/^/    /' "$work/link.log" >&2
+    fail "artefacts-named-through-a-link: the correct install was refused"
 fi
 
 # A node_modules above the consumer is where Node looks after its own.
