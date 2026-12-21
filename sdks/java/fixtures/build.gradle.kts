@@ -52,6 +52,11 @@ tasks.withType<JavaCompile>().configureEach {
     }
 }
 
+// The stubs the code generation wrote carry no doc comments, and the fixtures are a program, not a library.
+tasks.javadoc {
+    enabled = false
+}
+
 val matrixFixtures = tasks.register("matrixFixtures") {
     group = "build"
     description = "Writes the two executables the cross-language matrix runs, fixtures/caller and fixtures/responder, and builds what they run."
