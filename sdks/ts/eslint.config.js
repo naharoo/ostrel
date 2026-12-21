@@ -10,6 +10,8 @@ export default tseslint.config(
       '**/wire/gen/**',
       'checks/**',
       'examples/**',
+      'fixtures/generated/**',
+      'fixtures/dist/**',
     ],
   },
   eslint.configs.recommended,
