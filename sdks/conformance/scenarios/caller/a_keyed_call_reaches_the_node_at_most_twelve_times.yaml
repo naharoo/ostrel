@@ -1,0 +1,62 @@
+name: a_keyed_call_reaches_the_node_at_most_twelve_times
+summary: "four submissions each refused UNAUTHENTICATED once, then refused REFUSED_STREAM once, then broken, are twelve sendings and four token renewals, and no thirteenth"
+covers: [resubmission, unauthenticated, refused_stream]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: jitter, with: {draw: 0}}
+  - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello, key: k-1, dedup: header}}
+  - accept: {rpc: Invoke, as: s0a, headers: {authorization: Bearer tok-1}}
+  - expect: {from: s0a, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - finish: {stream: s0a, status: UNAUTHENTICATED}
+  - accept: {rpc: Token, as: t2, request: {form: {grant_type: client_credentials}}}
+  - reply: {to: t2, http_status: 200, body: {access_token: tok-2, token_type: Bearer, expires_in: 300}}
+  - accept: {rpc: Invoke, as: s0b, headers: {authorization: Bearer tok-2}}
+  - expect: {from: s0b, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - reset: {stream: s0b, code: REFUSED_STREAM}
+  - accept: {rpc: Invoke, as: s0c, headers: {authorization: Bearer tok-2}}
+  - expect: {from: s0c, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - finish: {stream: s0c, status: UNAVAILABLE}
+  - accept: {rpc: Invoke, as: s1a, headers: {authorization: Bearer tok-2}}
+  - expect: {from: s1a, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - finish: {stream: s1a, status: UNAUTHENTICATED}
+  - accept: {rpc: Token, as: t3, request: {form: {grant_type: client_credentials}}}
+  - reply: {to: t3, http_status: 200, body: {access_token: tok-3, token_type: Bearer, expires_in: 300}}
+  - accept: {rpc: Invoke, as: s1b, headers: {authorization: Bearer tok-3}}
+  - expect: {from: s1b, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - reset: {stream: s1b, code: REFUSED_STREAM}
+  - accept: {rpc: Invoke, as: s1c, headers: {authorization: Bearer tok-3}}
+  - expect: {from: s1c, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - finish: {stream: s1c, status: UNAVAILABLE}
+  - accept: {rpc: Invoke, as: s2a, headers: {authorization: Bearer tok-3}}
+  - expect: {from: s2a, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - finish: {stream: s2a, status: UNAUTHENTICATED}
+  - accept: {rpc: Token, as: t4, request: {form: {grant_type: client_credentials}}}
+  - reply: {to: t4, http_status: 200, body: {access_token: tok-4, token_type: Bearer, expires_in: 300}}
+  - accept: {rpc: Invoke, as: s2b, headers: {authorization: Bearer tok-4}}
+  - expect: {from: s2b, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - reset: {stream: s2b, code: REFUSED_STREAM}
+  - accept: {rpc: Invoke, as: s2c, headers: {authorization: Bearer tok-4}}
+  - expect: {from: s2c, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - finish: {stream: s2c, status: UNAVAILABLE}
+  - accept: {rpc: Invoke, as: s3a, headers: {authorization: Bearer tok-4}}
+  - expect: {from: s3a, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - finish: {stream: s3a, status: UNAUTHENTICATED}
+  - accept: {rpc: Token, as: t5, request: {form: {grant_type: client_credentials}}}
+  - reply: {to: t5, http_status: 200, body: {access_token: tok-5, token_type: Bearer, expires_in: 300}}
+  - accept: {rpc: Invoke, as: s3b, headers: {authorization: Bearer tok-5}}
+  - expect: {from: s3b, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - reset: {stream: s3b, code: REFUSED_STREAM}
+  - accept: {rpc: Invoke, as: s3c, headers: {authorization: Bearer tok-5}}
+  - expect: {from: s3c, frame: {header: {op: acme.orders.v1.Orders/Create, idempotency_key: k-1}}}
+  - finish: {stream: s3c, status: UNAVAILABLE}
+  - label: ended
+    completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: UNKNOWN}}}}
+  - expect_none: {after: ended, rpc: Invoke}
+  - expect_none: {after: ended, rpc: Token}

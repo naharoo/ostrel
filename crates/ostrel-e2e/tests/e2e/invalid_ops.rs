@@ -14,9 +14,9 @@ use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::metrics;
 use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::OpOptions;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::OpOptions;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, KeySelector,
     OutcomeCode as WireCode, RejectReason as WireReason, cancel_request,
 };

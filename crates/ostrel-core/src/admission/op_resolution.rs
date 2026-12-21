@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use ostrel_config::{DEFAULT_EXPOSE_LABEL, ListenerConfig};
-use ostrel_proto::identifiers::OpId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::OpId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::contract_descriptor::exchange_pattern;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision, OpValidity};
 use ostrel_registry::op_policy::EffectiveOpPolicy;

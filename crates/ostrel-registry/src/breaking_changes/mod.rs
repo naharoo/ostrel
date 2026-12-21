@@ -16,7 +16,7 @@ mod test_support;
 
 use std::collections::BTreeSet;
 
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 pub use change::{BreakingChange, BreakingChangeKind, BreakingChanges};
 pub use contract::{ContractDescriptors, ReadContractError};

@@ -1,8 +1,8 @@
 //! What a heartbeat reports of an attempt in flight: the attempt, and the progress its handler reported.
 
 use ostrel_backend::types::{ReportId, ReportedProgress};
-use ostrel_proto::identifiers::AttemptRef;
-use ostrel_proto::ostrel::gateway::v1::Progress;
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
 
 /// The most characters a progress message holds.
 const MAX_MESSAGE_CHARS: usize = 256;

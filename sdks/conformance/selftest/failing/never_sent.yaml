@@ -1,0 +1,4 @@
+name: never_sent
+summary: the scenario waits for an rpc the driver never opens
+steps:
+  - accept: {rpc: Invoke, as: s1}

@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, NodeId};
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_values::NodeId;
 
 use super::broadcast::{broadcast_call, broadcast_to, retry_of_a_branch_answers};
 use super::retrying::{ONE_MICROSECOND, SHORT_LEASE, claim_one, create, lost};

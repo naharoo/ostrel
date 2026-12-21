@@ -365,7 +365,7 @@ async fn under_an_injected_clock_scripts_read_the_clock() {
     use std::sync::Arc;
 
     use ostrel_backend::ManualClock;
-    use ostrel_proto::identifiers::Ts;
+    use ostrel_values::Ts;
 
     let redis = TestRedis::start().await;
     let pool = open(&redis).await;

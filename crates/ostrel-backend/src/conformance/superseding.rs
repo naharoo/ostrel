@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::NodeId;
 
 use super::dedup::{attached, idempotent, in_flight, record};
 use super::events::next_event;
@@ -1222,12 +1223,11 @@ pub async fn f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_a
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
-    let beyond =
-        ostrel_proto::identifiers::Ts::try_from((1_i64 << 53) + 1).map_err(|_negative| {
-            ConformanceError::Setup {
-                what: "a time past the range is a time",
-            }
-        })?;
+    let beyond = ostrel_values::Ts::try_from((1_i64 << 53) + 1).map_err(|_negative| {
+        ConformanceError::Setup {
+            what: "a time past the range is a time",
+        }
+    })?;
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = plain_call(backend).await?;

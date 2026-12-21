@@ -1,0 +1,5 @@
+name: selftest_echo
+summary: a command reaches the driver and its result, or its error, is matched
+steps:
+  - command: {cmd: echo, with: {words: [a, b]}, result: {echoed: {words: [a, b]}}}
+  - command: {cmd: fail, with: {message: boom}, error: {kind: selftest, message: boom}}

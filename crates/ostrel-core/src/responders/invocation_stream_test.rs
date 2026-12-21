@@ -1,7 +1,7 @@
 use ostrel_backend::types::{StreamItem, StreamRef};
 use ostrel_backend::{Backend, Clock};
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 use super::*;
@@ -58,7 +58,7 @@ fn invocation_of(call_id: CallId, pattern: ExchangePattern) -> Invocation {
     let now = backend_clock().now();
     Invocation {
         forwarded_token: None,
-        attempt_ref: ostrel_proto::identifiers::AttemptRef {
+        attempt_ref: ostrel_gateway_proto::identifiers::AttemptRef {
             call_id,
             branch: Branch::Unicast,
             attempt: AttemptNumber::FIRST,
@@ -664,8 +664,9 @@ mod sealed_first_item {
         CallState, Next, Resolve, ResolveReason, ResolveTarget, StreamItem,
     };
     use ostrel_crypto::{ProviderError, Purpose};
-    use ostrel_proto::identifiers::{AttemptRef, Ts};
-    use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+    use ostrel_gateway_proto::identifiers::AttemptRef;
+    use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+    use ostrel_values::Ts;
     use std::sync::Arc;
 
     use super::*;

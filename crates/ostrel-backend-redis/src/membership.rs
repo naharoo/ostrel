@@ -7,7 +7,7 @@ use ostrel_backend::types::{
     Registration, RegistrationInfo, SessionId,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
 use redis::Value;
 
 use crate::reply::Fields;

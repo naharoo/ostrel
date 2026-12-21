@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ostrel_config::{AuthzDefaults, ByteSize, CelExpression, ConfigDuration, DEFAULT_EXPOSE_LABEL};
-use ostrel_proto::ostrel::{
+use ostrel_gateway_proto::ostrel::{
     Delivery, Dispatch, Jitter, JsonUnknownFields, collect, group_selection,
 };
 

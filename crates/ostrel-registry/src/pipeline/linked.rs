@@ -1,4 +1,4 @@
-use ostrel_proto::canonical_descriptor_set::{
+use ostrel_gateway_proto::canonical_descriptor_set::{
     CanonicalDescriptorSet, CanonicalizeError, canonicalize,
 };
 use prost_reflect::DescriptorPool;

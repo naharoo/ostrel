@@ -1,5 +1,5 @@
-use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_gateway_proto::identifiers::GroupName;
+use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::*;
 

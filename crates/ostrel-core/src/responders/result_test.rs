@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use ostrel_config::ByteSize;
-use ostrel_proto::ostrel::gateway::v1::AppError;
+use ostrel_gateway_proto::ostrel::gateway::v1::AppError;
 use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 

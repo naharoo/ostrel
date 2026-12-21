@@ -1,6 +1,6 @@
 # 0014. SDK design
 
-- Status: Accepted
+- Status: Accepted. Amended by [0906](0906-the-runtime-floors-are-java-21-node-22-and-python-3-11-and-the-continuous-integration-tests-each-floor.md)
 - Date: 2026-12-03
 
 ## Context

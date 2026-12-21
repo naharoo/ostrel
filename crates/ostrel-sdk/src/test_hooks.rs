@@ -1,5 +1,5 @@
 //! Seams for a test that has to break a connection of a client at a moment no network gives on demand. They
-//! exist only in a build with the `test-hooks` feature.
+//! exist only in a build with the `test-hooks` feature, and are not part of the API: they change without notice.
 
 use std::future::Future;
 use std::pin::Pin;

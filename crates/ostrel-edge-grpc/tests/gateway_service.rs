@@ -1,7 +1,7 @@
 //! The Gateway service as a gRPC client reaches it: the frames of a call stream, and the status every RPC
 //! completes with.
 
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::poll_fn;
@@ -48,14 +48,15 @@ use ostrel_core::stream_reader::{Batch, Forward};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
-use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, BranchResult, CallHeader, CancelRequest, Executed,
     GetCallRequest, Hello, InvokeClientFrame, InvokeServerFrame, Item, Outcome, OutcomeCode,
     Progress, RejectReason, SessionClientFrame, SessionServerFrame, attach_client_frame,
     cancel_request, invoke_client_frame, invoke_server_frame, session_client_frame,
     session_server_frame,
 };
+use ostrel_values::Ts;
 use tonic::Code;
 use tower::ServiceExt as _;
 
@@ -1157,7 +1158,7 @@ async fn a_session_whose_first_frame_is_not_a_hello_fails_the_rpc() -> Fixture<(
         "Session",
         &[SessionClientFrame {
             frame: Some(session_client_frame::Frame::Drain(
-                ostrel_proto::ostrel::gateway::v1::Drain {},
+                ostrel_gateway_proto::ostrel::gateway::v1::Drain {},
             )),
         }],
         Some(&token),

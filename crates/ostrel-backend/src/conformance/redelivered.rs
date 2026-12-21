@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::AttemptRef;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::move_identity::{
     Passing, accepted, applied, branch_attempt, broadcast_running, running,

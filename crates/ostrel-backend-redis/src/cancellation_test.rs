@@ -1,13 +1,13 @@
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, LedTo, Made, Moved};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use ostrel_backend::BackendError;
 
 use super::*;
 use crate::error::RedisBackendError;
 use crate::test_support::{CREATE, MOVED_ADMITTED_AT, MOVED_GROUP, create, moved_group, ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 

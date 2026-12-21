@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::MAX_OP_NAMES_BYTES;
+use ostrel_gateway_proto::identifiers::MAX_OP_NAMES_BYTES;
 use prost_reflect::MessageDescriptor;
 
 use super::{ResolvedOp, SemanticRule, SemanticViolation};

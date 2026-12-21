@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{ContractPackage, GroupName};
+use ostrel_gateway_proto::identifiers::{ContractPackage, GroupName};
 use tokio::sync::oneshot;
 
 use crate::bounds::Bounds;
@@ -304,6 +304,10 @@ async fn drive(
         };
         match ended {
             Ended::Drained => return Ok(()),
+            // Nothing was registered in the Session the stop interrupted, so there is nothing to tell the
+            // node and nothing to wait for: the loop reads the stop from the top, which ends the responder
+            // when no attempt of an earlier Session is left.
+            Ended::Stopped => {}
             Ended::Failed(error) => return Err(error),
             Ended::GoAway { wait } => {
                 failures = 0;
@@ -339,6 +343,7 @@ async fn drive(
                     Broken::Rpc { .. }
                     | Broken::Closed
                     | Broken::Silent { .. }
+                    | Broken::NoWelcome { .. }
                     | Broken::Stalled
                     | Broken::RegistrationLost => {}
                 }
@@ -372,7 +377,7 @@ fn drained_of_everything(shutdown: &Shutdown, responder: &Responder) -> bool {
 /// change is not.
 fn transient(failed: RpcFailed) -> Result<(), ServeError> {
     match failed {
-        RpcFailed::NoNodeAnswered => {
+        RpcFailed::NoNodeAnswered | RpcFailed::Unwritten { .. } => {
             tracing::info!(
                 "no node answered the opening of the session within the bound of an attempt"
             );

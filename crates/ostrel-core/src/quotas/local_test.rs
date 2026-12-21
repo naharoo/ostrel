@@ -7,7 +7,8 @@ use ostrel_backend::types::{
     RateTerms, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock};
-use ostrel_proto::identifiers::{CallId, NodeId, Ts};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_values::{NodeId, Ts};
 use proptest::prelude::*;
 
 use super::*;

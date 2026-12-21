@@ -7,7 +7,7 @@
 use std::error::Error;
 
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptRef, Deregister, session_client_frame, session_server_frame,
 };
 use ostrel_sdk::{CallHandle, CancelReason, Completion, OutcomeCode};
@@ -70,7 +70,7 @@ async fn deregister(session: &mut Session, reg_id: String) -> Result<(), Box<dyn
 
 fn cancel_of(
     frame: session_server_frame::Frame,
-) -> Result<ostrel_proto::ostrel::gateway::v1::CancelInvocation, Box<dyn Error>> {
+) -> Result<ostrel_gateway_proto::ostrel::gateway::v1::CancelInvocation, Box<dyn Error>> {
     match frame {
         session_server_frame::Frame::Cancel(cancel) => Ok(cancel),
         other @ (session_server_frame::Frame::Welcome(_)

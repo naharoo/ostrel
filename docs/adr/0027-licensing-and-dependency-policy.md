@@ -1,6 +1,6 @@
 # 0027. Licensing and dependency policy
 
-- Status: Accepted
+- Status: Accepted. Amended by [0909](0909-each-sdk-language-has-its-own-quality-gate-and-just-ready-stays-the-rust-gate.md)
 - Date: 2026-12-03
 
 ## Context

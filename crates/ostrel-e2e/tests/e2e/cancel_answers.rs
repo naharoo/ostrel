@@ -6,7 +6,7 @@ use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::RawError;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, KeySelector,
     OutcomeCode as WireCode, cancel_request,
 };

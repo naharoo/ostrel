@@ -2,7 +2,7 @@ use ostrel_backend::types::QueueGroup;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{Channel, Event, ExpiryKind, ExpirySubject};
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
 use crate::state::expiry::{attempt_entry, call_entry};

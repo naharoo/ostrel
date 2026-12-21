@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{ClaimId, ExpiryId, ExpiryKind, NodeCounts, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock};
-use ostrel_proto::identifiers::NodeId;
+use ostrel_values::NodeId;
 
 use crate::armed_waits::{NODE_LEASE_HEARTBEAT_LABEL, announced};
 use crate::node_clock::wait_on;

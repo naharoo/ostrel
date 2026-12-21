@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::error::RedisBackendError;

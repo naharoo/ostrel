@@ -1,6 +1,6 @@
 use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
 use ostrel_e2e::wait::GRACE;
-use ostrel_proto::ostrel::gateway::v1::{InvokeClientFrame, invoke_client_frame};
+use ostrel_gateway_proto::ostrel::gateway::v1::{InvokeClientFrame, invoke_client_frame};
 use tonic::{Code, Status};
 
 use crate::refusal::refusal_of;

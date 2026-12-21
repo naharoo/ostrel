@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::{CallFilter, Page, RegFilter, StateFilter};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::identifiers::OpId;
 
 use super::PushMode;
 use crate::breaking_changes::{

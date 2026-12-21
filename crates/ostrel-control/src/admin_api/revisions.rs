@@ -10,7 +10,7 @@ use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::Cursor;
 use ostrel_core::contract_listing::{RevisionMeta, RevisionNumber};
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_gateway_proto::identifiers::ContractPackage;
 use serde::Serialize;
 
 use super::AdminApiState;

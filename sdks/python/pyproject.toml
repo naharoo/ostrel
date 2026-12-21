@@ -1,0 +1,117 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ostrel"
+version = "0.1.0"
+description = "The Python SDK of Ostrel, an RPC gateway."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["ostrel", "rpc", "grpc", "sdk"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
+dependencies = [
+    "cryptography>=43",
+    "h2>=4.1,<5",
+    "opentelemetry-api>=1.28,<2",
+    "protobuf>=5.28.3,<8",
+]
+
+[project.urls]
+Homepage = "https://github.com/naharoo/ostrel"
+Source = "https://github.com/naharoo/ostrel/tree/master/sdks/python"
+Issues = "https://github.com/naharoo/ostrel/issues"
+
+[project.optional-dependencies]
+testkit = ["testcontainers>=4.13,<5"]
+dev = [
+    "coverage==7.18.0",
+    "mypy==2.5.0",
+    "opentelemetry-sdk==1.46.2",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "ruff==0.17.8",
+    "testcontainers==4.15.0",
+    "types-protobuf>=5.28",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ostrel"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/README.md", "/LICENSE", "/pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests", "conformance", "fixtures"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not example"]
+markers = ["example: an example test of a test kit, which runs against a real node"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["ostrel"]
+branch = true
+omit = ["src/ostrel/gateway/*", "src/ostrel/options_pb2.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "tests", "conformance", "fixtures/matrix"]
+mypy_path = "fixtures/generated:fixtures"
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+
+[[tool.mypy.overrides]]
+module = ["docker", "docker.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["ostrel.gateway.*", "ostrel.options_pb2"]
+ignore_errors = true
+
+# The messages of the example contract, which `scripts/build-fixtures.sh` writes for the matrix fixtures: the
+# types are read and the generated code is not judged, as the wire modules of the package are not.
+[[tool.mypy.overrides]]
+module = ["acme.*"]
+ignore_errors = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "conformance", "fixtures"]
+# `fixtures/generated` is written by `scripts/build-fixtures.sh` and named here rather than left to
+# `.gitignore`: ruff reads that file only where it finds a repository, so an exclusion taken from version
+# control disappears in a build from an archive.
+extend-exclude = [
+    "src/ostrel/gateway",
+    "src/ostrel/options_pb2.py",
+    "src/ostrel/options_pb2.pyi",
+    "fixtures/generated",
+]
+
+[tool.ruff.lint]
+select = [
+    "A", "ANN", "ARG", "ASYNC", "B", "C4", "C90", "DTZ", "E", "ERA", "F", "FBT", "I", "ISC", "N",
+    "PERF", "PIE", "PL", "PT", "PTH", "Q", "RET", "RSE", "RUF", "S", "SIM", "T20", "TC", "TID",
+    "TRY", "UP", "W",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004"]
+"conformance/**" = ["S101", "PLR2004", "N802"]

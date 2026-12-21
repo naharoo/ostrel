@@ -104,8 +104,8 @@ fn the_built_in_settings_serve_one_grpc_listener_the_control_port_and_the_ops_po
             .map(|listener| (listener.name.as_str(), listener.kind))
             .collect::<Vec<_>>(),
         [
-            ("dev", ostrel_config::ListenerKind::Grpc),
-            ("dev-http", ostrel_config::ListenerKind::Http)
+            ("dev", ListenerKind::Grpc),
+            ("dev-http", ListenerKind::Http)
         ]
     );
     assert_eq!(
@@ -449,7 +449,7 @@ ops:
 
 #[test]
 fn the_default_config_path_that_is_absent_gives_the_built_in_settings() {
-    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| false, None);
+    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| false, None, None);
 
     assert_eq!(
         loaded.map(|settings| settings.source).ok(),
@@ -459,7 +459,7 @@ fn the_default_config_path_that_is_absent_gives_the_built_in_settings() {
 
 #[test]
 fn a_config_path_the_user_gave_that_is_absent_is_refused_not_replaced_by_the_built_in_settings() {
-    let loaded = DevSettings::load(Path::new("/nonexistent/mine.yaml"), &|_| false, None);
+    let loaded = DevSettings::load(Path::new("/nonexistent/mine.yaml"), &|_| false, None, None);
 
     assert_eq!(
         loaded.err().map(|refusal| refusal.to_string()),
@@ -469,7 +469,7 @@ fn a_config_path_the_user_gave_that_is_absent_is_refused_not_replaced_by_the_bui
 
 #[test]
 fn the_default_config_path_that_is_present_is_read_not_replaced_by_the_built_in_settings() {
-    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| true, None);
+    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| true, None, None);
 
     assert_eq!(
         loaded.err().map(|refusal| refusal.to_string()),
@@ -545,6 +545,7 @@ fn a_control_bind_that_is_not_loopback_replaces_the_control_bind_and_is_named_as
         Path::new(DEFAULT_CONFIG_PATH),
         &|_| false,
         Some(bind("0.0.0.0:7791")),
+        None,
     )
     .expect("the control bind was asked for");
 
@@ -566,6 +567,7 @@ fn a_control_bind_that_is_loopback_replaces_the_control_bind_and_exposes_nothing
         Path::new(DEFAULT_CONFIG_PATH),
         &|_| false,
         Some(bind("localhost:7791")),
+        None,
     )
     .expect("the control bind was asked for");
 
@@ -575,7 +577,7 @@ fn a_control_bind_that_is_loopback_replaces_the_control_bind_and_exposes_nothing
 
 #[test]
 fn no_control_bind_exposes_nothing_and_leaves_the_control_bind_of_the_config() {
-    let settings = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| false, None)
+    let settings = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| false, None, None)
         .expect("the built-in settings");
 
     assert_eq!(settings.config.control.bind, bind("127.0.0.1:7790"));
@@ -600,9 +602,14 @@ ops:
 ";
     let fixture = file("open-control", yaml);
 
-    let refused = DevSettings::load(fixture.path(), &|_| true, None).err();
-    let loaded = DevSettings::load(fixture.path(), &|_| true, Some(bind("127.0.0.1:7791")))
-        .expect("the flag names a loopback control bind");
+    let refused = DevSettings::load(fixture.path(), &|_| true, None, None).err();
+    let loaded = DevSettings::load(
+        fixture.path(),
+        &|_| true,
+        Some(bind("127.0.0.1:7791")),
+        None,
+    )
+    .expect("the flag names a loopback control bind");
 
     assert_eq!(
         refused.map(|refusal| refusal.to_string()),
@@ -616,8 +623,13 @@ ops:
 
 #[test]
 fn the_flag_opens_the_control_port_and_nothing_else_the_other_binds_are_still_refused() {
-    let refused =
-        DevSettings::load(fixture_open().path(), &|_| true, Some(bind("0.0.0.0:7791"))).err();
+    let refused = DevSettings::load(
+        fixture_open().path(),
+        &|_| true,
+        Some(bind("0.0.0.0:7791")),
+        None,
+    )
+    .err();
 
     assert_eq!(
         refused.map(|refusal| refusal.to_string()),
@@ -685,4 +697,186 @@ fn free_ports_expose_nothing_of_a_control_bind_that_was_not_exposed() {
     let freed = DevSettings::built_in().on_free_ports();
 
     assert_eq!(freed.exposed_control, None);
+}
+
+// ---- --data-bind
+
+const TWO_GRPC: &str = "\
+cluster:
+  name: two
+backend:
+  kind: memory
+listeners:
+  - name: first
+    kind: grpc
+    bind: 127.0.0.1:7700
+  - name: second
+    kind: grpc
+    bind: 127.0.0.1:7701
+";
+
+const ONLY_HTTP: &str = "\
+cluster:
+  name: web
+backend:
+  kind: memory
+listeners:
+  - name: web
+    kind: http
+    bind: 127.0.0.1:7710
+";
+
+fn loaded_with_data_bind(address: &str) -> DevSettings {
+    DevSettings::load(
+        Path::new(DEFAULT_CONFIG_PATH),
+        &|_| false,
+        None,
+        Some(bind(address)),
+    )
+    .expect("the data bind was asked for")
+}
+
+#[test]
+fn a_data_bind_that_is_not_loopback_replaces_the_bind_of_the_grpc_listener_and_is_named_as_exposed()
+{
+    let settings = loaded_with_data_bind("0.0.0.0:7701");
+
+    assert_eq!(
+        binds(&settings),
+        [
+            "0.0.0.0:7701",
+            "127.0.0.1:7710",
+            "127.0.0.1:7790",
+            "127.0.0.1:9090"
+        ]
+    );
+    assert_eq!(settings.exposed_data, Some(bind("0.0.0.0:7701")));
+    assert_eq!(settings.exposed_control, None);
+}
+
+#[test]
+fn a_data_bind_that_is_loopback_replaces_the_bind_of_the_grpc_listener_and_exposes_nothing() {
+    let settings = loaded_with_data_bind("localhost:7701");
+
+    assert_eq!(settings.config.listeners[0].bind, bind("localhost:7701"));
+    assert_eq!(settings.exposed_data, None);
+}
+
+#[test]
+fn no_data_bind_exposes_nothing_and_leaves_the_binds_of_the_config() {
+    let settings = DevSettings::built_in();
+
+    assert_eq!(settings.exposed_data, None);
+    assert_eq!(settings.config.listeners[0].bind, bind("127.0.0.1:7700"));
+}
+
+#[test]
+fn a_data_bind_is_refused_when_the_config_has_no_grpc_listener() {
+    let fixture = file("only-http", ONLY_HTTP);
+
+    let refused =
+        DevSettings::load(fixture.path(), &|_| true, None, Some(bind("0.0.0.0:7701"))).err();
+
+    assert_eq!(
+        refused.map(|refusal| refusal.to_string()),
+        Some("`--data-bind` needs exactly one gRPC Listener in the config, which has 0".to_owned())
+    );
+}
+
+#[test]
+fn a_data_bind_is_refused_when_the_config_has_several_grpc_listeners() {
+    let fixture = file("two-grpc", TWO_GRPC);
+
+    let refused =
+        DevSettings::load(fixture.path(), &|_| true, None, Some(bind("0.0.0.0:7701"))).err();
+
+    assert_eq!(
+        refused.map(|refusal| refusal.to_string()),
+        Some("`--data-bind` needs exactly one gRPC Listener in the config, which has 2".to_owned())
+    );
+}
+
+#[test]
+fn the_data_flag_opens_the_data_port_and_nothing_else_the_other_binds_are_still_refused() {
+    let refused = DevSettings::load(
+        fixture_open().path(),
+        &|_| true,
+        None,
+        Some(bind("0.0.0.0:7700")),
+    )
+    .err();
+
+    assert_eq!(
+        refused.map(|refusal| refusal.to_string()),
+        Some(
+            "`control.bind` is `0.0.0.0:7790`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)\n\
+             `ops.bind` is `0.0.0.0:9090`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_grpc_bind_the_flag_did_not_give_is_refused_by_the_loopback_check() {
+    let mut forgot_the_flag = DevSettings::built_in();
+    forgot_the_flag.config.listeners[0].bind = bind("10.0.0.1:7701");
+
+    assert_eq!(
+        forgot_the_flag
+            .loopback_only()
+            .err()
+            .map(|refusal| refusal.to_string()),
+        Some(
+            "`listeners[0].bind` is `10.0.0.1:7701`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_exposure_that_is_not_the_bind_of_the_grpc_listener_does_not_open_it() {
+    let mut settings = DevSettings::built_in()
+        .with_data_bind(bind("10.0.0.1:7701"))
+        .expect("the built-in settings have one gRPC Listener");
+    settings.config.listeners[0].bind = bind("10.0.0.2:7701");
+
+    assert_eq!(
+        settings
+            .loopback_only()
+            .err()
+            .map(|refusal| refusal.to_string()),
+        Some(
+            "`listeners[0].bind` is `10.0.0.2:7701`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_http_listener_on_the_address_the_data_flag_exposed_is_refused() {
+    let mut settings = DevSettings::built_in()
+        .with_data_bind(bind("10.0.0.1:7701"))
+        .expect("the built-in settings have one gRPC Listener");
+    settings.config.listeners[1].bind = bind("10.0.0.1:7701");
+
+    assert_eq!(settings.config.listeners[1].kind, ListenerKind::Http);
+    assert_eq!(
+        settings
+            .loopback_only()
+            .err()
+            .map(|refusal| refusal.to_string()),
+        Some(
+            "`listeners[1].bind` is `10.0.0.1:7701`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_data_port_the_flag_exposed_stays_exposed_when_every_port_is_left_to_the_operating_system() {
+    let freed = loaded_with_data_bind("0.0.0.0:7701").on_free_ports();
+
+    assert_eq!(freed.config.listeners[0].bind, bind("0.0.0.0:0"));
+    assert_eq!(freed.exposed_data, Some(bind("0.0.0.0:0")));
+    assert!(freed.loopback_only().is_ok());
 }

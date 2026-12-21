@@ -13,7 +13,8 @@ futures-util = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }
-ostrel-proto = { path = "../ostrel-proto" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+ostrel-values = { path = "../ostrel-values" }
 percent-encoding = { workspace = true }
 prost = { workspace = true }
 prost-types = { workspace = true }

@@ -12,9 +12,9 @@ use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttachHeader, BranchResult as WireBranch, CancelRequest, Final, cancel_request,
 };
 
@@ -713,7 +713,7 @@ pub(crate) enum Retry {
 /// pass is, and every other refusal reaches the caller as the interruption it is.
 pub(crate) fn retry_of(failed: RpcFailed) -> Retry {
     match failed {
-        RpcFailed::NoNodeAnswered => {
+        RpcFailed::NoNodeAnswered | RpcFailed::Unwritten { .. } => {
             tracing::debug!(
                 "a re-attach no node answered within the bound of an attempt is tried again"
             );

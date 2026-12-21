@@ -15,8 +15,8 @@ use ostrel::dev::settings::DevSettings;
 use ostrel::node::{StartupAbort, dev, serve};
 use ostrel::run::{Exit, run};
 use ostrel_config::SecretSource;
-use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
-use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+use ostrel_gateway_proto::ostrel::gateway::v1::GetCallRequest;
+use ostrel_gateway_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use tonic::Code;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
@@ -207,20 +207,21 @@ async fn running<T, F: Future<Output = Result<T, Box<dyn Error>>>>(
     logs: &Captured,
     body: impl FnOnce(Ports) -> F,
 ) -> Result<(Result<(), StartupAbort>, T), Box<dyn Error>> {
-    running_with_control_bind(cli, None, secrets, banner, logs, body).await
+    running_with_binds(cli, None, None, secrets, banner, logs, body).await
 }
 
-/// [`running`] for a node asked to bind its control port to `control_bind`.
-async fn running_with_control_bind<T, F: Future<Output = Result<T, Box<dyn Error>>>>(
+/// [`running`] for a node asked to bind its control port to `control_bind` and its gRPC Listener to `data_bind`.
+async fn running_with_binds<T, F: Future<Output = Result<T, Box<dyn Error>>>>(
     cli: &Cli,
     control_bind: Option<ostrel_config::HostPort>,
+    data_bind: Option<ostrel_config::HostPort>,
     secrets: &SecretSource<'_>,
     banner: &mut dyn Write,
     logs: &Captured,
     body: impl FnOnce(Ports) -> F,
 ) -> Result<(Result<(), StartupAbort>, T), Box<dyn Error>> {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let node = dev(cli, control_bind, secrets, banner, async move {
+    let node = dev(cli, control_bind, data_bind, secrets, banner, async move {
         let _asked = stopped.await;
     })
     .with_subscriber(logger_of(logs));
@@ -360,8 +361,15 @@ async fn a_dev_node_that_cannot_show_its_banner_binds_no_port() -> Ok {
     let logs = Captured::default();
 
     let aborted = Box::pin(
-        dev(&cli, None, &secrets, &mut Closed, std::future::pending())
-            .with_subscriber(logger_of(&logs)),
+        dev(
+            &cli,
+            None,
+            None,
+            &secrets,
+            &mut Closed,
+            std::future::pending(),
+        )
+        .with_subscriber(logger_of(&logs)),
     )
     .await;
 
@@ -390,8 +398,15 @@ async fn a_dev_node_refuses_a_bind_that_is_not_loopback_before_it_prints_or_bind
     let logs = Captured::default();
 
     let aborted = Box::pin(
-        dev(&cli, None, &secrets, &mut banner, std::future::pending())
-            .with_subscriber(logger_of(&logs)),
+        dev(
+            &cli,
+            None,
+            None,
+            &secrets,
+            &mut banner,
+            std::future::pending(),
+        )
+        .with_subscriber(logger_of(&logs)),
     )
     .await;
 
@@ -1086,7 +1101,7 @@ const KEEPALIVE_OPTIONS_NAME: &str = "socket2::TcpKeepalive";
 
 /// The crates the `ostrel` binary links, directly or through another, which could bind a port. Every crate
 /// the workspace holds is either here or in `NOT_LINKED_BY_THE_NODE`, so a new crate must be placed.
-const LINKED_BY_THE_NODE: [&str; 13] = [
+const LINKED_BY_THE_NODE: [&str; 15] = [
     "ostrel",
     "ostrel-auth",
     "ostrel-backend",
@@ -1098,18 +1113,21 @@ const LINKED_BY_THE_NODE: [&str; 13] = [
     "ostrel-core",
     "ostrel-crypto",
     "ostrel-edge-grpc",
+    "ostrel-gateway-proto",
     "ostrel-proto",
     "ostrel-registry",
+    "ostrel-values",
 ];
 
 /// The crates the binary does not link: the HTTP edge the node does not serve yet, the client SDK, the benchmark harness and the
 /// test crates. They are scanned all the same, except the end-to-end harness and the testkit, which bind on purpose.
-const NOT_LINKED_BY_THE_NODE: [&str; 6] = [
+const NOT_LINKED_BY_THE_NODE: [&str; 7] = [
     "ostrel-bench",
     "ostrel-contract-fixtures",
     "ostrel-edge-http",
     "ostrel-e2e",
     "ostrel-sdk",
+    "ostrel-sdk-conformance",
     "ostrel-testkit",
 ];
 
@@ -1128,6 +1146,7 @@ fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
         if is_test_code(relative)
             || relative.starts_with("ostrel-e2e/")
             || relative.starts_with("ostrel-testkit/")
+            || relative.starts_with("ostrel-sdk-conformance/")
         {
             continue;
         }
@@ -1201,6 +1220,7 @@ fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
         file("ostrel-core/src/lib_test.rs", "TcpListener::bind(x)"),
         file("ostrel-e2e/src/proxy.rs", "TcpListener::bind(x)"),
         file("ostrel-testkit/src/collector.rs", "TcpListener::bind(x)"),
+        file("ostrel-sdk-conformance/src/node.rs", "TcpListener::bind(x)"),
     ];
 
     assert_eq!(
@@ -1424,6 +1444,7 @@ async fn a_dev_node_asked_for_a_control_bind_that_clashes_with_another_bind_is_r
             dev(
                 &cli,
                 Some(asked),
+                None,
                 &secrets,
                 &mut banner,
                 std::future::pending(),
@@ -1456,9 +1477,10 @@ async fn a_dev_node_asked_for_a_control_bind_listens_there_and_names_the_exposur
     let asked: ostrel_config::HostPort = "0.0.0.0:0".parse()?;
     let logs = Captured::default();
 
-    let (served, control_accepts) = running_with_control_bind(
+    let (served, control_accepts) = running_with_binds(
         &cli,
         Some(asked.clone()),
+        None,
         &secrets,
         &mut banner,
         &logs,
@@ -1494,5 +1516,88 @@ async fn a_dev_node_asked_for_a_control_bind_listens_there_and_names_the_exposur
         ),
         "{shown}"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_asked_for_a_data_bind_listens_there_and_names_the_exposure_in_its_banner() -> Ok
+{
+    let path = config_file("data-bind", &production())?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+    let asked: ostrel_config::HostPort = "0.0.0.0:0".parse()?;
+    let logs = Captured::default();
+
+    let (served, data_accepts) = running_with_binds(
+        &cli,
+        None,
+        Some(asked.clone()),
+        &secrets,
+        &mut banner,
+        &logs,
+        |ports| async move { Ok(accepting(ports.data)?) },
+    )
+    .await?;
+
+    let data_address = logs
+        .lines()
+        .iter()
+        .find_map(|line| ports::address_bound(line, "listener"))
+        .ok_or("the node did not log its listener address")?;
+    assert!(
+        data_address.ip().is_unspecified(),
+        "the node bound the host the flag named and not the loopback: {data_address}"
+    );
+    assert!(served.is_ok(), "a node that drained exits zero");
+    assert!(
+        data_accepts,
+        "the data port answers on the loopback of an all-interfaces bind"
+    );
+    let shown = String::from_utf8(banner)?;
+    assert_eq!(
+        shown,
+        banner::text(&DevSettings::from_file(&path)?.with_data_bind(asked)?)
+    );
+    assert!(
+        shown.contains("THE DATA PORT IS OPEN TO THE NETWORK: `--data-bind`"),
+        "{shown}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_asked_for_a_data_bind_it_cannot_apply_is_refused_before_it_binds_anything() -> Ok
+{
+    let two = production().replacen(
+        "listeners:\n",
+        "listeners:\n  - name: extra\n    kind: grpc\n    bind: 127.0.0.1:0\n",
+        1,
+    );
+    let path = config_file("data-bind-ambiguous", &two)?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+    let logs = Captured::default();
+
+    let aborted = Box::pin(
+        dev(
+            &cli,
+            None,
+            Some("0.0.0.0:0".parse()?),
+            &secrets,
+            &mut banner,
+            std::future::pending(),
+        )
+        .with_subscriber(logger_of(&logs)),
+    )
+    .await;
+
+    assert_eq!(
+        aborted.err().map(|abort| abort.to_string()),
+        Some("`--data-bind` needs exactly one gRPC Listener in the config, which has 2".to_owned())
+    );
+    assert_eq!(banner, Vec::<u8>::new());
+    assert_eq!(bound_count(&logs), 0, "no port was bound");
     Ok(())
 }

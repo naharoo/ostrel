@@ -1,6 +1,6 @@
 //! JSON and protobuf, each into the other, by the descriptors of one revision.
 
-use ostrel_proto::ostrel::JsonUnknownFields;
+use ostrel_gateway_proto::ostrel::JsonUnknownFields;
 use prost::Message as _;
 use prost_reflect::{
     DeserializeOptions, DynamicMessage, FieldDescriptor, Kind, MessageDescriptor, SerializeOptions,

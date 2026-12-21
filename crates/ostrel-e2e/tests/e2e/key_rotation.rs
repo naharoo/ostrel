@@ -9,7 +9,7 @@ use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawError};
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::invoice_number;
-use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
+use ostrel_gateway_proto::ostrel::gateway::v1::GetCallRequest;
 use serde_json::Value;
 use tonic::Code;
 
@@ -34,7 +34,7 @@ async fn verifies(
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let read = RawClient::with_token(&cluster.node(node).data_endpoint(), token)?
         .get_call(GetCallRequest {
-            call_id: ostrel_proto::identifiers::CallId::generate().to_string(),
+            call_id: ostrel_gateway_proto::identifiers::CallId::generate().to_string(),
             ..GetCallRequest::default()
         })
         .await;

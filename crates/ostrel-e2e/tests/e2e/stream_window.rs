@@ -3,12 +3,12 @@
 
 use ostrel_contract_fixtures::billing_contract;
 use ostrel_e2e::descriptors::Contract;
-use ostrel_proto::ostrel::StreamOptions;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::StreamOptions;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use crate::support::{BILLING_PACKAGE, Test, cluster_serving_contracts};
 
-fn window_of(items: u32) -> impl FnOnce(&mut ostrel_proto::ostrel::OpOptions) {
+fn window_of(items: u32) -> impl FnOnce(&mut ostrel_gateway_proto::ostrel::OpOptions) {
     move |options| {
         options.stream = Some(StreamOptions {
             window_items: Some(items),
@@ -52,7 +52,10 @@ async fn a_push_of_a_streaming_op_with_no_window_of_items_is_refused_and_one_wit
     Ok(())
 }
 
-fn window_of_bytes(window: u64, largest: u64) -> impl FnOnce(&mut ostrel_proto::ostrel::OpOptions) {
+fn window_of_bytes(
+    window: u64,
+    largest: u64,
+) -> impl FnOnce(&mut ostrel_gateway_proto::ostrel::OpOptions) {
     move |options| {
         options.stream = Some(StreamOptions {
             window_bytes: Some(window),
@@ -113,9 +116,9 @@ async fn a_streaming_op_ignores_the_retry_attempts_its_cluster_sets_and_one_that
         .with_op_options("Invoices", "Watch", window_of(1))?;
     let asking = streaming.with_op_options("Invoices", "Watch", |options| {
         window_of(1)(options);
-        options.retry = Some(ostrel_proto::ostrel::Retry {
+        options.retry = Some(ostrel_gateway_proto::ostrel::Retry {
             max_attempts: Some(3),
-            ..ostrel_proto::ostrel::Retry::default()
+            ..ostrel_gateway_proto::ostrel::Retry::default()
         });
     })?;
 

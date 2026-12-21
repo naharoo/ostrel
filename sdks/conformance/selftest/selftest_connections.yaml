@@ -1,0 +1,26 @@
+name: selftest_connections
+summary: the node refuses connections, takes them again, says GOAWAY with a code and hangs up
+steps:
+  - connections: refuse
+  - command: {cmd: raw_connect, as: c1, wait: false}
+  - until: {refused: 1}
+  - completes: {command: c1, result: {ended: true}}
+  - connections: accept
+  - command:
+      cmd: raw_invoke
+      as: c2
+      wait: false
+      with: {rpc: Invoke, send: [{header: {op: a}}], read_frames: 1}
+  - accept: {rpc: Invoke, as: s1, connection: 1}
+  - expect: {from: s1, frame: {header: {op: a}}}
+  - go_away: {connection: 1, code: ENHANCE_YOUR_CALM}
+  - completes: {command: c2, result: {failed: {reason: ENHANCE_YOUR_CALM}}}
+  - command:
+      cmd: raw_invoke
+      as: c3
+      wait: false
+      with: {rpc: Invoke, send: [{header: {op: b}}], read_frames: 1}
+  - accept: {rpc: Invoke, as: s2, connection: 2}
+  - expect: {from: s2, frame: {header: {op: b}}}
+  - hangup: {connection: 2}
+  - completes: {command: c3, result: {failed: {$any: true}}}

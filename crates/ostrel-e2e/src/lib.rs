@@ -28,6 +28,7 @@ pub mod node;
 pub mod node_config;
 pub mod node_records;
 pub mod persistence;
+pub mod polyglot;
 pub mod ports;
 pub mod probe;
 pub mod proxy;

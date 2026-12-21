@@ -129,6 +129,8 @@ pub mod waits {
     pub const REATTACH_ATTEMPT: Wait = Wait::named("sdk-reattach-attempt");
     /// The bound of one attempt to open a Responder's session.
     pub const SESSION_OPEN: Wait = Wait::named("sdk-session-open");
+    /// The bound of the Welcome a node owes the Session it opened.
+    pub const SESSION_WELCOME: Wait = Wait::named("sdk-session-welcome");
     /// The bound of a request for an access token.
     pub const TOKEN_REQUEST: Wait = Wait::named("sdk-token-request");
     /// The heartbeat of a Responder's Session, at which the node's silence against the lease is read.

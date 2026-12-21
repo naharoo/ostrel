@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::{Accepted as AcceptedFrame, Credits, Item};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Accepted as AcceptedFrame, Credits, Item};
 use prost_types::Timestamp;
 use tokio::sync::mpsc::channel;
 use tokio::time::advance;

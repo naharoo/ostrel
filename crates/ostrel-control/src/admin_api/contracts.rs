@@ -9,8 +9,8 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::{Cursor, Page};
 use ostrel_core::contract_listing::{ContractOp, ContractView};
-use ostrel_proto::identifiers::ContractPackage;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::ContractPackage;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use serde::Serialize;
 
 use super::AdminApiState;

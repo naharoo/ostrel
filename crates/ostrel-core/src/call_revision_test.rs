@@ -1,6 +1,6 @@
 use ostrel_backend::types::RevisionNumber;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::AppError;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::AppError;
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 

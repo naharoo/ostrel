@@ -21,8 +21,8 @@ use ostrel_e2e::wait::{GRACE, bounded, read_within, until};
 use ostrel_e2e::warehouse::{
     Behaviour, FIRST_PERCENT, FIRST_REPORT, SECOND_PERCENT, SECOND_REPORT,
 };
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     AttemptRef, CallHeader, CallState as WireState, CancelAck, Executed as WireExecuted,
     Invocation, InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode,
     Progress as WireProgress, Result as WireResult, attempt_state, invoke_client_frame,
@@ -140,7 +140,9 @@ async fn silent_for_the_interval(
     Ok(early)
 }
 
-fn cancel_ack(attempt: &AttemptRef) -> ostrel_proto::ostrel::gateway::v1::SessionClientFrame {
+fn cancel_ack(
+    attempt: &AttemptRef,
+) -> ostrel_gateway_proto::ostrel::gateway::v1::SessionClientFrame {
     frame(session_client_frame::Frame::Result(WireResult {
         r#ref: Some(attempt.clone()),
         result: Some(wire_result::Result::Cancelled(CancelAck {})),

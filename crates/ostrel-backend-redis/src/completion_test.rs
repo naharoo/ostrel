@@ -2,13 +2,13 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     AppErrorBlob, AttemptMove, AttemptPhase, CallMove, CallState, LedTo, Made, Moved, NextError,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::error::RedisBackendError;
 use crate::test_support::{CREATE, MOVED_ADMITTED_AT, MOVED_GROUP, create, moved_group, ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -309,10 +309,10 @@ fn a_completion_reply_with_more_fields_is_unexpected() {
 #[test]
 fn a_result_is_sent_with_the_size_it_counts_against_the_cache_limit() {
     let attempt = attempt();
-    let blob = ostrel_proto::ostrel::gateway::v1::AppError {
+    let blob = ostrel_gateway_proto::ostrel::gateway::v1::AppError {
         r#type: "acme.orders.v1.OutOfStock".to_owned(),
         retryable: false,
-        ..ostrel_proto::ostrel::gateway::v1::AppError::default()
+        ..ostrel_gateway_proto::ostrel::gateway::v1::AppError::default()
     };
     let encoded = prost::Message::encode_to_vec(&blob);
     let declared = AttemptResult::AppError {

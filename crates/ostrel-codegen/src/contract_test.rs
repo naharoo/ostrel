@@ -1,5 +1,5 @@
-use ostrel_proto::canonical_descriptor_set::canonicalize;
-use ostrel_proto::identifiers::OpId;
+use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
+use ostrel_gateway_proto::identifiers::OpId;
 use prost::Message as _;
 use prost_types::FileDescriptorSet;
 
@@ -14,7 +14,8 @@ const OP_OPTIONS_DO_NOT_READ: &str = "the `(ostrel.op)` options of \
 
 use crate::test_support::{
     ORDERS_FILE, ORDERS_HEADER, PARAMETER, descriptor_set_of, orders_descriptor_set,
-    orders_request, request_of,
+    orders_request, request_of, request_with_a_clashing_pair, request_with_a_clashing_pair_nested,
+    request_with_a_pair_split_over_two_messages,
 };
 
 const ONE_OP: &str = r"
@@ -557,6 +558,53 @@ service Orders {
     assert_eq!(key.messages(), ["quote", "line"]);
     assert_eq!(key.leaf().name(), "sku");
     assert_eq!(key.leaf().kind(), ScalarKind::Bytes);
+}
+
+#[test]
+fn a_key_field_in_a_oneof_names_the_oneof_and_a_proto3_optional_does_not() {
+    let contract = contract_of(
+        r#"
+message M { oneof choice { string order_id = 1; bytes token = 2; } optional string note = 3; }
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "order_id" } }; }
+  rpc Note(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "note" } }; }
+}
+"#,
+    );
+
+    let ops = contract.services()[0].ops();
+    let in_oneof = ops[0].key_field().expect("a key field").leaf();
+    let optional = ops[1].key_field().expect("a key field").leaf();
+    assert_eq!(in_oneof.oneof(), Some("choice"));
+    assert_eq!(optional.oneof(), None);
+}
+
+#[test]
+fn a_key_field_says_where_each_field_of_its_path_sits_in_its_message() {
+    let contract = contract_of(
+        r#"
+message Leaf { string id = 1; repeated string ids = 2; string ids_count = 3; }
+message M { oneof via { Leaf leaf = 4; string other = 5; } Leaf plain = 6; repeated Leaf leaf_list = 7; }
+service Orders {
+  rpc ThroughOneof(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "leaf.id" } }; }
+  rpc ThroughPlain(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "plain.ids_count" } }; }
+  rpc Sibling(M) returns (M) { option (ostrel.op) = { idempotency: { key_field: "leaf.ids_count" } }; }
+}
+"#,
+    );
+
+    let ops = contract.services()[0].ops();
+    let through_oneof = ops[0].key_field().expect("a key field");
+    let through_plain = ops[1].key_field().expect("a key field");
+    assert_eq!(through_oneof.places().len(), 1);
+    assert_eq!(through_oneof.places()[0].number(), 4);
+    assert_eq!(through_oneof.places()[0].oneof(), Some("via"));
+    assert_eq!(through_oneof.places()[0].repeated_siblings(), ["leaf_list"]);
+    assert_eq!(through_oneof.leaf().place().number(), 1);
+    assert_eq!(through_oneof.leaf().place().oneof(), None);
+    assert_eq!(through_oneof.leaf().place().repeated_siblings(), ["ids"]);
+    assert_eq!(through_plain.places()[0].oneof(), None);
+    assert_eq!(through_plain.leaf().place().number(), 3);
 }
 
 #[test]
@@ -1255,4 +1303,214 @@ fn a_service_whose_name_is_no_protobuf_identifier_is_no_op() {
             },
         })
     );
+}
+
+#[test]
+fn a_contract_knows_the_file_that_declares_each_message_it_names() {
+    let contract = contract_of(ONE_OP);
+
+    let op = &contract.services()[0].ops()[0];
+    assert_eq!(op.request_type().file(), ORDERS_FILE);
+    assert_eq!(op.response_type().file(), ORDERS_FILE);
+}
+
+#[test]
+fn a_message_of_a_second_file_of_the_package_knows_its_own_file() {
+    let request = request_of(
+        &[
+            (
+                "acme/orders/v1/orders.proto",
+                &format!(
+                    "{ORDERS_HEADER}import \"acme/orders/v1/types.proto\";\n\
+                     service Orders {{ rpc Create(Item) returns (Item); }}"
+                ),
+            ),
+            (
+                "acme/orders/v1/types.proto",
+                "syntax = \"proto3\"; package acme.orders.v1; message Item {}",
+            ),
+        ],
+        PARAMETER,
+    );
+
+    let contract = Contract::of_request(&request).expect("the contract reads");
+
+    let op = &contract.services()[0].ops()[0];
+    assert_eq!(op.request_type().file(), "acme/orders/v1/types.proto");
+}
+
+#[test]
+fn a_source_file_carries_the_java_options_protoc_reads_to_place_its_messages() {
+    let contract = contract_of(
+        r#"
+option java_package = "io.acme.orders";
+option java_outer_classname = "OrdersProto";
+option java_multiple_files = true;
+message M {}
+enum Colour { COLOUR_UNSPECIFIED = 0; }
+service Orders { rpc Create(M) returns (M); }
+"#,
+    );
+
+    let source = &contract.sources()[0];
+    assert_eq!(source.name(), ORDERS_FILE);
+    assert_eq!(source.java_package(), Some("io.acme.orders"));
+    assert_eq!(source.java_outer_classname(), Some("OrdersProto"));
+    assert!(source.java_multiple_files());
+    assert_eq!(source.top_level_types(), ["M", "Colour"]);
+    assert_eq!(
+        source.names_the_outer_class_cannot_take(),
+        ["M", "Colour", "Orders"]
+    );
+}
+
+#[test]
+fn a_source_file_without_java_options_has_none() {
+    let contract = contract_of(ONE_OP);
+
+    let source = &contract.sources()[0];
+    assert_eq!(source.java_package(), None);
+    assert_eq!(source.java_outer_classname(), None);
+    assert!(!source.java_multiple_files());
+}
+
+#[test]
+fn an_empty_java_package_option_is_no_package() {
+    let contract = contract_of(
+        "option java_package = \"\";\nmessage M {}\nservice Orders { rpc Create(M) returns (M); }",
+    );
+
+    assert_eq!(contract.sources()[0].java_package(), None);
+}
+
+#[test]
+fn only_the_files_of_the_contract_package_are_its_sources() {
+    let request = request_of(
+        &[(
+            ORDERS_FILE,
+            &format!(
+                "{ORDERS_HEADER}message M {{}}\nservice Orders {{ rpc Create(M) returns (M); }}"
+            ),
+        )],
+        PARAMETER,
+    );
+
+    let contract = Contract::of_request(&request).expect("the contract reads");
+
+    let names: Vec<&str> = contract.sources().iter().map(SourceFile::name).collect();
+    assert_eq!(names, [ORDERS_FILE]);
+}
+
+#[test]
+fn every_op_has_the_shape_its_pattern_and_dispatch_give_it() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+  rpc Announce(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+  rpc Watch(M) returns (stream M) { option (ostrel.op) = { retry: {max_attempts: 1} }; }
+  rpc Sync(stream M) returns (M) { option (ostrel.op) = { retry: {max_attempts: 1} }; }
+  rpc Chat(stream M) returns (stream M) { option (ostrel.op) = { retry: {max_attempts: 1} }; }
+}
+",
+    );
+
+    let shapes: Vec<Shape> = contract.services()[0].ops().iter().map(Op::shape).collect();
+    assert_eq!(
+        shapes,
+        [
+            Shape::Unary,
+            Shape::Broadcast,
+            Shape::RequestStream,
+            Shape::StreamRequest,
+            Shape::Channel
+        ]
+    );
+}
+
+/// `protoc` accepts two fields of one message whose camel-cased names are the same -- in proto3 only where
+/// their JSON names differ, in proto2 always -- and writes their Java accessors with the field number after
+/// the name (`getV2Key1`, `getV2Key2`), which a stub cannot name. The pair is refused whatever the syntax,
+/// and with one message, because the syntax is no business of the caller who reads it.
+#[test]
+fn two_fields_of_one_message_whose_camel_case_names_are_the_same_are_refused_in_every_syntax() {
+    for syntax in ["proto3", "proto2"] {
+        for (first, second) in [("v2key", "v2_key"), ("foo", "Foo"), ("order_id", "orderID")] {
+            let request = request_with_a_clashing_pair(syntax, first, second);
+
+            let error = Contract::of_request(&request)
+                .err()
+                .unwrap_or_else(|| panic!("`{first}` beside `{second}` is refused in {syntax}"));
+
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "the request's files do not link: camel-case name of field '{first}' conflicts with field '{second}'"
+                ),
+                "{syntax}"
+            );
+        }
+    }
+}
+
+/// The pair is refused wherever it is: a message nested in another is a message of the contract too.
+#[test]
+fn two_fields_of_a_nested_message_whose_camel_case_names_are_the_same_are_refused_in_every_syntax()
+{
+    for syntax in ["proto3", "proto2"] {
+        let request = request_with_a_clashing_pair_nested(syntax, "v2key", "v2_key");
+
+        let error = Contract::of_request(&request)
+            .err()
+            .unwrap_or_else(|| panic!("a nested clash is refused in {syntax}"));
+
+        assert_eq!(
+            error.to_string(),
+            "the request's files do not link: camel-case name of field 'v2key' conflicts with field 'v2_key'",
+            "{syntax}"
+        );
+    }
+}
+
+/// Two fields of one message whose camel-cased names differ are two accessors of their own, and a pair in
+/// two different messages is no pair at all.
+#[test]
+fn fields_whose_camel_case_names_differ_and_a_pair_split_over_two_messages_are_read() {
+    for syntax in ["proto3", "proto2"] {
+        for (first, second) in [("v2key", "v3_key"), ("order_id", "order_ref")] {
+            Contract::of_request(&request_with_a_clashing_pair(syntax, first, second))
+                .unwrap_or_else(|error| {
+                    panic!("`{first}` beside `{second}` reads in {syntax}: {error}")
+                });
+        }
+        Contract::of_request(&request_with_a_pair_split_over_two_messages(
+            syntax, "v2key", "v2_key",
+        ))
+        .unwrap_or_else(|error| {
+            panic!("a pair split over two messages reads in {syntax}: {error}")
+        });
+    }
+}
+
+/// The rule is the descriptor pool's own, which is protobuf's: the underscores are dropped and the rest is
+/// compared without case. It was read off the pool, not off its source: each of these pairs is refused in
+/// proto3 by the pool alone, and the plugin now refuses it in proto2 as well.
+#[test]
+fn the_camel_case_name_two_fields_cannot_share_is_the_name_without_underscores_and_without_case() {
+    for (first, second) in [("ab_c", "a_bc"), ("foo", "FOO"), ("ab", "a_b")] {
+        for syntax in ["proto3", "proto2"] {
+            let error = Contract::of_request(&request_with_a_clashing_pair(syntax, first, second))
+                .err()
+                .unwrap_or_else(|| panic!("`{first}` beside `{second}` is refused in {syntax}"));
+
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "the request's files do not link: camel-case name of field '{first}' conflicts with field '{second}'"
+                ),
+                "{syntax}"
+            );
+        }
+    }
 }

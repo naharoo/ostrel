@@ -3,7 +3,7 @@
 //! can link the observation to the trace without reading the call back. Every scenario compares the first answer
 //! with the answer to the same request sent again.
 
-use ostrel_proto::identifiers::AttemptRef;
+use ostrel_gateway_proto::identifiers::AttemptRef;
 
 use super::move_identity::{accepted, applied, branch_attempt, moved_by_cancel};
 use super::move_sampled::{TRACE, admitted_with, traceparent};

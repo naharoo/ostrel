@@ -82,10 +82,10 @@ use ostrel_core::sweepers::{SWEPT, Sweepers};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_edge_http::oauth::OAuthRoutes;
-use ostrel_proto::identifiers::NodeId;
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
+use ostrel_values::NodeId;
 
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Housekeeping, Stopper, StreamsEnd, Switch, drain};
@@ -182,11 +182,12 @@ pub async fn serve_decorated(
 pub async fn dev(
     cli: &Cli,
     control_bind: Option<HostPort>,
+    data_bind: Option<HostPort>,
     secrets: &SecretSource<'_>,
     banner: &mut dyn Write,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
-    let settings = DevSettings::load(&cli.config, &|path| path.exists(), control_bind)?;
+    let settings = DevSettings::load(&cli.config, &|path| path.exists(), control_bind, data_bind)?;
     run(
         Start::Dev {
             settings: &settings,

@@ -5,8 +5,8 @@
 use axum::http::{Method, StatusCode};
 use ostrel_core::call_listing::{CallState, Cursor, Paged};
 use ostrel_core::cancellation::CancelReason;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::{PolicySnapshot, policy_snapshot};
 
 use super::pages_test::{CALL, everything, page_as, unary};

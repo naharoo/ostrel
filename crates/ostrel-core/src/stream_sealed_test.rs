@@ -7,8 +7,8 @@ use bytes::Bytes;
 use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef};
 use ostrel_backend::{Backend, Clock};
 use ostrel_crypto::ProviderError;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use crate::payload_seal::SealFailure;
 use crate::stream_reader::{ChannelReader, ReadFailed};
@@ -361,7 +361,7 @@ mod the_call_is_ended {
     use super::*;
     use crate::test_backend::FakeCall;
     use ostrel_backend::types::{Next, Resolve, ResolveReason, ResolveTarget};
-    use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+    use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
     fn resolved(backend: &FakeBackend) -> Vec<Resolve> {
         backend

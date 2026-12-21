@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_auth::client::{ClientSecret, ClientSecretHash};
 use ostrel_config::{ByteSize, CelExpression, ClusterConfig, ConfigDuration};
-use ostrel_proto::ostrel::Jitter;
+use ostrel_gateway_proto::ostrel::Jitter;
 
 use super::*;
 use crate::node_config::{CLIENT_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, Extra, NodeConfig, Timing};
@@ -1096,7 +1096,7 @@ fn a_cluster_that_retries_throttled_calls_names_it_in_the_op_policy_default() {
     assert_eq!(unset.retry.retry_on, Vec::new());
     assert_eq!(
         set.retry.retry_on,
-        vec![ostrel_proto::ostrel::RetryOn::Throttled]
+        vec![ostrel_gateway_proto::ostrel::RetryOn::Throttled]
     );
     assert_eq!(set.retry.max_attempts, Some(10));
 }

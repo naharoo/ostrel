@@ -16,8 +16,8 @@ use ostrel_e2e::raw_client::RawStream;
 use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CancelRequest, Executed as WireExecuted, InvokeClientFrame, InvokeServerFrame,
     OutcomeCode as WireCode, cancel_request,
 };

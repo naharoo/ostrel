@@ -6,7 +6,7 @@ use axum::http::{Method, StatusCode};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::call_listing::{CallFilter, CallState, CallSummary, Page, Paged};
 use ostrel_core::cancellation::CancelReason;
-use ostrel_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::CallId;
 use serde_json::{Value, json};
 
 use super::challenging_with_resource_metadata;

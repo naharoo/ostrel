@@ -9,7 +9,7 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::{Cursor, Page};
 use ostrel_core::membership_listing::{NodeInfo, NodesAt};
-use ostrel_proto::identifiers::Ts;
+use ostrel_values::Ts;
 use serde::Serialize;
 
 use super::AdminApiState;

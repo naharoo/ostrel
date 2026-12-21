@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ostrel_core::armed_waits::{CALL_WATCH_LABEL, STREAM_DRAIN_GRACE_LABEL, instance_label};
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CancelAck, Result as WireResult, result as wire_result, session_client_frame,
     session_server_frame,
 };

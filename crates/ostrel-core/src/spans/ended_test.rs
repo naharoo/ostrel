@@ -8,8 +8,8 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend as _, Clock as _};
 use ostrel_crypto::Purpose;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, TraceContext,
 };
 use ostrel_proto::ostrel::internal::v1::{

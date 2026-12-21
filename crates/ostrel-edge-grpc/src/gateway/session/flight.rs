@@ -15,9 +15,9 @@ use ostrel_core::stream_items::ItemJudge;
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, STREAM_POLL_INTERVAL};
 use ostrel_core::stream_seal::ChannelPlace;
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, RegId};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, TraceContext};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, TraceContext};
 use tokio::task::{JoinError, JoinSet};
 use tracing::Instrument as _;
 

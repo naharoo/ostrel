@@ -9,7 +9,8 @@ use ostrel_backend::{Backend as _, BoxError, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::NodeClock;
-use ostrel_proto::identifiers::{CallId, NodeId};
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_values::NodeId;
 
 /// Keeps every memory Backend the factory wrapped, so that a test can lose a call in the one that holds it behind
 /// the metering, whatever the number of Backends the test made.

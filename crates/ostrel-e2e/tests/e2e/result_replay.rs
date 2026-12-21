@@ -1,7 +1,7 @@
 //! A result a responder reports twice, which is what a responder does that never read the acknowledgement.
 
 use ostrel_contract_fixtures::billing_contract::pb as billing;
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     Executed as WireExecuted, OutcomeCode as WireCode, session_server_frame,
 };
 use prost::Message as _;

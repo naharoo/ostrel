@@ -1,6 +1,6 @@
 use ostrel_core::admission::rejection::Rejection;
-use ostrel_proto::identifiers::{CallId, IdError};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
+use ostrel_gateway_proto::identifiers::{CallId, IdError};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
 
 use super::*;
 

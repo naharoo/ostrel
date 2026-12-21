@@ -1,4 +1,6 @@
-use ostrel_proto::ostrel::gateway::v1::{InvokeServerFrame, Keepalive, invoke_server_frame::Frame};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    InvokeServerFrame, Keepalive, invoke_server_frame::Frame,
+};
 use tonic::Code;
 
 use super::*;

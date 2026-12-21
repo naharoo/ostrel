@@ -4,8 +4,8 @@
 
 use ostrel_backend::Result;
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
-use ostrel_proto::identifiers::{AttemptRef, CallId};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use redis::Value;
 
 use crate::call_record::state;

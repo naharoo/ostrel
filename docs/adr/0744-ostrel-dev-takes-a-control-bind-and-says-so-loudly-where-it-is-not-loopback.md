@@ -1,6 +1,6 @@
 # 0744. ostrel dev takes a control bind and says so loudly where it is not loopback
 
-- Status: Accepted. Amends [0683](0683-ostrel-dev-has-no-control-bind.md)
+- Status: Accepted. Amends [0683](0683-ostrel-dev-has-no-control-bind.md). Amended by [0901](0901-ostrel-dev-takes-a-data-bind-and-says-so-loudly-where-it-is-not-loopback.md)
 - Date: 2026-12-18
 
 ## Context

@@ -6,8 +6,8 @@ use bytes::Bytes;
 use ostrel_backend::Clock as _;
 use ostrel_backend::types::NewCall;
 use ostrel_crypto::{ProviderError, Purpose};
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{
     CallMetadata, ForwardBlob, TraceUserAttribute, TraceUserAttributes,
 };

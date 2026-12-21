@@ -17,8 +17,9 @@ const LANGUAGE_PARAMETERS: [(&str, Language); 4] = [
     (PYTHON_PACKAGE, Language::Python),
 ];
 
-/// A language a generator writes stubs in. Only [`Language::Rust`] has one in this release.
+/// A language a generator writes stubs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Language {
     Rust,
     Java,
@@ -34,6 +35,16 @@ impl Language {
             Self::Java => "java",
             Self::TypeScript => "ts",
             Self::Python => "python",
+        }
+    }
+
+    /// The name of the language as the people who write it spell it, which the refusals of a stub use.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Java => "Java",
+            Self::TypeScript => "TypeScript",
+            Self::Python => "Python",
         }
     }
 
@@ -74,6 +85,7 @@ fn languages() -> String {
 pub struct MessagesPath(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum MessagesPathError {
     #[error("it is empty")]
     Empty,
@@ -84,6 +96,15 @@ pub enum MessagesPathError {
 }
 
 impl MessagesPath {
+    /// The module the stub is itself written into, as when `prost` generates the messages beside it.
+    pub fn this_module() -> Self {
+        Self("self".to_owned())
+    }
+
+    pub fn is_this_module(&self) -> bool {
+        self.0 == "self"
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -130,7 +151,185 @@ impl RustStubParameters {
     }
 }
 
+/// A dotted Java package: the package the stubs of a contract are in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JavaPackage(String);
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum JavaPackageError {
+    #[error("it is empty")]
+    Empty,
+    #[error("it has an empty segment between two `.`")]
+    EmptySegment,
+    #[error("its segment `{segment}` is no Java identifier")]
+    NotAnIdentifier { segment: String },
+    #[error("its segment `{segment}` is a Java keyword")]
+    Keyword { segment: String },
+}
+
+impl JavaPackage {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for JavaPackage {
+    type Err = JavaPackageError;
+
+    fn from_str(package: &str) -> Result<Self, Self::Err> {
+        if package.is_empty() {
+            return Err(JavaPackageError::Empty);
+        }
+        for segment in package.split('.') {
+            if segment.is_empty() {
+                return Err(JavaPackageError::EmptySegment);
+            }
+            if !is_identifier(segment, |character| character == '$') {
+                return Err(JavaPackageError::NotAnIdentifier {
+                    segment: segment.to_owned(),
+                });
+            }
+            if crate::keywords::is_java_keyword(segment) {
+                return Err(JavaPackageError::Keyword {
+                    segment: segment.to_owned(),
+                });
+            }
+        }
+        Ok(Self(package.to_owned()))
+    }
+}
+
+/// What a `lang=java` invocation carries: the package of the stubs, which is the `java_package` option of
+/// the contract's file when the invocation names none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JavaStubParameters {
+    package: Option<JavaPackage>,
+}
+
+impl JavaStubParameters {
+    pub fn package(&self) -> Option<&JavaPackage> {
+        self.package.as_ref()
+    }
+}
+
+/// How a TypeScript stub ends the module names it imports the message modules by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TsImportExtension {
+    /// `./orders_pb.js`, which Node's ES modules and `tsc`'s `nodenext` resolution read.
+    Js,
+    /// `./orders_pb`, which a bundler resolves.
+    None,
+}
+
+impl TsImportExtension {
+    /// What follows the module name in an import.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Js => ".js",
+            Self::None => "",
+        }
+    }
+}
+
+/// What a `lang=ts` invocation carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TsStubParameters {
+    import_extension: TsImportExtension,
+}
+
+impl TsStubParameters {
+    pub fn import_extension(&self) -> TsImportExtension {
+        self.import_extension
+    }
+}
+
+/// A dotted Python package the message modules of the official generator are placed under, as a root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonPackage(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PythonPackageError {
+    #[error("it is empty")]
+    Empty,
+    #[error("it has an empty segment between two `.`")]
+    EmptySegment,
+    #[error("its segment `{segment}` is no Python identifier")]
+    NotAnIdentifier { segment: String },
+    #[error("its segment `{segment}` is a Python keyword")]
+    Keyword { segment: String },
+}
+
+impl PythonPackage {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for PythonPackage {
+    type Err = PythonPackageError;
+
+    fn from_str(package: &str) -> Result<Self, Self::Err> {
+        if package.is_empty() {
+            return Err(PythonPackageError::Empty);
+        }
+        for segment in package.split('.') {
+            if segment.is_empty() {
+                return Err(PythonPackageError::EmptySegment);
+            }
+            if !is_identifier(segment, |_| false) {
+                return Err(PythonPackageError::NotAnIdentifier {
+                    segment: segment.to_owned(),
+                });
+            }
+            if crate::keywords::is_python_keyword(segment) {
+                return Err(PythonPackageError::Keyword {
+                    segment: segment.to_owned(),
+                });
+            }
+        }
+        Ok(Self(package.to_owned()))
+    }
+}
+
+/// What a `lang=python` invocation carries: the package the message modules are placed under, if any. Without
+/// one, a module is imported by the path of its proto file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonStubParameters {
+    package: Option<PythonPackage>,
+}
+
+impl PythonStubParameters {
+    pub fn package(&self) -> Option<&PythonPackage> {
+        self.package.as_ref()
+    }
+}
+
+/// The parameters of one invocation, of the language it asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StubParameters {
+    Rust(RustStubParameters),
+    Java(JavaStubParameters),
+    TypeScript(TsStubParameters),
+    Python(PythonStubParameters),
+}
+
+impl StubParameters {
+    pub fn language(&self) -> Language {
+        match self {
+            Self::Rust(_) => Language::Rust,
+            Self::Java(_) => Language::Java,
+            Self::TypeScript(_) => Language::TypeScript,
+            Self::Python(_) => Language::Python,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ParameterError {
     #[error("the parameter `{parameter}` is required")]
     Missing { parameter: &'static str },
@@ -142,8 +341,8 @@ pub enum ParameterError {
     Malformed { entry: String },
     #[error(transparent)]
     Language(#[from] UnknownLanguage),
-    #[error("this release of protoc-gen-ostrel generates no `{}` stubs", language.as_str())]
-    Unsupported { language: Language },
+    #[error("the parameter `lang` is `{}`, which is no `{}` invocation", given.as_str(), expected.as_str())]
+    WrongLanguage { expected: Language, given: Language },
     #[error("the parameter `{parameter}` belongs to `lang={}`", language.as_str())]
     Foreign {
         parameter: &'static str,
@@ -151,22 +350,88 @@ pub enum ParameterError {
     },
     #[error("the parameter `{RUST_MESSAGES_PATH}` is a Rust path: {0}")]
     MessagesPath(#[source] MessagesPathError),
+    #[error("the parameter `{JAVA_PACKAGE}` is a Java package: {0}")]
+    JavaPackage(#[source] JavaPackageError),
+    #[error("the parameter `{TS_IMPORT_EXTENSION}` is `{value}`; expected `.js` or `none`")]
+    TsImportExtension { value: String },
+    #[error("the parameter `{PYTHON_PACKAGE}` is a Python package: {0}")]
+    PythonPackage(#[source] PythonPackageError),
 }
 
-impl FromStr for RustStubParameters {
+impl FromStr for StubParameters {
     type Err = ParameterError;
 
     fn from_str(parameter: &str) -> Result<Self, Self::Err> {
         let entries = entries(parameter)?;
-        foreign_parameter(&entries, language_of(&entries)?)?;
-        let messages_path = value_of(&entries, RUST_MESSAGES_PATH)
-            .ok_or(ParameterError::Missing {
-                parameter: RUST_MESSAGES_PATH,
-            })?
-            .parse()
-            .map_err(ParameterError::MessagesPath)?;
-        Ok(Self { messages_path })
+        let language = language_of(&entries)?;
+        foreign_parameter(&entries, language)?;
+        Ok(match language {
+            Language::Rust => Self::Rust(RustStubParameters {
+                messages_path: value_of(&entries, RUST_MESSAGES_PATH)
+                    .ok_or(ParameterError::Missing {
+                        parameter: RUST_MESSAGES_PATH,
+                    })?
+                    .parse()
+                    .map_err(ParameterError::MessagesPath)?,
+            }),
+            Language::Java => Self::Java(JavaStubParameters {
+                package: value_of(&entries, JAVA_PACKAGE)
+                    .map(str::parse)
+                    .transpose()
+                    .map_err(ParameterError::JavaPackage)?,
+            }),
+            Language::TypeScript => Self::TypeScript(TsStubParameters {
+                import_extension: match value_of(&entries, TS_IMPORT_EXTENSION) {
+                    None | Some(".js") => TsImportExtension::Js,
+                    Some("none") => TsImportExtension::None,
+                    Some(value) => {
+                        return Err(ParameterError::TsImportExtension {
+                            value: value.to_owned(),
+                        });
+                    }
+                },
+            }),
+            Language::Python => Self::Python(PythonStubParameters {
+                package: value_of(&entries, PYTHON_PACKAGE)
+                    .map(str::parse)
+                    .transpose()
+                    .map_err(ParameterError::PythonPackage)?,
+            }),
+        })
     }
+}
+
+macro_rules! typed_parameters {
+    ($parameters:ident, $variant:ident, $language:expr) => {
+        impl FromStr for $parameters {
+            type Err = ParameterError;
+
+            fn from_str(parameter: &str) -> Result<Self, Self::Err> {
+                match parameter.parse::<StubParameters>()? {
+                    StubParameters::$variant(parameters) => Ok(parameters),
+                    other => Err(ParameterError::WrongLanguage {
+                        expected: $language,
+                        given: other.language(),
+                    }),
+                }
+            }
+        }
+    };
+}
+
+typed_parameters!(RustStubParameters, Rust, Language::Rust);
+typed_parameters!(JavaStubParameters, Java, Language::Java);
+typed_parameters!(TsStubParameters, TypeScript, Language::TypeScript);
+typed_parameters!(PythonStubParameters, Python, Language::Python);
+
+pub(crate) fn is_identifier(segment: &str, extra: impl Fn(char) -> bool) -> bool {
+    let mut characters = segment.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || extra(first))
+        && characters.all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || extra(character)
+        })
 }
 
 /// The `name=value` pairs of a parameter string, each name one this plugin knows and none of them twice.
@@ -210,15 +475,11 @@ fn value_of<'v>(entries: &[(&'static str, &'v str)], parameter: &str) -> Option<
         .map(|(_, value)| *value)
 }
 
-/// The language the invocation asks for, which this release must have a generator for.
+/// The language the invocation asks for.
 fn language_of(entries: &[(&'static str, &str)]) -> Result<Language, ParameterError> {
-    let language: Language = value_of(entries, LANG)
+    Ok(value_of(entries, LANG)
         .ok_or(ParameterError::Missing { parameter: LANG })?
-        .parse()?;
-    if language == Language::Rust {
-        return Ok(language);
-    }
-    Err(ParameterError::Unsupported { language })
+        .parse()?)
 }
 
 fn foreign_parameter(

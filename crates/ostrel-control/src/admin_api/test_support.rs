@@ -12,7 +12,7 @@ use ostrel_auth::control::{ControlAuth, ControlPrincipal};
 use ostrel_auth::jwt::KeySet;
 use ostrel_auth::token_issuers::{BearerToken, TokenIssuers};
 use ostrel_config::{CelExpression, ConfigDuration, ControlRoles, SigningAlgorithm, TokenIssuer};
-use ostrel_proto::canonical_descriptor_set::ContentHash;
+use ostrel_gateway_proto::canonical_descriptor_set::ContentHash;
 use ostrel_registry::pipeline::{
     CheckReport, PipelineError, PushReport, PushRequest, RevisionChange, RevisionNumber,
 };
@@ -520,7 +520,7 @@ pub(crate) fn app_with_check(
         push,
         now: Arc::new(now),
         audit: Arc::new(ostrel_core::audit::AuditLog::log_only(Arc::new(|| {
-            Some(ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000).unwrap())
+            Some(ostrel_values::Ts::try_from(1_800_000_000_000_000).unwrap())
         }))),
         reads,
         writes,

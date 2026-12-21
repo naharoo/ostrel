@@ -1,5 +1,5 @@
 use axum::http::{Method, StatusCode};
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_gateway_proto::identifiers::ContractPackage;
 use serde_json::json;
 
 use super::*;

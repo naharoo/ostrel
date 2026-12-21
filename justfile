@@ -35,6 +35,12 @@ test-crate crate:
 conformance:
     cargo nextest run --workspace --all-features --locked --no-tests=warn -E 'test(/conformance/)'
 
+# The fixtures every ported SDK plays the cross-language matrix with, built where the matrix looks for them.
+# A run that asks for the matrix (CI, or OSTREL_E2E_POLYGLOT) needs this first; a port adds its line here when
+# its fixtures land, and a cell whose fixture is missing fails by naming the path.
+polyglot-fixtures:
+    sdks/python/scripts/build-fixtures.sh
+
 # End-to-end tests (needs Docker); arguments go to nextest, for example: just e2e --partition count:1/3
 e2e *args:
     cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2 {{args}}
@@ -55,6 +61,35 @@ demo:
     cargo run --package ostrel-e2e --example m6_demo --locked
     cargo run --package ostrel-e2e --example m7_demo --locked
     cargo run --package ostrel-e2e --example m8_demo --locked
+
+# The protocol conformance scenarios of sdks/conformance played against the driver of one SDK, for example: just sdk-conformance rust
+sdk-conformance lang *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target="${CARGO_TARGET_DIR:-target}"
+    case "{{lang}}" in
+      rust) driver="$target/debug/ostrel-sdk-conformance-rust-driver" ;;
+      java)
+        (cd sdks/java && ./gradlew --quiet --warning-mode=fail :ostrel-sdk:conformanceDriver)
+        driver="$PWD/sdks/java/ostrel-sdk/build/conformance/driver.sh" ;;
+      ts)
+        (cd sdks/ts && npm ci --no-audit --no-fund && npm run build)
+        driver="node $PWD/sdks/ts/conformance/dist/main.js" ;;
+      python)
+        venv="$PWD/sdks/python/.venv"
+        [ -x "$venv/bin/python" ] || {
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --quiet --disable-pip-version-check -e sdks/python
+        }
+        driver="sdks/python/conformance/run-driver.sh" ;;
+      *) echo "there is no conformance driver for {{lang}} yet" >&2; exit 2 ;;
+    esac
+    cargo build --locked --package ostrel-sdk-conformance --bins
+    "$target/debug/ostrel-sdk-conformance" run --driver "$driver" --scenarios sdks/conformance/scenarios --junit "$target/sdk-conformance-{{lang}}.xml" {{args}}
+
+# The example tests of the Python test kit against the image of this commit (the script builds it unless OSTREL_IMAGE or OSTREL_BIN is set)
+example-tests-python:
+    sdks/python/scripts/example-tests.sh
 
 # API docs, rustdoc warnings denied
 doc:
@@ -147,8 +182,64 @@ machete:
     command -v cargo-machete >/dev/null || cargo binstall -y cargo-machete@0.10.1 || cargo install cargo-machete --locked --version 0.10.1
     cargo machete
 
-# The done-gate: everything a change must pass
+# The done-gate of the Rust workspace: everything a change to it must pass
 ready: fmt-check lint arch test doc deny machete
+
+# The gate of the Java SDK in sdks/java (needs JDK 21): spotless, javac with every lint an error, Error Prone,
+# JUnit 5, JaCoCo, javadoc and the licences of what ships
+ready-java:
+    cd sdks/java && ./gradlew --warning-mode=fail ready
+
+# The gate of the TypeScript SDK in sdks/ts (needs Node 22.13 or later): prettier, eslint, tsc --strict, vitest with coverage
+# and the licences of what ships
+ready-ts:
+    cd sdks/ts && npm ci --no-audit --no-fund && npm run ready
+
+# The gate of the Python SDK in sdks/python (needs Python 3.11): ruff, mypy --strict, pytest with coverage and the
+# licences of what ships, in a virtual environment of its own
+ready-python:
+    sdks/python/ready.sh
+
+# Every SDK manifest is at the version of the workspace, and the script that says so is itself tested
+sdk-versions:
+    scripts/sdk-versions-test.sh
+    scripts/sdk-versions.sh
+
+# The scripts that publish, and the checks of what they publish, against stand-ins for every registry: the case of
+# each script is what it sends, in what order, and that nothing is sent without the push of a version tag. Reaches
+# no network.
+release-scripts:
+    scripts/release/publish-test.sh
+    scripts/release/check-published-test.sh
+    python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
+
+# The dry run of the publications that need no Docker, into target/release-dry-run: each package is built as its
+# registry would hold it, what is inside is checked against what the release promises, and each is installed into a
+# clean consumer. Needs cargo, JDK 21, Node 22, Python 3.11 and gpg; sends nothing anywhere and signs the Maven
+# artefacts with a key made for the run.
+release-dry-run:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/release-dry-run"
+    scripts/release/build-crates.sh "$out/crates"
+    scripts/release/package-maven.sh "$out/maven"
+    scripts/release/install-maven.sh "$out/maven"
+    scripts/release/build-npm.sh "$out/npm"
+    scripts/release/install-npm.sh "$out/npm"
+    scripts/release/build-python.sh "$out/python"
+    scripts/release/install-python.sh "$out/python"
+
+# The dry run of the image publication (run `just dist` first; needs QEMU for arm64 and a buildx builder of the
+# docker-container driver, which the OCI exporter needs and the default `docker` driver is not; CI makes one with
+# docker/setup-buildx-action, and BUILDX_BUILDER names another by hand): both
+# architectures built into an OCI archive in target/release-dry-run/image, whose platforms, labels and user are
+# checked. Pushes nothing.
+release-dry-run-image:
+    scripts/release/build-image.sh "${CARGO_TARGET_DIR:-target}/release-dry-run/image"
+
+# Every gate: the Rust workspace's, each language's, the version line of the SDKs, the publishing scripts and the
+# conformance suite played through the command a port's own gate runs
+ready-all: ready ready-java ready-ts ready-python sdk-versions release-scripts (sdk-conformance "rust") (sdk-conformance "ts") (sdk-conformance "python") (sdk-conformance "java")
 
 # Everything CI runs
 ci: ready e2e demo

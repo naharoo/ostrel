@@ -5,7 +5,7 @@ use ostrel_backend::types::{
     RevisionNumber, RevisionWrite, Seq,
 };
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{ContractPackage, OpId};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
 use redis::Value;
 
 use crate::error::RedisBackendError;

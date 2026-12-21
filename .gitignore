@@ -9,3 +9,4 @@ lcov.info
 /dist
 /.brief
 /capture
+__pycache__/

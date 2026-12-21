@@ -7,8 +7,9 @@ use ostrel_backend::types::{
     AppendResult, CallState, Channel, Event, ExpiryKind, StreamDirection, StreamItem, StreamRef,
     StreamState, TtlError, expires_at,
 };
-use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_values::Ts;
 
 use super::State;
 use super::expiry::call_entry;

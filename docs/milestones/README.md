@@ -1,6 +1,6 @@
 # Milestones and work packages
 
-This directory is **transient**: it drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md) and is deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered ([ADR 0040](../adr/0040-delivery-workflow.md)).
+This directory is **transient**: it drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md) and is deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered — which is now the delivery of M10 ([ADR 0040](../adr/0040-delivery-workflow.md), [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md)).
 
 | Milestone | Plan | Status |
 |---|---|---|
@@ -12,8 +12,9 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M5 — The HTTP edge | [M5.md](M5.md) | Delivered |
 | M6 — Operations | [M6.md](M6.md) | Delivered |
 | M7 — Security and the UI | [M7.md](M7.md) | Delivered |
-| M8 — Same-node locality | [M8.md](M8.md) | At assembly: every work package is built on `wp/m8`; the milestone's gate and pull request are left |
-| M9 — Polyglot SDKs | decomposed when M8 is accepted | Not started |
+| M8 — Same-node locality | [M8.md](M8.md) | Delivered |
+| M9 — Polyglot SDKs | [M9.md](M9.md) | Delivered: four SDKs, the conformance suite played 125 scenarios against all four ports with no failure, in one pull request; the TypeScript port's 6 failures on CI are fixed and re-measured on the runtime CI pins, whose confirming run is pending |
+| M10 — What the roadmap deferred | [M10.md](M10.md) | Planned: every row of [`DEFERRED.md`](../DEFERRED.md) and the two acceptance clauses the first tag makes provable |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. M2-5 is not a milestone of §31: it is the step that closes what M1 and M2 deferred, and M3 waits for it. A milestone's plan is approved by the maintainer before its first work package starts.
 
@@ -33,7 +34,7 @@ A milestone is split into **work packages** (WPs). A WP is what the maintainer r
 
 - Built test-first ([`TESTING.md`](../TESTING.md)): the branch's first commit, and the first commit of each stage, is the failing tests (`test(<crate>): …`, red output in the body), the code follows in separate commits, and the PR description summarises the red.
 - Every module with logic has a sibling `_test.rs`; the PR lists per-file line coverage of the changed crates, and every uncovered line is either tested or removed as dead code.
-- `just ready` passes.
+- `just ready` passes. A change under `sdks/<lang>` also passes `just ready-<lang>` (`ready-java`, `ready-ts`, `ready-python`), and a change to the version of any SDK manifest or workspace dependency passes `just sdk-versions`; `just ready-all` runs every gate.
 - Glossary terms used throughout; new terms added to [`GLOSSARY.md`](../GLOSSARY.md) in the same change.
 - Every spec default the WP had to interpret, and every choice where the spec is silent, is recorded as an ADR.
 - Spec, glossary and architecture docs updated if the WP changed what they describe (they must never contradict the code).

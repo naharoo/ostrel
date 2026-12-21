@@ -152,3 +152,49 @@ fn a_control_bind_on_loopback_changes_the_address_in_the_banner_and_nothing_else
         text(&DevSettings::built_in()).replace("127.0.0.1:7790", "127.0.0.1:7791")
     );
 }
+
+#[test]
+fn a_data_port_the_flag_opened_to_the_network_is_named_in_the_banner() {
+    let settings = DevSettings::built_in()
+        .with_data_bind("0.0.0.0:7701".parse().expect("an address"))
+        .expect("the built-in config has one gRPC Listener");
+    let shown = text(&settings);
+
+    assert!(
+        shown.contains(
+            "- THE DATA PORT IS OPEN TO THE NETWORK: `--data-bind` put the gRPC Listener `dev` on\n  0.0.0.0:7701, so whoever reaches that address can call every op as any\n  client, with no credentials.\n"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("- Listening on loopback only, except the data port:\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("    listener `dev`       0.0.0.0:7701\n"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn both_ports_the_flags_opened_are_named_in_the_banner_and_the_heading() {
+    let settings = DevSettings::built_in()
+        .with_control_bind("0.0.0.0:7791".parse().expect("an address"))
+        .with_data_bind("0.0.0.0:7701".parse().expect("an address"))
+        .expect("the built-in config has one gRPC Listener");
+    let shown = text(&settings);
+
+    assert!(
+        shown.contains("THE CONTROL PORT IS OPEN TO THE NETWORK"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("THE DATA PORT IS OPEN TO THE NETWORK"),
+        "{shown}"
+    );
+    assert!(
+        shown
+            .contains("- Listening on loopback only, except the control port and the data port:\n"),
+        "{shown}"
+    );
+}

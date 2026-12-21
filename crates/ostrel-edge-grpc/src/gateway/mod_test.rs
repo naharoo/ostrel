@@ -4,8 +4,8 @@ use ostrel_core::attachments::{
     CallLookup, CallRefused, CallState, CancelAnswer, Finished, InProgress, Standing,
 };
 use ostrel_core::cancellation::{CancelReason, CancelResult};
-use ostrel_proto::identifiers::{CallId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     CallState as WireState, CallStatus, CancelRequest, GetCallRequest, Outcome, OutcomeCode,
     cancel_request,
 };
@@ -787,7 +787,7 @@ const SMALL_LISTENER: u64 = 4 * 1024;
 
 /// A finished Broadcast of two branches that each answered 3 KiB: together over a listener of 4 KiB.
 fn finished_broadcast_over_a_small_listener() -> CallLookup {
-    let branch = |group: &str| ostrel_proto::ostrel::gateway::v1::BranchResult {
+    let branch = |group: &str| ostrel_gateway_proto::ostrel::gateway::v1::BranchResult {
         group: group.to_owned(),
         outcome: Some(ok_outcome()),
         payload: vec![7; 3 * 1024],

@@ -3,12 +3,13 @@ use std::time::Duration;
 
 use ostrel_core::attachments::{Attachment, CallRefused, Finished, Polled, Reported, Waiting};
 use ostrel_core::cancellation::{CallRole, CancelReason};
-use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, CallHeader, CancelCall, Credits, Detach, Executed, HalfClose, InvokeClientFrame,
     InvokeServerFrame, Item, Outcome, OutcomeCode, Progress, RejectReason, invoke_client_frame,
     invoke_server_frame::Frame,
 };
+use ostrel_values::Ts;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tonic::Code;

@@ -1,0 +1,11 @@
+name: selftest_closed_listener
+summary: a node that closed its listener is refused by the operating system and counts nothing, and a counted step reads the counters
+steps:
+  - connections: refuse
+  - command: {cmd: raw_connect, as: c1, wait: false}
+  - until: {refused: 1}
+  - counted: {connections: 0, refused: {$le: 2}, live: 0}
+  - completes: {command: c1, result: {ended: true}}
+  - connections: closed
+  - command: {cmd: raw_connect, error: {kind: raw_connect}}
+  - counted: {connections: 0, refused: 1, exchanges: 0}

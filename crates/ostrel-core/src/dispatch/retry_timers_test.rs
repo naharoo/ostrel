@@ -6,9 +6,12 @@ use ostrel_backend::types::{
     Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Clock, ManualClock};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
-use ostrel_proto::ostrel::RetryOn;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId,
+};
+use ostrel_gateway_proto::ostrel::RetryOn;
+use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_values::Ts;
 use std::sync::Arc;
 
 use super::*;

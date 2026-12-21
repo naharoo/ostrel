@@ -3,7 +3,7 @@
 use ostrel_backend::types::{
     BranchTarget, CollectRule, DispatchSpec, GroupInfo, Target, Transition,
 };
-use ostrel_proto::identifiers::GroupName;
+use ostrel_gateway_proto::identifiers::GroupName;
 
 use super::{DispatchError, DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome};
 use crate::node_clock::instant_after;

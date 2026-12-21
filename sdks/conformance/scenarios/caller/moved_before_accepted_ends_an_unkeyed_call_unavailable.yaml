@@ -1,0 +1,21 @@
+name: moved_before_accepted_ends_an_unkeyed_call_unavailable
+summary: "a Moved before Accepted of a call that is not keyed is not followed by a submission"
+covers: [resubmission, moved]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: jitter, with: {draw: 0}}
+  - command: {cmd: call, as: c1, wait: false, with: {op: acme.orders.v1.Orders/Create, payload: hello}}
+  - accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create}}}
+  - send: {to: s1, frame: {moved: {reason: draining}}}
+  - finish: {stream: s1}
+  - label: ended
+    completes: {command: c1, result: {completion: {failed: {code: UNAVAILABLE, executed: UNKNOWN}}}}
+  - expect_none: {after: ended, rpc: Invoke}

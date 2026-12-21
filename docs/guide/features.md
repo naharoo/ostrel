@@ -60,7 +60,7 @@ What Ostrel does, grouped by concern. Every item links to the section of the [sp
 
 - First-class SDKs for Rust, Java, TypeScript (Node.js) and Python, sharing one version line with the binary; typed stubs from `protoc-gen-ostrel` over each language's standard protobuf types. ([§30](../spec/30-sdks-codegen.md))
 - SDKs reconnect, resume Sessions and re-attach to calls transparently; capability negotiation keeps older SDKs working. ([§30.4](../spec/30-sdks-codegen.md))
-- Test kits: an in-process node for Rust (`ostrel-testkit`), Testcontainers-based kits elsewhere. ([§30.10](../spec/30-sdks-codegen.md))
+- Test kits: an in-process node for Rust (`ostrel-testkit`), container-based kits elsewhere — Testcontainers in Java and Python, the `docker` command line in TypeScript. ([§30.10](../spec/30-sdks-codegen.md))
 
 ## Non-goals (v1)
 

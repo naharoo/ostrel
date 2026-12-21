@@ -1,5 +1,5 @@
 use ostrel_backend::types::{CallState, QueueGroup};
-use ostrel_proto::identifiers::{CallId, OpId};
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 
 use super::*;
 use crate::armed_loops::Answer;
@@ -469,10 +469,10 @@ fn a_node_told_a_directory_and_no_launch_token_is_refused_and_one_told_no_direct
 
 fn cancel_of(call_id: CallId) -> Event {
     Event::CancelAttempt {
-        attempt: ostrel_proto::identifiers::AttemptRef {
+        attempt: ostrel_gateway_proto::identifiers::AttemptRef {
             call_id,
-            branch: ostrel_proto::identifiers::Branch::Unicast,
-            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+            branch: ostrel_gateway_proto::identifiers::Branch::Unicast,
+            attempt: ostrel_gateway_proto::identifiers::AttemptNumber::FIRST,
         },
         reason: "no longer wanted".to_owned(),
     }

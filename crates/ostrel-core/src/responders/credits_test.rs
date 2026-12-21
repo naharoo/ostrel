@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_config::CapsConfig;
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, OpId};
 
 use super::*;
 

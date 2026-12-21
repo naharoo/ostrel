@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{DedupTerms, NewCall, QuotaCheck, RevisionNumber};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::ostrel::Dispatch;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 

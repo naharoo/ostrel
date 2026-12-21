@@ -1,5 +1,5 @@
-use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel::{self as proto, collect, group_selection};
+use ostrel_gateway_proto::identifiers::GroupName;
+use ostrel_gateway_proto::ostrel::{self as proto, collect, group_selection};
 
 use super::*;
 use crate::test_support::{parse_section, parse_with, section_error};
