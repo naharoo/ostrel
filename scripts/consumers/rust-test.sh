@@ -60,6 +60,30 @@ refuses stubs-from-the-repository "words.rs: a generated stub lies in the consum
 mutate() { sed -i.bak 's|terminated.recv().await;|terminated.recv().await; println!("handled Grüße ✓ 你好");|' "$1/main.rs"; rm "$1/main.rs.bak"; }
 refuses a-responder-that-handles-twice "the responder handled 2 calls, not exactly one"
 
+# The three ways a stub that is not the one the build wrote can reach the compile. The stub the clean run wrote stands
+# for one the repository generated: it was written for another run, so it names another one.
+clean_stub() { printf '%s/consumer.words.v1.rs' "$(cat "$work/clean/out-dir")"; }
+include_line='include!(concat!(env!("OUT_DIR"), "/consumer.words.v1.rs"));'
+
+mutate() {
+    stub=$(clean_stub)
+    sed -i.bak "s|$include_line|include!(\"$stub\");|" "$1/main.rs"
+    rm "$1/main.rs.bak"
+}
+refuses an-included-stub-of-another-build "the consumer compiled a file that is neither its own source nor written by its build"
+
+mutate() {
+    grep -vF 'ostrel_sdk::require_runtime' "$(clean_stub)" > "$1/words.rs"
+    sed -i.bak "s|$include_line|include!(\"words.rs\");|" "$1/main.rs"
+    rm "$1/main.rs.bak"
+}
+refuses a-stub-without-the-runtime-check "the consumer did not compile the stub its build wrote"
+
+mutate() {
+    printf 'fn main() { std::fs::copy("%s", format!("{}/consumer.words.v1.rs", std::env::var("OUT_DIR").unwrap())).unwrap(); }\n' "$(clean_stub)" > "$1/build.rs"
+}
+refuses a-build-script-of-the-template "the template carries a build script"
+
 mutate() { printf '\n[patch.crates-io]\n' >> "$1/Cargo.toml.in"; }
 refuses a-patch-section "the manifest has a [patch] section"
 
