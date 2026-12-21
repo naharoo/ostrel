@@ -6,6 +6,7 @@ import base64
 import hashlib
 import http.server
 import json
+import socket
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,9 @@ class Registry:
 
     def __init__(self):
         self.routes = {}
+        self.truncated = set()
         routes = self.routes
+        truncated = self.truncated
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -37,7 +40,8 @@ class Registry:
                     self.send_response(404)
                 else:
                     self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
+                promised = len(body) + 100 if self.path in truncated else len(body)
+                self.send_header("Content-Length", str(promised))
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -211,14 +215,75 @@ class FetchPublished(unittest.TestCase):
 
     def test_a_registry_that_does_not_answer_is_named_and_nothing_falls_back(self):
         arguments = self.registry.arguments(self.out)
-        closed = Registry()
-        dead = closed.url
-        closed.close()
-        arguments[arguments.index("--crates-index-url") + 1] = dead
+        refusing = socket.socket()
+        self.addCleanup(refusing.close)
+        refusing.bind(("127.0.0.1", 0))
+        arguments[arguments.index("--crates-index-url") + 1] = f"http://127.0.0.1:{refusing.getsockname()[1]}"
         result = self.run_script(arguments=arguments)
         self.assertEqual(result.returncode, 1)
         self.assertIn("crates.io index did not answer", result.stderr)
         self.assertFalse((self.out / "crates").exists())
+
+    def test_a_body_that_ends_before_its_length_is_a_registry_that_did_not_answer_and_has_no_traceback(self):
+        self.registry.publish_all()
+        path = f"/crates/api/v1/crates/ostrel-sdk/{VERSION}/download"
+        self.registry.truncated.add(path)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"crates.io did not answer {self.registry.url}{path}", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_document_the_script_cannot_read_names_the_registry_that_served_it(self):
+        npm_path = "/npm/@naharoo%2Fostrel-sdk/" + VERSION
+        pypi_path = f"/pypi/pypi/ostrel/{VERSION}/json"
+        index_path = f"/index/{Registry.index_path('ostrel-gateway-proto')}"
+        for path, replacement, named in (
+            (npm_path, lambda document: b"<html>", "npm answered a document"),
+            (npm_path, lambda document: json.dumps({"version": VERSION}).encode(), "npm answered a document"),
+            (pypi_path, lambda document: json.dumps({}).encode(), "PyPI answered a document"),
+            (index_path, lambda document: b"{not json}\n", "crates.io index answered a document"),
+        ):
+            with self.subTest(path=path, named=named):
+                self.registry = Registry()
+                self.addCleanup(self.registry.close)
+                self.registry.publish_all()
+                self.registry.routes[path] = replacement(self.registry.routes[path])
+                result = self.run_script()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(named, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_what_an_earlier_run_left_is_not_part_of_this_one(self):
+        self.registry.publish_all()
+        for kind in ("crates", "npm", "python", "maven"):
+            (self.out / kind).mkdir(parents=True)
+            (self.out / kind / "stale").write_bytes(b"an earlier run")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(list(self.out.rglob("stale")))
+
+    def test_a_file_is_written_only_once_its_digest_matched_and_only_the_compared_files_are_written(self):
+        self.registry.publish_all()
+        jar = f"ostrel-testkit-{VERSION}.jar"
+        base = f"/maven/io/github/naharoo/ostrel-testkit/{VERSION}/"
+        self.registry.routes[base + jar] = b"other bytes"
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        written = self.out / "maven/io/github/naharoo/ostrel-testkit" / VERSION
+        self.assertFalse((written / jar).exists())
+        sdk = self.out / "maven/io/github/naharoo/ostrel-sdk" / VERSION
+        self.assertEqual(
+            sorted(path.name for path in sdk.iterdir()), [f"ostrel-sdk-{VERSION}.jar", f"ostrel-sdk-{VERSION}.pom"]
+        )
+
+    def test_a_listed_file_without_a_digest_beside_it_is_refused(self):
+        self.registry.publish_all()
+        base = f"/maven/io/github/naharoo/ostrel-testkit/{VERSION}/"
+        del self.registry.routes[base + f"ostrel-testkit-{VERSION}.pom.sha1"]
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Maven Central refused", result.stderr)
+        self.assertIn(f"ostrel-testkit-{VERSION}.pom.sha1: HTTP 404", result.stderr)
 
 
 if __name__ == "__main__":
