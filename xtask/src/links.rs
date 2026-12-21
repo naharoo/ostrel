@@ -139,7 +139,8 @@ fn prose_lines(markdown: &str) -> impl Iterator<Item = (usize, &str)> {
         })
 }
 
-/// The fence character, the length of its run, and whether nothing but spaces follows the run.
+/// The fence character, the length of its run, and whether nothing but spaces follows the run. A backtick run with a
+/// backtick after it is inline code, not a fence.
 fn fence_of(line: &str) -> Option<(char, usize, bool)> {
     let rest = line.trim_start_matches(' ');
     if line.len() - rest.len() > 3 {
@@ -148,7 +149,8 @@ fn fence_of(line: &str) -> Option<(char, usize, bool)> {
     let mark = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let after = rest.trim_start_matches(mark);
     let run = rest.chars().count() - after.chars().count();
-    (run >= 3).then(|| (mark, run, after.trim().is_empty()))
+    let inline_code = mark == '`' && after.contains('`');
+    (run >= 3 && !inline_code).then(|| (mark, run, after.trim().is_empty()))
 }
 
 /// The GitHub anchor of a heading's text: the rendered text, lowercased, keeping letters, digits, `-` and `_`, with
