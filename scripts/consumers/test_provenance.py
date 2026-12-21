@@ -383,6 +383,27 @@ class PythonResolutionTest(unittest.TestCase):
                 ],
             )
 
+    def test_a_file_of_the_standard_library_that_the_system_links_elsewhere_is_the_interpreters_own(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / "etc").mkdir()
+            (root / "etc" / "sitecustomize.py").write_text("")
+            (root / "lib" / "python3.11").mkdir(parents=True)
+            (root / "lib" / "python3.11" / "sitecustomize.py").symlink_to(root / "etc" / "sitecustomize.py")
+            report = clean_report()
+            report["standard_library"].append(str(root / "lib" / "python3.11"))
+            report["modules"]["sitecustomize"] = str(root / "lib" / "python3.11" / "sitecustomize.py")
+            self.assertEqual(self.problems(report), [])
+
+    def test_a_dot_dot_that_leaves_the_standard_library_is_named_though_it_starts_inside_it(self):
+        report = clean_report()
+        report["modules"]["json"] = "/usr/local/lib/python3.11/../../../src/repository/json.py"
+        self.assertEqual(
+            self.problems(report),
+            ["json is imported from /usr/local/lib/python3.11/../../../src/repository/json.py, "
+             "outside the environment of the consumer"],
+        )
+
     def test_a_path_under_the_prefix_of_the_interpreter_that_is_not_its_standard_library_is_named(self):
         report = clean_report()
         report["sys_path"].append("/usr/local/src/repository/sdks/python/src")
