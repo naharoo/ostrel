@@ -1,5 +1,5 @@
 name: a_heartbeat_ack_that_lists_an_attempt_in_the_unspecified_state_is_a_violation
-summary: "a HeartbeatAck whose second attempt is in STATE_UNSPECIFIED ends the session as a violation and acts on none of the attempts, not even the first, which asks for a cancel"
+summary: "a HeartbeatAck whose second attempt is in STATE_UNSPECIFIED ends the session as a violation, whatever the readable first attempt asks for; that no attempt is acted on is not observable and not asserted"
 covers: [violation, session, unspecified]
 driver_env:
   OSTREL_AUTH: client_secret
