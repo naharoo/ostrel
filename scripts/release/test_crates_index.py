@@ -133,5 +133,46 @@ class CheckLockTest(unittest.TestCase):
         )
 
 
+HOME_SRC = "/work-home/registry/src"
+
+
+def metadata_of(**manifests):
+    """`cargo metadata` of a consumer: the manifest path of each package, by name."""
+    return {
+        "packages": [
+            {"name": name, "version": "0.1.0", "manifest_path": path} for name, path in manifests.items()
+        ]
+    }
+
+
+def sources_of(**manifests):
+    return crates_index.check_sources(metadata_of(**manifests), NAMES, HOME_SRC)
+
+
+def compiled_from_the_index():
+    return {name: f"{HOME_SRC}/ostrel-local-0123/{name}-0.1.0/Cargo.toml" for name in NAMES}
+
+
+class CheckSourcesTest(unittest.TestCase):
+    def test_crates_compiled_from_the_source_directory_of_the_cargo_home_have_no_problem(self):
+        self.assertEqual(sources_of(**compiled_from_the_index()), [])
+
+    def test_a_crate_compiled_from_another_directory_is_refused(self):
+        manifests = compiled_from_the_index() | {"ostrel-sdk": "/elsewhere/decoy/Cargo.toml"}
+        self.assertEqual(
+            sources_of(**manifests),
+            [f"ostrel-sdk@=0.1.0: compiled from /elsewhere/decoy, not from the local index under {HOME_SRC}"],
+        )
+
+    def test_a_directory_that_only_starts_like_the_source_directory_is_refused(self):
+        manifests = compiled_from_the_index() | {"ostrel-sdk": f"{HOME_SRC}-decoy/ostrel-sdk-0.1.0/Cargo.toml"}
+        self.assertEqual(len(sources_of(**manifests)), 1)
+
+    def test_a_named_crate_that_was_not_compiled_is_refused(self):
+        manifests = compiled_from_the_index()
+        del manifests["ostrel-codegen"]
+        self.assertEqual(sources_of(**manifests), ["ostrel-codegen: not in the metadata"])
+
+
 if __name__ == "__main__":
     unittest.main()

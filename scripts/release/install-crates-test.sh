@@ -63,7 +63,7 @@ run() {
     shift
     cases=$((cases + 1))
     status=0
-    output=$(cd "$work/$name" && CARGO_NET_OFFLINE=true CARGO_HOME="$work/$name-home" \
+    output=$(cd "$work/$name" && CARGO_NET_OFFLINE=true CARGO_HOME="$work/$name-home" TMPDIR="${case_tmpdir:-${TMPDIR:-/tmp}}" \
         sh "$here/install-crates.sh" "$@" 2>&1) || status=$?
 }
 
@@ -134,17 +134,55 @@ check_names unsatisfiable "ostrel-gateway-proto"
 check_names unsatisfiable "ostrel-local"
 check_does_not_name unsatisfiable "crates.io"
 
-# A patch in the settings of the machine would resolve a pin from a directory instead of from the index: the
+# A decoy ostrel-sdk 0.1.0 that must never be compiled: its source does not build.
+decoy() {
+    mkdir -p "$1/src"
+    printf '[package]\nname = "ostrel-sdk"\nversion = "%s"\nedition = "2021"\n' "$version" > "$1/Cargo.toml"
+    printf 'compile_error!("the decoy was compiled");\n' > "$1/src/lib.rs"
+}
+
+# The settings of the machine are not in scope: a `paths` override in the cargo home the caller names would swap a
+# pin's sources for a directory, so the script has a cargo home of its own, and the decoy is never compiled.
+fixture paths_in_cargo_home
+crates_dir "$work/paths_in_cargo_home-crates"
+decoy "$work/paths_in_cargo_home-decoy"
+mkdir -p "$work/paths_in_cargo_home-home"
+printf 'paths = ["%s"]\n' "$work/paths_in_cargo_home-decoy" > "$work/paths_in_cargo_home-home/config.toml"
+run paths_in_cargo_home "$work/paths_in_cargo_home-crates"
+check_status paths_in_cargo_home 0
+check_names paths_in_cargo_home "ostrel-sdk@=$version resolves from the local index"
+check_does_not_name paths_in_cargo_home "the decoy was compiled"
+
+# A settings file in a directory above the one the consumer lives in cannot be left out of scope, so what was
+# compiled is read back: a `paths` override there leaves the lock as it was, and the sources of the pin are not the
+# crate's.
+fixture paths_above
+crates_dir "$work/paths_above-crates"
+mkdir -p "$work/paths_above-above/.cargo" "$work/paths_above-above/tmp"
+decoy "$work/paths_above-decoy"
+printf '' > "$work/paths_above-decoy/src/lib.rs"
+printf 'paths = ["%s"]\n' "$work/paths_above-decoy" > "$work/paths_above-above/.cargo/config.toml"
+case_tmpdir="$work/paths_above-above/tmp"
+run paths_above "$work/paths_above-crates"
+case_tmpdir=
+check_status paths_above 1
+check_names paths_above "ostrel-sdk@=$version: compiled from"
+check_names paths_above "not from the local index"
+check_does_not_name paths_above "resolves from the local index"
+
+# A patch in a settings file above the consumer resolves a pin from a directory instead of from the index: the
 # resolution is read back, and every pin must come from the index.
 fixture patched
 crates_dir "$work/patched-crates"
-mkdir -p "$work/patched-home" "$work/patched-decoy/src"
+mkdir -p "$work/patched-above/.cargo" "$work/patched-above/tmp" "$work/patched-decoy/src"
 printf '[package]\nname = "ostrel-sdk"\nversion = "%s"\nedition = "2021"\n' "$version" > "$work/patched-decoy/Cargo.toml"
 : > "$work/patched-decoy/src/lib.rs"
-printf '[patch.ostrel-local]\nostrel-sdk = { path = "%s" }\n' "$work/patched-decoy" > "$work/patched-home/config.toml"
+printf '[patch.ostrel-local]\nostrel-sdk = { path = "%s" }\n' "$work/patched-decoy" > "$work/patched-above/.cargo/config.toml"
+case_tmpdir="$work/patched-above/tmp"
 run patched "$work/patched-crates"
+case_tmpdir=
 check_status patched 1
-check_names patched "ostrel-sdk"
+check_names patched "ostrel-sdk@=$version: resolved from a path, not from the local index"
 check_does_not_name patched "resolves from the local index"
 
 # The consumer is built outside the repository: a Cargo.toml above the directory it runs in is not its workspace.
