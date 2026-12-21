@@ -1,6 +1,6 @@
 # 1052. The roadmap continues past M9 with M10, the milestone of the deferred work
 
-- Status: Accepted. Amends [0040](0040-delivery-workflow.md): `docs/milestones/` lives until M10 is delivered
+- Status: Accepted. Amends [0040](0040-delivery-workflow.md): `docs/milestones/` lives until M10 is delivered. Amended by [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md): it lives until M11 is delivered
 - Date: 2026-12-20
 
 ## Context
