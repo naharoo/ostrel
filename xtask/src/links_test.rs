@@ -246,34 +246,78 @@ fn the_text_after_an_unclosed_fence_is_code() {
     assert_eq!(targets("```\n[a](gone.md)"), Vec::<String>::new());
 }
 
-#[test]
-fn the_adr_index_legend_placeholder_is_not_counted_in_any_of_its_four_occurrences() {
-    let legend = "- `- Status: Superseded by [NNNN](…)` and `Amended by [NNNN](…)`, `Amends [NNNN](…)` or `Supersedes [NNNN](…)`";
-
-    assert_eq!(targets(legend), Vec::<String>::new());
-    assert_eq!(problems(&[("docs/adr/README.md", legend)]), []);
-}
+const TEMPLATE_STATUS: &str = "- Status: Accepted | Superseded by [NNNN](NNNN-title.md) | Amended by [NNNN](NNNN-title.md)";
 
 #[test]
 fn the_adr_template_placeholder_is_not_counted_in_either_occurrence() {
-    let template = "- Status: Accepted | Superseded by [NNNN](NNNN-title.md) | Amended by [NNNN](NNNN-title.md)";
+    let found = check(
+        &docs(&[("docs/adr/template.md", TEMPLATE_STATUS)]),
+        nothing_else_exists,
+    );
 
-    assert_eq!(targets(template), Vec::<String>::new());
-    assert_eq!(problems(&[("docs/adr/template.md", template)]), []);
+    assert_eq!((found.links, found.violations), (0, vec![]));
 }
 
 #[test]
-fn a_placeholder_is_recognised_by_its_exact_form_and_nothing_near_it() {
+fn a_placeholder_is_exempt_only_in_the_adr_template_and_only_in_its_exact_form() {
     let text = "[a](NNNN-title.md#x) [b](docs/NNNN-title.md) [c](NNNN-title.md.bak) [d](...) [e](nnnn-title.md)";
 
-    assert_eq!(targets(text).len(), 5);
+    let found = check(&docs(&[("docs/adr/template.md", text)]), nothing_else_exists);
+
+    assert_eq!(found.links, 5);
+    assert_eq!(found.violations.len(), 5);
 }
 
 #[test]
-fn a_placeholder_is_not_exempt_in_another_file_of_the_repository_because_of_where_it_is() {
-    let files = [("docs/other.md", "[a](NNNN-title.md) [b](x.md)")];
+fn a_placeholder_is_reported_in_every_file_but_the_adr_template() {
+    for file in ["docs/other.md", "docs/adr/README.md", "docs/adr/0001-x.md"] {
+        let found = problems(&[(file, "[a](NNNN-title.md) [b](…)")]);
 
-    assert_eq!(problems(&files).len(), 1);
+        let targets: Vec<_> = found.iter().map(|f| f.2.as_str()).collect();
+        assert_eq!(targets, ["NNNN-title.md", "…"], "in {file}");
+    }
+}
+
+#[test]
+fn an_adr_that_leaves_a_link_unfilled_is_reported() {
+    let found = problems(&[(
+        "docs/adr/0123-x.md",
+        "- Status: Accepted. Amends [0122](…)",
+    )]);
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].2, "…");
+}
+
+#[test]
+fn a_link_inside_an_inline_code_span_is_not_a_link() {
+    let text = "`[a](gone.md)` and ``[b](gone.md) with ` inside`` and [c](real.md)";
+
+    let found = check(&docs(&[("a.md", text), ("real.md", "")]), nothing_else_exists);
+
+    assert_eq!((found.links, found.violations), (1, vec![]));
+}
+
+#[test]
+fn a_backtick_that_closes_no_span_leaves_the_text_after_it_as_prose() {
+    let found = problems(&[("a.md", "a ` b [c](gone.md) and ``x` [d](gone.md)")]);
+
+    let targets: Vec<_> = found.iter().map(|f| f.2.as_str()).collect();
+    assert_eq!(targets, ["gone.md", "gone.md"]);
+}
+
+#[test]
+fn a_link_after_an_inline_code_span_is_still_read() {
+    let found = problems(&[("a.md", "`x` [c](gone.md) `y`")]);
+
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn the_text_of_a_link_may_hold_a_code_span() {
+    let found = problems(&[("a.md", "[`x`](gone.md)")]);
+
+    assert_eq!(found.len(), 1);
 }
 
 #[test]
