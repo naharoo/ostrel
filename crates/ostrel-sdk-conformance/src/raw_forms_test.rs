@@ -564,3 +564,25 @@ fn a_field_written_by_its_camel_case_name_is_checked_like_one_written_by_its_pro
         [0x32, 0x04, 0x0a, 0x02, 0x18, 0x63]
     );
 }
+
+#[test]
+fn a_capture_on_an_enum_field_is_left_for_the_runner_to_fill() {
+    loads(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"code": "$code"}}}),
+    );
+}
+
+#[test]
+fn an_unset_that_is_not_true_is_refused_on_an_element_before_it_is_refused_as_an_element() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"branches": [{"$unset": false}]}}),
+        "`$unset` on `final.branches[0]` takes `true` and nothing beside it",
+    );
+    refused_at_load_and_at_send(
+        IDENTITY,
+        &json!({"labels": {"a": {"$unset": 1}}}),
+        "`$unset` on `labels[a]` takes `true` and nothing beside it",
+    );
+}
