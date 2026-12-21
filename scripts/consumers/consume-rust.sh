@@ -50,18 +50,11 @@ while [ "$directory" != / ]; do
     done
 done
 
-# Runs a command with the environment of the machine reduced to what finds the tools, the network and the consumer's
-# own directories. An allowlist and not a denylist, since the next variable cargo reads would be inherited too:
-# RUSTFLAGS, RUSTC, RUSTC_WRAPPER and CARGO_BUILD_RUSTFLAGS can each change what is compiled and linked.
-scrubbed() (
-    for name in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
-        case $name in
-            PATH | HOME | TMPDIR | LANG | LC_ALL | RUSTUP_HOME | CARGO_HOME | CARGO_TARGET_DIR | CARGO_BUILD_JOBS | CARGO_INCREMENTAL | SSL_CERT_FILE | SSL_CERT_DIR | *_proxy | *_PROXY) ;;
-            *) unset "$name" ;;
-        esac
-    done
-    "$@"
-)
+# RUSTFLAGS, RUSTC, RUSTC_WRAPPER and CARGO_BUILD_RUSTFLAGS can each change what is compiled and linked, so the build
+# keeps only what finds cargo and its directories.
+# shellcheck source=environment.sh
+. "$consumers/environment.sh"
+CONSUMER_ENV_KEEP="RUSTUP_HOME CARGO_HOME CARGO_TARGET_DIR CARGO_BUILD_JOBS CARGO_INCREMENTAL"
 
 # shellcheck source=../release/local-registry.sh
 . "$here/local-registry.sh"
