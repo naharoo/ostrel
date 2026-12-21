@@ -7,6 +7,8 @@ index  <crates dir> <registry dir> --version V --names a,b,c
 lock   <Cargo.lock> --source S --names a,b,c --crates <crates dir> --version V
     Reads the resolution back: each named crate must come from the source S and carry the checksum of the `.crate`
     file in <crates dir>, nothing else may come from S, and no crate may come from a path.
+dependencies <crates dir> --version V --names a,b,c
+    Prints the consumer's dependency lines: each crate pinned from the local registry with every feature on.
 sources <cargo metadata JSON> --root R --names a,b,c
     Reads what was compiled back: each named crate's directory must lie under R, where cargo unpacks the crates of
     a registry.
@@ -79,6 +81,32 @@ def read_crate(path, name, version):
             f"{pin}: {path.name} holds {package.get('name')} {package.get('version')}, not {name} {version}"
         )
     return manifest, None
+
+
+def features_of(manifest):
+    """Every feature of a manifest but `default`, which is on already: the explicit ones, and the implicit one
+    of each optional dependency that no `dep:` entry of a feature names."""
+    explicit = manifest.get("features", {})
+    named = {entry[4:] for entries in explicit.values() for entry in entries if entry.startswith("dep:")}
+    optional = set()
+    for dependencies in [manifest.get("dependencies", {})] + [
+        body.get("dependencies", {}) for body in manifest.get("target", {}).values()
+    ]:
+        optional |= {key for key, spec in dependencies.items() if isinstance(spec, dict) and spec.get("optional")}
+    return sorted((set(explicit) | (optional - named)) - {"default"})
+
+
+def consumer_dependencies(crates, version, names):
+    """The lines of the consumer's `[dependencies]`: each crate from the local registry, pinned, with every
+    feature it has switched on, so that everything a consumer can compile of it is compiled."""
+    lines = []
+    for name in names:
+        manifest, problem = read_crate(crates / f"{name}-{version}.crate", name, version)
+        if problem:
+            raise SystemExit(f"install-crates: {problem}")
+        features = ", ".join(json.dumps(feature) for feature in features_of(manifest))
+        lines.append(f'{name} = {{ version = "={version}", registry = "ostrel-local", features = [{features}] }}')
+    return lines
 
 
 def build_index(crates, registry, version, names):
@@ -173,6 +201,10 @@ def main():
     lock.add_argument("--names", required=True)
     lock.add_argument("--crates", required=True)
     lock.add_argument("--version", required=True)
+    dependencies = commands.add_parser("dependencies")
+    dependencies.add_argument("crates")
+    dependencies.add_argument("--version", required=True)
+    dependencies.add_argument("--names", required=True)
     sources = commands.add_parser("sources")
     sources.add_argument("metadata")
     sources.add_argument("--root", required=True)
@@ -181,6 +213,9 @@ def main():
     names = arguments.names.split(",")
     if arguments.command == "index":
         problems = build_index(Path(arguments.crates), Path(arguments.registry), arguments.version, names)
+    elif arguments.command == "dependencies":
+        print("\n".join(consumer_dependencies(Path(arguments.crates), arguments.version, names)))
+        return 0
     elif arguments.command == "sources":
         problems = check_sources(json.loads(Path(arguments.metadata).read_text()), set(names), arguments.root)
     else:

@@ -4,6 +4,8 @@ Run: python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
 """
 
 import hashlib
+import io
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -132,6 +134,83 @@ class CheckLockTest(unittest.TestCase):
             ["ostrel-codegen: not in the resolution", "ostrel-sdk: not in the resolution"],
         )
 
+
+def crate_file(directory, name, version, manifest, folder=None):
+    """A `.crate` of `directory` whose Cargo.toml is `manifest`, in the folder `folder` (default <name>-<version>)."""
+    data = manifest.encode()
+    with tarfile.open(Path(directory) / f"{name}-{version}.crate", "w:gz") as archive:
+        member = tarfile.TarInfo(f"{folder or f'{name}-{version}'}/Cargo.toml")
+        member.size = len(data)
+        archive.addfile(member, io.BytesIO(data))
+
+
+def manifest_of(name, version="0.1.0", tail=""):
+    return f'[package]\nname = "{name}"\nversion = "{version}"\n{tail}'
+
+
+class ConsumerDependenciesTest(unittest.TestCase):
+    def dependencies(self, **tails):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, tail in tails.items():
+                crate_file(directory, name, "0.1.0", manifest_of(name, tail=tail))
+            return crates_index.consumer_dependencies(Path(directory), "0.1.0", list(tails))
+
+    def test_a_crate_without_features_is_pinned_from_the_local_registry(self):
+        self.assertEqual(
+            self.dependencies(**{"ostrel-sdk": ""}),
+            ['ostrel-sdk = { version = "=0.1.0", registry = "ostrel-local", features = [] }'],
+        )
+
+    def test_every_feature_but_default_is_on(self):
+        lines = self.dependencies(
+            **{"ostrel-sdk": '[features]\ndefault = ["a"]\na = []\nz-last = ["a"]\ntest-hooks = []\n'}
+        )
+        self.assertEqual(
+            lines,
+            ['ostrel-sdk = { version = "=0.1.0", registry = "ostrel-local", features = ["a", "test-hooks", "z-last"] }'],
+        )
+
+    def test_an_optional_dependency_behind_a_dep_feature_is_that_feature_alone(self):
+        lines = self.dependencies(
+            **{
+                "ostrel-codegen": '[features]\nprost-build = ["dep:prost-build"]\n'
+                '[dependencies]\nprost-build = { version = "1", optional = true }\n'
+            }
+        )
+        self.assertEqual(
+            lines,
+            ['ostrel-codegen = { version = "=0.1.0", registry = "ostrel-local", features = ["prost-build"] }'],
+        )
+
+    def test_an_optional_dependency_no_feature_names_is_an_implicit_feature(self):
+        lines = self.dependencies(
+            **{"ostrel-codegen": '[dependencies]\nfast = { version = "1", optional = true }\n'}
+        )
+        self.assertEqual(
+            lines,
+            ['ostrel-codegen = { version = "=0.1.0", registry = "ostrel-local", features = ["fast"] }'],
+        )
+
+    def test_an_optional_dependency_of_a_target_is_an_implicit_feature(self):
+        lines = self.dependencies(
+            **{
+                "ostrel-codegen": "[target.'cfg(unix)'.dependencies]\n"
+                'fast = { version = "1", optional = true }\n'
+            }
+        )
+        self.assertEqual(
+            lines,
+            ['ostrel-codegen = { version = "=0.1.0", registry = "ostrel-local", features = ["fast"] }'],
+        )
+
+    def test_a_crate_that_cannot_be_read_stops_with_its_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(SystemExit) as stopped:
+                crates_index.consumer_dependencies(Path(directory), "0.1.0", ["ostrel-sdk"])
+        self.assertRegex(
+            stopped.exception.code,
+            r"^install-crates: ostrel-sdk@=0\.1\.0: ostrel-sdk-0\.1\.0\.crate cannot be read as a crate \(",
+        )
 
 HOME_SRC = "/work-home/registry/src"
 

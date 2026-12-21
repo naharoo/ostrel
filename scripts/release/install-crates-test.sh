@@ -221,18 +221,23 @@ check_names unsatisfiable "ostrel-gateway-proto"
 check_names unsatisfiable "ostrel-local"
 check_does_not_name unsatisfiable "crates.io"
 
-# A decoy ostrel-sdk 0.1.0 that must never be compiled: its source does not build.
+# A decoy ostrel-sdk 0.1.0 with what the consumer uses of it, written to $1 with the library source $2.
 decoy() {
     mkdir -p "$1/src"
-    printf '[package]\nname = "ostrel-sdk"\nversion = "%s"\nedition = "2021"\n' "$version" > "$1/Cargo.toml"
-    printf 'compile_error!("the decoy was compiled");\n' > "$1/src/lib.rs"
+    printf '[package]\nname = "ostrel-sdk"\nversion = "%s"\nedition = "2021"\n\n[features]\ntest-hooks = []\n' \
+        "$version" > "$1/Cargo.toml"
+    printf '%s\n' "$2" > "$1/src/lib.rs"
 }
+decoy_lib='#[derive(Debug, Clone, Copy)]
+pub enum RpcCode {
+    Ok,
+}'
 
 # The settings of the machine are not in scope: a `paths` override in the cargo home the caller names would swap a
 # pin's sources for a directory, so the script has a cargo home of its own, and the decoy is never compiled.
 fixture paths_in_cargo_home
 crates_dir "$work/paths_in_cargo_home-crates"
-decoy "$work/paths_in_cargo_home-decoy"
+decoy "$work/paths_in_cargo_home-decoy" 'compile_error!("the decoy was compiled");'
 mkdir -p "$work/paths_in_cargo_home-home"
 printf 'paths = ["%s"]\n' "$work/paths_in_cargo_home-decoy" > "$work/paths_in_cargo_home-home/config.toml"
 run paths_in_cargo_home "$work/paths_in_cargo_home-crates"
@@ -246,8 +251,7 @@ check_does_not_name paths_in_cargo_home "the decoy was compiled"
 fixture paths_above
 crates_dir "$work/paths_above-crates"
 mkdir -p "$work/paths_above-above/.cargo" "$work/paths_above-above/tmp"
-decoy "$work/paths_above-decoy"
-printf '' > "$work/paths_above-decoy/src/lib.rs"
+decoy "$work/paths_above-decoy" "$decoy_lib"
 printf 'paths = ["%s"]\n' "$work/paths_above-decoy" > "$work/paths_above-above/.cargo/config.toml"
 case_tmpdir="$work/paths_above-above/tmp"
 run paths_above "$work/paths_above-crates"
@@ -261,9 +265,8 @@ check_does_not_name paths_above "resolves from the local index"
 # resolution is read back, and every pin must come from the index.
 fixture patched
 crates_dir "$work/patched-crates"
-mkdir -p "$work/patched-above/.cargo" "$work/patched-above/tmp" "$work/patched-decoy/src"
-printf '[package]\nname = "ostrel-sdk"\nversion = "%s"\nedition = "2021"\n' "$version" > "$work/patched-decoy/Cargo.toml"
-: > "$work/patched-decoy/src/lib.rs"
+mkdir -p "$work/patched-above/.cargo" "$work/patched-above/tmp"
+decoy "$work/patched-decoy" "$decoy_lib"
 printf '[patch.ostrel-local]\nostrel-sdk = { path = "%s" }\n' "$work/patched-decoy" > "$work/patched-above/.cargo/config.toml"
 case_tmpdir="$work/patched-above/tmp"
 run patched "$work/patched-crates"

@@ -31,6 +31,7 @@ python3 -I "$here/crates_index.py" index "$crates" "$work/registry" --version "$
 
 consumer=$work/consumer
 mkdir -p "$consumer/src" "$consumer/.cargo"
+dependencies=$(python3 -I "$here/crates_index.py" dependencies "$crates" --version "$version" --names "$names") || exit 1
 cat > "$consumer/Cargo.toml" <<MANIFEST
 [package]
 name = "consumer"
@@ -38,16 +39,22 @@ version = "0.0.0"
 edition = "2021"
 
 [dependencies]
-ostrel-gateway-proto = { version = "=$version", registry = "ostrel-local" }
-ostrel-sdk = { version = "=$version", registry = "ostrel-local" }
-ostrel-codegen = { version = "=$version", registry = "ostrel-local" }
+$dependencies
 
 [workspace]
 MANIFEST
 cat > "$consumer/src/lib.rs" <<'SOURCE'
-use ostrel_codegen as _;
-use ostrel_gateway_proto as _;
-use ostrel_sdk as _;
+use ostrel_codegen::parameters::MessagesPath;
+use ostrel_codegen::service_generator::StubServiceGenerator;
+use ostrel_gateway_proto::detail_code::SEQ_GAP;
+use ostrel_gateway_proto::ostrel::gateway::v1::Item;
+use ostrel_gateway_proto::ostrel::FILE_DESCRIPTOR_SET;
+use ostrel_sdk::RpcCode;
+
+pub fn touched() -> String {
+    let generator = StubServiceGenerator::new(FILE_DESCRIPTOR_SET.to_vec(), MessagesPath::this_module());
+    format!("{generator:?} {SEQ_GAP} {:?} {:?}", Item::default(), RpcCode::Ok)
+}
 SOURCE
 cat > "$consumer/.cargo/config.toml" <<CONFIG
 [registries.ostrel-local]
