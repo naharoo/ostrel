@@ -183,12 +183,71 @@ class GradleHomeTest(Directory):
             ["init.gradle.kts: an init script in the Gradle user home changes every build that reads it"],
         )
 
+    def test_an_init_script_in_an_unpacked_distribution_is_named_and_its_readme_is_not(self):
+        distribution = "wrapper/dists/gradle-9.9.4-bin/hash/gradle-9.9.4"
+        self.write(self.gradle_home / distribution / "init.d/readme.txt")
+        self.write(self.gradle_home / distribution / "lib/gradle-core.jar")
+        self.assertEqual(provenance.check_java_gradle_home(self.gradle_home), [])
+        self.write(self.gradle_home / distribution / "init.d/redirect.gradle")
+        self.assertEqual(
+            provenance.check_java_gradle_home(self.gradle_home),
+            [
+                f"{distribution}/init.d/redirect.gradle: an init script in the Gradle distribution "
+                "changes every build that runs it"
+            ],
+        )
+
     def test_properties_of_the_home_are_named(self):
         self.write(self.gradle_home / "gradle.properties")
         self.assertEqual(
             provenance.check_java_gradle_home(self.gradle_home),
             ["gradle.properties: properties in the Gradle user home change every build that reads them"],
         )
+
+
+WRAPPER_PROPERTIES = (
+    "distributionBase=GRADLE_USER_HOME\n"
+    "distributionSha256Sum=%s\n"
+    "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin.zip\n"
+)
+
+
+class GradleDistributionTest(Directory):
+    def setUp(self):
+        super().setUp()
+        self.zip = self.write(self.root / "gradle-9.9.4-bin.zip", "the distribution")
+        self.sum = hashlib.sha256(b"the distribution").hexdigest()
+
+    def test_a_distribution_whose_bytes_are_the_pinned_ones_has_nothing_to_say(self):
+        self.assertEqual(provenance.check_java_gradle_distribution(self.zip, WRAPPER_PROPERTIES % self.sum), [])
+
+    def test_a_distribution_of_other_bytes_is_named_with_both_sums(self):
+        self.zip.write_text("another distribution")
+        other = hashlib.sha256(b"another distribution").hexdigest()
+        self.assertEqual(
+            provenance.check_java_gradle_distribution(self.zip, WRAPPER_PROPERTIES % self.sum),
+            [f"gradle-9.9.4-bin.zip: the sha256 of the distribution is {other}, and the wrapper pins {self.sum}"],
+        )
+
+    def test_a_wrapper_that_pins_no_checksum_is_named_since_nothing_would_say_what_a_cache_holds(self):
+        self.assertEqual(
+            provenance.check_java_gradle_distribution(self.zip, "distributionUrl=https\\://x/gradle-9.9.4-bin.zip\n"),
+            ["the wrapper pins no distributionSha256Sum: a cached distribution cannot be told from another"],
+        )
+
+    def test_a_missing_distribution_is_named(self):
+        self.zip.unlink()
+        self.assertEqual(
+            provenance.check_java_gradle_distribution(self.zip, WRAPPER_PROPERTIES % self.sum),
+            [f"{self.zip}: no such distribution"],
+        )
+
+    def test_the_distribution_is_named_by_the_file_its_url_ends_with(self):
+        self.assertEqual(provenance.gradle_distribution_name(WRAPPER_PROPERTIES % self.sum), "gradle-9.9.4-bin.zip")
+
+    def test_a_wrapper_without_a_distribution_url_is_refused(self):
+        with self.assertRaises(ValueError):
+            provenance.gradle_distribution_name("distributionBase=GRADLE_USER_HOME\n")
 
 
 class StubTest(Directory):
@@ -256,6 +315,7 @@ class ResolutionTest(Directory):
                 "consumer.App": str(self.classes),
                 "io.github.naharoo.ostrel.sdk.Ostrel": str(self.jar),
             },
+            "unnamed": [],
         }
         report.update(changes)
         self.number += 1
@@ -351,6 +411,34 @@ class ResolutionTest(Directory):
             f"call: the class path holds {cached}, which is not what the build resolved from the staged repository or Maven Central",
             self.problems(),
         )
+
+    def test_a_class_defined_from_bytes_with_no_location_is_named_whatever_its_name(self):
+        self.report(
+            classes={
+                "consumer.App": str(self.classes),
+                "io.github.naharoo.ostrel.sdk.Ostrel": str(self.jar),
+                "io.github.naharoo.ostrel.sdk.Forged": "<none>",
+                "consumer.Forged": "<none>",
+            }
+        )
+        self.assertEqual(
+            self.problems(),
+            [
+                "call: consumer.Forged was loaded from <none>, not from the consumer's own build",
+                f"call: io.github.naharoo.ostrel.sdk.Forged was loaded from <none>, and {LIMIT}",
+            ],
+        )
+
+    def test_a_class_with_no_name_defined_from_no_location_is_named(self):
+        self.report(unnamed=["<none>"])
+        self.assertEqual(
+            self.problems(),
+            ["call: a class with no name was defined from <none>, which is not what the build resolved"],
+        )
+
+    def test_a_class_with_no_name_defined_from_what_the_build_resolved_has_nothing_to_say(self):
+        self.report(unnamed=[str(self.guava)])
+        self.assertEqual(self.problems(), [])
 
     def test_a_class_of_the_consumer_from_elsewhere_is_named(self):
         elsewhere = self.root / "elsewhere"
