@@ -1,3 +1,5 @@
+// The build script of every Rust consumer. The harness writes it and the template cannot, so the stub of the
+// consumer is always the one the installed `ostrel-codegen` writes from the contract of the run.
 use std::error::Error;
 use std::path::PathBuf;
 

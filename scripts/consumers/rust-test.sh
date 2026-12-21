@@ -84,11 +84,27 @@ mutate() {
 }
 refuses a-build-script-of-the-template "the template carries a build script"
 
+# A caller whose stub was generated for another run names that run, whatever its text says.
+mutate() { sed -i.bak 's|words::Run::default().as_str_name()|"RUN_UNSET"|' "$1/main.rs"; rm "$1/main.rs.bak"; }
+refuses a-stub-of-another-run "run=RUN_UNSET"
+
 mutate() { printf '\n[patch.crates-io]\n' >> "$1/Cargo.toml.in"; }
 refuses a-patch-section "the manifest has a [patch] section"
 
 mutate() { sed -i.bak 's|^@DEPENDENCIES@|ostrel-sdk = { path = "/work/crates/ostrel-sdk" }|' "$1/Cargo.toml.in"; rm "$1/Cargo.toml.in.bak"; }
 refuses a-path-dependency "ostrel-sdk: the manifest takes it from a path"
+
+mutate() { printf '\n[replace]\n' >> "$1/Cargo.toml.in"; }
+refuses a-replace-section "the manifest has a [replace] section"
+
+mutate() { sed -i.bak 's|^\[workspace\]|[workspace]\nmembers = ["."]|' "$1/Cargo.toml.in"; rm "$1/Cargo.toml.in.bak"; }
+refuses a-workspace-of-members "the manifest is a workspace of members: ."
+
+mutate() { sed -i.bak 's|^@DEPENDENCIES@|ostrel-sdk = { git = "https://example.invalid/ostrel" }|' "$1/Cargo.toml.in"; rm "$1/Cargo.toml.in.bak"; }
+refuses a-git-dependency "ostrel-sdk: the manifest takes it from a git repository"
+
+mutate() { sed -i.bak 's|^edition = "2021"|edition = "2021"\nbuild = "mine.rs"|' "$1/Cargo.toml.in"; rm "$1/Cargo.toml.in.bak"; }
+refuses a-named-build-script "the manifest names a build script of its own"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "rust-test: every case of a consumer that cannot count was refused"

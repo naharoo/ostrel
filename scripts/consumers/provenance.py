@@ -8,9 +8,14 @@ tree <directory>
     No generated stub lies in the consumer's own tree: a stub is written into the build's output directory by the
     installed codegen, and one that is a file of the tree was written by something else, such as the generator of
     the repository.
-stub <output directory> --package P --version V
-    The build wrote the stub of P into its output directory, the generator marked it, and it requires the runtime of
-    the release.
+compiled <dep-info file of the consumer> --root R --out-dir D --registry-src S --package P --version V
+    What the consumer compiled is its own `src`, the stub its build wrote into D, the packages of the registry S and
+    what its build script watches, and nothing else; the stub of P is among them, the generator marked it and it requires the runtime of the
+    release. This is what ties the checked stub to the one that was compiled.
+run-name
+    Prints the name of a fresh run, which the contract of the run carries as the one value of its `Run` enum.
+contract <source> <target> --run NAME
+    Copies the contract of the consumers into <target>, with the value of its `Run` enum named NAME.
 out-dir <cargo --message-format=json output> --package NAME
     Prints the output directory of the build script of NAME.
 Prints each problem on standard error and exits 1; sends nothing anywhere.
@@ -18,7 +23,10 @@ Prints each problem on standard error and exits 1; sends nothing anywhere.
 
 import argparse
 import json
+import os
 import re
+import secrets
+import shutil
 import sys
 import tomllib
 from pathlib import Path
@@ -28,6 +36,7 @@ from pathlib import Path
 STUB_MARKER = "ostrel_sdk::require_runtime(REQUIRED_RUNTIME)"
 REQUIRED_RUNTIME = 'pub const REQUIRED_RUNTIME: &str = "'
 SKIPPED_DIRECTORIES = {"target", ".git", ".cargo"}
+RUN_PLACEHOLDER = "RUN_UNSET"
 SOURCES = {"path": "a path", "git": "a git repository", "workspace": "a workspace"}
 
 
@@ -50,6 +59,8 @@ def check_manifest(manifest, names):
                 if source in spec:
                     where = f" ({spec[source]})" if source == "path" else ""
                     problems.append(f"{package}: the manifest takes it from {text}{where}, not from the release")
+    if "build" in manifest.get("package", {}):
+        problems.append("the manifest names a build script of its own: the harness writes the build script")
     for section in ("patch", "replace"):
         if section in manifest:
             problems.append(f"the manifest has a [{section}] section")
@@ -94,6 +105,43 @@ def check_built_stub(out_dir, package, version):
     return []
 
 
+def dependencies_of(dep_info):
+    """The files a rustc dep-info lists as what its target was compiled from."""
+    for line in dep_info.splitlines():
+        head, separator, rest = line.partition(": ")
+        if separator and not line.startswith("#"):
+            return [part.replace("\\ ", " ") for part in re.split(r"(?<!\\)\s+", rest.strip()) if part]
+    return []
+
+
+def check_compiled(dep_info, root, out_dir, registry_src, package, version):
+    root = Path(root)
+    # Cargo adds to what rustc read the files the build script asked it to watch: the script itself and the contract.
+    allowed = [root / "src", root / "build.rs", root / "contract", Path(out_dir), Path(registry_src)]
+    problems = []
+    compiled = set()
+    for listed in dependencies_of(dep_info):
+        path = Path(os.path.normpath(root / listed))
+        compiled.add(path)
+        if not any(path.is_relative_to(directory) for directory in allowed):
+            problems.append(
+                f"{listed}: the consumer compiled a file that is neither its own source nor written by its build"
+            )
+    stub = Path(out_dir) / f"{package}.rs"
+    if stub not in compiled:
+        problems.append(f"{stub.name}: the consumer did not compile the stub its build wrote into {out_dir}")
+    return problems + check_built_stub(out_dir, package, version)
+
+
+def contract_for_run(source, target, run):
+    shutil.copytree(source, target)
+    proto = next(Path(target).rglob("*.proto"))
+    text = proto.read_text()
+    if text.count(RUN_PLACEHOLDER) != 1:
+        raise SystemExit(f"consume: the contract names its run {text.count(RUN_PLACEHOLDER)} times, not once")
+    proto.write_text(text.replace(RUN_PLACEHOLDER, run))
+
+
 def out_dir_of(output, package):
     """The output directory of the last build script run for `package`, whichever way cargo names the package."""
     named = re.compile(rf"(^|[/#]){re.escape(package)}([@# ]|$)")
@@ -116,10 +164,18 @@ def main():
     manifest.add_argument("--names", required=True)
     tree = commands.add_parser("tree")
     tree.add_argument("directory")
-    stub = commands.add_parser("stub")
-    stub.add_argument("out_dir")
-    stub.add_argument("--package", required=True)
-    stub.add_argument("--version", required=True)
+    compiled = commands.add_parser("compiled")
+    compiled.add_argument("dep_info")
+    compiled.add_argument("--root", required=True)
+    compiled.add_argument("--out-dir", required=True)
+    compiled.add_argument("--registry-src", required=True)
+    compiled.add_argument("--package", required=True)
+    compiled.add_argument("--version", required=True)
+    commands.add_parser("run-name")
+    contract = commands.add_parser("contract")
+    contract.add_argument("source")
+    contract.add_argument("target")
+    contract.add_argument("--run", required=True)
     out_dir = commands.add_parser("out-dir")
     out_dir.add_argument("output")
     out_dir.add_argument("--package", required=True)
@@ -131,12 +187,25 @@ def main():
             return 1
         print(found)
         return 0
+    if arguments.command == "run-name":
+        print(f"RUN_{secrets.token_hex(8).upper()}")
+        return 0
+    if arguments.command == "contract":
+        contract_for_run(arguments.source, arguments.target, arguments.run)
+        return 0
     if arguments.command == "manifest":
         problems = check_manifest(tomllib.loads(Path(arguments.path).read_text()), set(arguments.names.split(",")))
     elif arguments.command == "tree":
         problems = check_source_tree(arguments.directory)
     else:
-        problems = check_built_stub(arguments.out_dir, arguments.package, arguments.version)
+        problems = check_compiled(
+            Path(arguments.dep_info).read_text(),
+            arguments.root,
+            arguments.out_dir,
+            arguments.registry_src,
+            arguments.package,
+            arguments.version,
+        )
     for problem in problems:
         print(f"consume: {problem}", file=sys.stderr)
     return 1 if problems else 0

@@ -24,7 +24,7 @@ fn hex(octets: impl IntoIterator<Item = u8>) -> String {
 }
 
 /// The flags of the request the caller sends, which only a stub that encodes and a stub that decodes every field
-/// right can turn into [`expected_reply_prefix`].
+/// right can turn into [`expected_reply`].
 pub fn request_arguments() -> Vec<String> {
     let numbers: Vec<String> = NUMBERS.iter().map(ToString::to_string).collect();
     vec![
@@ -37,13 +37,25 @@ pub fn request_arguments() -> Vec<String> {
     ]
 }
 
-/// The line the caller prints for the answer, up to the name of the SDK that answered.
-pub fn expected_reply_prefix() -> String {
+/// Which SDK is under test and which run built it: the answers the caller can only print if its stub was generated
+/// from the contract of this run, and its responder is the SDK that was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Expectation<'a> {
+    /// The name the SDK answers by, such as `ostrel-rust`.
+    pub sdk: &'a str,
+    /// The value of the contract's `Run` enum that the harness wrote for this run.
+    pub run: &'a str,
+}
+
+/// The line the caller prints for the answer.
+pub fn expected_reply(expectation: &Expectation<'_>) -> String {
     format!(
-        "reply reversed={} sum={} blob={} by=",
+        "reply reversed={} sum={} blob={} by={} run={}",
         TEXT.chars().rev().collect::<String>(),
         NUMBERS.iter().sum::<i32>(),
         hex(BLOB.iter().rev().copied()),
+        expectation.sdk,
+        expectation.run,
     )
 }
 
@@ -70,7 +82,7 @@ pub enum Refusal {
     #[error("the caller failed after printing: {printed}")]
     CallerFailed { printed: String },
     #[error(
-        "the reply is not the one the request decides: expected `{expected}` and an SDK name, got `{got}`"
+        "the reply is not the one the request decides: expected `{expected}`, got `{got}`"
     )]
     WrongReply { expected: String, got: String },
     #[error("the responder handled {count} calls, not exactly one: {handled:?}")]
@@ -79,7 +91,7 @@ pub enum Refusal {
 
 /// Whether `observed` is a caller that got the reply its request decides from a responder that handled that
 /// request once.
-pub fn judge(observed: &Observed) -> Result<(), Refusal> {
+pub fn judge(observed: &Observed, expectation: &Expectation<'_>) -> Result<(), Refusal> {
     let reply = observed
         .caller_printed
         .iter()
@@ -92,9 +104,9 @@ pub fn judge(observed: &Observed) -> Result<(), Refusal> {
             printed: observed.caller_printed.join("\n"),
         });
     }
-    let expected = expected_reply_prefix();
+    let expected = expected_reply(expectation);
     let got = reply.cloned().unwrap_or_default();
-    if got.strip_prefix(&expected).is_none_or(str::is_empty) {
+    if got != expected {
         return Err(Refusal::WrongReply { expected, got });
     }
     if observed.responder_handled != [handled_line()] {

@@ -1,8 +1,9 @@
 //! The exchange of a consumer harness: three nodes on Redis, a responder of the consumer on one node, a caller of
 //! the consumer on another, and a verdict on what each said.
 //!
-//! `ostrel-e2e-consumer-exchange <consumer>`, where the consumer is an executable that takes the commands of
-//! `scripts/consumers`. The node is `OSTREL_BIN`, else the image `OSTREL_IMAGE`, else the released image of this
+//! `ostrel-e2e-consumer-exchange <consumer> <sdk> <run>`, where the consumer is an executable that takes the commands
+//! of `scripts/consumers`, `sdk` the name the SDK under test answers by and `run` the value of the contract's `Run`
+//! enum the harness wrote for this run. The node is `OSTREL_BIN`, else the image `OSTREL_IMAGE`, else the released image of this
 //! version.
 
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::process::ExitCode;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::consumer_exchange::{
-    NodeSource, Observed, PACKAGE, handled_line, judge, request_arguments,
+    Expectation, NodeSource, Observed, PACKAGE, handled_line, judge, request_arguments,
 };
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET};
 use ostrel_e2e::polyglot::participants::attempt_of;
@@ -22,10 +23,15 @@ const GROUP: &str = "consumers";
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let Some(consumer) = std::env::args().nth(1).map(PathBuf::from) else {
-        return refused(&"usage: ostrel-e2e-consumer-exchange <consumer>", 2);
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let [consumer, sdk, run] = arguments.as_slice() else {
+        return refused(
+            &"usage: ostrel-e2e-consumer-exchange <consumer> <sdk> <run>",
+            2,
+        );
     };
-    match exchange(&consumer).await {
+    let expectation = Expectation { sdk, run };
+    match exchange(Path::new(consumer), &expectation).await {
         Ok(summary) => {
             report(&summary);
             ExitCode::SUCCESS
@@ -64,7 +70,10 @@ fn credentials(endpoint: &str) -> Vec<String> {
     .to_vec()
 }
 
-async fn exchange(consumer: &Path) -> Result<String, Box<dyn std::error::Error>> {
+async fn exchange(
+    consumer: &Path,
+    expectation: &Expectation<'_>,
+) -> Result<String, Box<dyn std::error::Error>> {
     let work = tempdir()?;
     let source = NodeSource::of(
         std::env::var("OSTREL_BIN").ok().as_deref(),
@@ -138,7 +147,7 @@ async fn exchange(consumer: &Path) -> Result<String, Box<dyn std::error::Error>>
             .filter(|line| line.starts_with("handled "))
             .collect(),
     };
-    judge(&observed)?;
+    judge(&observed, expectation)?;
     let records = cluster.redis.call_record_keys().await?;
     if records.is_empty() {
         return Err("Redis holds no record of the call: it did not go through the Backend".into());

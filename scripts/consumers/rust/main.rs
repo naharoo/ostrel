@@ -137,7 +137,7 @@ async fn call(read: BTreeMap<String, String>) -> Result<(), Box<dyn Error>> {
         .await
         .map_err(|failure| format!("{failure:?}"))?;
     println!(
-        "reply reversed={} sum={} blob={} by={}",
+        "reply reversed={} sum={} blob={} by={} run={}",
         answered.reversed,
         answered.sum,
         answered
@@ -145,7 +145,8 @@ async fn call(read: BTreeMap<String, String>) -> Result<(), Box<dyn Error>> {
             .iter()
             .map(|octet| format!("{octet:02x}"))
             .collect::<String>(),
-        answered.answered_by
+        answered.answered_by,
+        words::Run::default().as_str_name()
     );
     Ok(())
 }

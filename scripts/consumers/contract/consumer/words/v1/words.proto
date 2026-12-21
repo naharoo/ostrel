@@ -19,6 +19,12 @@ message ReverseReply {
   string answered_by = 4;
 }
 
+// Names the run that built the consumer. The harness writes one value per run in place of the one below, so a stub that
+// was generated for another run, or for none, cannot name this one, and the caller prints the name from the stub.
+enum Run {
+  RUN_UNSET = 0;
+}
+
 service Words {
   rpc Reverse(ReverseRequest) returns (ReverseReply);
 }

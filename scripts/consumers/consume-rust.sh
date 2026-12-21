@@ -41,13 +41,18 @@ fi
 . "$here/local-registry.sh"
 local_registry_index || exit 1
 
+# The build script is the harness's: a template that wrote its own could write its own stub.
+if [ -e "$template/build.rs" ]; then
+    echo "consume-rust: the template carries a build script, which only the harness writes" >&2
+    exit 1
+fi
 consumer=$work/consumer
 mkdir -p "$consumer/src"
-cp "$template/build.rs" "$consumer/build.rs"
-for source in "$template"/*.rs; do
-    [ "$(basename "$source")" = build.rs ] || cp "$source" "$consumer/src/"
-done
-cp -R "$consumers/contract" "$consumer/contract"
+cp "$consumers/rust-build.rs" "$consumer/build.rs"
+cp "$template"/*.rs "$consumer/src/"
+# The contract of this run names the run, so that only a stub generated from it can print the name.
+run=$(python3 -I "$consumers/provenance.py" run-name)
+python3 -I "$consumers/provenance.py" contract "$consumers/contract" "$consumer/contract" --run "$run"
 pin() { printf '%s = { version = "=%s", registry = "ostrel-local"%s }\n' "$1" "$version" "${2:-}"; }
 {
     while IFS= read -r line; do
@@ -72,11 +77,12 @@ if ! cargo build --quiet --message-format=json-render-diagnostics > "$work/build
 fi
 local_registry_read_back || exit 1
 out_dir=$(python3 -I "$consumers/provenance.py" out-dir "$work/build.json" --package consumer) || exit 1
-python3 -I "$consumers/provenance.py" stub "$out_dir" --package "$package" --version "$version" || exit 1
+python3 -I "$consumers/provenance.py" compiled "$consumer/target/debug/consumer.d" --root "$consumer" \
+    --out-dir "$out_dir" --registry-src "$CARGO_HOME/registry/src" --package "$package" --version "$version" || exit 1
 printf '%s\n' "$out_dir" > "$work/out-dir"
 for name in $(echo "$names" | tr ',' ' '); do
     echo "consume-rust: $name@=$version resolves from the local index and compiles"
 done
-echo "consume-rust: the stubs of $package were written by the installed codegen into $out_dir"
+echo "consume-rust: the stubs of $package were written by the installed codegen into $out_dir, and are what was compiled"
 
-"$exchange" "$consumer/target/debug/consumer"
+"$exchange" "$consumer/target/debug/consumer" ostrel-rust "$run"

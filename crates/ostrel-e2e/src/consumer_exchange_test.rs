@@ -1,5 +1,10 @@
 use super::*;
 
+const EXPECTED: Expectation<'static> = Expectation {
+    sdk: "ostrel-rust",
+    run: "RUN_7A1F",
+};
+
 fn lines(of: &[&str]) -> Vec<String> {
     of.iter().map(|line| (*line).to_owned()).collect()
 }
@@ -7,7 +12,7 @@ fn lines(of: &[&str]) -> Vec<String> {
 fn answered() -> Observed {
     Observed {
         caller_printed: lines(&[
-            "reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust",
+            "reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F",
         ]),
         caller_succeeded: true,
         responder_handled: lines(&["handled Grüße ✓ 你好"]),
@@ -33,7 +38,7 @@ fn the_request_is_the_one_whose_answer_the_responder_cannot_guess_without_decodi
 #[test]
 fn a_caller_that_printed_the_reply_the_request_decides_and_a_responder_that_handled_it_once_is_judged_answered()
  {
-    assert_eq!(judge(&answered()), Ok(()));
+    assert_eq!(judge(&answered(), &EXPECTED), Ok(()));
 }
 
 #[test]
@@ -43,7 +48,7 @@ fn a_consumer_that_imports_its_packages_and_calls_nothing_is_refused_naming_the_
         caller_succeeded: true,
         responder_handled: lines(&[]),
     };
-    let refusal = judge(&silent).expect_err("nothing was called");
+    let refusal = judge(&silent, &EXPECTED).expect_err("nothing was called");
     assert_eq!(
         refusal.to_string(),
         "the consumer made no call: its caller printed no `reply` line and its responder handled nothing"
@@ -53,22 +58,48 @@ fn a_consumer_that_imports_its_packages_and_calls_nothing_is_refused_naming_the_
 #[test]
 fn a_reply_the_request_does_not_decide_is_refused_with_both_texts() {
     let mut wrong = answered();
-    wrong.caller_printed = lines(&["reply reversed=Grüße sum=42 blob=7f8010ff00 by=ostrel-rust"]);
-    let refusal = judge(&wrong).expect_err("the text was not reversed");
+    wrong.caller_printed = lines(&["reply reversed=Grüße sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F"]);
+    let refusal = judge(&wrong, &EXPECTED).expect_err("the text was not reversed");
     assert_eq!(
         refusal.to_string(),
-        "the reply is not the one the request decides: expected `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=` and an SDK name, got `reply reversed=Grüße sum=42 blob=7f8010ff00 by=ostrel-rust`"
+        "the reply is not the one the request decides: expected `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F`, got `reply reversed=Grüße sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F`"
     );
 }
 
 #[test]
 fn a_reply_that_names_no_sdk_is_refused() {
     let mut wrong = answered();
-    wrong.caller_printed = lines(&["reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by="]);
-    let refusal = judge(&wrong).expect_err("no SDK answered");
+    wrong.caller_printed = lines(&["reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by= run=RUN_7A1F"]);
+    let refusal = judge(&wrong, &EXPECTED).expect_err("no SDK answered");
     assert_eq!(
         refusal.to_string(),
-        "the reply is not the one the request decides: expected `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=` and an SDK name, got `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=`"
+        "the reply is not the one the request decides: expected `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F`, got `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by= run=RUN_7A1F`"
+    );
+}
+
+#[test]
+fn a_reply_of_another_sdk_than_the_one_under_test_is_refused() {
+    let mut other = answered();
+    other.caller_printed = lines(&[
+        "reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-python run=RUN_7A1F",
+    ]);
+    let refusal = judge(&other, &EXPECTED).expect_err("another SDK answered");
+    assert_eq!(
+        refusal.to_string(),
+        "the reply is not the one the request decides: expected `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F`, got `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-python run=RUN_7A1F`"
+    );
+}
+
+#[test]
+fn a_reply_whose_stub_names_another_run_than_this_one_is_refused() {
+    let mut other = answered();
+    other.caller_printed = lines(&[
+        "reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_UNSET",
+    ]);
+    let refusal = judge(&other, &EXPECTED).expect_err("the stub was generated for another run");
+    assert_eq!(
+        refusal.to_string(),
+        "the reply is not the one the request decides: expected `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F`, got `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_UNSET`"
     );
 }
 
@@ -76,10 +107,10 @@ fn a_reply_that_names_no_sdk_is_refused() {
 fn a_caller_that_failed_is_refused_with_what_it_printed() {
     let mut failed = answered();
     failed.caller_succeeded = false;
-    let refusal = judge(&failed).expect_err("the caller exited with a failure");
+    let refusal = judge(&failed, &EXPECTED).expect_err("the caller exited with a failure");
     assert_eq!(
         refusal.to_string(),
-        "the caller failed after printing: reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust"
+        "the caller failed after printing: reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F"
     );
 }
 
@@ -87,7 +118,7 @@ fn a_caller_that_failed_is_refused_with_what_it_printed() {
 fn a_reply_the_responder_never_handled_is_refused_as_not_having_come_from_it() {
     let mut elsewhere = answered();
     elsewhere.responder_handled = lines(&[]);
-    let refusal = judge(&elsewhere).expect_err("the responder handled nothing");
+    let refusal = judge(&elsewhere, &EXPECTED).expect_err("the responder handled nothing");
     assert_eq!(
         refusal.to_string(),
         "the responder handled 0 calls, not exactly one: []"
@@ -98,7 +129,7 @@ fn a_reply_the_responder_never_handled_is_refused_as_not_having_come_from_it() {
 fn a_call_the_responder_handled_twice_is_refused() {
     let mut twice = answered();
     twice.responder_handled = lines(&["handled Grüße ✓ 你好", "handled Grüße ✓ 你好"]);
-    let refusal = judge(&twice).expect_err("the responder handled it twice");
+    let refusal = judge(&twice, &EXPECTED).expect_err("the responder handled it twice");
     assert_eq!(
         refusal.to_string(),
         "the responder handled 2 calls, not exactly one: [\"handled Grüße ✓ 你好\", \"handled Grüße ✓ 你好\"]"
@@ -109,7 +140,7 @@ fn a_call_the_responder_handled_twice_is_refused() {
 fn a_responder_that_handled_another_text_is_refused() {
     let mut other = answered();
     other.responder_handled = lines(&["handled something else"]);
-    let refusal = judge(&other).expect_err("the responder handled another text");
+    let refusal = judge(&other, &EXPECTED).expect_err("the responder handled another text");
     assert_eq!(
         refusal.to_string(),
         "the responder handled 1 calls, not exactly one: [\"handled something else\"]"
