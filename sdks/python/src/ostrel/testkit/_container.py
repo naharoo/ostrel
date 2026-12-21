@@ -11,6 +11,13 @@ from docker.errors import DockerException
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy, WaitStrategy
 
+from ostrel.testkit._reach import (
+    PollClock,
+    PortNotAnsweringError,
+    RealClock,
+    http_answer,
+    until_answering,
+)
 from ostrel.testkit._source import SourceKind
 from ostrel.testkit._starting import ContainerStartError, Endpoints
 
@@ -24,7 +31,7 @@ DATA_PORT = 7700
 CONTROL_PORT = 7790
 READY = "this node is ready"
 
-_FAILURES = (DockerException, OSError, RuntimeError)
+_FAILURES = (DockerException, OSError, RuntimeError, PortNotAnsweringError)
 
 
 class Container(Protocol):
@@ -86,10 +93,14 @@ class ContainerStarter:
         container: Callable[[str], Container] = DockerContainer,
         strategy: Callable[[str, float], WaitStrategy] = log_strategy,
         ready_within: float = 60.0,
+        probe: Callable[[str, int], str | None] = http_answer,
+        clock: PollClock | None = None,
     ) -> None:
         self._container = container
         self._strategy = strategy
         self._ready_within = ready_within
+        self._probe = probe
+        self._clock = clock or RealClock()
 
     def start(self, source: NodeSource) -> RunningNode:
         if source.kind is SourceKind.BINARY:
@@ -115,6 +126,13 @@ class ContainerStarter:
                 container.get_container_host_ip(),
                 container.get_exposed_port(DATA_PORT),
                 container.get_exposed_port(CONTROL_PORT),
+            )
+            until_answering(
+                endpoints.host,
+                (endpoints.data_port, endpoints.control_port),
+                probe=self._probe,
+                clock=self._clock,
+                within=self._ready_within,
             )
         except _FAILURES as error:
             output = _output(container)

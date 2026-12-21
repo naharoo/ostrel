@@ -80,7 +80,6 @@ def _why(cancelled: Cancelled) -> Shape:
     return why
 
 
-
 def _serve_refusal(error: ServeError) -> DriverError:
     refused = refusal("serve", error)
     if error.reason is not None:

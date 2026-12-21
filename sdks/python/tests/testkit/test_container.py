@@ -21,6 +21,7 @@ from ostrel.testkit import (
     docker_reachable,
     log_strategy,
 )
+from support.poll_clock import ManualClock
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -111,7 +112,10 @@ class Strategies:
 
 def starter(containers: FakeContainers, strategies: Strategies | None = None) -> ContainerStarter:
     return ContainerStarter(
-        container=containers, strategy=strategies or Strategies(), ready_within=7.0
+        container=containers,
+        strategy=strategies or Strategies(),
+        ready_within=7.0,
+        probe=lambda _host, _port: None,
     )
 
 
@@ -316,9 +320,33 @@ def test_a_node_is_not_taken_as_reached_until_each_published_port_answers(
         )
     )
 
-    running = starter(containers).start(IMAGE)
+    running = ContainerStarter(container=containers, strategy=Strategies(), ready_within=7.0).start(
+        IMAGE
+    )
 
     assert running.endpoints == Endpoints(
         "127.0.0.1", data.server_address[1], control.server_address[1]
     )
     assert (data.accepted, control.accepted) == (4, 4)
+
+
+def test_a_port_that_never_answers_fails_naming_it_and_the_container_is_removed() -> None:
+    containers = FakeContainers()
+
+    def probe(_host: str, port: int) -> str | None:
+        return "refused" if port == 55001 else None
+
+    with pytest.raises(ContainerStartError) as raised:
+        ContainerStarter(
+            container=containers,
+            strategy=Strategies(),
+            ready_within=7.0,
+            probe=probe,
+            clock=ManualClock(),
+        ).start(IMAGE)
+
+    assert raised.value.reason == (
+        "PortNotAnsweringError: the published port 172.17.0.1:55001 gave no reply within 7.0 s; "
+        "the last attempt found: refused; its output:\nout\nerr"
+    )
+    assert containers.made[0].stopped == 1
