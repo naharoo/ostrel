@@ -5,7 +5,7 @@
 
 ## Context
 
-[0507](0507-a-holder-shows-its-gauge-series-for-ten-seconds-after-its-ask-and-the-sampler-never-waits-for-a-backend-call-that-does-not-answer.md) fixed the Backend call that never answers and could not reproduce the stall of a node's sampler it had seen after the harness held and released a node's Redis relay; it named as not ruled out a call that outlasts the command timeout after a reconnect while the scenario bounds its wait at the same duration. The completeness scenario produced its Backend error by holding the relay until `redis_command_timeout`, which it set to `GRACE`, the bound its own waits fail at, and its sampler wait ended in `.ok()?`, hiding which inner wait failed.
+[0507](0507-the-samplers-deadline-is-a-wait-of-its-own-that-runs-through-every-wait-and-a-turn-the-backend-does-not-answer-by-the-deadline-of-its-ask-is-dropped.md) fixed the Backend call that never answers and could not reproduce the stall of a node's sampler it had seen after the harness held and released a node's Redis relay; it named as not ruled out a call that outlasts the command timeout after a reconnect while the scenario bounds its wait at the same duration. The completeness scenario produced its Backend error by holding the relay until `redis_command_timeout`, which it set to `GRACE`, the bound its own waits fail at, and its sampler wait ended in `.ok()?`, hiding which inner wait failed.
 
 ## Decision
 

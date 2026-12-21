@@ -5,7 +5,7 @@
 
 ## Context
 
-`ostrel-control` may not depend on `ostrel-backend`, as [ADR 0071](0071-the-control-port-reaches-the-registry-without-seeing-the-backend.md) sets for the contract pipeline.
+`ostrel-control` may not depend on `ostrel-backend`, as [ADR 0071](0071-minimal-control-port-contract-check-and-push.md) sets for the contract pipeline.
 
 ## Decision
 

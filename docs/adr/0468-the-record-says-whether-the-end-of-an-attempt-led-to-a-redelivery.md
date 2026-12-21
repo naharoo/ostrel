@@ -5,7 +5,7 @@
 
 ## Context
 
-[0445](0445-the-retryscheduled-and-redelivered-events-wait-for-a-dated-record-of-them.md) left the `redelivered` span event out because the record counts redeliveries but names no attempt that led to one.
+[0445](0445-the-retry-scheduled-and-redelivered-events-wait-for-a-dated-record-of-them.md) left the `redelivered` span event out because the record counts redeliveries but names no attempt that led to one.
 A redelivery is a new attempt with its own span; the time of the event is the end of the attempt whose lease loss
 or result caused it, which the record holds.
 
