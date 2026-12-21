@@ -339,7 +339,9 @@ fn serve_failure(error: &ostrel_sdk::ServeError) -> Value {
     if let ostrel_sdk::ServeError::RegistrationRefused { reason, .. }
     | ostrel_sdk::ServeError::OneRegistrationRefused { reason, .. } = error
     {
-        body["reject_reason"] = json!(named(reason));
+        if let Some(fields) = body.as_object_mut() {
+            fields.insert("reject_reason".to_owned(), json!(named(reason)));
+        }
     }
     body
 }
