@@ -276,6 +276,17 @@ class ResolutionTest(Directory):
         self.report()
         self.assertEqual(self.problems(), [])
 
+    def test_the_classes_of_the_jdk_have_nothing_to_say(self):
+        self.report(locations=[str(self.jar), "jrt:/java.xml.crypto", "jrt:/jdk.localedata"])
+        self.assertEqual(self.problems(), [])
+
+    def test_a_url_that_is_not_the_jdk_is_named(self):
+        self.report(locations=[str(self.jar), "http://example.invalid/x.jar"])
+        self.assertIn(
+            "call: classes were loaded from http://example.invalid/x.jar, which is not what the build resolved",
+            self.problems(),
+        )
+
     def test_a_staged_repository_named_through_a_link_has_nothing_to_say(self):
         link = self.root / "link"
         link.symlink_to(self.staged)

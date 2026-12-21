@@ -48,7 +48,7 @@ public final class Probe {
     TreeSet<String> locations = new TreeSet<>();
     for (Class<?> loaded : instrumentation.getAllLoadedClasses()) {
       CodeSource source = loaded.getProtectionDomain() == null ? null : loaded.getProtectionDomain().getCodeSource();
-      if (source == null || source.getLocation() == null) {
+      if (source == null || source.getLocation() == null || loaded.getName().startsWith("probe.")) {
         continue;
       }
       String location = real(source.getLocation());
@@ -61,6 +61,7 @@ public final class Probe {
     json.append("\"command\":").append(quote(command())).append(',');
     json.append("\"class_path\":").append(quote(System.getProperty("java.class.path", ""))).append(',');
     json.append("\"module_path\":").append(quote(System.getProperty("jdk.module.path", ""))).append(',');
+    json.append("\"jnu_encoding\":").append(quote(System.getProperty("sun.jnu.encoding", ""))).append(',');
     json.append("\"environment\":{");
     for (int at = 0; at < ENVIRONMENT.length; at++) {
       String value = System.getenv(ENVIRONMENT[at]);

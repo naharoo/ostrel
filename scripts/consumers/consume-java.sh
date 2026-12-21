@@ -31,6 +31,16 @@ gradlew=${OSTREL_GRADLEW:-$root/sdks/java/gradlew}
 # shellcheck source=environment.sh
 . "$consumers/environment.sh"
 
+# The JVM and Gradle read these from the machine and the consumer cannot tell: a machine that names one is refused, so
+# that nobody believes it was ignored.
+for name in CLASSPATH JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS GRADLE_OPTS; do
+    value=$(printenv "$name" || true)
+    if [ -n "$value" ]; then
+        echo "consume-java: $name is set ($value): the consumer is built and run without it; unset it" >&2
+        exit 1
+    fi
+done
+
 exchange=${OSTREL_CONSUMER_EXCHANGE:-}
 if [ -z "$exchange" ]; then
     (cd "$root" && cargo build --locked --quiet -p ostrel-e2e --bin ostrel-e2e-consumer-exchange)
@@ -54,6 +64,16 @@ cp -R "$template"/. "$consumer/"
 run=${OSTREL_CONSUMER_RUN:-$(python3 -I "$consumers/provenance.py" run-name)}
 python3 -I "$consumers/provenance.py" contract "$consumers/contract" "$consumer/contract" --run "$run"
 
+# The staged repository is the release's: its checksums say so, and what the JVM loads is compared with them.
+if ! python3 -I "$here/artefacts.py" maven "$staged" --version "$version" --names ostrel-sdk,ostrel-testkit; then
+    echo "consume-java: the consumer does not build from the staged repository of the release" >&2
+    exit 1
+fi
+
+python3 -I "$consumers/provenance.py" java-ancestors "$consumer" || exit 1
+python3 -I "$consumers/provenance.py" java-sources "$consumer" || exit 1
+python3 -I "$consumers/provenance.py" tree "$consumer" || exit 1
+
 # The stub generator is the binary of the released image, linked under the name protoc looks for.
 binary=$("$exchange" generator "$work/generator") || exit 1
 mkdir -p "$work/plugins"
@@ -63,6 +83,7 @@ ln -s "$binary" "$work/plugins/protoc-gen-ostrel"
 # daemon outlives the build or serves another.
 gradle_home=${OSTREL_CONSUMER_GRADLE_HOME:-$work/gradle-home}
 mkdir -p "$gradle_home"
+python3 -I "$consumers/provenance.py" java-gradle-home "$gradle_home" || exit 1
 if ! (cd "$consumer" && scrubbed env "GRADLE_USER_HOME=$gradle_home" "$gradlew" --project-dir "$consumer" --no-daemon \
     --console=plain --warning-mode=fail "-Postrel.version=$version" "-Postrel.staged=$staged" \
     "-Postrel.generator=$work/plugins/protoc-gen-ostrel" consumerClasspath > "$work/gradle.log" 2>&1); then
@@ -70,6 +91,8 @@ if ! (cd "$consumer" && scrubbed env "GRADLE_USER_HOME=$gradle_home" "$gradlew" 
     echo "consume-java: the consumer does not build from the staged repository of the release" >&2
     exit 1
 fi
+
+python3 -I "$consumers/provenance.py" java-stub "$consumer/build/generated/stubs" --version "$version" || exit 1
 
 # The program the harness runs: the JVM, without the settings of the machine, with the agent that writes down what it
 # loaded, whichever command it runs. Arguments are decoded by the locale, so the locale is a UTF-8 one.
@@ -94,10 +117,19 @@ exec env -u CLASSPATH -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS -u JDK_JAVA_OPTIONS 
 LAUNCHER
 chmod +x "$work/run"
 
-"$work/run" describe "$work/probe.descriptor" || {
+# `describe` runs here and loads what every command loads, so that the consumer that loads the SDK from the wrong
+# place is refused before any node is started; the commands the exchange runs are judged after it.
+if ! scrubbed "$work/run" describe "$work/probe.descriptor"; then
     echo "consume-java: the consumer does not run" >&2
     exit 1
+fi
+judge() {
+    python3 -I "$consumers/provenance.py" java-resolution "$work/probe" --consumer "$consumer" --staged "$staged" \
+        --version "$version" --gradle-home "$gradle_home" --commands "$1" --require ostrel-sdk
 }
+judge describe || exit 1
+echo "consume-java: ostrel@$version is resolved from the staged repository and the stubs of $package were written by the generator of the image"
 
 "$exchange" "$work/run" ostrel-java "$run" || exit 1
-echo "consume-java: the consumer made its call"
+judge describe,respond,call || exit 1
+echo "consume-java: every command the consumer ran loaded only what it was built from"

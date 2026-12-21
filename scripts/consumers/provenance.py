@@ -670,6 +670,8 @@ def check_java_resolution(reports, consumer, staged, version, gradle_home, comma
     built = (consumer / "build" / "classes", consumer / "build" / "resources")
 
     def resolved(path):
+        if str(path).startswith("jrt:/"):
+            return True
         path = Path(os.path.realpath(path))
         if path in jars.values() or any(path.is_relative_to(directory) for directory in built):
             return True
