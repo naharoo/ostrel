@@ -132,7 +132,7 @@ All through `just` (the same recipes run in CI):
 | `just e2e` | End-to-end and acceptance tests (needs Docker); arguments go to nextest, so `just e2e --partition count:1/3` runs the first third. CI runs the three thirds as the jobs `e2e (1)` to `e2e (3)`, each at two test threads ([ADR 0189](adr/0189-the-end-to-end-job-runs-in-three-shards-of-nextests-count-partition.md)), and the demos in the first |
 | `just coverage` | Coverage report (informational) |
 | `just bench` | Benchmarks |
-| `just ready` | The full done-gate of the Rust workspace: format, lints, architecture check, tests, docs, dependency policy |
+| `just ready` | The full done-gate of the Rust workspace: format, lints, architecture check, link check, tests, docs, dependency policy |
 | `just ready-java` | The gate of the Java SDK in `sdks/java` (JDK 21): spotless, `javac -Werror` with Error Prone, JUnit 5, JaCoCo, javadoc and the licences of what ships |
 | `just ready-ts` | The gate of the TypeScript SDK in `sdks/ts` (Node 22.13 or later): prettier, eslint, `tsc --strict`, vitest with coverage and the licences of what ships |
 | `just ready-python` | The gate of the Python SDK in `sdks/python` (Python 3.11): ruff, `mypy --strict`, pytest with coverage and the licences of what ships and of the `testkit` extra. It builds the matrix fixtures first, because the modules they import are generated and their types cannot be read without them |
