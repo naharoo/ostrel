@@ -1,5 +1,5 @@
 name: a_registration_refused_with_the_unspecified_reason_still_ends_the_responder
-summary: "a RegisterFailed whose reason names none ends the responder with the refusal as for a named reason"
+summary: "a RegisterFailed whose reason names none ends the responder with the refusal, reported with the reason UNSPECIFIED and no other"
 covers: [register_failed, unspecified]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -17,4 +17,4 @@ steps:
   - expect: {from: ss, frame: {register: {reg_ref: $ref}}}
   - send: {to: ss, frame: {register_failed: {reg_ref: $ref, reason: REJECT_REASON_UNSPECIFIED, violations: [the contract differs]}}}
   - expect: {from: ss, end: reset}
-  - command: {cmd: ready, with: {serve: sv}, error: {kind: serve}}
+  - command: {cmd: ready, with: {serve: sv}, error: {kind: serve, reject_reason: UNSPECIFIED}}
