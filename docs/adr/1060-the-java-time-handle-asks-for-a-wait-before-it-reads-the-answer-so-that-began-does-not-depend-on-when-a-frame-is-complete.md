@@ -20,6 +20,12 @@ The existing test of an answer already present had asserted only that no timer w
 ## Consequences
 
 - `began` names the same timers on all four ports whether or not a frame was complete when the read began.
-- One timer object is created and cancelled per already-answerable read; the answer still wins.
+- One timer object is created and cancelled per already-answerable read; the answer still wins. The
+  cancellation has to remove the task as well as mark it: a `ScheduledThreadPoolExecutor` keeps a
+  cancelled task queued until its delay elapses unless `setRemoveOnCancelPolicy(true)` is set, and
+  the reads this decision arms a timer for are the frequent ones — `CallStream.pull` asks once per
+  frame, with a bound of three keepalive intervals — so without the policy a stream under load
+  holds one dead task per buffered frame for the whole of that bound. The factory that builds the
+  timer executor sets it.
 - The row of `docs/DEFERRED.md` for the Java time handle is deleted.
 - No conformance scenario was added: the unit red guards the rule where it lives, over the manual clock's own `started` count, and the existing scenarios stay green.
