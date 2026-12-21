@@ -26,7 +26,7 @@ import {
   containerRunArguments,
   portOfDockerAnswer,
 } from './launch.js';
-import { OutputLines, untilSaid } from './output.js';
+import { OutputLines, realDeadline, untilSaid, type Deadline } from './output.js';
 import { httpAnswer, realClock, untilAnswering } from './reach.js';
 import { resolveNodeSource, type NodeSource } from './node-source.js';
 
@@ -50,6 +50,8 @@ export interface NodeOptions {
   readonly environment?: Readonly<Record<string, string | undefined>>;
   /** How long the node has to say it is ready, in milliseconds. */
   readonly readyWithinMs?: number;
+  /** What the bound of `readyWithinMs` runs on; the real clock unless a test of the kit moves it. */
+  readonly deadline?: Deadline;
   /** The `docker` that runs an image; the one on the path unless given. */
   readonly docker?: string;
 }
@@ -91,7 +93,7 @@ function endOf(child: ChildProcess, ended: (how: string) => string): Promise<str
   });
 }
 
-async function startBinary(path: string, withinMs: number): Promise<Running> {
+async function startBinary(path: string, withinMs: number, deadline: Deadline): Promise<Running> {
   const directory = mkdtempSync(join(tmpdir(), 'ostrel-testkit-'));
   const config = join(directory, 'dev.yaml');
   writeFileSync(config, binaryConfig());
@@ -112,7 +114,14 @@ async function startBinary(path: string, withinMs: number): Promise<Running> {
     return ended.then(() => undefined);
   };
   try {
-    const { data, control } = await untilSaid([said], readyPorts, READY_WAIT, withinMs, ended);
+    const { data, control } = await untilSaid(
+      [said],
+      readyPorts,
+      READY_WAIT,
+      withinMs,
+      ended,
+      deadline,
+    );
     return {
       endpoint: `http://127.0.0.1:${String(data)}`,
       controlUrl: `http://127.0.0.1:${String(control)}`,
@@ -124,7 +133,12 @@ async function startBinary(path: string, withinMs: number): Promise<Running> {
   }
 }
 
-async function startImage(image: string, docker: string, withinMs: number): Promise<Running> {
+async function startImage(
+  image: string,
+  docker: string,
+  withinMs: number,
+  deadline: Deadline,
+): Promise<Running> {
   const name = `ostrel-testkit-${randomBytes(6).toString('hex')}`;
   await run(docker, containerRunArguments(image, name));
   const logs = spawn(docker, ['logs', '--follow', name], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -148,6 +162,7 @@ async function startImage(image: string, docker: string, withinMs: number): Prom
       READY_WAIT,
       withinMs,
       ended,
+      deadline,
     );
     const published = async (port: number): Promise<number> =>
       portOfDockerAnswer((await run(docker, ['port', name, `${String(port)}/tcp`])).stdout);
@@ -167,10 +182,11 @@ async function startImage(image: string, docker: string, withinMs: number): Prom
 
 async function start(source: NodeSource, options: NodeOptions): Promise<Running> {
   const withinMs = options.readyWithinMs ?? DEFAULT_READY_WITHIN_MS;
+  const deadline = options.deadline ?? realDeadline;
   try {
     return source.kind === 'binary'
-      ? await startBinary(source.path, withinMs)
-      : await startImage(source.reference, options.docker ?? 'docker', withinMs);
+      ? await startBinary(source.path, withinMs, deadline)
+      : await startImage(source.reference, options.docker ?? 'docker', withinMs, deadline);
   } catch (error) {
     throw new NodeStartError(
       `the node could not be started from ${source.describe}: ${(error as Error).message}`,

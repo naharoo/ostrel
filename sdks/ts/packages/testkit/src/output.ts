@@ -43,6 +43,20 @@ export class OutputLines {
   }
 }
 
+/** What a bound on a wait runs on: `after` calls `elapsed` once `ms` have passed, and returns what stops it. */
+export interface Deadline {
+  after(ms: number, elapsed: () => void): () => void;
+}
+
+export const realDeadline: Deadline = {
+  after: (ms, elapsed) => {
+    const timer = setTimeout(elapsed, ms);
+    return () => {
+      clearTimeout(timer);
+    };
+  },
+};
+
 /**
  * Resolves with what `find` makes of the lines of `outputs` the first time it makes something, including of
  * lines said before this was called, or says why it will not: `ended` came first, or the time is up.
@@ -53,11 +67,12 @@ export function untilSaid<T>(
   waitingFor: string,
   withinMs: number,
   ended: Promise<string>,
+  deadline: Deadline,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const stops: (() => void)[] = [];
     const finish = (): void => {
-      clearTimeout(timer);
+      stopTimer();
       for (const stop of stops) {
         stop();
       }
@@ -74,10 +89,10 @@ export function untilSaid<T>(
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     };
-    const timer = setTimeout(() => {
+    const stopTimer = deadline.after(withinMs, () => {
       finish();
       reject(new Error(`it did not say ${waitingFor} within ${String(withinMs)} ms`));
-    }, withinMs);
+    });
     for (const output of outputs) {
       stops.push(output.onChange(check));
     }
