@@ -5,6 +5,7 @@ import {
   CONTAINER_DATA_PORT,
   binaryConfig,
   boundPorts,
+  containerHost,
   saysReady,
   containerRunArguments,
   portOfDockerAnswer,
@@ -134,5 +135,62 @@ describe('the line a node says when it is ready', () => {
     expect(
       saysReady(['this node is ready', '[1]', 'null', '{"msg":"this node is not ready"}']),
     ).toBe(false);
+  });
+});
+
+describe('the host a container of a node is reached on', () => {
+  it('is loopback, and the ports are published on loopback only, where docker is local', () => {
+    expect(containerHost({})).toEqual({ host: '127.0.0.1', publishOn: '127.0.0.1' });
+    expect(containerHost({ DOCKER_HOST: 'unix:///var/run/docker.sock' })).toEqual({
+      host: '127.0.0.1',
+      publishOn: '127.0.0.1',
+    });
+    expect(containerHost({ DOCKER_HOST: 'npipe:////./pipe/docker_engine' })).toEqual({
+      host: '127.0.0.1',
+      publishOn: '127.0.0.1',
+    });
+  });
+
+  it.each([
+    ['tcp://dind.example:2375', 'dind.example'],
+    ['tcp://10.1.2.3:2376', '10.1.2.3'],
+    ['tcp://[::1]:2375', '::1'],
+    ['ssh://builder@build-host', 'build-host'],
+  ])('is the host of DOCKER_HOST %s, published on every interface', (value, host) => {
+    expect(containerHost({ DOCKER_HOST: value })).toEqual({ host, publishOn: '0.0.0.0' });
+  });
+
+  it('is TESTCONTAINERS_HOST_OVERRIDE where it is set, whatever DOCKER_HOST says, as for the other kits', () => {
+    expect(
+      containerHost({
+        TESTCONTAINERS_HOST_OVERRIDE: '172.17.0.1',
+        DOCKER_HOST: 'tcp://dind.example:2375',
+      }),
+    ).toEqual({ host: '172.17.0.1', publishOn: '0.0.0.0' });
+  });
+
+  it('is the default where the variables are empty', () => {
+    expect(containerHost({ TESTCONTAINERS_HOST_OVERRIDE: '', DOCKER_HOST: '' })).toEqual({
+      host: '127.0.0.1',
+      publishOn: '127.0.0.1',
+    });
+  });
+
+  it('is refused where DOCKER_HOST is not an address, and says so', () => {
+    expect(() => containerHost({ DOCKER_HOST: 'not an address' })).toThrow(
+      new Error('DOCKER_HOST is not an address: `not an address`'),
+    );
+    expect(() => containerHost({ DOCKER_HOST: 'tcp://' })).toThrow(
+      new Error('DOCKER_HOST is not an address: `tcp://`'),
+    );
+  });
+
+  it('publishes the ports of the container where it is told to', () => {
+    expect(containerRunArguments('ostrel:0.1.0', 'n', '0.0.0.0').slice(4, 8)).toEqual([
+      '--publish',
+      `0.0.0.0::${String(CONTAINER_DATA_PORT)}`,
+      '--publish',
+      `0.0.0.0::${String(CONTAINER_CONTROL_PORT)}`,
+    ]);
   });
 });

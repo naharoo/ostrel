@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createSocketServer, type AddressInfo } from 'node:net';
 
@@ -317,6 +317,33 @@ describe('a node started from an image', () => {
       ['port', name, '7790/tcp'],
       ['rm', '--force', name],
     ]);
+  });
+
+  it('is reached on the host docker is on, with its ports published there, where the environment names one', async () => {
+    const fake = fakeDirectory();
+    const ports = await published(fake);
+    const node = await OstrelNode.start({
+      environment: { OSTREL_IMAGE: 'ostrel:0.1.0', TESTCONTAINERS_HOST_OVERRIDE: 'localhost' },
+      docker: fake.docker,
+    });
+    cleanups.push(() => node.stop());
+    expect(node.endpoint).toBe(`http://localhost:${String(ports.data)}`);
+    expect(node.controlUrl).toBe(`http://localhost:${String(ports.control)}`);
+    const run = (fake.record('docker-calls') as string[][])[0] ?? [];
+    expect(run).toEqual(containerRunArguments('ostrel:0.1.0', run[3] ?? '', '0.0.0.0'));
+  });
+
+  it('is not started where DOCKER_HOST is not an address, before docker is asked anything', async () => {
+    const fake = fakeDirectory();
+    await expect(
+      OstrelNode.start({
+        environment: { OSTREL_IMAGE: 'ostrel:0.1.0', DOCKER_HOST: 'not an address' },
+        docker: fake.docker,
+      }),
+    ).rejects.toThrow(
+      'the node could not be started from OSTREL_IMAGE=ostrel:0.1.0: DOCKER_HOST is not an address: `not an address`',
+    );
+    expect(existsSync(`${fake.directory}/docker-calls`)).toBe(false);
   });
 
   it('is not taken as reached until each published port answers, though the ports accept a connection from the start', async () => {
