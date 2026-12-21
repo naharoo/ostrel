@@ -178,7 +178,7 @@ async fn cell(language: Language, case: WindowCase) -> Test {
 async fn under_the_release_of(participants: &Participants, case: WindowCase) -> Test {
     let node = node_serving(case).await?;
     let endpoint = endpoint_of(&node)?;
-    let responder = ResponderProcess::start_with(
+    let mut responder = ResponderProcess::start_with(
         &participants.responder_fixture,
         &responder_arguments(&endpoint, CLIENT_ID, SECRET, GROUP),
     )?;
@@ -217,6 +217,12 @@ async fn under_the_release_of(participants: &Participants, case: WindowCase) -> 
             return Err(format!("{case}: the responder was not refused: {serving:?}").into());
         };
         assert_eq!(reason, refusal(), "{case}");
+        let status = responder.exited_within(GRACE).await?;
+        assert_eq!(
+            status.code(),
+            Some(1),
+            "{case}: a responder that is refused ends with status 1, and this one ended with {status}"
+        );
         assert!(
             !attempt.answered,
             "{case}: the caller was answered under a release that refuses its sdk: {:?}",
