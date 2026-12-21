@@ -1,6 +1,6 @@
 package io.github.naharoo.ostrel.testkit;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -9,6 +9,7 @@ import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
@@ -20,17 +21,16 @@ class PortProbeTest {
     Listener(Consumer<Socket> behaviour) throws IOException {
       server = new ServerSocket(0);
       Thread acceptor =
-          new Thread(
-              () -> {
-                while (!server.isClosed()) {
-                  try {
-                    Socket connection = server.accept();
-                    behaviour.accept(connection);
-                  } catch (IOException closed) {
-                    return;
-                  }
-                }
-              });
+          new Thread(() -> {
+            while (!server.isClosed()) {
+              try {
+                Socket connection = server.accept();
+                behaviour.accept(connection);
+              } catch (IOException closed) {
+                return;
+              }
+            }
+          });
       acceptor.setDaemon(true);
       acceptor.start();
     }
@@ -72,21 +72,23 @@ class PortProbeTest {
   @Test
   void aPortWhoseNodeAnswersWithAStatusLineIsReached() throws IOException {
     try (Listener node = new Listener(c -> answer(c, "HTTP/1.1 404 Not Found\r\n\r\n"))) {
-      assertTrue(PortProbe.real().accepts("127.0.0.1", node.port()));
+      assertEquals(Optional.empty(), PortProbe.real().unanswered("127.0.0.1", node.port()));
     }
   }
 
   @Test
   void aPortThatAcceptsAConnectionAndClosesItWithoutAWordIsNotReached() throws IOException {
     try (Listener forwarderOnly = new Listener(c -> answer(c, ""))) {
-      assertFalse(PortProbe.real().accepts("127.0.0.1", forwarderOnly.port()));
+      assertTrue(PortProbe.real().unanswered("127.0.0.1", forwarderOnly.port()).isPresent());
     }
   }
 
   @Test
   void aPortThatAnswersWithSomethingThatIsNotHttpIsNotReached() throws IOException {
     try (Listener other = new Listener(c -> answer(c, "SSH-2.0-OpenSSH\r\n"))) {
-      assertFalse(PortProbe.real().accepts("127.0.0.1", other.port()));
+      assertEquals(
+          Optional.of("answered with something that is not HTTP: SSH-2.0"),
+          PortProbe.real().unanswered("127.0.0.1", other.port()));
     }
   }
 }

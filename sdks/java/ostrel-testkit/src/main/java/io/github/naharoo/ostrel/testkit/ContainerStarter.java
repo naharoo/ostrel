@@ -1,6 +1,7 @@
 package io.github.naharoo.ostrel.testkit;
 
 import java.time.Duration;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -13,37 +14,40 @@ import org.testcontainers.containers.wait.strategy.WaitStrategy;
  */
 final class ContainerStarter implements NodeStarter {
   private static final Duration DEFAULT_READY_WITHIN = Duration.ofSeconds(60);
-  private static final long PROBE_PAUSE_MILLIS = 25;
 
   private final Function<String, DevContainer> containers;
   private final BiFunction<String, Duration, WaitStrategy> strategy;
   private final Duration readyWithin;
   private final PortProbe probe;
+  private final PollClock clock;
 
   ContainerStarter() {
     this(
         GenericDevContainer::new,
         ContainerStarter::logStrategy,
         DEFAULT_READY_WITHIN,
-        PortProbe.real());
+        PortProbe.real(),
+        PollClock.real());
   }
 
   ContainerStarter(
       Function<String, DevContainer> containers,
       BiFunction<String, Duration, WaitStrategy> strategy,
       Duration readyWithin) {
-    this(containers, strategy, readyWithin, (host, port) -> true);
+    this(containers, strategy, readyWithin, (host, port) -> Optional.empty(), PollClock.real());
   }
 
   ContainerStarter(
       Function<String, DevContainer> containers,
       BiFunction<String, Duration, WaitStrategy> strategy,
       Duration readyWithin,
-      PortProbe probe) {
+      PortProbe probe,
+      PollClock clock) {
     this.containers = containers;
     this.strategy = strategy;
     this.readyWithin = readyWithin;
     this.probe = probe;
+    this.clock = clock;
   }
 
   /**
@@ -82,8 +86,7 @@ final class ContainerStarter implements NodeStarter {
             container.getMappedPort(DevNodeProtocol.CONTAINER_DATA_PORT),
             container.getMappedPort(DevNodeProtocol.CONTAINER_CONTROL_PORT));
     try {
-      untilAccepting(endpoints.host(), endpoints.dataPort());
-      untilAccepting(endpoints.host(), endpoints.controlPort());
+      untilAnswering(endpoints);
     } catch (NodeLaunchError failure) {
       String output = container.getLogs();
       container.stop();
@@ -94,26 +97,37 @@ final class ContainerStarter implements NodeStarter {
 
   /**
    * The line a node prints says it is ready; the host reaches it by a published port, which the
-   * Docker host opens a moment after, so a port is waited on until it accepts a connection.
+   * Docker host opens a moment after and whose forwarder accepts a connection before the node
+   * behind it is served, so each port is waited on until a request put to it is answered, within
+   * one bound for both.
    */
-  private void untilAccepting(String host, int port) {
-    long deadline = System.nanoTime() + readyWithin.toNanos();
-    while (!probe.accepts(host, port)) {
-      if (System.nanoTime() >= deadline) {
+  private void untilAnswering(Endpoints endpoints) {
+    long deadline = clock.nanoTime() + readyWithin.toNanos();
+    untilAnswering(endpoints.host(), endpoints.dataPort(), deadline);
+    untilAnswering(endpoints.host(), endpoints.controlPort(), deadline);
+  }
+
+  private void untilAnswering(String host, int port, long deadline) {
+    Optional<String> found = probe.unanswered(host, port);
+    while (found.isPresent()) {
+      if (clock.nanoTime() - deadline >= 0) {
         throw new NodeLaunchError(
             "the published port "
                 + host
                 + ":"
                 + port
-                + " accepted no connection within "
-                + readyWithin);
+                + " gave no reply within "
+                + readyWithin
+                + "; the last attempt found: "
+                + found.get());
       }
       try {
-        Thread.sleep(PROBE_PAUSE_MILLIS);
+        clock.pause();
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
         throw new NodeLaunchError("interrupted while waiting for " + host + ":" + port);
       }
+      found = probe.unanswered(host, port);
     }
   }
 
