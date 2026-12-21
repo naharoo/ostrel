@@ -12,5 +12,5 @@
     "verbatimModuleSyntax": true,
     "types": ["node"]
   },
-  "include": [".gen/**/*.ts", "surface_check.ts"]
+  "include": [".gen/**/*.ts", "surface_check.ts", "../examples/*.ts"]
 }

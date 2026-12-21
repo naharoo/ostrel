@@ -35,6 +35,10 @@ class OrdersCallerExampleTest {
     return CreateOrderRequest.newBuilder().setOrderId(orderId).setSku("sku").setQuantity(1).build();
   }
 
+  private static final String STREAM_ENDED_NOT_FOUND =
+      "the call's stream broke before Ostrel accepted the call, which may have admitted it already: "
+          + "the gateway ended the call's stream NOT_FOUND: unknown call";
+
   @Test
   void startsTheNodeFromTheImageItWasToldTo() {
     try (OstrelNode node = OstrelNode.start()) {
@@ -105,21 +109,24 @@ class OrdersCallerExampleTest {
   }
 
   @Test
-  void answersNotFoundToTheStatusOfACallTheNodeNeverSaw() {
+  void answersUnavailableWithUnknownCallToTheStatusOfACallTheNodeNeverSaw() {
     try (OstrelNode node = OstrelNode.start();
         Ostrel client = node.connect()) {
       CallException failed = assertThrows(CallException.class, () -> client.status(UNKNOWN_CALL));
-      assertTrue(String.valueOf(failed.detail()).contains("unknown call"), failed.getMessage());
+      assertEquals(OutcomeCode.UNAVAILABLE, failed.code());
+      assertEquals(STREAM_ENDED_NOT_FOUND, failed.detail());
+      assertEquals(STREAM_ENDED_NOT_FOUND, failed.detail());
     }
   }
 
   @Test
-  void answersNotFoundToTheCancelOfACallTheNodeNeverSaw() {
+  void answersUnavailableWithUnknownCallToTheCancelOfACallTheNodeNeverSaw() {
     try (OstrelNode node = OstrelNode.start();
         Ostrel client = node.connect()) {
       CallException failed =
           assertThrows(CallException.class, () -> client.cancel(UNKNOWN_CALL, "no longer needed"));
-      assertTrue(String.valueOf(failed.detail()).contains("unknown call"), failed.getMessage());
+      assertEquals(OutcomeCode.UNAVAILABLE, failed.code());
+      assertEquals(STREAM_ENDED_NOT_FOUND, failed.detail());
     }
   }
 
@@ -128,7 +135,8 @@ class OrdersCallerExampleTest {
     try (OstrelNode node = OstrelNode.start();
         Ostrel client = node.connect("billing-worker")) {
       CallException failed = assertThrows(CallException.class, () -> client.status(UNKNOWN_CALL));
-      assertTrue(String.valueOf(failed.detail()).contains("unknown call"), failed.getMessage());
+      assertEquals(OutcomeCode.UNAVAILABLE, failed.code());
+      assertEquals(STREAM_ENDED_NOT_FOUND, failed.detail());
     }
   }
 
@@ -156,6 +164,9 @@ class OrdersCallerExampleTest {
 
   @Test
   void refusesAnImageThatIsSetAndEmptyRatherThanChoosingAnother() {
-    assertThrows(NodeSourceError.class, () -> OstrelNode.start(Map.of("OSTREL_IMAGE", "")));
+    NodeSourceError refused =
+        assertThrows(NodeSourceError.class, () -> OstrelNode.start(Map.of("OSTREL_IMAGE", "")));
+    assertEquals(
+        "`OSTREL_IMAGE` is set and empty; unset it or name what it takes", refused.getMessage());
   }
 }

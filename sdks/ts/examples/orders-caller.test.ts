@@ -136,7 +136,7 @@ describe('the test kit, from the image a node is started from', () => {
 
     await expect(client.callStatus(UNKNOWN_CALL)).rejects.toMatchObject({
       name: 'RpcFailed',
-      message: expect.stringContaining('unknown call') as string,
+      message: 'the gateway answered NOT_FOUND: unknown call',
     });
   });
 
@@ -146,7 +146,7 @@ describe('the test kit, from the image a node is started from', () => {
 
     await expect(client.cancel(UNKNOWN_CALL, 'no longer needed')).rejects.toMatchObject({
       name: 'RpcFailed',
-      message: expect.stringContaining('unknown call') as string,
+      message: 'the gateway answered NOT_FOUND: unknown call',
     });
   });
 
@@ -156,7 +156,7 @@ describe('the test kit, from the image a node is started from', () => {
 
     await expect(client.callStatus(UNKNOWN_CALL)).rejects.toMatchObject({
       name: 'RpcFailed',
-      message: expect.stringContaining('unknown call') as string,
+      message: 'the gateway answered NOT_FOUND: unknown call',
     });
   });
 
@@ -204,6 +204,8 @@ describe('the test kit, from an image that does not exist', () => {
       (thrown: unknown) => thrown,
     );
 
-    expect(error).toBeInstanceOf(NodeSourceError);
+    expect(error).toEqual(
+      new NodeSourceError('`OSTREL_IMAGE` is set and empty; unset it or name what it takes'),
+    );
   });
 });
