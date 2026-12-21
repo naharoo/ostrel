@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { containerRunArguments } from './launch.js';
 import { NodeStartError, OstrelNode, TestkitSeamError } from './node.js';
-import { fakeDirectory, type FakeDirectory } from './testing/fake-node.js';
+import { OutputLines } from './output.js';
+import { ANSWERED, fakeDirectory, type FakeDirectory } from './testing/fake-node.js';
 import { ManualDeadline } from './testing/manual-deadline.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -22,17 +23,47 @@ async function started(fake: FakeDirectory, options: { readyWithinMs?: number } 
   return node;
 }
 
-/** The start a node is given a bound for, with the bound running out once the kit is waiting on the node. */
+/**
+ * Resolves once the kit has taken in a whole line of what it reads that contains `text`. It is watched from
+ * before the start, because the kit reads what a node said from the moment it spawns it.
+ */
+function untilTheKitHasRead(text: string): Promise<void> {
+  const feed: (this: OutputLines, chunk: string) => void = Reflect.get(
+    OutputLines.prototype,
+    'feed',
+  );
+  return new Promise<void>((resolve) => {
+    const spy = vi.spyOn(OutputLines.prototype, 'feed').mockImplementation(function (
+      this: OutputLines,
+      chunk: string,
+    ) {
+      feed.call(this, chunk);
+      if (this.lines.some((line) => line.includes(text))) {
+        resolve();
+      }
+    });
+    cleanups.push(() => {
+      spy.mockRestore();
+    });
+  });
+}
+
+/**
+ * The start a node is given a bound for, with the bound running out once the kit is waiting on the node and,
+ * where `readFirst` is given, has read what that waits for: the bound is the thing that ends the wait of a kit
+ * that is right, and it must not end it before the node did what a wrong kit would have taken as ready.
+ */
 async function startedUntilTheBoundRunsOut(
   options: Parameters<typeof OstrelNode.start>[0],
   deadline: ManualDeadline,
+  readFirst: Promise<void> = Promise.resolve(),
 ): ReturnType<typeof OstrelNode.start> {
   const starting = OstrelNode.start({ ...options, deadline });
   const settled = starting.then(
     () => undefined,
     () => undefined,
   );
-  await deadline.armed();
+  await Promise.race([deadline.armed().then(() => readFirst), settled]);
   deadline.elapse();
   await settled;
   return starting;
@@ -189,9 +220,11 @@ describe('a node started from a local binary', () => {
   it('is not taken as ready where its control port answers and it has not said it is ready', async () => {
     const fake = fakeDirectory();
     fake.set('mode', 'early');
+    const answered = untilTheKitHasRead(ANSWERED);
     const outcome = await startedUntilTheBoundRunsOut(
       { environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 },
       new ManualDeadline(),
+      answered,
     ).then(
       async (node) => {
         await node.stop();
@@ -351,11 +384,16 @@ describe('a node started from an image', () => {
 
   it('is not taken as ready where its control port answers and its log has not said it is ready', async () => {
     const fake = fakeDirectory();
-    await published(fake);
-    fake.set('container-log', '{"msg":"this node bound a port"}\n');
+    const ports = await published(fake);
+    for (const port of [ports.data, ports.control]) {
+      expect((await fetch(`http://127.0.0.1:${String(port)}/api/v1/contracts`)).status).toBe(200);
+    }
+    fake.set('container-log', `{"msg":"this node bound a port"}\n{"msg":"${ANSWERED}"}\n`);
+    const answered = untilTheKitHasRead(ANSWERED);
     const outcome = await startedUntilTheBoundRunsOut(
       { environment: { OSTREL_IMAGE: 'ostrel:0.1.0' }, docker: fake.docker, readyWithinMs: 400 },
       new ManualDeadline(),
+      answered,
     ).then(
       async (node) => {
         await node.stop();

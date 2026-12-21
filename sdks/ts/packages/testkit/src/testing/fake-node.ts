@@ -2,6 +2,9 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+/** The line a fake node under `early` prints once its control port has answered a request; it is not a ready line. */
+export const ANSWERED = 'this fake answered a request on its control port';
+
 /** The program a fake `ostrel` is: it reads the ports of its config and serves what a test kit asks of a dev node. */
 const FAKE_OSTREL = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -61,9 +64,19 @@ if (mode === 'portless') {
   // Under 'chunked' the line is written in two pieces, the second only once the first has been handed over.
   const READY = JSON.stringify({ msg: 'this node is ready' });
   let servers = 0;
+  let controlPort = 0;
   const bound = () => {
     servers += 1;
-    if (servers < 2 || mode === 'early') {
+    if (servers < 2) {
+      return;
+    }
+    if (mode === 'early') {
+      // The fake asks its own control port, and says so only once that port has answered: a line that follows
+      // it in the output is the proof, for whoever has read it, that the port answered before it was read.
+      http.get({ host: '127.0.0.1', port: controlPort, path: '/api/v1/contracts' }, (answer) => {
+        answer.resume();
+        answer.on('end', () => console.log(JSON.stringify({ msg: '${ANSWERED}' })));
+      });
       return;
     }
     if (mode === 'chunked') {
@@ -90,7 +103,8 @@ if (mode === 'portless') {
     }
   }).listen(0, '127.0.0.1', function () {
     say('ops', '127.0.0.1:1');
-    say('control', '127.0.0.1:' + this.address().port);
+    controlPort = this.address().port;
+    say('control', '127.0.0.1:' + controlPort);
     bound();
   });
   http.createServer(async (request, response) => {
