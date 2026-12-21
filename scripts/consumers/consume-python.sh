@@ -7,7 +7,8 @@
 # the image's binary only, and a binary named by OSTREL_BIN is refused for it.
 # Reads PyPI for the third-party dependencies and the node's image where it is not local; sends nothing anywhere.
 # Usage: scripts/consumers/consume-python.sh <directory of the wheel and the sdist> [<consumer directory>]
-# OSTREL_CONSUMER_WORK names a directory to build in and keep; OSTREL_CONSUMER_EXCHANGE a built harness.
+# OSTREL_CONSUMER_WORK names a directory to build in and keep; OSTREL_CONSUMER_EXCHANGE a built harness;
+# OSTREL_CONSUMER_RUN the name of the run (RUN_ and sixteen hex digits), which is drawn when it is not named.
 set -eu
 
 here=$(cd "$(dirname "$0")/../release" && pwd)
@@ -55,7 +56,7 @@ venv=$work/venv
 mkdir -p "$consumer"
 cp -R "$template"/. "$consumer/"
 # The contract of this run names the run, so that only a stub generated from it can print the name.
-run=$(python3 -I "$consumers/provenance.py" run-name)
+run=${OSTREL_CONSUMER_RUN:-$(python3 -I "$consumers/provenance.py" run-name)}
 python3 -I "$consumers/provenance.py" contract "$consumers/contract" "$consumer/contract" --run "$run"
 
 python3 -I "$consumers/provenance.py" requirements "$consumer/requirements.txt" || exit 1
@@ -79,22 +80,29 @@ purelib=$("$venv/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths(
 cp -R "$work/generated/consumer" "$purelib/"
 python3 -I "$consumers/provenance.py" python-stub "$purelib/$stub_path" --version "$version" || exit 1
 
-# What the interpreter of the environment imports when the consumer runs, and where ostrel was installed from, read
-# back and not taken from what the installer was asked to do.
-if ! scrubbed "$venv/bin/python" -I "$consumers/python_probe.py" "$consumer/app.py" "$work/report.json" "$work/probe.descriptor"; then
-    echo "consume-python: the consumer does not import what it was built from" >&2
-    exit 1
-fi
-python3 -I "$consumers/provenance.py" python-resolution "$work/report.json" --version "$version" \
-    --artefacts "$artefacts" --require "ostrel,$package.words_ostrel" || exit 1
-
-# The program the harness runs: the interpreter of the environment, isolated from the machine's settings.
+# The program the harness runs: the interpreter of the environment, isolated from the machine's settings, under the
+# probe that writes down what the interpreter imported and where ostrel was installed from, whichever command it runs.
+mkdir "$work/probe"
 cat > "$work/run" <<LAUNCHER
 #!/bin/sh
-exec "$venv/bin/python" -I "$consumer/app.py" "\$@"
+exec env OSTREL_PROBE_DIR="$work/probe" "$venv/bin/python" -I "$consumers/python_probe.py" "$consumer/app.py" "\$@"
 LAUNCHER
 chmod +x "$work/run"
+judge() {
+    python3 -I "$consumers/provenance.py" python-resolution "$work/probe" --version "$version" --artefacts "$artefacts" \
+        --commands "$1" --require "ostrel,$package.words_ostrel"
+}
+
+# `describe` runs here and imports what every command imports, so that the consumer that imports from the wrong place
+# is refused before any node is started; the commands the exchange runs are judged after it.
+if ! scrubbed "$work/run" describe "$work/probe.descriptor"; then
+    echo "consume-python: the consumer does not run" >&2
+    exit 1
+fi
+judge describe || exit 1
 printf '%s\n' "$purelib/$stub_path" > "$work/stub-path"
 echo "consume-python: ostrel@$version is installed from the wheel and the stubs of $package were written by the generator of the image"
 
-"$exchange" "$work/run" ostrel-python "$run"
+"$exchange" "$work/run" ostrel-python "$run" || exit 1
+judge describe,respond,call || exit 1
+echo "consume-python: every command the consumer ran imported only what it was built from"

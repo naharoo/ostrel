@@ -23,10 +23,11 @@ requirements <file>
     option that moves where packages come from.
 python-stub <file> --version V
     The stub the installed generator wrote carries its mark and requires the runtime of the release.
-python-resolution <report.json> --version V --artefacts D --require a,b
-    What the interpreter of the consumer's environment imported and where ostrel was installed from, read back from
-    the environment (see python_probe.py): the installed distribution is a wheel of the staged artefacts D, nothing
-    editable, every path and every imported module lies under the environment, and each required module was imported.
+python-resolution <directory of the probe's reports> --version V --artefacts D --commands a,b --require x,y
+    What the interpreter of the consumer's environment imported in every command, and where ostrel was installed from,
+    read back from inside the process (see python_probe.py): the installed distribution is a wheel of the staged
+    artefacts D, nothing editable, every path and every imported module lies in the environment or in the interpreter's
+    standard library, symlinks followed, and each required module was imported.
 ts-package <package.json> --consumer C --artefacts D
     What a TypeScript consumer's manifest names is third-party: no ostrel package comes from anywhere but a packed
     tarball of the staged artefacts D, no dependency is a directory, a link, a workspace, a repository or a URL, and
@@ -77,7 +78,8 @@ import shutil
 import sys
 import tomllib
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 # The line every stub carries, whichever way it was placed: the header of the generator is not written where the
 # stub is appended to the messages `prost-build` wrote, which is how a consumer's build script places it.
@@ -202,6 +204,7 @@ def check_python_stub(stub, version):
 EDITABLE_SHIMS = ("__editable__", "_editable_impl_")
 REQUIREMENT_OPTIONS = "an option that changes where packages come from"
 VCS_PREFIXES = ("git+", "hg+", "svn+", "bzr+")
+DIRECT_REFERENCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*@")
 
 
 def check_requirements(text):
@@ -221,16 +224,41 @@ def check_requirements(text):
             problems.append(f"{line}: a version control requirement")
         elif line.startswith(("/", ".", "file:")):
             problems.append(f"{line}: a path requirement")
+        elif DIRECT_REFERENCE.match(line):
+            problems.append(f"{line}: a direct reference, which names where the package comes from")
     return problems
 
 
+def _real(path):
+    return Path(os.path.realpath(path))
+
+
+def _file_url_path(url):
+    """The path a `file://` URL names, as pip writes it: percent-encoded, and without a `..`."""
+    parsed = urlparse(url)
+    return url2pathname(parsed.path) if parsed.scheme == "file" and parsed.netloc in ("", "localhost") else None
+
+
 def check_python_resolution(report, version, artefacts, required):
-    """What a consumer's interpreter imported and where its distribution of ostrel came from, read back."""
+    """What a consumer's interpreter imported and where its distribution of ostrel came from, read back.
+
+    A path of the environment is judged by where it leads, symlinks followed and `..` resolved, on both sides of every
+    comparison. The interpreter's own standard library is trusted as it is installed (a system may link a file of it
+    elsewhere) and judged by its path with `..` collapsed: it is not the consumer's to write, and the tree of the
+    interpreter beside it is not part of it.
+    """
     problems = []
-    roots = (report["prefix"], report["base_prefix"])
+    prefix = _real(report["prefix"])
+    library = [Path(os.path.normpath(path)) for path in report["standard_library"]]
 
     def inside(path):
-        return any(Path(path).is_relative_to(root) for root in roots)
+        if _real(path).is_relative_to(prefix):
+            return True
+        return any(Path(os.path.normpath(path)).is_relative_to(root) for root in library)
+
+    def from_the_artefacts(url):
+        path = _file_url_path(url)
+        return path is not None and path.endswith(".whl") and _real(path).is_relative_to(_real(artefacts))
 
     distribution = report["dist"]
     source = distribution["direct_url"]
@@ -246,7 +274,7 @@ def check_python_resolution(report, version, artefacts, required):
         problems.append(
             f"ostrel was installed from a version control repository ({source['url']}), not from the staged artefacts"
         )
-    elif not (source["url"].startswith(f"file://{artefacts}/") and source["url"].endswith(".whl")):
+    elif not from_the_artefacts(source["url"]):
         problems.append(f"ostrel was installed from {source['url']}, not from the staged artefacts in {artefacts}")
     for entry in report["site_packages"]:
         if entry.startswith(EDITABLE_SHIMS):
@@ -268,6 +296,25 @@ def check_python_resolution(report, version, artefacts, required):
         for name, file in report["modules"].items()
         if not inside(file)
     ]
+    return problems
+
+
+def read_python_reports(directory):
+    return [json.loads(path.read_text()) for path in sorted(Path(directory).glob("*.json"))]
+
+
+def check_python_reports(reports, commands, version, artefacts, required):
+    """What the interpreter of each command of a Python consumer imported, as the probe saw it from inside it."""
+    problems = []
+    for command in commands:
+        ran = [report for report in reports if report["command"] == command]
+        if not ran:
+            problems.append(f"{command}: no report for the command: the probe saw no run of it")
+        for report in ran:
+            problems += [
+                f"{command}: {problem}"
+                for problem in check_python_resolution(report, version, artefacts, required)
+            ]
     return problems
 
 
@@ -319,6 +366,14 @@ def check_ts_package(package, consumer, artefacts):
                     problems.append(f"{name}: {spec}: a tarball that is not in the staged artefacts {artefacts}")
             elif spec.startswith(TS_REPOSITORY_SPECS):
                 problems.append(f"{name}: {spec}: a dependency from a repository or a URL, not from the staged artefacts")
+            elif spec.startswith(("/", ".", "~")):
+                problems.append(
+                    f"{name}: {spec}: a path, which npm links or copies from where it lies and not from the staged artefacts"
+                )
+            elif "/" in spec and not spec.startswith("npm:"):
+                problems.append(
+                    f"{name}: {spec}: a repository shorthand, which npm fetches from a repository and not from the staged artefacts"
+                )
             elif spec.startswith("npm:") and TS_OSTREL_PACKAGES.search(spec):
                 problems.append(f"{name}: {spec}: an alias of an ostrel package, which comes from the staged artefacts")
             elif TS_OSTREL_PACKAGES.match(name):
@@ -769,9 +824,10 @@ def main():
     python_stub.add_argument("path")
     python_stub.add_argument("--version", required=True)
     resolution = commands.add_parser("python-resolution")
-    resolution.add_argument("report")
+    resolution.add_argument("reports")
     resolution.add_argument("--version", required=True)
     resolution.add_argument("--artefacts", required=True)
+    resolution.add_argument("--commands", required=True)
     resolution.add_argument("--require", required=True)
     ts_package = commands.add_parser("ts-package")
     ts_package.add_argument("path")
@@ -848,8 +904,9 @@ def main():
     elif arguments.command == "python-stub":
         problems = check_python_stub(arguments.path, arguments.version)
     elif arguments.command == "python-resolution":
-        problems = check_python_resolution(
-            json.loads(Path(arguments.report).read_text()),
+        problems = check_python_reports(
+            read_python_reports(arguments.reports),
+            arguments.commands.split(","),
             arguments.version,
             arguments.artefacts,
             arguments.require.split(","),
