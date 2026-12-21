@@ -1,0 +1,115 @@
+use super::*;
+
+fn lines(of: &[&str]) -> Vec<String> {
+    of.iter().map(|line| (*line).to_owned()).collect()
+}
+
+fn answered() -> Observed {
+    Observed {
+        caller_printed: lines(&["reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust"]),
+        caller_succeeded: true,
+        responder_handled: lines(&["handled Grüße ✓ 你好"]),
+    }
+}
+
+#[test]
+fn the_request_is_the_one_whose_answer_the_responder_cannot_guess_without_decoding_it() {
+    let request = request_arguments();
+    assert_eq!(
+        request,
+        lines(&[
+            "--text",
+            "Grüße ✓ 你好",
+            "--numbers",
+            "3,-1,40",
+            "--blob-hex",
+            "00ff10807f"
+        ])
+    );
+}
+
+#[test]
+fn a_caller_that_printed_the_reply_the_request_decides_and_a_responder_that_handled_it_once_is_judged_answered() {
+    assert_eq!(judge(&answered()), Ok(()));
+}
+
+#[test]
+fn a_consumer_that_imports_its_packages_and_calls_nothing_is_refused_naming_the_missing_call() {
+    let silent = Observed {
+        caller_printed: lines(&[]),
+        caller_succeeded: true,
+        responder_handled: lines(&[]),
+    };
+    let refusal = judge(&silent).expect_err("nothing was called");
+    assert_eq!(
+        refusal.to_string(),
+        "the consumer made no call: its caller printed no `reply` line and its responder handled nothing"
+    );
+}
+
+#[test]
+fn a_reply_the_request_does_not_decide_is_refused_with_both_texts() {
+    let mut wrong = answered();
+    wrong.caller_printed = lines(&["reply reversed=Grüße sum=42 blob=7f8010ff00 by=ostrel-rust"]);
+    let refusal = judge(&wrong).expect_err("the text was not reversed");
+    assert_eq!(
+        refusal.to_string(),
+        "the reply is not the one the request decides: expected `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=` and an SDK name, got `reply reversed=Grüße sum=42 blob=7f8010ff00 by=ostrel-rust`"
+    );
+}
+
+#[test]
+fn a_reply_that_names_no_sdk_is_refused() {
+    let mut wrong = answered();
+    wrong.caller_printed = lines(&["reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by="]);
+    assert!(judge(&wrong).is_err());
+}
+
+#[test]
+fn a_caller_that_failed_is_refused_with_what_it_printed() {
+    let mut failed = answered();
+    failed.caller_succeeded = false;
+    let refusal = judge(&failed).expect_err("the caller exited with a failure");
+    assert_eq!(
+        refusal.to_string(),
+        "the caller failed after printing: reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust"
+    );
+}
+
+#[test]
+fn a_reply_the_responder_never_handled_is_refused_as_not_having_come_from_it() {
+    let mut elsewhere = answered();
+    elsewhere.responder_handled = lines(&[]);
+    let refusal = judge(&elsewhere).expect_err("the responder handled nothing");
+    assert_eq!(
+        refusal.to_string(),
+        "the responder handled 0 calls, not exactly one: []"
+    );
+}
+
+#[test]
+fn a_call_the_responder_handled_twice_is_refused() {
+    let mut twice = answered();
+    twice.responder_handled = lines(&["handled Grüße ✓ 你好", "handled Grüße ✓ 你好"]);
+    let refusal = judge(&twice).expect_err("the responder handled it twice");
+    assert!(refusal.to_string().starts_with("the responder handled 2 calls, not exactly one"));
+}
+
+#[test]
+fn a_responder_that_handled_another_text_is_refused() {
+    let mut other = answered();
+    other.responder_handled = lines(&["handled something else"]);
+    assert!(judge(&other).is_err());
+}
+
+#[test]
+fn the_node_comes_from_the_binary_first_then_the_image_then_the_released_image_of_the_version() {
+    let source = |bin: Option<&str>, image: Option<&str>| NodeSource::of(bin, image, "0.1.0");
+    assert_eq!(source(Some("/b"), Some("i")), NodeSource::Binary("/b".into()));
+    assert_eq!(source(None, Some("i:1")), NodeSource::Image("i:1".to_owned()));
+    assert_eq!(
+        source(None, None),
+        NodeSource::Image("ghcr.io/naharoo/ostrel:0.1.0".to_owned())
+    );
+    assert_eq!(source(Some(""), Some("")), source(None, None));
+}

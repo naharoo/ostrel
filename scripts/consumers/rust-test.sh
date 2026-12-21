@@ -1,0 +1,65 @@
+#!/usr/bin/env sh
+# Tests that consume-rust.sh cannot pass on code the repository built, and cannot pass without a call. Each case
+# is a consumer that looks like the real one and is wrong in one way; each must fail, naming that way. The
+# consumer that is not wrong is `just consume-rust`, which runs the same script without a mutation.
+# Needs the packed crates, a node (OSTREL_BIN or OSTREL_IMAGE) and Docker, as consume-rust.sh does.
+# Usage: scripts/consumers/rust-test.sh <directory of the .crate files>
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+case ${1:-} in
+    "") echo "usage: rust-test.sh <directory of the .crate files>" >&2; exit 2 ;;
+    /*) crates=$1 ;;
+    *) crates=$PWD/$1 ;;
+esac
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT INT TERM
+failures=0
+
+fail() {
+    echo "FAIL: $1" >&2
+    failures=$((failures + 1))
+}
+
+# The consumer as the release holds it, built once, so that the cases that need a stub the build wrote have one.
+OSTREL_CONSUMER_WORK=$work/clean sh "$here/consume-rust.sh" "$crates" > "$work/clean.log" 2>&1 || {
+    cat "$work/clean.log" >&2
+    fail "the consumer as the release holds it does not pass"
+}
+
+# The consumer made of the template with one mutation, run against the crates: it must fail with $2 in what it said.
+refuses() {
+    name=$1
+    expected=$2
+    consumer=$work/$name
+    cp -R "$here/rust" "$consumer"
+    mutate "$consumer"
+    if sh "$here/consume-rust.sh" "$crates" "$consumer" > "$work/$name.log" 2>&1; then
+        fail "$name: passed"
+    elif ! grep -qF -- "$expected" "$work/$name.log"; then
+        fail "$name: failed without saying: $expected"
+        sed 's/^/    /' "$work/$name.log" >&2
+    else
+        echo "ok: $name refused: $expected"
+    fi
+}
+
+mutate() { sed -i.bak 's|"call" => runtime.block_on(call(flags(arguments)?)),|"call" => Ok(()),|' "$1/main.rs"; rm "$1/main.rs.bak"; }
+refuses silent-consumer "the consumer made no call: its caller printed no \`reply\` line"
+
+mutate() {
+    stub=$(cat "$work/clean/out-dir")/consumer.words.v1.rs
+    cp "$stub" "$1/words.rs"
+    sed -i.bak 's|include!(concat!(env!("OUT_DIR"), "/consumer.words.v1.rs"));|include!("words.rs");|' "$1/main.rs"
+    rm "$1/main.rs.bak"
+}
+refuses stubs-from-the-repository "words.rs: a generated stub lies in the consumer's own tree"
+
+mutate() { printf '\n[patch.crates-io]\n' >> "$1/Cargo.toml"; }
+refuses a-patch-section "the manifest has a [patch] section"
+
+mutate() { sed -i.bak 's|^@DEPENDENCIES@|ostrel-sdk = { path = "/work/crates/ostrel-sdk" }|' "$1/Cargo.toml"; rm "$1/Cargo.toml.bak"; }
+refuses a-path-dependency "ostrel-sdk: the manifest takes it from a path"
+
+[ "$failures" -eq 0 ] || exit 1
+echo "rust-test: every case of a consumer that cannot count was refused"

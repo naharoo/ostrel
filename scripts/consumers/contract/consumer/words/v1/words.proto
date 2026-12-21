@@ -1,0 +1,24 @@
+// The contract every consumer harness serves and calls: one unary op whose request carries a string with
+// characters outside ASCII, a repeated integer and bytes holding every kind of octet, so that a stub that
+// encodes or decodes any of them wrongly changes the answer.
+
+syntax = "proto3";
+
+package consumer.words.v1;
+
+message ReverseRequest {
+  string text = 1;
+  repeated int32 numbers = 2;
+  bytes blob = 3;
+}
+
+message ReverseReply {
+  string reversed = 1;
+  int64 sum = 2;
+  bytes blob_reversed = 3;
+  string answered_by = 4;
+}
+
+service Words {
+  rpc Reverse(ReverseRequest) returns (ReverseReply);
+}

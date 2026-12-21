@@ -10,6 +10,7 @@ pub mod chaos;
 pub mod chaos_backend;
 pub mod cluster;
 pub mod config_options;
+pub mod consumer_exchange;
 pub mod container_name;
 pub mod descriptors;
 pub mod dev_node;
