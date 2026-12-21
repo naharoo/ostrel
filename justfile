@@ -306,6 +306,27 @@ consume-ts-test:
     scripts/release/build-npm.sh "$out/npm"
     scripts/consumers/ts-test.sh "$out/npm"
 
+# A Java consumer made only of the staged Maven repository of a release, calling a responder through three nodes on
+# Redis: the SDK is resolved by Gradle from the staged files into a project of its own, its stubs are written by the
+# generator of the released image from a Gradle task (OSTREL_IMAGE or the released image; a binary named by OSTREL_BIN
+# is refused for the generator), what the JVM loaded in every command is read back, and the exchange is judged by the
+# harness. Needs Docker, protoc, JDK 21, Python 3.11 and gpg; reads Maven Central for the dependencies; sends nothing.
+consume-java:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/package-maven.sh "$out/maven"
+    scripts/consumers/consume-java.sh "$out/maven"
+
+# The harness of `consume-java` shown unable to pass on what the repository built or without a call: each consumer
+# that is wrong in one way must be refused naming it. Needs what `consume-java` needs.
+consume-java-test:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/package-maven.sh "$out/maven"
+    scripts/consumers/java-test.sh "$out/maven"
+
 # The dry run of the image publication (run `just dist` first; needs QEMU for arm64 and a buildx builder of the
 # docker-container driver, which the OCI exporter needs and the default `docker` driver is not; CI makes one with
 # docker/setup-buildx-action, and BUILDX_BUILDER names another by hand): both
