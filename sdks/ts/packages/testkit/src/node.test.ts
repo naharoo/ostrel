@@ -246,7 +246,7 @@ describe('a node started from an image', () => {
     await node.stop();
     await node.stop();
     const calls = fake.record('docker-calls') as string[][];
-    const name = calls[0]?.[4] ?? '';
+    const name = calls[0]?.[3] ?? '';
     expect(name).toMatch(/^ostrel-testkit-[0-9a-f]{12}$/u);
     expect(calls).toEqual([
       containerRunArguments('ostrel:0.1.0', name),
@@ -345,7 +345,7 @@ describe('a node started from an image', () => {
       'the node could not be started from OSTREL_IMAGE=ostrel:0.1.0: it did not say it was ready within 400 ms',
     );
     const calls = fake.record('docker-calls') as string[][];
-    expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[4]]);
+    expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[3]]);
   });
 
   it('is not started where its log ends before it says it is ready, and says what it said', async () => {
@@ -374,6 +374,6 @@ describe('a node started from an image', () => {
       }),
     ).rejects.toThrow(/it did not say it was ready within 300 ms/u);
     const calls = fake.record('docker-calls') as string[][];
-    expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[4]]);
+    expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[3]]);
   });
 });

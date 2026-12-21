@@ -85,7 +85,6 @@ export function containerRunArguments(image: string, name: string): string[] {
   return [
     'run',
     '--detach',
-    '--rm',
     '--name',
     name,
     '--publish',
