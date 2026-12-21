@@ -69,7 +69,22 @@ fn resolved(
         }
         let value = match field.kind() {
             Kind::Message(message) => resolved(&message, member, &path)?,
-            _ => member.clone(),
+            Kind::Double
+            | Kind::Float
+            | Kind::Int32
+            | Kind::Int64
+            | Kind::Uint32
+            | Kind::Uint64
+            | Kind::Sint32
+            | Kind::Sint64
+            | Kind::Fixed32
+            | Kind::Fixed64
+            | Kind::Sfixed32
+            | Kind::Sfixed64
+            | Kind::Bool
+            | Kind::String
+            | Kind::Bytes
+            | Kind::Enum(_) => member.clone(),
         };
         kept.insert(name.clone(), value);
     }
@@ -96,7 +111,7 @@ impl<'a> Form<'a> {
     fn resolve(&self, field: &FieldDescriptor, path: &str) -> Result<Option<Value>, RawFormError> {
         match self {
             Self::RawEnum(members) => {
-                let Kind::Enum(names) = field.kind() else {
+                let Kind::Enum(enum_type) = field.kind() else {
                     return Err(RawFormError::NotAnEnum {
                         path: path.to_owned(),
                     });
@@ -109,10 +124,10 @@ impl<'a> Form<'a> {
                     .ok_or_else(|| RawFormError::MalformedRawEnum {
                         path: path.to_owned(),
                     })?;
-                match names.get_value(number) {
-                    Some(named) => Err(RawFormError::Named {
+                match enum_type.get_value(number) {
+                    Some(value) => Err(RawFormError::Named {
                         path: path.to_owned(),
-                        name: named.name().to_owned(),
+                        name: value.name().to_owned(),
                         number,
                     }),
                     None => Ok(Some(Value::from(number))),
@@ -139,7 +154,7 @@ fn holds_a_raw_form(value: &Value) -> bool {
                 || members.values().any(holds_a_raw_form)
         }
         Value::Array(elements) => elements.iter().any(holds_a_raw_form),
-        _ => false,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
     }
 }
 
