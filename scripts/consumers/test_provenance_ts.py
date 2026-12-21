@@ -42,6 +42,38 @@ class PackageTest(Directory):
     def test_the_tarball_npm_install_writes_for_a_staged_tarball_is_the_correct_consumer(self):
         self.assertEqual(self.problems({SDK: "file:../../artefacts/" + TARBALL}), [])
 
+    def test_a_bare_path_is_named_whether_absolute_relative_or_from_the_home_directory(self):
+        for spec in ("/repository/sdks/ts/packages/sdk", "../../repository/sdks/ts/packages/sdk", "./sdk", "~/sdk"):
+            self.assertEqual(
+                self.problems({"words": spec}),
+                [f"words: {spec}: a path, which npm links or copies from where it lies and not from the staged artefacts"],
+            )
+
+    def test_a_github_shorthand_is_named_with_or_without_the_host(self):
+        for spec in ("naharoo/ostrel", "github.com/naharoo/ostrel", "naharoo/ostrel#main"):
+            self.assertEqual(
+                self.problems({"words": spec}),
+                [f"words: {spec}: a repository shorthand, which npm fetches from a repository and not from the staged artefacts"],
+            )
+
+    def test_versions_ranges_and_tags_have_nothing_to_say(self):
+        self.assertEqual(
+            self.problems({"a": "^2.17.0", "b": ">=1.0.0 <2", "c": "latest", "d": "1.x || 2.x", "e": "npm:other@1.2.3", "f": "npm:@scope/other@1.2.3"}),
+            [],
+        )
+
+    def test_a_tarball_in_a_directory_with_a_space_or_a_link_in_its_name_is_the_correct_consumer(self):
+        spaced = self.root / "the artefacts"
+        spaced.mkdir()
+        (self.root / "link").symlink_to(spaced)
+        for artefacts, spec in (
+            (spaced, "file:../../the artefacts/" + TARBALL),
+            (self.root / "link", "file:../../link/" + TARBALL),
+            (self.root / "the artefacts" / ".." / "the artefacts", "file:../../the artefacts/" + TARBALL),
+        ):
+            package = {"name": "words-consumer", "dependencies": {SDK: spec}}
+            self.assertEqual(provenance.check_ts_package(package, self.consumer, artefacts), [], spec)
+
     def test_a_directory_is_named_since_npm_links_it_into_node_modules(self):
         self.assertEqual(
             self.problems({SDK: "file:../../repository/sdks/ts/packages/sdk"}),
@@ -217,6 +249,20 @@ class InstallTest(Directory):
 
     def test_a_package_installed_from_the_staged_tarball_has_nothing_to_say(self):
         self.assertEqual(self.problems(), [])
+
+    def test_a_lock_that_names_the_artefacts_through_a_link_a_space_or_a_dot_dot_is_the_correct_consumer(self):
+        spaced = self.root / "the artefacts"
+        spaced.mkdir()
+        (spaced / TARBALL).write_bytes(b"the packed sdk")
+        (self.root / "link").symlink_to(spaced)
+        for artefacts, resolved in (
+            (spaced, "file:../../the artefacts/" + TARBALL),
+            (self.root / "link", "file:../../link/" + TARBALL),
+            (self.root / "the artefacts" / ".." / "the artefacts", "file:../../the artefacts/" + TARBALL),
+        ):
+            self.lock["packages"]["node_modules/" + SDK]["resolved"] = resolved
+            self.write_lock()
+            self.assertEqual(provenance.check_ts_install(self.consumer, artefacts, "0.1.0", [SDK]), [], resolved)
 
     def test_a_package_that_is_not_installed_is_named(self):
         (self.package_directory / "package.json").unlink()

@@ -227,7 +227,8 @@ def clean_report():
     return {
         "prefix": "/work/consumer/venv",
         "base_prefix": "/usr/local",
-        "sys_path": ["/usr/local/lib/python311.zip", "/usr/local/lib/python3.11", "/work/consumer/venv/lib/python3.11/site-packages"],
+        "standard_library": ["/usr/local/lib/python311.zip", "/usr/local/lib/python3.11", "/usr/local/lib/python3.11/lib-dynload"],
+        "sys_path": ["/usr/local/lib/python311.zip", "/usr/local/lib/python3.11", "/usr/local/lib/python3.11/lib-dynload", "/work/consumer/venv/lib/python3.11/site-packages"],
         "modules": {
             "ostrel": "/work/consumer/venv/lib/python3.11/site-packages/ostrel/__init__.py",
             "consumer.words.v1.words_ostrel": "/work/consumer/venv/lib/python3.11/site-packages/consumer/words/v1/words_ostrel.py",
@@ -341,6 +342,107 @@ class PythonResolutionTest(unittest.TestCase):
         del report["modules"]["consumer.words.v1.words_ostrel"]
         self.assertEqual(self.problems(report), ["the consumer imported no module named consumer.words.v1.words_ostrel"])
 
+    def test_a_path_that_leaves_the_environment_by_dot_dot_is_named_whatever_it_starts_with(self):
+        report = clean_report()
+        leaving = "/work/consumer/venv/../../../repo/sdks/python/src"
+        report["sys_path"].insert(0, leaving)
+        report["modules"]["ostrel"] = leaving + "/ostrel/__init__.py"
+        self.assertEqual(
+            self.problems(report),
+            [
+                f"sys.path holds {leaving}, which is outside the environment of the consumer",
+                f"ostrel is imported from {leaving}/ostrel/__init__.py, outside the environment of the consumer",
+            ],
+        )
+
+    def test_a_standard_library_path_with_dot_dot_that_stays_in_the_standard_library_is_not_named(self):
+        report = clean_report()
+        report["sys_path"][1] = "/usr/local/lib/python3.11/json/.."
+        self.assertEqual(self.problems(report), [])
+
+    def test_a_symlink_inside_the_environment_that_points_into_the_repository_is_named_by_where_it_leads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            site = root / "venv" / "lib" / "site-packages"
+            source = root / "repository" / "sdks" / "python" / "src" / "ostrel"
+            source.mkdir(parents=True)
+            site.mkdir(parents=True)
+            (source / "__init__.py").write_text("")
+            (site / "ostrel").symlink_to(source)
+            (site / "src").symlink_to(source.parent)
+            report = clean_report()
+            report["prefix"] = str(root / "venv")
+            report["sys_path"].append(str(site / "src"))
+            report["modules"]["ostrel"] = str(site / "ostrel" / "__init__.py")
+            self.assertEqual(
+                self.problems(report),
+                [
+                    f"sys.path holds {site / 'src'}, which is outside the environment of the consumer",
+                    f"ostrel is imported from {site / 'ostrel' / '__init__.py'}, "
+                    "outside the environment of the consumer",
+                ],
+            )
+
+    def test_a_path_under_the_prefix_of_the_interpreter_that_is_not_its_standard_library_is_named(self):
+        report = clean_report()
+        report["sys_path"].append("/usr/local/src/repository/sdks/python/src")
+        report["modules"]["json"] = "/usr/local/src/repository/json.py"
+        self.assertEqual(
+            self.problems(report),
+            [
+                "sys.path holds /usr/local/src/repository/sdks/python/src, "
+                "which is outside the environment of the consumer",
+                "json is imported from /usr/local/src/repository/json.py, outside the environment of the consumer",
+            ],
+        )
+
+    def test_a_wheel_whose_path_has_a_space_in_it_is_the_correct_consumer_though_pip_writes_it_percent_encoded(self):
+        report = clean_report()
+        report["dist"]["direct_url"]["url"] = "file:///the%20art/ostrel-0.1.0-py3-none-any.whl"
+        self.assertEqual(provenance.check_python_resolution(report, "0.1.0", "/the art", REQUIRED), [])
+
+    def test_a_wheel_named_through_a_dot_dot_is_the_correct_consumer_though_pip_writes_the_path_without_it(self):
+        report = clean_report()
+        report["dist"]["direct_url"]["url"] = "file:///work/art/ostrel-0.1.0-py3-none-any.whl"
+        self.assertEqual(provenance.check_python_resolution(report, "0.1.0", "/work/rev/../art", REQUIRED), [])
+
+    def test_a_wheel_in_a_directory_named_through_a_link_is_the_correct_consumer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / "real art").mkdir()
+            (root / "link").symlink_to(root / "real art")
+            report = clean_report()
+            for url_root in (root / "link", root / "real art"):
+                report["dist"]["direct_url"]["url"] = f"file://{str(url_root).replace(' ', '%20')}/ostrel-0.1.0-py3-none-any.whl"
+                self.assertEqual(
+                    provenance.check_python_resolution(report, "0.1.0", str(root / "link"), REQUIRED), [],
+                    str(url_root),
+                )
+
+    def test_a_wheel_that_leaves_the_artefacts_by_dot_dot_is_named(self):
+        report = clean_report()
+        report["dist"]["direct_url"]["url"] = "file:///art/../elsewhere/ostrel-0.1.0-py3-none-any.whl"
+        self.assertEqual(
+            self.problems(report),
+            ["ostrel was installed from file:///art/../elsewhere/ostrel-0.1.0-py3-none-any.whl, "
+             "not from the staged artefacts in /art"],
+        )
+
+    def test_a_wheel_that_is_a_link_in_the_artefacts_to_a_file_elsewhere_is_named(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / "art").mkdir()
+            (root / "elsewhere").mkdir()
+            (root / "elsewhere" / "ostrel-0.1.0-py3-none-any.whl").write_bytes(b"")
+            (root / "art" / "ostrel-0.1.0-py3-none-any.whl").symlink_to(root / "elsewhere" / "ostrel-0.1.0-py3-none-any.whl")
+            report = clean_report()
+            report["dist"]["direct_url"]["url"] = f"file://{root}/art/ostrel-0.1.0-py3-none-any.whl"
+            self.assertEqual(
+                provenance.check_python_resolution(report, "0.1.0", str(root / "art"), REQUIRED),
+                [f"ostrel was installed from file://{root}/art/ostrel-0.1.0-py3-none-any.whl, "
+                 f"not from the staged artefacts in {root / 'art'}"],
+            )
+
 
 class PythonStubTest(unittest.TestCase):
     def write(self, text):
@@ -423,3 +525,28 @@ class RequirementsTest(unittest.TestCase):
             provenance.check_requirements("--find-links /work\n"),
             ["--find-links /work: an option that changes where packages come from"],
         )
+
+    def test_a_direct_reference_to_a_repository_is_named_whatever_the_package_is_called(self):
+        self.assertEqual(
+            provenance.check_requirements("foo @ git+https://example.invalid/foo.git\n"),
+            ["foo @ git+https://example.invalid/foo.git: a direct reference, which names where the package comes from"],
+        )
+
+    def test_a_direct_reference_to_a_path_is_named_whatever_the_package_is_called(self):
+        self.assertEqual(
+            provenance.check_requirements("foo @ file:///work/sdks/python\n"),
+            ["foo @ file:///work/sdks/python: a direct reference, which names where the package comes from"],
+        )
+
+    def test_a_direct_reference_to_an_archive_without_spaces_or_with_extras_is_named(self):
+        self.assertEqual(
+            provenance.check_requirements("foo@https://example.invalid/foo.zip\nbar[extra] @ https://example.invalid/bar.zip ; python_version >= '3'\n"),
+            [
+                "foo@https://example.invalid/foo.zip: a direct reference, which names where the package comes from",
+                "bar[extra] @ https://example.invalid/bar.zip ; python_version >= '3': a direct reference, "
+                "which names where the package comes from",
+            ],
+        )
+
+    def test_a_pinned_requirement_with_a_marker_has_nothing_to_say(self):
+        self.assertEqual(provenance.check_requirements("foo[extra]==1.2 ; python_version >= '3.11'\n"), [])
