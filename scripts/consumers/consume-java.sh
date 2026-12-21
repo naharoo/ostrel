@@ -84,6 +84,25 @@ ln -s "$binary" "$work/plugins/protoc-gen-ostrel"
 gradle_home=${OSTREL_CONSUMER_GRADLE_HOME:-$work/gradle-home}
 mkdir -p "$gradle_home"
 python3 -I "$consumers/provenance.py" java-gradle-home "$gradle_home" || exit 1
+
+# The Gradle distribution is the build tool and not an artefact of the release: it is fetched once, with retries, into a
+# directory of its own and copied into each home, so that no case waits on a download the wrapper gives ten seconds.
+distributions=${OSTREL_CONSUMER_GRADLE_DISTRIBUTIONS:-${CARGO_TARGET_DIR:-$root/target}/consumers/gradle-distributions}
+fetched() { [ -n "$(find "$distributions/wrapper/dists" -name '*.zip.ok' 2>/dev/null)" ]; }
+tries=0
+until fetched; do
+    tries=$((tries + 1))
+    rm -rf "$distributions"
+    mkdir -p "$distributions"
+    scrubbed env "GRADLE_USER_HOME=$distributions" "$gradlew" --version > "$work/distribution.log" 2>&1 || true
+    if [ "$tries" -ge 3 ] && ! fetched; then
+        cat "$work/distribution.log" >&2
+        echo "consume-java: the Gradle distribution of the wrapper cannot be fetched" >&2
+        exit 1
+    fi
+done
+mkdir -p "$gradle_home"
+cp -R "$distributions/wrapper" "$gradle_home/wrapper"
 if ! (cd "$consumer" && scrubbed env "GRADLE_USER_HOME=$gradle_home" "$gradlew" --project-dir "$consumer" --no-daemon \
     --console=plain --warning-mode=fail "-Postrel.version=$version" "-Postrel.staged=$staged" \
     "-Postrel.generator=$work/plugins/protoc-gen-ostrel" consumerClasspath > "$work/gradle.log" 2>&1); then
