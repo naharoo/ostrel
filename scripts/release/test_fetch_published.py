@@ -122,6 +122,24 @@ class FetchPublished(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.out = Path(self.directory.name) / "out"
 
+    def hanging_up(self):
+        """The address of a listener this test holds for its whole length, which closes every connection unanswered."""
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+
+        def hang_up():
+            while True:
+                try:
+                    connection, _peer = listener.accept()
+                except OSError:
+                    return
+                connection.close()
+
+        threading.Thread(target=hang_up, daemon=True).start()
+        return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
     def run_script(self, version=VERSION, arguments=None):
         return subprocess.run(
             arguments or self.registry.arguments(self.out, version), capture_output=True, text=True, check=False
@@ -215,10 +233,7 @@ class FetchPublished(unittest.TestCase):
 
     def test_a_registry_that_does_not_answer_is_named_and_nothing_falls_back(self):
         arguments = self.registry.arguments(self.out)
-        refusing = socket.socket()
-        self.addCleanup(refusing.close)
-        refusing.bind(("127.0.0.1", 0))
-        arguments[arguments.index("--crates-index-url") + 1] = f"http://127.0.0.1:{refusing.getsockname()[1]}"
+        arguments[arguments.index("--crates-index-url") + 1] = self.hanging_up()
         result = self.run_script(arguments=arguments)
         self.assertEqual(result.returncode, 1)
         self.assertIn("crates.io index did not answer", result.stderr)

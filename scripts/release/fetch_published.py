@@ -8,6 +8,10 @@ no fallback, and every file is compared with the digest the registry publishes b
 know the version, or answers anything but the file, fails the run naming the registry, the address and what it
 said.
 
+Only a file whose digest was compared is written, and each run begins by removing what an earlier run wrote into the
+four directories, so that a directory holds this run's files and no other. Maven's signatures and checksum files
+are read for the comparison and are not written: nothing a consumer reads is among them.
+
 Usage: fetch_published.py <output directory> --version V [--crates-url U] [--crates-index-url U] [--npm-url U]
                           [--pypi-url U] [--maven-url U]
 Writes <output>/crates, <output>/npm, <output>/python and <output>/maven.
@@ -17,7 +21,9 @@ import argparse
 import base64
 import hashlib
 import html.parser
+import http.client
 import json
+import shutil
 import sys
 import urllib.error
 import urllib.parse
@@ -51,7 +57,7 @@ def get(registry, url):
     except urllib.error.HTTPError as error:
         said = error.read(300).decode("utf-8", "replace").strip().replace("\n", " ")
         raise Refused(f"{registry} refused {url}: HTTP {error.code} {error.reason}: {said}") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
         raise Refused(f"{registry} did not answer {url}: {error}") from None
 
 
@@ -139,12 +145,19 @@ def fetch_maven(out, version, base):
         if not any(name == f"{artifact}-{version}.jar" for name in files):
             raise Refused(f"Maven Central lists no {artifact}-{version}.jar at {directory}")
         target = out / "maven" / MAVEN_GROUP / artifact / version
-        for name in names:
+        for name in checksummed:
             data = get("Maven Central", directory + name)
+            expected = get("Maven Central", directory + name + ".sha1").decode().split()[0]
+            digest_matches("Maven Central", directory + name, data, "sha1", expected)
             write(target, name, data)
-            if name in checksummed:
-                expected = get("Maven Central", directory + name + ".sha1").decode().split()[0]
-                digest_matches("Maven Central", directory + name, data, "sha1", expected)
+
+
+KINDS = ("crates", "npm", "python", "maven")
+
+
+def clear(out):
+    for kind in KINDS:
+        shutil.rmtree(out / kind, ignore_errors=True)
 
 
 def main(argv):
@@ -158,14 +171,20 @@ def main(argv):
     parser.add_argument("--maven-url", default=DEFAULTS["maven"])
     args = parser.parse_args(argv)
     try:
-        fetch_crates(args.out, args.version, args.crates_url.rstrip("/"), args.crates_index_url.rstrip("/"))
-        print(f"fetch-published: crates.io holds {args.version}")
-        fetch_npm(args.out, args.version, args.npm_url.rstrip("/"))
-        print(f"fetch-published: npm holds {args.version}")
-        fetch_pypi(args.out, args.version, args.pypi_url.rstrip("/"))
-        print(f"fetch-published: PyPI holds {args.version}")
-        fetch_maven(args.out, args.version, args.maven_url.rstrip("/"))
-        print(f"fetch-published: Maven Central holds {args.version}")
+        clear(args.out)
+        for registry, holds, fetch in (
+            ("crates.io index", "crates.io", lambda: fetch_crates(args.out, args.version, args.crates_url.rstrip("/"), args.crates_index_url.rstrip("/"))),
+            ("npm", "npm", lambda: fetch_npm(args.out, args.version, args.npm_url.rstrip("/"))),
+            ("PyPI", "PyPI", lambda: fetch_pypi(args.out, args.version, args.pypi_url.rstrip("/"))),
+            ("Maven Central", "Maven Central", lambda: fetch_maven(args.out, args.version, args.maven_url.rstrip("/"))),
+        ):  # fmt: skip
+            try:
+                fetch()
+            except (ValueError, KeyError, TypeError, IndexError) as error:
+                raise Refused(
+                    f"{registry} answered a document this script cannot read: {type(error).__name__}: {error}"
+                ) from None
+            print(f"fetch-published: {holds} holds {args.version}")
     except Refused as refusal:
         print(f"fetch-published: {refusal}", file=sys.stderr)
         return 1
