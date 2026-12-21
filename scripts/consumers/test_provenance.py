@@ -216,3 +216,201 @@ class ContractTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PY_MARKER = provenance.PYTHON_STUB_MARKER
+ARTEFACTS = "/art"
+REQUIRED = ["ostrel", "consumer.words.v1.words_ostrel"]
+
+
+def clean_report():
+    return {
+        "prefix": "/work/consumer/venv",
+        "base_prefix": "/usr/local",
+        "sys_path": ["/usr/local/lib/python311.zip", "/usr/local/lib/python3.11", "/work/consumer/venv/lib/python3.11/site-packages"],
+        "modules": {
+            "ostrel": "/work/consumer/venv/lib/python3.11/site-packages/ostrel/__init__.py",
+            "consumer.words.v1.words_ostrel": "/work/consumer/venv/lib/python3.11/site-packages/consumer/words/v1/words_ostrel.py",
+            "json": "/usr/local/lib/python3.11/json/__init__.py",
+        },
+        "dist": {
+            "version": "0.1.0",
+            "direct_url": {"url": "file:///art/ostrel-0.1.0-py3-none-any.whl", "archive_info": {"hashes": {"sha256": "ab"}}},
+        },
+        "site_packages": ["ostrel", "ostrel-0.1.0.dist-info", "distutils-precedence.pth"],
+        "pth": {"distutils-precedence.pth": ["import os; var = 'SETUPTOOLS_USE_DISTUTILS'"]},
+    }
+
+
+class PythonResolutionTest(unittest.TestCase):
+    def problems(self, report):
+        return provenance.check_python_resolution(report, "0.1.0", ARTEFACTS, REQUIRED)
+
+    def test_a_wheel_of_the_artefacts_imported_from_the_environment_has_nothing_to_say(self):
+        self.assertEqual(self.problems(clean_report()), [])
+
+    def test_an_editable_install_is_named(self):
+        report = clean_report()
+        report["dist"]["direct_url"] = {"url": "file:///work/sdks/python", "dir_info": {"editable": True}}
+        self.assertEqual(
+            self.problems(report),
+            ["ostrel is an editable install: it is imported from the directory it was installed from"],
+        )
+
+    def test_an_editable_shim_in_site_packages_is_named_whatever_the_metadata_says(self):
+        report = clean_report()
+        report["site_packages"] += ["__editable___ostrel_0_1_0_finder.py"]
+        self.assertEqual(
+            self.problems(report),
+            ["site-packages holds __editable___ostrel_0_1_0_finder.py: an editable install"],
+        )
+
+    def test_a_pth_file_that_adds_a_path_is_named_with_the_path(self):
+        report = clean_report()
+        report["site_packages"] += ["mine.pth"]
+        report["pth"]["mine.pth"] = ["/work/sdks/python/src"]
+        self.assertEqual(self.problems(report), ["mine.pth adds /work/sdks/python/src to sys.path"])
+
+    def test_a_directory_requirement_is_named(self):
+        report = clean_report()
+        report["dist"]["direct_url"] = {"url": "file:///work/sdks/python", "dir_info": {}}
+        self.assertEqual(
+            self.problems(report),
+            ["ostrel was installed from a directory (file:///work/sdks/python), not from the staged artefacts"],
+        )
+
+    def test_a_version_control_requirement_is_named(self):
+        report = clean_report()
+        report["dist"]["direct_url"] = {"url": "https://example.invalid/ostrel.git", "vcs_info": {"vcs": "git"}}
+        self.assertEqual(
+            self.problems(report),
+            ["ostrel was installed from a version control repository (https://example.invalid/ostrel.git), "
+             "not from the staged artefacts"],
+        )
+
+    def test_an_archive_that_is_not_in_the_staged_artefacts_is_named(self):
+        report = clean_report()
+        report["dist"]["direct_url"]["url"] = "file:///elsewhere/ostrel-0.1.0-py3-none-any.whl"
+        self.assertEqual(
+            self.problems(report),
+            ["ostrel was installed from file:///elsewhere/ostrel-0.1.0-py3-none-any.whl, "
+             "not from the staged artefacts in /art"],
+        )
+
+    def test_a_distribution_that_names_no_source_was_installed_from_an_index_and_is_named(self):
+        report = clean_report()
+        report["dist"]["direct_url"] = None
+        self.assertEqual(
+            self.problems(report),
+            ["ostrel was not installed from a file of the staged artefacts: its metadata names no source"],
+        )
+
+    def test_another_version_than_the_release_is_named(self):
+        report = clean_report()
+        report["dist"]["version"] = "0.0.9"
+        self.assertEqual(self.problems(report), ["ostrel 0.0.9 is installed, and the release is 0.1.0"])
+
+    def test_a_sys_path_entry_outside_the_environment_is_named(self):
+        report = clean_report()
+        report["sys_path"].insert(0, "/work/sdks/python/src")
+        self.assertEqual(
+            self.problems(report),
+            ["sys.path holds /work/sdks/python/src, which is outside the environment of the consumer"],
+        )
+
+    def test_a_module_imported_from_outside_the_environment_is_named_though_sys_path_is_clean(self):
+        report = clean_report()
+        report["modules"]["ostrel"] = "/work/sdks/python/src/ostrel/__init__.py"
+        self.assertEqual(
+            self.problems(report),
+            ["ostrel is imported from /work/sdks/python/src/ostrel/__init__.py, "
+             "outside the environment of the consumer"],
+        )
+
+    def test_a_module_that_was_never_imported_is_named_so_that_a_consumer_that_imports_nothing_cannot_pass(self):
+        report = clean_report()
+        del report["modules"]["consumer.words.v1.words_ostrel"]
+        self.assertEqual(self.problems(report), ["the consumer imported no module named consumer.words.v1.words_ostrel"])
+
+
+class PythonStubTest(unittest.TestCase):
+    def write(self, text):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "words_ostrel.py"
+        path.write_text(text)
+        return path
+
+    def test_a_stub_the_installed_generator_wrote_for_the_released_runtime_has_nothing_to_say(self):
+        stub = self.write(f'REQUIRED_RUNTIME: _Final = "^0.1.0"\n{PY_MARKER}\n')
+        self.assertEqual(provenance.check_python_stub(stub, "0.1.0"), [])
+
+    def test_a_file_that_does_not_carry_the_mark_of_the_generator_is_named(self):
+        stub = self.write('REQUIRED_RUNTIME: _Final = "^0.1.0"\n')
+        self.assertEqual(
+            provenance.check_python_stub(stub, "0.1.0"),
+            [f"{stub.name}: the file does not carry the mark of protoc-gen-ostrel"],
+        )
+
+    def test_a_stub_for_another_runtime_is_named(self):
+        stub = self.write(f'REQUIRED_RUNTIME: _Final = "^0.0.9"\n{PY_MARKER}\n')
+        self.assertEqual(
+            provenance.check_python_stub(stub, "0.1.0"),
+            [f"{stub.name}: the stub requires runtime ^0.0.9, and the release's generator writes ^0.1.0"],
+        )
+
+    def test_a_missing_stub_is_named(self):
+        self.assertEqual(
+            provenance.check_python_stub(Path("/nonexistent/words_ostrel.py"), "0.1.0"),
+            ["words_ostrel.py: the generator wrote no stub at /nonexistent/words_ostrel.py"],
+        )
+
+    def test_a_python_stub_in_the_consumers_tree_is_named_with_the_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "words_ostrel.py").write_text(f"{PY_MARKER}\n")
+            self.assertEqual(
+                provenance.check_source_tree(Path(root)),
+                ["words_ostrel.py: a generated stub lies in the consumer's own tree, so it was not written by the "
+                 "installed codegen at build time"],
+            )
+
+
+class RequirementsTest(unittest.TestCase):
+    def test_requirements_of_third_party_packages_have_nothing_to_say(self):
+        self.assertEqual(provenance.check_requirements("# the consumer needs none\nrequests==2.32.0\n"), [])
+
+    def test_an_editable_requirement_is_named(self):
+        self.assertEqual(
+            provenance.check_requirements("-e /work/sdks/python\n"),
+            ["-e /work/sdks/python: an editable install; the harness installs ostrel from the staged artefacts"],
+        )
+
+    def test_a_requirement_that_names_ostrel_by_path_is_named(self):
+        self.assertEqual(
+            provenance.check_requirements("ostrel @ file:///work/sdks/python\n"),
+            ["ostrel @ file:///work/sdks/python: a requirement for ostrel; the harness installs it from the staged artefacts"],
+        )
+
+    def test_a_requirement_for_ostrel_by_version_is_named(self):
+        self.assertEqual(
+            provenance.check_requirements("ostrel==0.1.0\n"),
+            ["ostrel==0.1.0: a requirement for ostrel; the harness installs it from the staged artefacts"],
+        )
+
+    def test_a_version_control_requirement_is_named(self):
+        self.assertEqual(
+            provenance.check_requirements("git+https://example.invalid/ostrel.git#subdirectory=sdks/python\n"),
+            ["git+https://example.invalid/ostrel.git#subdirectory=sdks/python: a version control requirement"],
+        )
+
+    def test_a_path_requirement_is_named(self):
+        self.assertEqual(
+            provenance.check_requirements("/work/sdks/python\n"),
+            ["/work/sdks/python: a path requirement"],
+        )
+
+    def test_an_option_that_changes_where_packages_come_from_is_named(self):
+        self.assertEqual(
+            provenance.check_requirements("--find-links /work\n"),
+            ["--find-links /work: an option that changes where packages come from"],
+        )

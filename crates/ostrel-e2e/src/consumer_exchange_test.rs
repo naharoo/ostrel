@@ -196,3 +196,42 @@ async fn a_binary_the_repository_built_is_refused_as_the_generator_of_stubs() {
         "the binary /target/debug/ostrel is not the released artefact: a stub generator is taken from an image, never from a binary the repository built"
     );
 }
+
+fn words(of: &[&str]) -> Vec<String> {
+    lines(of)
+}
+
+#[test]
+fn three_words_are_an_exchange_of_a_consumer_an_sdk_and_a_run() {
+    assert_eq!(
+        Command::parse(&words(&["/work/consumer", "ostrel-python", "RUN_7A1F"])),
+        Ok(Command::Exchange {
+            consumer: PathBuf::from("/work/consumer"),
+            sdk: "ostrel-python".to_owned(),
+            run: "RUN_7A1F".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn generator_and_a_directory_ask_for_the_binary_that_generates_stubs() {
+    assert_eq!(
+        Command::parse(&words(&["generator", "/work/bin"])),
+        Ok(Command::Generator {
+            directory: PathBuf::from("/work/bin"),
+        })
+    );
+}
+
+#[test]
+fn any_other_number_of_words_is_a_usage_error_naming_both_forms() {
+    let expected = Err(Usage);
+    assert_eq!(Command::parse(&words(&[])), expected);
+    assert_eq!(Command::parse(&words(&["generator"])), expected);
+    assert_eq!(Command::parse(&words(&["generator", "/a", "/b"])), expected);
+    assert_eq!(Command::parse(&words(&["/work/consumer", "ostrel-python"])), expected);
+    assert_eq!(
+        Usage.to_string(),
+        "usage: ostrel-e2e-consumer-exchange <consumer> <sdk> <run> | ostrel-e2e-consumer-exchange generator <directory>"
+    );
+}
