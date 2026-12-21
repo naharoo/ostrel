@@ -939,10 +939,7 @@ impl Driver {
                     .ok_or_else(|| {
                         failure("argument", "no such responder, or ready was asked already")
                     })?;
-                ready
-                    .wait()
-                    .await
-                    .map_err(|error| serve_failure(&error))?;
+                ready.wait().await.map_err(|error| serve_failure(&error))?;
                 Ok(json!({"ready": true}))
             }
             "shutdown" => {
