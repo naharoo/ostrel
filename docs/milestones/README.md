@@ -14,7 +14,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M7 — Security and the UI | [M7.md](M7.md) | Delivered |
 | M8 — Same-node locality | [M8.md](M8.md) | Delivered |
 | M9 — Polyglot SDKs | [M9.md](M9.md) | Delivered: four SDKs, the conformance suite played 125 scenarios against all four ports with no failure, in one pull request; the TypeScript port's 6 failures on CI are fixed and re-measured on the runtime CI pins, whose confirming run is pending |
-| M10 — What the roadmap deferred | [M10.md](M10.md) | Planned: every row of [`DEFERRED.md`](../DEFERRED.md) and the two acceptance clauses the first tag makes provable |
+| M10 — What the roadmap deferred | [M10.md](M10.md) | In progress: nine of eleven packages delivered, M10e's row restored and M10f struck with no work; the rows of [`DEFERRED.md`](../DEFERRED.md) it did not close are narrowed and stay |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. M2-5 is not a milestone of §31: it is the step that closes what M1 and M2 deferred, and M3 waits for it. A milestone's plan is approved by the maintainer before its first work package starts.
 
