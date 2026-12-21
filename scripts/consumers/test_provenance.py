@@ -265,6 +265,15 @@ class PythonResolutionTest(unittest.TestCase):
             ["site-packages holds __editable___ostrel_0_1_0_finder.py: an editable install"],
         )
 
+    def test_the_editable_shim_hatchling_writes_is_named_by_its_name_alone(self):
+        report = clean_report()
+        report["site_packages"] += ["_editable_impl_ostrel.pth"]
+        report["pth"]["_editable_impl_ostrel.pth"] = ["import _editable_impl_ostrel"]
+        self.assertEqual(
+            self.problems(report),
+            ["site-packages holds _editable_impl_ostrel.pth: an editable install"],
+        )
+
     def test_a_pth_file_that_adds_a_path_is_named_with_the_path(self):
         report = clean_report()
         report["site_packages"] += ["mine.pth"]
