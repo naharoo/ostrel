@@ -358,6 +358,51 @@ fn a_heading_slug_reads_a_link_as_its_text_and_ignores_emphasis() {
 }
 
 #[test]
+fn a_heading_slug_reads_underscore_emphasis_as_its_text() {
+    assert_eq!(slug("The _keep_ rule"), "the-keep-rule");
+    assert_eq!(slug("_first_ and _second_"), "first-and-second");
+}
+
+#[test]
+fn a_heading_slug_keeps_an_underscore_that_is_not_emphasis() {
+    assert_eq!(slug("snake_case_name and a_b"), "snake_case_name-and-a_b");
+    assert_eq!(slug("a lone _ and _open"), "a-lone-_-and-_open");
+    assert_eq!(slug("`_kept_` literal"), "_kept_-literal");
+}
+
+#[test]
+fn a_heading_slug_drops_html_tags_and_keeps_a_less_than_sign_that_opens_none() {
+    assert_eq!(slug("v<version> of <b>it</b>"), "v-of-it");
+    assert_eq!(slug("a < b"), "a--b");
+}
+
+#[test]
+fn a_link_to_a_heading_with_underscore_emphasis_resolves_by_the_text_and_not_the_underscores() {
+    let files = |anchor: &str| {
+        [
+            ("a.md".to_owned(), format!("[b](b.md#{anchor})")),
+            ("b.md".to_owned(), "## The _keep_ rule".to_owned()),
+        ]
+    };
+    let run = |anchor: &str| {
+        let owned = files(anchor);
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        problems(&refs)
+    };
+
+    assert_eq!(run("the-keep-rule"), []);
+    assert_eq!(run("the-_keep_-rule")[0].3, Problem::MissingAnchor);
+}
+
+#[test]
+fn a_heading_that_equals_a_suffixed_anchor_makes_the_next_repeat_move_past_it() {
+    assert_eq!(
+        headings("## Notes\n\n## Notes-1\n\n## Notes\n\n## Notes"),
+        ["notes", "notes-1", "notes-2", "notes-3"]
+    );
+}
+
+#[test]
 fn a_heading_slug_keeps_letters_of_any_script() {
     assert_eq!(slug("Über Größe"), "über-größe");
 }
