@@ -221,3 +221,372 @@ fn checking_the_forms_of_a_message_the_protocol_does_not_have_is_refused() {
         ))
     );
 }
+
+const CLIENT_FRAME: &str = "ostrel.gateway.v1.InvokeClientFrame";
+const IDENTITY: &str = "ostrel.gateway.v1.Identity";
+const HEARTBEAT_ACK: &str = "ostrel.gateway.v1.HeartbeatAck";
+
+fn bytes_of(type_name: &str, frame: &Value) -> Vec<u8> {
+    Messages::gateway()
+        .to_bytes(type_name, frame)
+        .expect("the frame is written")
+}
+
+fn loads(type_name: &str, frame: &Value) {
+    assert_eq!(Messages::gateway().check_forms(type_name, frame), Ok(()));
+}
+
+/// The refusal a scenario meets when it loads is the one the runner would meet when it sends.
+fn refused_at_load_and_at_send(type_name: &str, frame: &Value, reason: &str) {
+    let expected = format!("the frame is no `{type_name}`: {reason}");
+    let messages = Messages::gateway();
+    assert_eq!(
+        messages
+            .check_forms(type_name, frame)
+            .unwrap_err()
+            .to_string(),
+        expected,
+        "at load"
+    );
+    assert_eq!(
+        messages.to_bytes(type_name, frame).unwrap_err().to_string(),
+        expected,
+        "at send"
+    );
+}
+
+#[test]
+fn an_unnamed_positive_number_is_one_tag_and_one_varint_on_the_wire() {
+    assert_eq!(
+        bytes_of(
+            SERVER_FRAME,
+            &json!({"final": {"outcome": {"code": {"$raw_enum": 99}}}})
+        ),
+        [0x32, 0x04, 0x0a, 0x02, 0x08, 0x63]
+    );
+}
+
+#[test]
+fn the_largest_number_is_a_five_byte_varint_on_the_wire() {
+    assert_eq!(
+        bytes_of(
+            SERVER_FRAME,
+            &json!({"final": {"outcome": {"code": {"$raw_enum": 2_147_483_647}}}})
+        ),
+        [0x32, 0x08, 0x0a, 0x06, 0x08, 0xff, 0xff, 0xff, 0xff, 0x07]
+    );
+}
+
+#[test]
+fn minus_one_is_a_ten_byte_varint_on_the_wire() {
+    assert_eq!(
+        bytes_of(
+            SERVER_FRAME,
+            &json!({"final": {"outcome": {"executed": {"$raw_enum": -1}}}})
+        ),
+        [
+            0x32, 0x0d, 0x0a, 0x0b, 0x10, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0x01
+        ]
+    );
+}
+
+#[test]
+fn the_smallest_number_is_a_ten_byte_varint_on_the_wire() {
+    assert_eq!(
+        bytes_of(
+            SERVER_FRAME,
+            &json!({"final": {"outcome": {"code": {"$raw_enum": -2_147_483_648_i64}}}})
+        ),
+        [
+            0x32, 0x0d, 0x0a, 0x0b, 0x08, 0x80, 0x80, 0x80, 0x80, 0xf8, 0xff, 0xff, 0xff, 0xff,
+            0x01
+        ]
+    );
+}
+
+#[test]
+fn a_raw_enum_inside_a_repeated_message_is_written_where_the_proto_has_it() {
+    assert_eq!(
+        bytes_of(
+            SERVER_FRAME,
+            &json!({"final": {"branches": [{"outcome": {"code": {"$raw_enum": 99}}}]}})
+        ),
+        [0x32, 0x06, 0x1a, 0x04, 0x12, 0x02, 0x08, 0x63]
+    );
+}
+
+#[test]
+fn a_raw_enum_in_the_attempts_of_a_heartbeat_ack_is_the_state_of_one_attempt() {
+    assert_eq!(
+        bytes_of(
+            HEARTBEAT_ACK,
+            &json!({"attempts": [{"state": {"$raw_enum": 9}}]})
+        ),
+        [0x12, 0x02, 0x10, 0x09]
+    );
+}
+
+#[test]
+fn a_raw_enum_naming_a_value_inside_a_repeated_message_is_refused_with_its_path() {
+    refused_at_load_and_at_send(
+        HEARTBEAT_ACK,
+        &json!({"attempts": [{"state": {"$raw_enum": 3}}]}),
+        "`attempts[0].state` is `GONE` for 3: write the name, `$raw_enum` is only for a number the enum does not name",
+    );
+}
+
+#[test]
+fn a_raw_enum_on_the_second_element_of_a_list_is_refused_at_that_element() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"branches": [{}, {"outcome": {"code": {"$raw_enum": 1}}}]}}),
+        "`final.branches[1].outcome.code` is `OK` for 1: write the name, `$raw_enum` is only for a number the enum does not name",
+    );
+}
+
+#[test]
+fn a_raw_enum_on_a_whole_list_is_refused() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"branches": {"$raw_enum": 99}}}),
+        "`final.branches` is repeated: `$raw_enum` is written on one element of it, not on the field",
+    );
+}
+
+#[test]
+fn a_raw_enum_on_a_value_of_a_map_that_is_no_enum_is_refused_at_that_value() {
+    refused_at_load_and_at_send(
+        IDENTITY,
+        &json!({"labels": {"env": {"$raw_enum": 1}}}),
+        "`labels[env]` is no enum field, so `$raw_enum` cannot be written on it",
+    );
+}
+
+#[test]
+fn a_form_inside_the_message_value_of_a_map_is_resolved_where_it_stands() {
+    refused_at_load_and_at_send(
+        IDENTITY,
+        &json!({"attributes": {"a": {"string_list_value": {"values": {"$raw_enum": 1}}}}}),
+        "`attributes[a].string_list_value.values` is repeated: `$raw_enum` is written on one element of it, not on the field",
+    );
+}
+
+#[test]
+fn a_map_key_that_is_spelt_like_a_form_is_a_key() {
+    let frame = json!({"labels": {"$unset": "x"}});
+    loads(IDENTITY, &frame);
+    assert_eq!(
+        bytes_of(IDENTITY, &frame),
+        [
+            0x1a, 0x0b, 0x0a, 0x06, b'$', b'u', b'n', b's', b'e', b't', 0x12, 0x01, b'x'
+        ]
+    );
+    let frame = json!({"labels": {"$raw_enum": "y"}});
+    loads(IDENTITY, &frame);
+    assert_eq!(
+        bytes_of(IDENTITY, &frame),
+        [
+            0x1a, 0x0e, 0x0a, 0x09, b'$', b'r', b'a', b'w', b'_', b'e', b'n', b'u', b'm', 0x12,
+            0x01, b'y'
+        ]
+    );
+}
+
+#[test]
+fn a_bare_number_on_an_enum_field_that_the_proto_names_is_refused_with_the_name() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"code": 1}}}),
+        "`final.outcome.code` is `OK` for 1: write the name, a bare number is not accepted on an enum field",
+    );
+}
+
+#[test]
+fn a_bare_zero_on_an_enum_field_is_refused_with_the_name_of_zero() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"executed": 0}}}),
+        "`final.outcome.executed` is `EXECUTED_UNSPECIFIED` for 0: write the name, a bare number is not accepted on an enum field",
+    );
+}
+
+#[test]
+fn a_bare_number_on_an_enum_field_that_the_proto_does_not_name_is_refused_with_the_form_to_write() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"code": 99}}}),
+        "`final.outcome.code` holds the bare number 99: write `{$raw_enum: 99}` for a number the enum does not name",
+    );
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"executed": -1}}}),
+        "`final.outcome.executed` holds the bare number -1: write `{$raw_enum: -1}` for a number the enum does not name",
+    );
+}
+
+#[test]
+fn a_bare_number_on_an_enum_field_is_refused_in_a_list_and_beyond_32_bits() {
+    refused_at_load_and_at_send(
+        HEARTBEAT_ACK,
+        &json!({"attempts": [{"state": 3}]}),
+        "`attempts[0].state` is `GONE` for 3: write the name, a bare number is not accepted on an enum field",
+    );
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"code": 4_294_967_296_i64}}}),
+        "`final.outcome.code` holds the bare number 4294967296: write `{$raw_enum: 4294967296}` for a number the enum does not name",
+    );
+}
+
+#[test]
+fn a_name_on_an_enum_field_that_the_enum_does_not_have_is_refused() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"code": "NOPE"}}}),
+        "`final.outcome.code` is `NOPE`, which the enum `ostrel.gateway.v1.OutcomeCode` does not name: write the name of a value, or `{$raw_enum: N}` for a number it does not name",
+    );
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"code": "99"}}}),
+        "`final.outcome.code` is `99`, which the enum `ostrel.gateway.v1.OutcomeCode` does not name: write the name of a value, or `{$raw_enum: N}` for a number it does not name",
+    );
+}
+
+#[test]
+fn an_unset_on_a_field_with_no_presence_is_refused_with_what_to_write() {
+    let reason = |path: &str| {
+        format!(
+            "`$unset` on `{path}`: a field with no presence is encoded the same unset as at its default, so write its default or leave the key out"
+        )
+    };
+    for (frame, path) in [
+        (
+            json!({"final": {"outcome": {"detail": {"$unset": true}}}}),
+            "final.outcome.detail",
+        ),
+        (
+            json!({"final": {"outcome": {"code": {"$unset": true}}}}),
+            "final.outcome.code",
+        ),
+        (
+            json!({"final": {"outcome": {"attempts": {"$unset": true}}}}),
+            "final.outcome.attempts",
+        ),
+        (
+            json!({"final": {"payload": {"$unset": true}}}),
+            "final.payload",
+        ),
+        (
+            json!({"final": {"branches": {"$unset": true}}}),
+            "final.branches",
+        ),
+    ] {
+        refused_at_load_and_at_send(SERVER_FRAME, &frame, &reason(path));
+    }
+}
+
+#[test]
+fn an_unset_on_a_field_with_presence_is_the_field_left_out() {
+    let cases = [
+        (
+            SERVER_FRAME,
+            json!({"final": {"outcome": {"$unset": true}}}),
+            json!({"final": {}}),
+        ),
+        (SERVER_FRAME, json!({"final": {"$unset": true}}), json!({})),
+        (
+            SERVER_FRAME,
+            json!({"progress": {"percent": {"$unset": true}}}),
+            json!({"progress": {}}),
+        ),
+        (
+            CLIENT_FRAME,
+            json!({"header": {"payload": {"$unset": true}}}),
+            json!({"header": {}}),
+        ),
+    ];
+    for (type_name, unset, left_out) in cases {
+        loads(type_name, &unset);
+        assert_eq!(bytes_of(type_name, &unset), bytes_of(type_name, &left_out));
+    }
+}
+
+#[test]
+fn a_field_left_unset_differs_on_the_wire_from_the_same_field_set_to_its_default() {
+    assert_eq!(
+        bytes_of(
+            SERVER_FRAME,
+            &json!({"progress": {"percent": {"$unset": true}}})
+        ),
+        [0x22, 0x00]
+    );
+    assert_eq!(
+        bytes_of(SERVER_FRAME, &json!({"progress": {"percent": 0}})),
+        [0x22, 0x02, 0x08, 0x00]
+    );
+    assert_eq!(
+        bytes_of(
+            CLIENT_FRAME,
+            &json!({"header": {"payload": {"$unset": true}}})
+        ),
+        [0x0a, 0x00]
+    );
+    assert_eq!(
+        bytes_of(CLIENT_FRAME, &json!({"header": {"payload": ""}})),
+        [0x0a, 0x02, 0x12, 0x00]
+    );
+}
+
+#[test]
+fn an_unset_for_an_element_of_a_list_or_a_value_of_a_map_is_refused_at_that_element() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"branches": [{"$unset": true}]}}),
+        "`$unset` on `final.branches[0]`: an element of a repeated field or a value of a map cannot be unset, leave it out",
+    );
+    refused_at_load_and_at_send(
+        IDENTITY,
+        &json!({"labels": {"a": {"$unset": true}}}),
+        "`$unset` on `labels[a]`: an element of a repeated field or a value of a map cannot be unset, leave it out",
+    );
+}
+
+#[test]
+fn a_field_the_message_does_not_have_is_refused_at_load_with_its_path_and_message() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"nope": {"$raw_enum": 99}}}}),
+        "`final.outcome.nope` is no field of `ostrel.gateway.v1.Outcome`",
+    );
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"code": {"$raw_enum": 99}, "nope": 1}}}),
+        "`final.outcome.nope` is no field of `ostrel.gateway.v1.Outcome`",
+    );
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"nope": 1}),
+        "`nope` is no field of `ostrel.gateway.v1.InvokeServerFrame`",
+    );
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"branches": [{"nope": 1}]}}),
+        "`final.branches[0].nope` is no field of `ostrel.gateway.v1.BranchResult`",
+    );
+}
+
+#[test]
+fn a_field_written_by_its_camel_case_name_is_checked_like_one_written_by_its_proto_name() {
+    refused_at_load_and_at_send(
+        SERVER_FRAME,
+        &json!({"final": {"outcome": {"rejectReason": {"$raw_enum": 3}}}}),
+        "`final.outcome.rejectReason` is `INVALID_ARGUMENT` for 3: write the name, `$raw_enum` is only for a number the enum does not name",
+    );
+    let frame = json!({"final": {"outcome": {"rejectReason": {"$raw_enum": 99}}}});
+    loads(SERVER_FRAME, &frame);
+    assert_eq!(
+        bytes_of(SERVER_FRAME, &frame),
+        [0x32, 0x04, 0x0a, 0x02, 0x18, 0x63]
+    );
+}
