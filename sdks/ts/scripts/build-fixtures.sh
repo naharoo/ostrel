@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Builds the matrix fixtures of the TypeScript SDK: the stubs of the example contract, the compiled programs, and the
 # two executables the cross-language matrix runs, at the paths it looks for them.
-# Needs protoc and Node 22; it installs the dependencies and builds the SDK where `npm run ready` has not.
+# Needs protoc and Node 22; it installs the dependencies where `node_modules` has none, and builds the SDK.
 # Usage: scripts/build-fixtures.sh (from anywhere)
 set -eu
 
@@ -13,7 +13,9 @@ golden=$repo/crates/ostrel-codegen/tests/golden/ts/acme/orders/v1/orders_ostrel.
 protoc=${PROTOC:-protoc}
 
 cd "$here"
-npm ci --no-audit --no-fund
+if [ ! -x node_modules/.bin/tsc ]; then
+    npm ci --no-audit --no-fund
+fi
 npm run build
 
 rm -rf "$generated" "$fixtures/dist"
