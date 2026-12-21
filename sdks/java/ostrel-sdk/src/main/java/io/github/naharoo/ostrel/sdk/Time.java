@@ -4,20 +4,26 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /** The only place the client reads the time or waits on it, so that a test moves it by hand. */
 final class Time {
-  private static final ScheduledExecutorService TIMERS =
-      Executors.newSingleThreadScheduledExecutor(task -> {
-        Thread timer = new Thread(task, "ostrel-timers");
-        timer.setDaemon(true);
-        return timer;
-      });
+  private static final ScheduledExecutorService TIMERS = timerExecutor();
+
+  /** The single daemon thread every runtime timer runs on. */
+  static ScheduledThreadPoolExecutor timerExecutor() {
+    return new ScheduledThreadPoolExecutor(
+        1,
+        task -> {
+          Thread timer = new Thread(task, "ostrel-timers");
+          timer.setDaemon(true);
+          return timer;
+        });
+  }
 
   /** Where the time and the waits come from. */
   interface Source {
@@ -64,6 +70,11 @@ final class Time {
 
   /** The time of the running process. */
   static Time runtime() {
+    return runtime(TIMERS);
+  }
+
+  /** The time of the running process, its timers scheduled on {@code timers}. */
+  static Time runtime(ScheduledExecutorService timers) {
     long origin = System.nanoTime();
     return new Time(
         new Source() {
@@ -86,7 +97,7 @@ final class Time {
             }
             CompletableFuture<Void> sleep = new CompletableFuture<>();
             ScheduledFuture<?> timer =
-                TIMERS.schedule(
+                timers.schedule(
                     () -> sleep.complete(null), remaining.toNanos(), TimeUnit.NANOSECONDS);
             sleep.whenComplete((done, failure) -> timer.cancel(false));
             return sleep;
