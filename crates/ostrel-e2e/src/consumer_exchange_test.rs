@@ -229,7 +229,10 @@ fn any_other_number_of_words_is_a_usage_error_naming_both_forms() {
     assert_eq!(Command::parse(&words(&[])), expected);
     assert_eq!(Command::parse(&words(&["generator"])), expected);
     assert_eq!(Command::parse(&words(&["generator", "/a", "/b"])), expected);
-    assert_eq!(Command::parse(&words(&["/work/consumer", "ostrel-python"])), expected);
+    assert_eq!(
+        Command::parse(&words(&["/work/consumer", "ostrel-python"])),
+        expected
+    );
     assert_eq!(
         Usage.to_string(),
         "usage: ostrel-e2e-consumer-exchange <consumer> <sdk> <run> | ostrel-e2e-consumer-exchange generator <directory>"

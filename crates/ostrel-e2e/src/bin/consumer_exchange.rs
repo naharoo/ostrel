@@ -33,11 +33,7 @@ async fn main() -> ExitCode {
         Err(usage) => return refused(&usage, 2),
     };
     match command {
-        Command::Exchange {
-            consumer,
-            sdk,
-            run,
-        } => {
+        Command::Exchange { consumer, sdk, run } => {
             let expectation = Expectation {
                 sdk: &sdk,
                 run: &run,
