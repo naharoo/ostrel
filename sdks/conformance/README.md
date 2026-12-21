@@ -187,7 +187,7 @@ Every port passes all of them. `name`: what it pins.
 ### caller
 
 - `a_branch_whose_executed_is_a_number_the_sdk_does_not_know_is_reported_unspecified_and_never_unknown`: a branch whose executed number this SDK does not know, listed after a readable one, is reported EXECUTED_UNSPECIFIED and never UNKNOWN
-- `a_branch_with_an_outcome_code_this_sdk_does_not_know_is_a_protocol_violation_of_the_call`: a Final that lists a branch whose outcome code is none this SDK knows, after a readable branch, ends the broadcast INTERNAL with the execution unknown
+- `a_branch_with_an_outcome_code_this_sdk_does_not_know_ends_that_branch_internal_and_no_other`: a Final that lists a branch whose outcome code is none this SDK knows, between two readable ones, ends that branch INTERNAL with the execution unknown and changes neither the other branches nor the outcome of the call
 - `a_broadcast_attach_lists_the_broadcast_capability_and_collects_every_branch`: attaching to a Broadcast opens an Attach that lists broadcast and ends with every branch of its Final
 - `a_broadcast_lists_the_broadcast_capability_and_yields_each_branch_as_it_ends`: a Broadcast opens an Invoke that also lists broadcast, yields a branch when its frame arrives, and collects every branch the Final lists
 - `a_broadcast_whose_final_was_too_large_ends_responder_failed_payload_too_large_with_every_branch`: the Final of a Broadcast the node could not carry whole is RESPONDER_FAILED with the detail code PAYLOAD_TOO_LARGE and the outcome of every branch, which the caller reads as such
@@ -260,7 +260,6 @@ Every port passes all of them. `name`: what it pins.
 - `resubmission_waits_a_doubling_window_between_submissions`: each submission after a break waits within a window that doubles with every break, and a submission is not made before the wait is over
 - `a_resubmission_is_made_only_within_the_timeout_of_the_call`: a keyed call with a short timeout is submitted again with the time it has left and ends DEADLINE_EXCEEDED when the back-off would pass its timeout
 - `a_resubmission_is_made_only_within_sixty_seconds_of_the_first_submission`: a keyed call whose first submission breaks before Accepted is submitted again when that is 59.999 s after it began, and is not when it is 60 s after
-- `a_status_whose_branch_has_an_outcome_code_this_sdk_does_not_know_is_read_as_a_call_that_ended_internal`: a status that lists a branch whose outcome code is none this SDK knows, after a readable branch, is returned with its state, and the call ended INTERNAL with the execution unknown
 - `a_status_whose_outcome_code_is_a_number_the_sdk_does_not_know_is_read_as_a_call_that_ended_internal`: a status of a completed call whose outcome code is none this SDK knows is returned with its state, and the call ended INTERNAL with the execution unknown, as for a Final
 - `a_status_with_a_negative_state_is_a_protocol_violation`: a status whose state is a negative number is refused as a protocol violation and never read as a state
 - `a_status_with_the_unspecified_state_is_a_protocol_violation`: a status whose state is CALL_STATE_UNSPECIFIED is refused as a protocol violation and never read as a state
