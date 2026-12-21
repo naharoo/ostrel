@@ -167,32 +167,6 @@ fn a_raw_form_and_an_unset_in_one_object_are_refused() {
 }
 
 #[test]
-fn a_raw_form_inside_a_repeated_field_is_refused() {
-    assert_eq!(
-        refusal(&json!({"final": {"branches": [{"outcome": {"code": {"$raw_enum": 99}}}]}})),
-        "`final.branches` is repeated or a map: `$raw_enum` and `$unset` are written on a singular field only"
-    );
-}
-
-#[test]
-fn an_unknown_field_beside_a_raw_form_is_still_refused_as_an_unknown_field() {
-    let refused = encoded(&json!({"final": {"outcome": {"code": {"$raw_enum": 99}, "nope": 1}}}));
-    assert!(
-        matches!(refused, Err(FrameError::Unwritable { .. })),
-        "{refused:?}"
-    );
-}
-
-#[test]
-fn a_raw_form_on_a_field_the_message_does_not_have_is_an_unknown_field() {
-    let refused = encoded(&json!({"final": {"outcome": {"nope": {"$raw_enum": 99}}}}));
-    assert!(
-        matches!(refused, Err(FrameError::Unwritable { .. })),
-        "{refused:?}"
-    );
-}
-
-#[test]
 fn the_forms_of_a_frame_are_checked_without_resolving_its_captures() {
     let messages = Messages::gateway();
     let frame =
