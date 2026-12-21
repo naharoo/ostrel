@@ -60,7 +60,8 @@ if ! cargo check --quiet; then
     echo "install-crates: the consumer does not resolve and compile against the local index" >&2
     exit 1
 fi
-python3 -I "$here/crates_index.py" lock Cargo.lock --source "$registry_url" --names "$names" || exit 1
+python3 -I "$here/crates_index.py" lock Cargo.lock --source "$registry_url" --names "$names" \
+    --crates "$crates" --version "$version" || exit 1
 for name in $(echo "$names" | tr ',' ' '); do
     echo "install-crates: $name@=$version resolves from the local index and compiles"
 done

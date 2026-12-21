@@ -4,9 +4,9 @@ index  <crates dir> <registry dir> --version V --names a,b,c
     Lays the `.crate` files out as cargo's `local-registry` source reads them: the files beside an `index/`
     holding one JSON line per version, written from the manifest inside each crate. A dependency on one of the
     named crates belongs to this registry; every other dependency belongs to crates.io.
-lock   <Cargo.lock> --source S --names a,b,c
-    Reads the resolution back: each named crate must come from the source S, nothing else may, and no crate
-    may come from a path.
+lock   <Cargo.lock> --source S --names a,b,c --crates <crates dir> --version V
+    Reads the resolution back: each named crate must come from the source S and carry the checksum of the `.crate`
+    file in <crates dir>, nothing else may come from S, and no crate may come from a path.
 Prints each problem on standard error and exits 1; sends nothing anywhere.
 """
 
@@ -109,7 +109,12 @@ def build_index(crates, registry, version, names):
     return problems
 
 
-def check_lock(lock, source, names):
+def crate_checksums(crates, version, names):
+    """The SHA-256 of each named `.crate` file, which is what a lock records as the checksum of the crate."""
+    return {name: hashlib.sha256((crates / f"{name}-{version}.crate").read_bytes()).hexdigest() for name in names}
+
+
+def check_lock(lock, source, names, checksums):
     packages = tomllib.loads(Path(lock).read_text()).get("package", [])
     problems = []
     found = set()
@@ -117,8 +122,12 @@ def check_lock(lock, source, names):
         name, origin = package["name"], package.get("source")
         if name in names:
             found.add(name)
+            pin = f"{name}@={package['version']}"
             if origin != source:
-                problems.append(f"{name}@={package['version']}: resolved from {origin or 'a path'}, not from the local index")
+                problems.append(f"{pin}: resolved from {origin or 'a path'}, not from the local index")
+            elif package.get("checksum") != checksums[name]:
+                recorded = f"checksum {package['checksum']}" if "checksum" in package else "no checksum"
+                problems.append(f"{pin}: the lock records {recorded}, the installed crate is {checksums[name]}")
         elif origin == source:
             problems.append(f"{name}: resolved from the local index, which holds only {', '.join(sorted(names))}")
         elif origin is None and package.get("version") and name != "consumer":
@@ -139,12 +148,15 @@ def main():
     lock.add_argument("lockfile")
     lock.add_argument("--source", required=True)
     lock.add_argument("--names", required=True)
+    lock.add_argument("--crates", required=True)
+    lock.add_argument("--version", required=True)
     arguments = parser.parse_args()
     names = arguments.names.split(",")
     if arguments.command == "index":
         problems = build_index(Path(arguments.crates), Path(arguments.registry), arguments.version, names)
     else:
-        problems = check_lock(arguments.lockfile, arguments.source, set(names))
+        checksums = crate_checksums(Path(arguments.crates), arguments.version, names)
+        problems = check_lock(arguments.lockfile, arguments.source, set(names), checksums)
     for problem in problems:
         print(f"install-crates: {problem}", file=sys.stderr)
     return 1 if problems else 0
