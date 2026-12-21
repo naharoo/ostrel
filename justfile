@@ -223,6 +223,7 @@ release-scripts:
     scripts/release-test.sh
     scripts/release/publish-test.sh
     scripts/release/check-published-test.sh
+    scripts/release/install-crates-test.sh
     python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
 
 # The dry run of the publications that need no Docker, into target/release-dry-run: each package is built as its
