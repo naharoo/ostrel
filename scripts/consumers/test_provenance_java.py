@@ -245,6 +245,18 @@ class GradleDistributionTest(Directory):
     def test_the_distribution_is_named_by_the_file_its_url_ends_with(self):
         self.assertEqual(provenance.gradle_distribution_name(WRAPPER_PROPERTIES % self.sum), "gradle-9.9.4-bin.zip")
 
+    def test_the_url_is_read_without_the_escapes_of_a_properties_file(self):
+        self.assertEqual(
+            provenance.gradle_distribution_url(WRAPPER_PROPERTIES % self.sum),
+            "https://services.gradle.org/distributions/gradle-9.9.4-bin.zip",
+        )
+
+    def test_the_directory_the_wrapper_unpacks_a_distribution_in_is_the_name_and_the_hash_of_its_url(self):
+        self.assertEqual(
+            provenance.gradle_distribution_store(WRAPPER_PROPERTIES % self.sum),
+            "wrapper/dists/gradle-9.9.4-bin/cz5288b31tb0e8cpplasp7z5l",
+        )
+
     def test_a_wrapper_without_a_distribution_url_is_refused(self):
         with self.assertRaises(ValueError):
             provenance.gradle_distribution_name("distributionBase=GRADLE_USER_HOME\n")
@@ -419,9 +431,9 @@ class ResolutionTest(Directory):
         self.report(
             classes={
                 "consumer.App": str(self.classes),
-                "io.github.naharoo.ostrel.sdk.Ostrel": str(self.jar),
-                "io.github.naharoo.ostrel.sdk.Forged": "<none>",
                 "consumer.Forged": "<none>",
+                "io.github.naharoo.ostrel.sdk.Forged": "<none>",
+                "io.github.naharoo.ostrel.sdk.Ostrel": str(self.jar),
             }
         )
         self.assertEqual(
