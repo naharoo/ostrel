@@ -50,8 +50,6 @@ export interface NodeOptions {
   readonly environment?: Readonly<Record<string, string | undefined>>;
   /** How long the node has to say it is ready, in milliseconds. */
   readonly readyWithinMs?: number;
-  /** What the bound of `readyWithinMs` runs on; the real clock unless a test of the kit moves it. */
-  readonly deadline?: Deadline;
   /** The `docker` that runs an image; the one on the path unless given. */
   readonly docker?: string;
 }
@@ -180,9 +178,12 @@ async function startImage(
   }
 }
 
-async function start(source: NodeSource, options: NodeOptions): Promise<Running> {
+async function start(
+  source: NodeSource,
+  options: NodeOptions,
+  deadline: Deadline,
+): Promise<Running> {
   const withinMs = options.readyWithinMs ?? DEFAULT_READY_WITHIN_MS;
-  const deadline = options.deadline ?? realDeadline;
   try {
     return source.kind === 'binary'
       ? await startBinary(source.path, withinMs, deadline)
@@ -192,6 +193,16 @@ async function start(source: NodeSource, options: NodeOptions): Promise<Running>
       `the node could not be started from ${source.describe}: ${(error as Error).message}`,
     );
   }
+}
+
+let startedOn: (deadline: Deadline, options: NodeOptions) => Promise<OstrelNode>;
+
+/**
+ * `OstrelNode.start` with the bound of `readyWithinMs` on `deadline`, which a test of the kit moves. The package
+ * does not export it, so that no option of the published API exists for the kit's own tests.
+ */
+export function startOnADeadline(deadline: Deadline, options: NodeOptions): Promise<OstrelNode> {
+  return startedOn(deadline, options);
 }
 
 /** A dev node a test started, which it stops. */
@@ -212,9 +223,15 @@ export class OstrelNode {
   }
 
   /** Starts a dev node from `OSTREL_BIN`, `OSTREL_IMAGE` or the released image, and answers once it has said it is ready. */
-  static async start(options: NodeOptions = {}): Promise<OstrelNode> {
-    const source = resolveNodeSource(options.environment ?? process.env, SDK_VERSION);
-    return new OstrelNode(source, await start(source, options));
+  static start(options: NodeOptions = {}): Promise<OstrelNode> {
+    return startOnADeadline(realDeadline, options);
+  }
+
+  static {
+    startedOn = async (deadline, options) => {
+      const source = resolveNodeSource(options.environment ?? process.env, SDK_VERSION);
+      return new OstrelNode(source, await start(source, options, deadline));
+    };
   }
 
   /** Pushes a contract through the control port, as `ostrel contract push` does. */
