@@ -200,6 +200,13 @@ ready-ts:
 ready-python:
     sdks/python/ready.sh
 
+# Releases a version (`just release 0.2.0`, a leading v allowed): every manifest set to it, the lockfiles
+# following, one commit, the annotated tag v<version>, and master and the tag pushed together — the tag starts
+# the release workflow. Refuses anything but a clean, up-to-date master and a version whose tag is unspent.
+release version:
+    scripts/release-test.sh
+    scripts/release.sh {{version}}
+
 # Every SDK manifest is at the version of the workspace, and the script that says so is itself tested
 sdk-versions:
     scripts/sdk-versions-test.sh
@@ -209,6 +216,7 @@ sdk-versions:
 # each script is what it sends, in what order, and that nothing is sent without the push of a version tag. Reaches
 # no network.
 release-scripts:
+    scripts/release-test.sh
     scripts/release/publish-test.sh
     scripts/release/check-published-test.sh
     python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
