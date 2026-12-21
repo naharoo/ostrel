@@ -100,10 +100,21 @@ fn links_succeeds_when_every_link_of_the_repository_it_runs_in_resolves() {
     );
 }
 
+/// Proves this checkout's Markdown, stray untracked files included, has no broken link and that the scanner still
+/// reads thousands of links; it proves nothing about what git carries, which the unit tests of the rules do.
 #[test]
-fn links_resolves_every_link_of_this_repository() {
+fn links_resolves_every_link_of_this_checkout_and_still_reads_thousands() {
     let output = xtask(&["links"]).unwrap();
 
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
     assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let counts: Vec<usize> = stdout
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    assert!(
+        matches!(counts[..], [files, links] if files >= 800 && links >= 5000),
+        "{stdout}"
+    );
 }
