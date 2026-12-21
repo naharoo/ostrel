@@ -14,15 +14,21 @@ import java.util.function.Supplier;
 final class Time {
   private static final ScheduledExecutorService TIMERS = timerExecutor();
 
-  /** The single daemon thread every runtime timer runs on. */
+  /**
+   * The single daemon thread every runtime timer runs on. A cancelled timer leaves its queue at
+   * once, since one is armed and dropped per frame.
+   */
   static ScheduledThreadPoolExecutor timerExecutor() {
-    return new ScheduledThreadPoolExecutor(
-        1,
-        task -> {
-          Thread timer = new Thread(task, "ostrel-timers");
-          timer.setDaemon(true);
-          return timer;
-        });
+    ScheduledThreadPoolExecutor timers =
+        new ScheduledThreadPoolExecutor(
+            1,
+            task -> {
+              Thread timer = new Thread(task, "ostrel-timers");
+              timer.setDaemon(true);
+              return timer;
+            });
+    timers.setRemoveOnCancelPolicy(true);
+    return timers;
   }
 
   /** Where the time and the waits come from. */

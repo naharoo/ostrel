@@ -309,7 +309,8 @@ class TimeTest {
       String value = time.within(WAIT, Duration.ofHours(1), answer);
 
       assertEquals("answered", value);
-      assertTrue(timers.getQueue().isEmpty(), "a cancelled timer stayed queued: " + timers.getQueue());
+      assertTrue(
+          timers.getQueue().isEmpty(), "a cancelled timer stayed queued: " + timers.getQueue());
     } finally {
       timers.shutdownNow();
     }
