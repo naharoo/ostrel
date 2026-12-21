@@ -21,17 +21,18 @@ import {
   CONTAINER_DATA_PORT,
   binaryConfig,
   boundPorts,
+  saysReady,
   type BoundPorts,
   containerRunArguments,
   portOfDockerAnswer,
 } from './launch.js';
+import { OutputLines, untilSaid } from './output.js';
 import { resolveNodeSource, type NodeSource } from './node-source.js';
 
 const run = promisify(execFile);
 
-const READY_PATH = '/api/v1/contracts';
+const READY_WAIT = 'it was ready';
 const DEFAULT_READY_WITHIN_MS = 30_000;
-const PROBE_PAUSE_MS = 25;
 
 /** The node could not be started. */
 export class NodeStartError extends Error {
@@ -46,7 +47,7 @@ export class TestkitSeamError extends Error {
 export interface NodeOptions {
   /** Where `OSTREL_BIN` and `OSTREL_IMAGE` are read from; the process environment unless given. */
   readonly environment?: Readonly<Record<string, string | undefined>>;
-  /** How long the control port has to answer, in milliseconds. */
+  /** How long the node has to say it is ready, in milliseconds. */
   readonly readyWithinMs?: number;
   /** The `docker` that runs an image; the one on the path unless given. */
   readonly docker?: string;
@@ -65,73 +66,26 @@ interface Running {
   stop(): Promise<void>;
 }
 
-async function answers(controlUrl: string): Promise<boolean> {
-  try {
-    const answer = await fetch(`${controlUrl}${READY_PATH}`, {
-      signal: AbortSignal.timeout(1_000),
-    });
-    return answer.status === 200;
-  } catch {
-    return false;
+/** The ports a node said it bound, once it has said it is ready; a node that is ready without them is no node this kit can reach. */
+function readyPorts(lines: readonly string[]): BoundPorts | undefined {
+  if (!saysReady(lines)) {
+    return undefined;
   }
+  const ports = boundPorts(lines);
+  if (ports === undefined) {
+    throw new Error('it said it was ready without saying which ports it bound');
+  }
+  return ports;
 }
 
-/** Resolves once the control port answers 200, or says why it will not: the process ended first, or the time is up. */
-async function untilReady(
-  controlUrl: string,
-  withinMs: number,
-  ended: Promise<string>,
-): Promise<void> {
-  const deadline = Date.now() + withinMs;
-  const never = Symbol('not ended');
-  for (;;) {
-    if (await answers(controlUrl)) {
-      return;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `its control port did not answer GET ${READY_PATH} with 200 within ${String(withinMs)} ms`,
-      );
-    }
-    const first = await Promise.race([
-      ended,
-      new Promise<typeof never>((resolve) => {
-        setTimeout(() => {
-          resolve(never);
-        }, PROBE_PAUSE_MS);
-      }),
-    ]);
-    if (first !== never) {
-      throw new Error(first);
-    }
-  }
-}
-
-/** Resolves with the ports the node says it bound, or says why it will not: the process ended first, or the time is up. */
-function untilBound(
-  child: ChildProcess,
-  withinMs: number,
-  ended: Promise<string>,
-): Promise<BoundPorts> {
-  const lines: string[] = [];
-  let pending = '';
-  return new Promise<BoundPorts>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error(`it did not say which ports it bound within ${String(withinMs)} ms`));
-    }, withinMs);
-    void ended.then((why) => {
-      clearTimeout(timer);
-      reject(new Error(why));
+/** Resolves with why `child` is gone: it could not be run, or it ended, as `ended` words it from how. */
+function endOf(child: ChildProcess, ended: (how: string) => string): Promise<string> {
+  return new Promise<string>((resolve) => {
+    child.once('error', (error) => {
+      resolve(error.message);
     });
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const parts = (pending + chunk.toString('utf8')).split('\n');
-      pending = parts.pop() ?? '';
-      lines.push(...parts);
-      const ports = boundPorts(lines);
-      if (ports !== undefined) {
-        clearTimeout(timer);
-        resolve(ports);
-      }
+    child.once('close', (code, signal) => {
+      resolve(ended(code === null ? `signal ${String(signal)}` : `code ${String(code)}`));
     });
   });
 }
@@ -143,19 +97,12 @@ async function startBinary(path: string, withinMs: number): Promise<Running> {
   const child: ChildProcess = spawn(path, ['--config', config, 'dev'], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let printed = '';
-  child.stderr?.on('data', (chunk: Buffer) => {
-    printed += chunk.toString('utf8');
-  });
-  const ended = new Promise<string>((resolve) => {
-    child.once('error', (error) => {
-      resolve(error.message);
-    });
-    child.once('close', (code, signal) => {
-      const how = code === null ? `signal ${String(signal)}` : `code ${String(code)}`;
-      resolve(`it exited with ${how} before it answered: ${printed.trim()}`);
-    });
-  });
+  const said = OutputLines.of(child.stdout);
+  const complained = OutputLines.of(child.stderr);
+  const ended = endOf(
+    child,
+    (how) => `it exited with ${how} before it was ready: ${complained.lines.join('\n').trim()}`,
+  );
   const stop = (): Promise<void> => {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL');
@@ -164,10 +111,12 @@ async function startBinary(path: string, withinMs: number): Promise<Running> {
     return ended.then(() => undefined);
   };
   try {
-    const { data, control } = await untilBound(child, withinMs, ended);
-    const controlUrl = `http://127.0.0.1:${String(control)}`;
-    await untilReady(controlUrl, withinMs, ended);
-    return { endpoint: `http://127.0.0.1:${String(data)}`, controlUrl, stop };
+    const { data, control } = await untilSaid([said], readyPorts, READY_WAIT, withinMs, ended);
+    return {
+      endpoint: `http://127.0.0.1:${String(data)}`,
+      controlUrl: `http://127.0.0.1:${String(control)}`,
+      stop,
+    };
   } catch (error) {
     await stop();
     throw error;
@@ -177,17 +126,37 @@ async function startBinary(path: string, withinMs: number): Promise<Running> {
 async function startImage(image: string, docker: string, withinMs: number): Promise<Running> {
   const name = `ostrel-testkit-${randomBytes(6).toString('hex')}`;
   await run(docker, containerRunArguments(image, name));
+  const logs = spawn(docker, ['logs', '--follow', name], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const said = [OutputLines.of(logs.stdout), OutputLines.of(logs.stderr)];
+  const ended = endOf(
+    logs,
+    () =>
+      `its log ended before it said it was ready: ${said
+        .flatMap((lines) => lines.lines)
+        .join('\n')
+        .trim()}`,
+  );
   const remove = async (): Promise<void> => {
+    logs.kill('SIGKILL');
     await run(docker, ['rm', '--force', name]);
   };
   try {
+    await untilSaid(
+      said,
+      (lines) => (saysReady(lines) ? true : undefined),
+      READY_WAIT,
+      withinMs,
+      ended,
+    );
     const published = async (port: number): Promise<number> =>
       portOfDockerAnswer((await run(docker, ['port', name, `${String(port)}/tcp`])).stdout);
     const data = await published(CONTAINER_DATA_PORT);
     const control = await published(CONTAINER_CONTROL_PORT);
-    const controlUrl = `http://127.0.0.1:${String(control)}`;
-    await untilReady(controlUrl, withinMs, new Promise<string>(() => undefined));
-    return { endpoint: `http://127.0.0.1:${String(data)}`, controlUrl, stop: remove };
+    return {
+      endpoint: `http://127.0.0.1:${String(data)}`,
+      controlUrl: `http://127.0.0.1:${String(control)}`,
+      stop: remove,
+    };
   } catch (error) {
     await remove();
     throw error;
@@ -224,7 +193,7 @@ export class OstrelNode {
     this.#running = running;
   }
 
-  /** Starts a dev node from `OSTREL_BIN`, `OSTREL_IMAGE` or the released image, and answers once it is ready. */
+  /** Starts a dev node from `OSTREL_BIN`, `OSTREL_IMAGE` or the released image, and answers once it has said it is ready. */
   static async start(options: NodeOptions = {}): Promise<OstrelNode> {
     const source = resolveNodeSource(options.environment ?? process.env, SDK_VERSION);
     return new OstrelNode(source, await start(source, options));

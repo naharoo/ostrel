@@ -8,6 +8,7 @@ export interface BoundPorts {
 }
 
 const BOUND_MESSAGE = 'this node bound a port';
+const READY_MESSAGE = 'this node is ready';
 const DATA_LISTENER = 'dev';
 
 /** The config of a dev node whose ports are all left to it: each is bound on loopback at port zero. */
@@ -35,17 +36,28 @@ interface Said {
   readonly port: number;
 }
 
-function saidBy(line: string): Said | undefined {
-  let value: unknown;
+function parsed(line: string): Record<string, unknown> | undefined {
   try {
-    value = JSON.parse(line);
+    const value: unknown = JSON.parse(line);
+    return typeof value === 'object' && value !== null
+      ? (value as Record<string, unknown>)
+      : undefined;
   } catch {
     return undefined;
   }
-  if (typeof value !== 'object' || value === null) {
+}
+
+/** Whether any of `lines` is the node saying it is ready. */
+export function saysReady(lines: readonly string[]): boolean {
+  return lines.some((line) => parsed(line)?.['msg'] === READY_MESSAGE);
+}
+
+function saidBy(line: string): Said | undefined {
+  const value = parsed(line);
+  if (value === undefined) {
     return undefined;
   }
-  const { msg, port, address, listener } = value as Record<string, unknown>;
+  const { msg, port, address, listener } = value;
   if (msg !== BOUND_MESSAGE || typeof port !== 'string' || typeof address !== 'string') {
     return undefined;
   }

@@ -41,7 +41,9 @@ const heldPort = () => new Promise((resolve) => {
   const server = require('node:net').createServer();
   server.listen(0, '127.0.0.1', () => resolve(server.address().port));
 });
-if (mode === 'silent') {
+if (mode === 'portless') {
+  console.log(JSON.stringify({ msg: 'this node is ready' }));
+} else if (mode === 'silent') {
   heldPort().then((control) => {
     say('control', '127.0.0.1:' + control);
     say('listener', '127.0.0.1:' + control, 'dev');
