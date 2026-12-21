@@ -210,6 +210,41 @@ fn a_link_in_angle_brackets_and_with_a_title_is_read_by_its_target() {
 }
 
 #[test]
+fn a_target_padded_with_whitespace_is_read_by_its_target() {
+    assert_eq!(
+        targets("[a]( gone.md ) [b](\tb.md\t\"t\" ) [c]( <my file.md> )"),
+        ["gone.md", "b.md", "my file.md"]
+    );
+    assert_eq!(problems(&[("a.md", "[a]( gone.md )")])[0].2, "gone.md");
+}
+
+#[test]
+fn a_parenthesised_title_is_not_part_of_the_target() {
+    assert_eq!(
+        targets("[a](gone.md (The title)) and [b](b.md 'T') and [c](c.md \"T\")"),
+        ["gone.md", "b.md", "c.md"]
+    );
+    assert_eq!(targets("[a](gone.md (unclosed title)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_reference_definition_is_deliberately_not_a_link() {
+    assert_eq!(targets("[x][a]\n\n[a]: gone.md \"t\""), Vec::<String>::new());
+}
+
+#[test]
+fn raw_html_is_deliberately_not_a_link() {
+    let text = "<a href=\"gone.md\">x</a> <img src=\"gone.png\" alt=\"y\">";
+
+    assert_eq!(targets(text), Vec::<String>::new());
+}
+
+#[test]
+fn a_target_broken_across_two_lines_is_deliberately_not_a_link() {
+    assert_eq!(targets("[a](gone\n.md) and [b](\ngone.md)"), Vec::<String>::new());
+}
+
+#[test]
 fn parentheses_inside_a_target_are_balanced() {
     assert_eq!(targets("[a](dir/a_(1).md) after"), ["dir/a_(1).md"]);
 }
