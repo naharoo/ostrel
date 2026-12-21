@@ -1098,8 +1098,7 @@ fn violations(name: &str, yaml: &str) -> Result<Vec<String>, Failure> {
             let path = step
                 .get("with")
                 .and_then(|with| with.get("path"))
-                .map(scalar)
-                .unwrap_or_default();
+                .map_or_default(scalar);
             if path.contains(".gradle") {
                 found.push(format!(
                     "`{job_name}` caches the Gradle home twice: `actions/cache` has a path in `.gradle`"
