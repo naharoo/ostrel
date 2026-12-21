@@ -25,6 +25,16 @@ stub_path="consumer/words/v1/words_ostrel.py"
 # shellcheck source=environment.sh
 . "$consumers/environment.sh"
 
+# The interpreters of the consumer ignore the settings of the machine, so a path named here would be silently dropped:
+# a machine that names one is refused, so that nobody believes it was read.
+for name in PYTHONPATH PYTHONHOME; do
+    value=$(printenv "$name" || true)
+    if [ -n "$value" ]; then
+        echo "consume-python: $name is set ($value): the consumer is built and run without it; unset it" >&2
+        exit 1
+    fi
+done
+
 exchange=${OSTREL_CONSUMER_EXCHANGE:-}
 if [ -z "$exchange" ]; then
     (cd "$here/../.." && cargo build --locked --quiet -p ostrel-e2e --bin ostrel-e2e-consumer-exchange)
@@ -48,6 +58,9 @@ cp -R "$template"/. "$consumer/"
 run=$(python3 -I "$consumers/provenance.py" run-name)
 python3 -I "$consumers/provenance.py" contract "$consumers/contract" "$consumer/contract" --run "$run"
 
+python3 -I "$consumers/provenance.py" requirements "$consumer/requirements.txt" || exit 1
+python3 -I "$consumers/provenance.py" tree "$consumer" || exit 1
+
 scrubbed python3 -m venv "$venv"
 wheel=$artefacts/ostrel-$version-py3-none-any.whl
 if ! scrubbed "$venv/bin/python" -I -m pip install --isolated --disable-pip-version-check --quiet "$wheel" -r "$consumer/requirements.txt"; then
@@ -64,8 +77,16 @@ protoc "-I$consumer/contract" "--plugin=protoc-gen-ostrel=$work/plugins/protoc-g
     "$consumer/contract/consumer/words/v1/words.proto"
 purelib=$("$venv/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 cp -R "$work/generated/consumer" "$purelib/"
+python3 -I "$consumers/provenance.py" python-stub "$purelib/$stub_path" --version "$version" || exit 1
 
-scrubbed "$venv/bin/python" -I "$consumers/python_probe.py" "$consumer/app.py" "$work/report.json" "$work/probe.descriptor"
+# What the interpreter of the environment imports when the consumer runs, and where ostrel was installed from, read
+# back and not taken from what the installer was asked to do.
+if ! scrubbed "$venv/bin/python" -I "$consumers/python_probe.py" "$consumer/app.py" "$work/report.json" "$work/probe.descriptor"; then
+    echo "consume-python: the consumer does not import what it was built from" >&2
+    exit 1
+fi
+python3 -I "$consumers/provenance.py" python-resolution "$work/report.json" --version "$version" \
+    --artefacts "$artefacts" --require "ostrel,$package.words_ostrel" || exit 1
 
 # The program the harness runs: the interpreter of the environment, isolated from the machine's settings.
 cat > "$work/run" <<LAUNCHER
