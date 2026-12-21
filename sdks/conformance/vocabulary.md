@@ -29,7 +29,7 @@ results are UTF-8; a port that cannot hold a payload as text does not belong to 
   | `handlers` | the responder's handlers could not be built |
   | `rpc` | a `cancel`, `cancel_stream`, `cancel_call`, `cancel_by_key` or `status` was sent and failed |
   | `send` | an item could not be sent: the call ended, or the SDK refused the item (more items or bytes than the op allows) |
-  | `serve` | a responder ended with an error, or never became ready |
+  | `serve` | a responder ended with an error, or never became ready; when the node refused a registration the error also carries `reject_reason`, the reason the SDK reports for it (`UNSPECIFIED` for a reason it cannot name) |
 
   A command that starts a call and fails to start (`start`, `attach`, `open_stream`, `start_broadcast`,
   `attach_broadcast`) answers `err` with a **failure** (below), which has no `kind`.
@@ -217,8 +217,8 @@ gives the reasons, and the ADRs beside it the rest.
 | `CallState` of a `CallStatus` | the `status` command is refused as a protocol violation (`err` kind `rpc`) | [1074](../../docs/adr/1074-an-outcome-code-or-a-call-state-the-sdk-cannot-name-is-a-protocol-violation-of-the-frame-that-carries-it-wherever-the-frame-is-read.md), [1079](../../docs/adr/1079-a-status-whose-outcome-or-branch-the-sdk-cannot-read-is-a-snapshot-of-a-call-that-ended-internal-with-the-execution-unknown-and-a-status-whose-state-it-cannot-read-is-refused.md) |
 | `ExchangePattern` of an `Invocation` | that attempt fails with the failure of every unreadable invocation; the handler never runs and the next invocation is served | [1076](../../docs/adr/1076-an-invocation-whose-exchange-pattern-is-unspecified-or-unknown-fails-that-attempt-and-a-heartbeat-ack-attempt-state-the-sdk-cannot-name-ends-the-session.md) |
 | `AttemptState.State` of a `HeartbeatAck` attempt | a violation of the session: it ends, acting on none of the attempts, whichever position of the list holds the number | [1076](../../docs/adr/1076-an-invocation-whose-exchange-pattern-is-unspecified-or-unknown-fails-that-attempt-and-a-heartbeat-ack-attempt-state-the-sdk-cannot-name-ends-the-session.md) |
-| `SdkStatus` of a `Welcome` | read as supported: the session registers and serves | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
-| `RejectReason` of a `RegisterFailed` | the responder ends with the refusal as for a named reason | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
+| `SdkStatus` of a `Welcome` | read as supported: the session registers and serves. **Only that is asserted**: that no deprecation warning is logged is not observable here, so a reading as `DEPRECATED` would pass | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
+| `RejectReason` of a `RegisterFailed` | the responder ends with the refusal as for a named reason, reported with `reject_reason` `UNSPECIFIED` and no other | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
 | `OutcomeCode` of a `StreamEnd` | the handler is stopped and told `STREAM_INTERRUPTED` | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
 
 No port is entitled to another reading ([1078](../../docs/adr/1078-the-four-ports-differ-in-how-they-spell-an-enum-and-in-nothing-they-do-on-reading-one.md)): they differ in the spelling of their own

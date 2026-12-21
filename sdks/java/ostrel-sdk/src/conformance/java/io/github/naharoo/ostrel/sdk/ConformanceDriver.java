@@ -110,7 +110,7 @@ public final class ConformanceDriver {
     out.println(Lines.render(line));
   }
 
-  private static Map<String, Object> problem(String kind, String message) {
+  static Map<String, Object> problem(String kind, String message) {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("kind", kind);
     body.put("message", message);

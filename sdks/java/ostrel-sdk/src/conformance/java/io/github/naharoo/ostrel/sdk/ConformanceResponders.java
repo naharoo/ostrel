@@ -397,7 +397,11 @@ final class ConformanceResponders {
   }
 
   private static ConformanceDriver.Refused ended(Throwable cause) {
-    return ConformanceDriver.refused("serve", String.valueOf(cause.getMessage()));
+    Map<String, Object> body = ConformanceDriver.problem("serve", String.valueOf(cause.getMessage()));
+    if (cause instanceof ServeException refusal) {
+      refusal.rejectReason().ifPresent(reason -> body.put("reject_reason", reason.name()));
+    }
+    return new ConformanceDriver.Refused(body);
   }
 
   private static void await(CompletableFuture<Void> future) throws ConformanceDriver.Refused {

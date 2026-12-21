@@ -15,6 +15,8 @@ Three fields the responder side reads inform and decide nothing the guarantees r
 
 ## Consequences
 
+**Not asserted.** The scenarios of `Welcome.sdk_status` assert that the session registers and serves, and nothing else: the only effect of `DEPRECATED` is a warning in the SDK's own log, which the conformance vocabulary has no way to observe in any port, and the scenario of a deprecated Welcome passes just the same. A port that read an unknown status as `DEPRECATED` (the reading refused below) would therefore pass them. The half of the decision that no deprecation is reported rests on the reading of the code and on the unit tests of the SDKs; it is a reading named as unasserted, not one the suite proves. Observing the warning needs a log capture in each of four drivers and is a row of `docs/DEFERRED.md`.
+
 An SDK never ends a session or keeps a handler running because of one of these three numbers. `STREAM_INTERRUPTED` is the code the SDK reports for a stream it lost, so the application sees a stream that ended for a reason it cannot tell, the honest reading.
 
 ## Alternatives considered
