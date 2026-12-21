@@ -52,9 +52,9 @@ tasks.withType<JavaCompile>().configureEach {
     }
 }
 
-// The stubs the code generation wrote carry no doc comments, and the fixtures are a program, not a library.
+// The stubs the code generation wrote carry no doc comments, so the javadoc is of the sources people write.
 tasks.javadoc {
-    enabled = false
+    setSource(fileTree("src/main/java"))
 }
 
 val matrixFixtures = tasks.register("matrixFixtures") {
