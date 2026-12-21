@@ -1,3 +1,3 @@
 rootProject.name = "ostrel-sdks"
 
-include("ostrel-sdk", "ostrel-testkit")
+include("ostrel-sdk", "ostrel-testkit", "fixtures")

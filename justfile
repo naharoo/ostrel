@@ -41,6 +41,7 @@ conformance:
 polyglot-fixtures:
     sdks/python/scripts/build-fixtures.sh
     sdks/ts/scripts/build-fixtures.sh
+    sdks/java/scripts/build-fixtures.sh
 
 # End-to-end tests (needs Docker); arguments go to nextest, for example: just e2e --partition count:1/3
 e2e *args:
