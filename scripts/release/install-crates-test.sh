@@ -189,7 +189,7 @@ for missing in ostrel-gateway-proto ostrel-sdk ostrel-codegen; do
     rm "$work/missing_$missing-crates/$missing-$version.crate"
     run "missing_$missing" "$work/missing_$missing-crates"
     check_status "missing_$missing" 1
-    check_names "missing_$missing" "$missing@=$version"
+    check_names "missing_$missing" "$missing@=$version: $missing-$version.crate is not in $work/missing_$missing-crates"
     check_does_not_name "missing_$missing" "resolves from the local index"
 done
 
@@ -199,7 +199,7 @@ crates_dir "$work/unreadable-crates"
 printf 'not an archive' > "$work/unreadable-crates/ostrel-sdk-$version.crate"
 run unreadable "$work/unreadable-crates"
 check_status unreadable 1
-check_names unreadable "ostrel-sdk@=$version"
+check_names unreadable "ostrel-sdk@=$version: ostrel-sdk-$version.crate cannot be read as a crate ("
 
 fixture another_version
 crates_dir "$work/another_version-crates"
@@ -207,7 +207,22 @@ pack ostrel-sdk 0.9.9 "$work/another_version-scratch" "$sdk_manifest" "$sdk_lib"
 cp "$work/another_version-scratch/ostrel-sdk-0.9.9.crate" "$work/another_version-crates/ostrel-sdk-$version.crate"
 run another_version "$work/another_version-crates"
 check_status another_version 1
-check_names another_version "ostrel-sdk@=$version"
+check_names another_version "ostrel-sdk@=$version: ostrel-sdk-$version.crate holds no ostrel-sdk-$version/Cargo.toml"
+check_does_not_name another_version "resolves from the local index"
+
+# A crate whose folder says the version and whose manifest says another is refused by what it holds.
+fixture manifest_of_another_version
+crates_dir "$work/manifest_of_another_version-crates"
+pack ostrel-sdk 0.9.9 "$work/manifest_of_another_version-scratch" "$sdk_manifest" "$sdk_lib" "$sdk_build"
+mkdir "$work/manifest_of_another_version-unpacked"
+tar -xzf "$work/manifest_of_another_version-scratch/ostrel-sdk-0.9.9.crate" -C "$work/manifest_of_another_version-unpacked"
+mv "$work/manifest_of_another_version-unpacked/ostrel-sdk-0.9.9" "$work/manifest_of_another_version-unpacked/ostrel-sdk-$version"
+tar -czf "$work/manifest_of_another_version-crates/ostrel-sdk-$version.crate" \
+    -C "$work/manifest_of_another_version-unpacked" "ostrel-sdk-$version"
+run manifest_of_another_version "$work/manifest_of_another_version-crates"
+check_status manifest_of_another_version 1
+check_names manifest_of_another_version "ostrel-sdk@=$version: ostrel-sdk-$version.crate holds ostrel-sdk 0.9.9, not ostrel-sdk $version"
+check_does_not_name manifest_of_another_version "resolves from the local index"
 
 # The index holds only the three crates: a dependency of one on a version the index does not hold fails in the
 # resolution, and the failure names the local index, never crates.io, which the three names must not reach.
@@ -275,12 +290,17 @@ check_status patched 1
 check_names patched "ostrel-sdk@=$version: resolved from a path, not from the local index"
 check_does_not_name patched "resolves from the local index"
 
-# The consumer is built outside the repository: a Cargo.toml above the directory it runs in is not its workspace.
-fixture outside
-crates_dir "$work/outside-crates"
-run outside "$work/outside-crates"
-check_status outside 0
-check_does_not_name outside "workspace"
+# The consumer lives under a directory whose Cargo.toml is a workspace: it is not a member of it, so it must say so.
+fixture inside_a_workspace
+crates_dir "$work/inside_a_workspace-crates"
+mkdir -p "$work/inside_a_workspace-above/tmp"
+printf '[workspace]\nmembers = []\n' > "$work/inside_a_workspace-above/Cargo.toml"
+case_tmpdir="$work/inside_a_workspace-above/tmp"
+run inside_a_workspace "$work/inside_a_workspace-crates"
+case_tmpdir=
+check_status inside_a_workspace 0
+check_names inside_a_workspace "ostrel-sdk@=$version resolves from the local index"
+check_does_not_name inside_a_workspace "workspace"
 
 # The consumer compiles what a consumer uses of each crate, and touches an item of each. A case that breaks one
 # item, or one module, of one stand-in fails naming it: with nothing referenced, the three would compile as
