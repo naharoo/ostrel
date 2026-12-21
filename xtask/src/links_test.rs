@@ -14,7 +14,7 @@ fn nothing_else_exists(_: &Path) -> bool {
 }
 
 fn targets(markdown: &str) -> Vec<String> {
-    links(markdown)
+    links(markdown, &[])
         .into_iter()
         .map(|link| link.target)
         .collect()
@@ -190,7 +190,7 @@ fn an_autolink_and_a_bare_code_span_are_not_links() {
 
 #[test]
 fn an_image_is_a_link_to_the_file_it_embeds() {
-    assert_eq!(links("![alt](img/gone.png)")[0].target, "img/gone.png");
+    assert_eq!(links("![alt](img/gone.png)", &[])[0].target, "img/gone.png");
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn a_link_inside_a_fenced_code_block_is_not_counted() {
     let text = "```md\n[a](gone.md)\n```\n\n~~~\n[b](gone.md)\n~~~\n\n[c](real.md)";
 
     assert_eq!(
-        links(text),
+        links(text, &[]),
         [Link {
             line: 9,
             target: "real.md".to_owned()
@@ -300,7 +300,7 @@ fn a_link_inside_an_inline_code_span_is_not_a_link() {
 
 #[test]
 fn a_backtick_that_closes_no_span_leaves_the_text_after_it_as_prose() {
-    let found = problems(&[("a.md", "a ` b [c](gone.md) and ``x` [d](gone.md)")]);
+    let found = problems(&[("a.md", "a ` b [c](gone.md) and ``x [d](gone.md)")]);
 
     let targets: Vec<_> = found.iter().map(|f| f.2.as_str()).collect();
     assert_eq!(targets, ["gone.md", "gone.md"]);

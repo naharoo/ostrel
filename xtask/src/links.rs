@@ -6,8 +6,9 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-/// Targets that stand for "a link goes here" in the ADR index legend and the ADR template, recognised by their exact
-/// form so that a new placeholder is a change to this list.
+/// The one file that carries link-shaped text standing for "a link goes here", and the exact targets it uses there.
+/// Nothing else is exempt, so a new placeholder is a change to these two lines.
+const PLACEHOLDER_FILE: &str = "docs/adr/template.md";
 const PLACEHOLDER_TARGETS: [&str; 2] = ["…", "NNNN-title.md"];
 
 /// Directories under the root that the repository ignores.
@@ -210,18 +211,55 @@ fn heading_text(line: &str) -> Option<String> {
     Some(text.to_owned())
 }
 
-/// Every link of a Markdown text that is to be resolved: not in a fenced block, not external, not a placeholder.
-pub(crate) fn links(markdown: &str) -> Vec<Link> {
+/// Every link of a Markdown text that is to be resolved: not in a fenced block or an inline code span, not external,
+/// and not one of the `exempt` placeholder targets.
+pub(crate) fn links(markdown: &str, exempt: &[&str]) -> Vec<Link> {
     prose_lines(markdown)
         .flat_map(|(line, text)| {
-            targets_of(text)
+            targets_of(&without_code_spans(text))
                 .into_iter()
-                .filter(|target| {
-                    !PLACEHOLDER_TARGETS.contains(&target.as_str()) && !is_external(target)
-                })
+                .filter(|target| !exempt.contains(&target.as_str()) && !is_external(target))
                 .map(move |target| Link { line, target })
         })
         .collect()
+}
+
+/// The line without its inline code spans: a run of backticks opens a span that the next run of the same length
+/// closes, and a run that closes nothing is ordinary text.
+fn without_code_spans(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let run_at = |start: usize| chars.iter().skip(start).take_while(|c| **c == '`').count();
+    let mut kept = String::new();
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        if c != '`' {
+            kept.push(c);
+            at += 1;
+            continue;
+        }
+        let length = run_at(at);
+        let mut probe = at + length;
+        let closing = loop {
+            match chars.get(probe) {
+                None => break None,
+                Some('`') => {
+                    let found = run_at(probe);
+                    if found == length {
+                        break Some(probe + found);
+                    }
+                    probe += found;
+                }
+                Some(_) => probe += 1,
+            }
+        };
+        if let Some(end) = closing {
+            at = end;
+        } else {
+            kept.extend(std::iter::repeat_n('`', length));
+            at += length;
+        }
+    }
+    kept
 }
 
 fn targets_of(line: &str) -> Vec<String> {
@@ -351,7 +389,12 @@ pub(crate) fn check(docs: &BTreeMap<PathBuf, String>, exists: impl Fn(&Path) -> 
         ..Report::default()
     };
     for (file, text) in docs {
-        for link in links(text) {
+        let exempt: &[&str] = if file == Path::new(PLACEHOLDER_FILE) {
+            &PLACEHOLDER_TARGETS
+        } else {
+            &[]
+        };
+        for link in links(text, exempt) {
             report.links += 1;
             let (path, fragment) = split_target(&link.target);
             let (path, fragment) = (percent_decode(path), percent_decode(fragment));
