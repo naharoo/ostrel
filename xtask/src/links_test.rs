@@ -286,6 +286,59 @@ fn a_fence_closes_only_with_its_own_character_and_at_least_its_length() {
 }
 
 #[test]
+fn a_line_that_starts_with_an_inline_code_span_opens_no_fence() {
+    let text = "`code` starts a line\n[a](gone.md)\n``two`` too\n[b](gone.md)";
+
+    assert_eq!(targets(text), ["gone.md", "gone.md"]);
+}
+
+#[test]
+fn a_run_of_three_is_the_shortest_fence_and_a_run_of_two_is_not() {
+    assert_eq!(targets("``\n[a](gone.md)\n``"), ["gone.md"]);
+    assert_eq!(targets("```\n[a](gone.md)\n```"), Vec::<String>::new());
+    assert_eq!(targets("~~\n[a](gone.md)\n~~"), ["gone.md"]);
+}
+
+#[test]
+fn a_backtick_run_with_a_backtick_in_its_info_string_is_inline_code_and_opens_no_fence() {
+    assert_eq!(targets("```x```\n[a](gone.md)"), ["gone.md"]);
+    assert_eq!(targets("```x`y\n[a](gone.md)"), ["gone.md"]);
+}
+
+#[test]
+fn a_tilde_fence_may_have_a_backtick_in_its_info_string() {
+    assert_eq!(targets("~~~ a`b\n[a](gone.md)\n~~~"), Vec::<String>::new());
+}
+
+#[test]
+fn a_backtick_fence_with_an_info_string_opens_and_a_line_with_one_inside_does_not_close() {
+    let text = "```rust\n```rust\n[a](gone.md)\n```\n[b](real.md)";
+
+    assert_eq!(targets(text), ["real.md"]);
+}
+
+#[test]
+fn a_fence_closes_on_a_run_followed_only_by_spaces() {
+    assert_eq!(targets("```\n[a](gone.md)\n```   \n[b](real.md)"), ["real.md"]);
+}
+
+#[test]
+fn a_fence_indented_three_spaces_is_a_fence_and_one_indented_four_is_code() {
+    assert_eq!(targets("   ```\n[a](gone.md)\n   ```"), Vec::<String>::new());
+    assert_eq!(targets("    ```\n[a](gone.md)"), ["gone.md"]);
+    assert_eq!(
+        targets("```\n[a](gone.md)\n    ```\n[b](gone.md)"),
+        Vec::<String>::new(),
+        "an indented run of four does not close the fence"
+    );
+}
+
+#[test]
+fn a_heading_indented_four_spaces_is_code_and_not_a_heading() {
+    assert_eq!(headings("    # Not\n   # Is"), ["is"]);
+}
+
+#[test]
 fn the_text_after_an_unclosed_fence_is_code() {
     assert_eq!(targets("```\n[a](gone.md)"), Vec::<String>::new());
 }
