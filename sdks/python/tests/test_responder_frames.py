@@ -480,6 +480,13 @@ def test_an_invocation_that_names_no_readable_attempt_cannot_be_answered(
         ),
         (lambda b: setattr(b.time_left, "seconds", -1), InvocationFault.TIME_LEFT_NEGATIVE),
         (lambda b: b.ClearField("client"), InvocationFault.NO_CLIENT),
+        *[
+            (
+                lambda b, number=number: setattr(b, "exchange_pattern", number),
+                InvocationFault.EXCHANGE_PATTERN_UNREADABLE,
+            )
+            for number in (0, 99, -1)
+        ],
     ],
 )
 def test_an_invocation_that_cannot_be_run_but_names_its_attempt_can_be_answered(
@@ -564,9 +571,8 @@ def test_an_invocation_of_a_request_stream_with_no_request_cannot_be_run() -> No
     assert served.attempt == ATTEMPT
 
 
-def test_an_invocation_of_a_unary_op_or_of_no_pattern_tells_no_stream() -> None:
+def test_an_invocation_of_a_unary_op_tells_no_stream() -> None:
     assert invoked(s.invocation(pattern=pb.REQUEST_RESPONSE)).stream is None
-    assert invoked(s.invocation(pattern=pb.EXCHANGE_PATTERN_UNSPECIFIED)).stream is None
 
 
 def test_call_details_are_the_value_the_handler_context_is_made_from() -> None:
