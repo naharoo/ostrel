@@ -158,6 +158,7 @@ def check_python_stub(stub, version):
     return []
 
 
+EDITABLE_SHIMS = ("__editable__", "_editable_impl_")
 REQUIREMENT_OPTIONS = "an option that changes where packages come from"
 VCS_PREFIXES = ("git+", "hg+", "svn+", "bzr+")
 
@@ -207,7 +208,7 @@ def check_python_resolution(report, version, artefacts, required):
     elif not (source["url"].startswith(f"file://{artefacts}/") and source["url"].endswith(".whl")):
         problems.append(f"ostrel was installed from {source['url']}, not from the staged artefacts in {artefacts}")
     for entry in report["site_packages"]:
-        if entry.startswith("__editable__"):
+        if entry.startswith(EDITABLE_SHIMS):
             problems.append(f"site-packages holds {entry}: an editable install")
     for entry, lines in sorted(report["pth"].items()):
         problems += [
