@@ -96,6 +96,10 @@ example-tests-python:
 example-tests-ts:
     sdks/ts/scripts/example-tests.sh
 
+# The example tests of the Java test kit, against the same image
+example-tests-java:
+    sdks/java/scripts/example-tests.sh
+
 # API docs, rustdoc warnings denied
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
