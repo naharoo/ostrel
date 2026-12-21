@@ -36,7 +36,8 @@ const GRADLE_SETUP: &str = "gradle/actions/setup-gradle@";
 /// The builds one pull-request event starts, by job, and the reason each is allowed. A job added to a workflow
 /// that runs Gradle fails the test below until it is listed here, which is the moment to ask whether it must be a
 /// separate build.
-const BUILDS: [(&str, usize); 5] = [
+const BUILDS: [(&str, usize); 6] = [
+    ("ci/consumers-java", 1),
     ("ci/example-tests-java", 1),
     ("ci/java-fixtures", 1),
     ("ci/ready-java", 1),
