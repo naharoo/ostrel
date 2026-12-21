@@ -178,3 +178,20 @@ fn an_image_reference_splits_at_its_tag_and_not_at_the_port_of_its_registry() {
     );
     assert_eq!(name_and_tag("ostrel"), ("ostrel", "latest"));
 }
+
+#[test]
+fn the_image_proves_its_release_by_what_its_entrypoint_prints_for_its_version() {
+    assert_eq!(version_banner("0.1.0"), "ostrel 0.1.0");
+}
+
+#[tokio::test]
+async fn a_binary_the_repository_built_is_refused_as_the_generator_of_stubs() {
+    let refusal = NodeSource::Binary("/target/debug/ostrel".into())
+        .released_binary_in(Path::new("/unused"), "0.1.0")
+        .await
+        .expect_err("a binary named by path is not the released artefact");
+    assert_eq!(
+        refusal.to_string(),
+        "the binary /target/debug/ostrel is not the released artefact: a stub generator is taken from an image, never from a binary the repository built"
+    );
+}

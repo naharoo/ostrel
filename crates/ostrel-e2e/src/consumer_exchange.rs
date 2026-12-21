@@ -152,6 +152,10 @@ pub enum NodeUnavailable {
         reference: String,
         source: testcontainers::TestcontainersError,
     },
+    #[error(
+        "the binary {path} is not the released artefact: a stub generator is taken from an image, never from a binary the repository built"
+    )]
+    NotReleased { path: PathBuf },
     #[error("the binary copied out of the image, {path}, cannot be made executable: {source}")]
     Unrunnable {
         path: PathBuf,
@@ -167,11 +171,35 @@ fn name_and_tag(reference: &str) -> (&str, &str) {
     }
 }
 
+/// What the image's entrypoint prints for `--version`: the program and the version of the release.
+pub fn version_banner(version: &str) -> String {
+    format!("ostrel {version}")
+}
+
 impl NodeSource {
-    /// The binary the node runs as: the one named, or the one the image holds, copied out of a container that runs
-    /// it once for its version, into `directory`. The image's binary is static, so it runs wherever its architecture
-    /// does.
-    pub async fn binary_in(&self, directory: &Path) -> Result<PathBuf, NodeUnavailable> {
+    /// The binary that generates stubs where the generator is the node binary: the one an image carries, and never a
+    /// binary named by path, which nothing shows the release holds.
+    pub async fn released_binary_in(
+        &self,
+        directory: &Path,
+        version: &str,
+    ) -> Result<PathBuf, NodeUnavailable> {
+        match self {
+            Self::Binary(path) => Err(NodeUnavailable::NotReleased { path: path.clone() }),
+            Self::Image(_) => self.binary_in(directory, version).await,
+        }
+    }
+
+    /// The binary the node runs as: the one named, or the one the image holds, copied out of a container whose
+    /// entrypoint was run once and printed [`version_banner`] of `version`, into `directory`. What is proved of an
+    /// image is that its entrypoint runs as its user and is the release of `version`, and that the binary it carries
+    /// is the node; the node itself runs as a process of the harness, on the architecture of the host, as it does in
+    /// every end-to-end test, so the image's filesystem, environment and default configuration are never a node's.
+    pub async fn binary_in(
+        &self,
+        directory: &Path,
+        version: &str,
+    ) -> Result<PathBuf, NodeUnavailable> {
         let reference = match self {
             Self::Binary(path) => return Ok(path.clone()),
             Self::Image(reference) => reference,
@@ -182,7 +210,7 @@ impl NodeSource {
         };
         let (name, tag) = name_and_tag(reference);
         let container = GenericImage::new(name, tag)
-            .with_wait_for(WaitFor::Nothing)
+            .with_wait_for(WaitFor::message_on_stdout(version_banner(version)))
             .with_cmd(["--version"])
             .start()
             .await

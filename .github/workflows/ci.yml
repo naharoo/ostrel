@@ -208,8 +208,9 @@ jobs:
       - run: just release-scripts
 
   # A Rust consumer made only of the packed crates of this commit, calling a responder through three nodes on Redis
-  # (the nodes are the image of this commit), and the consumers that harness must refuse. Each language's consumer
-  # is a job beside this one.
+  # (the nodes are processes of the binary the image of this commit carries, which the image's entrypoint must
+  # report as this release; the image itself is not started as a node), and the consumers that harness must
+  # refuse. Each language's consumer is a job beside this one.
   consumers-rust:
     runs-on: ubuntu-latest
     timeout-minutes: 60

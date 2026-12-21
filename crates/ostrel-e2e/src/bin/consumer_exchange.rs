@@ -75,12 +75,13 @@ async fn exchange(
     expectation: &Expectation<'_>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let work = tempdir()?;
+    let version = env!("CARGO_PKG_VERSION");
     let source = NodeSource::of(
         std::env::var("OSTREL_BIN").ok().as_deref(),
         std::env::var("OSTREL_IMAGE").ok().as_deref(),
-        env!("CARGO_PKG_VERSION"),
+        version,
     );
-    let node = source.binary_in(&work).await?;
+    let node = source.binary_in(&work, version).await?;
     let cluster = Cluster::start(ClusterOptions::new(
         &node.to_string_lossy(),
         &consumer.to_string_lossy(),
