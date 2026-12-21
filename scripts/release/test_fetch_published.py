@@ -93,7 +93,9 @@ class Registry:
                 data = f"maven {name}".encode()
                 self.routes[base + name] = data
                 self.routes[base + name + ".sha1"] = (sha("sha1", data) + "  " + name).encode()
+                self.routes[base + name + ".asc"] = b"signature"
                 links += [f'<a href="{name}">{name}</a>', f'<a href="{name}.sha1">{name}.sha1</a>']
+                links += [f'<a href="{name}.asc">{name}.asc</a>']
             self.routes[base] = "\n".join(links).encode()
 
     @staticmethod

@@ -1,0 +1,176 @@
+"""Downloads the files of one released version from the registries that hold it, into the directories the consumer
+harness takes as its only artefact source (ADR 1082), so that a consumer built from them is built from what the
+registries serve and from nowhere else.
+
+Nothing here is a resolver. A package manager answers a version from its cache, a lock file, a mirror or a local
+build before it asks the registry; this script asks the registry itself, once per file, with no cache, no retry and
+no fallback, and every file is compared with the digest the registry publishes beside it. A registry that does not
+know the version, or answers anything but the file, fails the run naming the registry, the address and what it
+said.
+
+Usage: fetch_published.py <output directory> --version V [--crates-url U] [--crates-index-url U] [--npm-url U]
+                          [--pypi-url U] [--maven-url U]
+Writes <output>/crates, <output>/npm, <output>/python and <output>/maven.
+"""
+
+import argparse
+import base64
+import hashlib
+import html.parser
+import json
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+CRATES = ("ostrel-gateway-proto", "ostrel-codegen", "ostrel-sdk")
+NPM = ("@naharoo/ostrel-sdk", "@naharoo/ostrel-testkit")
+PYPI = "ostrel"
+MAVEN_GROUP = "io/github/naharoo"
+MAVEN = ("ostrel-sdk", "ostrel-testkit")
+DEFAULTS = {
+    "crates": "https://crates.io",
+    "crates-index": "https://index.crates.io",
+    "npm": "https://registry.npmjs.org",
+    "pypi": "https://pypi.org",
+    "maven": "https://repo1.maven.org/maven2",
+}
+GENERIC_CLIENT = "ostrel-release-check"
+
+
+class Refused(Exception):
+    pass
+
+
+def get(registry, url):
+    request = urllib.request.Request(url, headers={"User-Agent": GENERIC_CLIENT, "Cache-Control": "no-cache"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        said = error.read(300).decode("utf-8", "replace").strip().replace("\n", " ")
+        raise Refused(f"{registry} refused {url}: HTTP {error.code} {error.reason}: {said}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise Refused(f"{registry} did not answer {url}: {error}") from None
+
+
+def digest_matches(registry, url, data, algorithm, expected):
+    actual = hashlib.new(algorithm, data).hexdigest()
+    if actual != expected:
+        raise Refused(f"{registry} served {url} with {algorithm} {actual}, but publishes {expected} for it")
+
+
+def write(directory, name, data):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / name).write_bytes(data)
+
+
+def fetch_crates(out, version, base, index):
+    for name in CRATES:
+        path = index_path(name)
+        lines = get("crates.io index", f"{index}/{path}").decode().splitlines()
+        entries = [json.loads(line) for line in lines if line.strip()]
+        found = [entry for entry in entries if entry["vers"] == version]
+        if not found:
+            raise Refused(f"crates.io index lists no {name} {version} at {index}/{path} (it lists {[e['vers'] for e in entries]})")
+        if found[0].get("yanked"):
+            raise Refused(f"crates.io index lists {name} {version} as yanked")
+        url = f"{base}/api/v1/crates/{name}/{version}/download"
+        data = get("crates.io", url)
+        digest_matches("crates.io", url, data, "sha256", found[0]["cksum"])
+        write(out / "crates", f"{name}-{version}.crate", data)
+
+
+def index_path(name):
+    if len(name) <= 2:
+        return f"{len(name)}/{name}"
+    if len(name) == 3:
+        return f"3/{name[0]}/{name}"
+    return f"{name[:2]}/{name[2:4]}/{name}"
+
+
+def fetch_npm(out, version, base):
+    for package in NPM:
+        url = f"{base}/{urllib.parse.quote(package, safe='@')}/{version}"
+        document = json.loads(get("npm", url))
+        if document.get("version") != version:
+            raise Refused(f"npm answered {url} with version {document.get('version')}, not {version}")
+        dist = document["dist"]
+        data = get("npm", dist["tarball"])
+        algorithm, _, encoded = dist["integrity"].partition("-")
+        expected = base64.b64decode(encoded).hex()
+        digest_matches("npm", dist["tarball"], data, algorithm, expected)
+        write(out / "npm", package.lstrip("@").replace("/", "-") + f"-{version}.tgz", data)
+
+
+def fetch_pypi(out, version, base):
+    url = f"{base}/pypi/{PYPI}/{version}/json"
+    document = json.loads(get("PyPI", url))
+    files = document["urls"]
+    kinds = sorted({file["packagetype"] for file in files})
+    if kinds != ["bdist_wheel", "sdist"]:
+        raise Refused(f"PyPI holds {kinds} for {PYPI} {version}, not a wheel and an sdist")
+    for file in files:
+        data = get("PyPI", file["url"])
+        digest_matches("PyPI", file["url"], data, "sha256", file["digests"]["sha256"])
+        write(out / "python", file["filename"], data)
+
+
+class Links(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.hrefs += [value for key, value in attrs if key == "href" and value]
+
+
+def fetch_maven(out, version, base):
+    for artifact in MAVEN:
+        directory = f"{base}/{MAVEN_GROUP}/{artifact}/{version}/"
+        links = Links()
+        links.feed(get("Maven Central", directory).decode())
+        names = [href for href in links.hrefs if not href.startswith(".") and "/" not in href]
+        sidecars = {name for name in names if name.endswith((".md5", ".sha1", ".sha256", ".sha512"))}
+        files = [name for name in names if name not in sidecars]
+        checksummed = [name for name in files if not name.endswith(".asc")]
+        if not any(name == f"{artifact}-{version}.jar" for name in files):
+            raise Refused(f"Maven Central lists no {artifact}-{version}.jar at {directory}")
+        target = out / "maven" / MAVEN_GROUP / artifact / version
+        for name in names:
+            data = get("Maven Central", directory + name)
+            write(target, name, data)
+            if name in checksummed:
+                expected = get("Maven Central", directory + name + ".sha1").decode().split()[0]
+                digest_matches("Maven Central", directory + name, data, "sha1", expected)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--crates-url", default=DEFAULTS["crates"])
+    parser.add_argument("--crates-index-url", default=DEFAULTS["crates-index"])
+    parser.add_argument("--npm-url", default=DEFAULTS["npm"])
+    parser.add_argument("--pypi-url", default=DEFAULTS["pypi"])
+    parser.add_argument("--maven-url", default=DEFAULTS["maven"])
+    args = parser.parse_args(argv)
+    try:
+        fetch_crates(args.out, args.version, args.crates_url.rstrip("/"), args.crates_index_url.rstrip("/"))
+        print(f"fetch-published: crates.io holds {args.version}")
+        fetch_npm(args.out, args.version, args.npm_url.rstrip("/"))
+        print(f"fetch-published: npm holds {args.version}")
+        fetch_pypi(args.out, args.version, args.pypi_url.rstrip("/"))
+        print(f"fetch-published: PyPI holds {args.version}")
+        fetch_maven(args.out, args.version, args.maven_url.rstrip("/"))
+        print(f"fetch-published: Maven Central holds {args.version}")
+    except Refused as refusal:
+        print(f"fetch-published: {refusal}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
