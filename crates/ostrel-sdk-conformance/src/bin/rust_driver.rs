@@ -336,12 +336,13 @@ fn failure(kind: &str, message: impl std::fmt::Display) -> Value {
 
 fn serve_failure(error: &ostrel_sdk::ServeError) -> Value {
     let mut body = failure("serve", error);
-    if let ostrel_sdk::ServeError::RegistrationRefused { reason, .. }
-    | ostrel_sdk::ServeError::OneRegistrationRefused { reason, .. } = error
+    if let (
+        ostrel_sdk::ServeError::RegistrationRefused { reason, .. }
+        | ostrel_sdk::ServeError::OneRegistrationRefused { reason, .. },
+        Some(fields),
+    ) = (error, body.as_object_mut())
     {
-        if let Some(fields) = body.as_object_mut() {
-            fields.insert("reject_reason".to_owned(), json!(named(reason)));
-        }
+        fields.insert("reject_reason".to_owned(), json!(named(reason)));
     }
     body
 }
