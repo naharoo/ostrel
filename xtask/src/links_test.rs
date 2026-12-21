@@ -101,7 +101,8 @@ fn a_link_with_a_leading_slash_resolves_from_the_repository_root() {
 }
 
 #[test]
-fn a_link_to_a_file_or_a_directory_that_is_not_markdown_resolves_through_what_the_repository_carries() {
+fn a_link_to_a_file_or_a_directory_that_is_not_markdown_resolves_through_what_the_repository_carries()
+ {
     let files = docs(&[(
         "docs/a.md",
         "[c](../crates/x/src/lib.rs) [d](../crates/x/) [e](../crates/y/) [f](../crates/x/src/gone.rs)",
@@ -186,10 +187,7 @@ fn external_links_are_out_of_scope() {
     let text = "[a](https://example.org/x.md) [b](http://example.org) [c](mailto:x@example.org) [d](ftp://h/f)";
 
     assert_eq!(problems(&[("a.md", text)]), []);
-    assert_eq!(
-        check(&docs(&[("a.md", text)]), &no_entries()).links,
-        0
-    );
+    assert_eq!(check(&docs(&[("a.md", text)]), &no_entries()).links, 0);
 }
 
 #[test]
@@ -257,7 +255,8 @@ fn the_text_after_an_unclosed_fence_is_code() {
     assert_eq!(targets("```\n[a](gone.md)"), Vec::<String>::new());
 }
 
-const TEMPLATE_STATUS: &str = "- Status: Accepted | Superseded by [NNNN](NNNN-title.md) | Amended by [NNNN](NNNN-title.md)";
+const TEMPLATE_STATUS: &str =
+    "- Status: Accepted | Superseded by [NNNN](NNNN-title.md) | Amended by [NNNN](NNNN-title.md)";
 
 #[test]
 fn the_adr_template_placeholder_is_not_counted_in_either_occurrence() {
@@ -291,10 +290,7 @@ fn a_placeholder_is_reported_in_every_file_but_the_adr_template() {
 
 #[test]
 fn an_adr_that_leaves_a_link_unfilled_is_reported() {
-    let found = problems(&[(
-        "docs/adr/0123-x.md",
-        "- Status: Accepted. Amends [0122](…)",
-    )]);
+    let found = problems(&[("docs/adr/0123-x.md", "- Status: Accepted. Amends [0122](…)")]);
 
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].2, "…");
@@ -386,7 +382,10 @@ fn a_link_to_a_heading_with_underscore_emphasis_resolves_by_the_text_and_not_the
     };
     let run = |anchor: &str| {
         let owned = files(anchor);
-        let refs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let refs: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
         problems(&refs)
     };
 
@@ -457,10 +456,7 @@ fn every_violation_of_every_file_is_reported_in_path_and_line_order() {
 
 #[test]
 fn a_clean_report_says_how_much_it_read_and_a_dirty_one_names_each_link_and_the_count() {
-    let clean = check(
-        &docs(&[("a.md", "[b](b.md)"), ("b.md", "")]),
-        &no_entries(),
-    );
+    let clean = check(&docs(&[("a.md", "[b](b.md)"), ("b.md", "")]), &no_entries());
     let dirty = check(
         &docs(&[("a.md", "[g](gone.md)\n[h](b.md#nope)"), ("b.md", "# B")]),
         &no_entries(),

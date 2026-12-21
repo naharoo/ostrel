@@ -151,7 +151,8 @@ fn fence_of(line: &str) -> Option<(char, usize, bool)> {
     (run >= 3).then(|| (mark, run, after.trim().is_empty()))
 }
 
-/// The GitHub anchor of a heading's text.
+/// The GitHub anchor of a heading's text: the rendered text, lowercased, keeping letters, digits, `-` and `_`, with
+/// every space a hyphen.
 pub(crate) fn slug(heading: &str) -> String {
     let mut text = heading.to_owned();
     while let Some((before, after)) = text.split_once("](") {
@@ -163,27 +164,110 @@ pub(crate) fn slug(heading: &str) -> String {
         };
         text = format!("{outside}{label}{rest}");
     }
-    text.to_lowercase()
+    rendered_text(&text)
+        .to_lowercase()
         .chars()
         .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
         .map(|c| if c == ' ' { '-' } else { c })
         .collect()
 }
 
-/// The anchors of the headings of a Markdown text, in order, repeated ones suffixed as GitHub does.
+/// The text a heading renders as: `<tag>`s are dropped, a code span keeps its content literally, and the `_` that
+/// open and close emphasis are not text, while one inside a word, alone or never closed is.
+fn rendered_text(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut literal = vec![false; chars.len()];
+    let mut dropped = vec![false; chars.len()];
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        let rest = chars.get(at..).unwrap_or_default();
+        if c == '`' {
+            let length = rest.iter().take_while(|c| **c == '`').count();
+            let closing = (at + length..chars.len()).find(|start| {
+                chars.get(start.wrapping_sub(1)) != Some(&'`')
+                    && chars.iter().skip(*start).take_while(|c| **c == '`').count() == length
+            });
+            if let Some(close) = closing {
+                mark(&mut literal, at + length, close);
+                at = close + length;
+                continue;
+            }
+            at += length;
+            continue;
+        }
+        let opens_tag = c == '<'
+            && rest
+                .get(1)
+                .is_some_and(|n| n.is_ascii_alphabetic() || *n == '/');
+        if let Some(end) = opens_tag
+            .then(|| rest.iter().position(|c| *c == '>'))
+            .flatten()
+        {
+            mark(&mut dropped, at, at + end + 1);
+            at += end + 1;
+            continue;
+        }
+        at += 1;
+    }
+    let before = |index: usize| index.checked_sub(1).and_then(|i| chars.get(i));
+    let opens = |index: usize| {
+        !before(index).is_some_and(|c| c.is_alphanumeric())
+            && chars.get(index + 1).is_some_and(|c| !c.is_whitespace())
+    };
+    let closes = |index: usize| {
+        before(index).is_some_and(|c| !c.is_whitespace())
+            && !chars.get(index + 1).is_some_and(|c| c.is_alphanumeric())
+    };
+    let inert: Vec<bool> = literal
+        .iter()
+        .zip(&dropped)
+        .map(|(a, b)| *a || *b)
+        .collect();
+    let is_mark = |index: usize| {
+        chars.get(index) == Some(&'_') && !inert.get(index).copied().unwrap_or(false)
+    };
+    let mut open: Option<usize> = None;
+    for index in 0..chars.len() {
+        if !is_mark(index) {
+            continue;
+        }
+        if let (Some(start), true) = (open, closes(index)) {
+            mark(&mut dropped, start, start + 1);
+            mark(&mut dropped, index, index + 1);
+            open = None;
+        } else if open.is_none() && opens(index) {
+            open = Some(index);
+        }
+    }
+    chars
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !dropped.get(*index).copied().unwrap_or(false))
+        .map(|(_, c)| *c)
+        .collect()
+}
+
+fn mark(flags: &mut [bool], from: usize, to: usize) {
+    for flag in flags.iter_mut().skip(from).take(to.saturating_sub(from)) {
+        *flag = true;
+    }
+}
+
+/// The anchors of the headings of a Markdown text, in order. A repeat takes the next numeric suffix that no earlier
+/// anchor holds, as github-slugger does.
 pub(crate) fn headings(markdown: &str) -> Vec<String> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut taken: HashMap<String, usize> = HashMap::new();
     prose_lines(markdown)
         .filter_map(|(_, line)| heading_text(line))
         .map(|text| {
             let base = slug(&text);
-            let count = seen.entry(base.clone()).or_insert(0);
-            let anchor = if *count == 0 {
-                base
-            } else {
-                format!("{base}-{count}")
-            };
-            *count += 1;
+            let mut anchor = base.clone();
+            while taken.contains_key(&anchor) {
+                let count = taken.entry(base.clone()).or_insert(0);
+                *count += 1;
+                anchor = format!("{base}-{count}");
+            }
+            taken.insert(anchor.clone(), 0);
             anchor
         })
         .collect()

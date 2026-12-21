@@ -352,10 +352,18 @@ fn links_task_does_not_resolve_a_link_into_what_a_build_or_a_tool_left_behind() 
 
     let report = links_task(&root).unwrap();
 
-    let broken: Vec<_> = report.violations.iter().map(|v| v.target.as_str()).collect();
+    let broken: Vec<_> = report
+        .violations
+        .iter()
+        .map(|v| v.target.as_str())
+        .collect();
     assert_eq!(
         broken,
-        ["target/debug/x.txt", "lcov.info", "sdks/ts/node_modules/p/i.js"]
+        [
+            "target/debug/x.txt",
+            "lcov.info",
+            "sdks/ts/node_modules/p/i.js"
+        ]
     );
 }
 
