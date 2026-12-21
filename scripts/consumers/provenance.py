@@ -27,10 +27,31 @@ python-resolution <report.json> --version V --artefacts D --require a,b
     What the interpreter of the consumer's environment imported and where ostrel was installed from, read back from
     the environment (see python_probe.py): the installed distribution is a wheel of the staged artefacts D, nothing
     editable, every path and every imported module lies under the environment, and each required module was imported.
+ts-package <package.json> --consumer C --artefacts D
+    What a TypeScript consumer's manifest names is third-party: no ostrel package comes from anywhere but a packed
+    tarball of the staged artefacts D, no dependency is a directory, a link, a workspace, a repository or a URL, and
+    nothing is overridden.
+ts-tree <directory>
+    The template holds no configuration of a package manager, no lock and no node_modules.
+ts-config <tsconfig.json>
+    The compiler is not told to read an import from anywhere but what npm installed.
+ancestors <directory>
+    No node_modules lies above the consumer, where Node resolves from after its own.
+ts-install <consumer> --version V --artefacts D --names a,b
+    What npm installed (see ts_probe.mjs for what Node loaded): the packages are the ones of the staged tarballs,
+    the lock says so and records their integrity, and node_modules holds no symlink.
+ts-stub <file> --version V
+    The stub the installed generator wrote carries its mark and requires the runtime of the release.
+tsc-files <listing> --consumer C --require a,b
+    The files the compiler read lie in the consumer, and it read the types of each required package from there.
+ts-resolution <directory of the probe's reports> --consumer C --commands a,b --require x,y
+    What Node loaded in every command of the consumer, read back from the reports the probe wrote.
 Prints each problem on standard error and exits 1; sends nothing anywhere.
 """
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
@@ -39,12 +60,15 @@ import shutil
 import sys
 import tomllib
 from pathlib import Path
+from urllib.parse import unquote
 
 # The line every stub carries, whichever way it was placed: the header of the generator is not written where the
 # stub is appended to the messages `prost-build` wrote, which is how a consumer's build script places it.
 STUB_MARKER = "ostrel_sdk::require_runtime(REQUIRED_RUNTIME)"
 PYTHON_STUB_MARKER = "_sdk.require_runtime(REQUIRED_RUNTIME)"
+TS_STUB_MARKER = "sdk.requireRuntime(REQUIRED_RUNTIME)"
 PYTHON_REQUIRED_RUNTIME = re.compile(r'^REQUIRED_RUNTIME\b[^=]*=\s*"([^"]*)"', re.MULTILINE)
+TS_REQUIRED_RUNTIME = re.compile(r'^export const REQUIRED_RUNTIME\b[^=]*=\s*"([^"]*)"', re.MULTILINE)
 REQUIRED_RUNTIME = 'pub const REQUIRED_RUNTIME: &str = "'
 SKIPPED_DIRECTORIES = {"target", ".git", ".cargo"}
 RUN_PLACEHOLDER = "RUN_UNSET"
@@ -92,7 +116,7 @@ def check_source_tree(root):
             text = path.read_text()
         except (UnicodeDecodeError, OSError):
             continue
-        if STUB_MARKER in text or PYTHON_STUB_MARKER in text:
+        if STUB_MARKER in text or PYTHON_STUB_MARKER in text or TS_STUB_MARKER in text:
             problems.append(
                 f"{relative}: a generated stub lies in the consumer's own tree, so it was not written by the "
                 "installed codegen at build time"
@@ -230,6 +254,236 @@ def check_python_resolution(report, version, artefacts, required):
     return problems
 
 
+TS_DEPENDENCY_TABLES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+TS_REDIRECTS = ("overrides", "resolutions", "pnpm")
+TS_REPOSITORY_SPECS = ("git+", "git:", "git@", "github:", "gitlab:", "bitbucket:", "gist:", "http:", "https:", "ssh:")
+TS_OSTREL_PACKAGES = re.compile(r"@naharoo/ostrel-")
+TS_MANAGER_CONFIGURATION = "a configuration of a package manager can move where packages come from"
+TS_UNWRITTEN_LOCK = "a lock the harness did not write can pin any package to any source"
+TS_PACKAGE_MANAGER_FILES = {
+    ".npmrc": TS_MANAGER_CONFIGURATION,
+    ".yarnrc": TS_MANAGER_CONFIGURATION,
+    ".yarnrc.yml": TS_MANAGER_CONFIGURATION,
+    ".pnpmfile.cjs": TS_MANAGER_CONFIGURATION,
+    "pnpm-workspace.yaml": TS_MANAGER_CONFIGURATION,
+    ".pnp.cjs": TS_MANAGER_CONFIGURATION,
+    ".pnp.loader.mjs": TS_MANAGER_CONFIGURATION,
+    "package-lock.json": TS_UNWRITTEN_LOCK,
+    "npm-shrinkwrap.json": TS_UNWRITTEN_LOCK,
+    "yarn.lock": TS_UNWRITTEN_LOCK,
+    "pnpm-lock.yaml": TS_UNWRITTEN_LOCK,
+    "node_modules": "the harness installs it; a template that brings one brings what it holds, symlinks included",
+}
+TS_TSCONFIG_ROUTES = ("paths", "baseUrl", "rootDirs", "typeRoots")
+TS_OUTSIDE = "which is outside the consumer's node_modules and its own build"
+
+
+def staged_tarball(name, version):
+    return f"{name.removeprefix('@').replace('/', '-')}-{version}.tgz"
+
+
+def check_ts_package(package, consumer, artefacts):
+    problems = []
+    artefacts = Path(os.path.normpath(artefacts))
+    for table in TS_DEPENDENCY_TABLES:
+        for name, spec in package.get(table, {}).items():
+            if spec.startswith("link:"):
+                problems.append(f"{name}: {spec}: a link: dependency, which resolves to the directory it names")
+            elif spec.startswith("workspace:"):
+                problems.append(f"{name}: {spec}: the workspace: protocol, which resolves to a workspace of the repository")
+            elif spec.startswith("file:"):
+                tarball = Path(os.path.normpath(Path(consumer) / spec.removeprefix("file:")))
+                if not spec.endswith((".tgz", ".tar.gz")):
+                    problems.append(
+                        f"{name}: {spec}: a directory, which npm links into node_modules; only a packed tarball "
+                        "of the staged artefacts may be a file: dependency"
+                    )
+                elif not tarball.is_relative_to(artefacts):
+                    problems.append(f"{name}: {spec}: a tarball that is not in the staged artefacts {artefacts}")
+            elif spec.startswith(TS_REPOSITORY_SPECS):
+                problems.append(f"{name}: {spec}: a dependency from a repository or a URL, not from the staged artefacts")
+            elif spec.startswith("npm:") and TS_OSTREL_PACKAGES.search(spec):
+                problems.append(f"{name}: {spec}: an alias of an ostrel package, which comes from the staged artefacts")
+            elif TS_OSTREL_PACKAGES.match(name):
+                problems.append(
+                    f"{name}: {spec}: ostrel packages come from the tarballs of the staged artefacts, "
+                    "which the harness installs"
+                )
+    for section in TS_REDIRECTS:
+        if section in package:
+            problems.append(
+                f"{section}: the manifest redirects packages, and a redirect can send an ostrel package anywhere"
+            )
+    if "workspaces" in package:
+        problems.append("workspaces: the manifest is a workspace of the repository's layout, not a consumer")
+    return problems
+
+
+def check_ts_tree(directory):
+    problems = []
+    directory = Path(directory)
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory)
+        if "node_modules" in relative.parts[:-1] or path.name not in TS_PACKAGE_MANAGER_FILES:
+            continue
+        problems.append(f"{relative}: {TS_PACKAGE_MANAGER_FILES[path.name]}")
+    return problems
+
+
+def check_tsconfig(config):
+    problems = []
+    options = config.get("compilerOptions", {})
+    for option in TS_TSCONFIG_ROUTES:
+        if option in options:
+            problems.append(
+                f"tsconfig.json: compilerOptions.{option} maps an import to a path of the repository's source, "
+                "not to what npm installed"
+            )
+    for key in ("extends", "references"):
+        if key in config:
+            problems.append(
+                f"tsconfig.json: {key} brings the settings of another file, which can map an import to the repository"
+            )
+    return problems
+
+
+def check_ancestors(directory):
+    return [
+        f"{parent / 'node_modules'}: a node_modules above the consumer, which Node resolves from after its own"
+        for parent in Path(directory).parents
+        if (parent / "node_modules").exists()
+    ]
+
+
+def integrity_of(path):
+    return "sha512-" + base64.b64encode(hashlib.sha512(Path(path).read_bytes()).digest()).decode()
+
+
+def installed_symlinks(modules):
+    """Every entry of node_modules, scoped ones included, that is a symlink; the tools' own `.bin` is not one."""
+    for entry in sorted(modules.iterdir()) if modules.is_dir() else []:
+        scoped = sorted(entry.iterdir()) if entry.name.startswith("@") and not entry.is_symlink() else [entry]
+        for found in scoped:
+            if found.name != ".bin" and found.is_symlink():
+                yield found
+
+
+def check_ts_install(consumer, artefacts, version, names):
+    problems = []
+    consumer = Path(consumer)
+    modules = consumer / "node_modules"
+    lock_path = consumer / "package-lock.json"
+    packages = json.loads(lock_path.read_text())["packages"] if lock_path.is_file() else {}
+    for found in installed_symlinks(modules):
+        problems.append(
+            f"node_modules/{found.relative_to(modules)} is a symlink to {os.path.realpath(found)}, "
+            "not a copy of a staged tarball"
+        )
+    for key, entry in sorted(packages.items()):
+        if entry.get("link"):
+            problems.append(f"{key}: the lock links it to {entry.get('resolved')}")
+    for name in names:
+        manifest = modules / name / "package.json"
+        if not manifest.is_file():
+            problems.append(f"{name} is not installed in node_modules")
+            continue
+        installed = json.loads(manifest.read_text())["version"]
+        if installed != version:
+            problems.append(f"{name} {installed} is installed, and the release is {version}")
+        recorded = packages.get(f"node_modules/{name}")
+        if recorded is None:
+            problems.append(f"{name}: the lock records no source for it")
+            continue
+        tarball = Path(os.path.normpath(Path(artefacts) / staged_tarball(name, version)))
+        resolved = recorded.get("resolved", "")
+        located = Path(os.path.normpath(consumer / resolved.removeprefix("file:"))) if resolved.startswith("file:") else None
+        if located != tarball:
+            problems.append(f"{name}: the lock records {resolved}, not a tarball of the staged artefacts")
+        elif recorded.get("integrity") != integrity_of(tarball):
+            problems.append(
+                f"{name}: the lock records the integrity {recorded.get('integrity')}, "
+                f"and the staged tarball's is {integrity_of(tarball)}"
+            )
+    return problems
+
+
+def check_ts_stub(stub, version):
+    stub = Path(stub)
+    if not stub.is_file():
+        return [f"{stub.name}: the generator wrote no stub at {stub}"]
+    text = stub.read_text()
+    if TS_STUB_MARKER not in text:
+        return [f"{stub.name}: the file does not carry the mark of protoc-gen-ostrel"]
+    found = TS_REQUIRED_RUNTIME.search(text)
+    required = found.group(1) if found else None
+    if required != f"^{version}":
+        return [f"{stub.name}: the stub requires runtime {required}, and the release's generator writes ^{version}"]
+    return []
+
+
+def check_tsc_files(listing, consumer, packages):
+    problems = []
+    consumer = Path(os.path.realpath(consumer))
+    read = [Path(os.path.realpath(line)) for line in listing.splitlines() if line.startswith("/")]
+    for path in read:
+        if not path.is_relative_to(consumer):
+            problems.append(f"tsc compiled {path}, which is outside the consumer")
+    for name in packages:
+        if not any(path.is_relative_to(consumer / "node_modules" / name) for path in read):
+            problems.append(f"tsc read no types of {name} from the consumer's node_modules")
+    return problems
+
+
+def read_ts_reports(directory):
+    reports = []
+    for path in sorted(Path(directory).glob("*.json")):
+        report = json.loads(path.read_text())
+        report["resolved"], report["loaded"] = [], []
+        hooks = path.with_suffix(".hooks.jsonl")
+        for line in hooks.read_text().splitlines() if hooks.is_file() else []:
+            record = json.loads(line)
+            if "resolved" in record:
+                report["resolved"].append(record["resolved"])
+            if "loaded" in record:
+                report["loaded"].append(record["loaded"])
+        reports.append(report)
+    return reports
+
+
+def check_ts_resolution(reports, consumer, commands, required):
+    """What Node loaded in each command of a TypeScript consumer, as the probe saw it from inside the process."""
+    problems = []
+    consumer = Path(os.path.realpath(consumer))
+    allowed = (consumer / "node_modules", consumer / "dist")
+    for command in commands:
+        ran = [report for report in reports if report["command"] == command]
+        if not ran:
+            problems.append(f"no report for the command {command}: the probe saw no run of it")
+        for report in ran:
+            for variable, value in (("NODE_PATH", report["node_path"]), ("NODE_OPTIONS", report["node_options"])):
+                if value:
+                    problems.append(f"{command}: {variable} was {value} in the consumer's process")
+            urls = [entry["url"] for entry in report["resolved"]] + report["loaded"] + report["cache"]
+            files = []
+            for url in dict.fromkeys(urls):
+                if url.startswith("node:"):
+                    continue
+                if url.startswith("file://"):
+                    path = Path(os.path.realpath(unquote(url.removeprefix("file://"))))
+                elif url.startswith("/"):
+                    path = Path(os.path.realpath(url))
+                else:
+                    problems.append(f"{command}: loaded {url}, which is not a file of the consumer")
+                    continue
+                files.append(path)
+                if not any(path.is_relative_to(directory) for directory in allowed):
+                    problems.append(f"{command}: loaded {path}, {TS_OUTSIDE}")
+            for name in required:
+                if not any(path.is_relative_to(consumer / name) for path in files):
+                    problems.append(f"{command}: the consumer loaded nothing from {name}")
+    return problems
+
+
 def contract_for_run(source, target, run):
     shutil.copytree(source, target)
     proto = next(Path(target).rglob("*.proto"))
@@ -278,6 +532,33 @@ def main():
     resolution.add_argument("--version", required=True)
     resolution.add_argument("--artefacts", required=True)
     resolution.add_argument("--require", required=True)
+    ts_package = commands.add_parser("ts-package")
+    ts_package.add_argument("path")
+    ts_package.add_argument("--consumer", required=True)
+    ts_package.add_argument("--artefacts", required=True)
+    ts_tree = commands.add_parser("ts-tree")
+    ts_tree.add_argument("directory")
+    ts_config = commands.add_parser("ts-config")
+    ts_config.add_argument("path")
+    ancestors = commands.add_parser("ancestors")
+    ancestors.add_argument("directory")
+    ts_install = commands.add_parser("ts-install")
+    ts_install.add_argument("consumer")
+    ts_install.add_argument("--version", required=True)
+    ts_install.add_argument("--artefacts", required=True)
+    ts_install.add_argument("--names", required=True)
+    ts_stub = commands.add_parser("ts-stub")
+    ts_stub.add_argument("path")
+    ts_stub.add_argument("--version", required=True)
+    tsc_files = commands.add_parser("tsc-files")
+    tsc_files.add_argument("listing")
+    tsc_files.add_argument("--consumer", required=True)
+    tsc_files.add_argument("--require", required=True)
+    ts_resolution = commands.add_parser("ts-resolution")
+    ts_resolution.add_argument("reports")
+    ts_resolution.add_argument("--consumer", required=True)
+    ts_resolution.add_argument("--commands", required=True)
+    ts_resolution.add_argument("--require", required=True)
     commands.add_parser("run-name")
     contract = commands.add_parser("contract")
     contract.add_argument("source")
@@ -313,6 +594,33 @@ def main():
             json.loads(Path(arguments.report).read_text()),
             arguments.version,
             arguments.artefacts,
+            arguments.require.split(","),
+        )
+    elif arguments.command == "ts-package":
+        problems = check_ts_package(
+            json.loads(Path(arguments.path).read_text()), arguments.consumer, arguments.artefacts
+        )
+    elif arguments.command == "ts-tree":
+        problems = check_ts_tree(arguments.directory)
+    elif arguments.command == "ts-config":
+        problems = check_tsconfig(json.loads(Path(arguments.path).read_text()))
+    elif arguments.command == "ancestors":
+        problems = check_ancestors(arguments.directory)
+    elif arguments.command == "ts-install":
+        problems = check_ts_install(
+            arguments.consumer, arguments.artefacts, arguments.version, arguments.names.split(",")
+        )
+    elif arguments.command == "ts-stub":
+        problems = check_ts_stub(arguments.path, arguments.version)
+    elif arguments.command == "tsc-files":
+        problems = check_tsc_files(
+            Path(arguments.listing).read_text(), arguments.consumer, arguments.require.split(",")
+        )
+    elif arguments.command == "ts-resolution":
+        problems = check_ts_resolution(
+            read_ts_reports(arguments.reports),
+            arguments.consumer,
+            arguments.commands.split(","),
             arguments.require.split(","),
         )
     else:
