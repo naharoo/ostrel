@@ -93,19 +93,32 @@ there), or one of these:
 | `{$set: [p, …]}` | an array of exactly that many items in any order, each pattern matching a distinct item (what a protocol calls a set: capabilities) |
 | `{$utf8: text}` | base64 bytes of the text |
 
-A frame the node **sends** may also say what a conformant node never does, with two forms that stand in place
-of a field's value and are meant to look out of place:
+A frame the node **sends** (a `send`, a `reply` message, and the client frames of the selftest driver's
+`raw_invoke`) may also say what a conformant node never does, with two forms that stand in place of a field's value
+and are meant to look out of place:
 
 | Form | Writes |
 |---|---|
-| `{$raw_enum: N}` | on a singular enum field, the whole number `N` (32 bits, negative allowed) the proto does not name: `code: {$raw_enum: 99}` |
-| `{$unset: true}` | on a singular field, no value at all: `outcome: {$unset: true}` leaves a message absent where `outcome: {}` is present, and `final: {$unset: true}` leaves the oneof unset |
+| `{$raw_enum: N}` | on an enum field, the whole number `N` (32 bits, negative allowed) that the proto does not name: `code: {$raw_enum: 99}`. It is the only way to write such a number: a bare number on an enum field is refused. It is also written on an element of a repeated field and on a value of a map: `attempts: [{state: {$raw_enum: 9}}]` |
+| `{$unset: true}` | on a field with presence (a message, a member of a oneof, an `optional` scalar), the field left out. It is the same bytes as leaving the key out and exists to state the intent: `outcome: {$unset: true}` leaves a message absent where `outcome: {}` is present, `final: {$unset: true}` leaves the oneof unset, `percent: {$unset: true}` leaves an `optional` scalar absent where `percent: 0` sends zero |
 
-Both are refused when the scenario loads, naming the path of the field: `$raw_enum` on a field that is not an enum,
-on a number the enum names (write the name; that includes 0 while the enum names it), on anything but one whole
-number of 32 bits, or with another key beside it; `$unset` with anything but `true`, or with another key beside it;
-either inside a repeated field or a map. Neither is a pattern: a frame the scenario reads is matched as before,
-where an enum number the proto does not name reads back as that number and a field left unset as `$absent`.
+What each changes on the wire: `$raw_enum` writes one varint with the number as given (a negative number is a
+ten-byte varint), which a name cannot. `$unset` writes nothing, as omitting the key does; it changes nothing on the
+wire and says why the key is not there. On a field with no presence (a scalar or an enum that is not `optional`, a
+repeated field) unset, the default and leaving the key out are the same bytes, and the field reads back as its
+default and never as `$absent`.
+
+Everything a scenario writes is checked when it loads, naming the path of the field, and the runner sends what the
+load accepted: a field the message does not have (by its proto name or its JSON name); a bare number on an enum
+field, which names the value to write where the enum has one and `{$raw_enum: N}` where it has none; a string on an
+enum field that is not one of its names (a `$`-capture is filled later and is left alone); `$raw_enum` on a field
+that is no enum, on a whole repeated field, on a number the enum names (write the name; that includes 0 while the
+enum names it), on anything but one whole number of 32 bits, or with another key beside it; `$unset` on a field with
+no presence (write its default or leave the key out), on an element of a list or a value of a map, with anything
+but `true`, or with another key beside it. A map's keys are never forms: a key spelt `$unset` is a key. The body of
+a token `reply` is literal JSON and takes neither form. Neither form is a pattern: a frame the scenario reads is
+matched as before, where an enum number the proto does not name reads back as that number and a field with no
+presence left unset as its default.
 
 Values bound by a capture are used in later steps as templates: `send: {frame: {accepted: {call_id: $id}}}`.
 

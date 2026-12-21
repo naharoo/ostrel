@@ -1,6 +1,6 @@
 # 1066. A scenario writes an enum number the proto does not name as `$raw_enum`, and a field it leaves unset as `$unset`
 
-- Status: Accepted
+- Status: Accepted. Amended by [1069](1069-a-bare-number-on-an-enum-field-is-refused-so-that-raw-enum-is-the-only-way-a-scenario-writes-a-number-the-proto-does-not-name.md), [1070](1070-a-raw-enum-is-written-on-an-element-of-a-list-and-a-value-of-a-map-a-map-s-keys-are-keys-and-a-field-is-found-by-either-of-its-names.md), [1071](1071-unset-is-accepted-only-where-a-field-has-presence-and-states-the-intent-of-leaving-the-field-out.md)
 - Date: 2026-12-21
 
 ## Context

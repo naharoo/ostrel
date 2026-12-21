@@ -1,6 +1,6 @@
 # 1068. The raw forms of a frame are checked when a scenario loads and resolved when the runner sends it
 
-- Status: Accepted
+- Status: Accepted. Amended by [1072](1072-the-load-refuses-what-the-send-refuses-a-reply-a-raw-invoke-and-an-unknown-field-are-checked-and-a-token-body-takes-no-form.md)
 - Date: 2026-12-21
 
 ## Context

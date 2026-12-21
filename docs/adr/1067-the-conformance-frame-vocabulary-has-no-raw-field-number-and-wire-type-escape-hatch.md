@@ -1,6 +1,6 @@
 # 1067. The conformance frame vocabulary has no raw field number and wire type escape hatch
 
-- Status: Accepted
+- Status: Accepted. Amended by [1069](1069-a-bare-number-on-an-enum-field-is-refused-so-that-raw-enum-is-the-only-way-a-scenario-writes-a-number-the-proto-does-not-name.md), [1071](1071-unset-is-accepted-only-where-a-field-has-presence-and-states-the-intent-of-leaving-the-field-out.md)
 - Date: 2026-12-21
 
 ## Context

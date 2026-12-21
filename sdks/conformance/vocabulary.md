@@ -204,6 +204,8 @@ A scenario that does not read a report writes `{$any: true}` for it.
 
 ## Frames that are not commands
 
-A `send` step may write `{$raw_enum: N}` and `{$unset: true}` as the value of a field of a frame. They belong to the
-runner and not to a driver, so no command lists them; `README.md`, "Frames and patterns", gives them and what is
-refused.
+A frame a scenario writes (a `send` step, the `message` of a `reply`, the client frames of a `raw_invoke`) may write
+`{$raw_enum: N}` and `{$unset: true}` as the value of a field of a frame. They belong to the runner and not to a
+driver, so no command lists them. A bare number on an enum field is not accepted, so `$raw_enum` is the one way to
+write a number the proto does not name; `$unset` is the field left out, where the field has presence.
+`README.md`, "Frames and patterns", gives them, what each changes on the wire and what is refused at load.
