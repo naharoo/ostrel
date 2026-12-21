@@ -1,5 +1,6 @@
 """Tests of the provenance rule: what a consumer's resolution and its stubs must show before its call counts."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -370,8 +371,7 @@ class PythonResolutionTest(unittest.TestCase):
             (source / "__init__.py").write_text("")
             (site / "ostrel").symlink_to(source)
             (site / "src").symlink_to(source.parent)
-            report = clean_report()
-            report["prefix"] = str(root / "venv")
+            report = json.loads(json.dumps(clean_report()).replace("/work/consumer/venv", str(root / "venv")))
             report["sys_path"].append(str(site / "src"))
             report["modules"]["ostrel"] = str(site / "ostrel" / "__init__.py")
             self.assertEqual(
@@ -442,6 +442,47 @@ class PythonResolutionTest(unittest.TestCase):
                 [f"ostrel was installed from file://{root}/art/ostrel-0.1.0-py3-none-any.whl, "
                  f"not from the staged artefacts in {root / 'art'}"],
             )
+
+class PythonReportsTest(unittest.TestCase):
+    def reports(self, **by_command):
+        return [{**clean_report(), "command": command, **extra} for command, extra in by_command.items()]
+
+    def problems(self, reports, commands=("describe", "respond", "call")):
+        return provenance.check_python_reports(reports, list(commands), "0.1.0", ARTEFACTS, REQUIRED)
+
+    def test_every_command_of_the_consumer_read_back_clean_has_nothing_to_say(self):
+        self.assertEqual(self.problems(self.reports(describe={}, respond={}, call={})), [])
+
+    def test_a_command_that_left_no_report_is_named_so_that_a_responder_killed_without_ending_cannot_pass(self):
+        self.assertEqual(
+            self.problems(self.reports(describe={}, call={})),
+            ["respond: no report for the command: the probe saw no run of it"],
+        )
+
+    def test_a_repository_path_added_by_the_call_alone_is_named_with_the_command(self):
+        leaking = clean_report()["sys_path"] + ["/work/sdks/python/src"]
+        self.assertEqual(
+            self.problems(self.reports(describe={}, respond={}, call={"sys_path": leaking})),
+            ["call: sys.path holds /work/sdks/python/src, which is outside the environment of the consumer"],
+        )
+
+    def test_a_module_imported_from_the_repository_by_the_responder_alone_is_named_with_the_command(self):
+        modules = {**clean_report()["modules"], "ostrel": "/work/sdks/python/src/ostrel/__init__.py"}
+        self.assertEqual(
+            self.problems(self.reports(describe={}, respond={"modules": modules}, call={})),
+            ["respond: ostrel is imported from /work/sdks/python/src/ostrel/__init__.py, "
+             "outside the environment of the consumer"],
+        )
+
+    def test_the_reports_a_probe_wrote_are_read_in_the_order_of_their_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for name, command in (("20.json", "call"), ("3.json", "describe")):
+                Path(temporary, name).write_text(json.dumps({"command": command}))
+            Path(temporary, "ignored.txt").write_text("not a report")
+            self.assertEqual(
+                provenance.read_python_reports(temporary), [{"command": "call"}, {"command": "describe"}]
+            )
+
 
 
 class PythonStubTest(unittest.TestCase):
