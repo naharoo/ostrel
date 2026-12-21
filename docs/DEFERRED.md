@@ -1,6 +1,6 @@
 # Deferred work
 
-What is left out on purpose, and what a later change has to pick up. The roadmap is delivered and no milestone remains to hold a row, so every row names its owner as a person or a change that exists, never a milestone ([ADR 1102](adr/1102-docs-milestones-is-kept-as-a-static-archive-of-the-delivered-roadmap-and-is-not-deleted.md)). The register lives here, outside the archive in `docs/milestones/`, because it keeps changing and the archive does not.
+What is left out on purpose, and what a later change has to pick up. Every row names an owner that exists: a person, a change, or a milestone that is planned. The register lives here, outside `docs/milestones/`, because its rows outlive any milestone.
 
 **A change that defers something adds a row in the same change**, the way a change that adds a term updates the glossary. A row says what is missing, why it waits, who should take it, and what waiting costs. The change that does the work deletes the row.
 

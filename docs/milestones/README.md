@@ -1,6 +1,6 @@
 # Milestones and work packages
 
-This directory is the **archive of the delivered roadmap** in [spec §31](../spec/31-milestones.md), M1 to M10. It drove the implementation, and it is kept, no longer changing, because accepted ADRs cite it ([ADR 1102](../adr/1102-docs-milestones-is-kept-as-a-static-archive-of-the-delivered-roadmap-and-is-not-deleted.md), amending [ADR 0020](../adr/0020-documentation-layout.md), [ADR 0040](../adr/0040-delivery-workflow.md) and [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md)). Work that remains is in [`DEFERRED.md`](../DEFERRED.md), not here. Everything below this paragraph describes how the roadmap was run, in the present tense it was written in.
+This directory drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md). It was to be deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered; that clause is set aside, because accepted ADRs cite its files ([ADR 1102](../adr/1102-docs-milestones-is-not-deleted-when-the-roadmap-is-delivered-because-accepted-adrs-cite-its-files.md), amending [ADR 0020](../adr/0020-documentation-layout.md), [ADR 0040](../adr/0040-delivery-workflow.md) and [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md)). What is left out on purpose is in [`DEFERRED.md`](../DEFERRED.md), not here.
 
 | Milestone | Plan | Status |
 |---|---|---|
