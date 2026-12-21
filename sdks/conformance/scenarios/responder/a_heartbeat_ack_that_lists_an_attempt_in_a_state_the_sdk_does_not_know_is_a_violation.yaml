@@ -1,5 +1,5 @@
 name: a_heartbeat_ack_that_lists_an_attempt_in_a_state_the_sdk_does_not_know_is_a_violation
-summary: "a HeartbeatAck whose second attempt is in a state number this SDK does not know ends the session as a violation and acts on none of the attempts"
+summary: "a HeartbeatAck whose second attempt is in a state number this SDK does not know ends the session as a violation and acts on none of the attempts, not even the first, which says GONE"
 covers: [violation, session, unknown_enum]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -21,6 +21,6 @@ steps:
   - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000001, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: "gate:g"}, client: {id: billing}}}}
   - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000002, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000001, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: "gate:g"}, client: {id: billing}}}}
   - command: {cmd: reports, with: {count: 2}}
-  - send: {to: ss, frame: {heartbeat_ack: {attempts: [{ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, state: RUNNING}, {ref: {call_id: c_01950000-0000-7000-8000-000000000002, attempt: 1}, state: {$raw_enum: 99}}]}}}
+  - send: {to: ss, frame: {heartbeat_ack: {attempts: [{ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, state: GONE}, {ref: {call_id: c_01950000-0000-7000-8000-000000000002, attempt: 1}, state: {$raw_enum: 99}}]}}}
   - expect: {from: ss, end: reset}
   - command: {cmd: served, with: {serve: sv}, error: {kind: serve}}
