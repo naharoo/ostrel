@@ -1,6 +1,6 @@
 # 0020. Documentation layout
 
-- Status: Accepted
+- Status: Accepted. Amended by [1102](1102-docs-milestones-is-kept-as-a-static-archive-of-the-delivered-roadmap-and-is-not-deleted.md): `docs/milestones/` is kept as an archive, not deleted
 - Date: 2026-12-03
 
 ## Context

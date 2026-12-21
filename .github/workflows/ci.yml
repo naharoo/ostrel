@@ -548,12 +548,8 @@ jobs:
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # This job reports and gates nothing: `just coverage` writes lcov.info and prints a summary, and asserts no
-    # threshold, while the tests it runs are a gate in `test`. Its failure is therefore allowed not to fail the
-    # build. Two things follow for anyone changing it: an assertion added to `just coverage` is inert until this
-    # flag is removed, and a `just coverage` that fails skips the upload below, so coverage can stop being
-    # produced while the workflow still passes.
-    continue-on-error: true
+    # `just coverage` asserts no threshold, but it runs the suite again under instrumentation, and its failure
+    # fails the build: a test that fails there and passes in `test` is a defect to find.
     steps:
       - uses: actions/checkout@v7
       - name: Free runner disk

@@ -14,7 +14,7 @@ Unmarked requirements are product decisions and MUST NOT be changed without prod
 
 ## 0.3 Instructions for implementing agents
 
-1. Implement milestone by milestone ([§31](31-milestones.md); work packages in [`docs/milestones/`](../milestones/README.md)). Each milestone has acceptance criteria; do not start the next milestone until they pass.
+1. The milestones of [§31](31-milestones.md) are delivered; their work packages are kept in [`docs/milestones/`](../milestones/README.md) as an archive. A change to what is built is made against the spec and the ADRs, and what is left out on purpose is in [`docs/DEFERRED.md`](../DEFERRED.md).
 2. All code is written test-first ([`docs/TESTING.md`](../TESTING.md)). The **Backend conformance suite** ([§19.6](19-backend-abstraction.md)) is the executable specification for backend behaviour: write the conformance tests for a backend method before implementing the method.
 3. When this spec is silent or ambiguous, choose the option that (a) never weakens a delivery, safety or security guarantee stated here, (b) keeps the backend trait semantic and atomic, and (c) is the simplest. Record the choice as an ADR in `docs/adr/NNNN-title.md` (see [`docs/adr/README.md`](../adr/README.md)).
 4. Never interpret CEL, retry rules, or timeouts inside a backend adapter ([§19.1](19-backend-abstraction.md) rule 2).

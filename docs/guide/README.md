@@ -1,6 +1,6 @@
 # Ostrel — User guide
 
-How to use Ostrel: deploy it, connect to it, write contracts, and call and serve operations. The guide describes the complete product; the [milestones](../milestones/README.md) say what is delivered today. For the normative word on any behaviour, follow the links into the [specification](../spec/README.md).
+How to use Ostrel: deploy it, connect to it, write contracts, and call and serve operations. The guide describes the complete product; the roadmap in [spec §31](../spec/31-milestones.md) is delivered ([archive of the plans](../milestones/README.md)) and [`DEFERRED.md`](../DEFERRED.md) lists what was left out on purpose. For the normative word on any behaviour, follow the links into the [specification](../spec/README.md).
 
 | Page | What it covers |
 |---|---|

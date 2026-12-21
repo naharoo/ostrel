@@ -1,6 +1,6 @@
 # Milestones and work packages
 
-This directory is **transient**: it drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md) and is deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered — which is now the delivery of M10 ([ADR 0040](../adr/0040-delivery-workflow.md), [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md)).
+This directory is the **archive of the delivered roadmap** in [spec §31](../spec/31-milestones.md), M1 to M10. It drove the implementation, and it is kept, no longer changing, because accepted ADRs cite it ([ADR 1102](../adr/1102-docs-milestones-is-kept-as-a-static-archive-of-the-delivered-roadmap-and-is-not-deleted.md), amending [ADR 0020](../adr/0020-documentation-layout.md), [ADR 0040](../adr/0040-delivery-workflow.md) and [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md)). Work that remains is in [`DEFERRED.md`](../DEFERRED.md), not here. Everything below this paragraph describes how the roadmap was run, in the present tense it was written in.
 
 | Milestone | Plan | Status |
 |---|---|---|
@@ -13,8 +13,8 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M6 — Operations | [M6.md](M6.md) | Delivered |
 | M7 — Security and the UI | [M7.md](M7.md) | Delivered |
 | M8 — Same-node locality | [M8.md](M8.md) | Delivered |
-| M9 — Polyglot SDKs | [M9.md](M9.md) | Delivered: four SDKs, the conformance suite played 125 scenarios against all four ports with no failure, in one pull request; the TypeScript port's 6 failures on CI are fixed and re-measured on the runtime CI pins, whose confirming run is pending |
-| M10 — What the roadmap deferred | [M10.md](M10.md) | In progress: nine of eleven packages delivered, M10e's row restored and M10f struck with no work; the rows of [`DEFERRED.md`](../DEFERRED.md) it did not close are narrowed and stay |
+| M9 — Polyglot SDKs | [M9.md](M9.md) | Delivered: four SDKs, the conformance suite played 125 scenarios against all four ports with no failure, in one pull request; the TypeScript port's 6 failures on CI were fixed and re-measured on the runtime CI pins, and the confirming CI run (`50750068203` on `294b8a5a1`) is green on all four `sdk-conformance` legs |
+| M10 — What the roadmap deferred | [M10.md](M10.md) | Delivered, with two exceptions: nine of eleven packages delivered, M10e's row restored and M10f struck with no work; the rows of [`DEFERRED.md`](../DEFERRED.md) it did not close are narrowed and stay |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. M2-5 is not a milestone of §31: it is the step that closes what M1 and M2 deferred, and M3 waits for it. A milestone's plan is approved by the maintainer before its first work package starts.
 

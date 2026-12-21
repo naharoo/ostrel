@@ -2,8 +2,6 @@
 
 Ostrel is an RPC gateway in Rust: callers invoke operations by name, responders serve them, Ostrel enforces contracts and policy, and all shared state lives in a pluggable Backend. These rules bind every change, by humans and agents alike.
 
-Roadmap work in progress: read `docs/milestones/README.md` before implementing a work package.
-
 ## Where things are
 
 | Need | Read |

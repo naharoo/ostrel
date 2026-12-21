@@ -1,6 +1,6 @@
 # 0040. Delivery workflow
 
-- Status: Accepted. Implements the milestone plan L137 in [0019](0019-milestones.md). Amended by [0095](0095-a-work-package-built-in-stages-on-one-branch.md) and [1052](1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md): `docs/milestones/` lives until M10 is delivered
+- Status: Accepted. Implements the milestone plan L137 in [0019](0019-milestones.md). Amended by [0095](0095-a-work-package-built-in-stages-on-one-branch.md) [1052](1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md) and [1102](1102-docs-milestones-is-kept-as-a-static-archive-of-the-delivered-roadmap-and-is-not-deleted.md): `docs/milestones/` lives until M10 is delivered, and is then kept as an archive
 - Date: 2026-12-03
 
 ## Context

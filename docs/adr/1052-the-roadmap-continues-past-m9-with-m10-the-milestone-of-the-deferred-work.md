@@ -1,6 +1,6 @@
 # 1052. The roadmap continues past M9 with M10, the milestone of the deferred work
 
-- Status: Accepted. Amends [0040](0040-delivery-workflow.md): `docs/milestones/` lives until M10 is delivered
+- Status: Accepted. Amends [0040](0040-delivery-workflow.md): `docs/milestones/` lives until M10 is delivered. Amended by [1102](1102-docs-milestones-is-kept-as-a-static-archive-of-the-delivered-roadmap-and-is-not-deleted.md): it is then kept as an archive, not deleted
 - Date: 2026-12-20
 
 ## Context

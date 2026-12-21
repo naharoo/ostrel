@@ -1,6 +1,6 @@
 # 31. Milestones & acceptance criteria
 
-Each milestone ends with: all tests green, docs updated, an end-to-end demo script in `examples/`. Milestones are delivered as work packages described in [`docs/milestones/`](../milestones/README.md) ([ADR 0040](../adr/0040-delivery-workflow.md)); acceptance tests live in `crates/ostrel-e2e`.
+Each milestone ends with: all tests green, docs updated, an end-to-end demo script in `examples/`. Milestones M1 to M10 are delivered, as work packages whose plans are kept in [`docs/milestones/`](../milestones/README.md) as an archive ([ADR 0040](../adr/0040-delivery-workflow.md), [ADR 1102](../adr/1102-docs-milestones-is-kept-as-a-static-archive-of-the-delivered-roadmap-and-is-not-deleted.md)); acceptance tests live in `crates/ostrel-e2e`.
 
 ## M1 — Core loop (Rust only)
 Scope: config system & `config check`; registry (push/check, revisions, options parsing, semantic rules, breaking checks, ownership, servability) and `ostrel contract`; in-memory and Redis backends with the conformance suite (subset relevant to M1); gRPC edge: `Invoke`/`Attach`/`Cancel`/`GetCall`/`Session` for request-response, unicast, at-most-once; outcomes; deadlines; cancel (all forms); re-attach; reapers & sweepers; Client auth (token endpoint, federation, client_secret, signing keys); CEL engine, `authz.call/serve/cancel`; Rust SDK runtime + Rust codegen; `ostrel dev`; probes, logs, basic metrics, tracing propagation.
