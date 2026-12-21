@@ -57,23 +57,33 @@ tasks.javadoc {
     setSource(fileTree("src/main/java"))
 }
 
+val matrixFixtureLibrary = tasks.register<Sync>("matrixFixtureLibrary") {
+    description = "The jar of the fixtures and every jar it runs on, in one directory under this project."
+    from(tasks.jar)
+    from(configurations.runtimeClasspath)
+    into(layout.buildDirectory.dir("matrix-lib"))
+}
+
 val matrixFixtures = tasks.register("matrixFixtures") {
     group = "build"
     description = "Writes the two executables the cross-language matrix runs, fixtures/caller and fixtures/responder, and builds what they run."
-    val classpath = sourceSets.main.get().runtimeClasspath
-    val java = File(System.getProperty("java.home"), "bin/java").absolutePath
     val launchers = mapOf(
         "caller" to "io.github.naharoo.ostrel.fixtures.CallerFixture",
         "responder" to "io.github.naharoo.ostrel.fixtures.ResponderFixture",
     )
-    dependsOn(tasks.classes)
-    inputs.files(classpath)
+    dependsOn(matrixFixtureLibrary)
     inputs.property("launchers", launchers)
     outputs.files(launchers.keys.map { layout.projectDirectory.file(it) })
     doLast {
         launchers.forEach { (role, main) ->
             val file = layout.projectDirectory.file(role).asFile
-            file.writeText("#!/bin/sh\nexec '$java' -cp '${classpath.asPath}' $main \"$@\"\n")
+            file.writeText(
+                listOf(
+                    "#!/bin/sh",
+                    "here=\$(cd \"\$(dirname \"\$0\")\" && pwd)",
+                    "exec \"\${JAVA_HOME:+\$JAVA_HOME/bin/}java\" -cp \"\$here/build/matrix-lib/*\" $main \"\$@\"",
+                ).joinToString("\n", postfix = "\n"),
+            )
             file.setExecutable(true)
         }
     }

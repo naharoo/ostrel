@@ -36,12 +36,26 @@ conformance:
     cargo nextest run --workspace --all-features --locked --no-tests=warn -E 'test(/conformance/)'
 
 # The fixtures every ported SDK plays the cross-language matrix with, built where the matrix looks for them.
-# A run that asks for the matrix (CI, or OSTREL_E2E_POLYGLOT) needs this first; a port adds its line here when
+# A run that asks for the matrix (CI, or OSTREL_E2E_POLYGLOT) needs this first; a port adds its recipe here when
 # its fixtures land, and a cell whose fixture is missing fails by naming the path.
-polyglot-fixtures:
+polyglot-fixtures: polyglot-fixtures-python polyglot-fixtures-ts polyglot-fixtures-java
+
+polyglot-fixtures-python:
     sdks/python/scripts/build-fixtures.sh
+
+polyglot-fixtures-ts:
     sdks/ts/scripts/build-fixtures.sh
+
+polyglot-fixtures-java:
     sdks/java/scripts/build-fixtures.sh
+
+# The Java fixtures as one archive, which one job builds and the jobs that run the matrix unpack where they were
+# built: the launchers find their jars beside themselves and the JDK by JAVA_HOME, so nothing else is carried.
+java-fixtures-pack archive:
+    tar -czf {{archive}} -C sdks/java/fixtures caller responder build/matrix-lib
+
+java-fixtures-unpack archive:
+    tar -xzf {{archive}} -C sdks/java/fixtures
 
 # End-to-end tests (needs Docker); arguments go to nextest, for example: just e2e --partition count:1/3
 e2e *args:

@@ -755,8 +755,11 @@ fn a_job_that_runs_nothing_that_reaches_gradle_is_not_counted() -> Result<(), Fa
 #[test]
 fn a_matrix_that_grows_is_reported_for_the_builds_it_adds() -> Result<(), Failure> {
     let ci = workflow("ci.yml")?;
-    let wider = ci.replacen("shard: [1, 2, 3]", "shard: [1, 2, 3, 4]", 1);
-    assert_ne!(wider, ci, "the e2e matrix is not the one the test widens");
+    let wider = ci.replacen("java: [21]", "java: [21, 25]", 1);
+    assert_ne!(
+        wider, ci,
+        "the ready-java matrix is not the one the test widens"
+    );
     let files = vec![
         ("ci".to_owned(), wider),
         ("release".to_owned(), workflow("release.yml")?),
@@ -764,7 +767,7 @@ fn a_matrix_that_grows_is_reported_for_the_builds_it_adds() -> Result<(), Failur
 
     assert_eq!(
         differences(&builds_of_files(&files)?, &pinned()),
-        vec!["`ci/e2e` starts 4 Gradle builds and 3 are pinned".to_owned()]
+        vec!["`ci/ready-java` starts 2 Gradle builds and 1 are pinned".to_owned()]
     );
     Ok(())
 }
