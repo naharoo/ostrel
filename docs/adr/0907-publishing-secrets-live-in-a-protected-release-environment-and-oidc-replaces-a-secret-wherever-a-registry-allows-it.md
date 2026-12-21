@@ -1,6 +1,6 @@
 # 0907. Publishing secrets live in a protected release environment, and OIDC replaces a secret wherever a registry allows it
 
-- Status: Accepted. Amended by [1024](1024-crates-io-npm-and-pypi-are-published-by-trusted-publishing-and-the-first-version-of-each-package-is-published-by-hand-at-0-0-1.md). Amends [0534](0534-a-tag-v-version-publishes-the-image-and-the-two-binaries-nothing-publishes-latest.md)
+- Status: Accepted. Amended by [1024](1024-crates-io-npm-and-pypi-are-published-by-trusted-publishing-and-the-first-version-of-each-package-is-published-by-hand-at-0-0-1.md) and [1056](1056-a-release-is-approved-once-by-an-approve-job-in-release-approval-and-the-release-environment-holds-secrets-without-reviewers.md): the required reviewers move to `release-approval`. Amends [0534](0534-a-tag-v-version-publishes-the-image-and-the-two-binaries-nothing-publishes-latest.md)
 - Date: 2026-12-19
 
 ## Context
