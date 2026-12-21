@@ -39,7 +39,7 @@ The Java build is not hermetic: `gradlePluginPortal()` and `mavenCentral()` are 
 
 ## Deleting `docs/milestones/` when the roadmap is delivered
 
-[ADR 0040](adr/0040-delivery-workflow.md) deletes `docs/milestones/` when the roadmap is delivered, and the roadmap now ends with M11, so the deletion falls due when M11 is delivered, not when M10 is.
+[ADR 0040](adr/0040-delivery-workflow.md) deletes `docs/milestones/` when the roadmap is delivered, and the roadmap now ends with [M11](milestones/M11.md) ([ADR 1200](adr/1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md)), so the deletion falls due when M11 is delivered, not when M10 is.
 
 | What is missing | Why it waits | Who takes it | What waiting costs |
 |---|---|---|---|
