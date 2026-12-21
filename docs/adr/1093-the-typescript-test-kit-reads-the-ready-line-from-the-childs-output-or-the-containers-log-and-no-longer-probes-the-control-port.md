@@ -17,7 +17,7 @@
 - **Ports** are still learned as before (the bound-port lines for a binary, `docker port` for an image), and only after the line. A binary that says it is ready without having said its ports fails naming that.
 - **Failures** are kept: a binary that exits first fails naming its status and what it printed; a container whose log ends first fails naming what it said; a node that never says the line within `readyWithinMs` fails saying what it was waiting for, and is stopped, its container removed.
 
-The Java kit matches the line as the `msg` of a JSON log line, the Python kit as the text of the line; the TypeScript kit follows the Java reading, the `msg` field. The three kits and the end-to-end harness order on one event.
+The Java kit matches the line as the `msg` of a JSON log line, the Python kit as the text of the line; the TypeScript kit follows the Java reading, the `msg` field. The three kits take the node as ready at that line and at no other event. A kit that runs a container then also waits, after the line, for each published port to answer a request ([ADR 1092](1092-a-container-kit-takes-a-container-as-ready-at-the-ready-line-and-then-when-each-of-its-published-ports-answers-a-request.md)), which is about reaching the node and not about its readiness; the end-to-end harness waits on the line for a node it runs as a process, and on `/readyz` as well.
 
 ## Consequences
 
