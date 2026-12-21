@@ -48,7 +48,7 @@ case $mode in
             *) echo "usage: check-released.sh examples <python|ts|java>" >&2; exit 2 ;;
         esac
         pull_released_image
-        export OSTREL_IMAGE=$image
+        export OSTREL_IMAGE="$image"
         cd "$root"
         just "example-tests-$language"
         echo "check-released: the example tests of the $language test kit passed against $image"
@@ -57,7 +57,7 @@ case $mode in
         out=${2:-${CARGO_TARGET_DIR:-$root/target}/released}
         pull_released_image
         python3 -I "$here/fetch_published.py" "$out" --version "$version"
-        export OSTREL_IMAGE=$image
+        export OSTREL_IMAGE="$image"
         sh "$root/scripts/consumers/consume-rust.sh" "$out/crates"
         sh "$root/scripts/consumers/consume-python.sh" "$out/python"
         sh "$root/scripts/consumers/consume-ts.sh" "$out/npm"

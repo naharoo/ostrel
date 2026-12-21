@@ -119,10 +119,12 @@ mutate() {
 refuses a-consumer-that-never-reaches-a-node "Redis holds no record of the call"
 
 # What Gradle is asked to resolve is the template's own, third-party ones; ostrel is the staged repository's.
+# shellcheck disable=SC2016 # Kotlin build source: $stagedRepository is a variable of the build script and must reach the file unexpanded.
 exclusive='    exclusiveContent {
         forRepository { maven { url = uri("file://$stagedRepository") } }
         filter { includeGroup("io.github.naharoo") }
     }'
+# shellcheck disable=SC2016 # Kotlin build source: $ostrelVersion is a variable of the build script, so the shell must leave it literal.
 sdk_dependency='implementation("io.github.naharoo:ostrel-sdk:$ostrelVersion")'
 printf 'decoy\n' > "$work/decoy.txt"
 # A jar of the SDK with one more entry: it loads like the release's and is not its bytes.
@@ -195,6 +197,7 @@ refuses an-init-script-of-the-consumer "init.gradle.kts: an init script changes 
 mutate() { mkdir -p "$1/init.d"; printf 'allprojects { }\n' > "$1/init.d/redirect.gradle"; }
 refuses an-init-directory-of-the-consumer "redirect.gradle: an init script changes every build that reads it"
 
+# shellcheck disable=SC2016 # The backticks are Kotlin DSL syntax written to the file, not a command substitution.
 mutate() { mkdir -p "$1/buildSrc"; printf 'plugins { `kotlin-dsl` }\n' > "$1/buildSrc/build.gradle.kts"; }
 refuses a-build-src-of-the-consumer "buildSrc: a build of its own that runs before the consumer's and can change it"
 

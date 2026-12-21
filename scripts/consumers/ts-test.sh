@@ -76,6 +76,7 @@ mutate() { cp "$work/clean/consumer/generated/consumer/words/v1/words_ostrel.ts"
 refuses stubs-from-the-repository "words_ostrel.ts: a generated stub lies in the consumer's own tree"
 
 # A caller whose stub was generated for another run names that run, whatever its text says.
+# shellcheck disable=SC2016 # TypeScript template text searched for verbatim: ${runName()} is the source's own, not a shell expansion.
 mutate() { replace "$1/src/app.ts" 'run=${runName()}' "run=RUN_UNSET"; }
 refuses a-stub-of-another-run "run=RUN_UNSET"
 
