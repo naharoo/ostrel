@@ -909,8 +909,19 @@ async fn channels_are_spread_over_the_configured_pub_sub_connections() {
         )
         .await;
     }
+    let mut received = Vec::new();
+    while received.len() < calls.len() {
+        received.push(next_event(&mut events).await);
+    }
     for call_id in &calls {
-        assert_eq!(next_event(&mut events).await, queued(*call_id));
+        assert_eq!(
+            received
+                .iter()
+                .filter(|event| **event == queued(*call_id))
+                .count(),
+            1,
+            "the event of {call_id} arrives exactly once, among {received:?}"
+        );
     }
 }
 
