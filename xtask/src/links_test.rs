@@ -273,6 +273,34 @@ fn external_links_are_out_of_scope() {
 }
 
 #[test]
+fn a_relative_target_that_holds_a_colon_after_its_first_segment_is_a_link() {
+    let found = problems(&[(
+        "a.md",
+        "[a](dir/a:b.md) [b](./c:d.md) [c](1http://x.md) [d](-x:y.md) [e](x_y:z.md) [f](:x.md)",
+    )]);
+
+    let targets: Vec<_> = found.iter().map(|f| f.2.as_str()).collect();
+    assert_eq!(
+        targets,
+        [
+            "dir/a:b.md",
+            "./c:d.md",
+            "1http://x.md",
+            "-x:y.md",
+            "x_y:z.md",
+            ":x.md"
+        ]
+    );
+}
+
+#[test]
+fn a_scheme_with_every_allowed_character_is_external() {
+    let text = "[a](a+b.c-d1:x) [b](HTTPS://x) [c](a:) [d](vscode://file/x) [r](real.md)";
+
+    assert_eq!(targets(text), ["real.md"]);
+}
+
+#[test]
 fn an_autolink_and_a_bare_code_span_are_not_links() {
     let text = "<https://example.org/gone.md> and `gone.md` and `docs/gone.md` and [r](real.md)";
 
