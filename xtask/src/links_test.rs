@@ -69,8 +69,32 @@ fn a_link_resolves_against_the_directory_of_the_file_that_writes_it() {
         ("docs/a.md", "[b](sub/b.md)"),
         ("docs/sub/b.md", "[a](../a.md)"),
     ];
+    let found = check(&docs(&files), &no_entries());
 
-    assert_eq!(problems(&files), []);
+    assert_eq!((found.links, found.violations), (2, vec![]));
+}
+
+#[test]
+fn a_link_that_misses_is_reported_at_the_path_resolved_against_the_directory_of_its_file() {
+    let files = [
+        ("docs/a.md", "[b](sub/gone.md)"),
+        ("docs/sub/b.md", "[a](../gone.md)"),
+    ];
+
+    let found = check(&docs(&files), &no_entries());
+
+    let resolved: Vec<_> = found
+        .violations
+        .iter()
+        .map(|v| v.resolved.clone())
+        .collect();
+    assert_eq!(
+        resolved,
+        [
+            PathBuf::from("docs/sub/gone.md"),
+            PathBuf::from("docs/gone.md")
+        ]
+    );
 }
 
 #[test]
@@ -154,10 +178,18 @@ fn an_anchor_on_a_file_that_does_not_exist_is_reported_as_a_missing_file_and_not
 }
 
 #[test]
-fn an_anchor_on_a_file_that_is_not_markdown_is_not_read() {
-    let files = docs(&[("a.md", "[l](src/lib.rs#L10)")]);
+fn an_anchor_on_a_file_that_is_not_markdown_is_not_read_but_the_file_must_exist() {
+    let files = docs(&[("a.md", "[l](src/lib.rs#L10) [m](src/gone.rs#L10)")]);
 
-    assert!(check(&files, &carrying(&["src/lib.rs"])).is_ok());
+    let found = check(&files, &carrying(&["src/lib.rs"]));
+
+    assert_eq!(found.links, 2);
+    let broken: Vec<_> = found
+        .violations
+        .iter()
+        .map(|v| (v.target.as_str(), v.problem.clone()))
+        .collect();
+    assert_eq!(broken, [("src/gone.rs#L10", Problem::MissingFile)]);
 }
 
 #[test]
@@ -166,20 +198,70 @@ fn an_anchor_is_compared_without_regard_to_case_and_percent_escapes() {
         ("a.md", "[b](b.md#Second-Part) [c](b.md#second%2Dpart)"),
         ("b.md", "## Second part"),
     ];
+    let found = check(&docs(&files), &no_entries());
 
-    assert_eq!(problems(&files), []);
+    assert_eq!((found.links, found.violations), (2, vec![]));
 }
 
 #[test]
-fn a_percent_escaped_path_resolves_to_the_file_it_spells() {
-    let files = [("a.md", "[b](my%20file.md)"), ("my file.md", "")];
+fn an_anchor_that_differs_in_more_than_case_and_escapes_is_reported() {
+    let files = [
+        (
+            "a.md",
+            "[b](b.md#Nope) [c](b.md#nope%2Dpart) [d](b.md#second%2Dpar)",
+        ),
+        ("b.md", "## Second part"),
+    ];
 
-    assert_eq!(problems(&files), []);
+    let found = problems(&files);
+
+    let broken: Vec<_> = found.iter().map(|f| (f.2.as_str(), f.3.clone())).collect();
+    assert_eq!(
+        broken,
+        [
+            ("b.md#Nope", Problem::MissingAnchor),
+            ("b.md#nope%2Dpart", Problem::MissingAnchor),
+            ("b.md#second%2Dpar", Problem::MissingAnchor),
+        ]
+    );
 }
 
 #[test]
-fn a_query_on_a_path_is_not_part_of_the_path() {
-    assert_eq!(problems(&[("a.md", "[b](b.md?plain=1)"), ("b.md", "")]), []);
+fn a_percent_escaped_path_resolves_to_the_file_it_spells_and_a_missing_one_is_reported_by_its_spelling()
+ {
+    let files = [
+        ("a.md", "[b](my%20file.md) [c](gone%20file.md)"),
+        ("my file.md", ""),
+    ];
+
+    let found = check(&docs(&files), &carrying(&["my file.md"]));
+
+    assert_eq!(found.links, 2);
+    assert_eq!(found.violations.len(), 1);
+    assert_eq!(found.violations[0].target, "gone%20file.md");
+    assert_eq!(found.violations[0].resolved, PathBuf::from("gone file.md"));
+}
+
+#[test]
+fn a_query_on_a_path_is_not_part_of_the_path_and_a_missing_path_is_still_reported() {
+    let files = [
+        (
+            "a.md",
+            "[b](b.md?plain=1) [c](gone.md?plain=1) [d](b.md?x=1#nope)",
+        ),
+        ("b.md", ""),
+    ];
+
+    let found = problems(&files);
+
+    let broken: Vec<_> = found.iter().map(|f| (f.2.as_str(), f.3.clone())).collect();
+    assert_eq!(
+        broken,
+        [
+            ("gone.md?plain=1", Problem::MissingFile),
+            ("b.md?x=1#nope", Problem::MissingAnchor),
+        ]
+    );
 }
 
 #[test]
@@ -192,9 +274,9 @@ fn external_links_are_out_of_scope() {
 
 #[test]
 fn an_autolink_and_a_bare_code_span_are_not_links() {
-    let text = "<https://example.org/gone.md> and `gone.md` and `docs/gone.md`";
+    let text = "<https://example.org/gone.md> and `gone.md` and `docs/gone.md` and [r](real.md)";
 
-    assert_eq!(targets(text), Vec::<String>::new());
+    assert_eq!(targets(text), ["real.md"]);
 }
 
 #[test]
@@ -224,24 +306,33 @@ fn a_parenthesised_title_is_not_part_of_the_target() {
         targets("[a](gone.md (The title)) and [b](b.md 'T') and [c](c.md \"T\")"),
         ["gone.md", "b.md", "c.md"]
     );
-    assert_eq!(targets("[a](gone.md (unclosed title)"), Vec::<String>::new());
+    assert_eq!(
+        targets("[a](gone.md (unclosed title) [r](real.md)"),
+        ["real.md"]
+    );
 }
 
 #[test]
 fn a_reference_definition_is_deliberately_not_a_link() {
-    assert_eq!(targets("[x][a]\n\n[a]: gone.md \"t\""), Vec::<String>::new());
+    assert_eq!(
+        targets("[x][a]\n\n[a]: gone.md \"t\"\n[r](real.md)"),
+        ["real.md"]
+    );
 }
 
 #[test]
 fn raw_html_is_deliberately_not_a_link() {
-    let text = "<a href=\"gone.md\">x</a> <img src=\"gone.png\" alt=\"y\">";
+    let text = "<a href=\"gone.md\">x</a> <img src=\"gone.png\" alt=\"y\"> [r](real.md)";
 
-    assert_eq!(targets(text), Vec::<String>::new());
+    assert_eq!(targets(text), ["real.md"]);
 }
 
 #[test]
 fn a_target_broken_across_two_lines_is_deliberately_not_a_link() {
-    assert_eq!(targets("[a](gone\n.md) and [b](\ngone.md)"), Vec::<String>::new());
+    assert_eq!(
+        targets("[a](gone\n.md) and [b](\ngone.md) [r](real.md)"),
+        ["real.md"]
+    );
 }
 
 #[test]
@@ -260,8 +351,8 @@ fn several_links_on_a_line_are_all_read_in_order() {
 #[test]
 fn a_bracket_pair_that_is_not_followed_by_a_target_is_not_a_link() {
     assert_eq!(
-        targets("[a] (b.md) and [c]() and [d](unclosed"),
-        Vec::<String>::new()
+        targets("[a] (b.md) and [c]() and [d](unclosed and [e](real.md)"),
+        ["real.md"]
     );
 }
 
@@ -295,7 +386,7 @@ fn a_line_that_starts_with_an_inline_code_span_opens_no_fence() {
 #[test]
 fn a_run_of_three_is_the_shortest_fence_and_a_run_of_two_is_not() {
     assert_eq!(targets("``\n[a](gone.md)\n``"), ["gone.md"]);
-    assert_eq!(targets("```\n[a](gone.md)\n```"), Vec::<String>::new());
+    assert_eq!(targets("```\n[a](gone.md)\n```\n[r](real.md)"), ["real.md"]);
     assert_eq!(targets("~~\n[a](gone.md)\n~~"), ["gone.md"]);
 }
 
@@ -307,7 +398,10 @@ fn a_backtick_run_with_a_backtick_in_its_info_string_is_inline_code_and_opens_no
 
 #[test]
 fn a_tilde_fence_may_have_a_backtick_in_its_info_string() {
-    assert_eq!(targets("~~~ a`b\n[a](gone.md)\n~~~"), Vec::<String>::new());
+    assert_eq!(
+        targets("~~~ a`b\n[a](gone.md)\n~~~\n[r](real.md)"),
+        ["real.md"]
+    );
 }
 
 #[test]
@@ -319,16 +413,22 @@ fn a_backtick_fence_with_an_info_string_opens_and_a_line_with_one_inside_does_no
 
 #[test]
 fn a_fence_closes_on_a_run_followed_only_by_spaces() {
-    assert_eq!(targets("```\n[a](gone.md)\n```   \n[b](real.md)"), ["real.md"]);
+    assert_eq!(
+        targets("```\n[a](gone.md)\n```   \n[b](real.md)"),
+        ["real.md"]
+    );
 }
 
 #[test]
 fn a_fence_indented_three_spaces_is_a_fence_and_one_indented_four_is_code() {
-    assert_eq!(targets("   ```\n[a](gone.md)\n   ```"), Vec::<String>::new());
+    assert_eq!(
+        targets("   ```\n[a](gone.md)\n   ```\n[r](real.md)"),
+        ["real.md"]
+    );
     assert_eq!(targets("    ```\n[a](gone.md)"), ["gone.md"]);
     assert_eq!(
-        targets("```\n[a](gone.md)\n    ```\n[b](gone.md)"),
-        Vec::<String>::new(),
+        targets("```\n[a](gone.md)\n    ```\n[b](gone.md)\n```\n[r](real.md)"),
+        ["real.md"],
         "an indented run of four does not close the fence"
     );
 }
@@ -340,7 +440,7 @@ fn a_heading_indented_four_spaces_is_code_and_not_a_heading() {
 
 #[test]
 fn the_text_after_an_unclosed_fence_is_code() {
-    assert_eq!(targets("```\n[a](gone.md)"), Vec::<String>::new());
+    assert_eq!(targets("[r](real.md)\n```\n[a](gone.md)"), ["real.md"]);
 }
 
 const TEMPLATE_STATUS: &str =
