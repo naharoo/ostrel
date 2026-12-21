@@ -193,6 +193,33 @@ class NpmTest(unittest.TestCase):
             ["npm: the trusted publisher of @naharoo/ostrel-sdk does not accept this workflow (status 404)"],
         )
 
+    def test_a_201_with_the_token_is_acceptance_because_that_is_what_the_registry_answers(self):
+        # registry.npmjs.org answers a successful exchange with 201 Created, measured by the first release;
+        # reading only 200 as acceptance failed a release whose publisher had accepted the workflow.
+        routes = npm_routes()
+        for package in ("ostrel-sdk", "ostrel-testkit"):
+            routes[f"POST /-/npm/v1/oidc/token/exchange/package/%40naharoo%2F{package}"] = (
+                201,
+                json.dumps({"token": MINTED}).encode(),
+            )
+
+        problems, notes = self.check(routes)
+
+        self.assertEqual(problems, [])
+        self.assertIn("npm: the trusted publisher of @naharoo/ostrel-sdk accepts this workflow", notes)
+        self.assertIn("npm: the trusted publisher of @naharoo/ostrel-testkit accepts this workflow", notes)
+
+    def test_a_success_without_a_token_is_still_a_refusal(self):
+        routes = npm_routes()
+        routes["POST /-/npm/v1/oidc/token/exchange/package/%40naharoo%2Fostrel-sdk"] = (201, b"{}")
+
+        problems, _ = self.check(routes)
+
+        self.assertEqual(
+            problems,
+            ["npm: the trusted publisher of @naharoo/ostrel-sdk does not accept this workflow (status 201)"],
+        )
+
     def test_nothing_that_is_printed_holds_a_token(self):
         for routes in (npm_routes(), npm_routes(refused=["ostrel-sdk"])):
             problems, notes = self.check(routes)

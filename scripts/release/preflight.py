@@ -151,7 +151,8 @@ def check_npm(base, id_token, scope, names):
             notes.append(f"npm: {package} exists")
             exchange = f"{base}/-/npm/v1/oidc/token/exchange/package/{urllib.parse.quote(package, safe='')}"
             status, body = _request(exchange, authorization=f"Bearer {id_token}", method="POST")
-            if status == 200 and (_json(body) or {}).get("token"):
+            # registry.npmjs.org answers a successful exchange with 201 Created (measured by the first release).
+            if status in (200, 201) and (_json(body) or {}).get("token"):
                 notes.append(f"npm: the trusted publisher of {package} accepts this workflow")
             else:
                 problems.append(f"npm: the trusted publisher of {package} does not accept this workflow (status {status})")
