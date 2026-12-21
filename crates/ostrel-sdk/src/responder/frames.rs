@@ -284,6 +284,8 @@ pub(crate) enum InvocationFault {
     TimeLeftNegative,
     #[error("the invocation names no client identity")]
     NoClient,
+    #[error("the invocation names no exchange pattern this sdk knows")]
+    ExchangePatternUnreadable,
     #[error("the invocation of a request-stream carries no request")]
     NoRequest,
 }
@@ -546,7 +548,6 @@ fn stream_start(
 }
 
 fn invoked(invocation: wire::Invocation) -> Served {
-    let pattern = invocation.exchange_pattern();
     let named_registration = invocation.reg_id.parse::<RegId>().ok();
     let unreadable = |attempt, fault| {
         Served::UnreadableInvocation(UnreadableInvocation {
@@ -601,6 +602,12 @@ fn invoked(invocation: wire::Invocation) -> Served {
     };
     let Some(client) = invocation.client else {
         return unreadable(Some(attempt), InvocationFault::NoClient);
+    };
+    let pattern = match wire::ExchangePattern::try_from(invocation.exchange_pattern) {
+        Ok(wire::ExchangePattern::Unspecified) | Err(_) => {
+            return unreadable(Some(attempt), InvocationFault::ExchangePatternUnreadable);
+        }
+        Ok(named) => named,
     };
     let stream = match StreamKind::of(pattern) {
         None => None,

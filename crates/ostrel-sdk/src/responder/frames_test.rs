@@ -1055,15 +1055,32 @@ fn an_invocation_of_each_streaming_pattern_tells_its_kind_its_grant_and_whether_
 }
 
 #[test]
-fn an_invocation_of_a_unary_op_or_of_no_pattern_tells_no_stream() {
-    for pattern in [
-        wire::ExchangePattern::RequestResponse,
-        wire::ExchangePattern::Unspecified,
-    ] {
+fn an_invocation_of_a_unary_op_tells_no_stream() {
+    assert_eq!(
+        invoked(streaming_invocation(
+            wire::ExchangePattern::RequestResponse,
+            Some(b"x")
+        ))
+        .stream,
+        None
+    );
+}
+
+#[test]
+fn an_invocation_whose_exchange_pattern_names_none_cannot_be_run() {
+    for number in [0, 99, -1, i32::MAX, i32::MIN] {
+        let mut invocation =
+            streaming_invocation(wire::ExchangePattern::RequestResponse, Some(b"x"));
+        invocation.exchange_pattern = number;
+
+        let unreadable = unreadable(invocation);
+
         assert_eq!(
-            invoked(streaming_invocation(pattern, Some(b"x"))).stream,
-            None
+            unreadable.fault,
+            InvocationFault::ExchangePatternUnreadable,
+            "{number}"
         );
+        assert_eq!(unreadable.attempt, Some(attempt(CALL, 1)), "{number}");
     }
 }
 
