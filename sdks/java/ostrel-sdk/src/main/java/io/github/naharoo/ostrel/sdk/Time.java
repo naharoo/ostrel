@@ -136,24 +136,22 @@ final class Time {
 
   /** The value of {@code future}, unless {@code bound} passes first. */
   <T> T within(Wait wait, Duration bound, CompletableFuture<T> future) throws ExecutionException {
-    if (!future.isDone()) {
-      CompletableFuture<Void> timer = source.sleepUntil(wait, now().plus(bound));
-      try {
-        CompletableFuture.anyOf(future, timer).get();
-      } catch (InterruptedException interrupted) {
-        timer.cancel(false);
-        Thread.currentThread().interrupt();
-        throw new Interrupted(wait);
-      } catch (ExecutionException timerFailed) {
-        if (!future.isDone()) {
-          throw timerFailed;
-        }
-      }
-      if (!future.isDone()) {
-        throw new Elapsed(wait);
-      }
+    CompletableFuture<Void> timer = source.sleepUntil(wait, now().plus(bound));
+    try {
+      CompletableFuture.anyOf(future, timer).get();
+    } catch (InterruptedException interrupted) {
       timer.cancel(false);
+      Thread.currentThread().interrupt();
+      throw new Interrupted(wait);
+    } catch (ExecutionException timerFailed) {
+      if (!future.isDone()) {
+        throw timerFailed;
+      }
     }
+    if (!future.isDone()) {
+      throw new Elapsed(wait);
+    }
+    timer.cancel(false);
     try {
       return future.get();
     } catch (InterruptedException interrupted) {

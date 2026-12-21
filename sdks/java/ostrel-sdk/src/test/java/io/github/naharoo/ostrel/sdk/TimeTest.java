@@ -107,6 +107,7 @@ class TimeTest {
     String value = clock.time().within(WAIT, Duration.ofSeconds(5), answer);
 
     assertEquals("answered", value);
+    assertEquals(1, clock.started(WAIT));
     assertEquals(0, clock.asleep(WAIT));
   }
 
