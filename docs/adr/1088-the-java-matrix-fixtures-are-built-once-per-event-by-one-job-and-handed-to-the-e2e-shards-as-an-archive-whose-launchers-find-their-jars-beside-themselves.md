@@ -17,7 +17,7 @@ The lever inside one workflow is a job the shards depend on. What it hands over 
 
 ## Consequences
 
-The Gradle builds of one event fall from seven to five, and the pin says so. No shard resolves from Maven Central any longer.
+The Gradle builds of one event fall from seven to five on the tree this was measured on, and the pin says so; the merge of the Java consumer job (`ci/consumers-java`) makes the pinned total six, and the three shards' reduction is unchanged. No shard resolves from Maven Central any longer.
 
 A launcher no longer runs the JDK that built it: a machine whose `JAVA_HOME` or path names another JDK than the one Gradle ran on runs the fixtures on that one, and a JDK older than the build's fails loudly on the class version. On CI both jobs set up the same JDK by the same action and `JAVA_HOME` names it; a runner image that rolled out between the two jobs would change the patch version and nothing else, which the class files allow.
 
