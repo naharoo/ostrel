@@ -2,7 +2,7 @@
 
 Ostrel is an RPC gateway written in Rust. Clients hold durable connections to it and act as **callers**, invoking operations by name, and **responders**, serving those operations in groups. Between them Ostrel enforces protobuf contracts, per-operation policy (timeouts from seconds to hours, delivery guarantees, retries, deduplication, quotas, stream flow control), authentication and CEL-based authorization, and emits traces, logs and metrics. Nodes are stateless; shared state lives in a pluggable Backend (in-memory or Redis).
 
-> Status: pre-release. Milestones M1 to M9 are delivered; M10 is not yet, pending the maintainer's ruling on one acceptance clause (nine of its eleven packages are delivered). Ostrel is a gateway with in-memory and Redis Backends, gRPC and HTTP edges, payload encryption, the control-plane UI and Admin API, and SDKs for Rust, Java, TypeScript and Python, published to crates.io, npm, PyPI and Maven Central with the container image. [`docs/DEFERRED.md`](docs/DEFERRED.md) is the register of what was left out on purpose, and what each row costs while it waits; [`docs/milestones/`](docs/milestones/README.md) has the roadmap's state.
+> Status: complete and released at 0.1.0. Ostrel is a gateway with in-memory and Redis Backends, gRPC and HTTP edges, payload encryption, the control-plane UI and Admin API, and SDKs for Rust, Java, TypeScript and Python, published at 0.1.0 to crates.io, npm, PyPI and Maven Central, with the container image on GHCR. [`docs/DEFERRED.md`](docs/DEFERRED.md) is the register of what was left out on purpose, and what each row costs while it waits; [`docs/milestones/`](docs/milestones/README.md) is the implementation record.
 
 ## Documentation
 
@@ -14,7 +14,7 @@ Start with the [user guide](docs/guide/README.md): the [feature set](docs/guide/
 - [Architecture](docs/ARCHITECTURE.md) — crates, layers and the dependency rule.
 - [Testing](docs/TESTING.md) and [code style](docs/CODESTYLE.md) — how code is written here.
 - [Deferred work](docs/DEFERRED.md) — what was left out on purpose, and who takes it.
-- [Milestones](docs/milestones/README.md) — the implementation roadmap.
+- [Implementation record](docs/milestones/README.md) — how the work was planned and delivered.
 
 ## Development
 
