@@ -58,7 +58,8 @@ fn a_consumer_that_imports_its_packages_and_calls_nothing_is_refused_naming_the_
 #[test]
 fn a_reply_the_request_does_not_decide_is_refused_with_both_texts() {
     let mut wrong = answered();
-    wrong.caller_printed = lines(&["reply reversed=Grüße sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F"]);
+    wrong.caller_printed =
+        lines(&["reply reversed=Grüße sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_7A1F"]);
     let refusal = judge(&wrong, &EXPECTED).expect_err("the text was not reversed");
     assert_eq!(
         refusal.to_string(),
@@ -69,7 +70,8 @@ fn a_reply_the_request_does_not_decide_is_refused_with_both_texts() {
 #[test]
 fn a_reply_that_names_no_sdk_is_refused() {
     let mut wrong = answered();
-    wrong.caller_printed = lines(&["reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by= run=RUN_7A1F"]);
+    wrong.caller_printed =
+        lines(&["reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by= run=RUN_7A1F"]);
     let refusal = judge(&wrong, &EXPECTED).expect_err("no SDK answered");
     assert_eq!(
         refusal.to_string(),
@@ -93,9 +95,8 @@ fn a_reply_of_another_sdk_than_the_one_under_test_is_refused() {
 #[test]
 fn a_reply_whose_stub_names_another_run_than_this_one_is_refused() {
     let mut other = answered();
-    other.caller_printed = lines(&[
-        "reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_UNSET",
-    ]);
+    other.caller_printed =
+        lines(&["reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run=RUN_UNSET"]);
     let refusal = judge(&other, &EXPECTED).expect_err("the stub was generated for another run");
     assert_eq!(
         refusal.to_string(),

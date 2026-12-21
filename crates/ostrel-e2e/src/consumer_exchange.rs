@@ -81,9 +81,7 @@ pub enum Refusal {
     NoCall,
     #[error("the caller failed after printing: {printed}")]
     CallerFailed { printed: String },
-    #[error(
-        "the reply is not the one the request decides: expected `{expected}`, got `{got}`"
-    )]
+    #[error("the reply is not the one the request decides: expected `{expected}`, got `{got}`")]
     WrongReply { expected: String, got: String },
     #[error("the responder handled {count} calls, not exactly one: {handled:?}")]
     HandledCount { count: usize, handled: Vec<String> },
