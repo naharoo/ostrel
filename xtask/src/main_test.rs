@@ -74,7 +74,7 @@ struct Finished {
     stderr: String,
 }
 
-fn finish_into_buffers(outcome: anyhow::Result<Report>) -> Finished {
+fn finish_into_buffers(outcome: anyhow::Result<impl Outcome>) -> Finished {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let code = finish(outcome, &mut stdout, &mut stderr);
@@ -86,8 +86,18 @@ fn finish_into_buffers(outcome: anyhow::Result<Report>) -> Finished {
 }
 
 #[test]
-fn arch_is_the_only_task() {
+fn arch_is_a_task() {
     assert_eq!(Task::parse(args(&["arch"])), Ok(Task::Arch));
+}
+
+#[test]
+fn links_is_a_task() {
+    assert_eq!(Task::parse(args(&["links"])), Ok(Task::Links));
+}
+
+#[test]
+fn arguments_after_the_links_task_are_a_usage_error() {
+    assert_eq!(Task::parse(args(&["links", "--fix"])), Err(UsageError));
 }
 
 #[test]
@@ -107,7 +117,7 @@ fn arguments_after_the_task_are_a_usage_error() {
 
 #[test]
 fn usage_error_shows_the_usage() {
-    assert_eq!(UsageError.to_string(), "usage: cargo xtask arch");
+    assert_eq!(UsageError.to_string(), "usage: cargo xtask <arch|links>");
 }
 
 #[test]
@@ -279,4 +289,60 @@ fn finish_fails_when_the_failure_cannot_be_printed() {
     let code = finish(Err(anyhow!("root cause")), &mut Vec::new(), &mut Closed);
 
     assert_eq!(code, ExitCode::FAILURE);
+}
+
+#[test]
+fn links_task_reports_a_tree_whose_links_all_resolve_as_clean() {
+    let report = links_task(&tree("clean", &[("README.md", "[d](docs/a.md)"), ("docs/a.md", "# A\n[up](../README.md)")])).unwrap();
+
+    assert!(report.is_ok(), "{report}");
+}
+
+#[test]
+fn links_task_reports_a_broken_link_of_the_tree() {
+    let report = links_task(&tree("broken", &[("README.md", "[d](docs/gone.md)")])).unwrap();
+
+    assert!(!report.is_ok());
+    assert!(report.to_string().starts_with("README.md:1: docs/gone.md: no such file"));
+}
+
+#[test]
+fn links_task_resolves_a_link_to_a_file_that_is_not_markdown_through_the_tree() {
+    let files = [("README.md", "[c](crates/x/src/lib.rs) [d](crates/x/)")];
+    let root = tree("not-markdown", &files);
+    fs::create_dir_all(root.join("crates/x/src")).unwrap();
+    fs::write(root.join("crates/x/src/lib.rs"), "").unwrap();
+
+    assert!(links_task(&root).unwrap().is_ok());
+}
+
+#[test]
+fn links_task_fails_for_a_root_it_cannot_read() {
+    let root = std::env::temp_dir().join(format!("xtask-main-{}-absent", std::process::id()));
+
+    assert!(links_task(&root).is_err());
+}
+
+#[test]
+fn finish_prints_a_clean_links_report_to_stdout_and_a_broken_one_to_stderr() {
+    let clean = links_task(&tree("finish-clean", &[("a.md", "# A")])).unwrap();
+    let broken = links_task(&tree("finish-broken", &[("a.md", "[g](gone.md)")])).unwrap();
+
+    let ok = finish_into_buffers(Ok(clean));
+    let failed = finish_into_buffers(Ok(broken));
+
+    assert_eq!((ok.code, failed.code), (ExitCode::SUCCESS, ExitCode::FAILURE));
+    assert_eq!(ok.stdout, "1 Markdown file, 0 intra-repository links: every one resolves\n");
+    assert!(failed.stderr.starts_with("a.md:1: gone.md: no such file\n"));
+}
+
+fn tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("xtask-main-{}-{name}", std::process::id()));
+    drop(fs::remove_dir_all(&root));
+    for (file, text) in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    root
 }
