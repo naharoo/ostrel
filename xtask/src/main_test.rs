@@ -332,6 +332,34 @@ fn links_task_resolves_a_link_to_a_file_that_is_not_markdown_through_the_tree() 
 }
 
 #[test]
+fn links_task_does_not_resolve_a_link_into_what_a_build_or_a_tool_left_behind() {
+    let root = tree(
+        "left-behind",
+        &[(
+            "README.md",
+            "[t](target/debug/x.txt) [l](lcov.info) [n](sdks/ts/node_modules/p/i.js) [ok](crates/x/lib.rs)",
+        )],
+    );
+    for left in [
+        "target/debug/x.txt",
+        "lcov.info",
+        "sdks/ts/node_modules/p/i.js",
+        "crates/x/lib.rs",
+    ] {
+        fs::create_dir_all(root.join(left).parent().unwrap()).unwrap();
+        fs::write(root.join(left), "").unwrap();
+    }
+
+    let report = links_task(&root).unwrap();
+
+    let broken: Vec<_> = report.violations.iter().map(|v| v.target.as_str()).collect();
+    assert_eq!(
+        broken,
+        ["target/debug/x.txt", "lcov.info", "sdks/ts/node_modules/p/i.js"]
+    );
+}
+
+#[test]
 fn links_task_fails_for_a_root_it_cannot_read() {
     let root = env::temp_dir().join(format!("xtask-main-{}-absent", std::process::id()));
 

@@ -13,6 +13,15 @@ fn nothing_else_exists(_: &Path) -> bool {
     false
 }
 
+/// A filesystem as macOS and the dev container's bind mount have it: a name matches whatever its case.
+fn case_insensitive<'a>(entries: &'a [&'a str]) -> impl Fn(&Path) -> bool + 'a {
+    move |path| {
+        entries
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(&path.display().to_string()))
+    }
+}
+
 fn targets(markdown: &str) -> Vec<String> {
     links(markdown, &[])
         .into_iter()
@@ -100,6 +109,61 @@ fn a_link_to_a_file_that_is_not_markdown_resolves_through_what_exists() {
     let broken: Vec<_> = found.violations.iter().map(|v| v.target.as_str()).collect();
     assert_eq!(broken, ["../crates/x/"]);
     assert!(check(&files, |path| path.starts_with("crates/x")).is_ok());
+}
+
+#[test]
+fn the_case_insensitive_filesystem_double_matches_a_name_whatever_its_case() {
+    let exists = case_insensitive(&["docs/ADR/a.md"]);
+
+    assert!(exists(Path::new("docs/adr/A.MD")));
+    assert!(!exists(Path::new("docs/adr/b.md")));
+}
+
+#[test]
+fn a_link_is_resolved_with_the_case_of_the_name_the_repository_carries_on_every_filesystem() {
+    let on_macos = case_insensitive(&["docs/adr/README.md", "crates/x/lib.rs"]);
+    let files = docs(&[(
+        "docs/a.md",
+        "[a](adr/readme.md) [b](adr/README.md) [c](../crates/X/lib.rs)",
+    )]);
+
+    let found = check(&files, on_macos);
+
+    let broken: Vec<_> = found
+        .violations
+        .iter()
+        .map(|v| (v.target.as_str(), v.problem.clone()))
+        .collect();
+    assert_eq!(
+        broken,
+        [
+            ("adr/readme.md", Problem::MissingFile),
+            ("../crates/X/lib.rs", Problem::MissingFile),
+        ]
+    );
+}
+
+#[test]
+fn a_markdown_file_found_under_another_case_is_missing_and_its_anchor_is_never_read() {
+    let files = docs(&[
+        ("a.md", "[b](B.md#nope) [c](b.md#nope)"),
+        ("b.md", "# Top"),
+    ]);
+
+    let found = check(&files, case_insensitive(&["b.md", "a.md"]));
+
+    let broken: Vec<_> = found
+        .violations
+        .iter()
+        .map(|v| (v.target.as_str(), v.problem.clone()))
+        .collect();
+    assert_eq!(
+        broken,
+        [
+            ("B.md#nope", Problem::MissingFile),
+            ("b.md#nope", Problem::MissingAnchor),
+        ]
+    );
 }
 
 #[test]
