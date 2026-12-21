@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 use super::*;
@@ -45,7 +44,7 @@ async fn fake(before_answering: &'static [Accepted], then_answers: bool) -> Fake
                 Some(Accepted::Refusing) => {
                     let mut command = [0_u8; 6];
                     if stream.read_exact(&mut command).await.is_ok() {
-                        let _ = stream.write_all(b"-LOADING\r\n").await;
+                        stream.write_all(b"-LOADING\r\n").await.ok();
                     }
                     held.push(stream);
                 }
@@ -53,7 +52,7 @@ async fn fake(before_answering: &'static [Accepted], then_answers: bool) -> Fake
                     let mut command = [0_u8; 6];
                     if stream.read_exact(&mut command).await.is_ok() {
                         counted.fetch_add(1, Ordering::SeqCst);
-                        let _ = stream.write_all(b"+PONG\r\n").await;
+                        stream.write_all(b"+PONG\r\n").await.ok();
                     }
                     held.push(stream);
                 }
