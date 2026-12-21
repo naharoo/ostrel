@@ -1,6 +1,6 @@
 # Milestones and work packages
 
-This directory drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md). It was to be deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered; that clause is set aside, because accepted ADRs cite its files ([ADR 1102](../adr/1102-docs-milestones-is-not-deleted-when-the-roadmap-is-delivered-because-accepted-adrs-cite-its-files.md), amending [ADR 0020](../adr/0020-documentation-layout.md), [ADR 0040](../adr/0040-delivery-workflow.md) and [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md)). What is left out on purpose is in [`DEFERRED.md`](../DEFERRED.md), not here.
+This directory is **transient**: it drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md) and is deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered — which is now the delivery of M10 ([ADR 0040](../adr/0040-delivery-workflow.md), [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md)).
 
 | Milestone | Plan | Status |
 |---|---|---|
@@ -14,7 +14,7 @@ This directory drives the implementation of the roadmap in [spec §31](../spec/3
 | M7 — Security and the UI | [M7.md](M7.md) | Delivered |
 | M8 — Same-node locality | [M8.md](M8.md) | Delivered |
 | M9 — Polyglot SDKs | [M9.md](M9.md) | Delivered: four SDKs, the conformance suite played 125 scenarios against all four ports with no failure, in one pull request; the TypeScript port's 6 failures on CI were fixed and re-measured on the runtime CI pins, and the confirming CI run (`50750068203` on `294b8a5a1`) is green on all four `sdk-conformance` legs |
-| M10 — What the roadmap deferred | [M10.md](M10.md) | Delivered, with two exceptions: nine of eleven packages delivered, M10e's row restored and M10f struck with no work; the rows of [`DEFERRED.md`](../DEFERRED.md) it did not close are narrowed and stay |
+| M10 — What the roadmap deferred | [M10.md](M10.md) | Not yet delivered, pending the maintainer's ruling: nine of eleven packages delivered; M10e unticked (its row restored), M10f struck with no work, and acceptance clause 12 (`DEFERRED.md` holds no row M10 inherited) not met as written, because the rows of [`DEFERRED.md`](../DEFERRED.md) it did not close are narrowed and stay |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. M2-5 is not a milestone of §31: it is the step that closes what M1 and M2 deferred, and M3 waits for it. A milestone's plan is approved by the maintainer before its first work package starts.
 

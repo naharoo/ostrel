@@ -13,8 +13,7 @@ use std::time::Duration;
 use ostrel_sdk::{Client, Config, Credentials, Ctx, Endpoint, HandlerError};
 use tokio::signal::unix::{SignalKind, signal};
 
-// The stub has a handle, an attachment and a stream for every shape of op, of which this consumer calls one.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the stub has a handle, an attachment and a stream for every shape of op, of which this consumer calls one")]
 mod words {
     include!(concat!(env!("OUT_DIR"), "/consumer.words.v1.rs"));
 }
