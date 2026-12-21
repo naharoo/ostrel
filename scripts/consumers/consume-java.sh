@@ -6,7 +6,7 @@
 # loaded is read back from inside every command the consumer ran.
 # The nodes are OSTREL_BIN, else the image OSTREL_IMAGE, else the released image of this version; the generator is
 # the image's binary only, and a binary named by OSTREL_BIN is refused for it.
-# Reads Maven Central for the third-party dependencies, the Gradle distribution where the wrapper has none, and the
+# Reads Maven Central for the third-party dependencies, the Gradle distribution where none is kept, and the
 # node's image where it is not local; sends nothing anywhere.
 # Usage: scripts/consumers/consume-java.sh <staged Maven repository> [<consumer directory>]
 # OSTREL_CONSUMER_WORK names a directory to build in and keep; OSTREL_CONSUMER_EXCHANGE a built harness;
@@ -85,24 +85,38 @@ gradle_home=${OSTREL_CONSUMER_GRADLE_HOME:-$work/gradle-home}
 mkdir -p "$gradle_home"
 python3 -I "$consumers/provenance.py" java-gradle-home "$gradle_home" || exit 1
 
-# The Gradle distribution is the build tool and not an artefact of the release: it is fetched once, with retries, into a
-# directory of its own and copied into each home, so that no case waits on a download the wrapper gives ten seconds.
+# The Gradle distribution is the build tool and not an artefact of the release, and the wrapper gives its download ten
+# seconds, so the zip is downloaded once from the URL the wrapper pins, with retries, and kept between runs. What is
+# kept is the zip alone, named for the version the wrapper asks for, and only while its bytes are the ones the wrapper
+# pins: every run checks it again and puts it where the wrapper looks into its own new home, where the wrapper checks
+# it a second time and unpacks it, so no unpacked tree and no init script of an earlier run is ever a run's. A download
+# is made in a directory of its own and moved in whole; nothing of another run's is removed.
+properties=$root/sdks/java/gradle/wrapper/gradle-wrapper.properties
+distribution=$(python3 -I "$consumers/provenance.py" gradle-distribution-name "$properties") || exit 1
+url=$(python3 -I "$consumers/provenance.py" gradle-distribution-url "$properties") || exit 1
+store=$(python3 -I "$consumers/provenance.py" gradle-distribution-store "$properties") || exit 1
 distributions=${OSTREL_CONSUMER_GRADLE_DISTRIBUTIONS:-${CARGO_TARGET_DIR:-$root/target}/consumers/gradle-distributions}
-fetched() { [ -n "$(find "$distributions/wrapper/dists" -name '*.zip.ok' 2>/dev/null)" ]; }
+mkdir -p "$distributions"
+cached=$distributions/$distribution
+kept() { python3 -I "$consumers/provenance.py" gradle-distribution "$cached" --properties "$properties" 2>/dev/null; }
 tries=0
-until fetched; do
-    tries=$((tries + 1))
-    rm -rf "$distributions"
-    mkdir -p "$distributions"
-    scrubbed env "GRADLE_USER_HOME=$distributions" "$gradlew" --version > "$work/distribution.log" 2>&1 || true
-    if [ "$tries" -ge 3 ] && ! fetched; then
+until kept; do
+    if [ "$tries" -ge 3 ]; then
         cat "$work/distribution.log" >&2
         echo "consume-java: the Gradle distribution of the wrapper cannot be fetched" >&2
         exit 1
     fi
+    tries=$((tries + 1))
+    download=$(mktemp -d "$distributions/fetch.XXXXXX")
+    curl --fail --silent --show-error --location --max-time 300 --output "$download/$distribution" "$url" > "$work/distribution.log" 2>&1 || true
+    if [ -f "$download/$distribution" ] \
+        && python3 -I "$consumers/provenance.py" gradle-distribution "$download/$distribution" --properties "$properties" 2>> "$work/distribution.log"; then
+        mv -f "$download/$distribution" "$cached"
+    fi
+    rm -rf "$download"
 done
-mkdir -p "$gradle_home"
-cp -R "$distributions/wrapper" "$gradle_home/wrapper"
+mkdir -p "$gradle_home/$store"
+cp "$cached" "$gradle_home/$store/$distribution"
 if ! (cd "$consumer" && scrubbed env "GRADLE_USER_HOME=$gradle_home" "$gradlew" --project-dir "$consumer" --no-daemon \
     --console=plain --warning-mode=fail "-Postrel.version=$version" "-Postrel.staged=$staged" \
     "-Postrel.generator=$work/plugins/protoc-gen-ostrel" consumerClasspath > "$work/gradle.log" 2>&1); then
@@ -111,6 +125,11 @@ if ! (cd "$consumer" && scrubbed env "GRADLE_USER_HOME=$gradle_home" "$gradlew" 
     exit 1
 fi
 
+if [ ! -f "$gradle_home/$store/$distribution.ok" ]; then
+    echo "consume-java: the wrapper did not unpack the distribution put in the Gradle home: it fetched its own" >&2
+    exit 1
+fi
+python3 -I "$consumers/provenance.py" java-gradle-home "$gradle_home" || exit 1
 python3 -I "$consumers/provenance.py" java-stub "$consumer/build/generated/stubs" --version "$version" || exit 1
 
 # The program the harness runs: the JVM, without the settings of the machine, with the agent that writes down what it

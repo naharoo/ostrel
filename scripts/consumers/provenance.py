@@ -55,7 +55,13 @@ java-sources <consumer>
 java-ancestors <directory>
     No settings file or properties above the consumer, where Gradle looks when the consumer's own is absent.
 java-gradle-home <directory>
-    The Gradle user home the build ran with holds no init script and no properties of its own.
+    The Gradle user home the build ran with holds no init script and no properties of its own, and no unpacked
+    distribution in it holds an init script.
+gradle-distribution-name|url|store <gradle-wrapper.properties>
+    Prints the file the wrapper's distributionUrl ends with, which names the version of Gradle it asks for; the URL;
+    and the directory, under a Gradle user home, where the wrapper looks for the zip before it downloads one.
+gradle-distribution <zip> --properties <gradle-wrapper.properties>
+    The zip is the bytes the wrapper pins with distributionSha256Sum.
 java-stub <directory> --version V
     The stubs the generator wrote carry its mark and require the runtime of the release.
 java-resolution <directory of the probe's reports> --consumer C --staged S --version V --gradle-home H --commands a,b
@@ -681,7 +687,61 @@ def check_java_gradle_home(directory):
             problems.append(f"{name}: an init script in the Gradle user home changes every build that reads it")
     if (directory / "gradle.properties").exists():
         problems.append("gradle.properties: properties in the Gradle user home change every build that reads them")
+    for path in sorted(directory.glob("wrapper/dists/*/*/*/init.d/**/*")):
+        if path.is_file() and path.name != "readme.txt":
+            problems.append(
+                f"{path.relative_to(directory)}: an init script in the Gradle distribution changes every build "
+                "that runs it"
+            )
     return problems
+
+
+def wrapper_properties(text):
+    """The properties of gradle-wrapper.properties, with the escapes of a Java properties file read."""
+    found = {}
+    for line in text.splitlines():
+        if line.strip() and not line.lstrip().startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            found[key.strip()] = re.sub(r"\\(.)", r"\1", value.strip())
+    return found
+
+
+def gradle_distribution_url(properties):
+    url = wrapper_properties(properties).get("distributionUrl")
+    if not url or not url.endswith(".zip"):
+        raise ValueError("the wrapper names no distributionUrl that ends in .zip")
+    return url
+
+
+def gradle_distribution_name(properties):
+    """The file the distribution URL of the wrapper ends with, which names the version it asks for."""
+    return gradle_distribution_url(properties).rsplit("/", 1)[1]
+
+
+def gradle_distribution_store(properties):
+    """Where, under a Gradle user home, the wrapper looks for the zip of its distribution before it downloads one: the
+    name of the file and the base-36 digit string of the MD5 of the URL, as the wrapper computes it."""
+    url = gradle_distribution_url(properties)
+    number = int.from_bytes(hashlib.md5(url.encode()).digest(), "big")
+    digits = ""
+    while number:
+        number, rest = divmod(number, 36)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"[rest] + digits
+    return f"wrapper/dists/{gradle_distribution_name(properties).removesuffix('.zip')}/{digits}"
+
+
+def check_java_gradle_distribution(zip_path, properties):
+    """A cached distribution is the bytes the wrapper pins, and nothing else."""
+    zip_path = Path(zip_path)
+    pinned = wrapper_properties(properties).get("distributionSha256Sum")
+    if pinned is None:
+        return ["the wrapper pins no distributionSha256Sum: a cached distribution cannot be told from another"]
+    if not zip_path.is_file():
+        return [f"{zip_path}: no such distribution"]
+    actual = sha256_of(zip_path)
+    if actual != pinned.lower():
+        return [f"{zip_path.name}: the sha256 of the distribution is {actual}, and the wrapper pins {pinned}"]
+    return []
 
 
 def check_java_stub(directory, version):
@@ -755,18 +815,26 @@ def check_java_resolution(reports, consumer, staged, version, gradle_home, comma
             for location in report["locations"]:
                 if not resolved(location):
                     problems.append(f"{command}: classes were loaded from {location}, which is not what the build resolved")
-            loaded_from = set()
-            for name, location in report["classes"].items():
-                real = Path(os.path.realpath(location))
-                if name.startswith("consumer."):
-                    if not any(real.is_relative_to(directory) for directory in built):
-                        problems.append(f"{command}: {name} was loaded from {location}, not from the consumer's own build")
-                elif real in jars.values():
-                    loaded_from.add(real)
-                else:
+            for location in report["unnamed"]:
+                if not resolved(location):
                     problems.append(
-                        f"{command}: {name} was loaded from {location}, and only the jar of the staged repository carries ostrel"
+                        f"{command}: a class with no name was defined from {location}, which is not what the build resolved"
                     )
+            loaded_from = set()
+            for name, locations in report["classes"].items():
+                for location in locations:
+                    real = Path(os.path.realpath(location))
+                    if name.startswith("consumer."):
+                        if not any(real.is_relative_to(directory) for directory in built):
+                            problems.append(
+                                f"{command}: {name} was loaded from {location}, not from the consumer's own build"
+                            )
+                    elif real in jars.values():
+                        loaded_from.add(real)
+                    else:
+                        problems.append(
+                            f"{command}: {name} was loaded from {location}, and only the jar of the staged repository carries ostrel"
+                        )
             for jar in sorted(loaded_from):
                 checksum = Path(f"{jar}.sha256")
                 if not checksum.is_file() or checksum.read_text().strip() != sha256_of(jar):
@@ -873,6 +941,15 @@ def main():
     java_resolution.add_argument("--gradle-home", required=True)
     java_resolution.add_argument("--commands", required=True)
     java_resolution.add_argument("--require", required=True)
+    distribution_name = commands.add_parser("gradle-distribution-name")
+    distribution_name.add_argument("properties")
+    distribution_url = commands.add_parser("gradle-distribution-url")
+    distribution_url.add_argument("properties")
+    distribution_store = commands.add_parser("gradle-distribution-store")
+    distribution_store.add_argument("properties")
+    distribution = commands.add_parser("gradle-distribution")
+    distribution.add_argument("zip")
+    distribution.add_argument("--properties", required=True)
     commands.add_parser("run-name")
     contract = commands.add_parser("contract")
     contract.add_argument("source")
@@ -888,6 +965,18 @@ def main():
             print(f"consume: the build of {arguments.package} ran no build script", file=sys.stderr)
             return 1
         print(found)
+        return 0
+    if arguments.command in ("gradle-distribution-name", "gradle-distribution-url", "gradle-distribution-store"):
+        read = {
+            "gradle-distribution-name": gradle_distribution_name,
+            "gradle-distribution-url": gradle_distribution_url,
+            "gradle-distribution-store": gradle_distribution_store,
+        }[arguments.command]
+        try:
+            print(read(Path(arguments.properties).read_text()))
+        except ValueError as refused:
+            print(f"consume: {arguments.properties}: {refused}", file=sys.stderr)
+            return 1
         return 0
     if arguments.command == "run-name":
         print(f"RUN_{secrets.token_hex(8).upper()}")
@@ -944,6 +1033,8 @@ def main():
         problems = check_java_ancestors(arguments.directory)
     elif arguments.command == "java-gradle-home":
         problems = check_java_gradle_home(arguments.directory)
+    elif arguments.command == "gradle-distribution":
+        problems = check_java_gradle_distribution(arguments.zip, Path(arguments.properties).read_text())
     elif arguments.command == "java-stub":
         problems = check_java_stub(arguments.directory, arguments.version)
     elif arguments.command == "java-resolution":
