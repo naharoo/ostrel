@@ -124,12 +124,26 @@ fn files_under(
     Ok(())
 }
 
-/// Whether the recipe that builds the matrix fixtures runs something of `language`.
+/// Whether the recipe that builds the matrix fixtures builds those of `language`: by a line of its own body that
+/// runs something of the language's tree, or by depending on a recipe of the language, `<recipe>-<slug>`, whose
+/// body does.
 fn recipe_builds(recipes: &str, language: Language) -> bool {
+    let own = format!("{FIXTURES_RECIPE}-{}", language.slug());
+    let depends = recipes
+        .lines()
+        .find(|line| is_the_recipe(line, FIXTURES_RECIPE))
+        .and_then(|line| line.split_once(':'))
+        .is_some_and(|(_, dependencies)| dependencies.split_whitespace().any(|name| name == own));
+    runs_tree_of(recipes, FIXTURES_RECIPE, language)
+        || (depends && runs_tree_of(recipes, &own, language))
+}
+
+/// Whether a line of the body of the recipe `name` runs something under the tree of `language`.
+fn runs_tree_of(recipes: &str, name: &str, language: Language) -> bool {
     let tree = format!("sdks/{}/", language.slug());
     recipes
         .lines()
-        .skip_while(|line| !is_the_recipe(line, FIXTURES_RECIPE))
+        .skip_while(|line| !is_the_recipe(line, name))
         .skip(1)
         .take_while(|line| line.trim().is_empty() || line.starts_with(char::is_whitespace))
         .any(|line| line.contains(&tree))
