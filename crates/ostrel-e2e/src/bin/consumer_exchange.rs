@@ -107,7 +107,7 @@ async fn exchange(consumer: &Path) -> Result<String, Box<dyn std::error::Error>>
     let mut responder_arguments = vec!["respond".to_owned()];
     responder_arguments.extend(credentials(&responder_node));
     responder_arguments.extend(["--group".to_owned(), GROUP.to_owned()]);
-    let responder = ResponderProcess::start_with(consumer, &responder_arguments)?;
+    let mut responder = ResponderProcess::start_with(consumer, &responder_arguments)?;
     responder.until_ready(GRACE).await?;
 
     let mut caller_arguments = vec!["call".to_owned()];
@@ -124,6 +124,10 @@ async fn exchange(consumer: &Path) -> Result<String, Box<dyn std::error::Error>>
     {
         responder.until_count(&handled, 1, GRACE).await?;
     }
+    // The consumer protocol never reads the responder's standard input, so a fence cannot show that nothing more
+    // was printed; a responder that has ended and whose streams are drained has said everything it ever will.
+    responder.terminate()?;
+    responder.exited_within(GRACE).await?;
     let observed = Observed {
         caller_printed: called.transcript.lines().to_vec(),
         caller_succeeded: called.answered,

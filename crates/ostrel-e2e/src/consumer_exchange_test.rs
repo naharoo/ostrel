@@ -65,7 +65,11 @@ fn a_reply_the_request_does_not_decide_is_refused_with_both_texts() {
 fn a_reply_that_names_no_sdk_is_refused() {
     let mut wrong = answered();
     wrong.caller_printed = lines(&["reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by="]);
-    assert!(judge(&wrong).is_err());
+    let refusal = judge(&wrong).expect_err("no SDK answered");
+    assert_eq!(
+        refusal.to_string(),
+        "the reply is not the one the request decides: expected `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=` and an SDK name, got `reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=`"
+    );
 }
 
 #[test]
@@ -95,10 +99,9 @@ fn a_call_the_responder_handled_twice_is_refused() {
     let mut twice = answered();
     twice.responder_handled = lines(&["handled Grüße ✓ 你好", "handled Grüße ✓ 你好"]);
     let refusal = judge(&twice).expect_err("the responder handled it twice");
-    assert!(
-        refusal
-            .to_string()
-            .starts_with("the responder handled 2 calls, not exactly one")
+    assert_eq!(
+        refusal.to_string(),
+        "the responder handled 2 calls, not exactly one: [\"handled Grüße ✓ 你好\", \"handled Grüße ✓ 你好\"]"
     );
 }
 
@@ -106,7 +109,11 @@ fn a_call_the_responder_handled_twice_is_refused() {
 fn a_responder_that_handled_another_text_is_refused() {
     let mut other = answered();
     other.responder_handled = lines(&["handled something else"]);
-    assert!(judge(&other).is_err());
+    let refusal = judge(&other).expect_err("the responder handled another text");
+    assert_eq!(
+        refusal.to_string(),
+        "the responder handled 1 calls, not exactly one: [\"handled something else\"]"
+    );
 }
 
 #[test]
