@@ -1,6 +1,6 @@
 # 0904. The publication of each SDK is proven by dry runs and a local registry on every pull request, and the real registries by the first tag
 
-- Status: Accepted. Amended 2026-12-20: the decision claimed three proofs that were never built
+- Status: Accepted. Amended 2026-12-20: the decision claimed three proofs that were never built. Amended by [1063](1063-the-crates-are-installed-from-a-local-registry-directory-that-replaces-the-registry-the-consumer-names-and-the-resolution-is-read-back.md)
 - Date: 2026-12-19
 
 ## Context

@@ -235,6 +235,7 @@ release-dry-run:
     set -eu
     out="${CARGO_TARGET_DIR:-target}/release-dry-run"
     scripts/release/build-crates.sh "$out/crates"
+    scripts/release/install-crates.sh "$out/crates"
     scripts/release/package-maven.sh "$out/maven"
     scripts/release/install-maven.sh "$out/maven"
     scripts/release/build-npm.sh "$out/npm"
