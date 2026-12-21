@@ -264,6 +264,27 @@ consume-rust-test:
     scripts/release/build-crates.sh "$out/crates"
     scripts/consumers/rust-test.sh "$out/crates"
 
+# A Python consumer made only of the packed wheel of a release, calling a responder through three nodes on Redis: the
+# wheel is installed from the artefact directory into an environment of its own, its stubs are written by the
+# generator of the released image (OSTREL_IMAGE or the released image; a binary named by OSTREL_BIN is refused for the
+# generator), what the interpreter imported is read back, and the exchange is judged by the harness. Needs Docker,
+# protoc and Python 3.11; reads PyPI for the dependencies; sends nothing.
+consume-python:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-python.sh "$out/python"
+    scripts/consumers/consume-python.sh "$out/python"
+
+# The harness of `consume-python` shown unable to pass on what the repository built or without a call: each consumer
+# that is wrong in one way must be refused naming it. Needs what `consume-python` needs.
+consume-python-test:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-python.sh "$out/python"
+    scripts/consumers/python-test.sh "$out/python"
+
 # The dry run of the image publication (run `just dist` first; needs QEMU for arm64 and a buildx builder of the
 # docker-container driver, which the OCI exporter needs and the default `docker` driver is not; CI makes one with
 # docker/setup-buildx-action, and BUILDX_BUILDER names another by hand): both
