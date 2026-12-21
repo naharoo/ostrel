@@ -286,6 +286,14 @@ class InvocationsTest {
     assertEquals(UnreadableInvocation.Fault.NO_CLIENT, noClient.fault());
     assertEquals("the invocation names no client", noClient.message());
 
+    for (int number : new int[] {0, 99, -1, Integer.MAX_VALUE, Integer.MIN_VALUE}) {
+      UnreadableInvocation noPattern =
+          unreadable(Invoking.unary(1, "x").setExchangePatternValue(number));
+      assertEquals(
+          UnreadableInvocation.Fault.EXCHANGE_PATTERN_UNREADABLE, noPattern.fault(), "" + number);
+      assertEquals("the invocation names no exchange pattern this sdk knows", noPattern.message());
+    }
+
     UnreadableInvocation noRequest =
         unreadable(
             Invoking.unary(1, "x")

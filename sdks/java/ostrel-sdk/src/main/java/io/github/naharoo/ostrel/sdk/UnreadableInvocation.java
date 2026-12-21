@@ -23,6 +23,7 @@ record UnreadableInvocation(
     DEADLINE_NOT_A_TIME,
     TIME_LEFT_NEGATIVE,
     NO_CLIENT,
+    EXCHANGE_PATTERN_UNREADABLE,
     NO_REQUEST
   }
 }
