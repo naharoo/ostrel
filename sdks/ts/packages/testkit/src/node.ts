@@ -27,6 +27,7 @@ import {
   portOfDockerAnswer,
 } from './launch.js';
 import { OutputLines, untilSaid } from './output.js';
+import { httpAnswer, realClock, untilAnswering } from './reach.js';
 import { resolveNodeSource, type NodeSource } from './node-source.js';
 
 const run = promisify(execFile);
@@ -152,6 +153,7 @@ async function startImage(image: string, docker: string, withinMs: number): Prom
       portOfDockerAnswer((await run(docker, ['port', name, `${String(port)}/tcp`])).stdout);
     const data = await published(CONTAINER_DATA_PORT);
     const control = await published(CONTAINER_CONTROL_PORT);
+    await untilAnswering('127.0.0.1', [data, control], httpAnswer, realClock, withinMs);
     return {
       endpoint: `http://127.0.0.1:${String(data)}`,
       controlUrl: `http://127.0.0.1:${String(control)}`,

@@ -266,6 +266,7 @@ describe('a node started from an image', () => {
       const server = createSocketServer((socket) => {
         forwarded[count] += 1;
         socket.on('error', () => undefined);
+        socket.resume();
         if (forwarded[count] <= unanswered) {
           socket.end();
           return;
