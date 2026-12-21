@@ -5,7 +5,8 @@
 // --client-id <id> --secret <secret>`, `respond` also `--group <name>`, `call` also `--text`, `--numbers`
 // (comma separated) and `--blob-hex`.
 import { writeFileSync } from 'node:fs';
-import { create } from '@bufbuild/protobuf';
+import { create, fromBinary } from '@bufbuild/protobuf';
+import { FileDescriptorSetSchema } from '@bufbuild/protobuf/wkt';
 import * as ostrel from '@naharoo/ostrel-sdk';
 import * as pb from '../generated/consumer/words/v1/words_pb.js';
 import * as words from '../generated/consumer/words/v1/words_ostrel.js';
@@ -17,8 +18,12 @@ function say(line: string): void {
   console.log(line);
 }
 
+// The enum the generator of protobuf-es writes drops a prefix of its values' names when what is left is an identifier,
+// and a name that begins with a digit is not: the descriptor set of the stub holds the name as the contract spells it.
 function runName(): string {
-  return pb.Run[0] ?? '';
+  const descriptors = fromBinary(FileDescriptorSetSchema, words.DESCRIPTOR_SET);
+  const run = descriptors.file.flatMap((file) => file.enumType).find((enumType) => enumType.name === 'Run');
+  return run?.value[0]?.name ?? '';
 }
 
 function flags(args: readonly string[]): Map<string, string> {
