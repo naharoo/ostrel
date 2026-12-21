@@ -37,8 +37,8 @@ const GRADLE_SETUP: &str = "gradle/actions/setup-gradle@";
 /// that runs Gradle fails the test below until it is listed here, which is the moment to ask whether it must be a
 /// separate build.
 const BUILDS: [(&str, usize); 5] = [
-    ("ci/e2e", 3),
     ("ci/example-tests-java", 1),
+    ("ci/java-fixtures", 1),
     ("ci/ready-java", 1),
     ("ci/sdk-conformance", 1),
     ("release/package-maven", 1),
