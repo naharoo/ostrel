@@ -111,6 +111,33 @@ class TimeTest {
   }
 
   @Test
+  void aFutureAlreadyCompleteWhenWithinIsEnteredStillHasItsTimerArmedAndThenDropped()
+      throws Exception {
+    ManualTime clock = ManualTime.startingAt(WALL);
+    CompletableFuture<String> answer = CompletableFuture.completedFuture("answered");
+
+    String value = clock.time().within(WAIT, Duration.ofSeconds(5), answer);
+
+    assertEquals("answered", value);
+    assertEquals(1, clock.started(WAIT));
+    assertEquals(0, clock.asleep(WAIT));
+  }
+
+  @Test
+  void aFutureAlreadyFailedWhenWithinIsEnteredStillHasItsTimerArmedAndThenDropped() {
+    ManualTime clock = ManualTime.startingAt(WALL);
+    CompletableFuture<String> answer =
+        CompletableFuture.failedFuture(new IllegalStateException("broke"));
+
+    assertThrows(
+        java.util.concurrent.ExecutionException.class,
+        () -> clock.time().within(WAIT, Duration.ofSeconds(5), answer));
+
+    assertEquals(1, clock.started(WAIT));
+    assertEquals(0, clock.asleep(WAIT));
+  }
+
+  @Test
   void aFutureThatIsStillOpenWhenTheBoundPassesElapses() throws Exception {
     ManualTime clock = ManualTime.startingAt(WALL);
     CompletableFuture<String> answer = new CompletableFuture<>();
