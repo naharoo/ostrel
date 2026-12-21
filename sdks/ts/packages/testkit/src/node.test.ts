@@ -163,6 +163,30 @@ describe('a node started from a local binary', () => {
     );
   });
 
+  it('is not taken as ready where its control port answers and it has not said it is ready', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'early');
+    const outcome = await OstrelNode.start({
+      environment: { OSTREL_BIN: fake.ostrel },
+      readyWithinMs: 400,
+    }).then(
+      async (node) => {
+        await node.stop();
+        return 'started';
+      },
+      (error: unknown) => (error as Error).message,
+    );
+    expect(outcome).toBe(
+      `the node could not be started from OSTREL_BIN=${fake.ostrel}: it did not say it was ready within 400 ms`,
+    );
+  });
+
+  it('is ready at a line that reaches the kit in two pieces', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'chunked');
+    await started(fake);
+  });
+
   it('refuses to be a responder until the runtime has one, and says so', async () => {
     const fake = fakeDirectory();
     const node = await started(fake);
@@ -250,6 +274,42 @@ describe('a node started from an image', () => {
         docker: '/nonexistent/docker',
       }),
     ).rejects.toThrow(/the node could not be started from OSTREL_IMAGE=nope:1: .*ENOENT/u);
+  });
+
+  it('is not taken as ready where its control port answers and its log has not said it is ready', async () => {
+    const fake = fakeDirectory();
+    await published(fake);
+    fake.set('container-log', '{"msg":"this node bound a port"}\n');
+    const outcome = await OstrelNode.start({
+      environment: { OSTREL_IMAGE: 'ostrel:0.1.0' },
+      docker: fake.docker,
+      readyWithinMs: 400,
+    }).then(
+      async (node) => {
+        await node.stop();
+        return 'started';
+      },
+      (error: unknown) => (error as Error).message,
+    );
+    expect(outcome).toBe(
+      'the node could not be started from OSTREL_IMAGE=ostrel:0.1.0: it did not say it was ready within 400 ms',
+    );
+    const calls = fake.record('docker-calls') as string[][];
+    expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[4]]);
+  });
+
+  it('is not started where its log ends before it says it is ready, and says what it said', async () => {
+    const fake = fakeDirectory();
+    await published(fake);
+    fake.set('container-log', 'boom: the node cannot start\n');
+    fake.set('container-ended', '');
+    await expect(
+      OstrelNode.start({ environment: { OSTREL_IMAGE: 'ostrel:0.1.0' }, docker: fake.docker }),
+    ).rejects.toThrow(
+      new NodeStartError(
+        'the node could not be started from OSTREL_IMAGE=ostrel:0.1.0: its log ended before it said it was ready: boom: the node cannot start',
+      ),
+    );
   });
 
   it('is removed again where its ports never answer', async () => {

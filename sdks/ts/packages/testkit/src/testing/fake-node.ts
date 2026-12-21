@@ -54,6 +54,22 @@ if (mode === 'silent') {
     process.exit(5);
   });
 } else if (mode !== 'mute') {
+  // Its ports are served and its ready line is withheld for as long as it runs under 'early', which is the
+  // window a node is in while it still waits for its contracts: the control port answers, the node is not ready.
+  // Under 'chunked' the line is written in two pieces, the second only once the first has been handed over.
+  const READY = JSON.stringify({ msg: 'this node is ready' });
+  let servers = 0;
+  const bound = () => {
+    servers += 1;
+    if (servers < 2 || mode === 'early') {
+      return;
+    }
+    if (mode === 'chunked') {
+      process.stdout.write(READY.slice(0, 9), () => process.stdout.write(READY.slice(9) + '\\n'));
+    } else {
+      console.log(READY);
+    }
+  };
   const body = (request) => new Promise((resolve) => {
     const chunks = [];
     request.on('data', (chunk) => chunks.push(chunk));
@@ -73,6 +89,7 @@ if (mode === 'silent') {
   }).listen(0, '127.0.0.1', function () {
     say('ops', '127.0.0.1:1');
     say('control', '127.0.0.1:' + this.address().port);
+    bound();
   });
   http.createServer(async (request, response) => {
     if (request.method === 'POST' && request.url === '/oauth2/token') {
@@ -85,6 +102,7 @@ if (mode === 'silent') {
     }
   }).listen(0, '127.0.0.1', function () {
     say('listener', '127.0.0.1:' + this.address().port, 'dev');
+    bound();
   });
 }
 process.on('SIGTERM', () => process.exit(0));
@@ -109,6 +127,17 @@ if (args[0] === 'run') {
   const ports = JSON.parse(fs.readFileSync(path.join(directory, 'ports'), 'utf8'));
   console.log('127.0.0.1:' + ports[args[2]]);
   console.log('[::]:' + ports[args[2]]);
+} else if (args[0] === 'logs') {
+  // What a container has said so far is replayed first; the stream then stays open for as long as the
+  // container runs, and is closed at once where the container is said to have ended.
+  const said = path.join(directory, 'container-log');
+  if (fs.existsSync(said)) {
+    process.stdout.write(fs.readFileSync(said, 'utf8'));
+  }
+  if (!fs.existsSync(path.join(directory, 'container-ended'))) {
+    process.on('SIGTERM', () => process.exit(0));
+    setInterval(() => undefined, 1 << 30);
+  }
 }
 `;
 
