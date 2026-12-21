@@ -88,6 +88,31 @@ refuses a-build-script-of-the-template "the template carries a build script"
 mutate() { sed -i.bak 's|words::Run::default().as_str_name()|"RUN_UNSET"|' "$1/main.rs"; rm "$1/main.rs.bak"; }
 refuses a-stub-of-another-run "run=RUN_UNSET"
 
+# A consumer whose two sides print what the harness waits for and never reach a node: the reply and the one `handled`
+# line are right, so only the record of the call in Redis shows that it did not go through the Backend.
+mutate() {
+    sed -i.bak 's|"respond" => runtime.block_on(respond(flags(arguments)?)),|"respond" => runtime.block_on(pretend_to_respond()),|; s|"call" => runtime.block_on(call(flags(arguments)?)),|"call" => runtime.block_on(pretend_to_call()),|' "$1/main.rs"
+    rm "$1/main.rs.bak"
+    cat >> "$1/main.rs" <<'PRETENCE'
+
+async fn pretend_to_respond() -> Result<(), Box<dyn Error>> {
+    println!("ready");
+    println!("handled Grüße ✓ 你好");
+    signal(SignalKind::terminate())?.recv().await;
+    Ok(())
+}
+
+async fn pretend_to_call() -> Result<(), Box<dyn Error>> {
+    println!(
+        "reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust run={}",
+        words::Run::default().as_str_name()
+    );
+    Ok(())
+}
+PRETENCE
+}
+refuses a-consumer-that-never-reaches-a-node "Redis holds no record of the call"
+
 mutate() { printf '\n[patch.crates-io]\n' >> "$1/Cargo.toml.in"; }
 refuses a-patch-section "the manifest has a [patch] section"
 
