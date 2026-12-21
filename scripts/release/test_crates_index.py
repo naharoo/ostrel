@@ -3,6 +3,7 @@ rule were broken, without a cargo run, so that each rule is shown to fail on its
 Run: python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
 """
 
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,12 +13,15 @@ import crates_index
 SOURCE = "sparse+https://ostrel-local.invalid/"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 NAMES = {"ostrel-gateway-proto", "ostrel-sdk", "ostrel-codegen"}
+CHECKSUMS = {name: f"{index:x}" * 64 for index, name in enumerate(sorted(NAMES), start=1)}
 
 
-def package(name, source=None, version="0.1.0"):
+def package(name, source=None, version="0.1.0", checksum=None):
     lines = ["[[package]]", f'name = "{name}"', f'version = "{version}"']
     if source is not None:
         lines.append(f'source = "{source}"')
+    if checksum is not None:
+        lines.append(f'checksum = "{checksum}"')
     return "\n".join(lines)
 
 
@@ -25,11 +29,11 @@ def lock_of(*packages):
     return "version = 4\n\n" + "\n\n".join(packages) + "\n"
 
 
-def read_back(text, source=SOURCE, names=NAMES):
+def read_back(text, source=SOURCE, names=NAMES, checksums=CHECKSUMS):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "Cargo.lock"
         path.write_text(text)
-        return crates_index.check_lock(path, source, names)
+        return crates_index.check_lock(path, source, names, checksums)
 
 
 def resolved(**overrides):
@@ -37,9 +41,9 @@ def resolved(**overrides):
     package block."""
     blocks = {
         "consumer": package("consumer", version="0.0.0"),
-        "ostrel-gateway-proto": package("ostrel-gateway-proto", SOURCE),
-        "ostrel-sdk": package("ostrel-sdk", SOURCE),
-        "ostrel-codegen": package("ostrel-codegen", SOURCE),
+        "ostrel-gateway-proto": package("ostrel-gateway-proto", SOURCE, checksum=CHECKSUMS["ostrel-gateway-proto"]),
+        "ostrel-sdk": package("ostrel-sdk", SOURCE, checksum=CHECKSUMS["ostrel-sdk"]),
+        "ostrel-codegen": package("ostrel-codegen", SOURCE, checksum=CHECKSUMS["ostrel-codegen"]),
         "serde": package("serde", CRATES_IO, "1.0.0"),
     }
     blocks.update(overrides)
@@ -79,6 +83,43 @@ class CheckLockTest(unittest.TestCase):
     def test_a_third_party_crate_from_a_path_is_refused(self):
         problems = read_back(resolved(serde=package("serde", None, "1.0.0")))
         self.assertEqual(problems, ["serde: resolved from a path"])
+
+    def test_a_named_crate_whose_checksum_is_another_crate_is_refused(self):
+        other = "f" * 64
+        problems = read_back(resolved(**{"ostrel-sdk": package("ostrel-sdk", SOURCE, checksum=other)}))
+        self.assertEqual(
+            problems,
+            [f"ostrel-sdk@=0.1.0: the lock records checksum {other}, the installed crate is {CHECKSUMS['ostrel-sdk']}"],
+        )
+
+    def test_a_named_crate_without_a_checksum_is_refused(self):
+        problems = read_back(resolved(**{"ostrel-codegen": package("ostrel-codegen", SOURCE)}))
+        self.assertEqual(
+            problems,
+            [f"ostrel-codegen@=0.1.0: the lock records no checksum, the installed crate is {CHECKSUMS['ostrel-codegen']}"],
+        )
+
+    def test_a_checksum_is_compared_for_each_name_alone(self):
+        wrong = "f" * 64
+        problems = read_back(
+            resolved(
+                **{
+                    "ostrel-sdk": package("ostrel-sdk", SOURCE, checksum=wrong),
+                    "ostrel-gateway-proto": package("ostrel-gateway-proto", SOURCE, checksum=wrong),
+                }
+            )
+        )
+        self.assertEqual(len(problems), 2)
+
+    def test_the_checksums_of_the_installed_crates_are_the_digests_of_their_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in NAMES:
+                (Path(directory) / f"{name}-0.1.0.crate").write_bytes(name.encode())
+            digests = crates_index.crate_checksums(Path(directory), "0.1.0", sorted(NAMES))
+        self.assertEqual(
+            digests,
+            {name: hashlib.sha256(name.encode()).hexdigest() for name in NAMES},
+        )
 
     def test_a_named_crate_missing_from_the_lock_is_refused(self):
         problems = read_back(resolved(**{"ostrel-codegen": None}))
