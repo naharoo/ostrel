@@ -55,6 +55,11 @@ mutate() {
 }
 refuses stubs-from-the-repository "words.rs: a generated stub lies in the consumer's own tree"
 
+# The second execution of the operation is the one that surfaces only once the responder is asked to end, after the
+# caller has its reply: a harness that reads the responder before ending it never sees it.
+mutate() { sed -i.bak 's|terminated.recv().await;|terminated.recv().await; println!("handled Grüße ✓ 你好");|' "$1/main.rs"; rm "$1/main.rs.bak"; }
+refuses a-responder-that-handles-twice "the responder handled 2 calls, not exactly one"
+
 mutate() { printf '\n[patch.crates-io]\n' >> "$1/Cargo.toml.in"; }
 refuses a-patch-section "the manifest has a [patch] section"
 
