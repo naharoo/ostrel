@@ -106,5 +106,27 @@ refuses a-git-dependency "ostrel-sdk: the manifest takes it from a git repositor
 mutate() { sed -i.bak 's|^edition = "2021"|edition = "2021"\nbuild = "mine.rs"|' "$1/Cargo.toml.in"; rm "$1/Cargo.toml.in.bak"; }
 refuses a-named-build-script "the manifest names a build script of its own"
 
+# The settings of the machine are not the consumer's: a compiler flag that cannot work, in the environment, must not
+# reach the build, and cargo settings above the directory it is built in refuse the build.
+exchange=$(cd "$here/../.." && cargo metadata --format-version 1 --no-deps | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/ostrel-e2e-consumer-exchange
+if OSTREL_CONSUMER_EXCHANGE=$exchange RUSTFLAGS=--no-such-flag CARGO_BUILD_RUSTFLAGS=--no-such-flag RUSTC_WRAPPER=/nonexistent/wrapper \
+    sh "$here/consume-rust.sh" "$crates" > "$work/environment.log" 2>&1; then
+    echo "ok: a-machine-whose-environment-sets-compiler-flags built the consumer without reading them"
+else
+    cat "$work/environment.log" >&2
+    fail "a-machine-whose-environment-sets-compiler-flags: its flags reached the build"
+fi
+
+mkdir -p "$work/above/.cargo" "$work/above/under"
+printf '[build]\nrustflags = ["--no-such-flag"]\n' > "$work/above/.cargo/config.toml"
+if OSTREL_CONSUMER_WORK=$work/above/under sh "$here/consume-rust.sh" "$crates" > "$work/above.log" 2>&1; then
+    fail "a-directory-with-cargo-settings-above-it: passed"
+elif grep -qF -- "would be read by the build of the consumer" "$work/above.log"; then
+    echo "ok: a-directory-with-cargo-settings-above-it refused"
+else
+    fail "a-directory-with-cargo-settings-above-it: failed without saying so"
+    sed 's/^/    /' "$work/above.log" >&2
+fi
+
 [ "$failures" -eq 0 ] || exit 1
 echo "rust-test: every case of a consumer that cannot count was refused"

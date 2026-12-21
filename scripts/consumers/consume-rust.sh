@@ -37,6 +37,32 @@ else
     trap 'rm -rf "$work"' EXIT INT TERM
 fi
 
+# Cargo reads the settings of every ancestor directory of where it builds, and no flag turns that off, so a consumer
+# is not built under a directory that holds any.
+directory=$(cd "$work" && pwd -P)
+while [ "$directory" != / ]; do
+    directory=$(dirname "$directory")
+    for settings in "$directory/.cargo/config.toml" "$directory/.cargo/config"; do
+        if [ -e "$settings" ]; then
+            echo "consume-rust: $settings would be read by the build of the consumer; build it under a directory with no cargo settings above it" >&2
+            exit 1
+        fi
+    done
+done
+
+# Runs a command with the environment of the machine reduced to what finds the tools, the network and the consumer's
+# own directories. An allowlist and not a denylist, since the next variable cargo reads would be inherited too:
+# RUSTFLAGS, RUSTC, RUSTC_WRAPPER and CARGO_BUILD_RUSTFLAGS can each change what is compiled and linked.
+scrubbed() (
+    for name in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
+        case $name in
+            PATH | HOME | TMPDIR | LANG | LC_ALL | RUSTUP_HOME | CARGO_HOME | CARGO_TARGET_DIR | CARGO_BUILD_JOBS | CARGO_INCREMENTAL | SSL_CERT_FILE | SSL_CERT_DIR | *_proxy | *_PROXY) ;;
+            *) unset "$name" ;;
+        esac
+    done
+    "$@"
+)
+
 # shellcheck source=../release/local-registry.sh
 . "$here/local-registry.sh"
 local_registry_index || exit 1
@@ -71,11 +97,11 @@ python3 -I "$consumers/provenance.py" tree "$consumer" || exit 1
 cd "$consumer"
 CARGO_TARGET_DIR=$consumer/target
 export CARGO_TARGET_DIR
-if ! cargo build --quiet --message-format=json-render-diagnostics > "$work/build.json"; then
+if ! scrubbed cargo build --quiet --message-format=json-render-diagnostics > "$work/build.json"; then
     echo "consume-rust: the consumer does not resolve and compile against the local index" >&2
     exit 1
 fi
-local_registry_read_back || exit 1
+scrubbed local_registry_read_back || exit 1
 out_dir=$(python3 -I "$consumers/provenance.py" out-dir "$work/build.json" --package consumer) || exit 1
 python3 -I "$consumers/provenance.py" compiled "$consumer/target/debug/consumer.d" --root "$consumer" \
     --out-dir "$out_dir" --registry-src "$CARGO_HOME/registry/src" --package "$package" --version "$version" || exit 1
