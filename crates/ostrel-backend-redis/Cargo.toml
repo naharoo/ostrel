@@ -32,7 +32,7 @@ tracing = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
 rcgen = { workspace = true }
 testcontainers = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "test-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "rt", "macros", "net", "sync", "test-util", "time"] }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 

@@ -5,8 +5,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::node_records::{BranchRecord, branch_field, branch_record};
-use crate::registration_credits::{Registration, parse_number, registration_id, registration_key};
 use crate::published_port::{Bounds, Unanswering, until_answers_ping};
+use crate::registration_credits::{Registration, parse_number, registration_id, registration_key};
 use crate::replication;
 use crate::wait::{GRACE, Stalled, until};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};

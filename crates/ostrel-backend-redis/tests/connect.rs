@@ -422,11 +422,11 @@ async fn a_node_finds_the_primary_through_sentinels_over_tls() {
     let sentinel = start_sentinel_over_tls(&pki, primary_address)
         .await
         .unwrap();
-    let sentinel_node = format!(
-        "{}:{}",
-        sentinel.get_host().await.unwrap(),
-        sentinel.get_host_port_ipv4(SENTINEL_PORT).await.unwrap()
-    );
+    let (sentinel_host, sentinel_port) =
+        support::published_at(&sentinel, SENTINEL_PORT, support::Speaks::Tls)
+            .await
+            .unwrap();
+    let sentinel_node = format!("{sentinel_host}:{sentinel_port}");
     let config = RedisConfig {
         mode: RedisMode::Sentinel,
         sentinel: Some(SentinelConfig {

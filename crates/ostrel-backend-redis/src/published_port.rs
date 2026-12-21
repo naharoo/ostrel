@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
 /// How long the port is given, and how long each attempt at it is.
@@ -28,7 +29,7 @@ impl Bounds {
 pub(crate) enum Speaks {
     /// `PING`, answered `+PONG`.
     Plain,
-    /// A plaintext command to a TLS-only port, answered by the service with a TLS alert record: bytes only the
+    /// A malformed handshake sent to a TLS-only port, answered by the service with a TLS alert record: bytes only the
     /// service sends, whatever certificate the client would have to present.
     Tls,
 }
@@ -46,19 +47,73 @@ pub(crate) struct Unanswering {
 }
 
 /// Answers once `container`, published at `address`, has answered as a service that `speaks`.
+///
+/// Each attempt is a connection of its own and is bounded; the attempts are bounded as a whole by
+/// `bounds.within`.
 pub(crate) async fn until_answers(
     container: &str,
     address: &str,
-    _speaks: Speaks,
+    speaks: Speaks,
     bounds: Bounds,
 ) -> Result<(), Unanswering> {
-    TcpStream::connect(address)
+    let mut last = String::from("no attempt finished");
+    let looking = async {
+        loop {
+            match tokio::time::timeout(bounds.attempt, ask(address, speaks)).await {
+                Ok(Ok(())) => return,
+                Ok(Err(found)) => last = found,
+                Err(_elapsed) => last = format!("no answer within {:?}", bounds.attempt),
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    };
+    tokio::time::timeout(bounds.within, looking)
         .await
-        .map(drop)
-        .map_err(|error| Unanswering {
+        .map_err(|_elapsed| Unanswering {
             container: container.to_owned(),
             address: address.to_owned(),
             within: bounds.within,
-            last: error.to_string(),
+            last,
         })
+}
+
+/// How often the port is asked again.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// A handshake record whose `ClientHello` is one byte long: OpenSSL, in Redis and in Valkey alike, answers it with an
+/// alert, where a plaintext command is answered by Redis with an alert and by Valkey with a silent close.
+const MALFORMED_CLIENT_HELLO: &[u8] = &[0x16, 3, 1, 0, 5, 1, 0, 0, 1, 0];
+
+const PONG: &[u8; 7] = b"+PONG\r\n";
+
+/// The first byte of a TLS alert record.
+const TLS_ALERT: u8 = 0x15;
+
+async fn ask(address: &str, speaks: Speaks) -> Result<(), String> {
+    let mut stream = TcpStream::connect(address)
+        .await
+        .map_err(|error| format!("the connection failed: {error}"))?;
+    let command: &[u8] = match speaks {
+        Speaks::Plain => b"PING\r\n",
+        Speaks::Tls => MALFORMED_CLIENT_HELLO,
+    };
+    stream
+        .write_all(command)
+        .await
+        .map_err(|error| format!("the command was not written: {error}"))?;
+    let mut answer = vec![
+        0_u8;
+        if speaks == Speaks::Plain {
+            PONG.len()
+        } else {
+            1
+        }
+    ];
+    let read = stream.read_exact(&mut answer).await;
+    match (speaks, read) {
+        (Speaks::Plain, Ok(_read)) if answer == PONG => Ok(()),
+        (Speaks::Tls, Ok(_read)) if answer.first() == Some(&TLS_ALERT) => Ok(()),
+        (_speaks, Ok(_read)) => Err(format!("answered {:?}", String::from_utf8_lossy(&answer))),
+        (_speaks, Err(error)) => Err(format!("closed before answering: {error}")),
+    }
 }

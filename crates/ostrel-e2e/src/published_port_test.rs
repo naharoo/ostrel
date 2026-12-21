@@ -39,12 +39,11 @@ async fn fake(before_answering: &'static [Accepted], then_answers: bool) -> Fake
             let behaviour = before_answering.get(accepted).copied();
             accepted += 1;
             match behaviour {
-                Some(Accepted::Silent) => held.push(stream),
                 Some(Accepted::Closed) => drop(stream),
                 Some(Accepted::Refusing) => {
                     let mut command = [0_u8; 6];
                     if stream.read_exact(&mut command).await.is_ok() {
-                        stream.write_all(b"-LOADING\r\n").await.ok();
+                        drop(stream.write_all(b"-LOADING\r\n").await);
                     }
                     held.push(stream);
                 }
@@ -52,11 +51,11 @@ async fn fake(before_answering: &'static [Accepted], then_answers: bool) -> Fake
                     let mut command = [0_u8; 6];
                     if stream.read_exact(&mut command).await.is_ok() {
                         counted.fetch_add(1, Ordering::SeqCst);
-                        stream.write_all(b"+PONG\r\n").await.ok();
+                        drop(stream.write_all(b"+PONG\r\n").await);
                     }
                     held.push(stream);
                 }
-                None => held.push(stream),
+                Some(Accepted::Silent) | None => held.push(stream),
             }
         }
     });

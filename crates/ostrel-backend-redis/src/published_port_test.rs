@@ -44,20 +44,19 @@ async fn fake(before_answering: &'static [Accepted], then_answers: bool) -> Fake
             let behaviour = before_answering.get(accepted).copied();
             accepted += 1;
             match behaviour {
-                Some(Accepted::Silent) => held.push(stream),
                 Some(Accepted::Closed) => drop(stream),
                 Some(Accepted::Alerting) => {
                     let mut command = [0_u8; 6];
                     if stream.read_exact(&mut command).await.is_ok() {
                         counted.fetch_add(1, Ordering::SeqCst);
-                        stream.write_all(&[0x15, 3, 3, 0, 2, 2, 0x16]).await.ok();
+                        drop(stream.write_all(&[0x15, 3, 3, 0, 2, 2, 0x16]).await);
                     }
                     held.push(stream);
                 }
                 Some(Accepted::Refusing) => {
                     let mut command = [0_u8; 6];
                     if stream.read_exact(&mut command).await.is_ok() {
-                        stream.write_all(b"-LOADING\r\n").await.ok();
+                        drop(stream.write_all(b"-LOADING\r\n").await);
                     }
                     held.push(stream);
                 }
@@ -65,11 +64,11 @@ async fn fake(before_answering: &'static [Accepted], then_answers: bool) -> Fake
                     let mut command = [0_u8; 6];
                     if stream.read_exact(&mut command).await.is_ok() {
                         counted.fetch_add(1, Ordering::SeqCst);
-                        stream.write_all(b"+PONG\r\n").await.ok();
+                        drop(stream.write_all(b"+PONG\r\n").await);
                     }
                     held.push(stream);
                 }
-                None => held.push(stream),
+                Some(Accepted::Silent) | None => held.push(stream),
             }
         }
     });
@@ -158,8 +157,12 @@ async fn a_port_that_closes_every_connection_reports_the_close() {
 }
 
 #[tokio::test]
-async fn a_tls_port_is_open_when_the_service_answers_a_plaintext_command_with_an_alert() {
-    let server = fake(&[Accepted::Closed, Accepted::Silent, Accepted::Alerting], false).await;
+async fn a_tls_port_is_open_when_the_service_answers_a_malformed_handshake_with_an_alert() {
+    let server = fake(
+        &[Accepted::Closed, Accepted::Silent, Accepted::Alerting],
+        false,
+    )
+    .await;
 
     until_answers("redis", &server.address, Speaks::Tls, patient())
         .await
@@ -169,7 +172,7 @@ async fn a_tls_port_is_open_when_the_service_answers_a_plaintext_command_with_an
 }
 
 #[tokio::test]
-async fn a_tls_port_is_not_open_when_it_answers_a_plaintext_command_with_text() {
+async fn a_tls_port_is_not_open_when_it_answers_a_malformed_handshake_with_text() {
     let server = fake(&[Accepted::Refusing; 1000], false).await;
     let bounds = Bounds {
         within: Duration::from_millis(300),

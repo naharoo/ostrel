@@ -79,10 +79,7 @@ async fn ping(address: &str) -> Result<(), String> {
     let mut answer = [0_u8; PONG.len()];
     match stream.read_exact(&mut answer).await {
         Ok(_read) if &answer == PONG => Ok(()),
-        Ok(_read) => Err(format!(
-            "answered {:?}",
-            String::from_utf8_lossy(&answer)
-        )),
+        Ok(_read) => Err(format!("answered {:?}", String::from_utf8_lossy(&answer))),
         Err(error) => Err(format!("closed before answering: {error}")),
     }
 }
