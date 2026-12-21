@@ -324,6 +324,14 @@ impl Cluster {
         self.until_every_node_read_clock(reached).await
     }
 
+    /// Moves the clock file by `by` and tells no node, so that no node reads the move until something nudges it:
+    /// the state every node is in between the nudge of [`Cluster::move_clock`] and the moment its probe thread
+    /// has adopted the move, held open for as long as the scenario needs.
+    pub fn move_clock_without_telling_the_nodes(&self, by: Duration) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        Ok(clock.advance(by)?)
+    }
+
     /// The time the Backend and every node read now: the time the clock started at, plus every advance since.
     pub fn clock_now(&self) -> Result<Ts, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
