@@ -21,6 +21,10 @@ lint:
 arch:
     cargo xtask arch
 
+# Resolve every intra-repository link of the Markdown files: files, `../` paths and heading anchors
+links:
+    cargo xtask links
+
 # Unit, integration and doc tests, without the end-to-end suite
 test:
     cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn
@@ -183,7 +187,7 @@ machete:
     cargo machete
 
 # The done-gate of the Rust workspace: everything a change to it must pass
-ready: fmt-check lint arch test doc deny machete
+ready: fmt-check lint arch links test doc deny machete
 
 # The gate of the Java SDK in sdks/java (needs JDK 21): spotless, javac with every lint an error, Error Prone,
 # JUnit 5, JaCoCo, javadoc and the licences of what ships
