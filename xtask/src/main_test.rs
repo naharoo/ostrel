@@ -267,7 +267,7 @@ fn finish_prints_violations_to_stderr_and_fails() {
 
 #[test]
 fn finish_prints_an_error_with_its_causes_to_stderr_and_fails() {
-    let finished = finish_into_buffers(Err(anyhow!("root cause").context("outer")));
+    let finished = finish_into_buffers(Err::<Report, _>(anyhow!("root cause").context("outer")));
 
     assert_eq!(finished.code, ExitCode::FAILURE);
     assert_eq!(finished.stdout, "");
@@ -286,7 +286,7 @@ fn finish_fails_when_the_clean_report_cannot_be_printed() {
 
 #[test]
 fn finish_fails_when_the_failure_cannot_be_printed() {
-    let code = finish(Err(anyhow!("root cause")), &mut Vec::new(), &mut Closed);
+    let code = finish(Err::<Report, _>(anyhow!("root cause")), &mut Vec::new(), &mut Closed);
 
     assert_eq!(code, ExitCode::FAILURE);
 }
@@ -318,7 +318,7 @@ fn links_task_resolves_a_link_to_a_file_that_is_not_markdown_through_the_tree() 
 
 #[test]
 fn links_task_fails_for_a_root_it_cannot_read() {
-    let root = std::env::temp_dir().join(format!("xtask-main-{}-absent", std::process::id()));
+    let root = env::temp_dir().join(format!("xtask-main-{}-absent", std::process::id()));
 
     assert!(links_task(&root).is_err());
 }
@@ -337,7 +337,7 @@ fn finish_prints_a_clean_links_report_to_stdout_and_a_broken_one_to_stderr() {
 }
 
 fn tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("xtask-main-{}-{name}", std::process::id()));
+    let root = env::temp_dir().join(format!("xtask-main-{}-{name}", std::process::id()));
     drop(fs::remove_dir_all(&root));
     for (file, text) in files {
         let path = root.join(file);

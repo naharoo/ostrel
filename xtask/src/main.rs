@@ -25,22 +25,61 @@ fn main() -> ExitCode {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let outcome = Task::parse(env::args().skip(1))
         .map_err(anyhow::Error::from)
-        .and_then(|Task::Arch| {
+        .and_then(|task| {
             let metadata_json = run_cargo_metadata(cargo_metadata_command(cargo))?;
-            arch(&metadata_json, |path| fs::read_to_string(path))
+            match task {
+                Task::Arch => arch(&metadata_json, |path| fs::read_to_string(path))
+                    .map(|report| Box::new(report) as Box<dyn Outcome>),
+                Task::Links => {
+                    let workspace = Workspace::from_metadata_json(&metadata_json)?;
+                    links_task(workspace.root()).map(|report| Box::new(report) as Box<dyn Outcome>)
+                }
+            }
         });
     finish(outcome, &mut io::stdout().lock(), &mut io::stderr().lock())
+}
+
+/// What a task reports: printed to stdout when clean, to stderr otherwise.
+trait Outcome: fmt::Display {
+    fn is_ok(&self) -> bool;
+}
+
+impl Outcome for Report {
+    fn is_ok(&self) -> bool {
+        Self::is_ok(self)
+    }
+}
+
+impl Outcome for links::Report {
+    fn is_ok(&self) -> bool {
+        Self::is_ok(self)
+    }
+}
+
+impl<T: Outcome + ?Sized> Outcome for Box<T> {
+    fn is_ok(&self) -> bool {
+        (**self).is_ok()
+    }
+}
+
+/// Resolves every intra-repository link of the Markdown files under `root`.
+fn links_task(root: &Path) -> anyhow::Result<links::Report> {
+    let docs = links::collect(root)
+        .with_context(|| format!("cannot read the Markdown files under {}", root.display()))?;
+    Ok(links::check(&docs, |path| root.join(path).exists()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Task {
     Arch,
+    Links,
 }
 
 impl Task {
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
         match (args.next().as_deref(), args.next()) {
             (Some("arch"), None) => Ok(Self::Arch),
+            (Some("links"), None) => Ok(Self::Links),
             _ => Err(UsageError),
         }
     }
@@ -51,7 +90,7 @@ struct UsageError;
 
 impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("usage: cargo xtask arch")
+        f.write_str("usage: cargo xtask <arch|links>")
     }
 }
 
@@ -90,7 +129,7 @@ fn run_cargo_metadata(mut command: Command) -> anyhow::Result<String> {
 /// Prints a clean report to `stdout` and everything else to `stderr`; the task succeeds only when the report is
 /// clean and was printed.
 fn finish(
-    outcome: anyhow::Result<Report>,
+    outcome: anyhow::Result<impl Outcome>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> ExitCode {
