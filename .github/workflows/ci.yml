@@ -329,6 +329,33 @@ jobs:
         run: cd sdks/python && python3 -m venv .venv && .venv/bin/python -m pip install --quiet -e '.[dev]'
       - run: just example-tests-python
 
+  # The example tests of the TypeScript test kit against the node image built from this commit.
+  example-tests-ts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.13"
+          cache: npm
+          cache-dependency-path: sdks/ts/package-lock.json
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      # The same pinned protoc every other job installs: the messages of the example contract are generated with it.
+      - name: Install protoc
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | sha256sum --check
+          sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
+          sudo chmod 0755 /usr/local/bin/protoc
+      - run: just example-tests-ts
+
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 60
