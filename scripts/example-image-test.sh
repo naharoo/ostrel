@@ -9,6 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 
+unset OSTREL_IMAGE IMAGE REVISION
 failures=0
 cases=0
 
