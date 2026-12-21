@@ -353,7 +353,7 @@ fn targets_of(line: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut remaining = line;
     while let Some((_, after)) = remaining.split_once("](") {
-        remaining = match parse_target(after) {
+        remaining = match parse_target(after.trim_start()) {
             Some((target, rest)) => {
                 if !target.is_empty() {
                     found.push(target.to_owned());
@@ -394,8 +394,13 @@ fn parse_target(rest: &str) -> Option<(&str, &str)> {
     if let Some(next) = trimmed.strip_prefix(')') {
         return Some((target, next));
     }
-    let quote = trimmed.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let (_, after_title) = trimmed.strip_prefix(quote)?.split_once(quote)?;
+    let opener = trimmed.chars().next()?;
+    let closer = match opener {
+        '"' | '\'' => opener,
+        '(' => ')',
+        _ => return None,
+    };
+    let (_, after_title) = trimmed.strip_prefix(opener)?.split_once(closer)?;
     Some((target, after_title.trim_start().strip_prefix(')')?))
 }
 
