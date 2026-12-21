@@ -225,6 +225,7 @@ release-scripts:
     scripts/release/check-published-test.sh
     scripts/release/install-crates-test.sh
     python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
+    python3 -I -m unittest discover -s scripts/consumers -p 'test_*.py'
 
 # The dry run of the publications that need no Docker, into target/release-dry-run: each package is built as its
 # registry would hold it, what is inside is checked against what the release promises, and each is installed into a
@@ -242,6 +243,26 @@ release-dry-run:
     scripts/release/install-npm.sh "$out/npm"
     scripts/release/build-python.sh "$out/python"
     scripts/release/install-python.sh "$out/python"
+
+# A Rust consumer made only of the packed crates of a release, calling a responder through three nodes on Redis: the
+# crates are packed as the release would hold them, laid out as a local index that replaces the registry, the
+# resolution and the stubs are read back, and the exchange is judged by the harness. The node is OSTREL_BIN (a
+# binary), else OSTREL_IMAGE (an image), else the released image of this version. Needs Docker; sends nothing.
+consume-rust:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-crates.sh "$out/crates"
+    scripts/consumers/consume-rust.sh "$out/crates"
+
+# The harness of `consume-rust` shown unable to pass on what the repository built or without a call: each consumer
+# that is wrong in one way must be refused naming it. Needs what `consume-rust` needs.
+consume-rust-test:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-crates.sh "$out/crates"
+    scripts/consumers/rust-test.sh "$out/crates"
 
 # The dry run of the image publication (run `just dist` first; needs QEMU for arm64 and a buildx builder of the
 # docker-container driver, which the OCI exporter needs and the default `docker` driver is not; CI makes one with

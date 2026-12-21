@@ -70,7 +70,7 @@ class SourceTreeTest(unittest.TestCase):
     def test_a_stub_copied_into_the_tree_is_named_with_the_file(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "src").mkdir()
-            (Path(root) / "src" / "stub.rs").write_text(f"{MARKER} `acme.billing.v1`. Do not edit.\n")
+            (Path(root) / "src" / "stub.rs").write_text(f"const _: () = {MARKER};\n")
             self.assertEqual(
                 provenance.check_source_tree(Path(root)),
                 ["src/stub.rs: a generated stub lies in the consumer's own tree, so it was not written by the "
@@ -80,7 +80,7 @@ class SourceTreeTest(unittest.TestCase):
     def test_what_the_build_wrote_under_target_is_not_the_trees(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "target" / "out").mkdir(parents=True)
-            (Path(root) / "target" / "out" / "words.rs").write_text(f"{MARKER} `x`.\n")
+            (Path(root) / "target" / "out" / "words.rs").write_text(f"const _: () = {MARKER};\n")
             self.assertEqual(provenance.check_source_tree(Path(root)), [])
 
 
@@ -90,7 +90,7 @@ class BuiltStubTest(unittest.TestCase):
 
     def test_a_stub_the_build_wrote_for_the_released_runtime_has_nothing_to_say(self):
         with tempfile.TemporaryDirectory() as root:
-            self.write(root, f'{MARKER} `consumer.words.v1`. Do not edit.\npub const REQUIRED_RUNTIME: &str = "^0.1.0";\n')
+            self.write(root, f'pub const REQUIRED_RUNTIME: &str = "^0.1.0";\nconst _: () = {MARKER};\n')
             self.assertEqual(provenance.check_built_stub(Path(root), "consumer.words.v1", "0.1.0"), [])
 
     def test_no_stub_in_the_build_output_is_named(self):
@@ -102,7 +102,7 @@ class BuiltStubTest(unittest.TestCase):
 
     def test_a_stub_written_for_another_runtime_is_named(self):
         with tempfile.TemporaryDirectory() as root:
-            self.write(root, f'{MARKER} `consumer.words.v1`. Do not edit.\npub const REQUIRED_RUNTIME: &str = "^0.0.9";\n')
+            self.write(root, f'pub const REQUIRED_RUNTIME: &str = "^0.0.9";\nconst _: () = {MARKER};\n')
             self.assertEqual(
                 provenance.check_built_stub(Path(root), "consumer.words.v1", "0.1.0"),
                 ["consumer.words.v1.rs: the stub requires runtime ^0.0.9, and the release's codegen writes ^0.1.0"],

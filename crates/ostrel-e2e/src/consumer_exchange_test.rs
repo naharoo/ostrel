@@ -6,7 +6,9 @@ fn lines(of: &[&str]) -> Vec<String> {
 
 fn answered() -> Observed {
     Observed {
-        caller_printed: lines(&["reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust"]),
+        caller_printed: lines(&[
+            "reply reversed=好你 ✓ eßürG sum=42 blob=7f8010ff00 by=ostrel-rust",
+        ]),
         caller_succeeded: true,
         responder_handled: lines(&["handled Grüße ✓ 你好"]),
     }
@@ -29,7 +31,8 @@ fn the_request_is_the_one_whose_answer_the_responder_cannot_guess_without_decodi
 }
 
 #[test]
-fn a_caller_that_printed_the_reply_the_request_decides_and_a_responder_that_handled_it_once_is_judged_answered() {
+fn a_caller_that_printed_the_reply_the_request_decides_and_a_responder_that_handled_it_once_is_judged_answered()
+ {
     assert_eq!(judge(&answered()), Ok(()));
 }
 
@@ -92,7 +95,11 @@ fn a_call_the_responder_handled_twice_is_refused() {
     let mut twice = answered();
     twice.responder_handled = lines(&["handled Grüße ✓ 你好", "handled Grüße ✓ 你好"]);
     let refusal = judge(&twice).expect_err("the responder handled it twice");
-    assert!(refusal.to_string().starts_with("the responder handled 2 calls, not exactly one"));
+    assert!(
+        refusal
+            .to_string()
+            .starts_with("the responder handled 2 calls, not exactly one")
+    );
 }
 
 #[test]
@@ -105,11 +112,25 @@ fn a_responder_that_handled_another_text_is_refused() {
 #[test]
 fn the_node_comes_from_the_binary_first_then_the_image_then_the_released_image_of_the_version() {
     let source = |bin: Option<&str>, image: Option<&str>| NodeSource::of(bin, image, "0.1.0");
-    assert_eq!(source(Some("/b"), Some("i")), NodeSource::Binary("/b".into()));
-    assert_eq!(source(None, Some("i:1")), NodeSource::Image("i:1".to_owned()));
+    assert_eq!(
+        source(Some("/b"), Some("i")),
+        NodeSource::Binary("/b".into())
+    );
+    assert_eq!(
+        source(None, Some("i:1")),
+        NodeSource::Image("i:1".to_owned())
+    );
     assert_eq!(
         source(None, None),
         NodeSource::Image("ghcr.io/naharoo/ostrel:0.1.0".to_owned())
     );
     assert_eq!(source(Some(""), Some("")), source(None, None));
+}
+
+#[test]
+fn an_image_reference_splits_at_its_tag_and_not_at_the_port_of_its_registry() {
+    assert_eq!(name_and_tag("ostrel:0.1.0"), ("ostrel", "0.1.0"));
+    assert_eq!(name_and_tag("ghcr.io/naharoo/ostrel:0.1.0"), ("ghcr.io/naharoo/ostrel", "0.1.0"));
+    assert_eq!(name_and_tag("localhost:5000/ostrel"), ("localhost:5000/ostrel", "latest"));
+    assert_eq!(name_and_tag("ostrel"), ("ostrel", "latest"));
 }

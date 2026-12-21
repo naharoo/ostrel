@@ -1,0 +1,196 @@
+//! The exchange of a consumer harness: what a consumer built from a release is asked to do, what it must answer,
+//! and where the node it talks to comes from. The consumer is any executable that takes the commands of
+//! `scripts/consumers`: `describe <file>`, `respond` and `call`.
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use testcontainers::core::WaitFor;
+use testcontainers::runners::AsyncRunner as _;
+use testcontainers::{GenericImage, ImageExt as _};
+
+/// The protobuf package of the contract every consumer serves and calls.
+pub const PACKAGE: &str = "consumer.words.v1";
+
+const TEXT: &str = "Grüße ✓ 你好";
+const NUMBERS: [i32; 3] = [3, -1, 40];
+const BLOB: [u8; 5] = [0x00, 0xff, 0x10, 0x80, 0x7f];
+
+fn hex(octets: impl IntoIterator<Item = u8>) -> String {
+    octets
+        .into_iter()
+        .map(|octet| format!("{octet:02x}"))
+        .collect()
+}
+
+/// The flags of the request the caller sends, which only a stub that encodes and a stub that decodes every field
+/// right can turn into [`expected_reply_prefix`].
+pub fn request_arguments() -> Vec<String> {
+    let numbers: Vec<String> = NUMBERS.iter().map(ToString::to_string).collect();
+    vec![
+        "--text".to_owned(),
+        TEXT.to_owned(),
+        "--numbers".to_owned(),
+        numbers.join(","),
+        "--blob-hex".to_owned(),
+        hex(BLOB),
+    ]
+}
+
+/// The line the caller prints for the answer, up to the name of the SDK that answered.
+pub fn expected_reply_prefix() -> String {
+    format!(
+        "reply reversed={} sum={} blob={} by=",
+        TEXT.chars().rev().collect::<String>(),
+        NUMBERS.iter().sum::<i32>(),
+        hex(BLOB.iter().rev().copied()),
+    )
+}
+
+/// The line the responder prints when its handler runs.
+pub fn handled_line() -> String {
+    format!("handled {TEXT}")
+}
+
+/// What the two processes of the exchange did.
+#[derive(Debug, Clone)]
+pub struct Observed {
+    pub caller_printed: Vec<String>,
+    pub caller_succeeded: bool,
+    pub responder_handled: Vec<String>,
+}
+
+/// Why an exchange does not count as the call M1 asks for.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    #[error(
+        "the consumer made no call: its caller printed no `reply` line and its responder handled nothing"
+    )]
+    NoCall,
+    #[error("the caller failed after printing: {printed}")]
+    CallerFailed { printed: String },
+    #[error(
+        "the reply is not the one the request decides: expected `{expected}` and an SDK name, got `{got}`"
+    )]
+    WrongReply { expected: String, got: String },
+    #[error("the responder handled {count} calls, not exactly one: {handled:?}")]
+    HandledCount { count: usize, handled: Vec<String> },
+}
+
+/// Whether `observed` is a caller that got the reply its request decides from a responder that handled that
+/// request once.
+pub fn judge(observed: &Observed) -> Result<(), Refusal> {
+    let reply = observed
+        .caller_printed
+        .iter()
+        .find(|line| line.starts_with("reply "));
+    if reply.is_none() && observed.responder_handled.is_empty() && observed.caller_succeeded {
+        return Err(Refusal::NoCall);
+    }
+    if !observed.caller_succeeded {
+        return Err(Refusal::CallerFailed {
+            printed: observed.caller_printed.join("\n"),
+        });
+    }
+    let expected = expected_reply_prefix();
+    let got = reply.cloned().unwrap_or_default();
+    if !got
+        .strip_prefix(&expected)
+        .is_some_and(|sdk| !sdk.is_empty())
+    {
+        return Err(Refusal::WrongReply { expected, got });
+    }
+    if observed.responder_handled != [handled_line()] {
+        return Err(Refusal::HandledCount {
+            count: observed.responder_handled.len(),
+            handled: observed.responder_handled.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.filter(|text| !text.is_empty())
+}
+
+/// Where a node comes from: the binary of the environment's `OSTREL_BIN`, else the image of `OSTREL_IMAGE`, else
+/// the released image of the version the packages carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeSource {
+    Binary(PathBuf),
+    Image(String),
+}
+
+impl NodeSource {
+    /// An empty value is unset.
+    pub fn of(binary: Option<&str>, image: Option<&str>, version: &str) -> Self {
+        match (non_empty(binary), non_empty(image)) {
+            (Some(path), _) => Self::Binary(path.into()),
+            (None, Some(reference)) => Self::Image(reference.to_owned()),
+            (None, None) => Self::Image(format!("ghcr.io/naharoo/ostrel:{version}")),
+        }
+    }
+}
+
+/// Where the binary of the released image lies in it.
+const BINARY_IN_THE_IMAGE: &str = "/usr/local/bin/ostrel";
+
+/// Why a node binary could not be had from its source.
+#[derive(Debug, thiserror::Error)]
+pub enum NodeUnavailable {
+    #[error("the image `{reference}` could not be used: {source}")]
+    Image {
+        reference: String,
+        source: testcontainers::TestcontainersError,
+    },
+    #[error("the binary copied out of the image, {path}, cannot be made executable: {source}")]
+    Unrunnable {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+/// The name and the tag of an image reference, where the tag follows the last `/`; none is `latest`.
+fn name_and_tag(reference: &str) -> (&str, &str) {
+    match reference.rsplit_once(':') {
+        Some((name, tag)) if !tag.contains('/') => (name, tag),
+        _ => (reference, "latest"),
+    }
+}
+
+impl NodeSource {
+    /// The binary the node runs as: the one named, or the one the image holds, copied out of a container that runs
+    /// it once for its version, into `directory`. The image's binary is static, so it runs wherever its architecture
+    /// does.
+    pub async fn binary_in(&self, directory: &Path) -> Result<PathBuf, NodeUnavailable> {
+        let reference = match self {
+            Self::Binary(path) => return Ok(path.clone()),
+            Self::Image(reference) => reference,
+        };
+        let failed = |source| NodeUnavailable::Image {
+            reference: reference.clone(),
+            source,
+        };
+        let (name, tag) = name_and_tag(reference);
+        let container = GenericImage::new(name, tag)
+            .with_wait_for(WaitFor::Nothing)
+            .with_cmd(["--version"])
+            .start()
+            .await
+            .map_err(failed)?;
+        let target = directory.join("ostrel");
+        container
+            .copy_file_from(BINARY_IN_THE_IMAGE, target.as_path())
+            .await
+            .map_err(failed)?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
+            .map_err(|source| NodeUnavailable::Unrunnable {
+                path: target.clone(),
+                source,
+            })?;
+        Ok(target)
+    }
+}
+
+#[cfg(test)]
+#[path = "consumer_exchange_test.rs"]
+mod consumer_exchange_test;
