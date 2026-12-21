@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import socketserver
+import threading
 from dataclasses import dataclass, field
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 import pytest
 from docker.errors import DockerException
@@ -19,6 +21,9 @@ from ostrel.testkit import (
     docker_reachable,
     log_strategy,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 IMAGE = NodeSource(SourceKind.IMAGE, "ostrel:0.1.0")
 
@@ -258,3 +263,62 @@ def test_an_image_source_is_the_only_one_a_container_starter_takes() -> None:
     assert str(raised.value) == (
         "a container starter runs an image, not `OSTREL_BIN` (`/opt/ostrel`)"
     )
+
+
+class _Forwarder(socketserver.ThreadingTCPServer):
+    """A published port that accepts every connection and gives no answer for the first `silent`."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, silent: int) -> None:
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.silent = silent
+        self.accepted = 0
+        self._lock = threading.Lock()
+
+    def next_is_silent(self) -> bool:
+        with self._lock:
+            self.accepted += 1
+            return self.accepted <= self.silent
+
+
+class _Handler(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        server = self.server
+        assert isinstance(server, _Forwarder)
+        if server.next_is_silent():
+            return
+        self.request.recv(1)
+        self.request.sendall(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n")
+
+
+@pytest.fixture
+def forwarders() -> Iterator[tuple[_Forwarder, _Forwarder]]:
+    made = (_Forwarder(silent=3), _Forwarder(silent=3))
+    for forwarder in made:
+        threading.Thread(target=forwarder.serve_forever, daemon=True).start()
+    yield made
+    for forwarder in made:
+        forwarder.shutdown()
+        forwarder.server_close()
+
+
+def test_a_node_is_not_taken_as_reached_until_each_published_port_answers(
+    forwarders: tuple[_Forwarder, _Forwarder],
+) -> None:
+    data, control = forwarders
+    containers = FakeContainers(
+        FakeContainer(
+            "",
+            host="127.0.0.1",
+            ports={7700: data.server_address[1], 7790: control.server_address[1]},
+        )
+    )
+
+    running = starter(containers).start(IMAGE)
+
+    assert running.endpoints == Endpoints(
+        "127.0.0.1", data.server_address[1], control.server_address[1]
+    )
+    assert (data.accepted, control.accepted) == (4, 4)
