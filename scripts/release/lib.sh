@@ -123,3 +123,8 @@ plan_line() {
             ;;
     esac
 }
+
+# The SHA-256 of the file $1, in lower-case hexadecimal.
+sha256_of() {
+    python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
+}

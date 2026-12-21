@@ -40,6 +40,28 @@ if [ "$mode" = plan ]; then
     exit 0
 fi
 
+# `cargo publish` cannot upload a crate that is already packed: it packs from the source itself. So the crates are
+# packed again here, before anything is sent, and each must be the very file the release built and installed: the
+# bytes checked by build-crates.sh and install-crates.sh are then the bytes cargo packs to publish, not an
+# assumption. Packing is reproducible (no timestamp or path enters a crate), so a difference means the tree is not
+# the one that was built.
+if [ -n "$pending" ]; then
+    repack=""
+    for crate in $pending; do
+        repack="$repack -p $crate"
+    done
+    # shellcheck disable=SC2086 # the words of $repack are the arguments
+    cargo package --locked --no-verify $repack
+    for crate in $pending; do
+        built=$(sha256_of "$directory/$crate-$version.crate")
+        packed=$(sha256_of "${CARGO_TARGET_DIR:-target}/package/$crate-$version.crate")
+        if [ "$built" != "$packed" ]; then
+            echo "publish-crates: $crate $version packs again to sha256:$packed, not sha256:$built of the crate the release checked; nothing was sent" >&2
+            exit 1
+        fi
+    done
+fi
+
 # `--no-verify`: cargo's verification compiles the crate with every dependency of it, which runs their build
 # scripts with the token in the environment, short-lived as it is. The crates were built and compiled as the
 # registry will serve them by build-crates.sh, from the same commit and without a token.
@@ -47,7 +69,8 @@ for crate in $pending; do
     cargo publish --locked --no-verify -p "$crate"
 done
 
-# What the registry now serves must be what build-crates.sh checked: cargo packs again to publish.
+# What the registry now serves must be what build-crates.sh checked, which the comparison above promised and this
+# confirms from the registry's side.
 for crate in $pending; do
     state=$(registry_state crates "$crate" "$version" "$directory/$crate-$version.crate") || exit 2
     if [ "$state" != same ]; then
