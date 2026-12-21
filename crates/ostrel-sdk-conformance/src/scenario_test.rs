@@ -402,3 +402,115 @@ fn a_send_with_an_unset_field_loads_and_one_with_a_false_unset_is_refused() {
         "step 2: the frame is no `ostrel.gateway.v1.InvokeServerFrame`: `$unset` on `final.outcome` takes `true` and nothing beside it"
     );
 }
+
+const CALL_STATUS: &str = "ostrel.gateway.v1.CallStatus";
+
+fn reply_of(message: &str) -> String {
+    format!("  - accept: {{rpc: GetCall, as: g1}}\n  - reply: {{to: g1, message: {message}}}\n")
+}
+
+#[test]
+fn a_reply_with_a_bare_number_on_an_enum_field_is_refused_at_load() {
+    assert_eq!(
+        problem_of(&reply_of("{state: 99}")).to_string(),
+        format!(
+            "step 2: the frame is no `{CALL_STATUS}`: `state` holds the bare number 99: write `{{$raw_enum: 99}}` for a number the enum does not name"
+        )
+    );
+    assert_eq!(
+        problem_of(&reply_of("{state: 4}")).to_string(),
+        format!(
+            "step 2: the frame is no `{CALL_STATUS}`: `state` is `RUNNING` for 4: write the name, a bare number is not accepted on an enum field"
+        )
+    );
+}
+
+#[test]
+fn a_reply_with_a_raw_enum_is_checked_like_a_sent_frame() {
+    assert_eq!(
+        problem_of(&reply_of("{state: {$raw_enum: 4}}")).to_string(),
+        format!(
+            "step 2: the frame is no `{CALL_STATUS}`: `state` is `RUNNING` for 4: write the name, `$raw_enum` is only for a number the enum does not name"
+        )
+    );
+    assert!(loaded(&reply_of("{state: {$raw_enum: 99}}")).is_ok());
+    assert!(loaded(&reply_of("{state: RUNNING, outcome: {$unset: true}}")).is_ok());
+}
+
+#[test]
+fn a_reply_with_a_field_the_message_does_not_have_is_refused_at_load() {
+    assert_eq!(
+        problem_of(&reply_of("{nope: 1}")).to_string(),
+        format!("step 2: the frame is no `{CALL_STATUS}`: `nope` is no field of `{CALL_STATUS}`")
+    );
+}
+
+#[test]
+fn a_send_with_a_field_the_message_does_not_have_is_refused_at_load() {
+    assert_eq!(
+        problem_of(
+            "  - accept: {rpc: Invoke, as: s1}\n  - send: {to: s1, frame: {final: {outcome: {nope: {$raw_enum: 99}}}}}\n"
+        )
+        .to_string(),
+        "step 2: the frame is no `ostrel.gateway.v1.InvokeServerFrame`: `final.outcome.nope` is no field of `ostrel.gateway.v1.Outcome`"
+    );
+}
+
+#[test]
+fn a_send_with_a_bare_number_on_an_enum_field_is_refused_at_load() {
+    assert_eq!(
+        problem_of(
+            "  - accept: {rpc: Invoke, as: s1}\n  - send: {to: s1, frame: {final: {outcome: {code: 99}}}}\n"
+        )
+        .to_string(),
+        "step 2: the frame is no `ostrel.gateway.v1.InvokeServerFrame`: `final.outcome.code` holds the bare number 99: write `{$raw_enum: 99}` for a number the enum does not name"
+    );
+}
+
+#[test]
+fn a_token_reply_body_takes_no_form_because_it_is_literal_json() {
+    for body in [
+        "{$raw_enum: 1}",
+        "{access_token: {$unset: true}}",
+        "{nested: [{deep: {$raw_enum: 1}}]}",
+    ] {
+        assert_eq!(
+            problem_of(&format!(
+                "  - accept: {{rpc: Token, as: t1}}\n  - reply: {{to: t1, http_status: 200, body: {body}}}\n"
+            ))
+            .to_string(),
+            "step 2: the body of a token reply is literal JSON and takes no `$raw_enum` or `$unset`",
+            "{body}"
+        );
+    }
+    assert!(
+        loaded(
+            "  - accept: {rpc: Token, as: t1}\n  - reply: {to: t1, http_status: 200, body: {access_token: tok-1}}\n"
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_client_frames_of_a_raw_invoke_are_checked_at_load() {
+    let raw_invoke = |send: &str| {
+        format!("  - command: {{cmd: raw_invoke, with: {{rpc: Invoke, send: {send}}}}}\n")
+    };
+    assert_eq!(
+        problem_of(&raw_invoke("[{header: {op: x, nope: 1}}]")).to_string(),
+        "step 1: the frame is no `ostrel.gateway.v1.InvokeClientFrame`: `header.nope` is no field of `ostrel.gateway.v1.CallHeader`"
+    );
+    assert_eq!(
+        problem_of(&raw_invoke(
+            "[{header: {op: x}}, {credits: {items: {$raw_enum: 1}}}]"
+        ))
+        .to_string(),
+        "step 1: the frame is no `ostrel.gateway.v1.InvokeClientFrame`: `credits.items` is no enum field, so `$raw_enum` cannot be written on it"
+    );
+    assert!(loaded(&raw_invoke("[{header: {op: x}}, {credits: {items: 2}}]")).is_ok());
+}
+
+#[test]
+fn a_command_other_than_a_raw_invoke_keeps_its_arguments_unread() {
+    assert!(loaded("  - command: {cmd: call, with: {send: [{nope: {$raw_enum: 1}}]}}\n").is_ok());
+}
