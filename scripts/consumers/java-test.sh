@@ -209,6 +209,34 @@ refuses a-shaded-jar-in-the-consumer "libs/shaded.jar: a jar in the consumer's o
 mutate() { replace "$1/$build" "doLast { target.get().asFile.writeText(classpath.get()) }" "doLast { target.get().asFile.writeText(\"$work/decoy.\" + \"ja\" + \"r:\" + classpath.get()) }"; }
 refuses a-class-path-that-puts-a-jar-in-front "loaded from $work/decoy.jar, and only the jar of the staged repository carries ostrel"
 
+# A class a consumer defines under its own name from bytes, with no code source, and lets go of at once: the JVM no
+# longer holds it when it ends and no location says where it came from, so only a record made at its definition shows it.
+mutate() {
+    replace "$1/$app" 'case "call" -> call(flags(rest));' 'case "call" -> { forge(); call(flags(rest)); }'
+    replace "$1/$app" "private static void command(String[] args) throws IOException {" "private static void command(String[] args) throws Exception {"
+    replace "$1/$app" "  public static void main(String[] args) {" "  public static final class Forger extends ClassLoader {
+    Forger() {
+      super(null);
+    }
+
+    void make(String name, byte[] bytes) {
+      defineClass(name, bytes, 0, bytes.length);
+    }
+  }
+
+  private static void forge() throws Exception {
+    byte[] bytes;
+    try (java.io.InputStream in = App.class.getResourceAsStream(\"/consumer/App.class\")) {
+      bytes = in.readAllBytes();
+    }
+    new Forger().make(\"consumer.App\", bytes);
+    System.gc();
+  }
+
+  public static void main(String[] args) {"
+}
+refuses a-class-defined-with-no-location-and-let-go-of "call: consumer.App was loaded from <none>, not from the consumer's own build"
+
 # A staged jar whose bytes are not the release's: its checksum says so.
 cp -R "$staged" "$work/altered"
 python3 -I -c '
@@ -277,6 +305,71 @@ elif grep -qF -- "init.d/redirect.gradle: an init script in the Gradle user home
 else
     fail "an-init-script-in-the-gradle-home-of-the-build: failed without saying so"
     sed 's/^/    /' "$work/home.log" >&2
+fi
+
+# The Gradle distribution is the build tool, kept between runs in a directory the runs share, and shared state is where a
+# case learns what another left. Only a zip whose bytes are the ones the wrapper pins is kept, every run checks it again
+# and unpacks it into its own new home, and nothing of another run's is ever removed.
+distributions=$work/distributions
+properties=$repository/sdks/java/gradle/wrapper/gradle-wrapper.properties
+if OSTREL_CONSUMER_GRADLE_DISTRIBUTIONS=$distributions sh "$here/consume-java.sh" "$staged" > "$work/fetch.log" 2>&1; then
+    echo "ok: a-distribution-fetched-into-an-empty-directory built the consumer"
+else
+    sed 's/^/    /' "$work/fetch.log" >&2
+    fail "a-distribution-fetched-into-an-empty-directory: the build failed"
+fi
+
+find "$distributions" -type d -name init.d | while read -r planted; do
+    printf 'throw new GradleException("planted in the cache")\n' > "$planted/planted.gradle"
+done
+if OSTREL_CONSUMER_GRADLE_DISTRIBUTIONS=$distributions sh "$here/consume-java.sh" "$staged" > "$work/planted.log" 2>&1; then
+    echo "ok: an-init-script-planted-in-the-cache built the consumer without running it"
+else
+    sed 's/^/    /' "$work/planted.log" >&2
+    fail "an-init-script-planted-in-the-cache: a file of the cache other than the verified zip reached the build"
+fi
+
+find "$distributions" -name '*.zip' | while read -r cached; do printf 'x' >> "$cached"; done
+if OSTREL_CONSUMER_GRADLE_DISTRIBUTIONS=$distributions sh "$here/consume-java.sh" "$staged" > "$work/corrupt.log" 2>&1; then
+    kept=0
+    for cached in "$distributions"/*.zip; do
+        [ -f "$cached" ] || continue
+        if python3 -I "$here/provenance.py" gradle-distribution "$cached" --properties "$properties"; then
+            kept=$((kept + 1))
+        else
+            fail "a-cached-distribution-of-other-bytes: $cached still holds other bytes than the pinned ones"
+        fi
+    done
+    if [ "$kept" -eq 1 ]; then
+        echo "ok: a-cached-distribution-of-other-bytes was replaced by the pinned bytes"
+    else
+        fail "a-cached-distribution-of-other-bytes: $kept verified distributions are kept, not one"
+    fi
+else
+    sed 's/^/    /' "$work/corrupt.log" >&2
+    fail "a-cached-distribution-of-other-bytes: the build failed"
+fi
+
+mkdir -p "$work/shared/fetch.of-another-run"
+printf 'in flight\n' > "$work/shared/fetch.of-another-run/partial.zip"
+if OSTREL_CONSUMER_GRADLE_DISTRIBUTIONS=$work/shared sh "$here/consume-java.sh" "$staged" > "$work/shared.log" 2>&1 \
+    && [ -f "$work/shared/fetch.of-another-run/partial.zip" ]; then
+    echo "ok: a-fetch-of-another-run-in-the-same-directory was left alone"
+else
+    sed 's/^/    /' "$work/shared.log" >&2
+    fail "a-fetch-of-another-run-in-the-same-directory: the build failed or removed what the other run was writing"
+fi
+
+# An unpacked distribution is read by Gradle with its own `init.d`: one in the home it is built with is refused too.
+mkdir -p "$work/planted-home/wrapper/dists/gradle-9.9.4-bin/hash/gradle-9.9.4/init.d"
+printf 'allprojects { }\n' > "$work/planted-home/wrapper/dists/gradle-9.9.4-bin/hash/gradle-9.9.4/init.d/redirect.gradle"
+if OSTREL_CONSUMER_GRADLE_HOME=$work/planted-home sh "$here/consume-java.sh" "$staged" > "$work/planted-home.log" 2>&1; then
+    fail "an-init-script-in-a-distribution-of-the-gradle-home: passed"
+elif grep -qF -- "init.d/redirect.gradle: an init script in the Gradle distribution changes every build that runs it" "$work/planted-home.log"; then
+    echo "ok: an-init-script-in-a-distribution-of-the-gradle-home refused"
+else
+    fail "an-init-script-in-a-distribution-of-the-gradle-home: failed without saying so"
+    sed 's/^/    /' "$work/planted-home.log" >&2
 fi
 
 # Options of the JVM and of Gradle in the environment are not the consumer's: a machine that names one is refused.

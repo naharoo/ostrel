@@ -318,6 +318,9 @@ class ResolutionTest(Directory):
             "unnamed": [],
         }
         report.update(changes)
+        report["classes"] = {
+            name: [where] if isinstance(where, str) else where for name, where in report["classes"].items()
+        }
         self.number += 1
         (self.reports / f"{self.number}.json").write_text(json.dumps(report))
 
@@ -427,6 +430,17 @@ class ResolutionTest(Directory):
                 "call: consumer.Forged was loaded from <none>, not from the consumer's own build",
                 f"call: io.github.naharoo.ostrel.sdk.Forged was loaded from <none>, and {LIMIT}",
             ],
+        )
+
+    def test_a_name_defined_from_the_build_and_again_from_nowhere_is_named_for_the_second(self):
+        self.report(
+            classes={
+                "consumer.App": [str(self.classes), "<none>"],
+                "io.github.naharoo.ostrel.sdk.Ostrel": [str(self.jar)],
+            }
+        )
+        self.assertEqual(
+            self.problems(), ["call: consumer.App was loaded from <none>, not from the consumer's own build"]
         )
 
     def test_a_class_with_no_name_defined_from_no_location_is_named(self):
