@@ -216,7 +216,10 @@ class StubTest(Directory):
     def test_a_stub_without_the_mark_of_the_generator_is_named(self):
         self.assertEqual(
             provenance.check_java_stub(self.stubs(marked=False), VERSION),
-            ["Words.java: the file does not carry the mark of protoc-gen-ostrel"],
+            [
+                "ConsumerWordsV1Descriptor.java: the file does not carry the mark of protoc-gen-ostrel",
+                "Words.java: the file does not carry the mark of protoc-gen-ostrel",
+            ],
         )
 
     def test_a_stub_of_another_runtime_is_named(self):
