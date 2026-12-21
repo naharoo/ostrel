@@ -397,7 +397,8 @@ final class ConformanceResponders {
   }
 
   private static ConformanceDriver.Refused ended(Throwable cause) {
-    Map<String, Object> body = ConformanceDriver.problem("serve", String.valueOf(cause.getMessage()));
+    Map<String, Object> body =
+        ConformanceDriver.problem("serve", String.valueOf(cause.getMessage()));
     if (cause instanceof ServeException refusal) {
       refusal.rejectReason().ifPresent(reason -> body.put("reject_reason", reason.name()));
     }
