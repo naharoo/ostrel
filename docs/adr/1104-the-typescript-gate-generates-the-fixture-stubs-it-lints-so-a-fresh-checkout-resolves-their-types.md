@@ -9,7 +9,7 @@ The matrix fixtures of the TypeScript SDK import the stubs of the example contra
 
 ## Decision
 
-The gate produces what it lints. `scripts/generate-fixture-stubs.sh` writes `fixtures/generated` (messages by `protoc-gen-es`, the Ostrel clients from the codegen golden file); `npm run ready` runs it as `fixtures:stubs`, after `build` and before `lint`; `scripts/build-fixtures.sh` calls the same script, so the stubs have one home. The lint, the tsconfig project and the eslint ignores are unchanged: the types are resolved, not excused.
+The gate produces what it lints. `scripts/generate-fixture-stubs.sh` writes `fixtures/generated` (messages by `protoc-gen-es`, the Ostrel clients from the codegen golden file); `npm run ready` runs it as `fixtures:stubs`, after `build` and before `lint`; `scripts/build-fixtures.sh` calls the same script, so the stubs have one home. `npm run ready` then runs `fixtures:typecheck`, `tsc -p fixtures/tsconfig.build.json --noEmit`, so the fixtures are type-checked as the build compiles them: eslint's `no-unsafe-*` rules do not flag a wrong-typed argument to a resolvable function, and with a number passed for a string field in `fixtures/src/caller.ts` `ready-ts` still passed before this step and fails with TS2322 after it. The lint, the tsconfig project and the eslint ignores are unchanged: the types are resolved, not excused.
 
 ## Consequences
 
