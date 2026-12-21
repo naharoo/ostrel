@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createSocketServer, type AddressInfo } from 'node:net';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -255,6 +255,43 @@ describe('a node started from an image', () => {
       ['port', name, '7790/tcp'],
       ['rm', '--force', name],
     ]);
+  });
+
+  it('is not taken as reached until each published port answers, though the ports accept a connection from the start', async () => {
+    const fake = fakeDirectory();
+    const forwarded = { data: 0, control: 0 };
+    const unanswered = 3;
+    const servers: ReturnType<typeof createSocketServer>[] = [];
+    const forwarder = async (count: 'data' | 'control'): Promise<number> => {
+      const server = createSocketServer((socket) => {
+        forwarded[count] += 1;
+        socket.on('error', () => undefined);
+        if (forwarded[count] <= unanswered) {
+          socket.end();
+          return;
+        }
+        socket.once('data', () => {
+          socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n');
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      servers.push(server);
+      return (server.address() as AddressInfo).port;
+    };
+    const ports = { data: await forwarder('data'), control: await forwarder('control') };
+    cleanups.push(async () => {
+      for (const server of servers) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+    fake.set('ports', JSON.stringify({ '7700/tcp': ports.data, '7790/tcp': ports.control }));
+    fake.set('container-log', '{"msg":"this node is ready"}\n');
+    const node = await OstrelNode.start({
+      environment: { OSTREL_IMAGE: 'ostrel:0.1.0' },
+      docker: fake.docker,
+    });
+    cleanups.push(() => node.stop());
+    expect(forwarded).toEqual({ data: unanswered + 1, control: unanswered + 1 });
   });
 
   it('runs the docker on the path where none is given', async () => {
