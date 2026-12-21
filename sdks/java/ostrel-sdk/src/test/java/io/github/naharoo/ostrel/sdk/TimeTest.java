@@ -203,6 +203,119 @@ class TimeTest {
   }
 
   @Test
+  void anAnswerAlreadyThereWinsAgainstABoundOfZero() throws Exception {
+    ManualTime clock = ManualTime.startingAt(WALL);
+    CompletableFuture<String> answer = CompletableFuture.completedFuture("answered");
+
+    String value = clock.time().within(WAIT, Duration.ZERO, answer);
+
+    assertEquals("answered", value);
+    assertEquals(1, clock.started(WAIT));
+    assertEquals(1, clock.ended(WAIT));
+  }
+
+  @Test
+  void aWithinInterruptedWhileItWaitsDropsItsTimerRestoresTheFlagAndSaysSo() throws Exception {
+    ManualTime clock = ManualTime.startingAt(WALL);
+    CompletableFuture<String> answer = new CompletableFuture<>();
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    AtomicReference<Boolean> flag = new AtomicReference<>();
+    Thread waiter =
+        Thread.ofVirtual()
+            .start(() -> {
+              try {
+                clock.time().within(WAIT, Duration.ofSeconds(5), answer);
+              } catch (Time.Interrupted interrupted) {
+                thrown.set(interrupted);
+                flag.set(Thread.currentThread().isInterrupted());
+              } catch (java.util.concurrent.ExecutionException unexpected) {
+                thrown.set(unexpected);
+              }
+            });
+
+    clock.awaitAsleep(WAIT, 1);
+    waiter.interrupt();
+    waiter.join(GRACE);
+
+    assertTrue(thrown.get() instanceof Time.Interrupted);
+    assertEquals(
+        "the thread was interrupted while it waited on test-wait", thrown.get().getMessage());
+    assertEquals(true, flag.get());
+    assertEquals(0, clock.asleep(WAIT));
+    assertFalse(answer.isDone());
+  }
+
+  /** A time whose every timer is {@code timer}. */
+  private static Time timersOf(CompletableFuture<Void> timer) {
+    return new Time(
+        new Time.Source() {
+          @Override
+          public Moment now() {
+            return Moment.START;
+          }
+
+          @Override
+          public Instant wall() {
+            return WALL;
+          }
+
+          @Override
+          public CompletableFuture<Void> sleepUntil(Wait wait, Moment moment) {
+            return timer;
+          }
+        });
+  }
+
+  @Test
+  void aTimerThatFailsWhileTheAnswerIsPendingFailsTheWaitWithTheTimersCause() {
+    CompletableFuture<Void> timer =
+        CompletableFuture.failedFuture(new IllegalStateException("timer broke"));
+    CompletableFuture<String> answer = new CompletableFuture<>();
+
+    java.util.concurrent.ExecutionException failed =
+        assertThrows(
+            java.util.concurrent.ExecutionException.class,
+            () -> timersOf(timer).within(WAIT, Duration.ofSeconds(5), answer));
+
+    assertEquals("timer broke", failed.getCause().getMessage());
+    assertFalse(answer.isDone());
+  }
+
+  @Test
+  void anAnswerThatLandsWhileTheTimerFailsStillWins() throws Exception {
+    CompletableFuture<Void> timer =
+        CompletableFuture.failedFuture(new IllegalStateException("timer broke"));
+    CompletableFuture<String> answer =
+        new CompletableFuture<>() {
+          @Override
+          public boolean isDone() {
+            complete("answered");
+            return super.isDone();
+          }
+        };
+
+    String value = timersOf(timer).within(WAIT, Duration.ofSeconds(5), answer);
+
+    assertEquals("answered", value);
+  }
+
+  @Test
+  void theRuntimeTimersHoldNothingOnceAnAnswerHasDroppedItsBound() throws Exception {
+    java.util.concurrent.ScheduledThreadPoolExecutor timers = Time.timerExecutor();
+    try {
+      Time time = Time.runtime(timers);
+      CompletableFuture<String> answer = CompletableFuture.completedFuture("answered");
+
+      String value = time.within(WAIT, Duration.ofHours(1), answer);
+
+      assertEquals("answered", value);
+      assertTrue(timers.getQueue().isEmpty(), "a cancelled timer stayed queued: " + timers.getQueue());
+    } finally {
+      timers.shutdownNow();
+    }
+  }
+
+  @Test
   void theRuntimeTimeReadsAMonotonicClock() {
     Time time = Time.runtime();
 
