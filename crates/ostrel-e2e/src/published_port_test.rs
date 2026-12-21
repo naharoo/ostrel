@@ -1,0 +1,146 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+
+use super::*;
+
+const FAR: Duration = Duration::from_secs(60);
+const SHORT: Duration = Duration::from_millis(50);
+
+/// What the fake does with the connections it accepts, in the order they come; after the list, it answers.
+#[derive(Clone, Copy)]
+enum Accepted {
+    /// Accepts and holds the connection open without a word, as a forwarder whose service is not there yet.
+    Silent,
+    /// Accepts and closes the connection before it is asked anything.
+    Closed,
+    /// Answers with something that is not a `PONG`.
+    Refusing,
+}
+
+struct Fake {
+    address: String,
+    answered: Arc<AtomicUsize>,
+}
+
+async fn fake(before_answering: &'static [Accepted], then_answers: bool) -> Fake {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let address = listener.local_addr().expect("its address").to_string();
+    let answered = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&answered);
+    tokio::spawn(async move {
+        let mut accepted = 0_usize;
+        let mut held = Vec::new();
+        loop {
+            let Ok((mut stream, _peer)) = listener.accept().await else {
+                return;
+            };
+            let behaviour = before_answering.get(accepted).copied();
+            accepted += 1;
+            match behaviour {
+                Some(Accepted::Silent) => held.push(stream),
+                Some(Accepted::Closed) => drop(stream),
+                Some(Accepted::Refusing) => {
+                    let mut command = [0_u8; 6];
+                    if stream.read_exact(&mut command).await.is_ok() {
+                        let _ = stream.write_all(b"-LOADING\r\n").await;
+                    }
+                    held.push(stream);
+                }
+                None if then_answers => {
+                    let mut command = [0_u8; 6];
+                    if stream.read_exact(&mut command).await.is_ok() {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(b"+PONG\r\n").await;
+                    }
+                    held.push(stream);
+                }
+                None => held.push(stream),
+            }
+        }
+    });
+    Fake { address, answered }
+}
+
+fn patient() -> Bounds {
+    Bounds {
+        within: FAR,
+        attempt: SHORT,
+    }
+}
+
+#[tokio::test]
+async fn a_port_that_accepts_and_does_not_answer_is_not_open_until_it_answers() {
+    let server = fake(&[Accepted::Silent, Accepted::Silent], true).await;
+
+    until_answers_ping("redis", &server.address, patient())
+        .await
+        .expect("the third connection is answered");
+
+    assert_eq!(server.answered.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_port_that_accepts_and_closes_is_not_open_until_it_answers() {
+    let server = fake(&[Accepted::Closed, Accepted::Closed], true).await;
+
+    until_answers_ping("redis", &server.address, patient())
+        .await
+        .expect("the third connection is answered");
+
+    assert_eq!(server.answered.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_server_that_answers_something_else_is_asked_again() {
+    let server = fake(&[Accepted::Refusing], true).await;
+
+    until_answers_ping("redis", &server.address, patient())
+        .await
+        .expect("the second connection is answered");
+
+    assert_eq!(server.answered.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_port_that_never_answers_fails_naming_the_container_the_address_and_the_last_attempt() {
+    let server = fake(&[], false).await;
+    let bounds = Bounds {
+        within: Duration::from_millis(300),
+        attempt: SHORT,
+    };
+
+    let failure = until_answers_ping("redis-7", &server.address, bounds)
+        .await
+        .expect_err("nothing answers");
+
+    assert_eq!(
+        failure,
+        Unanswering {
+            container: "redis-7".to_owned(),
+            address: server.address.clone(),
+            within: Duration::from_millis(300),
+            last: "no answer within 50ms".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_port_that_closes_every_connection_reports_the_close() {
+    let server = fake(&[Accepted::Closed; 1000], false).await;
+    let bounds = Bounds {
+        within: Duration::from_millis(300),
+        attempt: SHORT,
+    };
+
+    let failure = until_answers_ping("redis", &server.address, bounds)
+        .await
+        .expect_err("nothing answers");
+
+    assert!(
+        failure.last.starts_with("closed before answering"),
+        "{failure}"
+    );
+}

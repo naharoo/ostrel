@@ -32,6 +32,7 @@ pub mod persistence;
 pub mod polyglot;
 pub mod ports;
 pub mod probe;
+pub mod published_port;
 pub mod proxy;
 pub mod raw_client;
 pub mod reaper_passes;
