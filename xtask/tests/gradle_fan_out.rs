@@ -1229,8 +1229,7 @@ fn the_recipe_a_run_names_is_followed_with_the_arguments_it_is_given() -> Result
 }
 
 #[test]
-fn a_consumer_job_restores_no_gradle_home_and_a_build_job_of_the_same_shape_is_reported()
--> Result<(), Failure> {
+fn a_job_named_as_a_consumer_is_held_to_the_same_rule_as_every_other_gradle_job() -> Result<(), Failure> {
     let job = |id: &str| {
         format!(
             "on: pull_request\njobs:\n  {id}:\n    steps:\n      - uses: actions/setup-java@v6\n      - run: ./gradlew build\n"
@@ -1239,15 +1238,63 @@ fn a_consumer_job_restores_no_gradle_home_and_a_build_job_of_the_same_shape_is_r
 
     assert_eq!(
         violations("ci", &job("consumers-java"))?,
-        Vec::<String>::new()
+        ["`ci/consumers-java` runs Gradle and has no `setup-gradle` step"]
     );
     assert_eq!(
         violations("ci", &job("other"))?,
         ["`ci/other` runs Gradle and has no `setup-gradle` step"]
     );
+    Ok(())
+}
+
+#[test]
+fn a_job_that_gains_a_second_cache_of_the_gradle_home_is_reported() -> Result<(), Failure> {
+    let on = "on: pull_request\njobs:";
+    let by_setup_java = "
+  consumers-java:
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          cache: gradle
+      - uses: gradle/actions/setup-gradle@v6
+      - run: ./gradlew build
+";
+    let by_actions_cache = "
+  ready:
+    steps:
+      - uses: actions/setup-java@v6
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo
+            ~/.gradle/caches
+          key: gradle
+      - run: ./gradlew build
+";
+    let by_an_unrelated_cache = "
+  ready:
+    steps:
+      - uses: actions/setup-java@v6
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo
+          key: cargo
+      - run: ./gradlew build
+";
+
     assert_eq!(
-        violations("release", &job("consumers-java"))?,
-        ["`release/consumers-java` runs Gradle and has no `setup-gradle` step"]
+        violations("ci", &format!("{on}{by_setup_java}"))?,
+        ["`ci/consumers-java` caches the Gradle home twice: `setup-java` has a `cache`"]
+    );
+    assert_eq!(
+        violations("ci", &format!("{on}{by_actions_cache}"))?,
+        ["`ci/ready` caches the Gradle home twice: `actions/cache` has a path in `.gradle`"]
+    );
+    assert_eq!(
+        violations("ci", &format!("{on}{by_an_unrelated_cache}"))?,
+        Vec::<String>::new()
     );
     Ok(())
 }
