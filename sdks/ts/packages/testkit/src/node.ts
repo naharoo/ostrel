@@ -23,7 +23,9 @@ import {
   boundPorts,
   saysReady,
   type BoundPorts,
+  containerHost,
   containerRunArguments,
+  inUrl,
   portOfDockerAnswer,
 } from './launch.js';
 import { OutputLines, realDeadline, untilSaid, type Deadline } from './output.js';
@@ -46,7 +48,10 @@ export class TestkitSeamError extends Error {
 }
 
 export interface NodeOptions {
-  /** Where `OSTREL_BIN` and `OSTREL_IMAGE` are read from; the process environment unless given. */
+  /**
+   * Where `OSTREL_BIN`, `OSTREL_IMAGE`, `DOCKER_HOST` and `TESTCONTAINERS_HOST_OVERRIDE` are read from; the process
+   * environment unless given.
+   */
   readonly environment?: Readonly<Record<string, string | undefined>>;
   /** How long the node has to say it is ready, in milliseconds. */
   readonly readyWithinMs?: number;
@@ -134,11 +139,13 @@ async function startBinary(path: string, withinMs: number, deadline: Deadline): 
 async function startImage(
   image: string,
   docker: string,
+  environment: Readonly<Record<string, string | undefined>>,
   withinMs: number,
   deadline: Deadline,
 ): Promise<Running> {
+  const { host, publishOn } = containerHost(environment);
   const name = `ostrel-testkit-${randomBytes(6).toString('hex')}`;
-  await run(docker, containerRunArguments(image, name));
+  await run(docker, containerRunArguments(image, name, publishOn));
   const logs = spawn(docker, ['logs', '--follow', name], { stdio: ['ignore', 'pipe', 'pipe'] });
   const said = [OutputLines.of(logs.stdout), OutputLines.of(logs.stderr)];
   const ended = endOf(
@@ -166,10 +173,10 @@ async function startImage(
       portOfDockerAnswer((await run(docker, ['port', name, `${String(port)}/tcp`])).stdout);
     const data = await published(CONTAINER_DATA_PORT);
     const control = await published(CONTAINER_CONTROL_PORT);
-    await untilAnswering('127.0.0.1', [data, control], httpAnswer, realClock, withinMs);
+    await untilAnswering(host, [data, control], httpAnswer, realClock, withinMs);
     return {
-      endpoint: `http://127.0.0.1:${String(data)}`,
-      controlUrl: `http://127.0.0.1:${String(control)}`,
+      endpoint: `http://${inUrl(host)}:${String(data)}`,
+      controlUrl: `http://${inUrl(host)}:${String(control)}`,
       stop: remove,
     };
   } catch (error) {
@@ -187,7 +194,13 @@ async function start(
   try {
     return source.kind === 'binary'
       ? await startBinary(source.path, withinMs, deadline)
-      : await startImage(source.reference, options.docker ?? 'docker', withinMs, deadline);
+      : await startImage(
+          source.reference,
+          options.docker ?? 'docker',
+          options.environment ?? process.env,
+          withinMs,
+          deadline,
+        );
   } catch (error) {
     throw new NodeStartError(
       `the node could not be started from ${source.describe}: ${(error as Error).message}`,
@@ -208,7 +221,7 @@ export function startOnADeadline(deadline: Deadline, options: NodeOptions): Prom
 /** A dev node a test started, which it stops. */
 export class OstrelNode {
   readonly source: NodeSource;
-  /** Where a client reaches the data listener, `http://127.0.0.1:<port>`. */
+  /** Where a client reaches the data listener, `http://127.0.0.1:<port>`, or on the Docker host of a container. */
   readonly endpoint: string;
   /** Where the control port is, `http://127.0.0.1:<port>`. */
   readonly controlUrl: string;

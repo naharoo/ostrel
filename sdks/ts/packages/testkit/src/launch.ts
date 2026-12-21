@@ -80,17 +80,68 @@ export function boundPorts(lines: readonly string[]): BoundPorts | undefined {
   return data === undefined || control === undefined ? undefined : { data, control };
 }
 
-/** The arguments of `docker` that run the dev node of an image and publish its data and control ports on loopback. */
-export function containerRunArguments(image: string, name: string): string[] {
+const LOOPBACK = '127.0.0.1';
+const EVERY_INTERFACE = '0.0.0.0';
+
+/** Where a container of a node is reached, and on which address of the Docker host its ports are published. */
+export interface ContainerHost {
+  readonly host: string;
+  readonly publishOn: string;
+}
+
+/**
+ * The Docker host a container's published ports are reached on: `TESTCONTAINERS_HOST_OVERRIDE` where set, as the
+ * kits that stand on testcontainers read it, else the host of a `tcp://` or `ssh://` `DOCKER_HOST`, else loopback,
+ * where docker is a local socket. A host that is not this machine can reach no port published on loopback only.
+ */
+export function containerHost(
+  environment: Readonly<Record<string, string | undefined>>,
+): ContainerHost {
+  const override = environment['TESTCONTAINERS_HOST_OVERRIDE'];
+  if (override !== undefined && override !== '') {
+    return { host: override, publishOn: EVERY_INTERFACE };
+  }
+  const address = environment['DOCKER_HOST'];
+  if (address === undefined || address === '') {
+    return { host: LOOPBACK, publishOn: LOOPBACK };
+  }
+  const refused = new Error(`DOCKER_HOST is not an address: \`${address}\``);
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    throw refused;
+  }
+  if (url.protocol === 'unix:' || url.protocol === 'npipe:') {
+    return { host: LOOPBACK, publishOn: LOOPBACK };
+  }
+  const host = url.hostname.replace(/^\[(.*)\]$/u, '$1');
+  if (host === '') {
+    throw refused;
+  }
+  return { host, publishOn: EVERY_INTERFACE };
+}
+
+/** The host of `containerHost` as it is written in a URL: an address of IPv6 is in brackets. */
+export function inUrl(host: string): string {
+  return host.includes(':') ? `[${host}]` : host;
+}
+
+/** The arguments of `docker` that run the dev node of an image and publish its data and control ports on `publishOn`. */
+export function containerRunArguments(
+  image: string,
+  name: string,
+  publishOn: string = LOOPBACK,
+): string[] {
   return [
     'run',
     '--detach',
     '--name',
     name,
     '--publish',
-    `127.0.0.1::${String(CONTAINER_DATA_PORT)}`,
+    `${publishOn}::${String(CONTAINER_DATA_PORT)}`,
     '--publish',
-    `127.0.0.1::${String(CONTAINER_CONTROL_PORT)}`,
+    `${publishOn}::${String(CONTAINER_CONTROL_PORT)}`,
     image,
     'dev',
     '--data-bind',
