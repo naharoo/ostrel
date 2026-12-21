@@ -194,6 +194,7 @@ Every port passes all of them. `name`: what it pins.
 ### caller
 
 - `a_branch_whose_executed_is_a_number_the_sdk_does_not_know_is_reported_unspecified_and_never_unknown`: a branch whose executed number this SDK does not know, listed after a readable one, is reported EXECUTED_UNSPECIFIED and never UNKNOWN
+- `a_branch_received_before_the_final_with_an_outcome_code_this_sdk_does_not_know_ends_that_branch_internal_and_no_other`: a branch frame received before the Final whose outcome code is none this SDK knows, between two readable ones, is read as that branch ended INTERNAL with the execution unknown, and the other branches are read as they were sent
 - `a_branch_with_an_outcome_code_this_sdk_does_not_know_ends_that_branch_internal_and_no_other`: a Final that lists a branch whose outcome code is none this SDK knows, between two readable ones, ends that branch INTERNAL with the execution unknown and changes neither the other branches nor the outcome of the call
 - `a_broadcast_attach_lists_the_broadcast_capability_and_collects_every_branch`: attaching to a Broadcast opens an Attach that lists broadcast and ends with every branch of its Final
 - `a_broadcast_lists_the_broadcast_capability_and_yields_each_branch_as_it_ends`: a Broadcast opens an Invoke that also lists broadcast, yields a branch when its frame arrives, and collects every branch the Final lists
@@ -303,10 +304,10 @@ Every port passes all of them. `name`: what it pins.
 - `a_registration_the_node_refuses_ends_the_responder_with_the_refusal`: a RegisterFailed ends the responder: ready and the run fail with the node's refusal
 - `a_request_stream_handler_sends_items_from_one_against_its_credits_and_ends_with_an_empty_result`: a request-stream sends items 1 and 2 against the grant of two, item 3 once the node grants more, writes no half-close and ends with an empty result
 - `a_handlers_item_waits_for_the_bytes_it_needs_and_is_written_when_a_stream_credit_adds_them`: a handler's item of three bytes waits while two bytes of the initial grant are left, and is written once a stream credit of one more byte arrives
-- `a_heartbeat_ack_that_lists_an_attempt_in_a_state_the_sdk_does_not_know_is_a_violation`: a HeartbeatAck whose second attempt is in a state number this SDK does not know ends the session as a violation and acts on none of the attempts
-- `a_heartbeat_ack_that_lists_an_attempt_in_the_unspecified_state_is_a_violation`: a HeartbeatAck whose second attempt is in STATE_UNSPECIFIED ends the session as a violation and acts on none of the attempts
-- `a_registration_refused_for_a_reason_the_sdk_does_not_know_still_ends_the_responder`: a RegisterFailed whose reason names none ends the responder with the refusal as for a named reason
-- `a_registration_refused_with_the_unspecified_reason_still_ends_the_responder`: a RegisterFailed whose reason names none ends the responder with the refusal as for a named reason
+- `a_heartbeat_ack_that_lists_an_attempt_in_a_state_the_sdk_does_not_know_is_a_violation`: a HeartbeatAck whose second attempt is in a state number this SDK does not know ends the session as a violation, whatever the readable first attempt asks for; that no attempt is acted on is not observable and not asserted
+- `a_heartbeat_ack_that_lists_an_attempt_in_the_unspecified_state_is_a_violation`: a HeartbeatAck whose second attempt is in STATE_UNSPECIFIED ends the session as a violation, whatever the readable first attempt asks for; that no attempt is acted on is not observable and not asserted
+- `a_registration_refused_for_a_reason_the_sdk_does_not_know_still_ends_the_responder`: a RegisterFailed whose reason names none ends the responder with the refusal, reported with the reason UNSPECIFIED and no other
+- `a_registration_refused_with_the_unspecified_reason_still_ends_the_responder`: a RegisterFailed whose reason names none ends the responder with the refusal, reported with the reason UNSPECIFIED and no other
 - `an_item_the_byte_grant_of_a_stream_does_not_cover_is_not_written_whatever_the_items_left`: a handler's item of three bytes is not written when two bytes of the initial grant are left, and the handler is stopped by a cancel instead
 - `a_result_is_kept_until_it_is_accepted_and_its_credit_is_granted_again_after`: a result is sent once, the attempt stays listed by the heartbeat until the node accepts it, and then the freed credit is granted
 - `a_result_the_node_asks_for_again_is_sent_after_a_backoff_that_doubles_and_not_at_once`: ResultAck{retry} makes the responder wait for sdk-session-result-retry before it sends the result again, 100 ms and then 200 ms, and a result the node finally accepts is never sent again
@@ -327,8 +328,8 @@ Every port passes all of them. `name`: what it pins.
 - `a_traceparent_that_is_not_valid_starts_a_new_trace_and_the_attempt_still_runs`: an invocation whose traceparent is not a valid version 00 one is served, and the handler is in no trace
 - `a_welcome_that_lists_an_attempt_as_gone_stops_its_handler_and_never_sends_its_result`: an attempt Welcome.gone names is stopped as gone, its result is never sent and its credit is granted again
 - `a_welcome_that_marks_the_sdk_deprecated_still_registers_and_serves`: a Welcome with sdk_status DEPRECATED changes nothing the responder does
-- `a_welcome_whose_sdk_status_is_a_number_the_sdk_does_not_know_still_registers_and_serves`: a Welcome whose sdk_status names no status changes nothing the responder does
-- `a_welcome_whose_sdk_status_is_unspecified_still_registers_and_serves`: a Welcome whose sdk_status names no status changes nothing the responder does
+- `a_welcome_whose_sdk_status_is_a_number_the_sdk_does_not_know_still_registers_and_serves`: a Welcome whose sdk_status names no status still registers and serves; that no deprecation warning is logged is not observable and is not asserted
+- `a_welcome_whose_sdk_status_is_unspecified_still_registers_and_serves`: a Welcome whose sdk_status names no status still registers and serves; that no deprecation warning is logged is not observable and is not asserted
 - `an_error_the_op_does_not_declare_is_reported_with_the_fixed_text_and_never_the_handlers`: an undeclared failure and a panic are reported RESPONDER_FAILED with the runtime's own detail, and nothing the handler knew reaches a frame
 - `an_invocation_is_charged_to_the_registration_it_names`: one op served by two registrations: each is registered and granted its own capacity, and an attempt claimed through the second frees the credit of the second
 - `an_invocation_that_names_a_registration_the_responder_does_not_hold_fails_that_attempt_only`: an unknown reg_id fails that attempt RESPONDER_FAILED and the Session goes on serving what the node sends next
