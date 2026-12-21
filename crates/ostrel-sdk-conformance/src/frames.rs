@@ -2,10 +2,12 @@
 //! matches them, so that no language's types appear in one.
 
 use prost::Message as _;
-use prost_reflect::{DescriptorPool, DeserializeOptions, DynamicMessage, SerializeOptions};
+use prost_reflect::{
+    DescriptorPool, DeserializeOptions, DynamicMessage, MessageDescriptor, SerializeOptions,
+};
 use serde_json::Value;
 
-use crate::raw_forms::RawFormError;
+use crate::raw_forms::{self, RawFormError};
 
 /// A frame that does not read as the message it should be.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -40,6 +42,12 @@ impl Messages {
         }
     }
 
+    fn descriptor(&self, type_name: &str) -> Result<MessageDescriptor, FrameError> {
+        self.pool
+            .get_message_by_name(type_name)
+            .ok_or_else(|| FrameError::UnknownMessage(type_name.to_owned()))
+    }
+
     /// The JSON mapping of `bytes` read as the message `type_name`: field names as the proto writes them, 64-bit
     /// integers as strings, durations as `1.5s`, bytes as base64, and every field of a message that is set or
     /// has a default, so that a pattern can name a field the sender left at it.
@@ -68,19 +76,26 @@ impl Messages {
     /// Why the raw forms in `json` are refused as part of the message `type_name`, which no unresolved capture
     /// of `json` changes.
     pub fn check_forms(&self, type_name: &str, json: &Value) -> Result<(), FrameError> {
-        let _ = (type_name, json);
-        Ok(())
+        let descriptor = self.descriptor(type_name)?;
+        raw_forms::resolve(&descriptor, json)
+            .map(drop)
+            .map_err(|error| FrameError::RawForm {
+                type_name: type_name.to_owned(),
+                error,
+            })
     }
 
     /// The encoding of `json` as the message `type_name`.
     pub fn to_bytes(&self, type_name: &str, json: &Value) -> Result<Vec<u8>, FrameError> {
-        let descriptor = self
-            .pool
-            .get_message_by_name(type_name)
-            .ok_or_else(|| FrameError::UnknownMessage(type_name.to_owned()))?;
+        let descriptor = self.descriptor(type_name)?;
+        let resolved =
+            raw_forms::resolve(&descriptor, json).map_err(|error| FrameError::RawForm {
+                type_name: type_name.to_owned(),
+                error,
+            })?;
         let message = DynamicMessage::deserialize_with_options(
             descriptor,
-            json.clone(),
+            resolved,
             &DeserializeOptions::new().deny_unknown_fields(true),
         )
         .map_err(|error| FrameError::Unwritable {

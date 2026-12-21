@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::frames::Messages;
 use crate::pattern::Pattern;
 use crate::rpc::Rpc;
 
@@ -462,6 +463,18 @@ impl Validation {
             })
     }
 
+    fn frame(step: usize, rpc: Rpc, frame: &Value) -> Result<(), Problem> {
+        let Some(type_name) = rpc.server_type() else {
+            return Ok(());
+        };
+        Messages::gateway()
+            .check_forms(type_name, frame)
+            .map_err(|error| Problem::BadFrame {
+                step,
+                reason: error.to_string(),
+            })
+    }
+
     fn action(&mut self, step: usize, action: &Action) -> Result<(), Problem> {
         match action {
             Action::Command(command) => self.command(step, command),
@@ -472,13 +485,14 @@ impl Validation {
                 Self::expectation(step, expect)
             }
             Action::Send(send) => {
-                if !self.exchange(step, &send.to)?.is_streaming() {
+                let rpc = self.exchange(step, &send.to)?;
+                if !rpc.is_streaming() {
                     return Err(misplaced(
                         step,
                         "only a streaming rpc takes a frame from the node",
                     ));
                 }
-                Ok(())
+                Self::frame(step, rpc, &send.frame)
             }
             Action::Reply(reply) => self.reply(step, reply),
             Action::Finish(finish) => self.ending(step, &finish.stream),

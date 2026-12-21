@@ -22,5 +22,5 @@ steps:
       result:
         frames:
           - {final: {outcome: {code: 99, executed: -1}}}
-          - {final: {outcome: null}}
+          - {final: {outcome: {$absent: true}}}
         trailers: {grpc-status: '0'}
