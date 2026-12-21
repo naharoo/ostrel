@@ -1,0 +1,154 @@
+"""The local registry that install-crates.sh resolves the crates of a release from, and the check that it did.
+
+index  <crates dir> <registry dir> --version V --names a,b,c
+    Lays the `.crate` files out as cargo's `local-registry` source reads them: the files beside an `index/`
+    holding one JSON line per version, written from the manifest inside each crate. A dependency on one of the
+    named crates belongs to this registry; every other dependency belongs to crates.io.
+lock   <Cargo.lock> --source S --names a,b,c
+    Reads the resolution back: each named crate must come from the source S, nothing else may, and no crate
+    may come from a path.
+Prints each problem on standard error and exits 1; sends nothing anywhere.
+"""
+
+import argparse
+import hashlib
+import json
+import sys
+import tarfile
+import tomllib
+from pathlib import Path
+
+CRATES_IO = "https://github.com/rust-lang/crates.io-index"
+
+
+def index_path(name):
+    if len(name) <= 2:
+        return f"{len(name)}/{name}"
+    if len(name) == 3:
+        return f"3/{name[0]}/{name}"
+    return f"{name[:2]}/{name[2:4]}/{name}"
+
+
+def dependency_entries(manifest, names):
+    entries = []
+    tables = [("normal", manifest.get("dependencies", {})), ("build", manifest.get("build-dependencies", {}))]
+    for target, body in manifest.get("target", {}).items():
+        tables.append(("normal", body.get("dependencies", {}), target))
+        tables.append(("build", body.get("build-dependencies", {}), target))
+    for table in tables:
+        kind, dependencies = table[0], table[1]
+        target = table[2] if len(table) == 3 else None
+        for key, spec in dependencies.items():
+            spec = {"version": spec} if isinstance(spec, str) else spec
+            package = spec.get("package", key)
+            entries.append(
+                {
+                    "name": key,
+                    "req": spec.get("version", "*"),
+                    "features": spec.get("features", []),
+                    "optional": spec.get("optional", False),
+                    "default_features": spec.get("default-features", spec.get("default_features", True)),
+                    "target": target,
+                    "kind": kind,
+                    "registry": None if package in names else CRATES_IO,
+                    "package": package if package != key else None,
+                }
+            )
+    return entries
+
+
+def read_crate(path, name, version):
+    """The manifest inside a crate, or the problem naming its pin."""
+    pin = f"{name}@={version}"
+    try:
+        with tarfile.open(path, "r:gz") as archive:
+            member = archive.extractfile(f"{name}-{version}/Cargo.toml")
+            if member is None:
+                return None, f"{pin}: {path.name} holds no {name}-{version}/Cargo.toml"
+            manifest = tomllib.loads(member.read().decode())
+    except KeyError:
+        return None, f"{pin}: {path.name} holds no {name}-{version}/Cargo.toml"
+    except (tarfile.TarError, OSError, EOFError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        return None, f"{pin}: {path.name} cannot be read as a crate ({error})"
+    package = manifest.get("package", {})
+    if package.get("name") != name or package.get("version") != version:
+        return None, (
+            f"{pin}: {path.name} holds {package.get('name')} {package.get('version')}, not {name} {version}"
+        )
+    return manifest, None
+
+
+def build_index(crates, registry, version, names):
+    problems = []
+    registry.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        path = crates / f"{name}-{version}.crate"
+        if not path.is_file():
+            problems.append(f"{name}@={version}: {path.name} is not in {crates}")
+            continue
+        manifest, problem = read_crate(path, name, version)
+        if problem:
+            problems.append(problem)
+            continue
+        data = path.read_bytes()
+        features = {key: list(values) for key, values in manifest.get("features", {}).items()}
+        entry = {
+            "name": name,
+            "vers": version,
+            "deps": dependency_entries(manifest, set(names)),
+            "cksum": hashlib.sha256(data).hexdigest(),
+            "features": features,
+            "yanked": False,
+            "links": manifest.get("package", {}).get("links"),
+            "v": 2,
+        }
+        target = registry / "index" / index_path(name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(entry) + "\n")
+        (registry / path.name).write_bytes(data)
+    return problems
+
+
+def check_lock(lock, source, names):
+    packages = tomllib.loads(Path(lock).read_text()).get("package", [])
+    problems = []
+    found = set()
+    for package in packages:
+        name, origin = package["name"], package.get("source")
+        if name in names:
+            found.add(name)
+            if origin != source:
+                problems.append(f"{name}@={package['version']}: resolved from {origin or 'a path'}, not from the local index")
+        elif origin == source:
+            problems.append(f"{name}: resolved from the local index, which holds only {', '.join(sorted(names))}")
+        elif origin is None and package.get("version") and name != "consumer":
+            problems.append(f"{name}: resolved from a path")
+    problems += [f"{name}: not in the resolution" for name in sorted(names - found)]
+    return problems
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    index = commands.add_parser("index")
+    index.add_argument("crates")
+    index.add_argument("registry")
+    index.add_argument("--version", required=True)
+    index.add_argument("--names", required=True)
+    lock = commands.add_parser("lock")
+    lock.add_argument("lockfile")
+    lock.add_argument("--source", required=True)
+    lock.add_argument("--names", required=True)
+    arguments = parser.parse_args()
+    names = arguments.names.split(",")
+    if arguments.command == "index":
+        problems = build_index(Path(arguments.crates), Path(arguments.registry), arguments.version, names)
+    else:
+        problems = check_lock(arguments.lockfile, arguments.source, set(names))
+    for problem in problems:
+        print(f"install-crates: {problem}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
