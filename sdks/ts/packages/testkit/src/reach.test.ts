@@ -102,4 +102,41 @@ describe('the probe of a published port', () => {
       'answered with something that is not HTTP: SSH-2.0',
     );
   });
+
+  it('is not answered by a port that accepts a connection and never says a word', async () => {
+    const port = await listening(() => undefined);
+    expect(await httpAnswer('127.0.0.1', port)).toBe('no reply within the attempt');
+  });
+
+  it('is not answered by a port that starts a reply and closes it', async () => {
+    const port = await listening((socket) => {
+      socket.once('data', () => socket.end('HT'));
+    });
+    expect(await httpAnswer('127.0.0.1', port)).toBe(
+      'answered with something that is not HTTP: HT',
+    );
+  });
+
+  it('is not answered by a port that starts a reply and goes quiet', async () => {
+    const port = await listening((socket) => {
+      socket.once('data', () => socket.write('HT'));
+    });
+    expect(await httpAnswer('127.0.0.1', port)).toBe(
+      'answered with something that is not HTTP: HT',
+    );
+  });
+
+  it('is answered by a status line that arrives in two pieces', async () => {
+    const port = await listening((socket) => {
+      socket.once('data', () => {
+        socket.write('HT');
+        setImmediate(() => socket.end('TP/1.1 200 OK\r\n\r\n'));
+      });
+    });
+    expect(await httpAnswer('127.0.0.1', port)).toBeUndefined();
+  });
+
+  it('is not answered by a host that does not resolve, and says why', async () => {
+    expect(await httpAnswer('no-such-host.invalid', 1)).toMatch(/ENOTFOUND|EAI_AGAIN/u);
+  });
 });
