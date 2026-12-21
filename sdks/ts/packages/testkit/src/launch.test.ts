@@ -88,11 +88,10 @@ describe('the ports a node says it bound', () => {
 });
 
 describe('the container of a node started from an image', () => {
-  it('is detached, removed when it stops, publishes the data and control ports on loopback and runs the dev node bound beyond loopback', () => {
+  it('is detached, left for the kit to remove so that what the node said survives its exit, publishes the data and control ports on loopback and runs the dev node bound beyond loopback', () => {
     expect(containerRunArguments('ostrel:0.1.0', 'ostrel-testkit-abc')).toEqual([
       'run',
       '--detach',
-      '--rm',
       '--name',
       'ostrel-testkit-abc',
       '--publish',
