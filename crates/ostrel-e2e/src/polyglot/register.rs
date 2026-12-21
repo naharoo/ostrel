@@ -7,7 +7,6 @@ use crate::polyglot::language::Language;
 /// building the two fixtures; a row left behind when the fixtures exist fails the matrix.
 const GAPS: &[(Language, Cause)] = &[
     (Language::Java, Cause::FixturesUnwritten),
-    (Language::TypeScript, Cause::FixturesUnwritten),
 ];
 
 /// What stands between a language and the matrix. A cause is a value and not a sentence, so that the
