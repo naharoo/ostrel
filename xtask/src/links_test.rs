@@ -9,17 +9,17 @@ fn docs(files: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
         .collect()
 }
 
-fn nothing_else_exists(_: &Path) -> bool {
-    false
+fn no_entries() -> BTreeSet<PathBuf> {
+    BTreeSet::new()
 }
 
-/// A filesystem as macOS and the dev container's bind mount have it: a name matches whatever its case.
-fn case_insensitive<'a>(entries: &'a [&'a str]) -> impl Fn(&Path) -> bool + 'a {
-    move |path| {
-        entries
-            .iter()
-            .any(|entry| entry.eq_ignore_ascii_case(&path.display().to_string()))
-    }
+/// The entries of a repository that carries `files`: each file and every directory above it.
+fn carrying(files: &[&str]) -> BTreeSet<PathBuf> {
+    files
+        .iter()
+        .flat_map(|file| Path::new(file).ancestors().map(Path::to_path_buf))
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect()
 }
 
 fn targets(markdown: &str) -> Vec<String> {
@@ -30,7 +30,7 @@ fn targets(markdown: &str) -> Vec<String> {
 }
 
 fn problems(files: &[(&str, &str)]) -> Vec<(String, usize, String, Problem)> {
-    check(&docs(files), nothing_else_exists)
+    check(&docs(files), &no_entries())
         .violations
         .into_iter()
         .map(|v| (v.file.display().to_string(), v.line, v.target, v.problem))
@@ -41,7 +41,7 @@ fn problems(files: &[(&str, &str)]) -> Vec<(String, usize, String, Problem)> {
 fn a_link_to_a_file_that_exists_resolves() {
     let report = check(
         &docs(&[("a.md", "see [b](b.md)"), ("b.md", "# B")]),
-        nothing_else_exists,
+        &no_entries(),
     );
 
     assert!(report.is_ok(), "{:?}", report.violations);
@@ -101,69 +101,16 @@ fn a_link_with_a_leading_slash_resolves_from_the_repository_root() {
 }
 
 #[test]
-fn a_link_to_a_file_that_is_not_markdown_resolves_through_what_exists() {
-    let files = docs(&[("docs/a.md", "[c](../crates/x/src/lib.rs) [d](../crates/x/)")]);
-
-    let found = check(&files, |path| path == Path::new("crates/x/src/lib.rs"));
-
-    let broken: Vec<_> = found.violations.iter().map(|v| v.target.as_str()).collect();
-    assert_eq!(broken, ["../crates/x/"]);
-    assert!(check(&files, |path| path.starts_with("crates/x")).is_ok());
-}
-
-#[test]
-fn the_case_insensitive_filesystem_double_matches_a_name_whatever_its_case() {
-    let exists = case_insensitive(&["docs/ADR/a.md"]);
-
-    assert!(exists(Path::new("docs/adr/A.MD")));
-    assert!(!exists(Path::new("docs/adr/b.md")));
-}
-
-#[test]
-fn a_link_is_resolved_with_the_case_of_the_name_the_repository_carries_on_every_filesystem() {
-    let on_macos = case_insensitive(&["docs/adr/README.md", "crates/x/lib.rs"]);
+fn a_link_to_a_file_or_a_directory_that_is_not_markdown_resolves_through_what_the_repository_carries() {
     let files = docs(&[(
         "docs/a.md",
-        "[a](adr/readme.md) [b](adr/README.md) [c](../crates/X/lib.rs)",
+        "[c](../crates/x/src/lib.rs) [d](../crates/x/) [e](../crates/y/) [f](../crates/x/src/gone.rs)",
     )]);
 
-    let found = check(&files, on_macos);
+    let found = check(&files, &carrying(&["crates/x/src/lib.rs"]));
 
-    let broken: Vec<_> = found
-        .violations
-        .iter()
-        .map(|v| (v.target.as_str(), v.problem.clone()))
-        .collect();
-    assert_eq!(
-        broken,
-        [
-            ("adr/readme.md", Problem::MissingFile),
-            ("../crates/X/lib.rs", Problem::MissingFile),
-        ]
-    );
-}
-
-#[test]
-fn a_markdown_file_found_under_another_case_is_missing_and_its_anchor_is_never_read() {
-    let files = docs(&[
-        ("a.md", "[b](B.md#nope) [c](b.md#nope)"),
-        ("b.md", "# Top"),
-    ]);
-
-    let found = check(&files, case_insensitive(&["b.md", "a.md"]));
-
-    let broken: Vec<_> = found
-        .violations
-        .iter()
-        .map(|v| (v.target.as_str(), v.problem.clone()))
-        .collect();
-    assert_eq!(
-        broken,
-        [
-            ("B.md#nope", Problem::MissingFile),
-            ("b.md#nope", Problem::MissingAnchor),
-        ]
-    );
+    let broken: Vec<_> = found.violations.iter().map(|v| v.target.as_str()).collect();
+    assert_eq!(broken, ["../crates/y/", "../crates/x/src/gone.rs"]);
 }
 
 #[test]
@@ -209,7 +156,7 @@ fn an_anchor_on_a_file_that_does_not_exist_is_reported_as_a_missing_file_and_not
 fn an_anchor_on_a_file_that_is_not_markdown_is_not_read() {
     let files = docs(&[("a.md", "[l](src/lib.rs#L10)")]);
 
-    assert!(check(&files, |path| path == Path::new("src/lib.rs")).is_ok());
+    assert!(check(&files, &carrying(&["src/lib.rs"])).is_ok());
 }
 
 #[test]
@@ -240,7 +187,7 @@ fn external_links_are_out_of_scope() {
 
     assert_eq!(problems(&[("a.md", text)]), []);
     assert_eq!(
-        check(&docs(&[("a.md", text)]), nothing_else_exists).links,
+        check(&docs(&[("a.md", text)]), &no_entries()).links,
         0
     );
 }
@@ -316,7 +263,7 @@ const TEMPLATE_STATUS: &str = "- Status: Accepted | Superseded by [NNNN](NNNN-ti
 fn the_adr_template_placeholder_is_not_counted_in_either_occurrence() {
     let found = check(
         &docs(&[("docs/adr/template.md", TEMPLATE_STATUS)]),
-        nothing_else_exists,
+        &no_entries(),
     );
 
     assert_eq!((found.links, found.violations), (0, vec![]));
@@ -326,7 +273,7 @@ fn the_adr_template_placeholder_is_not_counted_in_either_occurrence() {
 fn a_placeholder_is_exempt_only_in_the_adr_template_and_only_in_its_exact_form() {
     let text = "[a](NNNN-title.md#x) [b](docs/NNNN-title.md) [c](NNNN-title.md.bak) [d](...) [e](nnnn-title.md)";
 
-    let found = check(&docs(&[("docs/adr/template.md", text)]), nothing_else_exists);
+    let found = check(&docs(&[("docs/adr/template.md", text)]), &no_entries());
 
     assert_eq!(found.links, 5);
     assert_eq!(found.violations.len(), 5);
@@ -357,7 +304,7 @@ fn an_adr_that_leaves_a_link_unfilled_is_reported() {
 fn a_link_inside_an_inline_code_span_is_not_a_link() {
     let text = "`[a](gone.md)` and ``[b](gone.md) with ` inside`` and [c](real.md)";
 
-    let found = check(&docs(&[("a.md", text), ("real.md", "")]), nothing_else_exists);
+    let found = check(&docs(&[("a.md", text), ("real.md", "")]), &no_entries());
 
     assert_eq!((found.links, found.violations), (1, vec![]));
 }
@@ -467,11 +414,11 @@ fn every_violation_of_every_file_is_reported_in_path_and_line_order() {
 fn a_clean_report_says_how_much_it_read_and_a_dirty_one_names_each_link_and_the_count() {
     let clean = check(
         &docs(&[("a.md", "[b](b.md)"), ("b.md", "")]),
-        nothing_else_exists,
+        &no_entries(),
     );
     let dirty = check(
         &docs(&[("a.md", "[g](gone.md)\n[h](b.md#nope)"), ("b.md", "# B")]),
-        nothing_else_exists,
+        &no_entries(),
     );
 
     assert_eq!(
@@ -488,7 +435,7 @@ fn a_clean_report_says_how_much_it_read_and_a_dirty_one_names_each_link_and_the_
 
 #[test]
 fn an_escaping_link_is_reported_as_leaving_the_repository() {
-    let dirty = check(&docs(&[("a.md", "[g](../gone.md)")]), nothing_else_exists);
+    let dirty = check(&docs(&[("a.md", "[g](../gone.md)")]), &no_entries());
 
     assert!(
         dirty
@@ -514,6 +461,7 @@ mod collecting {
     fn found(root: &Path) -> Vec<String> {
         collect(root)
             .unwrap()
+            .docs
             .keys()
             .map(|path| path.display().to_string())
             .collect()
@@ -536,7 +484,7 @@ mod collecting {
             [".opencode/skills/s/SKILL.md", "README.md", "docs/a.md"]
         );
         assert_eq!(
-            collect(&root).unwrap()[Path::new("docs/a.md")],
+            collect(&root).unwrap().docs[Path::new("docs/a.md")],
             "# docs/a.md"
         );
         drop(fs::remove_dir_all(&root));

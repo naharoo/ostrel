@@ -64,9 +64,9 @@ impl<T: Outcome + ?Sized> Outcome for Box<T> {
 
 /// Resolves every intra-repository link of the Markdown files under `root`.
 fn links_task(root: &Path) -> anyhow::Result<links::Report> {
-    let docs = links::collect(root)
+    let carried = links::collect(root)
         .with_context(|| format!("cannot read the Markdown files under {}", root.display()))?;
-    Ok(links::check(&docs, |path| root.join(path).exists()))
+    Ok(links::check(&carried.docs, &carried.entries))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

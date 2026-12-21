@@ -1,6 +1,6 @@
 //! The check that every intra-repository link of the Markdown files resolves.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -13,6 +13,9 @@ const PLACEHOLDER_TARGETS: [&str; 2] = ["…", "NNNN-title.md"];
 
 /// Directories under the root that the repository ignores.
 const IGNORED_AT_ROOT: [&str; 5] = ["target", "dist", "coverage", "capture", ".brief"];
+
+/// Files the repository ignores at any depth.
+const IGNORED_FILES: [&str; 2] = ["lcov.info", ".DS_Store"];
 
 /// Directories the repository ignores at any depth.
 const IGNORED_ANYWHERE: [&str; 6] = [
@@ -382,8 +385,10 @@ fn resolve(file: &Path, path: &str) -> Option<PathBuf> {
     Some(resolved)
 }
 
-/// Resolves every link of `docs`, keyed by repository-relative path; `exists` answers for what is not Markdown.
-pub(crate) fn check(docs: &BTreeMap<PathBuf, String>, exists: impl Fn(&Path) -> bool) -> Report {
+/// Resolves every link of `docs`, keyed by repository-relative path, against `entries`: the files and directories the
+/// repository carries. Names are compared exactly, so the verdict is the same on a case-insensitive filesystem, and
+/// nothing a build left behind can be a target.
+pub(crate) fn check(docs: &BTreeMap<PathBuf, String>, entries: &BTreeSet<PathBuf>) -> Report {
     let mut report = Report {
         files: docs.len(),
         ..Report::default()
@@ -417,7 +422,7 @@ pub(crate) fn check(docs: &BTreeMap<PathBuf, String>, exists: impl Fn(&Path) -> 
                 continue;
             };
             let target_text = docs.get(&resolved);
-            if target_text.is_none() && !exists(&resolved) {
+            if target_text.is_none() && !entries.contains(&resolved) {
                 report
                     .violations
                     .push(violation(resolved, Problem::MissingFile));
@@ -433,16 +438,24 @@ pub(crate) fn check(docs: &BTreeMap<PathBuf, String>, exists: impl Fn(&Path) -> 
     report
 }
 
-/// Every Markdown file under `root` that the repository tracks, keyed by its path relative to `root`. Git is not
-/// asked, because the dev container cannot reach the worktree's git directory; the directories the repository
-/// ignores are skipped by name instead.
-pub(crate) fn collect(root: &Path) -> io::Result<BTreeMap<PathBuf, String>> {
-    let mut found = BTreeMap::new();
+/// What the repository carries under a root: the text of its Markdown files and every file and directory, keyed by
+/// path relative to the root.
+#[derive(Debug, Default)]
+pub(crate) struct Carried {
+    pub(crate) docs: BTreeMap<PathBuf, String>,
+    pub(crate) entries: BTreeSet<PathBuf>,
+}
+
+/// Walks `root` for what the repository carries. Git is not asked, because the dev container cannot reach the
+/// worktree's git directory; the directories and files the repository ignores are skipped by name instead, so what a
+/// build or a tool left behind is not carried. Symlinks are carried as entries and never followed.
+pub(crate) fn collect(root: &Path) -> io::Result<Carried> {
+    let mut found = Carried::default();
     walk(root, Path::new(""), &mut found)?;
     Ok(found)
 }
 
-fn walk(root: &Path, relative: &Path, found: &mut BTreeMap<PathBuf, String>) -> io::Result<()> {
+fn walk(root: &Path, relative: &Path, found: &mut Carried) -> io::Result<()> {
     for entry in fs::read_dir(root.join(relative))? {
         let entry = entry?;
         let name = entry.file_name();
@@ -453,10 +466,16 @@ fn walk(root: &Path, relative: &Path, found: &mut BTreeMap<PathBuf, String>) -> 
             let ignored = IGNORED_ANYWHERE.contains(&name.as_ref())
                 || (relative.as_os_str().is_empty() && IGNORED_AT_ROOT.contains(&name.as_ref()));
             if !ignored {
+                found.entries.insert(path.clone());
                 walk(root, &path, found)?;
             }
-        } else if kind.is_file() && name.ends_with(".md") {
-            found.insert(path.clone(), fs::read_to_string(root.join(&path))?);
+        } else if !IGNORED_FILES.contains(&name.as_ref()) {
+            found.entries.insert(path.clone());
+            if kind.is_file() && name.ends_with(".md") {
+                found
+                    .docs
+                    .insert(path.clone(), fs::read_to_string(root.join(&path))?);
+            }
         }
     }
     Ok(())
