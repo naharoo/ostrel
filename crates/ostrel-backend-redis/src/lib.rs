@@ -39,6 +39,10 @@ mod resolution;
 mod sampler;
 mod scripts;
 mod settings;
+#[cfg(test)]
+mod published_port;
+#[cfg(test)]
+mod published_port_test;
 mod stored_result;
 mod streams;
 mod sweeping;
