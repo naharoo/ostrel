@@ -6,9 +6,14 @@ use crate::frames::{FrameError, Messages};
 
 const SERVER_FRAME: &str = "ostrel.gateway.v1.InvokeServerFrame";
 
+fn decoded(bytes: &[u8]) -> InvokeServerFrame {
+    InvokeServerFrame::decode(bytes).expect("the bytes the runner writes are a frame")
+}
+
 fn encoded(frame: &Value) -> Result<InvokeServerFrame, FrameError> {
-    let bytes = Messages::gateway().to_bytes(SERVER_FRAME, frame)?;
-    Ok(InvokeServerFrame::decode(bytes.as_slice()).unwrap())
+    Messages::gateway()
+        .to_bytes(SERVER_FRAME, frame)
+        .map(|bytes| decoded(&bytes))
 }
 
 fn refusal(frame: &Value) -> String {
