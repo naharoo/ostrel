@@ -1,6 +1,6 @@
 # 1074. An outcome code or a call state the SDK cannot name is a protocol violation of the frame that carries it, wherever the frame is read
 
-- Status: Accepted. Amended by [1079](1079-a-status-whose-outcome-or-branch-the-sdk-cannot-read-is-a-snapshot-of-a-call-that-ended-internal-with-the-execution-unknown-and-a-status-whose-state-it-cannot-read-is-refused.md)
+- Status: Accepted. Amended by [1079](1079-a-status-whose-outcome-or-branch-the-sdk-cannot-read-is-a-snapshot-of-a-call-that-ended-internal-with-the-execution-unknown-and-a-status-whose-state-it-cannot-read-is-refused.md); Amended by [1106](1106-an-unreadable-branch-ends-that-branch-internal-and-nothing-else-and-the-branches-of-a-status-which-no-sdk-reads-are-not-a-decoded-position.md)
 - Date: 2026-12-21
 
 ## Context

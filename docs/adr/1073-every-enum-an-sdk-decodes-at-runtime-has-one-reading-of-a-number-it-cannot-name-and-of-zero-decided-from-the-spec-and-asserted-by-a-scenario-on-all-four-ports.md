@@ -1,6 +1,6 @@
 # 1073. Every enum an SDK decodes at runtime has one reading of a number it cannot name and of zero, decided from the spec and asserted by a scenario on all four ports
 
-- Status: Accepted
+- Status: Accepted. Amended by [1106](1106-an-unreadable-branch-ends-that-branch-internal-and-nothing-else-and-the-branches-of-a-status-which-no-sdk-reads-are-not-a-decoded-position.md)
 - Date: 2026-12-21
 
 ## Context
