@@ -3,6 +3,7 @@
 mod check;
 mod crate_name;
 mod glob;
+mod links;
 mod rules;
 mod workspace;
 

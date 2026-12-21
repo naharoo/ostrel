@@ -1,0 +1,466 @@
+use std::fs;
+
+use super::*;
+
+fn docs(files: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
+    files
+        .iter()
+        .map(|(path, text)| (PathBuf::from(path), (*text).to_owned()))
+        .collect()
+}
+
+fn nothing_else_exists(_: &Path) -> bool {
+    false
+}
+
+fn targets(markdown: &str) -> Vec<String> {
+    links(markdown)
+        .into_iter()
+        .map(|link| link.target)
+        .collect()
+}
+
+fn problems(files: &[(&str, &str)]) -> Vec<(String, usize, String, Problem)> {
+    check(&docs(files), nothing_else_exists)
+        .violations
+        .into_iter()
+        .map(|v| (v.file.display().to_string(), v.line, v.target, v.problem))
+        .collect()
+}
+
+#[test]
+fn a_link_to_a_file_that_exists_resolves() {
+    let report = check(
+        &docs(&[("a.md", "see [b](b.md)"), ("b.md", "# B")]),
+        nothing_else_exists,
+    );
+
+    assert!(report.is_ok(), "{:?}", report.violations);
+    assert_eq!((report.files, report.links), (2, 1));
+}
+
+#[test]
+fn a_link_to_a_file_that_does_not_exist_is_reported_with_its_file_line_and_target() {
+    let found = problems(&[("a.md", "one\n\nsee [b](gone.md)")]);
+
+    assert_eq!(
+        found,
+        [(
+            "a.md".to_owned(),
+            3,
+            "gone.md".to_owned(),
+            Problem::MissingFile
+        )]
+    );
+}
+
+#[test]
+fn a_link_resolves_against_the_directory_of_the_file_that_writes_it() {
+    let files = [
+        ("docs/a.md", "[b](sub/b.md)"),
+        ("docs/sub/b.md", "[a](../a.md)"),
+    ];
+
+    assert_eq!(problems(&files), []);
+}
+
+#[test]
+fn a_link_through_dot_dot_is_reported_when_the_target_is_not_where_dot_dot_leads() {
+    let found = problems(&[("docs/sub/b.md", "[a](../sub/a.md)"), ("docs/a.md", "")]);
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].2, "../sub/a.md");
+    assert_eq!(found[0].3, Problem::MissingFile);
+}
+
+#[test]
+fn a_link_that_climbs_out_of_the_repository_is_reported_as_escaping_it() {
+    let found = problems(&[("a.md", "[x](../outside.md)")]);
+
+    assert_eq!(found[0].3, Problem::EscapesRepository);
+}
+
+#[test]
+fn a_link_with_a_leading_slash_resolves_from_the_repository_root() {
+    let files = [("docs/deep/a.md", "[r](/README.md)"), ("README.md", "")];
+
+    assert_eq!(problems(&files), []);
+    assert_eq!(
+        problems(&[("docs/deep/a.md", "[r](/gone.md)")])[0].3,
+        Problem::MissingFile
+    );
+}
+
+#[test]
+fn a_link_to_a_file_that_is_not_markdown_resolves_through_what_exists() {
+    let files = docs(&[("docs/a.md", "[c](../crates/x/src/lib.rs) [d](../crates/x/)")]);
+
+    let found = check(&files, |path| path == Path::new("crates/x/src/lib.rs"));
+
+    let broken: Vec<_> = found.violations.iter().map(|v| v.target.as_str()).collect();
+    assert_eq!(broken, ["../crates/x/"]);
+    assert!(check(&files, |path| path.starts_with("crates/x")).is_ok());
+}
+
+#[test]
+fn an_anchor_only_link_resolves_against_the_headings_of_its_own_file() {
+    assert_eq!(problems(&[("a.md", "# Top\n\n[up](#top)")]), []);
+    let found = problems(&[("a.md", "# Top\n\n[up](#bottom)")]);
+    assert_eq!(
+        found,
+        [(
+            "a.md".to_owned(),
+            3,
+            "#bottom".to_owned(),
+            Problem::MissingAnchor
+        )]
+    );
+}
+
+#[test]
+fn an_anchor_resolves_against_the_headings_of_the_file_it_names() {
+    let present = [
+        ("a.md", "[b](b.md#second-part)"),
+        ("b.md", "# B\n\n## Second part"),
+    ];
+    let absent = [
+        ("a.md", "[b](b.md#third-part)"),
+        ("b.md", "# B\n\n## Second part"),
+    ];
+
+    assert_eq!(problems(&present), []);
+    assert_eq!(problems(&absent)[0].3, Problem::MissingAnchor);
+}
+
+#[test]
+fn an_anchor_on_a_file_that_does_not_exist_is_reported_as_a_missing_file_and_not_a_missing_anchor()
+{
+    assert_eq!(
+        problems(&[("a.md", "[b](b.md#x)")])[0].3,
+        Problem::MissingFile
+    );
+}
+
+#[test]
+fn an_anchor_on_a_file_that_is_not_markdown_is_not_read() {
+    let files = docs(&[("a.md", "[l](src/lib.rs#L10)")]);
+
+    assert!(check(&files, |path| path == Path::new("src/lib.rs")).is_ok());
+}
+
+#[test]
+fn an_anchor_is_compared_without_regard_to_case_and_percent_escapes() {
+    let files = [
+        ("a.md", "[b](b.md#Second-Part) [c](b.md#second%2Dpart)"),
+        ("b.md", "## Second part"),
+    ];
+
+    assert_eq!(problems(&files), []);
+}
+
+#[test]
+fn a_percent_escaped_path_resolves_to_the_file_it_spells() {
+    let files = [("a.md", "[b](my%20file.md)"), ("my file.md", "")];
+
+    assert_eq!(problems(&files), []);
+}
+
+#[test]
+fn a_query_on_a_path_is_not_part_of_the_path() {
+    assert_eq!(problems(&[("a.md", "[b](b.md?plain=1)"), ("b.md", "")]), []);
+}
+
+#[test]
+fn external_links_are_out_of_scope() {
+    let text = "[a](https://example.org/x.md) [b](http://example.org) [c](mailto:x@example.org) [d](ftp://h/f)";
+
+    assert_eq!(problems(&[("a.md", text)]), []);
+    assert_eq!(
+        check(&docs(&[("a.md", text)]), nothing_else_exists).links,
+        0
+    );
+}
+
+#[test]
+fn an_autolink_and_a_bare_code_span_are_not_links() {
+    let text = "<https://example.org/gone.md> and `gone.md` and `docs/gone.md`";
+
+    assert_eq!(targets(text), Vec::<String>::new());
+}
+
+#[test]
+fn an_image_is_a_link_to_the_file_it_embeds() {
+    assert_eq!(links("![alt](img/gone.png)")[0].target, "img/gone.png");
+}
+
+#[test]
+fn a_link_in_angle_brackets_and_with_a_title_is_read_by_its_target() {
+    let text = "[a](<my file.md>) [b](b.md \"The title\")";
+
+    assert_eq!(targets(text), ["my file.md", "b.md"]);
+}
+
+#[test]
+fn parentheses_inside_a_target_are_balanced() {
+    assert_eq!(targets("[a](dir/a_(1).md) after"), ["dir/a_(1).md"]);
+}
+
+#[test]
+fn several_links_on_a_line_are_all_read_in_order() {
+    assert_eq!(
+        targets("[a](a.md), [b](b.md#x) and [c](#y)"),
+        ["a.md", "b.md#x", "#y"]
+    );
+}
+
+#[test]
+fn a_bracket_pair_that_is_not_followed_by_a_target_is_not_a_link() {
+    assert_eq!(
+        targets("[a] (b.md) and [c]() and [d](unclosed"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_link_inside_a_fenced_code_block_is_not_counted() {
+    let text = "```md\n[a](gone.md)\n```\n\n~~~\n[b](gone.md)\n~~~\n\n[c](real.md)";
+
+    assert_eq!(
+        links(text),
+        [Link {
+            line: 9,
+            target: "real.md".to_owned()
+        }]
+    );
+}
+
+#[test]
+fn a_fence_closes_only_with_its_own_character_and_at_least_its_length() {
+    let text = "````\n```\n[a](gone.md)\n~~~~\n[b](gone.md)\n````\n[c](real.md)";
+
+    assert_eq!(targets(text), ["real.md"]);
+}
+
+#[test]
+fn the_text_after_an_unclosed_fence_is_code() {
+    assert_eq!(targets("```\n[a](gone.md)"), Vec::<String>::new());
+}
+
+#[test]
+fn the_adr_index_legend_placeholder_is_not_counted_in_any_of_its_four_occurrences() {
+    let legend = "- `- Status: Superseded by [NNNN](…)` and `Amended by [NNNN](…)`, `Amends [NNNN](…)` or `Supersedes [NNNN](…)`";
+
+    assert_eq!(targets(legend), Vec::<String>::new());
+    assert_eq!(problems(&[("docs/adr/README.md", legend)]), []);
+}
+
+#[test]
+fn the_adr_template_placeholder_is_not_counted_in_either_occurrence() {
+    let template = "- Status: Accepted | Superseded by [NNNN](NNNN-title.md) | Amended by [NNNN](NNNN-title.md)";
+
+    assert_eq!(targets(template), Vec::<String>::new());
+    assert_eq!(problems(&[("docs/adr/template.md", template)]), []);
+}
+
+#[test]
+fn a_placeholder_is_recognised_by_its_exact_form_and_nothing_near_it() {
+    let text = "[a](NNNN-title.md#x) [b](docs/NNNN-title.md) [c](NNNN-title.md.bak) [d](...) [e](nnnn-title.md)";
+
+    assert_eq!(targets(text).len(), 5);
+}
+
+#[test]
+fn a_placeholder_is_not_exempt_in_another_file_of_the_repository_because_of_where_it_is() {
+    let files = [("docs/other.md", "[a](NNNN-title.md) [b](x.md)")];
+
+    assert_eq!(problems(&files).len(), 1);
+}
+
+#[test]
+fn a_heading_slug_is_lowercase_with_spaces_as_hyphens() {
+    assert_eq!(slug("Second Part"), "second-part");
+}
+
+#[test]
+fn a_heading_slug_drops_punctuation_and_keeps_hyphens_underscores_and_digits() {
+    assert_eq!(
+        slug("M10i: A broken link, e.g. `x_y`-z (v2.0)?"),
+        "m10i-a-broken-link-eg-x_y-z-v20"
+    );
+}
+
+#[test]
+fn a_heading_slug_keeps_every_space_so_a_dropped_character_leaves_a_double_hyphen() {
+    assert_eq!(slug("Rules & Duties"), "rules--duties");
+}
+
+#[test]
+fn a_heading_slug_reads_a_link_as_its_text_and_ignores_emphasis() {
+    assert_eq!(
+        slug("The [spec](a.md) is **normative**"),
+        "the-spec-is-normative"
+    );
+}
+
+#[test]
+fn a_heading_slug_keeps_letters_of_any_script() {
+    assert_eq!(slug("Über Größe"), "über-größe");
+}
+
+#[test]
+fn headings_are_the_atx_lines_outside_fences_with_a_closing_run_of_hashes_dropped() {
+    let text = "# One\n\n## Two ##\n\n```\n# not a heading\n```\n\n####### seven\n\n#nospace\n\n   ### Indented";
+
+    assert_eq!(headings(text), ["one", "two", "indented"]);
+}
+
+#[test]
+fn a_repeated_heading_takes_a_numeric_suffix_from_its_second_occurrence() {
+    assert_eq!(
+        headings("## Notes\n\n## Notes\n\n## Notes\n\n## Other"),
+        ["notes", "notes-1", "notes-2", "other"]
+    );
+}
+
+#[test]
+fn a_link_to_the_second_of_two_equal_headings_resolves() {
+    let files = [
+        ("a.md", "[b](b.md#notes-1)"),
+        ("b.md", "## Notes\n\n## Notes"),
+    ];
+
+    assert_eq!(problems(&files), []);
+    assert_eq!(
+        problems(&[
+            ("a.md", "[b](b.md#notes-2)"),
+            ("b.md", "## Notes\n\n## Notes")
+        ])
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn a_heading_inside_a_fence_is_not_an_anchor() {
+    let files = [("a.md", "[b](b.md#inside)"), ("b.md", "```\n# Inside\n```")];
+
+    assert_eq!(problems(&files)[0].3, Problem::MissingAnchor);
+}
+
+#[test]
+fn every_violation_of_every_file_is_reported_in_path_and_line_order() {
+    let found = problems(&[("b.md", "[x](x.md)"), ("a.md", "[y](y.md)\n[z](z.md)")]);
+
+    let order: Vec<_> = found.iter().map(|f| (f.0.as_str(), f.1)).collect();
+    assert_eq!(order, [("a.md", 1), ("a.md", 2), ("b.md", 1)]);
+}
+
+#[test]
+fn a_clean_report_says_how_much_it_read_and_a_dirty_one_names_each_link_and_the_count() {
+    let clean = check(
+        &docs(&[("a.md", "[b](b.md)"), ("b.md", "")]),
+        nothing_else_exists,
+    );
+    let dirty = check(
+        &docs(&[("a.md", "[g](gone.md)\n[h](b.md#nope)"), ("b.md", "# B")]),
+        nothing_else_exists,
+    );
+
+    assert_eq!(
+        clean.to_string(),
+        "2 Markdown files, 1 intra-repository link: every one resolves"
+    );
+    assert_eq!(
+        dirty.to_string(),
+        "a.md:1: gone.md: no such file\n\
+         a.md:2: b.md#nope: no heading of b.md has the anchor #nope\n\
+         2 of 2 intra-repository links do not resolve"
+    );
+}
+
+#[test]
+fn an_escaping_link_is_reported_as_leaving_the_repository() {
+    let dirty = check(&docs(&[("a.md", "[g](../gone.md)")]), nothing_else_exists);
+
+    assert!(
+        dirty
+            .to_string()
+            .starts_with("a.md:1: ../gone.md: leaves the repository\n")
+    );
+}
+
+mod collecting {
+    use super::*;
+
+    fn tree(name: &str, files: &[&str]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("xtask-links-{}-{name}", std::process::id()));
+        drop(fs::remove_dir_all(&root));
+        for file in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("# {file}")).unwrap();
+        }
+        root
+    }
+
+    fn found(root: &Path) -> Vec<String> {
+        collect(root)
+            .unwrap()
+            .keys()
+            .map(|path| path.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn every_markdown_file_at_any_depth_is_collected_with_its_text_and_a_relative_path() {
+        let root = tree(
+            "depth",
+            &[
+                "README.md",
+                "docs/a.md",
+                ".opencode/skills/s/SKILL.md",
+                "docs/a.txt",
+            ],
+        );
+
+        assert_eq!(
+            found(&root),
+            [".opencode/skills/s/SKILL.md", "README.md", "docs/a.md"]
+        );
+        assert_eq!(
+            collect(&root).unwrap()[Path::new("docs/a.md")],
+            "# docs/a.md"
+        );
+        drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn what_git_does_not_track_is_not_collected() {
+        let root = tree(
+            "untracked",
+            &[
+                "docs/a.md",
+                ".git/x.md",
+                "target/x.md",
+                "sdks/ts/node_modules/p/README.md",
+                "sdks/java/build/x.md",
+                "sdks/java/.gradle/x.md",
+                "sdks/python/.venv/x.md",
+                ".brief/BRIEF.md",
+                "dist/x.md",
+                "coverage/x.md",
+                "capture/x.md",
+            ],
+        );
+
+        assert_eq!(found(&root), ["docs/a.md"]);
+        drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn a_root_that_cannot_be_read_is_an_error_and_not_an_empty_repository() {
+        let root = std::env::temp_dir().join(format!("xtask-links-{}-absent", std::process::id()));
+
+        assert!(collect(&root).is_err());
+    }
+}
