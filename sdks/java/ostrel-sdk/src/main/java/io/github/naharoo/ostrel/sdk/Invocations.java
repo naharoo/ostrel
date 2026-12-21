@@ -1,6 +1,7 @@
 package io.github.naharoo.ostrel.sdk;
 
 import com.google.protobuf.Timestamp;
+import io.github.naharoo.ostrel.sdk.wire.ExchangePattern;
 import io.github.naharoo.ostrel.sdk.wire.Invocation;
 import io.github.naharoo.ostrel.sdk.wire.StreamLimits;
 import java.time.DateTimeException;
@@ -86,6 +87,14 @@ final class Invocations {
           named,
           UnreadableInvocation.Fault.NO_CLIENT,
           "the invocation names no client");
+    }
+    if (invocation.getExchangePattern() == ExchangePattern.EXCHANGE_PATTERN_UNSPECIFIED
+        || invocation.getExchangePattern() == ExchangePattern.UNRECOGNIZED) {
+      return unreadable(
+          Optional.of(attempt),
+          named,
+          UnreadableInvocation.Fault.EXCHANGE_PATTERN_UNREADABLE,
+          "the invocation names no exchange pattern this sdk knows");
     }
     Optional<StreamKind> kind = StreamKind.of(invocation.getExchangePattern());
     if (kind.orElse(null) == StreamKind.REQUEST_STREAM && !invocation.hasPayload()) {

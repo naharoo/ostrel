@@ -5,5 +5,7 @@ tasks.register("ready") {
 }
 
 subprojects {
-    pluginManager.apply("ostrel.publishing-conventions")
+    if (name != "fixtures") {
+        pluginManager.apply("ostrel.publishing-conventions")
+    }
 }

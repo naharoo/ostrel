@@ -40,6 +40,14 @@ Every port implements these; the SDK under test is built with the seam described
 The commands that start a call, serve, cancel and so on are listed beside the scenarios that use them, in
 `vocabulary.md`.
 
+## Frames a scenario writes that the proto's names cannot
+
+The runner, not the driver, resolves `{$raw_enum: N}` and `{$unset: true}` in a frame the scripted node sends, so the
+driver sees only the bytes: an enum field carrying a number its SDK's enum does not name, or a field that is not
+present. A driver adds nothing for them. `$unset` changes no byte compared with leaving the key out; `$raw_enum`
+writes the number as one varint, ten bytes when it is negative. The forms, where each may stand and what is refused
+at load are in `README.md`, "Frames and patterns".
+
 ### Implementing the clock
 
 - `advance` takes the timers whose moment it reached out of the asleep set, remembers them as woken, wakes them, and

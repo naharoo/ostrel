@@ -5,6 +5,7 @@ import {
   CONTAINER_DATA_PORT,
   binaryConfig,
   boundPorts,
+  saysReady,
   containerRunArguments,
   portOfDockerAnswer,
 } from './launch.js';
@@ -87,11 +88,10 @@ describe('the ports a node says it bound', () => {
 });
 
 describe('the container of a node started from an image', () => {
-  it('is detached, removed when it stops, publishes the data and control ports on loopback and runs the dev node bound beyond loopback', () => {
+  it('is detached, left for the kit to remove so that what the node said survives its exit, publishes the data and control ports on loopback and runs the dev node bound beyond loopback', () => {
     expect(containerRunArguments('ostrel:0.1.0', 'ostrel-testkit-abc')).toEqual([
       'run',
       '--detach',
-      '--rm',
       '--name',
       'ostrel-testkit-abc',
       '--publish',
@@ -119,5 +119,20 @@ describe('the container of a node started from an image', () => {
     expect(() => portOfDockerAnswer('nonsense\n')).toThrow(
       new Error('docker published no port: `nonsense`'),
     );
+  });
+});
+
+describe('the line a node says when it is ready', () => {
+  it('is the message this node is ready, among whatever else it said', () => {
+    expect(
+      saysReady(['not json', '{"msg":"this node bound a port"}', '{"msg":"this node is ready"}']),
+    ).toBe(true);
+  });
+
+  it('is not any other message, nor text that merely contains it', () => {
+    expect(saysReady([])).toBe(false);
+    expect(
+      saysReady(['this node is ready', '[1]', 'null', '{"msg":"this node is not ready"}']),
+    ).toBe(false);
   });
 });

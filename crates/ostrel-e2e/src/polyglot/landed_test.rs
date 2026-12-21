@@ -202,3 +202,29 @@ fn a_name_the_tree_anchors_hides_only_what_lies_directly_in_it() {
 fn a_tree_with_no_ignore_list_hides_nothing() {
     assert!(!Ignored::of("").hides(Path::new("caller")));
 }
+
+const SPLIT_RECIPE: &str = "\
+polyglot-fixtures: polyglot-fixtures-python polyglot-fixtures-java
+
+polyglot-fixtures-python:
+    sdks/python/scripts/build-fixtures.sh
+
+polyglot-fixtures-java:
+    sdks/java/scripts/build-fixtures.sh
+
+polyglot-fixtures-ts:
+    sdks/ts/scripts/build-fixtures.sh
+";
+
+/// A recipe may be made of one recipe per language, which the fixtures recipe depends on.
+#[test]
+fn the_recipe_builds_the_fixtures_of_every_language_it_depends_on_a_recipe_for() {
+    assert!(recipe_builds(SPLIT_RECIPE, Language::Python));
+    assert!(recipe_builds(SPLIT_RECIPE, Language::Java));
+}
+
+/// A per-language recipe that the fixtures recipe does not depend on builds nothing for it.
+#[test]
+fn a_recipe_of_a_language_the_fixtures_recipe_does_not_depend_on_is_not_built_by_it() {
+    assert!(!recipe_builds(SPLIT_RECIPE, Language::TypeScript));
+}

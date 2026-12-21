@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ClientId, StreamSendError } from '@naharoo/ostrel-sdk';
+import { ClientId, ServeError, StreamSendError } from '@naharoo/ostrel-sdk';
 import {
   RawArgumentError,
   ReconnectBackoff,
@@ -45,6 +45,18 @@ const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text);
 
 const argument = (message: string): CommandError => new CommandError('argument', message);
+
+function serveFailure(error: unknown): CommandError {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof ServeError && error.reason !== undefined) {
+    return new CommandError('serve', message, {
+      kind: 'serve',
+      message,
+      reject_reason: error.reason.replace(/^REJECT_REASON_/, ''),
+    });
+  }
+  return new CommandError('serve', message);
+}
 
 function required(args: Arguments, name: string): unknown {
   const value = args[name];
@@ -710,7 +722,7 @@ export class Driver {
       if (error instanceof CommandError) {
         throw error;
       }
-      throw new CommandError('serve', error instanceof Error ? error.message : String(error));
+      throw serveFailure(error);
     }
     return { ready: true };
   }
@@ -728,7 +740,7 @@ export class Driver {
   async #ended(ended: Promise<{ readonly error: Error | undefined }>): Promise<Json> {
     const { error } = await ended;
     if (error !== undefined) {
-      throw new CommandError('serve', error.message);
+      throw serveFailure(error);
     }
     return { ended: true };
   }

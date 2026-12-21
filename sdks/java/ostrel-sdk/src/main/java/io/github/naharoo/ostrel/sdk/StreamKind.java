@@ -9,7 +9,10 @@ enum StreamKind {
   STREAM_REQUEST,
   CHANNEL;
 
-  /** The kind of a pattern the node named, empty for a unary exchange. */
+  /**
+   * The kind of a pattern the node named, empty for a unary exchange and for a pattern that names
+   * none.
+   */
   static Optional<StreamKind> of(ExchangePattern pattern) {
     return switch (pattern) {
       case REQUEST_STREAM -> Optional.of(REQUEST_STREAM);

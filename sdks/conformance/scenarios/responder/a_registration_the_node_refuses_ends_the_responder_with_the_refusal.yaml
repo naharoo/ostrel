@@ -17,4 +17,4 @@ steps:
   - expect: {from: ss, frame: {register: {reg_ref: $ref}}}
   - send: {to: ss, frame: {register_failed: {reg_ref: $ref, reason: INCOMPATIBLE_CONTRACT, violations: [the contract differs]}}}
   - expect: {from: ss, end: reset}
-  - command: {cmd: ready, with: {serve: sv}, error: {kind: serve}}
+  - command: {cmd: ready, with: {serve: sv}, error: {kind: serve, reject_reason: INCOMPATIBLE_CONTRACT}}

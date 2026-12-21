@@ -80,6 +80,13 @@ def _why(cancelled: Cancelled) -> Shape:
     return why
 
 
+def _serve_refusal(error: ServeError) -> DriverError:
+    refused = refusal("serve", error)
+    if error.reason is not None:
+        refused.payload["reject_reason"] = error.reason.name
+    return refused
+
+
 @dataclass
 class Observed:
     """What the handlers saw and the gates they wait at, which the scenarios read and release."""
@@ -357,7 +364,7 @@ class Responders:
         try:
             await ready.wait()
         except ServeError as error:
-            raise refusal("serve", error) from error
+            raise _serve_refusal(error) from error
         return {"ready": True}
 
     async def _ended(self, serving: Serving, *, shutdown: bool) -> Shape:
@@ -369,7 +376,7 @@ class Responders:
         try:
             await serving.ended
         except ServeError as error:
-            raise refusal("serve", error) from error
+            raise _serve_refusal(error) from error
         except Exception as error:
             raise refusal("serve", repr(error)) from error
         return {"ended": True}

@@ -1,6 +1,6 @@
 # 1018. The TypeScript test kit starts the node itself, from `OSTREL_BIN` or by the docker command line, and is ready when the control port answers
 
-- Status: Accepted. Amended by [1054](1054-a-test-kit-takes-a-node-as-ready-at-the-line-the-node-prints-and-not-at-an-answer-from-its-control-port.md): a kit takes a node as ready at the line it prints, so the probe of the control port stands only until the deferred row replaces it
+- Status: Accepted. Amended by [1093](1093-the-typescript-test-kit-reads-the-ready-line-from-the-childs-output-or-the-containers-log-and-no-longer-probes-the-control-port.md): the kit is ready at the line the node prints and its probe is gone. Amended by [1054](1054-a-test-kit-takes-a-node-as-ready-at-the-line-the-node-prints-and-not-at-an-answer-from-its-control-port.md): a kit takes a node as ready at the line it prints, so the probe of the control port stands only until the deferred row replaces it
 - Date: 2026-12-19
 
 ## Context

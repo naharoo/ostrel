@@ -1,6 +1,6 @@
 # 1054. A test kit takes a node as ready at the line the node prints, and not at an answer from its control port
 
-- Status: Accepted. Amends [1018](1018-the-typescript-test-kit-starts-the-node-itself-from-ostrel-bin-or-by-the-docker-command-line-and-is-ready-when-the-control-port-answers.md): readiness is the node's printed line, not a 200 from the control port
+- Status: Accepted. Amends [1018](1018-the-typescript-test-kit-starts-the-node-itself-from-ostrel-bin-or-by-the-docker-command-line-and-is-ready-when-the-control-port-answers.md): readiness is the node's printed line, not a 200 from the control port. Amended by [1092](1092-a-container-kit-takes-a-container-as-ready-at-the-ready-line-and-then-when-each-of-its-published-ports-answers-a-request.md): a kit that runs a container also waits, after the line, for the published ports to answer a request
 - Date: 2026-12-20
 
 ## Context

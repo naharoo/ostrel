@@ -14,6 +14,6 @@ steps:
   - accept: {rpc: Invoke, as: s1}
   - expect: {from: s1, frame: {header: {op: acme.orders.v1.Orders/Create}}}
   - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
-  - send: {to: s1, frame: {final: {outcome: {code: 99, executed: 'YES'}, payload: {$utf8: done}}}}
+  - send: {to: s1, frame: {final: {outcome: {code: {$raw_enum: 99}, executed: 'YES'}, payload: {$utf8: done}}}}
   - finish: {stream: s1}
   - completes: {command: c1, result: {completion: {failed: {code: INTERNAL, executed: UNKNOWN}}}}

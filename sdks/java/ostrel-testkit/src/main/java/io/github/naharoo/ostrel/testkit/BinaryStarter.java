@@ -5,7 +5,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -20,15 +19,18 @@ final class BinaryStarter implements NodeStarter {
   private final ProcessSpawner spawner;
   private final Duration readyWithin;
   private final Duration stopWithin;
+  private final PollClock clock;
 
   BinaryStarter() {
-    this(ProcessSpawner.real(), DEFAULT_READY_WITHIN, DEFAULT_STOP_WITHIN);
+    this(ProcessSpawner.real(), DEFAULT_READY_WITHIN, DEFAULT_STOP_WITHIN, PollClock.real());
   }
 
-  BinaryStarter(ProcessSpawner spawner, Duration readyWithin, Duration stopWithin) {
+  BinaryStarter(
+      ProcessSpawner spawner, Duration readyWithin, Duration stopWithin, PollClock clock) {
     this.spawner = spawner;
     this.readyWithin = readyWithin;
     this.stopWithin = stopWithin;
+    this.clock = clock;
   }
 
   @Override
@@ -67,15 +69,15 @@ final class BinaryStarter implements NodeStarter {
   }
 
   private Endpoints untilReady(DevProcess process) {
-    Instant deadline = Instant.now().plus(readyWithin);
+    long deadline = clock.nanoTime() + readyWithin.toNanos();
     List<String> output = new ArrayList<>();
     Optional<DevNodeProtocol.BoundPorts> ports = Optional.empty();
     while (true) {
-      Duration remaining = Duration.between(Instant.now(), deadline);
-      if (remaining.isNegative() || remaining.isZero()) {
+      long remaining = deadline - clock.nanoTime();
+      if (remaining <= 0) {
         throw notReadyInTime(output);
       }
-      DevProcess.LineOutcome outcome = nextLine(process, remaining);
+      DevProcess.LineOutcome outcome = nextLine(process, Duration.ofNanos(remaining));
       switch (outcome) {
         case DevProcess.LineOutcome.Line line -> {
           output.add(line.text());

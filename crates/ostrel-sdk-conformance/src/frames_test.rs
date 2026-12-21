@@ -144,8 +144,8 @@ fn json_with_a_field_the_message_has_not_is_refused_so_a_typo_in_a_scenario_fail
     let error = Messages::gateway()
         .to_bytes(CLIENT_FRAME, &json!({"header": {"opp": "x"}}))
         .unwrap_err();
-    assert!(
-        matches!(&error, FrameError::Unwritable { type_name, .. } if type_name == CLIENT_FRAME),
-        "{error:?}"
+    assert_eq!(
+        error.to_string(),
+        "the frame is no `ostrel.gateway.v1.InvokeClientFrame`: `header.opp` is no field of `ostrel.gateway.v1.CallHeader`"
     );
 }
