@@ -101,7 +101,7 @@ LABEL=0000000000000000000000000000000000000000 run 'an image of another commit i
 LABEL=$head run 'variables of the caller do not leak into the build' 0 'ostrel:7.8.9' "$inspected" IMAGE=other:1 REVISION=zzz
 LABEL='' run 'variables of the caller do not leak into the build when it builds' 0 'ostrel:7.8.9' "$rebuilt" IMAGE=other:1 REVISION=zzz
 
-LABEL='' BUILT_LABEL=1111111111111111111111111111111111111111 run 'an image built that carries another commit is refused' 1 '' "$rebuilt" FOO=1
+LABEL='' run 'an image built that carries another commit is refused' 1 '' "$rebuilt" BUILT_LABEL=1111111111111111111111111111111111111111
 stderr_is 'an image built that carries another commit is refused' "example-image: building the image of this commit as ostrel:7.8.9
 example-image: the image ostrel:7.8.9 carries the revision 1111111111111111111111111111111111111111 after the build, not $head"
 

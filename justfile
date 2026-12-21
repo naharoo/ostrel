@@ -87,17 +87,21 @@ sdk-conformance lang *args:
     cargo build --locked --package ostrel-sdk-conformance --bins
     "$target/debug/ostrel-sdk-conformance" run --driver "$driver" --scenarios sdks/conformance/scenarios --junit "$target/sdk-conformance-{{lang}}.xml" {{args}}
 
+# The script that names the image the example tests run against, against stand-ins for docker and just
+example-image-test:
+    scripts/example-image-test.sh
+
 # The example tests of the Python test kit against the image of this commit, or the image OSTREL_IMAGE names (the one
 # image never replaced by another; OSTREL_BIN is ignored)
-example-tests-python:
+example-tests-python: example-image-test
     sdks/python/scripts/example-tests.sh
 
 # The example tests of the TypeScript test kit, against the same image
-example-tests-ts:
+example-tests-ts: example-image-test
     sdks/ts/scripts/example-tests.sh
 
 # The example tests of the Java test kit, against the same image
-example-tests-java:
+example-tests-java: example-image-test
     sdks/java/scripts/example-tests.sh
 
 # API docs, rustdoc warnings denied
