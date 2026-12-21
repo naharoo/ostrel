@@ -16,7 +16,7 @@ After a tag, `check-published.sh` installs each package from its registry and lo
 
 ## The released image as a node
 
-The three test kits start the released image through its entrypoint as a `dev` node after every tag, and [ADR 1099](1099-the-released-image-is-proven-as-a-dev-node-by-the-example-tests-of-the-three-kits-and-the-row-that-asked-for-the-consumer-harness-to-start-its-nodes-from-it-is-narrowed-to-the-serve-command-of-the-released-image-which-no-check-runs.md) records what that proves and what it does not.
+The three test kits start the released image through its entrypoint as a `dev` node after every tag, and [ADR 1099](adr/1099-the-released-image-is-proven-as-a-dev-node-by-the-example-tests-of-the-three-kits-and-the-row-that-asked-for-the-consumer-harness-to-start-its-nodes-from-it-is-narrowed-to-the-serve-command-of-the-released-image-which-no-check-runs.md) records what that proves and what it does not.
 
 | What is missing | Why it waits | Who takes it | What waiting costs |
 |---|---|---|---|
