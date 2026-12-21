@@ -180,6 +180,13 @@ with a manual clock:
 
 `PROTOCOL.md` gives the commands. The runner itself never waits on time and is never moved by it.
 
+## What a port reads of a number it cannot name
+
+The scenarios that write an enum number the proto does not name, or a zero value, assert one reading per enum on all
+four ports, and none is left to a language's habit. The readings are the table in
+[vocabulary.md](vocabulary.md#what-a-port-reads-of-a-number-it-cannot-name); a new port implements them before it is
+asked to pass the scenarios, and a new enum a port decodes gets its scenario with its reading.
+
 ## The scenarios
 
 Every port passes all of them. `name`: what it pins.

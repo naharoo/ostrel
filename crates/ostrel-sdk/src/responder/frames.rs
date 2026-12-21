@@ -547,6 +547,12 @@ fn stream_start(
     }
 }
 
+fn named_pattern(number: i32) -> Option<wire::ExchangePattern> {
+    wire::ExchangePattern::try_from(number)
+        .ok()
+        .filter(|pattern| *pattern != wire::ExchangePattern::Unspecified)
+}
+
 fn invoked(invocation: wire::Invocation) -> Served {
     let named_registration = invocation.reg_id.parse::<RegId>().ok();
     let unreadable = |attempt, fault| {
@@ -603,11 +609,8 @@ fn invoked(invocation: wire::Invocation) -> Served {
     let Some(client) = invocation.client else {
         return unreadable(Some(attempt), InvocationFault::NoClient);
     };
-    let pattern = match wire::ExchangePattern::try_from(invocation.exchange_pattern) {
-        Ok(wire::ExchangePattern::Unspecified) | Err(_) => {
-            return unreadable(Some(attempt), InvocationFault::ExchangePatternUnreadable);
-        }
-        Ok(named) => named,
+    let Some(pattern) = named_pattern(invocation.exchange_pattern) else {
+        return unreadable(Some(attempt), InvocationFault::ExchangePatternUnreadable);
     };
     let stream = match StreamKind::of(pattern) {
         None => None,

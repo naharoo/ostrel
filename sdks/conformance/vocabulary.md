@@ -202,6 +202,29 @@ for any reason this document does not name (no scenario matches it, so a new rea
 
 A scenario that does not read a report writes `{$any: true}` for it.
 
+## What a port reads of a number it cannot name
+
+Every enum a port decodes from a frame is read the same way by all four ports, whatever the language's enum can
+carry; the scenarios that write `{$raw_enum: N}` or the name of a zero value assert it. A port that joins reads this
+table and nothing else. Zero is the value a field has when the node left it out. [ADR 1073](../../docs/adr/1073-every-enum-an-sdk-decodes-at-runtime-has-one-reading-of-a-number-it-cannot-name-and-of-zero-decided-from-the-spec-and-asserted-by-a-scenario-on-all-four-ports.md)
+gives the reasons, and the ADRs beside it the rest.
+
+| Enum, where it is read | A number the proto does not name, and zero | Decided by |
+|---|---|---|
+| `OutcomeCode` of a `Final`, of a `Final`'s branch, of a `CallStatus` | the call ends `INTERNAL` with the execution `UNKNOWN`; a branch ends `INTERNAL`/`UNKNOWN` and no other branch or outcome changes; a status is returned with `completion` `INTERNAL`/`UNKNOWN`. Never `OK`, never a code the node chose | [1074](../../docs/adr/1074-an-outcome-code-or-a-call-state-the-sdk-cannot-name-is-a-protocol-violation-of-the-frame-that-carries-it-wherever-the-frame-is-read.md), [1079](../../docs/adr/1079-a-status-whose-outcome-or-branch-the-sdk-cannot-read-is-a-snapshot-of-a-call-that-ended-internal-with-the-execution-unknown-and-a-status-whose-state-it-cannot-read-is-refused.md), [1106](../../docs/adr/1106-an-unreadable-branch-ends-that-branch-internal-and-nothing-else-and-the-branches-of-a-status-which-no-sdk-reads-are-not-a-decoded-position.md) |
+| `Executed` of any outcome | `UNSPECIFIED`, never `UNKNOWN`, `NO` or `YES`: the absence of an answer is not the node saying the handler may have run | [1075](../../docs/adr/1075-an-executed-or-a-reject-reason-the-sdk-cannot-name-is-reported-as-unspecified-and-never-as-another-value.md) |
+| `RejectReason` of any outcome | `UNSPECIFIED`, on `REJECTED` and on every other code | [1075](../../docs/adr/1075-an-executed-or-a-reject-reason-the-sdk-cannot-name-is-reported-as-unspecified-and-never-as-another-value.md) |
+| `CallState` of a `CallStatus` | the `status` command is refused as a protocol violation (`err` kind `rpc`) | [1074](../../docs/adr/1074-an-outcome-code-or-a-call-state-the-sdk-cannot-name-is-a-protocol-violation-of-the-frame-that-carries-it-wherever-the-frame-is-read.md), [1079](../../docs/adr/1079-a-status-whose-outcome-or-branch-the-sdk-cannot-read-is-a-snapshot-of-a-call-that-ended-internal-with-the-execution-unknown-and-a-status-whose-state-it-cannot-read-is-refused.md) |
+| `ExchangePattern` of an `Invocation` | that attempt fails with the failure of every unreadable invocation; the handler never runs and the next invocation is served | [1076](../../docs/adr/1076-an-invocation-whose-exchange-pattern-is-unspecified-or-unknown-fails-that-attempt-and-a-heartbeat-ack-attempt-state-the-sdk-cannot-name-ends-the-session.md) |
+| `AttemptState.State` of a `HeartbeatAck` attempt | a violation of the session: it ends, acting on none of the attempts, whichever position of the list holds the number | [1076](../../docs/adr/1076-an-invocation-whose-exchange-pattern-is-unspecified-or-unknown-fails-that-attempt-and-a-heartbeat-ack-attempt-state-the-sdk-cannot-name-ends-the-session.md) |
+| `SdkStatus` of a `Welcome` | read as supported: the session registers and serves | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
+| `RejectReason` of a `RegisterFailed` | the responder ends with the refusal as for a named reason | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
+| `OutcomeCode` of a `StreamEnd` | the handler is stopped and told `STREAM_INTERRUPTED` | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
+
+No port is entitled to another reading ([1078](../../docs/adr/1078-the-four-ports-differ-in-how-they-spell-an-enum-and-in-nothing-they-do-on-reading-one.md)): they differ in the spelling of their own
+`UNSPECIFIED` and nowhere else. The contract options of `options.proto` are read by the code generator and the node, not
+by an SDK at runtime, and the branches of a `CallStatus` are read by no SDK, so neither has a scenario.
+
 ## Frames that are not commands
 
 A frame a scenario writes (a `send` step, the `message` of a `reply`, the client frames of a `raw_invoke`) may write
