@@ -5,7 +5,13 @@ import { createServer as createSocketServer, type AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { containerRunArguments } from './launch.js';
-import { NodeStartError, OstrelNode, TestkitSeamError } from './node.js';
+import {
+  NodeStartError,
+  OstrelNode,
+  TestkitSeamError,
+  startOnADeadline,
+  type NodeOptions,
+} from './node.js';
 import { OutputLines } from './output.js';
 import { ANSWERED, fakeDirectory, type FakeDirectory } from './testing/fake-node.js';
 import { ManualDeadline } from './testing/manual-deadline.js';
@@ -54,11 +60,11 @@ function untilTheKitHasRead(text: string): Promise<void> {
  * that is right, and it must not end it before the node did what a wrong kit would have taken as ready.
  */
 async function startedUntilTheBoundRunsOut(
-  options: Parameters<typeof OstrelNode.start>[0],
+  options: NodeOptions,
   deadline: ManualDeadline,
   readFirst: Promise<void> = Promise.resolve(),
 ): ReturnType<typeof OstrelNode.start> {
-  const starting = OstrelNode.start({ ...options, deadline });
+  const starting = startOnADeadline(deadline, options);
   const settled = starting.then(
     () => undefined,
     () => undefined,
