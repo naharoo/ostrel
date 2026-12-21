@@ -18,6 +18,15 @@ contract <source> <target> --run NAME
     Copies the contract of the consumers into <target>, with the value of its `Run` enum named NAME.
 out-dir <cargo --message-format=json output> --package NAME
     Prints the output directory of the build script of NAME.
+requirements <file>
+    The requirements a Python consumer names are third-party ones: none names ostrel, a path, a repository or an
+    option that moves where packages come from.
+python-stub <file> --version V
+    The stub the installed generator wrote carries its mark and requires the runtime of the release.
+python-resolution <report.json> --version V --artefacts D --require a,b
+    What the interpreter of the consumer's environment imported and where ostrel was installed from, read back from
+    the environment (see python_probe.py): the installed distribution is a wheel of the staged artefacts D, nothing
+    editable, every path and every imported module lies under the environment, and each required module was imported.
 Prints each problem on standard error and exits 1; sends nothing anywhere.
 """
 
@@ -34,6 +43,8 @@ from pathlib import Path
 # The line every stub carries, whichever way it was placed: the header of the generator is not written where the
 # stub is appended to the messages `prost-build` wrote, which is how a consumer's build script places it.
 STUB_MARKER = "ostrel_sdk::require_runtime(REQUIRED_RUNTIME)"
+PYTHON_STUB_MARKER = "_sdk.require_runtime(REQUIRED_RUNTIME)"
+PYTHON_REQUIRED_RUNTIME = re.compile(r'^REQUIRED_RUNTIME\b[^=]*=\s*"([^"]*)"', re.MULTILINE)
 REQUIRED_RUNTIME = 'pub const REQUIRED_RUNTIME: &str = "'
 SKIPPED_DIRECTORIES = {"target", ".git", ".cargo"}
 RUN_PLACEHOLDER = "RUN_UNSET"
@@ -81,7 +92,7 @@ def check_source_tree(root):
             text = path.read_text()
         except (UnicodeDecodeError, OSError):
             continue
-        if STUB_MARKER in text:
+        if STUB_MARKER in text or PYTHON_STUB_MARKER in text:
             problems.append(
                 f"{relative}: a generated stub lies in the consumer's own tree, so it was not written by the "
                 "installed codegen at build time"
@@ -133,6 +144,91 @@ def check_compiled(dep_info, root, out_dir, registry_src, package, version):
     return problems + check_built_stub(out_dir, package, version)
 
 
+def check_python_stub(stub, version):
+    stub = Path(stub)
+    if not stub.is_file():
+        return [f"{stub.name}: the generator wrote no stub at {stub}"]
+    text = stub.read_text()
+    if PYTHON_STUB_MARKER not in text:
+        return [f"{stub.name}: the file does not carry the mark of protoc-gen-ostrel"]
+    found = PYTHON_REQUIRED_RUNTIME.search(text)
+    required = found.group(1) if found else None
+    if required != f"^{version}":
+        return [f"{stub.name}: the stub requires runtime {required}, and the release's generator writes ^{version}"]
+    return []
+
+
+REQUIREMENT_OPTIONS = "an option that changes where packages come from"
+VCS_PREFIXES = ("git+", "hg+", "svn+", "bzr+")
+
+
+def check_requirements(text):
+    problems = []
+    for raw in text.splitlines():
+        line = raw.split(" #")[0].strip()
+        if not line or line.startswith("#"):
+            continue
+        name = re.split(r"[\s=<>!~\[;@]", line, maxsplit=1)[0].lower().replace("_", "-")
+        if line.startswith(("-e ", "--editable")):
+            problems.append(f"{line}: an editable install; the harness installs ostrel from the staged artefacts")
+        elif line.startswith("-"):
+            problems.append(f"{line}: {REQUIREMENT_OPTIONS}")
+        elif name == "ostrel":
+            problems.append(f"{line}: a requirement for ostrel; the harness installs it from the staged artefacts")
+        elif line.startswith(VCS_PREFIXES):
+            problems.append(f"{line}: a version control requirement")
+        elif line.startswith(("/", ".", "file:")):
+            problems.append(f"{line}: a path requirement")
+    return problems
+
+
+def check_python_resolution(report, version, artefacts, required):
+    """What a consumer's interpreter imported and where its distribution of ostrel came from, read back."""
+    problems = []
+    roots = (report["prefix"], report["base_prefix"])
+
+    def inside(path):
+        return any(Path(path).is_relative_to(root) for root in roots)
+
+    distribution = report["dist"]
+    source = distribution["direct_url"]
+    if distribution["version"] != version:
+        problems.append(f"ostrel {distribution['version']} is installed, and the release is {version}")
+    if source is None:
+        problems.append("ostrel was not installed from a file of the staged artefacts: its metadata names no source")
+    elif source.get("dir_info", {}).get("editable"):
+        problems.append("ostrel is an editable install: it is imported from the directory it was installed from")
+    elif "dir_info" in source:
+        problems.append(f"ostrel was installed from a directory ({source['url']}), not from the staged artefacts")
+    elif "vcs_info" in source:
+        problems.append(
+            f"ostrel was installed from a version control repository ({source['url']}), not from the staged artefacts"
+        )
+    elif not (source["url"].startswith(f"file://{artefacts}/") and source["url"].endswith(".whl")):
+        problems.append(f"ostrel was installed from {source['url']}, not from the staged artefacts in {artefacts}")
+    for entry in report["site_packages"]:
+        if entry.startswith("__editable__"):
+            problems.append(f"site-packages holds {entry}: an editable install")
+    for entry, lines in sorted(report["pth"].items()):
+        problems += [
+            f"{entry} adds {line} to sys.path" for line in lines if line.strip() and not line.startswith("import")
+        ]
+    problems += [
+        f"sys.path holds {entry}, which is outside the environment of the consumer"
+        for entry in report["sys_path"]
+        if not inside(entry)
+    ]
+    for name in required:
+        if name not in report["modules"]:
+            problems.append(f"the consumer imported no module named {name}")
+    problems += [
+        f"{name} is imported from {file}, outside the environment of the consumer"
+        for name, file in report["modules"].items()
+        if not inside(file)
+    ]
+    return problems
+
+
 def contract_for_run(source, target, run):
     shutil.copytree(source, target)
     proto = next(Path(target).rglob("*.proto"))
@@ -171,6 +267,16 @@ def main():
     compiled.add_argument("--registry-src", required=True)
     compiled.add_argument("--package", required=True)
     compiled.add_argument("--version", required=True)
+    requirements = commands.add_parser("requirements")
+    requirements.add_argument("path")
+    python_stub = commands.add_parser("python-stub")
+    python_stub.add_argument("path")
+    python_stub.add_argument("--version", required=True)
+    resolution = commands.add_parser("python-resolution")
+    resolution.add_argument("report")
+    resolution.add_argument("--version", required=True)
+    resolution.add_argument("--artefacts", required=True)
+    resolution.add_argument("--require", required=True)
     commands.add_parser("run-name")
     contract = commands.add_parser("contract")
     contract.add_argument("source")
@@ -197,6 +303,17 @@ def main():
         problems = check_manifest(tomllib.loads(Path(arguments.path).read_text()), set(arguments.names.split(",")))
     elif arguments.command == "tree":
         problems = check_source_tree(arguments.directory)
+    elif arguments.command == "requirements":
+        problems = check_requirements(Path(arguments.path).read_text())
+    elif arguments.command == "python-stub":
+        problems = check_python_stub(arguments.path, arguments.version)
+    elif arguments.command == "python-resolution":
+        problems = check_python_resolution(
+            json.loads(Path(arguments.report).read_text()),
+            arguments.version,
+            arguments.artefacts,
+            arguments.require.split(","),
+        )
     else:
         problems = check_compiled(
             Path(arguments.dep_info).read_text(),

@@ -1,6 +1,10 @@
 //! The exchange of a consumer harness: three nodes on Redis, a responder of the consumer on one node, a caller of
 //! the consumer on another, and a verdict on what each said.
 //!
+//! `ostrel-e2e-consumer-exchange generator <directory>` prints the path of the binary of the released image, copied
+//! into the directory, which generates the stubs of the languages that ship no generator of their own; a binary named
+//! by `OSTREL_BIN` is refused for it.
+//!
 //! `ostrel-e2e-consumer-exchange <consumer> <sdk> <run>`, where the consumer is an executable that takes the commands
 //! of `scripts/consumers`, `sdk` the name the SDK under test answers by and `run` the value of the contract's `Run`
 //! enum the harness wrote for this run. The node is `OSTREL_BIN`, else the image `OSTREL_IMAGE`, else the released image of this
@@ -11,7 +15,7 @@ use std::process::ExitCode;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::consumer_exchange::{
-    Expectation, NodeSource, Observed, PACKAGE, handled_line, judge, request_arguments,
+    Command, Expectation, NodeSource, Observed, PACKAGE, handled_line, judge, request_arguments,
 };
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET};
 use ostrel_e2e::polyglot::participants::attempt_of;
@@ -24,20 +28,51 @@ const GROUP: &str = "consumers";
 #[tokio::main]
 async fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [consumer, sdk, run] = arguments.as_slice() else {
-        return refused(
-            &"usage: ostrel-e2e-consumer-exchange <consumer> <sdk> <run>",
-            2,
-        );
+    let command = match Command::parse(&arguments) {
+        Ok(command) => command,
+        Err(usage) => return refused(&usage, 2),
     };
-    let expectation = Expectation { sdk, run };
-    match exchange(Path::new(consumer), &expectation).await {
-        Ok(summary) => {
-            report(&summary);
-            ExitCode::SUCCESS
+    match command {
+        Command::Exchange {
+            consumer,
+            sdk,
+            run,
+        } => {
+            let expectation = Expectation {
+                sdk: &sdk,
+                run: &run,
+            };
+            match exchange(&consumer, &expectation).await {
+                Ok(summary) => {
+                    report(&summary);
+                    ExitCode::SUCCESS
+                }
+                Err(failure) => refused(&format!("consumer exchange: {failure}"), 1),
+            }
         }
-        Err(failure) => refused(&format!("consumer exchange: {failure}"), 1),
+        Command::Generator { directory } => match generator(&directory).await {
+            Ok(path) => {
+                report(&path.to_string_lossy());
+                ExitCode::SUCCESS
+            }
+            Err(failure) => refused(&format!("consumer exchange: {failure}"), 1),
+        },
     }
+}
+
+async fn generator(directory: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(directory)?;
+    Ok(node_source()
+        .released_binary_in(directory, env!("CARGO_PKG_VERSION"))
+        .await?)
+}
+
+fn node_source() -> NodeSource {
+    NodeSource::of(
+        std::env::var("OSTREL_BIN").ok().as_deref(),
+        std::env::var("OSTREL_IMAGE").ok().as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )
 }
 
 #[expect(
@@ -76,12 +111,7 @@ async fn exchange(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let work = tempdir()?;
     let version = env!("CARGO_PKG_VERSION");
-    let source = NodeSource::of(
-        std::env::var("OSTREL_BIN").ok().as_deref(),
-        std::env::var("OSTREL_IMAGE").ok().as_deref(),
-        version,
-    );
-    let node = source.binary_in(&work, version).await?;
+    let node = node_source().binary_in(&work, version).await?;
     let cluster = Cluster::start(ClusterOptions::new(
         &node.to_string_lossy(),
         &consumer.to_string_lossy(),

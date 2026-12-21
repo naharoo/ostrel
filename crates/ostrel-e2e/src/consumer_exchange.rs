@@ -116,6 +116,46 @@ pub fn judge(observed: &Observed, expectation: &Expectation<'_>) -> Result<(), R
     Ok(())
 }
 
+/// What the harness binary is asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Judge the exchange of a consumer, whose SDK answers by `sdk` and whose contract names `run`.
+    Exchange {
+        consumer: PathBuf,
+        sdk: String,
+        run: String,
+    },
+    /// Put the binary of the released image, which is the stub generator of three languages, into `directory`.
+    Generator { directory: PathBuf },
+}
+
+/// The words given to the harness binary are neither of its two forms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "usage: ostrel-e2e-consumer-exchange <consumer> <sdk> <run> | ostrel-e2e-consumer-exchange generator <directory>"
+)]
+pub struct Usage;
+
+impl Command {
+    /// # Errors
+    ///
+    /// [`Usage`] where `words` are neither `<consumer> <sdk> <run>` nor `generator <directory>`.
+    pub fn parse(words: &[String]) -> Result<Self, Usage> {
+        match words {
+            [word, directory] if word == "generator" => Ok(Self::Generator {
+                directory: PathBuf::from(directory),
+            }),
+            [word, ..] if word == "generator" => Err(Usage),
+            [consumer, sdk, run] => Ok(Self::Exchange {
+                consumer: PathBuf::from(consumer),
+                sdk: sdk.clone(),
+                run: run.clone(),
+            }),
+            _ => Err(Usage),
+        }
+    }
+}
+
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.filter(|text| !text.is_empty())
 }
