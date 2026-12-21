@@ -1229,14 +1229,18 @@ fn the_recipe_a_run_names_is_followed_with_the_arguments_it_is_given() -> Result
 }
 
 #[test]
-fn a_consumer_job_restores_no_gradle_home_and_a_build_job_of_the_same_shape_is_reported() -> Result<(), Failure> {
+fn a_consumer_job_restores_no_gradle_home_and_a_build_job_of_the_same_shape_is_reported()
+-> Result<(), Failure> {
     let job = |id: &str| {
         format!(
             "on: pull_request\njobs:\n  {id}:\n    steps:\n      - uses: actions/setup-java@v6\n      - run: ./gradlew build\n"
         )
     };
 
-    assert_eq!(violations("ci", &job("consumers-java"))?, Vec::<String>::new());
+    assert_eq!(
+        violations("ci", &job("consumers-java"))?,
+        Vec::<String>::new()
+    );
     assert_eq!(
         violations("ci", &job("other"))?,
         ["`ci/other` runs Gradle and has no `setup-gradle` step"]
