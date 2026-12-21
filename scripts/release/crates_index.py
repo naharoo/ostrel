@@ -7,6 +7,9 @@ index  <crates dir> <registry dir> --version V --names a,b,c
 lock   <Cargo.lock> --source S --names a,b,c --crates <crates dir> --version V
     Reads the resolution back: each named crate must come from the source S and carry the checksum of the `.crate`
     file in <crates dir>, nothing else may come from S, and no crate may come from a path.
+sources <cargo metadata JSON> --root R --names a,b,c
+    Reads what was compiled back: each named crate's directory must lie under R, where cargo unpacks the crates of
+    a registry.
 Prints each problem on standard error and exits 1; sends nothing anywhere.
 """
 
@@ -136,6 +139,26 @@ def check_lock(lock, source, names, checksums):
     return problems
 
 
+def check_sources(metadata, names, root):
+    """The directory each named crate was compiled from must lie under `root`, where cargo unpacks a registry's
+    crates: a `paths` override leaves the lock as it was and swaps the directory."""
+    problems = []
+    root = Path(root).resolve()
+    found = set()
+    for package in metadata.get("packages", []):
+        if package["name"] not in names:
+            continue
+        found.add(package["name"])
+        directory = Path(package["manifest_path"]).resolve().parent
+        if not directory.is_relative_to(root):
+            problems.append(
+                f"{package['name']}@={package['version']}: compiled from {directory}, "
+                f"not from the local index under {root}"
+            )
+    problems += [f"{name}: not in the metadata" for name in sorted(names - found)]
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -150,10 +173,16 @@ def main():
     lock.add_argument("--names", required=True)
     lock.add_argument("--crates", required=True)
     lock.add_argument("--version", required=True)
+    sources = commands.add_parser("sources")
+    sources.add_argument("metadata")
+    sources.add_argument("--root", required=True)
+    sources.add_argument("--names", required=True)
     arguments = parser.parse_args()
     names = arguments.names.split(",")
     if arguments.command == "index":
         problems = build_index(Path(arguments.crates), Path(arguments.registry), arguments.version, names)
+    elif arguments.command == "sources":
+        problems = check_sources(json.loads(Path(arguments.metadata).read_text()), set(names), arguments.root)
     else:
         checksums = crate_checksums(Path(arguments.crates), arguments.version, names)
         problems = check_lock(arguments.lockfile, arguments.source, set(names), checksums)

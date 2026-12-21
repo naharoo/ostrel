@@ -21,6 +21,12 @@ registry_url="sparse+https://ostrel-local.invalid/"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 
+# The settings, `paths` overrides, vendored sources and credentials of the machine are not in scope: cargo reads
+# only the cargo home made here, and downloads the third-party crates into it.
+CARGO_HOME=$work/cargo-home
+export CARGO_HOME
+mkdir -p "$CARGO_HOME"
+
 python3 -I "$here/crates_index.py" index "$crates" "$work/registry" --version "$version" --names "$names" || exit 1
 
 consumer=$work/consumer
@@ -62,6 +68,9 @@ if ! cargo check --quiet; then
 fi
 python3 -I "$here/crates_index.py" lock Cargo.lock --source "$registry_url" --names "$names" \
     --crates "$crates" --version "$version" || exit 1
+# Cargo unpacks the crates of a registry under the cargo home; a pin compiled from anywhere else was swapped.
+cargo metadata --format-version 1 --locked --offline > "$work/metadata.json"
+python3 -I "$here/crates_index.py" sources "$work/metadata.json" --root "$CARGO_HOME/registry/src" --names "$names" || exit 1
 for name in $(echo "$names" | tr ',' ' '); do
     echo "install-crates: $name@=$version resolves from the local index and compiles"
 done
