@@ -5,9 +5,7 @@ use crate::polyglot::language::Language;
 
 /// What stands between each language and the matrix. A port joins the matrix by deleting its row and
 /// building the two fixtures; a row left behind when the fixtures exist fails the matrix.
-const GAPS: &[(Language, Cause)] = &[
-    (Language::Java, Cause::FixturesUnwritten),
-];
+const GAPS: &[(Language, Cause)] = &[];
 
 /// What stands between a language and the matrix. A cause is a value and not a sentence, so that the
 /// repository can be read for which cause holds and a row cannot outlive its reason; the sentence a reader
