@@ -1,6 +1,6 @@
 # 1096. The TypeScript matrix fixtures are compiled by tsc from sources and the stubs the build generates, and flush standard output before they end the process
 
-- Status: Accepted
+- Status: Accepted. Amended by [1104](1104-the-typescript-gate-generates-the-fixture-stubs-it-lints-so-a-fresh-checkout-resolves-their-types.md)
 - Date: 2026-12-21
 
 ## Context
@@ -11,7 +11,7 @@ A TypeScript client keeps its connection open, so a caller that finished its exc
 
 ## Decision
 
-**The fixtures are `sdks/ts/fixtures/src`**, type-checked by their own `tsconfig.json` and linted and formatted with the workspace. `sdks/ts/scripts/build-fixtures.sh` installs the dependencies where `node_modules` has none (it replaces nothing where `npm run ready` has installed them), builds the SDK, generates the messages of the example contract with `protoc` and `protoc-gen-es` into `fixtures/generated`, copies the golden stub beside them, compiles everything with `tsc` into `fixtures/dist`, and writes `fixtures/caller` and `fixtures/responder`, two shell files that run the compiled program with `node`. The generated code, the compiled program and the launchers are not committed. The script is the TypeScript line of `just polyglot-fixtures`.
+**The fixtures are `sdks/ts/fixtures/src`**, type-checked by their own `tsconfig.json` and linted and formatted with the workspace. `sdks/ts/scripts/build-fixtures.sh` installs the dependencies where `node_modules` has none (it replaces nothing where `npm run ready` has installed them), builds the SDK, generates the stubs of the example contract (`scripts/generate-fixture-stubs.sh`: messages by `protoc` and `protoc-gen-es` into `fixtures/generated`, the golden stub beside them), compiles everything with `tsc` into `fixtures/dist`, and writes `fixtures/caller` and `fixtures/responder`, two shell files that run the compiled program with `node`. The generated code, the compiled program and the launchers are not committed. The script is the TypeScript line of `just polyglot-fixtures`.
 
 **A fixture ends through `exitAfterFlush`**, which waits for a write to standard output to be taken before it ends the process with the code the fixture decided on. The caller needs the exit because the client has no close, and the flush is why the exit is safe.
 
