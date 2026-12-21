@@ -1,6 +1,6 @@
 # 1057. The link check walks the tree, resolves anchors with GitHub's slugs and exempts two placeholder targets by their exact form
 
-- Status: Accepted
+- Status: Accepted. Amended by [1058](1058-the-link-check-reads-inline-links-outside-code-with-a-placeholder-exempt-only-in-the-adr-template-and-github-s-heading-slugs.md) and [1059](1059-a-link-resolves-only-to-an-entry-the-walk-read-compared-exactly-so-the-gate-gives-one-verdict-on-every-platform.md)
 - Date: 2026-12-21
 
 ## Context
