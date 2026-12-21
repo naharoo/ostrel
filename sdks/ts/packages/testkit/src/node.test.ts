@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { containerRunArguments } from './launch.js';
 import { NodeStartError, OstrelNode, TestkitSeamError } from './node.js';
 import { fakeDirectory, type FakeDirectory } from './testing/fake-node.js';
+import { ManualDeadline } from './testing/manual-deadline.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -19,6 +20,22 @@ async function started(fake: FakeDirectory, options: { readyWithinMs?: number } 
   const node = await OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel }, ...options });
   cleanups.push(() => node.stop());
   return node;
+}
+
+/** The start a node is given a bound for, with the bound running out once the kit is waiting on the node. */
+async function startedUntilTheBoundRunsOut(
+  options: Parameters<typeof OstrelNode.start>[0],
+  deadline: ManualDeadline,
+): ReturnType<typeof OstrelNode.start> {
+  const starting = OstrelNode.start({ ...options, deadline });
+  const settled = starting.then(
+    () => undefined,
+    () => undefined,
+  );
+  await deadline.armed();
+  deadline.elapse();
+  await settled;
+  return starting;
 }
 
 const isRunning = (pid: number): boolean => {
@@ -133,7 +150,10 @@ describe('a node started from a local binary', () => {
     const fake = fakeDirectory();
     fake.set('mode', 'silent');
     await expect(
-      OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 }),
+      startedUntilTheBoundRunsOut(
+        { environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 },
+        new ManualDeadline(),
+      ),
     ).rejects.toThrow(
       new NodeStartError(
         `the node could not be started from OSTREL_BIN=${fake.ostrel}: it did not say it was ready within 400 ms`,
@@ -155,7 +175,10 @@ describe('a node started from a local binary', () => {
     const fake = fakeDirectory();
     fake.set('mode', 'mute');
     await expect(
-      OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 }),
+      startedUntilTheBoundRunsOut(
+        { environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 },
+        new ManualDeadline(),
+      ),
     ).rejects.toThrow(
       new NodeStartError(
         `the node could not be started from OSTREL_BIN=${fake.ostrel}: it did not say it was ready within 400 ms`,
@@ -166,10 +189,10 @@ describe('a node started from a local binary', () => {
   it('is not taken as ready where its control port answers and it has not said it is ready', async () => {
     const fake = fakeDirectory();
     fake.set('mode', 'early');
-    const outcome = await OstrelNode.start({
-      environment: { OSTREL_BIN: fake.ostrel },
-      readyWithinMs: 400,
-    }).then(
+    const outcome = await startedUntilTheBoundRunsOut(
+      { environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 },
+      new ManualDeadline(),
+    ).then(
       async (node) => {
         await node.stop();
         return 'started';
@@ -330,11 +353,10 @@ describe('a node started from an image', () => {
     const fake = fakeDirectory();
     await published(fake);
     fake.set('container-log', '{"msg":"this node bound a port"}\n');
-    const outcome = await OstrelNode.start({
-      environment: { OSTREL_IMAGE: 'ostrel:0.1.0' },
-      docker: fake.docker,
-      readyWithinMs: 400,
-    }).then(
+    const outcome = await startedUntilTheBoundRunsOut(
+      { environment: { OSTREL_IMAGE: 'ostrel:0.1.0' }, docker: fake.docker, readyWithinMs: 400 },
+      new ManualDeadline(),
+    ).then(
       async (node) => {
         await node.stop();
         return 'started';
@@ -367,11 +389,10 @@ describe('a node started from an image', () => {
     fake.set('ports', JSON.stringify({ '7700/tcp': 1, '7790/tcp': 1 }));
     fake.set('container-log', '');
     await expect(
-      OstrelNode.start({
-        environment: { OSTREL_IMAGE: 'ostrel:0.1.0' },
-        docker: fake.docker,
-        readyWithinMs: 300,
-      }),
+      startedUntilTheBoundRunsOut(
+        { environment: { OSTREL_IMAGE: 'ostrel:0.1.0' }, docker: fake.docker, readyWithinMs: 300 },
+        new ManualDeadline(),
+      ),
     ).rejects.toThrow(/it did not say it was ready within 300 ms/u);
     const calls = fake.record('docker-calls') as string[][];
     expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[3]]);
