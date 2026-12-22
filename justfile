@@ -25,6 +25,11 @@ arch:
 links:
     cargo xtask links
 
+# Fail when a tracked file identifies an AWS account: an account number beside a marker, an ARN with an account id,
+# an access key id, or a variables, state or provider lock file; and when .gitignore stops keeping those out
+account-guard:
+    cargo xtask account-guard
+
 # Unit, integration and doc tests, without the end-to-end suite
 test:
     cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn
@@ -220,7 +225,7 @@ shellcheck:
     scripts/shellcheck.sh
 
 # The done-gate of the Rust workspace: everything a change to it must pass
-ready: fmt-check lint arch links shellcheck test doc deny machete
+ready: fmt-check lint arch links account-guard shellcheck test doc deny machete
 
 # The gate of the Java SDK in sdks/java (needs JDK 21): spotless, javac with every lint an error, Error Prone,
 # JUnit 5, JaCoCo, javadoc and the licences of what ships
