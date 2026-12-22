@@ -59,7 +59,7 @@ struct Ran {
 
 /// The `ostrel-bench` binary, built with the cargo that runs this test in the profile of the node binary, and the
 /// path cargo itself reports for it: a binary left in some directory by an earlier build is never taken.
-async fn harness_binary() -> Result<PathBuf, Box<dyn Error>> {
+pub(crate) async fn harness_binary() -> Result<PathBuf, Box<dyn Error>> {
     let profile_dir = Path::new(NODE_BINARY)
         .parent()
         .ok_or("the node binary has no directory")?;

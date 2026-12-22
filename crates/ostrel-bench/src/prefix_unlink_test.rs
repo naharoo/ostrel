@@ -122,7 +122,7 @@ async fn a_prefix_that_does_not_end_in_a_delimiter_is_refused_and_nothing_is_unl
     );
     assert_eq!(
         UnlinkError::UndelimitedPrefix("bench".to_owned()).to_string(),
-        "the key prefix `bench` does not end in `:`: it would also unlink the keys of every prefix that begins with it"
+        "the key prefix `bench` does not end in `:` or `-`: it would also unlink the keys of every prefix that begins with it"
     );
     let client = redis::Client::open(redis.url()).expect("a url");
     let mut connection = client
@@ -134,4 +134,27 @@ async fn a_prefix_that_does_not_end_in_a_delimiter_is_refused_and_nothing_is_unl
         .await
         .expect("DBSIZE answers");
     assert_eq!(left, 3);
+}
+
+#[tokio::test]
+async fn a_prefix_that_ends_in_a_dash_unlinks_every_prefix_that_begins_with_it_and_no_other_key() {
+    let redis = Redis::start().await.expect("a Redis starts");
+    set_all(
+        redis.url(),
+        &[
+            "bench-one:call:1".to_owned(),
+            "bench-two:call:1".to_owned(),
+            "bench:call:1".to_owned(),
+            "xbench-one:call:1".to_owned(),
+        ],
+    )
+    .await;
+    let removed = unlink_prefix(redis.url(), "bench-")
+        .await
+        .expect("the unlink succeeds");
+    assert_eq!(removed, 2);
+    assert_eq!(
+        redis.keys("*").await.expect("listed"),
+        ["bench:call:1", "xbench-one:call:1"]
+    );
 }

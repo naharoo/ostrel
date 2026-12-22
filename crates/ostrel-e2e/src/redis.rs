@@ -414,6 +414,11 @@ impl Redis {
             .collect())
     }
 
+    /// Sets `key` to a value, so that a test has a key of its own to look for.
+    pub async fn set_key(&self, key: &str) -> Result<(), RedisUnavailable> {
+        self.command(&["SET", key, "held"]).await
+    }
+
     /// The keys that match `pattern`, sorted.
     pub async fn keys(&self, pattern: &str) -> Result<Vec<String>, RedisUnavailable> {
         let mut scanned = self

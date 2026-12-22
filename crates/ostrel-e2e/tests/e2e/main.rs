@@ -134,6 +134,7 @@ mod stream_opening;
 mod stream_window;
 mod streaming_attach_refused;
 mod ui_rig;
+mod unlink;
 
 mod sdk_streams;
 mod sealed_duplicate;
