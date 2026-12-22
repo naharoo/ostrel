@@ -18,7 +18,7 @@ resource "aws_security_group" "node_host" {
 
 resource "aws_security_group" "node" {
   name        = "ostrel-bench-node"
-  description = "The tasks of the nodes: the bench host's ports only"
+  description = "The tasks of the nodes: only the ports the bench host uses"
   vpc_id      = aws_vpc.bench.id
 
   tags = merge(local.tags, { Name = "ostrel-bench-node" })
@@ -47,7 +47,7 @@ locals {
         to     = aws_security_group.node.id
         from   = aws_security_group.bench_host.id
         port   = port
-        reason = "The bench host reaches the node's ${name} port"
+        reason = "The bench host reaches the ${name} port of the node"
       }
     },
     {
@@ -55,7 +55,7 @@ locals {
         to     = aws_security_group.valkey.id
         from   = aws_security_group.node.id
         port   = 6379
-        reason = "The nodes' Backend"
+        reason = "The Backend of the nodes"
       }
       valkey_from_bench_host = {
         to     = aws_security_group.valkey.id
