@@ -36,7 +36,10 @@ async fn every_key_under_the_prefix_goes_and_no_key_outside_it() {
     set_all(redis.url(), &under).await;
     set_all(
         redis.url(),
-        &outside.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>(),
+        &outside
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect::<Vec<_>>(),
     )
     .await;
 
@@ -81,7 +84,10 @@ async fn a_prefix_with_glob_characters_matches_only_itself() {
 async fn a_prefix_nothing_lives_under_unlinks_nothing() {
     let redis = Redis::start().await.expect("a Redis starts");
     set_all(redis.url(), &["kept:1".to_owned()]).await;
-    assert_eq!(unlink_prefix(redis.url(), "gone:").await.expect("succeeds"), 0);
+    assert_eq!(
+        unlink_prefix(redis.url(), "gone:").await.expect("succeeds"),
+        0
+    );
     assert_eq!(redis.keys("*").await.expect("listed"), ["kept:1"]);
 }
 

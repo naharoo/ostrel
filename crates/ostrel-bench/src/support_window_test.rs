@@ -82,7 +82,10 @@ fn a_version_that_is_not_semantic_is_refused_with_the_text() {
 
 #[test]
 fn the_version_a_node_announces_is_the_label_of_its_build_info() {
-    assert_eq!(announced_version("a", &metrics_of("0.9.1")), Ok("0.9.1".to_owned()));
+    assert_eq!(
+        announced_version("a", &metrics_of("0.9.1")),
+        Ok("0.9.1".to_owned())
+    );
 }
 
 #[test]

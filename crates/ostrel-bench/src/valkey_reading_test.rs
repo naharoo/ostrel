@@ -53,5 +53,8 @@ fn counters_that_went_back_are_a_restarted_backend_and_fail_the_row() {
     let after = Reading::parse(&report("1.000000", "4.000000", (100, 1_000))).expect("readable");
     assert!(matches!(after.since(&before), Err(ReadingError::Cpu(_))));
     let after = Reading::parse(&report("11.000000", "4.000000", (50, 1_000))).expect("readable");
-    assert!(matches!(after.since(&before), Err(ReadingError::Commands(_))));
+    assert!(matches!(
+        after.since(&before),
+        Err(ReadingError::Commands(_))
+    ));
 }

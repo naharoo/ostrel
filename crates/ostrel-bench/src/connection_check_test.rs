@@ -10,20 +10,28 @@ fn tally(node: &str, held: u64, reported: u64) -> Tally {
 
 #[test]
 fn the_connections_of_a_listener_are_read_from_the_gauge() {
-    let text = "ostrel_connections{listener=\"grpc\"} 20003\nostrel_connections{listener=\"ops\"} 4\n";
+    let text =
+        "ostrel_connections{listener=\"grpc\"} 20003\nostrel_connections{listener=\"ops\"} 4\n";
     assert_eq!(open_connections(text, "grpc"), Some(20_003));
     assert_eq!(open_connections(text, "ops"), Some(4));
 }
 
 #[test]
 fn a_listener_the_gauge_does_not_name_has_no_count() {
-    assert_eq!(open_connections("ostrel_connections{listener=\"grpc\"} 3\n", "http"), None);
+    assert_eq!(
+        open_connections("ostrel_connections{listener=\"grpc\"} 3\n", "http"),
+        None
+    );
     assert_eq!(open_connections("", "grpc"), None);
 }
 
 #[test]
 fn counts_that_agree_on_every_node_are_reported_as_agreeing() {
-    let report = cross_check(&[tally("a", 100, 100), tally("b", 100, 100), tally("c", 100, 100)]);
+    let report = cross_check(&[
+        tally("a", 100, 100),
+        tally("b", 100, 100),
+        tally("c", 100, 100),
+    ]);
     assert!(report.agrees);
     assert_eq!(
         report.lines,
@@ -67,5 +75,10 @@ fn a_node_that_counts_more_is_reported_with_the_difference() {
 fn two_nodes_that_cancel_out_still_disagree_each() {
     let report = cross_check(&[tally("a", 10, 12), tally("b", 10, 8)]);
     assert!(!report.agrees);
-    assert!(report.lines.last().is_some_and(|line| line.ends_with("DISAGREE on 2 nodes")));
+    assert!(
+        report
+            .lines
+            .last()
+            .is_some_and(|line| line.ends_with("DISAGREE on 2 nodes"))
+    );
 }

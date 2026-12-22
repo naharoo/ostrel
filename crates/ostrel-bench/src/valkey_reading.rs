@@ -1,7 +1,7 @@
 //! What the Backend's own `INFO` says it used over a row: its CPU and the commands it ran.
 
 use crate::command_stats::{CommandStats, CommandStatsError};
-use crate::decomposition::{CpuError, CpuMicros, RedisCpuError};
+use crate::decomposition::{CpuError, CpuMicros, RedisCpuError, parse_redis_cpu, section_of};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReadingError {
@@ -29,18 +29,44 @@ pub struct Delta {
 }
 
 impl Reading {
-    pub fn parse(_report: &str) -> Result<Self, ReadingError> {
-        Err(ReadingError::NoSection("CPU"))
+    /// The CPU and the command counters of an `INFO everything` report; a report that lacks either fails, so
+    /// that no row is told with a zero for a Backend that could not be read.
+    pub fn parse(report: &str) -> Result<Self, ReadingError> {
+        let cpu = section_of(report, "CPU").ok_or(ReadingError::NoSection("CPU"))?;
+        let commands =
+            section_of(report, "Commandstats").ok_or(ReadingError::NoSection("Commandstats"))?;
+        Ok(Self {
+            cpu: parse_redis_cpu(&cpu).map_err(ReadingError::CpuReport)?,
+            commands: CommandStats::parse(&commands).map_err(ReadingError::Commands)?,
+        })
     }
 
-    pub fn since(&self, _earlier: &Self) -> Result<Delta, ReadingError> {
-        Err(ReadingError::NoSection("CPU"))
+    /// What the Backend used and ran after `earlier` was read.
+    pub fn since(&self, earlier: &Self) -> Result<Delta, ReadingError> {
+        let ran = self
+            .commands
+            .since(&earlier.commands)
+            .map_err(ReadingError::Commands)?;
+        let (calls, usec) = ran.iter().fold((0, 0), |(calls, usec), (_name, stat)| {
+            (calls + stat.calls, usec + stat.usec)
+        });
+        Ok(Delta {
+            cpu: self.cpu.since(earlier.cpu).map_err(ReadingError::Cpu)?,
+            calls,
+            usec,
+        })
     }
 }
 
 impl Delta {
-    pub fn line(&self, _over: &str) -> String {
-        String::new()
+    pub fn line(&self, over: &str) -> String {
+        format!(
+            "valkey over {over}: CPU {} ms user, {} ms system; {} commands in {} us",
+            self.cpu.user / 1_000,
+            self.cpu.system / 1_000,
+            self.calls,
+            self.usec
+        )
     }
 }
 

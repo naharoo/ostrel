@@ -82,9 +82,21 @@ fn a_complete_command_line_gives_the_input_of_the_remote_rig() {
         input,
         RemoteInput {
             nodes: NodeSource::Listed(vec![
-                NodeUrls::new("http://n1.invalid:7700", "http://n1.invalid:7710", "http://n1.invalid:9090"),
-                NodeUrls::new("http://n2.invalid:7700", "http://n2.invalid:7710", "http://n2.invalid:9090"),
-                NodeUrls::new("http://n3.invalid:7700", "http://n3.invalid:7710", "http://n3.invalid:9090"),
+                NodeUrls::new(
+                    "http://n1.invalid:7700",
+                    "http://n1.invalid:7710",
+                    "http://n1.invalid:9090"
+                ),
+                NodeUrls::new(
+                    "http://n2.invalid:7700",
+                    "http://n2.invalid:7710",
+                    "http://n2.invalid:9090"
+                ),
+                NodeUrls::new(
+                    "http://n3.invalid:7700",
+                    "http://n3.invalid:7710",
+                    "http://n3.invalid:9090"
+                ),
             ]),
             client_id: "bench".to_owned(),
             client_secret: Secret::new("client-secret-value"),
@@ -103,7 +115,16 @@ fn a_complete_command_line_gives_the_input_of_the_remote_rig() {
 #[test]
 fn a_cloud_map_name_with_the_three_ports_is_a_node_source() {
     let options = only(&[
-        &["--nodes-name", "nodes.bench.invalid", "--data-port", "7700", "--control-port", "7710", "--ops-port", "9090"],
+        &[
+            "--nodes-name",
+            "nodes.bench.invalid",
+            "--data-port",
+            "7700",
+            "--control-port",
+            "7710",
+            "--ops-port",
+            "9090",
+        ],
         &REST,
         &["--reset-command", "./reset.sh"],
     ])
@@ -123,8 +144,22 @@ fn a_cloud_map_name_with_the_three_ports_is_a_node_source() {
 fn a_ready_token_stands_in_for_the_admin_client() {
     let options = only(&[
         &NODES,
-        &["--client-id", "bench", "--client-secret-env", "BENCH_SECRET", "--control-token-env", "CONTROL_TOKEN"],
-        &["--backend-url-env", "BACKEND_URL", "--key-prefix", "p:", "--reset-command", "./reset.sh"],
+        &[
+            "--client-id",
+            "bench",
+            "--client-secret-env",
+            "BENCH_SECRET",
+            "--control-token-env",
+            "CONTROL_TOKEN",
+        ],
+        &[
+            "--backend-url-env",
+            "BACKEND_URL",
+            "--key-prefix",
+            "p:",
+            "--reset-command",
+            "./reset.sh",
+        ],
     ])
     .expect("parses");
     assert_eq!(
@@ -222,8 +257,18 @@ fn a_refusal_comes_before_a_missing_input_is_noticed() {
 #[test]
 fn every_allowed_benchmark_is_accepted() {
     for name in [
-        "unary", "storm", "http", "watch", "retry", "claim", "branches", "waiters", "herd", "streams",
-        "stream-window", "connections",
+        "unary",
+        "storm",
+        "http",
+        "watch",
+        "retry",
+        "claim",
+        "branches",
+        "waiters",
+        "herd",
+        "streams",
+        "stream-window",
+        "connections",
     ] {
         assert!(remote(&["--only", name]).is_ok(), "{name} was refused");
     }
@@ -250,7 +295,12 @@ fn a_node_that_is_not_three_urls_is_refused() {
 
 #[test]
 fn a_name_without_its_ports_is_refused() {
-    let refused = refusal(only(&[&["--nodes-name", "nodes.bench.invalid", "--data-port", "7700"]]));
+    let refused = refusal(only(&[&[
+        "--nodes-name",
+        "nodes.bench.invalid",
+        "--data-port",
+        "7700",
+    ]]));
     assert_eq!(
         refused.to_string(),
         "`--nodes-name` needs `--data-port`, `--control-port` and `--ops-port`: `--control-port` is missing"
@@ -288,9 +338,7 @@ fn no_credentials_are_refused_each_by_what_is_missing() {
         }
         parts
     };
-    let run = |skip: &str| {
-        Options::parse_with_env(nodes_and_rest(skip), Path::new("/t"), &env)
-    };
+    let run = |skip: &str| Options::parse_with_env(nodes_and_rest(skip), Path::new("/t"), &env);
     assert_eq!(
         refusal(run("--client-id")).to_string(),
         "the remote rig has no credentials: give `--client-id` and `--client-secret-env`"
@@ -334,13 +382,13 @@ fn an_empty_reset_command_is_the_same_as_none() {
 
 fn lookup(host: &str) -> std::io::Result<Vec<IpAddr>> {
     match host {
-        "n1.invalid" => Ok(vec!["10.0.0.1".parse().expect("ip")]),
-        "n2.invalid" | "n3.invalid" => Ok(vec!["10.0.0.2".parse().expect("ip")]),
+        "n1.invalid" => Ok(vec![IpAddr::from([10, 0, 0, 1])]),
+        "n2.invalid" | "n3.invalid" => Ok(vec![IpAddr::from([10, 0, 0, 2])]),
         "nodes.bench.invalid" => Ok(vec![
-            "10.0.1.3".parse().expect("ip"),
-            "10.0.1.1".parse().expect("ip"),
-            "10.0.1.2".parse().expect("ip"),
-            "10.0.1.1".parse().expect("ip"),
+            IpAddr::from([10, 0, 1, 3]),
+            IpAddr::from([10, 0, 1, 1]),
+            IpAddr::from([10, 0, 1, 2]),
+            IpAddr::from([10, 0, 1, 1]),
         ]),
         "empty.invalid" => Ok(Vec::new()),
         _other => Err(std::io::Error::other("no such host")),
@@ -365,7 +413,10 @@ fn a_listed_node_that_does_not_resolve_is_refused_naming_the_host() {
     let refused = resolve(&nodes, &lookup).expect_err("it does not resolve");
     assert_eq!(
         refused,
-        ResolveError::Unresolved { host: "gone.invalid".to_owned(), why: "no such host".to_owned() }
+        ResolveError::Unresolved {
+            host: "gone.invalid".to_owned(),
+            why: "no such host".to_owned()
+        }
     );
     assert_eq!(
         refused.to_string(),
@@ -385,9 +436,21 @@ fn a_name_resolves_to_a_node_for_each_distinct_address_in_order() {
     assert_eq!(
         resolved,
         [
-            NodeUrls::new("http://10.0.1.1:7700", "http://10.0.1.1:7710", "http://10.0.1.1:9090"),
-            NodeUrls::new("http://10.0.1.2:7700", "http://10.0.1.2:7710", "http://10.0.1.2:9090"),
-            NodeUrls::new("http://10.0.1.3:7700", "http://10.0.1.3:7710", "http://10.0.1.3:9090"),
+            NodeUrls::new(
+                "http://10.0.1.1:7700",
+                "http://10.0.1.1:7710",
+                "http://10.0.1.1:9090"
+            ),
+            NodeUrls::new(
+                "http://10.0.1.2:7700",
+                "http://10.0.1.2:7710",
+                "http://10.0.1.2:9090"
+            ),
+            NodeUrls::new(
+                "http://10.0.1.3:7700",
+                "http://10.0.1.3:7710",
+                "http://10.0.1.3:9090"
+            ),
         ]
     );
 }
@@ -401,7 +464,10 @@ fn a_name_that_resolves_to_no_address_is_refused() {
         ops_port: 3,
     };
     let refused = resolve(&nodes, &lookup).expect_err("no address");
-    assert_eq!(refused.to_string(), "the node name `empty.invalid` resolved to no address");
+    assert_eq!(
+        refused.to_string(),
+        "the node name `empty.invalid` resolved to no address"
+    );
 }
 
 #[test]
@@ -412,5 +478,8 @@ fn a_name_that_does_not_resolve_is_refused() {
         control_port: 2,
         ops_port: 3,
     };
-    assert!(matches!(resolve(&nodes, &lookup), Err(ResolveError::Unresolved { .. })));
+    assert!(matches!(
+        resolve(&nodes, &lookup),
+        Err(ResolveError::Unresolved { .. })
+    ));
 }

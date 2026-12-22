@@ -17,7 +17,7 @@ pub struct NotReady;
 pub enum ResetError {
     #[error("the reset command could not be started: {0}")]
     NotStarted(String),
-    #[error("the reset command exited with status {}", .0.map_or_else(|| "none".to_owned(), |code| code.to_string()))]
+    #[error("{}", exit_text(*.0))]
     Failed(Option<i32>),
     #[error("node {0} did not become ready after the reset")]
     NotReady(String),
@@ -29,23 +29,54 @@ pub enum CadenceError<E> {
     Run { run: usize, error: E },
 }
 
+fn exit_text(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("the reset command exited with status {code}"),
+        None => "the reset command was ended by a signal".to_owned(),
+    }
+}
+
+/// Runs the reset command, which a non-zero exit fails with its status, then waits for each node in turn: the
+/// first that does not become ready fails the reset by name, and the nodes after it are not asked.
 pub async fn reset<R: ResetRunner, N: Readiness>(
-    _runner: &R,
-    _readiness: &N,
-    _nodes: &[String],
+    runner: &R,
+    readiness: &N,
+    nodes: &[String],
 ) -> Result<(), ResetError> {
+    match runner.run().await.map_err(ResetError::NotStarted)? {
+        Some(0) => {}
+        other => return Err(ResetError::Failed(other)),
+    }
+    for node in nodes {
+        readiness
+            .until_ready(node)
+            .await
+            .map_err(|NotReady| ResetError::NotReady(node.clone()))?;
+    }
     Ok(())
 }
 
-/// The runs of one benchmark, after one reset.
+/// The runs of one benchmark, after one reset and not one before each run: the runs of a benchmark share the
+/// cluster the reset left. A run that fails ends the benchmark, naming the run.
 pub async fn benchmark_runs<R: ResetRunner, N: Readiness, T, E>(
-    _runner: &R,
-    _readiness: &N,
-    _nodes: &[String],
-    _runs: usize,
-    _measure: impl AsyncFnMut(usize) -> Result<T, E>,
+    runner: &R,
+    readiness: &N,
+    nodes: &[String],
+    runs: usize,
+    mut measure: impl AsyncFnMut(usize) -> Result<T, E>,
 ) -> Result<Vec<T>, CadenceError<E>> {
-    Ok(Vec::new())
+    reset(runner, readiness, nodes)
+        .await
+        .map_err(CadenceError::Reset)?;
+    let mut measured = Vec::with_capacity(runs);
+    for run in 1..=runs {
+        measured.push(
+            measure(run)
+                .await
+                .map_err(|error| CadenceError::Run { run, error })?,
+        );
+    }
+    Ok(measured)
 }
 
 #[cfg(test)]

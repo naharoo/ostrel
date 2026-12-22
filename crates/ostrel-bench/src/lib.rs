@@ -18,5 +18,5 @@ pub mod samples;
 pub mod selection;
 pub mod support_window;
 pub mod table;
-pub mod wake_round;
 pub mod valkey_reading;
+pub mod wake_round;

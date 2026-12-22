@@ -67,16 +67,216 @@ pub struct RemoteInput {
     pub reset_command: String,
 }
 
+/// Why the remote rig is not run as asked: a benchmark or flag it cannot honour, or an input it was not given.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RemoteRefusal {
-    #[error("`decomposition` is not run remotely")]
+    #[error(
+        "`decomposition` is not run remotely: it reads the /proc of a node, which the remote rig has no way to see"
+    )]
     Decomposition,
-    #[error("`--profile` is not run remotely")]
+    #[error(
+        "`slow-backend` is not run remotely: it puts a latency on the link to the Backend, and the network of a remote run is real"
+    )]
+    SlowBackend,
+    #[error(
+        "`revision-sweep` is not run remotely: it changes the configuration of a node for one run, and the remote rig starts no node"
+    )]
+    RevisionSweep,
+    #[error("`--profile` is not run remotely: the released image is built without profiling")]
     Profile,
-    #[error("the remote rig has no node")]
+    #[error(
+        "`--poll-ms` is not run remotely: it changes the configuration of a node for one run, and the remote rig starts no node"
+    )]
+    PollMs,
+    #[error(
+        "`--heartbeat-ms` is not run remotely: it changes the configuration of a node for one run, and the remote rig starts no node"
+    )]
+    HeartbeatMs,
+    #[error(
+        "`--backend-latency-ms` is not run remotely: the network between a node and its Backend is real"
+    )]
+    BackendLatency,
+    #[error("`--node-binary` is not run remotely: the remote rig starts no node")]
+    NodeBinary,
+    #[error(
+        "`--backend {0}` is not run remotely: the remote rig measures the Redis the nodes were given"
+    )]
+    Backend(String),
+    #[error(
+        "the remote rig has no node: give `--node <data-url>,<control-url>,<ops-url>` for each node, or `--nodes-name <name>` with `--data-port`, `--control-port` and `--ops-port`"
+    )]
     NoNode,
+    #[error("`--node` is `{0}`, which is not `<data-url>,<control-url>,<ops-url>`")]
+    BadNode(String),
+    #[error("`--node` and `--nodes-name` both name the nodes: give one of them")]
+    NodesTwice,
+    #[error(
+        "`--nodes-name` needs `--data-port`, `--control-port` and `--ops-port`: `{0}` is missing"
+    )]
+    NoPort(&'static str),
+    #[error("`{flag}` is {value}, which is not a port")]
+    NotAPort { flag: &'static str, value: String },
+    #[error("the remote rig has no credentials: give `--client-id` and `--client-secret-env`")]
+    NoCredentials,
+    #[error(
+        "the remote rig has no control credentials: give `--admin-id` with `--admin-secret-env`, or `--control-token-env`"
+    )]
+    NoControlCredentials,
+    #[error("the remote rig has no Backend url: give `--backend-url-env`")]
+    NoBackendUrl,
+    #[error("the remote rig has no key prefix: give `--key-prefix`")]
+    NoKeyPrefix,
     #[error("the remote rig has no reset command: give `--reset-command`")]
     NoResetCommand,
+    #[error("`{flag}` names `{name}`, which is not set in the environment")]
+    NotInTheEnvironment { flag: String, name: String },
+}
+
+/// The benchmarks the remote rig runs, in the order a run measures them.
+pub const ALLOWED_BENCHMARKS: [&str; 12] = [
+    "unary",
+    "storm",
+    "http",
+    "watch",
+    "retry",
+    "claim",
+    "branches",
+    "waiters",
+    "herd",
+    "connections",
+    "streams",
+    "stream-window",
+];
+
+/// Why a benchmark is not run remotely, if it is not.
+pub fn refused_benchmark(name: &str) -> Option<RemoteRefusal> {
+    match name {
+        "decomposition" => Some(RemoteRefusal::Decomposition),
+        "slow-backend" => Some(RemoteRefusal::SlowBackend),
+        "revision-sweep" => Some(RemoteRefusal::RevisionSweep),
+        _allowed => None,
+    }
+}
+
+/// Why a flag with its value is not honoured remotely, if it is not.
+pub fn refused_flag(flag: &str, value: &str) -> Option<RemoteRefusal> {
+    match (flag, value) {
+        ("--profile", _) => Some(RemoteRefusal::Profile),
+        ("--poll-ms", _) => Some(RemoteRefusal::PollMs),
+        ("--heartbeat-ms", _) => Some(RemoteRefusal::HeartbeatMs),
+        ("--backend-latency-ms", _) => Some(RemoteRefusal::BackendLatency),
+        ("--node-binary", _) => Some(RemoteRefusal::NodeBinary),
+        ("--backend", "memory" | "both") => Some(RemoteRefusal::Backend(value.to_owned())),
+        ("--only", name) => refused_benchmark(name),
+        _honoured => None,
+    }
+}
+
+type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The flags of the remote rig as they are read, before it is known that none is missing.
+#[derive(Default)]
+pub struct RemoteFlags {
+    listed: Vec<NodeUrls>,
+    name: Option<String>,
+    data_port: Option<u16>,
+    control_port: Option<u16>,
+    ops_port: Option<u16>,
+    client_id: Option<String>,
+    client_secret: Option<Secret>,
+    admin_id: Option<String>,
+    admin_secret: Option<Secret>,
+    control_token: Option<Secret>,
+    backend_url: Option<Secret>,
+    key_prefix: Option<String>,
+    reset_command: Option<String>,
+}
+
+fn port(flag: &'static str, value: &str) -> Result<u16, RemoteRefusal> {
+    value
+        .parse()
+        .map_err(|_not_a_port| RemoteRefusal::NotAPort {
+            flag,
+            value: value.to_owned(),
+        })
+}
+
+fn secret(flag: &str, name: &str, env: Env<'_>) -> Result<Secret, RemoteRefusal> {
+    env(name)
+        .map(Secret::new)
+        .ok_or_else(|| RemoteRefusal::NotInTheEnvironment {
+            flag: flag.to_owned(),
+            name: name.to_owned(),
+        })
+}
+
+impl RemoteFlags {
+    /// Takes `flag` if it is one of the remote rig's: whether it was.
+    pub fn accept(&mut self, flag: &str, value: &str, env: Env<'_>) -> Result<bool, RemoteRefusal> {
+        match flag {
+            "--node" => {
+                let urls: Vec<&str> = value.split(',').collect();
+                let [data, control, ops] = urls.as_slice() else {
+                    return Err(RemoteRefusal::BadNode(value.to_owned()));
+                };
+                self.listed.push(NodeUrls::new(data, control, ops));
+            }
+            "--nodes-name" => self.name = Some(value.to_owned()),
+            "--data-port" => self.data_port = Some(port("--data-port", value)?),
+            "--control-port" => self.control_port = Some(port("--control-port", value)?),
+            "--ops-port" => self.ops_port = Some(port("--ops-port", value)?),
+            "--client-id" => self.client_id = Some(value.to_owned()),
+            "--client-secret-env" => self.client_secret = Some(secret(flag, value, env)?),
+            "--admin-id" => self.admin_id = Some(value.to_owned()),
+            "--admin-secret-env" => self.admin_secret = Some(secret(flag, value, env)?),
+            "--control-token-env" => self.control_token = Some(secret(flag, value, env)?),
+            "--backend-url-env" => self.backend_url = Some(secret(flag, value, env)?),
+            "--key-prefix" => self.key_prefix = Some(value.to_owned()),
+            "--reset-command" => self.reset_command = Some(value.to_owned()),
+            _not_the_remote_rigs => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The input of the remote rig, or the first thing it lacks.
+    pub fn finish(self) -> Result<RemoteInput, RemoteRefusal> {
+        let nodes = match (self.listed.is_empty(), self.name) {
+            (false, Some(_name)) => return Err(RemoteRefusal::NodesTwice),
+            (true, None) => return Err(RemoteRefusal::NoNode),
+            (false, None) => NodeSource::Listed(self.listed),
+            (true, Some(name)) => NodeSource::Named {
+                name,
+                data_port: self.data_port.ok_or(RemoteRefusal::NoPort("--data-port"))?,
+                control_port: self
+                    .control_port
+                    .ok_or(RemoteRefusal::NoPort("--control-port"))?,
+                ops_port: self.ops_port.ok_or(RemoteRefusal::NoPort("--ops-port"))?,
+            },
+        };
+        let (Some(client_id), Some(client_secret)) = (self.client_id, self.client_secret) else {
+            return Err(RemoteRefusal::NoCredentials);
+        };
+        let control = match (self.control_token, self.admin_id, self.admin_secret) {
+            (Some(token), _id, _secret) => ControlAuth::Token(token),
+            (None, Some(id), Some(secret)) => ControlAuth::ClientSecret { id, secret },
+            (None, _id, _secret) => return Err(RemoteRefusal::NoControlCredentials),
+        };
+        Ok(RemoteInput {
+            nodes,
+            client_id,
+            client_secret,
+            control,
+            backend_url: self.backend_url.ok_or(RemoteRefusal::NoBackendUrl)?,
+            key_prefix: self
+                .key_prefix
+                .filter(|prefix| !prefix.is_empty())
+                .ok_or(RemoteRefusal::NoKeyPrefix)?,
+            reset_command: self
+                .reset_command
+                .filter(|command| !command.is_empty())
+                .ok_or(RemoteRefusal::NoResetCommand)?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -87,11 +287,83 @@ pub enum ResolveError {
     NoAddresses { name: String },
 }
 
+/// The host of a url, without its scheme, port or path.
+fn host_of(url: &str) -> &str {
+    let authority = url.split_once("://").map_or(url, |(_scheme, rest)| rest);
+    let authority = authority.split('/').next().unwrap_or(authority);
+    match authority.rsplit_once(':') {
+        Some((host, _port)) => host,
+        None => authority,
+    }
+}
+
+fn address_in_url(address: IpAddr) -> String {
+    match address {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
+/// The nodes the source names, each host checked to resolve; a name stands for a node on each distinct address it
+/// resolves to, in address order.
 pub fn resolve(
-    _nodes: &NodeSource,
-    _lookup: &dyn Fn(&str) -> std::io::Result<Vec<IpAddr>>,
+    nodes: &NodeSource,
+    lookup: &dyn Fn(&str) -> std::io::Result<Vec<IpAddr>>,
 ) -> Result<Vec<NodeUrls>, ResolveError> {
-    Ok(Vec::new())
+    match nodes {
+        NodeSource::Listed(listed) => {
+            for node in listed {
+                let host = host_of(&node.data);
+                let unresolved = |why: String| ResolveError::Unresolved {
+                    host: host.to_owned(),
+                    why,
+                };
+                if lookup(host)
+                    .map_err(|error| unresolved(error.to_string()))?
+                    .is_empty()
+                {
+                    return Err(unresolved("no address".to_owned()));
+                }
+            }
+            Ok(listed.clone())
+        }
+        NodeSource::Named {
+            name,
+            data_port,
+            control_port,
+            ops_port,
+        } => {
+            let mut addresses = lookup(name).map_err(|error| ResolveError::Unresolved {
+                host: name.clone(),
+                why: error.to_string(),
+            })?;
+            addresses.sort();
+            addresses.dedup();
+            if addresses.is_empty() {
+                return Err(ResolveError::NoAddresses { name: name.clone() });
+            }
+            Ok(addresses
+                .into_iter()
+                .map(|address| {
+                    let host = address_in_url(address);
+                    NodeUrls {
+                        data: format!("http://{host}:{data_port}"),
+                        control: format!("http://{host}:{control_port}"),
+                        ops: format!("http://{host}:{ops_port}"),
+                    }
+                })
+                .collect())
+        }
+    }
+}
+
+/// The addresses the system resolver gives `host`.
+pub fn system_lookup(host: &str) -> std::io::Result<Vec<IpAddr>> {
+    use std::net::ToSocketAddrs as _;
+    Ok((host, 0)
+        .to_socket_addrs()?
+        .map(|address| address.ip())
+        .collect())
 }
 
 #[cfg(test)]

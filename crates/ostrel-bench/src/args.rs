@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::remote::{RemoteFlags, refused_flag};
+
 const NODE_BINARY: &str = "ostrel";
 const RESPONDER_BINARY: &str = "ostrel-e2e-responder";
 const DEFAULT_CALLS: usize = 2_000;
@@ -100,7 +102,7 @@ impl Options {
     pub fn parse_with_env(
         args: impl IntoIterator<Item = String>,
         binaries: &Path,
-        _env: &dyn Fn(&str) -> Option<String>,
+        env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, ArgsError> {
         let mut options = Self {
             node_binary: binaries.join(NODE_BINARY),
@@ -118,11 +120,22 @@ impl Options {
             profile: None,
             remote: None,
         };
-        let mut args = args.into_iter();
+        let mut args = args.into_iter().peekable();
+        let mut remote = args
+            .next_if(|first| first == "remote")
+            .map(|_remote| RemoteFlags::default());
         while let Some(flag) = args.next() {
             let value = args
                 .next()
                 .ok_or_else(|| ArgsError::NoValue(flag.clone()))?;
+            if let Some(flags) = remote.as_mut() {
+                if let Some(refused) = refused_flag(&flag, &value) {
+                    return Err(refused.into());
+                }
+                if flags.accept(&flag, &value, env)? {
+                    continue;
+                }
+            }
             match flag.as_str() {
                 "--node-binary" => options.node_binary = value.into(),
                 "--responder-binary" => options.responder_binary = value.into(),
@@ -143,6 +156,10 @@ impl Options {
             }
         }
         crate::selection::check(&options.only)?;
+        options.remote = remote.map(RemoteFlags::finish).transpose()?;
+        if options.remote.is_some() {
+            options.backends = Backends::Redis;
+        }
         Ok(options)
     }
 }

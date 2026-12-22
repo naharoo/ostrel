@@ -17,15 +17,58 @@ pub struct Report {
 }
 
 /// The connections `listener` has open, from the text of a node's `/metrics`.
-pub fn open_connections(_metrics_text: &str, _listener: &str) -> Option<u64> {
-    let _samples = metrics::parse("");
-    None
+pub fn open_connections(metrics_text: &str, listener: &str) -> Option<u64> {
+    let samples = metrics::parse(metrics_text);
+    samples
+        .iter()
+        .find(|sample| {
+            sample.name == "ostrel_connections" && sample.label("listener") == Some(listener)
+        })
+        .map(|sample| sample.value)
+        .and_then(|value| format!("{value:.0}").parse().ok())
 }
 
-pub fn cross_check(_tallies: &[Tally]) -> Report {
+/// One line for each node and a closing line: where a node's count is not the harness's, the line says
+/// `DISAGREE` and by how much, and the report does not agree.
+pub fn cross_check(tallies: &[Tally]) -> Report {
+    let mut lines = Vec::with_capacity(tallies.len() + 1);
+    for tally in tallies {
+        let Tally {
+            node,
+            held,
+            reported,
+        } = tally;
+        let verdict = match reported.cmp(held) {
+            std::cmp::Ordering::Equal => "agree".to_owned(),
+            std::cmp::Ordering::Less => {
+                format!("DISAGREE, the node counts {} fewer", held - reported)
+            }
+            std::cmp::Ordering::Greater => {
+                format!("DISAGREE, the node counts {} more", reported - held)
+            }
+        };
+        lines.push(format!(
+            "connections cross-check, node {node}: held {held}, /metrics {reported}: {verdict}"
+        ));
+    }
+    let held: u64 = tallies.iter().map(|tally| tally.held).sum();
+    let reported: u64 = tallies.iter().map(|tally| tally.reported).sum();
+    let disagreeing = tallies
+        .iter()
+        .filter(|tally| tally.held != tally.reported)
+        .count();
+    let verdict = match disagreeing {
+        0 => "agree".to_owned(),
+        1 => "DISAGREE on 1 node".to_owned(),
+        many => format!("DISAGREE on {many} nodes"),
+    };
+    lines.push(format!(
+        "connections cross-check over {} nodes: held {held}, /metrics {reported}: {verdict}",
+        tallies.len()
+    ));
     Report {
-        agrees: true,
-        lines: Vec::new(),
+        agrees: disagreeing == 0,
+        lines,
     }
 }
 
