@@ -299,8 +299,8 @@ run "each_user_has_the_rule_of_its_role_and_no_wider" {
     error_message = "every user that may connect has the dangerous commands taken away straight after, which is what removes CLIENT KILL, CLIENT PAUSE and CLIENT LIST"
   }
   assert {
-    condition     = alltrue([for u in [aws_elasticache_user.node, aws_elasticache_user.bench_admin, aws_elasticache_user.bench_runner] : u.engine == "valkey" && one(u.authentication_mode).type == "password" && !strcontains(u.access_string, "~*") && !strcontains(u.access_string, "flush") && !strcontains(u.access_string, "+@all")])
-    error_message = "each user authenticates by password, on Valkey, and has no all-keys pattern, no flush and no +@all"
+    condition     = alltrue([for u in [aws_elasticache_user.node, aws_elasticache_user.bench_admin, aws_elasticache_user.bench_runner] : u.engine == "valkey" && one(u.authentication_mode).type == "password" && !strcontains(u.access_string, "~*") && !strcontains(u.access_string, "+flush") && !strcontains(u.access_string, "+script|flush") && !strcontains(u.access_string, "+@all") && !strcontains(u.access_string, "+@admin") && !strcontains(u.access_string, "+@dangerous")])
+    error_message = "each user authenticates by password, on Valkey, and has no all-keys pattern, no flush command granted and no +@all, +@admin or +@dangerous"
   }
 }
 
@@ -492,6 +492,10 @@ run "the_deployed_config_is_the_one_the_benchmarks_need_and_holds_no_secret" {
     condition     = !strcontains(output.node_config, var.client_secret) && !strcontains(output.node_config, var.admin_client_secret) && !strcontains(output.node_config, "rediss://") && !strcontains(output.node_config, var.signing_keys) && strcontains(output.node_config, var.client_secret_hash) && strcontains(output.node_config, var.admin_client_secret_hash)
     error_message = "the config holds the clients' hashes and none of the secrets"
   }
+  assert {
+    condition     = output.node_config == file("${path.module}/tests/fixtures/node-config.yaml")
+    error_message = "the config tofu renders for these inputs is the fixture the gate gives to ostrel config check"
+  }
 }
 
 run "the_bench_host_is_x86_64_in_the_private_subnet_with_no_way_in" {
@@ -599,6 +603,10 @@ run "the_agent_role_trusts_the_variable_and_nothing_wider" {
   assert {
     condition     = one([for s in jsondecode(aws_iam_role_policy.agent.policy).Statement : s.Resource if contains(flatten([s.Action]), "iam:PassRole")]) == toset([aws_iam_role.execution.arn]) || one([for s in jsondecode(aws_iam_role_policy.agent.policy).Statement : s.Resource if contains(flatten([s.Action]), "iam:PassRole")]) == aws_iam_role.execution.arn
     error_message = "iam:PassRole is allowed on the task execution role only"
+  }
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.agent.policy).Statement : s.Resource if contains(flatten([s.Action]), "ssm:ResumeSession")]) == "arn:aws:ssm:*:*:session/$${aws:userid}-*"
+    error_message = "a session may be resumed when it is the caller's own"
   }
   assert {
     condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.agent.policy).Statement : s.Resource if contains(flatten([s.Action]), "ssm:StartSession")])) == toset([aws_instance.bench_host.arn, "arn:aws:ssm:us-east-1::document/AWS-StartSSHSession"])

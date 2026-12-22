@@ -169,11 +169,12 @@ resource "aws_instance" "node_host" {
     #!/bin/bash
     echo "ECS_CLUSTER=${aws_ecs_cluster.bench.name}" >> /etc/ecs/ecs.config
     echo "ECS_ENABLE_CONTAINER_METADATA=true" >> /etc/ecs/ecs.config
+    echo "ECS_AWSVPC_BLOCK_IMDS=true" >> /etc/ecs/ecs.config
   EOT
 
   metadata_options {
     http_tokens                 = "required"
-    http_put_response_hop_limit = 2
+    http_put_response_hop_limit = 1
   }
 
   root_block_device {
@@ -183,6 +184,12 @@ resource "aws_instance" "node_host" {
   }
 
   tags = merge(local.tags, { Name = "ostrel-bench-node-${count.index}" })
+
+  # The image the parameter names today is not the one the host booted: a later apply must not replace a host under a
+  # running benchmark for that, and a new image is taken by replacing the host on purpose.
+  lifecycle {
+    ignore_changes = [ami]
+  }
 }
 
 resource "aws_service_discovery_private_dns_namespace" "bench" {

@@ -6,8 +6,12 @@
 # SHA-256 of its archive. The check never uses a tofu found on the machine and never passes without running one: when the
 # pinned release or the providers cannot be fetched, the script says what it was fetching and fails.
 #
-# Nothing here reaches AWS: the providers are mocked, no credential is read, and the project is copied into the target
-# directory first, so that its lock file and plugin directory never land in the tree.
+# Nothing here reaches AWS: the providers are mocked, no credential is read, and the project's own files (.tf, .tftpl,
+# .tftest.hcl, .sh and .yaml, and no other) are copied into the target directory first, so that its lock file and
+# plugin directory never land in the tree and a tfvars file, a secret or a note never lands in the check.
+#
+# A check that runs nothing passes by itself, so the number of tests each part must run is held below, and a part that
+# runs another number fails.
 # Usage: scripts/bench-aws-check.sh
 set -eu
 
@@ -21,6 +25,11 @@ work=$target/bench-aws-check
 # The variables the project requires and has no default for. A variable that gains a default, or a new one that has
 # none, fails the check until this list says so.
 required="admin_client_secret admin_client_secret_hash agent_trusted_role_arn client_secret client_secret_hash signing_keys"
+
+# The runs of `tofu test` in tests/, and the checks each shell test prints. Whoever adds a run or a check changes the
+# number here in the same commit.
+expected_runs=41
+expected_shell_checks="bench-cluster_test:125 bench-env_test:21 bench-aws_test:20"
 
 fail() {
     echo "bench-aws-check: $*" >&2
@@ -70,7 +79,7 @@ fi
 [ "$("$tofu" version | sed -n '1s/^OpenTofu v//p')" = "$version" ] || fail "$tofu is not OpenTofu $version"
 
 # No account: nothing may find a credential, a profile or an instance metadata service to call.
-for variable in $(env | sed -n 's/^\(AWS_[A-Z_]*\)=.*/\1/p'); do
+for variable in $(env | sed -n 's/^\(AWS_[A-Z_]*\|TF_VAR_[A-Za-z0-9_]*\|TF_CLI_ARGS[A-Za-z_]*\)=.*/\1/p'); do
     unset "$variable"
 done
 export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
@@ -83,7 +92,10 @@ export TF_ENCRYPTION='key_provider "pbkdf2" "state" { passphrase = "bench-aws-ch
 
 rm -rf "$work" "$TF_DATA_DIR"
 mkdir -p "$work" "$TF_PLUGIN_CACHE_DIR"
-(cd "$project" && tar -cf - --exclude .terraform --exclude .terraform.lock.hcl .) | (cd "$work" && tar -xf -)
+# Only the kinds of file the project is made of are copied, by name and not by what git tracks (the dev container sees
+# a worktree whose git directory is outside its mount): a tfvars file, a state file, an .envrc, a note or an ssh config
+# in the directory never reaches the check, whatever it holds.
+(cd "$project" && find . -name .terraform -prune -o -type f \( -name '*.tf' -o -name '*.tftpl' -o -name '*.tftest.hcl' -o -name '*.sh' -o -name '*.yaml' \) -print0 | tar --null -T - -cf -) | (cd "$work" && tar -xf -)
 
 "$tofu" -chdir="$work" fmt -check -recursive -diff -no-color || fail "tofu fmt -check: the project is not formatted; run tofu fmt -recursive in deploy/bench/aws"
 
@@ -118,7 +130,13 @@ for path in sorted(glob.glob(sys.argv[1] + "/*.tf")):
 if missing:
     sys.exit("resources that take tags and set none: " + ", ".join(missing))
 ' "$work" || fail "a resource that takes tags sets none"
-"$tofu" -chdir="$work" test -no-color || fail "tofu test failed"
+"$tofu" -chdir="$work" test -no-color > "$target/bench-aws-check-test.log" 2>&1 || {
+    cat "$target/bench-aws-check-test.log" >&2
+    fail "tofu test failed"
+}
+cat "$target/bench-aws-check-test.log"
+ran=$(sed -n 's/^Success! \([0-9]*\) passed, 0 failed\.$/\1/p' "$target/bench-aws-check-test.log")
+[ "$ran" = "$expected_runs" ] || fail "tofu test passed '$ran' runs, and this script expects exactly $expected_runs: a run was added or lost, or none ran"
 
 # A plan that is given no input must name exactly the variables that have no default, and fail.
 if "$tofu" -chdir="$work" test -no-color -test-directory=tests_missing > "$target/bench-aws-check-missing.log" 2>&1; then
@@ -130,5 +148,30 @@ if [ "$reported" != "$required" ]; then
     fail "the variables a plan asks for are '$reported' and this script lists '$required'"
 fi
 
-sh "$work/scripts/bench-cluster_test.sh" || fail "the reset script's test failed"
-echo "bench-aws-check: OpenTofu $version: fmt, validate, test (mocked providers), the inputs a plan asks for, and the reset script's test passed"
+for entry in $expected_shell_checks; do
+    name=${entry%%:*}
+    sh "$work/scripts/$name.sh" > "$target/bench-aws-check-$name.log" 2>&1 || {
+        cat "$target/bench-aws-check-$name.log" >&2
+        fail "the shell test $name failed"
+    }
+    ran=$(sed -n "s/^$name: \\([0-9]*\\) checks passed\$/\\1/p" "$target/bench-aws-check-$name.log")
+    [ "$ran" = "${entry#*:}" ] || fail "the shell test $name passed '$ran' checks, and this script expects exactly ${entry#*:}"
+done
+
+# The config the nodes load is the config Ostrel itself accepts: the fixture is what tofu renders for the test inputs
+# (a run of the test suite compares the two), and the workspace binary checks it, without the secrets it names. A copy
+# with the Backend kind broken must be refused, or the check proves nothing.
+fixture=$project/tests/fixtures/node-config.yaml
+command -v cargo > /dev/null 2>&1 || fail "cargo is needed to run ostrel config check over the deployed config; no check was run"
+(cd "$root" && cargo run -q -p ostrel -- --config "$fixture" config check --no-secrets) > "$target/bench-aws-check-config.log" 2>&1 || {
+    cat "$target/bench-aws-check-config.log" >&2
+    fail "ostrel config check refused the config the bench environment deploys"
+}
+sed 's/^  kind: redis$/  kind: nonsense/' "$fixture" > "$target/bench-aws-check-broken.yaml"
+if cmp -s "$fixture" "$target/bench-aws-check-broken.yaml"; then
+    fail "the broken copy of the config is not broken"
+fi
+if (cd "$root" && cargo run -q -p ostrel -- --config "$target/bench-aws-check-broken.yaml" config check --no-secrets) > /dev/null 2>&1; then
+    fail "ostrel config check accepted a config whose Backend kind is nonsense"
+fi
+echo "bench-aws-check: OpenTofu $version: fmt, validate, test (mocked providers), the inputs a plan asks for, the shell tests, and ostrel config check over the deployed config passed"

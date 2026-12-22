@@ -1,0 +1,83 @@
+# The config of every node of the bench environment. It holds no secret: the Backend URL and the signing keys are
+# read from the environment the task's secrets fill, and the clients appear by their argon2id hashes.
+cluster:
+  name: ostrel-bench
+
+backend:
+  kind: redis
+  redis:
+    url_env: OSTREL_REDIS_URL
+    key_prefix: "ostrel:"
+
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+    require_client_auth: true
+    accept_user_auth: false
+    serve_oauth: true
+    max_connections: 25000
+  - name: bench-web
+    kind: http
+    bind: 0.0.0.0:7710
+    require_client_auth: true
+    http:
+      max_sync_wait: 30s
+
+control:
+  bind: 0.0.0.0:7790
+  ui:
+    enabled: false
+
+ops:
+  bind: 0.0.0.0:9090
+
+responders:
+  lease_ttl: 10800000ms
+  heartbeat_interval: 300000ms
+
+housekeeping:
+  poll_interval: 250ms
+
+auth:
+  client:
+    issuer: https://ostrel.bench.invalid
+    audience: ostrel-bench
+    signing_keys_env: OSTREL_SIGNING_KEYS
+    token_rate_per_second: 1000
+    token_burst: 2000
+    clients:
+      - id: bench
+        methods:
+          client_secret:
+            hash: '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA'
+      - id: bench-admin
+        methods:
+          client_secret:
+            hash: '$argon2id$v=19$m=19456,t=2,p=1$c2FsdDI$aGFzaDI'
+  control:
+    issuers:
+      - name: bench
+        issuer: https://ostrel.bench.invalid
+        jwks_uri: http://127.0.0.1:7700/.well-known/jwks.json
+        audiences: [ostrel-bench]
+        attributes:
+          subject: claims.sub
+    roles:
+      admin: "control.subject == 'bench-admin'"
+  authz:
+    default_call: "true"
+    default_serve: "true"
+
+defaults:
+  op_policy:
+    timeout: 3600000ms
+    max_redeliveries: 1
+    retry:
+      max_attempts: 2
+      backoff:
+        initial: 500ms
+        multiplier: 1.0
+        max: 500ms
+        jitter: NONE
+      prefer_different_responder: false

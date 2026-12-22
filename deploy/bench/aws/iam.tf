@@ -179,6 +179,11 @@ resource "aws_iam_role_policy" "agent" {
         },
         {
           Effect   = "Allow"
+          Action   = ["ssm:ResumeSession"]
+          Resource = "arn:aws:ssm:*:*:session/$${aws:userid}-*"
+        },
+        {
+          Effect   = "Allow"
           Action   = ["ssm:DescribeSessions", "ssm:GetConnectionStatus"]
           Resource = "*"
         },

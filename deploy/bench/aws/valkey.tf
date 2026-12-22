@@ -31,11 +31,14 @@ resource "random_password" "user" {
 
 locals {
   node_rule = "on ~${var.key_prefix}* &${var.key_prefix}* +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
-  # The reset's user: INFO, SCAN and UNLINK, under the nodes' prefix and the harness's, and no other key.
-  admin_rule = "on ~${var.key_prefix}* ~${local.harness_key_prefix}* -@all +info +scan +unlink +@connection"
+  # The reset's user: INFO, SCAN and UNLINK, under the nodes' prefix and the harness's, and no other key. It may
+  # connect, which clients do with AUTH, HELLO and CLIENT SETNAME, but not with the dangerous commands that CLIENT KILL
+  # and CLIENT PAUSE belong to; INFO is one of those, so it is granted after them.
+  admin_rule = "on ~${var.key_prefix}* ~${local.harness_key_prefix}* -@all +@connection -@dangerous +info +scan +unlink"
   # The harness's user: the nodes' rule over the harness's own prefix, for the in-process benchmarks and the INFO
-  # readings around each row. It cannot touch a key of the nodes.
-  runner_rule = "on ~${local.harness_key_prefix}* &${local.harness_key_prefix}* +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
+  # readings around each row. It cannot touch a key of the nodes, and it cannot empty or interrupt the script cache
+  # and the functions the nodes share (SCRIPT FLUSH, SCRIPT KILL and every FUNCTION command), which +@scripting grants.
+  runner_rule = "on ~${local.harness_key_prefix}* &${local.harness_key_prefix}* +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get"
 }
 
 resource "aws_elasticache_user" "default" {

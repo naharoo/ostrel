@@ -52,4 +52,11 @@ resource "aws_instance" "bench_host" {
   }
 
   tags = merge(local.tags, { Name = "ostrel-bench-host" })
+
+  # As the node hosts: a newer image does not replace the host, and with it the sources and results on its disk. A
+  # change to its cloud-init or scripts does (user_data_replace_on_change), on purpose: cloud-init runs once, and a host
+  # that kept its first boot would run scripts that are not the repository's.
+  lifecycle {
+    ignore_changes = [ami]
+  }
 }
