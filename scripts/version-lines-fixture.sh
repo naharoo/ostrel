@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Sourced by sdk-versions-test.sh and release-test.sh: writes into a fixture tree, at the paths of this repository,
 # the source lines that carry a version the manifests do not: the SDK_VERSION a runtime announces, the range the
-# TypeScript surface check admits, and the range every generated stub declares, and the image a deployment example runs.
+# TypeScript surface check admits, and the range every generated stub declares and the image a deployment example runs.
 
 # write_version_lines <root> <version>
 write_version_lines() {
@@ -21,4 +21,8 @@ write_version_lines() {
     printf 'export const REQUIRED_RUNTIME = "^%s";\n' "$version" > "$golden/ts/acme/orders/v1/orders_ostrel.ts"
     printf 'export const REQUIRED_RUNTIME = "^%s";\n' "$version" > "$golden/ts-keys/acme/keys/v1/keys_ostrel.ts"
     printf 'REQUIRED_RUNTIME: _Final = "^%s"\n' "$version" > "$golden/python/acme/orders/v1/orders_ostrel.py"
+    mkdir -p "$root/deploy/examples"
+    for example in 30-migrate-job 40-node; do
+        printf '          image: ghcr.io/naharoo/ostrel:%s\n' "$version" > "$root/deploy/examples/$example.yaml"
+    done
 }

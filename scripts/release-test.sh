@@ -120,6 +120,9 @@ expect "moves: the golden Python stub declares ^0.2.0" grep -qxF 'REQUIRED_RUNTI
 expect "moves: the TypeScript surface check admits ^0.2.0" grep -qxF 'export type AdmittedRanges = "^0.2.0";' "$root/crates/ostrel-codegen/tests/ts-check/surface/index.d.ts"
 expect "moves: the TypeScript usage check matches ^0.2.0" grep -qxF 'export const matched: sdk.RuntimeAdmits<"^0.2.0"> = true;' "$root/crates/ostrel-codegen/tests/ts-check/usage_check.ts"
 
+expect "moves: the migration job of the deployment examples runs the image of 0.2.0" grep -qxF '          image: ghcr.io/naharoo/ostrel:0.2.0' "$root/deploy/examples/30-migrate-job.yaml"
+expect "moves: the node of the deployment examples runs the image of 0.2.0" grep -qxF '          image: ghcr.io/naharoo/ostrel:0.2.0' "$root/deploy/examples/40-node.yaml"
+
 # A leading v is the tag's spelling of the same version.
 fixture v_prefixed 0.1.0
 run v_prefixed v0.2.0 0
