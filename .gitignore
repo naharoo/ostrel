@@ -11,7 +11,7 @@ lcov.info
 /capture
 __pycache__/
 
-# OpenTofu: variables, state and provider locks stay on the machine; only *.tfvars.example is tracked
+# OpenTofu: variables, state, saved plans and provider locks stay on the machine; only *.tfvars.example is tracked
 *.tfvars
 *.auto.tfvars
 backend.hcl
@@ -23,3 +23,6 @@ crash.log
 deploy/bench/aws/ssh_config
 deploy/bench/aws/.envrc
 /bench-results/
+*.tfvars.json
+*.tfplan
+tfplan

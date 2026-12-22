@@ -29,6 +29,11 @@ fn twelve(digit: char) -> String {
     digit.to_string().repeat(12)
 }
 
+/// Three groups of four digits as the console writes them, built at run time for the same reason as [`twelve`].
+fn grouped(separator: char) -> String {
+    ["4444"; 3].join(&separator.to_string())
+}
+
 fn key(prefix: &str) -> String {
     format!("{prefix}{}", "Q7".repeat(8))
 }
@@ -256,17 +261,23 @@ mod account_numbers {
 
     #[test]
     fn the_console_form_of_an_account_number_with_dashes_trips_the_guard() {
-        let text = "Account ID: 4444-4444-4444\n";
+        let text = format!("Account ID: {}\n", grouped('-'));
 
-        assert_eq!(found(&[("a.md", text)]), on_line("a.md", 1, account_number));
+        assert_eq!(
+            found(&[("a.md", &text)]),
+            on_line("a.md", 1, account_number)
+        );
     }
 
     #[test]
     fn an_account_number_in_groups_of_four_separated_by_spaces_trips_the_guard() {
-        let text = "the account 4444 4444 4444 is ours\n4444 4444 4444 is the account\n";
+        let text = format!(
+            "the account {0} is ours\n{0} is the account\n",
+            grouped(' ')
+        );
 
         assert_eq!(
-            found(&[("a.md", text)]),
+            found(&[("a.md", &text)]),
             vec![
                 ("a.md".to_owned(), account_number(1)),
                 ("a.md".to_owned(), account_number(2)),
@@ -276,8 +287,8 @@ mod account_numbers {
 
     #[test]
     fn a_dashed_number_before_a_marker_is_beside_it_by_the_same_reach() {
-        let at_forty = format!("4444-4444-4444{}account\n", " ".repeat(40));
-        let at_forty_one = format!("4444-4444-4444{}account\n", " ".repeat(41));
+        let at_forty = format!("{}{}account\n", grouped('-'), " ".repeat(40));
+        let at_forty_one = format!("{}{}account\n", grouped('-'), " ".repeat(41));
 
         assert_eq!(
             found(&[("a.md", &at_forty)]),
@@ -478,13 +489,10 @@ mod arns {
     }
 
     #[test]
-    fn an_arn_of_another_partition_name_is_still_an_account_number_beside_its_prefix() {
+    fn an_arn_of_any_partition_text_with_an_account_field_is_an_arn() {
         let text = format!("arn:other:iam::{}:root\n", twelve('4'));
 
-        assert_eq!(
-            found(&[("a.md", &text)]),
-            on_line("a.md", 1, account_number)
-        );
+        assert_eq!(found(&[("a.md", &text)]), on_line("a.md", 1, arn));
     }
 
     #[test]

@@ -82,8 +82,8 @@ fn links_task(root: &Path) -> anyhow::Result<links::Report> {
     Ok(links::check(&carried.docs, &carried.entries))
 }
 
-/// Scans the files git tracks under `root` (the tree itself where git cannot be asked, unless `require_git`) for
-/// anything that identifies an AWS account.
+/// Scans the files git lists under `root`, staged or not and never ignored (the tree itself where git cannot be asked,
+/// unless `require_git`), for anything that identifies an AWS account.
 fn account_guard_task(
     root: &Path,
     ls_files: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
@@ -100,7 +100,13 @@ fn git_ls_files(root: &Path) -> io::Result<Vec<u8>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["ls-files", "-z"])
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
         .output()?;
     if output.status.success() {
         Ok(output.stdout)
