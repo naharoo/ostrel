@@ -16,3 +16,7 @@ Decisions 14, 36 and 40 ask the remote rig to refuse a node outside the SDK's su
 ## Consequences
 
 An old node fails the run before any figure is taken. A figure on a Backend whose `INFO` the user may not read (ElastiCache refuses `CONFIG` but allows `INFO`) is told, and one it cannot read is not. The check of the connections is only as good as the gauge: connections the Responders and the harness's other callers hold are in `before`, and so are taken out by the difference.
+
+## Amendment
+
+Decision 2 stands as "each row": the Backend's `INFO` is read around the timed section of each row, or of the one section that yields several rows, and told beside it; a window that cannot be read fails ([ADR 1210](1210-a-figure-of-the-remote-rig-is-attached-to-the-section-that-gave-it-divided-only-among-the-nodes-that-served-it-and-a-reading-that-cannot-be-taken-fails.md)). The version check is repeated after every reset.

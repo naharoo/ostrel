@@ -27,3 +27,7 @@ The contracts and the quiet wait add to the time of a benchmark and none to its 
 - Pushing the contracts once at the start: the reset unlinks them.
 - Spreading the `http` calls: the body would take a list of listeners, and the measured quantity (one node's HTTP path) would then be a blend.
 - Reading `INFO` for each row of the table: one run measures several rows over one window, so a reading for each would overlap.
+
+## Amendment
+
+Superseded where it says otherwise by [ADR 1209](1209-a-reset-replaces-the-nodes-so-the-remote-rig-is-established-again-after-each-one.md) and [ADR 1210](1210-a-figure-of-the-remote-rig-is-attached-to-the-section-that-gave-it-divided-only-among-the-nodes-that-served-it-and-a-reading-that-cannot-be-taken-fails.md): the rig is established again after each reset; the Backend reading is per row, not per run; only rows whose calls go through every node are divided among the nodes, and a Responder count below the number of nodes makes calls to a node without one remote dispatches; placement restarts at the first node in each run; the listener is named by `--data-listener` (default `internal`).

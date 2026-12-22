@@ -17,3 +17,7 @@ Decisions 37 and 38 give the remote rig a reset command that the bench environme
 ## Consequences
 
 A reset costs what the environment's script costs, once for each benchmark, as decision 38 says; the record states that the runs of a benchmark share a cluster. The cadence and the failures are tested with a runner and a readiness double that record the order of the events.
+
+## Amendment
+
+The reset is followed by a new establishing of the rig on the nodes as they are then, retried a counted number of times and bounded in time ([ADR 1209](1209-a-reset-replaces-the-nodes-so-the-remote-rig-is-established-again-after-each-one.md)); the command and every ask of a node have a bound.

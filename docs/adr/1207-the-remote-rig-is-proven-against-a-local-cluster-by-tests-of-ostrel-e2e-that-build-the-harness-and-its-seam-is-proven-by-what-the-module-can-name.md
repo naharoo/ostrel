@@ -24,3 +24,7 @@ The first run in a fresh target directory pays for one more build. The tests nee
 - A test in `ostrel-bench`: it would run in `just test` without the node binary, and either fail there or have to skip.
 - A `build.rs` or an artifact dependency to build the nodes for `ostrel-bench`: unstable, or a new dependency edge the architecture rules do not allow.
 - A build step added to `just test`: changes the gate for one test, which the brief does not allow.
+
+## Amendment
+
+The tests build the harness in the node binary's profile and use the path cargo reports; the harness runs in its own process group that is killed when the test ends however it ends, and the test waits for the group to be empty. The seam test claims only what it checks: no remote module names a node, a Redis, a container or `/proc`, and only the reset module starts a command. The reset of these tests restarts no node: replacement of nodes after a reset is proven against a double that moves the endpoints ([ADR 1209](1209-a-reset-replaces-the-nodes-so-the-remote-rig-is-established-again-after-each-one.md)), not end to end.

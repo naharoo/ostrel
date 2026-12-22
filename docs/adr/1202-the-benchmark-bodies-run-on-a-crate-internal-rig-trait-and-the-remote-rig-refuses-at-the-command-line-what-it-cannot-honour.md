@@ -25,3 +25,7 @@ A benchmark body that reads a node's `/proc` cannot be made generic by accident:
 - A second binary for the remote rig: rejected by decision 2; it would copy the bodies.
 - A `dyn Rig`: the bodies are generic functions, never stored, and an `async fn` in a trait is not dyn-compatible.
 - Credentials as flag values: they would show in the process list of the bench host.
+
+## Amendment
+
+Decision 2 holds as: the remote rig starts no node, no Redis and no container and reads no `/proc`. It does start Responder processes on the bench host and runs the reset command; the seam test names what the remote modules must not mention and which module alone may start a command, and the private constructor of `NodeProcess` holds the rest ([ADR 1207](1207-the-remote-rig-is-proven-against-a-local-cluster-by-tests-of-ostrel-e2e-that-build-the-harness-and-its-seam-is-proven-by-what-the-module-can-name.md)). `stream-window` is refused on the remote rig ([ADR 1210](1210-a-figure-of-the-remote-rig-is-attached-to-the-section-that-gave-it-divided-only-among-the-nodes-that-served-it-and-a-reading-that-cannot-be-taken-fails.md)).
