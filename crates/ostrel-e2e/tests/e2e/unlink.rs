@@ -158,7 +158,7 @@ async fn unlink_refuses_what_it_must_with_a_non_zero_status_the_exact_words_and_
         ),
     ];
     for (url, args, message) in refusals {
-        let ran = unlink(url, &args).await?;
+        let ran = unlink(url, args).await?;
         assert!(!ran.status.success(), "{args:?} was not refused");
         assert_eq!(text(&ran.stdout), "", "{args:?}");
         assert_eq!(text(&ran.stderr), message, "{args:?}");

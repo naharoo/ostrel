@@ -159,6 +159,25 @@ fn millis(duration: Duration) -> String {
 }
 
 impl NodeConfig {
+    /// The entries of `auth.control.issuers`, each line ending its line: the issuer of the control tokens and, for
+    /// a scenario that lets a client take its control token with its secret as the bench environment's admin
+    /// client does, one that trusts the cluster's own client tokens as well. Its keys are served beside the
+    /// issuer's own, because a node binds its ports itself and no node can name its own address.
+    fn control_issuers(&self) -> String {
+        let own = if self.extra.control_trusts_clients {
+            format!(
+                "      - name: clients\n        issuer: https://ostrel.e2e.invalid\n        jwks_uri: {}\n        audiences: [{}]\n        attributes:\n          subject: claims.sub\n",
+                self.control_jwks_uri, self.cluster_name
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "      - name: e2e\n        issuer: {}\n        jwks_uri: {}\n        audiences: [{CONTROL_AUDIENCE}]\n        attributes:\n          subject: claims.sub\n{own}",
+            self.control_issuer, self.control_jwks_uri
+        )
+    }
+
     pub fn render(&self) -> String {
         let Timing {
             heartbeat_interval,
@@ -217,13 +236,7 @@ housekeeping:
     issuer: https://ostrel.e2e.invalid
 {client_lines}  control:
     issuers:
-      - name: e2e
-        issuer: {issuer}
-        jwks_uri: {jwks}
-        audiences: [{CONTROL_AUDIENCE}]
-        attributes:
-          subject: claims.sub
-{own_control_issuer}    roles:
+{control_issuers}    roles:
 {role_lines}  authz:
 {authz_lines}",
             name = self.cluster_name,
@@ -246,10 +259,7 @@ housekeeping:
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),
             role_lines = self.extra.options.role_lines(),
             authz_lines = self.extra.options.authz_lines(),
-            issuer = self.control_issuer,
-            jwks = self.control_jwks_uri,
-            own_control_issuer =
-                own_control_issuer(&self.extra, &self.cluster_name, &self.control_jwks_uri),
+            control_issuers = self.control_issuers(),
         );
         for line in &self.extra.auth_lines {
             yaml.push_str(line);
@@ -287,19 +297,6 @@ fn redis_lines(extra: &Extra) -> String {
     format!(
         "    command_timeout: {}\n{pool}{sentinels}",
         millis(timeout)
-    )
-}
-
-/// The control issuer that trusts the cluster's own client tokens, whose keys the control issuer's key set serves
-/// beside its own (a node binds its ports itself, so no node can name its own address), for a scenario that lets a
-/// client take its control token with its secret as the bench environment's admin client does. Each line ends its
-/// line; none where the scenario does not.
-fn own_control_issuer(extra: &Extra, cluster_name: &str, jwks_uri: &str) -> String {
-    if !extra.control_trusts_clients {
-        return String::new();
-    }
-    format!(
-        "      - name: clients\n        issuer: https://ostrel.e2e.invalid\n        jwks_uri: {jwks_uri}\n        audiences: [{cluster_name}]\n        attributes:\n          subject: claims.sub\n"
     )
 }
 
