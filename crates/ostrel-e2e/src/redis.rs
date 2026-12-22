@@ -27,6 +27,8 @@ pub enum RedisUnavailable {
     Unanswering(#[from] Unanswering),
     #[error("the key {key} is of the type {kind}, which a scan of the keyspace does not read")]
     UnreadableType { key: String, kind: String },
+    #[error("the server did not create the user {user}: it said `{reply}`")]
+    UserRefused { user: String, reply: String },
 }
 
 /// The command that reads a key of a type, in full.
@@ -135,6 +137,19 @@ async fn published_url(
     Ok(format!("redis://{host}:{port}"))
 }
 
+/// The url of the user `user` with `password` at the server whose url is `url`, which has none.
+fn url_of_user(url: &str, user: &str, password: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, address)) => format!("{scheme}://{user}:{password}@{address}"),
+        None => url.to_owned(),
+    }
+}
+
+/// Whether the server's reply to `ACL SETUSER` is its acceptance.
+fn user_accepted(reply: &str) -> bool {
+    reply.trim() == "OK"
+}
+
 /// A running Redis the nodes of one cluster share.
 pub struct Redis {
     url: String,
@@ -180,6 +195,28 @@ impl Redis {
             server,
             container,
         })
+    }
+
+    /// A user of this server with `password` and `rules` (the tokens of `ACL SETUSER` after the name, separated by
+    /// spaces), answered as the url that logs in as it.
+    pub async fn add_user(
+        &self,
+        user: &str,
+        password: &str,
+        rules: &str,
+    ) -> Result<String, RedisUnavailable> {
+        let password_rule = format!(">{password}");
+        let mut command = vec![self.server.cli(), "ACL", "SETUSER", user, &password_rule];
+        command.extend(rules.split_whitespace());
+        let mut sent = self.container.exec(ExecCommand::new(command)).await?;
+        let reply = String::from_utf8_lossy(&sent.stdout_to_vec().await?).into_owned();
+        if !user_accepted(&reply) {
+            return Err(RedisUnavailable::UserRefused {
+                user: user.to_owned(),
+                reply: reply.trim().to_owned(),
+            });
+        }
+        Ok(url_of_user(&self.url, user, password))
     }
 
     /// A replica of this server, started in Docker and answering once its link to this server is up.

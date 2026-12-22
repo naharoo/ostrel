@@ -16,8 +16,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use ostrel_e2e::cluster::Cluster;
-use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
-use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
+use ostrel_e2e::config_options::{ClientSpec, ConfigOptions, RetrySpec};
+use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, Extra};
 use ostrel_e2e::wait::{GRACE, until};
 use ostrel_gateway_proto::ostrel::Jitter;
 use tokio::process::Command;
@@ -44,6 +44,28 @@ const NODES: usize = 3;
 /// The prefix the nodes of the test cluster keep their own keys under.
 const NODES_OWN_PREFIX: &str = "ostrel:";
 
+/// The keyspace the harness's in-process benchmarks are given, which is not the nodes' own: what the bench
+/// environment's `BENCH_HARNESS_KEY_PREFIX` holds.
+const HARNESS_KEYSPACE: &str = "bench-remote:";
+
+/// The rule of the bench environment's `bench-runner` user (`runner_rule` of `deploy/bench/aws/valkey.tf`) over the
+/// prefix every harness keyspace begins with: the user whose url the harness is given, and which may not touch a
+/// key of the nodes. A change to either changes the other.
+const RUNNER_RULE: &str = "on ~bench-* &bench-* +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get";
+const RUNNER_USER: &str = "bench-runner";
+const RUNNER_PASSWORD: &str = "runner-password";
+
+/// The client of the bench environment whose secret takes the control token (`--admin-id`).
+const ADMIN_CLIENT_ID: &str = "bench-admin";
+
+/// How the harness is given the control token: the one a test issues, or the one the admin client takes with its
+/// secret as the bench environment's harness does.
+#[derive(Clone, Copy)]
+enum Control {
+    Token,
+    ClientSecret,
+}
+
 /// The calls of each of the benchmarks that time them.
 const CALLS: usize = 100;
 
@@ -54,7 +76,6 @@ struct Ran {
     ops_urls: Vec<String>,
     /// Every key the Backend holds when the harness has ended.
     keys: Vec<String>,
-    key_prefix: String,
 }
 
 /// The `ostrel-bench` binary, built with the cargo that runs this test in the profile of the node binary, and the
@@ -132,8 +153,17 @@ async fn cluster_as_the_bench_environment_configures_it() -> Result<Cluster, Box
             }),
             ..ConfigOptions::default()
         },
+        control_trusts_clients: true,
         ..Extra::default()
     };
+    cluster_options.extra.options.clients.push(ClientSpec {
+        id: ADMIN_CLIENT_ID.to_owned(),
+        secret: Some(CLIENT_SECRET.to_owned()),
+        secret_hash: Some(CLIENT_SECRET_HASH.to_owned()),
+        federated: false,
+        public_key: None,
+        labels: Vec::new(),
+    });
     // No contract is pushed here: the remote rig pushes them itself, and a cluster that held them already would
     // not show that it does.
     Ok(Cluster::start(cluster_options).await?)
@@ -141,11 +171,14 @@ async fn cluster_as_the_bench_environment_configures_it() -> Result<Cluster, Box
 
 /// Runs the harness on a fresh cluster for `names`, `runs` times each, and answers what it printed. Nothing of the
 /// harness's process group is left when it returns.
-async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>> {
+async fn run_harness(names: &[&str], runs: usize, control: Control) -> Result<Ran, Box<dyn Error>> {
     let cluster = cluster_as_the_bench_environment_configures_it().await?;
+    let runner_url = cluster
+        .redis
+        .add_user(RUNNER_USER, RUNNER_PASSWORD, RUNNER_RULE)
+        .await?;
     let harness = harness_binary().await?;
     let resets = cluster.dir().join("resets.txt");
-    let key_prefix = format!("{}:", cluster.cluster_name());
 
     let mut command = Command::new(&harness);
     command.arg("remote");
@@ -169,9 +202,8 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
     command
         .args(["--client-id", CLIENT_ID])
         .args(["--client-secret-env", "BENCH_CLIENT_SECRET"])
-        .args(["--control-token-env", "BENCH_CONTROL_TOKEN"])
         .args(["--backend-url-env", "BENCH_BACKEND_URL"])
-        .args(["--key-prefix", &key_prefix])
+        .args(["--key-prefix", HARNESS_KEYSPACE])
         .args([
             "--reset-command",
             &format!("echo reset >> '{}'", resets.display()),
@@ -183,13 +215,25 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
         .args(["--watch-connections", "4"])
         .args(["--connections", "30"])
         .env("BENCH_CLIENT_SECRET", CLIENT_SECRET)
-        .env("BENCH_CONTROL_TOKEN", cluster.admin_token()?)
-        .env("BENCH_BACKEND_URL", cluster.redis.url())
+        .env("BENCH_BACKEND_URL", &runner_url)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    match control {
+        Control::Token => {
+            command
+                .args(["--control-token-env", "BENCH_CONTROL_TOKEN"])
+                .env("BENCH_CONTROL_TOKEN", cluster.admin_token()?);
+        }
+        Control::ClientSecret => {
+            command
+                .args(["--admin-id", ADMIN_CLIENT_ID])
+                .args(["--admin-secret-env", "BENCH_ADMIN_SECRET"])
+                .env("BENCH_ADMIN_SECRET", CLIENT_SECRET);
+        }
+    }
     for name in names {
         command.args(["--only", name]);
     }
@@ -213,7 +257,6 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
     Ok(Ran {
         stdout,
         keys: cluster.redis.keys("*").await?,
-        key_prefix,
         resets: std::fs::read_to_string(&resets)?,
         ops_urls,
     })
@@ -233,56 +276,70 @@ fn first_number(cell: &str) -> Option<f64> {
     cell.split_whitespace().next()?.parse().ok()
 }
 
-/// A line of the table holds figures: samples, a positive median, and for the rows that time a rate (the calls of
-/// `unary` and `http`) a rate above zero and as many samples as calls were made.
-fn assert_figures(line: &str, row: &str) {
+/// Whether a row of the table has a rate: only the rows that time calls over a stretch of time do, the others show
+/// `-`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rate {
+    Told,
+    Untold,
+}
+
+/// A line of the table holds figures: samples, a positive median, and the rate cell the row's kind has: for the
+/// calls of `unary` and `http` as many samples as calls were made.
+fn assert_figures(line: &str, row: &str, rate: Rate) {
     let cells: Vec<&str> = line.split('|').map(str::trim).collect();
     assert_eq!(cells.len(), 7, "{line}");
     let samples: usize = cells.get(2).and_then(|n| n.parse().ok()).unwrap_or(0);
     assert!(samples > 0, "{line}");
     let median = cells.get(3).and_then(|cell| first_number(cell));
     assert!(median.is_some_and(|median| median > 0.0), "{line}");
-    let rate = cells.get(6).and_then(|cell| first_number(cell));
+    let told = cells.get(6).and_then(|cell| first_number(cell));
+    match rate {
+        Rate::Told => assert!(told.is_some_and(|rate| rate > 0.0), "{line}"),
+        Rate::Untold => assert_eq!(cells.get(6), Some(&"-"), "{line}"),
+    }
     if row.contains("unary call") || row.contains("http call") {
         assert_eq!(samples, CALLS, "{line}");
-        assert!(rate.is_some_and(|rate| rate > 0.0), "{line}");
-    } else {
-        assert!(
-            cells.get(6) == Some(&"-") || rate.is_some_and(|rate| rate > 0.0),
-            "{line}"
-        );
     }
 }
 
-/// A row of the table that appears once, and holds figures.
-fn rows_once(ran: &Ran, rows: &[&str]) {
-    for row in rows {
+/// Each row of the table that appears once, and holds the figures its kind does.
+fn rows_once(ran: &Ran, rows: &[(&str, Rate)]) {
+    for (row, rate) in rows {
         let lines = table_lines_of(&ran.stdout, row);
         assert_eq!(lines.len(), 1, "{row}\n{}", ran.stdout);
         for line in lines {
-            assert_figures(line, row);
+            assert_figures(line, row, *rate);
         }
     }
 }
 
-/// What the in-process benchmarks seeded is under the key prefix the reset unlinks and the node user is limited to:
-/// each left keys there, and no key of the Backend is outside it but the nodes' own, which the test cluster keeps
-/// under the default prefix.
-fn assert_seeded_under_the_prefix(ran: &Ran, names: &[&str]) {
+/// What the in-process benchmarks seeded is under the harness's keyspace, which the bench-runner user may write and
+/// the reset reclaims: each benchmark left keys there, and no key of the Backend is outside it but the nodes' own,
+/// which the test cluster keeps under the default prefix and which the harness never touched.
+fn assert_seeded_under_the_harness_keyspace(ran: &Ran, names: &[&str]) {
     for name in names {
-        let seeded = format!("{}{name}-", ran.key_prefix);
+        let seeded = format!("{HARNESS_KEYSPACE}{name}-");
         assert!(
             ran.keys.iter().any(|key| key.starts_with(&seeded)),
             "{name} left no key under {seeded}: {:?}",
             ran.keys
         );
     }
+    assert!(
+        ran.keys.iter().any(|key| key.starts_with(NODES_OWN_PREFIX)),
+        "the nodes hold no key under {NODES_OWN_PREFIX}: {:?}",
+        ran.keys
+    );
     let outside: Vec<&String> = ran
         .keys
         .iter()
-        .filter(|key| !key.starts_with(&ran.key_prefix) && !key.starts_with(NODES_OWN_PREFIX))
+        .filter(|key| !key.starts_with(HARNESS_KEYSPACE) && !key.starts_with(NODES_OWN_PREFIX))
         .collect();
-    assert!(outside.is_empty(), "keys outside the prefix: {outside:?}");
+    assert!(
+        outside.is_empty(),
+        "keys outside both prefixes: {outside:?}"
+    );
 }
 
 fn runs_of(name: &str, runs: usize) -> usize {
@@ -341,7 +398,7 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
         "connections",
         "streams",
     ];
-    let ran = run_harness(&names, 2).await?;
+    let ran = run_harness(&names, 2, Control::Token).await?;
     assert_measured_everything(
         &ran,
         &names,
@@ -371,15 +428,24 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
     rows_once(
         &ran,
         &[
-            "[redis] unary call, 1 in flight",
-            "[redis] http call, 64 in flight",
-            "[redis] call watch open, 1 parties",
-            "[redis] call watch delivery, 1000 parties",
-            "[redis] plain call to the retried op",
-            "[redis] request-stream: time between two items read",
-            "[redis] stream-request: time of one send",
-            "[redis] channel: time between two items read, both ways at once",
-            "[redis] channel: one item sent and answered, 1 in flight",
+            ("[redis] unary call, 1 in flight", Rate::Told),
+            ("[redis] http call, 64 in flight", Rate::Told),
+            ("[redis] call watch open, 1 parties", Rate::Untold),
+            ("[redis] call watch delivery, 1000 parties", Rate::Untold),
+            ("[redis] plain call to the retried op", Rate::Untold),
+            (
+                "[redis] request-stream: time between two items read",
+                Rate::Told,
+            ),
+            ("[redis] stream-request: time of one send", Rate::Told),
+            (
+                "[redis] channel: time between two items read, both ways at once",
+                Rate::Told,
+            ),
+            (
+                "[redis] channel: one item sent and answered, 1 in flight",
+                Rate::Untold,
+            ),
         ],
     );
     let in_flight = "[redis] unary call, 64 in flight";
@@ -391,7 +457,7 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
         ran.stdout
     );
     for line in told {
-        assert_figures(line, in_flight);
+        assert_figures(line, in_flight, Rate::Told);
     }
     // Only the rows whose calls entered the nodes in turn are divided among them: one in flight once (`unary`),
     // and 64 in flight twice (`unary` and `storm`).
@@ -399,8 +465,10 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
     assert_eq!(per_node.len(), 3, "{per_node:?}");
     assert!(
         per_node.iter().all(|line| {
-            line.contains("[redis] unary call, 64 in flight: ")
-                || line.contains("[redis] unary call, 1 in flight: ")
+            (line.contains("[redis] unary call, 64 in flight: ")
+                || line.contains("[redis] unary call, 1 in flight: "))
+                && line.contains("/s entered in all [")
+                && line.contains("/s entered at each [")
         }),
         "{per_node:?}"
     );
@@ -424,7 +492,7 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
 async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_was_given_claims_and_branch_reads()
 -> Test {
     let names = ["claim", "branches"];
-    let ran = run_harness(&names, 1).await?;
+    let ran = run_harness(&names, 1, Control::ClientSecret).await?;
     assert_measured_everything(
         &ran,
         &names,
@@ -434,14 +502,20 @@ async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_w
             ("branches (whole benchmark, seeding included)", 1),
         ],
     );
-    assert_seeded_under_the_prefix(&ran, &["claim", "branches"]);
+    assert_seeded_under_the_harness_keyspace(&ran, &["claim", "branches"]);
     rows_once(
         &ran,
         &[
-            "[redis] claim under 0 skipped invocations",
-            "[redis] claim under 10000 skipped invocations",
-            "[redis] branch read, 2 branches, none ended",
-            "[redis] branch read, 32 branches, 31 ended and unknown",
+            ("[redis] claim under 0 skipped invocations", Rate::Untold),
+            (
+                "[redis] claim under 10000 skipped invocations",
+                Rate::Untold,
+            ),
+            ("[redis] branch read, 2 branches, none ended", Rate::Untold),
+            (
+                "[redis] branch read, 32 branches, 31 ended and unknown",
+                Rate::Untold,
+            ),
         ],
     );
     Ok(())
@@ -451,7 +525,7 @@ async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_w
 async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_was_given_waiters_and_the_herd()
 -> Test {
     let names = ["waiters", "herd"];
-    let ran = run_harness(&names, 1).await?;
+    let ran = run_harness(&names, 1, Control::Token).await?;
     assert_measured_everything(
         &ran,
         &names,
@@ -461,14 +535,20 @@ async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_w
             ("herd (whole benchmark, seeding included)", 1),
         ],
     );
-    assert_seeded_under_the_prefix(&ran, &["waiters", "herd"]);
+    assert_seeded_under_the_harness_keyspace(&ran, &["waiters", "herd"]);
     rows_once(
         &ran,
         &[
-            "[redis] waiter pass over 100 waiting calls",
-            "[redis] waiter pass over 10000 waiting calls",
-            "[redis] queue wake, 10 registrations: enqueue until claimed",
-            "[redis] queue wake, 1000 registrations: the claim scripts of the wake, summed",
+            ("[redis] waiter pass over 100 waiting calls", Rate::Untold),
+            ("[redis] waiter pass over 10000 waiting calls", Rate::Untold),
+            (
+                "[redis] queue wake, 10 registrations: enqueue until claimed",
+                Rate::Untold,
+            ),
+            (
+                "[redis] queue wake, 1000 registrations: the claim scripts of the wake, summed",
+                Rate::Untold,
+            ),
         ],
     );
     Ok(())

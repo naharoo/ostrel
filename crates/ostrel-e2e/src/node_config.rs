@@ -114,6 +114,9 @@ pub struct Extra {
     pub listener_require_client_auth: Option<bool>,
     /// The largest message the node's one data listener sends or takes; unset leaves the listener's default.
     pub listener_max_message_bytes: Option<u64>,
+    /// Whether the control port also trusts the tokens the nodes issue to their clients, whose keys the control
+    /// issuer then serves: a client then takes its control token with its secret.
+    pub control_trusts_clients: bool,
     /// Further data listeners, each a whole entry of `listeners:` indented as such, which bind port zero; the
     /// node says which ports it took.
     pub more_listeners: Vec<String>,
@@ -220,7 +223,7 @@ housekeeping:
         audiences: [{CONTROL_AUDIENCE}]
         attributes:
           subject: claims.sub
-    roles:
+{own_control_issuer}    roles:
 {role_lines}  authz:
 {authz_lines}",
             name = self.cluster_name,
@@ -245,6 +248,8 @@ housekeeping:
             authz_lines = self.extra.options.authz_lines(),
             issuer = self.control_issuer,
             jwks = self.control_jwks_uri,
+            own_control_issuer =
+                own_control_issuer(&self.extra, &self.cluster_name, &self.control_jwks_uri),
         );
         for line in &self.extra.auth_lines {
             yaml.push_str(line);
@@ -282,6 +287,19 @@ fn redis_lines(extra: &Extra) -> String {
     format!(
         "    command_timeout: {}\n{pool}{sentinels}",
         millis(timeout)
+    )
+}
+
+/// The control issuer that trusts the cluster's own client tokens, whose keys the control issuer's key set serves
+/// beside its own (a node binds its ports itself, so no node can name its own address), for a scenario that lets a
+/// client take its control token with its secret as the bench environment's admin client does. Each line ends its
+/// line; none where the scenario does not.
+fn own_control_issuer(extra: &Extra, cluster_name: &str, jwks_uri: &str) -> String {
+    if !extra.control_trusts_clients {
+        return String::new();
+    }
+    format!(
+        "      - name: clients\n        issuer: https://ostrel.e2e.invalid\n        jwks_uri: {jwks_uri}\n        audiences: [{cluster_name}]\n        attributes:\n          subject: claims.sub\n"
     )
 }
 

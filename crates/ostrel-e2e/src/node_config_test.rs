@@ -412,3 +412,44 @@ fn the_rendered_config_carries_the_redis_pool_size_the_extra_names_and_the_nodes
         16
     );
 }
+
+#[test]
+fn the_control_port_trusts_the_clients_tokens_where_the_extra_says_and_only_the_control_issuer_otherwise()
+ {
+    let extra = Extra {
+        control_trusts_clients: true,
+        ..Extra::default()
+    };
+
+    let trusting = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+    trusting.validate().expect("the rendered config holds");
+    let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    let issuers = |loaded: &ClusterConfig| {
+        loaded
+            .auth
+            .control
+            .as_ref()
+            .expect("a control section")
+            .issuers
+            .iter()
+            .map(|issuer| {
+                (
+                    issuer.name.clone(),
+                    issuer.jwks_uri.clone(),
+                    issuer.audiences.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(issuers(&default).len(), 1);
+    assert_eq!(
+        issuers(&trusting).get(1),
+        Some(&(
+            "clients".to_owned(),
+            Some("http://127.0.0.1:17004/jwks".to_owned()),
+            vec!["e2e-test".to_owned()]
+        ))
+    );
+}

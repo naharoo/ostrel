@@ -108,35 +108,52 @@ async fn unlink_refuses_what_it_must_with_a_non_zero_status_the_exact_words_and_
 -> Test {
     let redis = seeded().await?;
     let everything = redis.keys("*").await?;
-    let refusals: [(Option<&str>, [&str; 4], &str); 6] = [
+    let refusals: [(Option<&str>, &[&str], &str); 8] = [
         (
             Some(redis.url()),
-            ["--backend-url-env", URL_VARIABLE, "--key-prefix", ""],
+            &["--backend-url-env", URL_VARIABLE, "--key-prefix", ""],
             "bench failed: an empty key prefix would unlink every key of the Backend: refused\n",
         ),
         (
             Some(redis.url()),
-            ["--backend-url-env", URL_VARIABLE, "--key-prefix", "ostrel"],
+            &["--backend-url-env", URL_VARIABLE, "--key-prefix", "ostrel"],
             "bench failed: the key prefix `ostrel` does not end in `:` or `-`: it would also unlink the keys of every prefix that begins with it\n",
         ),
         (
             None,
-            ["--backend-url-env", URL_VARIABLE, "--key-prefix", "ostrel:"],
+            &["--backend-url-env", URL_VARIABLE, "--key-prefix", "ostrel:"],
             "bench failed: the variable `BENCH_ADMIN_URL` holds no Backend url: it is unset or empty\n",
         ),
         (
             Some(""),
-            ["--backend-url-env", URL_VARIABLE, "--key-prefix", "ostrel:"],
+            &["--backend-url-env", URL_VARIABLE, "--key-prefix", "ostrel:"],
             "bench failed: the variable `BENCH_ADMIN_URL` holds no Backend url: it is unset or empty\n",
         ),
         (
             Some(redis.url()),
-            ["--backend-url-env", URL_VARIABLE, "--key-prefix", ""],
-            "bench failed: an empty key prefix would unlink every key of the Backend: refused\n",
+            &[
+                "--backend-url-env",
+                URL_VARIABLE,
+                "--backend-url-env",
+                URL_VARIABLE,
+                "--key-prefix",
+                "ostrel:",
+            ],
+            "bench failed: `--backend-url-env` is given twice\n",
         ),
         (
             Some(redis.url()),
-            ["--key-prefix", "ostrel:", "--force", "1"],
+            &["--backend-url-env", URL_VARIABLE, "--key-prefix"],
+            "bench failed: `--key-prefix` needs a value\n",
+        ),
+        (
+            Some(redis.url()),
+            &["--backend-url-env", URL_VARIABLE],
+            "bench failed: `--key-prefix` is not given\n",
+        ),
+        (
+            Some(redis.url()),
+            &["--key-prefix", "ostrel:", "--force", "1"],
             "bench failed: `--force` is not an argument of unlink\n",
         ),
     ];

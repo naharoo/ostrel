@@ -279,7 +279,18 @@ impl Cluster {
         } else {
             (None, None)
         };
-        let issuer = Issuer::start().await?;
+        let issuer = Issuer::start_serving(if options.extra.control_trusts_clients {
+            options
+                .extra
+                .options
+                .signing_keys
+                .iter()
+                .map(SigningKey::public_jwk)
+                .collect()
+        } else {
+            Vec::new()
+        })
+        .await?;
         let dir = std::env::temp_dir().join(format!("ostrel-e2e-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).map_err(ClusterError::Directory)?;
         let launch = Launch {
