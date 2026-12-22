@@ -42,7 +42,11 @@ pub fn render_runs(notes: &[String], rows: &[Aggregate]) -> String {
 
 /// For each row that has a rate: what the nodes served in all, and what each of `nodes` served on average, with the
 /// extremes of the runs divided the same way. None for a rig of no node.
-pub fn per_node_lines(rows: &[Aggregate], nodes: usize) -> Vec<String> {
+pub fn per_node_lines(
+    rows: &[Aggregate],
+    nodes: usize,
+    spread: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     if nodes == 0 {
         return Vec::new();
     }
@@ -53,7 +57,7 @@ pub fn per_node_lines(rows: &[Aggregate], nodes: usize) -> Vec<String> {
     let nodes_f = nodes as f64;
     rows.iter()
         .filter_map(|row| {
-            let rate = row.rate.as_ref()?;
+            let rate = row.rate.as_ref().filter(|_rate| spread(&row.name))?;
             Some(format!(
                 "per node, over {nodes} nodes: {}: {:.1} /s in all [{:.1}-{:.1}], {:.1} /s for each [{:.1}-{:.1}]",
                 row.name,

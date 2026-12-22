@@ -5,11 +5,15 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
-use super::{HttpReadiness, ShellReset};
-use crate::reset::{NotReady, Readiness as _, ResetRunner as _};
+use super::{HttpReadiness, NotReady, ShellReset};
+use crate::reset::ResetRunner as _;
 
 /// A node's ops port that answers each request with the next of `statuses`, and the last one thereafter, counting
 /// the requests it answered. The count is read after the answer was, so it is exact.
+fn reset_of(command: &str) -> ShellReset {
+    ShellReset::new(command, Duration::from_secs(60))
+}
+
 async fn ops_port(
     statuses: &'static [u16],
 ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
@@ -43,26 +47,30 @@ async fn ops_port(
 }
 
 const NO_PACE: Duration = Duration::ZERO;
+/// A failure bound of one ask, generous for a local answer.
+const ASK_BOUND: Duration = Duration::from_secs(30);
+/// What a stalled ask or a command is given before it is stopped: the bound is what the test exercises.
+const SHORT_BOUND: Duration = Duration::from_millis(300);
 
 #[tokio::test]
 async fn a_command_that_succeeds_answers_its_exit_code_zero() {
-    assert_eq!(ShellReset::new("exit 0").run().await, Ok(Some(0)));
+    assert_eq!(reset_of("exit 0").run().await, Ok(Some(0)));
 }
 
 #[tokio::test]
 async fn a_command_that_fails_answers_its_own_exit_code() {
-    assert_eq!(ShellReset::new("exit 3").run().await, Ok(Some(3)));
+    assert_eq!(reset_of("exit 3").run().await, Ok(Some(3)));
 }
 
 #[tokio::test]
 async fn a_command_a_signal_ends_answers_no_code() {
-    assert_eq!(ShellReset::new("kill -9 $$").run().await, Ok(None));
+    assert_eq!(reset_of("kill -9 $$").run().await, Ok(None));
 }
 
 #[tokio::test]
 async fn a_command_is_read_by_a_shell_so_that_its_own_pipeline_runs() {
     assert_eq!(
-        ShellReset::new("test \"$(echo a b | wc -w | tr -d ' ')\" = 2 && exit 7")
+        reset_of("test \"$(echo a b | wc -w | tr -d ' ')\" = 2 && exit 7")
             .run()
             .await,
         Ok(Some(7))
@@ -72,7 +80,7 @@ async fn a_command_is_read_by_a_shell_so_that_its_own_pipeline_runs() {
 #[tokio::test]
 async fn a_node_that_answers_ready_at_once_is_asked_once() {
     let (url, seen, serving) = ops_port(&[200]).await;
-    let readiness = HttpReadiness::new(5, NO_PACE);
+    let readiness = HttpReadiness::new(5, NO_PACE, ASK_BOUND);
     assert_eq!(readiness.until_ready(&url).await, Ok(()));
     assert_eq!(seen.load(Ordering::SeqCst), 1);
     serving.abort();
@@ -81,7 +89,7 @@ async fn a_node_that_answers_ready_at_once_is_asked_once() {
 #[tokio::test]
 async fn a_node_that_is_unready_twice_and_then_ready_is_asked_three_times() {
     let (url, seen, serving) = ops_port(&[503, 503, 200]).await;
-    let readiness = HttpReadiness::new(5, NO_PACE);
+    let readiness = HttpReadiness::new(5, NO_PACE, ASK_BOUND);
     assert_eq!(readiness.until_ready(&url).await, Ok(()));
     assert_eq!(seen.load(Ordering::SeqCst), 3);
     serving.abort();
@@ -90,8 +98,36 @@ async fn a_node_that_is_unready_twice_and_then_ready_is_asked_three_times() {
 #[tokio::test]
 async fn a_node_that_is_never_ready_is_asked_exactly_the_polls_allowed_and_fails() {
     let (url, seen, serving) = ops_port(&[503]).await;
-    let readiness = HttpReadiness::new(3, NO_PACE);
+    let readiness = HttpReadiness::new(3, NO_PACE, ASK_BOUND);
     assert_eq!(readiness.until_ready(&url).await, Err(NotReady));
     assert_eq!(seen.load(Ordering::SeqCst), 3);
     serving.abort();
+}
+
+#[tokio::test]
+async fn a_node_that_accepts_and_never_answers_is_given_up_on_after_each_ask_times_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port binds");
+    let url = format!("http://{}", listener.local_addr().expect("a bound address"));
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&accepted);
+    let holding = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _peer)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            held.push(stream);
+        }
+    });
+    let readiness = HttpReadiness::new(2, NO_PACE, SHORT_BOUND);
+    assert_eq!(readiness.until_ready(&url).await, Err(NotReady));
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+    holding.abort();
+}
+
+#[tokio::test]
+async fn a_command_that_does_not_end_within_its_bound_is_stopped_and_says_so() {
+    let stopped = ShellReset::new("exec sleep 600", SHORT_BOUND).run().await;
+    assert_eq!(
+        stopped,
+        Err("the reset command did not end within 300ms: it was stopped".to_owned())
+    );
 }

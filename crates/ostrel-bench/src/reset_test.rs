@@ -1,69 +1,120 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
-use super::{CadenceError, NotReady, Readiness, ResetError, ResetRunner, benchmark_runs, reset};
+use super::{Attempt, CadenceError, Fleet, ResetError, ResetRunner, benchmark_runs, reset};
 
+const NO_PACE: Duration = Duration::ZERO;
+
+/// A reset that records itself and replaces the nodes: each one moves every node to new endpoints, as a service
+/// taken to zero tasks and back does.
 struct Runner<'a> {
     events: &'a RefCell<Vec<String>>,
+    generation: &'a Cell<usize>,
     answer: Result<Option<i32>, String>,
 }
 
 impl ResetRunner for Runner<'_> {
     fn run(&self) -> impl Future<Output = Result<Option<i32>, String>> {
         self.events.borrow_mut().push("reset".to_owned());
+        self.generation.set(self.generation.get() + 1);
         std::future::ready(self.answer.clone())
     }
 }
 
-struct Nodes<'a> {
-    events: &'a RefCell<Vec<String>>,
-    never_ready: Option<&'a str>,
+/// What the rig is established as: the endpoints of the generation of nodes it found.
+#[derive(Debug, PartialEq, Eq)]
+struct Rig {
+    endpoints: Vec<String>,
 }
 
-impl Readiness for Nodes<'_> {
-    fn until_ready(&self, node: &str) -> impl Future<Output = Result<(), NotReady>> {
-        self.events.borrow_mut().push(format!("ready {node}"));
-        std::future::ready(if self.never_ready == Some(node) {
-            Err(NotReady)
+/// Nodes that show themselves to the rig only after `lag` tries of a generation, and then at the endpoints of that
+/// generation; or are refused.
+struct Nodes<'a> {
+    events: &'a RefCell<Vec<String>>,
+    generation: &'a Cell<usize>,
+    lag: usize,
+    tries_of_this_generation: Cell<(usize, usize)>,
+    refuse: Option<&'a str>,
+    never_ready: bool,
+}
+
+impl<'a> Nodes<'a> {
+    fn new(events: &'a RefCell<Vec<String>>, generation: &'a Cell<usize>) -> Self {
+        Self {
+            events,
+            generation,
+            lag: 0,
+            tries_of_this_generation: Cell::new((0, 0)),
+            refuse: None,
+            never_ready: false,
+        }
+    }
+}
+
+impl Fleet for Nodes<'_> {
+    type Rig = Rig;
+
+    fn establish(&self) -> impl Future<Output = Attempt<Rig>> {
+        let generation = self.generation.get();
+        let (seen, tries) = self.tries_of_this_generation.get();
+        let tries = if seen == generation { tries + 1 } else { 1 };
+        self.tries_of_this_generation.set((generation, tries));
+        self.events.borrow_mut().push("establish".to_owned());
+        std::future::ready(if let Some(why) = self.refuse {
+            Attempt::Refused(why.to_owned())
+        } else if self.never_ready || tries <= self.lag {
+            Attempt::NotYet(format!("node b of generation {generation} is not ready"))
         } else {
-            Ok(())
+            Attempt::Ready(Rig {
+                endpoints: ["a", "b", "c"]
+                    .map(|node| format!("generation{generation}-{node}"))
+                    .to_vec(),
+            })
         })
     }
 }
 
-fn names() -> Vec<String> {
-    ["a", "b", "c"].map(str::to_owned).to_vec()
+fn runner<'a>(
+    events: &'a RefCell<Vec<String>>,
+    generation: &'a Cell<usize>,
+    answer: Result<Option<i32>, String>,
+) -> Runner<'a> {
+    Runner {
+        events,
+        generation,
+        answer,
+    }
 }
 
 #[tokio::test]
-async fn a_reset_runs_the_command_then_waits_for_every_node_in_order() {
-    let events = RefCell::new(Vec::new());
-    let runner = Runner {
-        events: &events,
-        answer: Ok(Some(0)),
-    };
-    let nodes = Nodes {
-        events: &events,
-        never_ready: None,
-    };
-    reset(&runner, &nodes, &names())
-        .await
-        .expect("the reset succeeds");
-    assert_eq!(*events.borrow(), ["reset", "ready a", "ready b", "ready c"]);
+async fn a_reset_runs_the_command_then_establishes_the_rig_on_the_nodes_as_they_are_now() {
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let rig = reset(
+        &runner(&events, &generation, Ok(Some(0))),
+        &Nodes::new(&events, &generation),
+        5,
+        NO_PACE,
+    )
+    .await
+    .expect("the reset succeeds");
+    assert_eq!(*events.borrow(), ["reset", "establish"]);
+    assert_eq!(
+        rig.endpoints,
+        ["generation1-a", "generation1-b", "generation1-c"]
+    );
 }
 
 #[tokio::test]
 async fn a_command_that_exits_non_zero_stops_the_run_with_its_status_and_no_node_is_asked() {
-    let events = RefCell::new(Vec::new());
-    let runner = Runner {
-        events: &events,
-        answer: Ok(Some(7)),
-    };
-    let nodes = Nodes {
-        events: &events,
-        never_ready: None,
-    };
-    let failed = reset(&runner, &nodes, &names()).await;
-    assert_eq!(failed, Err(ResetError::Failed(Some(7))));
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let failed = reset(
+        &runner(&events, &generation, Ok(Some(7))),
+        &Nodes::new(&events, &generation),
+        5,
+        NO_PACE,
+    )
+    .await;
+    assert_eq!(failed.err(), Some(ResetError::Failed(Some(7))));
     assert_eq!(
         ResetError::Failed(Some(7)).to_string(),
         "the reset command exited with status 7"
@@ -73,19 +124,15 @@ async fn a_command_that_exits_non_zero_stops_the_run_with_its_status_and_no_node
 
 #[tokio::test]
 async fn a_command_ended_by_a_signal_is_a_failure_that_says_so() {
-    let events = RefCell::new(Vec::new());
-    let runner = Runner {
-        events: &events,
-        answer: Ok(None),
-    };
-    let nodes = Nodes {
-        events: &events,
-        never_ready: None,
-    };
-    assert_eq!(
-        reset(&runner, &nodes, &names()).await,
-        Err(ResetError::Failed(None))
-    );
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let failed = reset(
+        &runner(&events, &generation, Ok(None)),
+        &Nodes::new(&events, &generation),
+        5,
+        NO_PACE,
+    )
+    .await;
+    assert_eq!(failed.err(), Some(ResetError::Failed(None)));
     assert_eq!(
         ResetError::Failed(None).to_string(),
         "the reset command was ended by a signal"
@@ -94,19 +141,17 @@ async fn a_command_ended_by_a_signal_is_a_failure_that_says_so() {
 
 #[tokio::test]
 async fn a_command_that_cannot_be_started_is_a_failure_that_says_why() {
-    let events = RefCell::new(Vec::new());
-    let runner = Runner {
-        events: &events,
-        answer: Err("no such shell".to_owned()),
-    };
-    let nodes = Nodes {
-        events: &events,
-        never_ready: None,
-    };
-    let failed = reset(&runner, &nodes, &names()).await;
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let failed = reset(
+        &runner(&events, &generation, Err("no such shell".to_owned())),
+        &Nodes::new(&events, &generation),
+        5,
+        NO_PACE,
+    )
+    .await;
     assert_eq!(
-        failed,
-        Err(ResetError::NotStarted("no such shell".to_owned()))
+        failed.err(),
+        Some(ResetError::NotStarted("no such shell".to_owned()))
     );
     assert_eq!(
         ResetError::NotStarted("no such shell".to_owned()).to_string(),
@@ -115,39 +160,82 @@ async fn a_command_that_cannot_be_started_is_a_failure_that_says_why() {
 }
 
 #[tokio::test]
-async fn a_node_that_is_not_ready_after_the_reset_is_named_and_the_later_nodes_are_not_asked() {
-    let events = RefCell::new(Vec::new());
-    let runner = Runner {
-        events: &events,
-        answer: Ok(Some(0)),
-    };
-    let nodes = Nodes {
-        events: &events,
-        never_ready: Some("b"),
-    };
-    let failed = reset(&runner, &nodes, &names()).await;
-    assert_eq!(failed, Err(ResetError::NotReady("b".to_owned())));
+async fn nodes_that_show_themselves_late_are_tried_again_until_they_do() {
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let mut nodes = Nodes::new(&events, &generation);
+    nodes.lag = 2;
+    let rig = reset(
+        &runner(&events, &generation, Ok(Some(0))),
+        &nodes,
+        5,
+        NO_PACE,
+    )
+    .await
+    .expect("the third try finds them");
     assert_eq!(
-        ResetError::NotReady("b".to_owned()).to_string(),
-        "node b did not become ready after the reset"
+        *events.borrow(),
+        ["reset", "establish", "establish", "establish"]
     );
-    assert_eq!(*events.borrow(), ["reset", "ready a", "ready b"]);
+    assert_eq!(rig.endpoints.first().map(String::as_str), Some("generation1-a"));
+}
+
+#[tokio::test]
+async fn nodes_that_never_become_ready_are_tried_exactly_the_attempts_allowed_and_the_last_reason_is_named() {
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let mut nodes = Nodes::new(&events, &generation);
+    nodes.never_ready = true;
+    let failed = reset(
+        &runner(&events, &generation, Ok(Some(0))),
+        &nodes,
+        3,
+        NO_PACE,
+    )
+    .await;
+    let expected = ResetError::NotReady {
+        attempts: 3,
+        last: "node b of generation 1 is not ready".to_owned(),
+    };
+    assert_eq!(failed.err(), Some(expected.clone()));
+    assert_eq!(
+        expected.to_string(),
+        "the nodes were not ready after the reset, in 3 attempts; the last: node b of generation 1 is not ready"
+    );
+    assert_eq!(
+        *events.borrow(),
+        ["reset", "establish", "establish", "establish"]
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_ends_the_reset_at_the_first_try_and_is_never_tried_again() {
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let mut nodes = Nodes::new(&events, &generation);
+    nodes.refuse = Some("node b is outside the support window");
+    let failed = reset(
+        &runner(&events, &generation, Ok(Some(0))),
+        &nodes,
+        5,
+        NO_PACE,
+    )
+    .await;
+    assert_eq!(
+        failed.err(),
+        Some(ResetError::Refused(
+            "node b is outside the support window".to_owned()
+        ))
+    );
+    assert_eq!(*events.borrow(), ["reset", "establish"]);
 }
 
 #[tokio::test]
 async fn the_reset_runs_once_before_the_runs_of_a_benchmark_and_not_before_each_run() {
-    let events = RefCell::new(Vec::new());
-    let runner = Runner {
-        events: &events,
-        answer: Ok(Some(0)),
-    };
-    let nodes = Nodes {
-        events: &events,
-        never_ready: None,
-    };
-    let one_node = ["a".to_owned()];
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let (runner, nodes) = (
+        runner(&events, &generation, Ok(Some(0))),
+        Nodes::new(&events, &generation),
+    );
     for benchmark in ["unary", "storm"] {
-        let ran = benchmark_runs(&runner, &nodes, &one_node, 3, async |run| {
+        let ran = benchmark_runs(&runner, &nodes, 5, NO_PACE, 3, async |_rig, run| {
             events.borrow_mut().push(format!("{benchmark} run {run}"));
             Ok::<usize, String>(run * 10)
         })
@@ -159,12 +247,12 @@ async fn the_reset_runs_once_before_the_runs_of_a_benchmark_and_not_before_each_
         *events.borrow(),
         [
             "reset",
-            "ready a",
+            "establish",
             "unary run 1",
             "unary run 2",
-            "unary run 3", //
+            "unary run 3",
             "reset",
-            "ready a",
+            "establish",
             "storm run 1",
             "storm run 2",
             "storm run 3",
@@ -173,20 +261,49 @@ async fn the_reset_runs_once_before_the_runs_of_a_benchmark_and_not_before_each_
 }
 
 #[tokio::test]
+async fn after_each_reset_the_runs_are_made_on_the_nodes_the_reset_left_and_not_on_the_ones_before() {
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let (runner, mut nodes) = (
+        runner(&events, &generation, Ok(Some(0))),
+        Nodes::new(&events, &generation),
+    );
+    nodes.lag = 1;
+    let mut endpoints_seen = Vec::new();
+    for _benchmark in 0..3 {
+        benchmark_runs(&runner, &nodes, 5, NO_PACE, 2, async |rig, _run| {
+            endpoints_seen.push(rig.endpoints.join(","));
+            Ok::<(), String>(())
+        })
+        .await
+        .expect("the runs succeed");
+    }
+    assert_eq!(
+        endpoints_seen,
+        [
+            "generation1-a,generation1-b,generation1-c",
+            "generation1-a,generation1-b,generation1-c",
+            "generation2-a,generation2-b,generation2-c",
+            "generation2-a,generation2-b,generation2-c",
+            "generation3-a,generation3-b,generation3-c",
+            "generation3-a,generation3-b,generation3-c",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_failed_reset_means_no_run_of_the_benchmark_starts() {
-    let events = RefCell::new(Vec::new());
-    let runner = Runner {
-        events: &events,
-        answer: Ok(Some(3)),
-    };
-    let nodes = Nodes {
-        events: &events,
-        never_ready: None,
-    };
-    let failed = benchmark_runs(&runner, &nodes, &names(), 2, async |run| {
-        events.borrow_mut().push(format!("run {run}"));
-        Ok::<usize, String>(run)
-    })
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let failed = benchmark_runs(
+        &runner(&events, &generation, Ok(Some(3))),
+        &Nodes::new(&events, &generation),
+        5,
+        NO_PACE,
+        2,
+        async |_rig, run| {
+            events.borrow_mut().push(format!("run {run}"));
+            Ok::<usize, String>(run)
+        },
+    )
     .await;
     assert_eq!(
         failed,
@@ -197,23 +314,22 @@ async fn a_failed_reset_means_no_run_of_the_benchmark_starts() {
 
 #[tokio::test]
 async fn a_run_that_fails_ends_the_benchmark_naming_the_run() {
-    let events = RefCell::new(Vec::new());
-    let runner = Runner {
-        events: &events,
-        answer: Ok(Some(0)),
-    };
-    let nodes = Nodes {
-        events: &events,
-        never_ready: None,
-    };
-    let failed = benchmark_runs(&runner, &nodes, &["a".to_owned()], 3, async |run| {
-        events.borrow_mut().push(format!("run {run}"));
-        if run == 2 {
-            Err("the call failed".to_owned())
-        } else {
-            Ok(run)
-        }
-    })
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let failed = benchmark_runs(
+        &runner(&events, &generation, Ok(Some(0))),
+        &Nodes::new(&events, &generation),
+        5,
+        NO_PACE,
+        3,
+        async |_rig, run| {
+            events.borrow_mut().push(format!("run {run}"));
+            if run == 2 {
+                Err("the call failed".to_owned())
+            } else {
+                Ok(run)
+            }
+        },
+    )
     .await;
     assert_eq!(
         failed,
@@ -222,5 +338,5 @@ async fn a_run_that_fails_ends_the_benchmark_naming_the_run() {
             error: "the call failed".to_owned()
         })
     );
-    assert_eq!(*events.borrow(), ["reset", "ready a", "run 1", "run 2"]);
+    assert_eq!(*events.borrow(), ["reset", "establish", "run 1", "run 2"]);
 }

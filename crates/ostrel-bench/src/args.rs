@@ -120,6 +120,16 @@ impl Options {
             profile: None,
             remote: None,
         };
+        let args: Vec<String> = args.into_iter().collect();
+        if args.first().is_some_and(|first| first == "remote") {
+            for pair in args.get(1..).unwrap_or_default().chunks(2) {
+                if let [flag, value] = pair
+                    && let Some(refused) = refused_flag(flag, value)
+                {
+                    return Err(refused.into());
+                }
+            }
+        }
         let mut args = args.into_iter().peekable();
         let mut remote = args
             .next_if(|first| first == "remote")

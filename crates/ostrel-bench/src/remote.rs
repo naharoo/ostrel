@@ -73,8 +73,13 @@ pub struct RemoteInput {
     pub control: ControlAuth,
     pub backend_url: Secret,
     pub key_prefix: String,
+    /// The name the data listener of a node carries in `ostrel_connections`.
+    pub data_listener: String,
     pub reset_command: String,
 }
+
+/// The listener name the repository's own configuration examples give the data listener.
+pub const DEFAULT_DATA_LISTENER: &str = "internal";
 
 /// Why the remote rig is not run as asked: a benchmark or flag it cannot honour, or an input it was not given.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -143,6 +148,16 @@ pub enum RemoteRefusal {
     NoBackendUrl,
     #[error("the remote rig has no key prefix: give `--key-prefix`")]
     NoKeyPrefix,
+    #[error(
+        "`--key-prefix` is `{0}`, which does not end in `:`: the reset would also unlink the keys of every prefix that begins with it"
+    )]
+    KeyPrefixNotDelimited(String),
+    #[error("`--data-listener` is empty: give the name the data listener carries in `ostrel_connections`")]
+    NoDataListener,
+    #[error(
+        "`stream-window` is not run remotely: it reads the entries of a call's stream in the Backend and the memory of a node, and the remote rig reads neither, so its row would hold no figure"
+    )]
+    StreamWindow,
     #[error("the remote rig has no reset command: give `--reset-command`")]
     NoResetCommand,
     #[error("`{flag}` names `{name}`, which is not set in the environment")]
@@ -150,7 +165,7 @@ pub enum RemoteRefusal {
 }
 
 /// The benchmarks the remote rig runs, in the order a run measures them.
-pub const ALLOWED_BENCHMARKS: [&str; 12] = [
+pub const ALLOWED_BENCHMARKS: [&str; 11] = [
     "unary",
     "storm",
     "http",
@@ -162,7 +177,6 @@ pub const ALLOWED_BENCHMARKS: [&str; 12] = [
     "herd",
     "connections",
     "streams",
-    "stream-window",
 ];
 
 /// Why a benchmark is not run remotely, if it is not.
@@ -171,6 +185,7 @@ pub fn refused_benchmark(name: &str) -> Option<RemoteRefusal> {
         "decomposition" => Some(RemoteRefusal::Decomposition),
         "slow-backend" => Some(RemoteRefusal::SlowBackend),
         "revision-sweep" => Some(RemoteRefusal::RevisionSweep),
+        "stream-window" => Some(RemoteRefusal::StreamWindow),
         _allowed => None,
     }
 }
@@ -216,6 +231,7 @@ pub struct RemoteFlags {
     control_token: Option<Secret>,
     backend_url: Option<Secret>,
     key_prefix: Option<String>,
+    data_listener: Option<String>,
     reset_command: Option<String>,
 }
 
@@ -262,6 +278,7 @@ impl RemoteFlags {
             "--control-token-env" => self.control_token = Some(secret(flag, value, env)?),
             "--backend-url-env" => self.backend_url = Some(secret(flag, value, env)?),
             "--key-prefix" => self.key_prefix = Some(value.to_owned()),
+            "--data-listener" => self.data_listener = Some(value.to_owned()),
             "--reset-command" => self.reset_command = Some(value.to_owned()),
             _not_the_remote_rigs => return Ok(false),
         }
@@ -301,10 +318,16 @@ impl RemoteFlags {
             client_secret,
             control,
             backend_url: self.backend_url.ok_or(RemoteRefusal::NoBackendUrl)?,
-            key_prefix: self
-                .key_prefix
-                .filter(|prefix| !prefix.is_empty())
-                .ok_or(RemoteRefusal::NoKeyPrefix)?,
+            key_prefix: match self.key_prefix.filter(|prefix| !prefix.is_empty()) {
+                Some(prefix) if prefix.ends_with(':') => prefix,
+                Some(prefix) => return Err(RemoteRefusal::KeyPrefixNotDelimited(prefix)),
+                None => return Err(RemoteRefusal::NoKeyPrefix),
+            },
+            data_listener: match self.data_listener {
+                Some(name) if name.is_empty() => return Err(RemoteRefusal::NoDataListener),
+                Some(name) => name,
+                None => DEFAULT_DATA_LISTENER.to_owned(),
+            },
             reset_command: self
                 .reset_command
                 .filter(|command| !command.is_empty())
@@ -391,6 +414,13 @@ pub fn resolve(
                 .collect())
         }
     }
+}
+
+/// Whether the load of a row of the table goes through every node, so that dividing its rate among them says what
+/// each node served. Only the calls of `unary` and `storm` at 64 in flight do: the serial calls are bound by one
+/// round trip, `http` goes through the first node's HTTP Listener, and the streams and watches through one caller.
+pub fn load_is_spread(row: &str) -> bool {
+    row.ends_with("unary call, 64 in flight")
 }
 
 /// The HTTP Listener of every node, in node order; the first node that has none is named.

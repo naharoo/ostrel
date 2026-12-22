@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::args::{ArgsError, Backends, Options};
 use crate::remote::{
     ControlAuth, NodeSource, NodeUrls, RemoteInput, RemoteRefusal, ResolveError, Secret,
-    http_listeners, resolve, to_run,
+    http_listeners, load_is_spread, resolve, to_run,
 };
 
 fn env(name: &str) -> Option<String> {
@@ -107,6 +107,7 @@ fn a_complete_command_line_gives_the_input_of_the_remote_rig() {
             },
             backend_url: Secret::new("rediss://bench-admin:pw@backend.invalid:6379"),
             key_prefix: "bench-prefix:".to_owned(),
+            data_listener: "internal".to_owned(),
             reset_command: "./reset.sh".to_owned(),
         }
     );
@@ -269,7 +270,6 @@ fn every_allowed_benchmark_is_accepted() {
         "waiters",
         "herd",
         "streams",
-        "stream-window",
         "connections",
     ] {
         assert!(remote(&["--only", name]).is_ok(), "{name} was refused");
@@ -633,7 +633,6 @@ fn a_remote_run_that_names_no_benchmark_measures_the_allowed_ones_that_are_not_o
             "herd",
             "connections",
             "streams",
-            "stream-window",
         ]
     );
 }
@@ -644,4 +643,78 @@ fn a_remote_run_that_names_benchmarks_measures_those_in_the_order_of_a_run() {
         to_run(&["http".to_owned(), "storm".to_owned()]),
         ["storm", "http"]
     );
+}
+
+#[test]
+fn stream_window_is_refused_with_its_reason_and_not_reported_as_an_empty_row() {
+    let refused = refusal(only(&[&["--only", "stream-window"]]));
+    assert_eq!(refused, RemoteRefusal::StreamWindow);
+    assert_eq!(
+        refused.to_string(),
+        "`stream-window` is not run remotely: it reads the entries of a call's stream in the Backend and the memory of a node, and the remote rig reads neither, so its row would hold no figure"
+    );
+    assert_eq!(
+        refusal(remote(&["--only", "stream-window"])),
+        RemoteRefusal::StreamWindow
+    );
+}
+
+#[test]
+fn a_key_prefix_that_does_not_end_in_a_colon_is_refused() {
+    let args: Vec<&str> = [&NODES[..], &["--client-id", "bench", "--client-secret-env", "BENCH_SECRET", "--control-token-env", "CONTROL_TOKEN", "--backend-url-env", "BACKEND_URL", "--key-prefix", "bench", "--reset-command", "./reset.sh"][..]].concat();
+    let refused = refusal(only(&[&args]));
+    assert_eq!(
+        refused,
+        RemoteRefusal::KeyPrefixNotDelimited("bench".to_owned())
+    );
+    assert_eq!(
+        refused.to_string(),
+        "`--key-prefix` is `bench`, which does not end in `:`: the reset would also unlink the keys of every prefix that begins with it"
+    );
+}
+
+#[test]
+fn the_data_listener_is_named_by_flag_and_defaults_to_the_examples_name() {
+    let default = remote(&[]).expect("parses").remote.expect("remote");
+    assert_eq!(default.data_listener, "internal");
+    let named = remote(&["--data-listener", "grpc-public"])
+        .expect("parses")
+        .remote
+        .expect("remote");
+    assert_eq!(named.data_listener, "grpc-public");
+    assert_eq!(
+        refusal(remote(&["--data-listener", ""])),
+        RemoteRefusal::NoDataListener
+    );
+}
+
+#[test]
+fn a_refusal_comes_before_a_secret_the_environment_lacks_is_noticed_wherever_it_stands() {
+    let unset_first = only(&[
+        &["--client-secret-env", "NOT_SET_ANYWHERE"],
+        &["--profile", "/tmp/profile"],
+    ]);
+    assert_eq!(refusal(unset_first), RemoteRefusal::Profile);
+    let unset_last = only(&[
+        &["--backend", "memory"],
+        &["--backend-url-env", "NOT_SET_ANYWHERE"],
+    ]);
+    assert_eq!(
+        refusal(unset_last),
+        RemoteRefusal::Backend("memory".to_owned())
+    );
+}
+
+#[test]
+fn only_the_calls_of_unary_and_storm_at_64_in_flight_are_spread_over_the_nodes() {
+    assert!(load_is_spread("[redis] unary call, 64 in flight"));
+    for row in [
+        "[redis] unary call, 1 in flight",
+        "[redis] http call, 64 in flight",
+        "[redis] call watch open, 100 parties",
+        "[redis] request-stream: time between two items read",
+        "[redis] channel: one item sent and answered, 1 in flight",
+    ] {
+        assert!(!load_is_spread(row), "{row}");
+    }
 }

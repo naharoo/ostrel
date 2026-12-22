@@ -4,6 +4,10 @@
 pub enum UnlinkError {
     #[error("an empty key prefix would unlink every key of the Backend: refused")]
     EmptyPrefix,
+    #[error(
+        "the key prefix `{0}` does not end in `:`: it would also unlink the keys of every prefix that begins with it"
+    )]
+    UndelimitedPrefix(String),
     #[error("the Backend url is not one: {0}")]
     Url(String),
     #[error("the Backend failed the unlink: {0}")]
@@ -31,6 +35,9 @@ fn pattern_of(prefix: &str) -> String {
 pub async fn unlink_prefix(url: &str, prefix: &str) -> Result<u64, UnlinkError> {
     if prefix.is_empty() {
         return Err(UnlinkError::EmptyPrefix);
+    }
+    if !prefix.ends_with(':') {
+        return Err(UnlinkError::UndelimitedPrefix(prefix.to_owned()));
     }
     let client = redis::Client::open(url).map_err(|error| UnlinkError::Url(error.to_string()))?;
     let mut connection = client

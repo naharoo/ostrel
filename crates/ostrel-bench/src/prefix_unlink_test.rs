@@ -109,3 +109,26 @@ async fn a_url_that_is_not_one_is_refused_by_name() {
     let refused = unlink_prefix("not a url", "p:").await;
     assert!(matches!(refused, Err(UnlinkError::Url(_))));
 }
+
+#[tokio::test]
+async fn a_prefix_that_does_not_end_in_a_delimiter_is_refused_and_nothing_is_unlinked() {
+    let redis = Redis::start().await.expect("a Redis starts");
+    let keys = ["bench:call:1", "bench2:call:1", "bench-other:call:1"].map(str::to_owned);
+    set_all(redis.url(), &keys).await;
+    let refused = unlink_prefix(redis.url(), "bench").await;
+    assert!(
+        matches!(&refused, Err(UnlinkError::UndelimitedPrefix(prefix)) if prefix == "bench"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        UnlinkError::UndelimitedPrefix("bench".to_owned()).to_string(),
+        "the key prefix `bench` does not end in `:`: it would also unlink the keys of every prefix that begins with it"
+    );
+    let client = redis::Client::open(redis.url()).expect("a url");
+    let mut connection = client.get_multiplexed_async_connection().await.expect("connects");
+    let left: u64 = redis::cmd("DBSIZE")
+        .query_async(&mut connection)
+        .await
+        .expect("DBSIZE answers");
+    assert_eq!(left, 3);
+}

@@ -1,37 +1,49 @@
 //! The two things the reset of the remote rig does for real: run the command the environment provides, and ask a node
-//! whether it is ready.
+//! whether it is ready. Each is bounded by what it can observe: a request has a timeout, a command has a bound.
 
 use std::time::Duration;
 
-use crate::reset::{NotReady, Readiness, ResetRunner};
+use crate::reset::ResetRunner;
 
-/// The reset command, run with `sh -c` and waited for.
+/// The reset command, run with `sh -c` and waited for, up to `bound`.
 pub struct ShellReset {
     command: String,
+    bound: Duration,
 }
 
 impl ShellReset {
-    pub fn new(command: &str) -> Self {
+    pub fn new(command: &str, bound: Duration) -> Self {
         Self {
             command: command.to_owned(),
+            bound,
         }
     }
 }
 
 impl ResetRunner for ShellReset {
     async fn run(&self) -> Result<Option<i32>, String> {
-        let status = tokio::process::Command::new("sh")
+        let mut command = tokio::process::Command::new("sh");
+        command
             .args(["-c", &self.command])
             .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .status()
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(self.bound, command.status())
             .await
+            .map_err(|_elapsed| {
+                format!(
+                    "the reset command did not end within {:?}: it was stopped",
+                    self.bound
+                )
+            })?
             .map_err(|error| error.to_string())?;
         Ok(status.code())
     }
 }
 
-/// `/readyz` of the ops url of a node, polled a bounded number of times.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotReady;
+
+/// `/readyz` of the ops url of a node, asked a bounded number of times, each ask bounded by `timeout`.
 pub struct HttpReadiness {
     polls: usize,
     pace: Duration,
@@ -39,17 +51,20 @@ pub struct HttpReadiness {
 }
 
 impl HttpReadiness {
-    pub fn new(polls: usize, pace: Duration) -> Self {
+    /// A client whose connection and whole request give up after `timeout`.
+    pub fn new(polls: usize, pace: Duration, timeout: Duration) -> Self {
         Self {
             polls,
             pace,
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .connect_timeout(timeout)
+                .timeout(timeout)
+                .build()
+                .unwrap_or_default(),
         }
     }
-}
 
-impl Readiness for HttpReadiness {
-    async fn until_ready(&self, node: &str) -> Result<(), NotReady> {
+    pub async fn until_ready(&self, node: &str) -> Result<(), NotReady> {
         for poll in 1..=self.polls {
             let answered = self.http.get(format!("{node}/readyz")).send().await;
             if answered.is_ok_and(|answer| answer.status().as_u16() == 200) {

@@ -6,7 +6,7 @@ use ostrel_e2e::metrics;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tally {
     pub node: String,
-    pub held: u64,
+    pub opened: u64,
     pub reported: u64,
 }
 
@@ -19,26 +19,25 @@ pub struct Report {
 /// The connections `listener` has open, from the text of a node's `/metrics`.
 pub fn open_connections(metrics_text: &str, listener: &str) -> Option<u64> {
     let samples = metrics::parse(metrics_text);
-    samples
-        .iter()
-        .find(|sample| {
-            sample.name == "ostrel_connections" && sample.label("listener") == Some(listener)
-        })
-        .map(|sample| sample.value)
-        .and_then(|value| format!("{value:.0}").parse().ok())
+    let mut matching = samples.iter().filter(|sample| {
+        sample.name == "ostrel_connections" && sample.label("listener") == Some(listener)
+    });
+    let first = matching.next()?;
+    let total = matching.fold(first.value, |total, sample| total + sample.value);
+    format!("{total:.0}").parse().ok()
 }
 
 /// The tally of each node: the connections the harness holds on it, and the increase of its gauge between `before`
 /// the connections were opened and `after`. A gauge that went down reports none, which `cross_check` then calls a
 /// disagreement.
-pub fn tallies_of(nodes: &[String], held: &[u64], before: &[u64], after: &[u64]) -> Vec<Tally> {
+pub fn tallies_of(nodes: &[String], opened: &[u64], before: &[u64], after: &[u64]) -> Vec<Tally> {
     nodes
         .iter()
-        .zip(held)
+        .zip(opened)
         .zip(before.iter().zip(after))
-        .map(|((node, held), (before, after))| Tally {
+        .map(|((node, opened), (before, after))| Tally {
             node: node.clone(),
-            held: *held,
+            opened: *opened,
             reported: after.saturating_sub(*before),
         })
         .collect()
@@ -51,27 +50,27 @@ pub fn cross_check(tallies: &[Tally]) -> Report {
     for tally in tallies {
         let Tally {
             node,
-            held,
+            opened,
             reported,
         } = tally;
-        let verdict = match reported.cmp(held) {
+        let verdict = match reported.cmp(opened) {
             std::cmp::Ordering::Equal => "agree".to_owned(),
             std::cmp::Ordering::Less => {
-                format!("DISAGREE, the node counts {} fewer", held - reported)
+                format!("DISAGREE, the node counts {} fewer", opened - reported)
             }
             std::cmp::Ordering::Greater => {
-                format!("DISAGREE, the node counts {} more", reported - held)
+                format!("DISAGREE, the node counts {} more", reported - opened)
             }
         };
         lines.push(format!(
-            "connections cross-check, node {node}: held {held}, /metrics {reported}: {verdict}"
+            "connections cross-check, node {node}: opened {opened}, /metrics {reported}: {verdict}"
         ));
     }
-    let held: u64 = tallies.iter().map(|tally| tally.held).sum();
+    let opened: u64 = tallies.iter().map(|tally| tally.opened).sum();
     let reported: u64 = tallies.iter().map(|tally| tally.reported).sum();
     let disagreeing = tallies
         .iter()
-        .filter(|tally| tally.held != tally.reported)
+        .filter(|tally| tally.opened != tally.reported)
         .count();
     let verdict = match disagreeing {
         0 => "agree".to_owned(),
@@ -79,7 +78,7 @@ pub fn cross_check(tallies: &[Tally]) -> Report {
         many => format!("DISAGREE on {many} nodes"),
     };
     lines.push(format!(
-        "connections cross-check over {} nodes: held {held}, /metrics {reported}: {verdict}",
+        "connections cross-check over {} nodes: opened {opened}, /metrics {reported}: {verdict}",
         tallies.len()
     ));
     Report {
