@@ -4,7 +4,7 @@ import * as sdk from "@naharoo/ostrel-sdk";
 import * as pb0 from "./keys_pb.js";
 
 export const CONTENT_HASH = "sha256:b807fd26df9f7f59a2ea7c6eaf8e2fe6799b88d4ad7b5434f8ba0ba20a8101b9";
-export const REQUIRED_RUNTIME = "^0.1.0";
+export const REQUIRED_RUNTIME = "^0.2.0";
 
 sdk.requireRuntime(REQUIRED_RUNTIME);
 export const RUNTIME_ADMITTED: sdk.RuntimeAdmits<typeof REQUIRED_RUNTIME> = true;

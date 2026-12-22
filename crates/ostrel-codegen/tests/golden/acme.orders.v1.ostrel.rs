@@ -21,7 +21,7 @@ use prost::Message as _;
 pub const CONTENT_HASH: &str = "sha256:9e7e3808729443ef9e1b8770218d70c4dd760d74c3152a7c633481157b27bdf4";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
-pub const REQUIRED_RUNTIME: &str = "^0.1.0";
+pub const REQUIRED_RUNTIME: &str = "^0.2.0";
 
 const _: () = ostrel_sdk::require_runtime(REQUIRED_RUNTIME);
 

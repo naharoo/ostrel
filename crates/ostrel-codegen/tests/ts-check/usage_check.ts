@@ -79,4 +79,4 @@ export async function caller(ostrel: sdk.Ostrel): Promise<void> {
 
 // @ts-expect-error a stub generated for another runtime range does not type-check
 export const mismatched: sdk.RuntimeAdmits<"^0.2.0"> = true;
-export const matched: sdk.RuntimeAdmits<"^0.1.0"> = true;
+export const matched: sdk.RuntimeAdmits<"^0.2.0"> = true;

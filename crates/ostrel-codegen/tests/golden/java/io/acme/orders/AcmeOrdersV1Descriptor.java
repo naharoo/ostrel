@@ -12,7 +12,7 @@ public final class AcmeOrdersV1Descriptor {
     public static final String CONTENT_HASH = "sha256:9e7e3808729443ef9e1b8770218d70c4dd760d74c3152a7c633481157b27bdf4";
 
     /** The versions of the runtime that read the gateway protocol the way this stub expects. */
-    public static final String REQUIRED_RUNTIME = "^0.1.0";
+    public static final String REQUIRED_RUNTIME = "^0.2.0";
 
     private static final String[] DESCRIPTOR_SET = {
         "CrkXChthY21lL29yZGVycy92MS9vcmRlcnMucHJvdG8SDmFjbWUub3JkZXJzLnYxGhRvc3RyZWwvb3B0aW9ucy5wcm90byJd",

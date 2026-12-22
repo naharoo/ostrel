@@ -15,7 +15,7 @@ export interface CallOptions {
   readonly throwOnError?: boolean;
 }
 
-export type AdmittedRanges = "^0.1.0";
+export type AdmittedRanges = "^0.2.0";
 export type RuntimeAdmits<R extends string> = R extends AdmittedRanges ? true : never;
 export declare function requireRuntime(range: string): void;
 export declare function bytesFromBase64(text: string): Uint8Array;
