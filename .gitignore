@@ -10,3 +10,16 @@ lcov.info
 /.brief
 /capture
 __pycache__/
+
+# OpenTofu: variables, state and provider locks stay on the machine; only *.tfvars.example is tracked
+*.tfvars
+*.auto.tfvars
+backend.hcl
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+crash.log
+deploy/bench/aws/ssh_config
+deploy/bench/aws/.envrc
+/bench-results/
