@@ -84,7 +84,7 @@ check() { # name, expected, actual
 run_script -- sync
 check "sync exits 0" 0 "$status"
 check "sync sends the tracked files and the revision file, sorted" \
-    "$(printf '%s\n' .bench-revision a.txt crates/x/lib.rs deploy/bench/aws/main.tf)" "$(cat "$work/log.files")"
+    "$(printf '%s\n' .bench-revision a.txt crates/x/lib.rs deploy/bench/aws/main.tf deploy/bench/aws/scripts/bench-aws.sh)" "$(cat "$work/log.files")"
 check "sync never names the untracked secrets, notes or ssh config" 0 "$(grep -c -e envrc -e brief -e tfvars -e ssh_config "$work/log.files")"
 check "sync sends from the root of the tree, to the host's ostrel directory, over the ssh config" 1 \
     "$(grep -c "^rsync -az --files-from=.* --from0 -e ssh -F $repo/deploy/bench/aws/ssh_config $repo/ ostrel-bench:ostrel/\$" "$work/log")"

@@ -70,6 +70,10 @@ ssh_setup() {
     instance=$(output bench_host_instance_id) || fail "no bench host: has the environment been applied?"
     region=$(output region) || fail "the region is not an output of the project"
     mkdir -p "$(dirname "$ssh_key")"
+    if [ -e "$ssh_key" ] || [ -e "$ssh_key.pub" ]; then
+        grep -q ' ostrel-bench-ephemeral$' "$ssh_key.pub" 2> /dev/null \
+            || fail "$ssh_key exists and this script did not make it: set BENCH_SSH_KEY to a path of its own, or remove the key on purpose"
+    fi
     rm -f "$ssh_key" "$ssh_key.pub"
     ssh-keygen -q -t ed25519 -N "" -C ostrel-bench-ephemeral -f "$ssh_key"
     umask 077
@@ -84,6 +88,21 @@ Host ostrel-bench
     ProxyCommand sh -c "aws ec2-instance-connect send-ssh-public-key --region $region --instance-id %h --instance-os-user ec2-user --ssh-public-key file://$ssh_key.pub > /dev/null && aws ssm start-session --region $region --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p"
 EOF
     echo "bench-aws: wrote $ssh_config; the key is pushed to the host for 60 seconds at each connection: ssh -F $ssh_config ostrel-bench"
+}
+
+# The host is sent the files git tracks and a revision file, and nothing else: an untracked file of the tree may hold a
+# passphrase, a secret or the notes of an agent. A file deleted from git stays on the host until it is removed there.
+sync_tracked() {
+    list=$(mktemp)
+    trap 'rm -f "$list" "$root/.bench-revision"' EXIT INT TERM
+    revision=$(git -C "$root" rev-parse HEAD)
+    dirty=$(git -C "$root" status --porcelain | wc -l | tr -d ' ')
+    printf '%s\ndirty files: %s\n' "$revision" "$dirty" > "$root/.bench-revision"
+    {
+        git -C "$root" ls-files -z
+        printf '.bench-revision\0'
+    } > "$list"
+    rsync -az --files-from="$list" --from0 -e "ssh -F $ssh_config" "$root/" ostrel-bench:ostrel/
 }
 
 case "${1:-}" in
@@ -101,12 +120,7 @@ case "${1:-}" in
     ssh) ssh_setup ;;
     sync)
         [ -f "$ssh_config" ] || fail "run bench-aws.sh ssh first"
-        revision=$(git -C "$root" rev-parse HEAD)
-        dirty=$(git -C "$root" status --porcelain | wc -l | tr -d ' ')
-        printf '%s\ndirty files: %s\n' "$revision" "$dirty" > "$root/.bench-revision"
-        rsync -az --delete -e "ssh -F $ssh_config" --exclude .git --exclude target --exclude bench-results --exclude node_modules \
-            --exclude '.terraform' --exclude '*.tfvars' --exclude '*.tfstate*' "$root/" ostrel-bench:ostrel/
-        rm -f "$root/.bench-revision"
+        sync_tracked
         ;;
     pull)
         [ -f "$ssh_config" ] || fail "run bench-aws.sh ssh first"
