@@ -280,8 +280,8 @@ run "the_cache_is_valkey_with_cluster_mode_disabled_tls_rbac_and_noeviction" {
     error_message = "the cache must be guarded by the user group"
   }
   assert {
-    condition     = aws_elasticache_user.default.user_name == "default" && startswith(aws_elasticache_user.default.access_string, "off ")
-    error_message = "the mandatory default user must be switched off"
+    condition     = aws_elasticache_user.default.user_name == "default" && aws_elasticache_user.default.access_string == "off ~keys* -@all +get"
+    error_message = "the mandatory default user must be switched off, written in the canonical form the API stores"
   }
   assert {
     condition     = [for mode in aws_elasticache_user.default.authentication_mode : mode.type] == ["password"]
@@ -297,7 +297,7 @@ run "each_user_has_the_rule_of_its_role_and_no_wider" {
   command = apply
 
   assert {
-    condition     = aws_elasticache_user.node.access_string == "on ~ostrel:* &ostrel:* +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
+    condition     = aws_elasticache_user.node.access_string == "on ~ostrel:* resetchannels &ostrel:* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
     error_message = "the nodes' user must have the operations guide's rule exactly, over the key prefix"
   }
   assert {
@@ -305,7 +305,7 @@ run "each_user_has_the_rule_of_its_role_and_no_wider" {
     error_message = "bench-admin may connect without the dangerous commands (CLIENT KILL and PAUSE), read INFO, scan, and unlink keys of the node prefix and of the harness's own prefix, and nothing else"
   }
   assert {
-    condition     = aws_elasticache_user.bench_runner.access_string == "on ~bench-* &bench-* +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get"
+    condition     = aws_elasticache_user.bench_runner.access_string == "on ~bench-* resetchannels &bench-* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get"
     error_message = "the harness's user has the nodes' rule over the harness's own prefix, which the in-process benchmarks use, minus the commands that reach the nodes' scripts and functions, and cannot touch a node's keys"
   }
   assert {
@@ -378,6 +378,10 @@ run "the_nodes_are_three_hosts_and_three_tasks_one_to_a_host" {
   assert {
     condition     = aws_service_discovery_service.nodes.dns_config[0].routing_policy == "MULTIVALUE" && one(aws_service_discovery_service.nodes.dns_config[0].dns_records).type == "A"
     error_message = "Cloud Map answers with a multivalue A record for each task"
+  }
+  assert {
+    condition     = length(aws_service_discovery_service.nodes.health_check_custom_config) == 0
+    error_message = "the discovery service declares no custom health check: the API stores nothing for the empty block, so declaring it replaces the service on every later apply"
   }
   assert {
     condition     = alltrue([for h in aws_instance.node_host : h.vpc_security_group_ids == toset([aws_security_group.node_host.id])])

@@ -217,7 +217,7 @@ run "another_key_prefix_reaches_the_node_the_user_and_the_reset" {
     key_prefix = "other:"
   }
   assert {
-    condition     = aws_elasticache_user.node.access_string == "on ~other:* &other:* +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get" && aws_elasticache_user.bench_admin.access_string == "on ~other:* ~bench-* -@all +@connection -@dangerous +info +scan +unlink"
+    condition     = aws_elasticache_user.node.access_string == "on ~other:* resetchannels &other:* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get" && aws_elasticache_user.bench_admin.access_string == "on ~other:* ~bench-* -@all +@connection -@dangerous +info +scan +unlink"
     error_message = "the prefix reaches the users' rules"
   }
   assert {
