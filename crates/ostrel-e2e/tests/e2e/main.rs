@@ -113,6 +113,7 @@ mod refused_streams;
 mod registration;
 mod registrations;
 mod relay;
+mod remote_rig;
 mod reselection;
 mod responder_drain;
 mod responder_gap;

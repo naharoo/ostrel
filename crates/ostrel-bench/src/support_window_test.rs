@@ -1,4 +1,4 @@
-use super::{Status, WindowError, announced_version, check};
+use super::{Status, WindowError, announced_version, check, check_nodes};
 
 const SDK: &str = "0.9.3";
 
@@ -132,5 +132,55 @@ fn the_errors_say_which_node_and_which_versions() {
         }
         .to_string(),
         "node node-d announced the version `nine`, which is not a semantic version"
+    );
+}
+
+fn node(name: &str, version: &str) -> (String, String) {
+    (name.to_owned(), metrics_of(version))
+}
+
+#[test]
+fn every_node_inside_the_window_is_listed_with_its_status_in_node_order() {
+    assert_eq!(
+        check_nodes(
+            &[node("a", "0.9.1"), node("b", "0.15.0"), node("c", "0.9.0")],
+            SDK
+        ),
+        Ok(vec![
+            ("a".to_owned(), Status::Supported),
+            ("b".to_owned(), Status::Deprecated),
+            ("c".to_owned(), Status::Supported),
+        ])
+    );
+}
+
+#[test]
+fn the_first_node_outside_the_window_ends_the_check_naming_itself() {
+    assert_eq!(
+        check_nodes(
+            &[node("a", "0.9.1"), node("b", "0.16.0"), node("c", "1.0.0")],
+            SDK
+        ),
+        Err(WindowError::Unsupported {
+            node: "b".to_owned(),
+            node_version: "0.16.0".to_owned(),
+            sdk_version: SDK.to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_node_that_announces_no_version_ends_the_check_naming_itself() {
+    assert_eq!(
+        check_nodes(
+            &[
+                node("a", "0.9.1"),
+                ("b".to_owned(), "ostrel_up 1\n".to_owned())
+            ],
+            SDK
+        ),
+        Err(WindowError::NoVersion {
+            node: "b".to_owned()
+        })
     );
 }

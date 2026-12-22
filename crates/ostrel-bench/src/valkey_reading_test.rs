@@ -1,4 +1,6 @@
-use super::{Reading, ReadingError};
+use ostrel_e2e::redis::Redis;
+
+use super::{Reading, ReadingError, info_of};
 
 fn report(user: &str, system: &str, evalsha: (u64, u64)) -> String {
     format!(
@@ -57,4 +59,36 @@ fn counters_that_went_back_are_a_restarted_backend_and_fail_the_row() {
         after.since(&before),
         Err(ReadingError::Commands(_))
     ));
+}
+
+#[tokio::test]
+async fn the_report_of_a_section_is_read_from_the_backend() {
+    let redis = Redis::start().await.expect("a Redis starts");
+    let report = info_of(redis.url(), "cpu").await.expect("INFO answers");
+    assert!(report.contains("used_cpu_sys:"), "{report}");
+    assert!(report.contains("used_cpu_user:"), "{report}");
+}
+
+#[tokio::test]
+async fn the_report_of_everything_reads_as_a_reading() {
+    let redis = Redis::start().await.expect("a Redis starts");
+    let report = info_of(redis.url(), "everything")
+        .await
+        .expect("INFO answers");
+    assert!(Reading::parse(&report).is_ok(), "{report}");
+}
+
+#[tokio::test]
+async fn a_section_the_backend_does_not_know_fails_instead_of_reading_empty() {
+    let redis = Redis::start().await.expect("a Redis starts");
+    assert_eq!(
+        info_of(redis.url(), "no-such-section").await,
+        Err(ReadingError::NoSection("no-such-section"))
+    );
+}
+
+#[tokio::test]
+async fn a_url_that_is_not_one_fails_naming_it() {
+    let failed = info_of("this is not a url", "cpu").await;
+    assert!(matches!(failed, Err(ReadingError::Url(_))), "{failed:?}");
 }

@@ -1,4 +1,4 @@
-use super::{Tally, cross_check, open_connections};
+use super::{Tally, cross_check, open_connections, tallies_of};
 
 fn tally(node: &str, held: u64, reported: u64) -> Tally {
     Tally {
@@ -81,4 +81,41 @@ fn two_nodes_that_cancel_out_still_disagree_each() {
             .last()
             .is_some_and(|line| line.ends_with("DISAGREE on 2 nodes"))
     );
+}
+
+fn names() -> Vec<String> {
+    ["a", "b", "c"].map(str::to_owned).to_vec()
+}
+
+#[test]
+fn a_node_reports_the_increase_of_its_gauge_over_what_the_harness_held() {
+    assert_eq!(
+        tallies_of(&names(), &[100, 100, 100], &[3, 4, 5], &[103, 104, 105]),
+        vec![
+            tally("a", 100, 100),
+            tally("b", 100, 100),
+            tally("c", 100, 100)
+        ]
+    );
+}
+
+#[test]
+fn a_node_that_counts_fewer_than_held_shows_the_difference() {
+    let tallies = tallies_of(&names(), &[100, 100, 100], &[3, 4, 5], &[103, 100, 105]);
+    assert_eq!(tallies.get(1), Some(&tally("b", 100, 96)));
+    let report = cross_check(&tallies);
+    assert!(!report.agrees);
+    assert_eq!(
+        report.lines.get(1).map(String::as_str),
+        Some(
+            "connections cross-check, node b: held 100, /metrics 96: DISAGREE, the node counts 4 fewer"
+        )
+    );
+}
+
+#[test]
+fn a_gauge_that_went_down_reports_none_and_disagrees() {
+    let tallies = tallies_of(&names(), &[10, 10, 10], &[50, 4, 5], &[20, 14, 15]);
+    assert_eq!(tallies.first(), Some(&tally("a", 10, 0)));
+    assert!(!cross_check(&tallies).agrees);
 }

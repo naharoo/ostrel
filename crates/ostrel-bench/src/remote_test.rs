@@ -3,7 +3,8 @@ use std::path::Path;
 
 use crate::args::{ArgsError, Backends, Options};
 use crate::remote::{
-    ControlAuth, NodeSource, NodeUrls, RemoteInput, RemoteRefusal, ResolveError, Secret, resolve,
+    ControlAuth, NodeSource, NodeUrls, RemoteInput, RemoteRefusal, ResolveError, Secret,
+    http_listeners, resolve,
 };
 
 fn env(name: &str) -> Option<String> {
@@ -136,6 +137,7 @@ fn a_cloud_map_name_with_the_three_ports_is_a_node_source() {
             data_port: 7700,
             control_port: 7710,
             ops_port: 9090,
+            http_port: None,
         }
     );
 }
@@ -280,7 +282,7 @@ fn no_node_is_refused() {
     assert_eq!(refused, RemoteRefusal::NoNode);
     assert_eq!(
         refused.to_string(),
-        "the remote rig has no node: give `--node <data-url>,<control-url>,<ops-url>` for each node, or `--nodes-name <name>` with `--data-port`, `--control-port` and `--ops-port`"
+        "the remote rig has no node: give `--node <data-url>,<control-url>,<ops-url>[,<http-url>]` for each node, or `--nodes-name <name>` with `--data-port`, `--control-port` and `--ops-port`"
     );
 }
 
@@ -289,7 +291,7 @@ fn a_node_that_is_not_three_urls_is_refused() {
     let refused = refusal(only(&[&["--node", "http://n1.invalid:7700"]]));
     assert_eq!(
         refused.to_string(),
-        "`--node` is `http://n1.invalid:7700`, which is not `<data-url>,<control-url>,<ops-url>`"
+        "`--node` is `http://n1.invalid:7700`, which is not `<data-url>,<control-url>,<ops-url>[,<http-url>]`"
     );
 }
 
@@ -431,6 +433,7 @@ fn a_name_resolves_to_a_node_for_each_distinct_address_in_order() {
         data_port: 7700,
         control_port: 7710,
         ops_port: 9090,
+        http_port: None,
     };
     let resolved = resolve(&nodes, &lookup).expect("it resolves");
     assert_eq!(
@@ -462,6 +465,7 @@ fn a_name_that_resolves_to_no_address_is_refused() {
         data_port: 1,
         control_port: 2,
         ops_port: 3,
+        http_port: None,
     };
     let refused = resolve(&nodes, &lookup).expect_err("no address");
     assert_eq!(
@@ -477,9 +481,140 @@ fn a_name_that_does_not_resolve_is_refused() {
         data_port: 1,
         control_port: 2,
         ops_port: 3,
+        http_port: None,
     };
     assert!(matches!(
         resolve(&nodes, &lookup),
         Err(ResolveError::Unresolved { .. })
     ));
+}
+
+#[test]
+fn a_fourth_part_of_a_node_is_its_http_listener() {
+    let options = only(&[
+        &[
+            "--node",
+            "http://n1.invalid:7700,http://n1.invalid:7710,http://n1.invalid:9090,http://n1.invalid:8080",
+        ],
+        &REST,
+        &["--reset-command", "./reset.sh"],
+    ])
+    .expect("a node with its HTTP Listener parses");
+    assert_eq!(
+        options.remote.expect("remote").nodes,
+        NodeSource::Listed(vec![
+            NodeUrls::new(
+                "http://n1.invalid:7700",
+                "http://n1.invalid:7710",
+                "http://n1.invalid:9090"
+            )
+            .with_http("http://n1.invalid:8080")
+        ])
+    );
+}
+
+#[test]
+fn a_node_of_five_parts_is_refused() {
+    let refused = refusal(only(&[&["--node", "a,b,c,d,e"]]));
+    assert_eq!(refused, RemoteRefusal::BadNode("a,b,c,d,e".to_owned()));
+}
+
+#[test]
+fn an_http_port_goes_with_a_name_and_is_taken_with_it() {
+    let options = only(&[
+        &[
+            "--nodes-name",
+            "nodes.bench.invalid",
+            "--data-port",
+            "7700",
+            "--control-port",
+            "7710",
+            "--ops-port",
+            "9090",
+            "--http-port",
+            "8080",
+        ],
+        &REST,
+        &["--reset-command", "./reset.sh"],
+    ])
+    .expect("a name with an HTTP port parses");
+    assert_eq!(
+        options.remote.expect("remote").nodes,
+        NodeSource::Named {
+            name: "nodes.bench.invalid".to_owned(),
+            data_port: 7700,
+            control_port: 7710,
+            ops_port: 9090,
+            http_port: Some(8080),
+        }
+    );
+}
+
+#[test]
+fn an_http_port_beside_listed_nodes_is_refused() {
+    let refused = refusal(only(&[
+        &NODES,
+        &["--http-port", "8080"],
+        &REST,
+        &["--reset-command", "./reset.sh"],
+    ]));
+    assert_eq!(refused, RemoteRefusal::HttpPortOfListedNodes);
+    assert_eq!(
+        refused.to_string(),
+        "`--http-port` goes with `--nodes-name`: give each listed node its HTTP Listener as the fourth part of `--node`"
+    );
+}
+
+#[test]
+fn a_name_with_an_http_port_resolves_to_an_http_listener_on_each_address() {
+    let nodes = NodeSource::Named {
+        name: "nodes.bench.invalid".to_owned(),
+        data_port: 7700,
+        control_port: 7710,
+        ops_port: 9090,
+        http_port: Some(8080),
+    };
+    let lookup = |_host: &str| -> std::io::Result<Vec<IpAddr>> {
+        Ok(vec!["10.0.0.2".parse().expect("an address")])
+    };
+    assert_eq!(
+        resolve(&nodes, &lookup).expect("resolves"),
+        vec![
+            NodeUrls::new(
+                "http://10.0.0.2:7700",
+                "http://10.0.0.2:7710",
+                "http://10.0.0.2:9090"
+            )
+            .with_http("http://10.0.0.2:8080")
+        ]
+    );
+}
+
+#[test]
+fn the_http_listeners_of_nodes_that_all_have_one_are_listed_in_node_order() {
+    let nodes = [
+        NodeUrls::new("http://a:1", "http://a:2", "http://a:3").with_http("http://a:4"),
+        NodeUrls::new("http://b:1", "http://b:2", "http://b:3").with_http("http://b:4"),
+    ];
+    assert_eq!(
+        http_listeners(&nodes).expect("every node has one"),
+        vec!["http://a:4".to_owned(), "http://b:4".to_owned()]
+    );
+}
+
+#[test]
+fn a_node_without_an_http_listener_stops_the_http_benchmark_naming_it() {
+    let nodes = [
+        NodeUrls::new("http://a:1", "http://a:2", "http://a:3").with_http("http://a:4"),
+        NodeUrls::new("http://b:1", "http://b:2", "http://b:3"),
+    ];
+    let refused = http_listeners(&nodes).expect_err("node b has none");
+    assert_eq!(
+        refused,
+        RemoteRefusal::NoHttpListener("http://b:1".to_owned())
+    );
+    assert_eq!(
+        refused.to_string(),
+        "the node `http://b:1` has no HTTP Listener url: give it as the fourth part of `--node`, or `--http-port` with `--nodes-name`"
+    );
 }

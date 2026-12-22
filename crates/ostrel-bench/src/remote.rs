@@ -27,6 +27,7 @@ pub struct NodeUrls {
     pub data: String,
     pub control: String,
     pub ops: String,
+    pub http: Option<String>,
 }
 
 impl NodeUrls {
@@ -35,7 +36,14 @@ impl NodeUrls {
             data: data.to_owned(),
             control: control.to_owned(),
             ops: ops.to_owned(),
+            http: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_http(mut self, http: &str) -> Self {
+        self.http = Some(http.to_owned());
+        self
     }
 }
 
@@ -47,6 +55,7 @@ pub enum NodeSource {
         data_port: u16,
         control_port: u16,
         ops_port: u16,
+        http_port: Option<u16>,
     },
 }
 
@@ -103,10 +112,10 @@ pub enum RemoteRefusal {
     )]
     Backend(String),
     #[error(
-        "the remote rig has no node: give `--node <data-url>,<control-url>,<ops-url>` for each node, or `--nodes-name <name>` with `--data-port`, `--control-port` and `--ops-port`"
+        "the remote rig has no node: give `--node <data-url>,<control-url>,<ops-url>[,<http-url>]` for each node, or `--nodes-name <name>` with `--data-port`, `--control-port` and `--ops-port`"
     )]
     NoNode,
-    #[error("`--node` is `{0}`, which is not `<data-url>,<control-url>,<ops-url>`")]
+    #[error("`--node` is `{0}`, which is not `<data-url>,<control-url>,<ops-url>[,<http-url>]`")]
     BadNode(String),
     #[error("`--node` and `--nodes-name` both name the nodes: give one of them")]
     NodesTwice,
@@ -114,6 +123,14 @@ pub enum RemoteRefusal {
         "`--nodes-name` needs `--data-port`, `--control-port` and `--ops-port`: `{0}` is missing"
     )]
     NoPort(&'static str),
+    #[error(
+        "`--http-port` goes with `--nodes-name`: give each listed node its HTTP Listener as the fourth part of `--node`"
+    )]
+    HttpPortOfListedNodes,
+    #[error(
+        "the node `{0}` has no HTTP Listener url: give it as the fourth part of `--node`, or `--http-port` with `--nodes-name`"
+    )]
+    NoHttpListener(String),
     #[error("`{flag}` is {value}, which is not a port")]
     NotAPort { flag: &'static str, value: String },
     #[error("the remote rig has no credentials: give `--client-id` and `--client-secret-env`")]
@@ -182,6 +199,7 @@ pub struct RemoteFlags {
     data_port: Option<u16>,
     control_port: Option<u16>,
     ops_port: Option<u16>,
+    http_port: Option<u16>,
     client_id: Option<String>,
     client_secret: Option<Secret>,
     admin_id: Option<String>,
@@ -216,15 +234,18 @@ impl RemoteFlags {
         match flag {
             "--node" => {
                 let urls: Vec<&str> = value.split(',').collect();
-                let [data, control, ops] = urls.as_slice() else {
-                    return Err(RemoteRefusal::BadNode(value.to_owned()));
+                let node = match urls.as_slice() {
+                    [data, control, ops] => NodeUrls::new(data, control, ops),
+                    [data, control, ops, http] => NodeUrls::new(data, control, ops).with_http(http),
+                    _else => return Err(RemoteRefusal::BadNode(value.to_owned())),
                 };
-                self.listed.push(NodeUrls::new(data, control, ops));
+                self.listed.push(node);
             }
             "--nodes-name" => self.name = Some(value.to_owned()),
             "--data-port" => self.data_port = Some(port("--data-port", value)?),
             "--control-port" => self.control_port = Some(port("--control-port", value)?),
             "--ops-port" => self.ops_port = Some(port("--ops-port", value)?),
+            "--http-port" => self.http_port = Some(port("--http-port", value)?),
             "--client-id" => self.client_id = Some(value.to_owned()),
             "--client-secret-env" => self.client_secret = Some(secret(flag, value, env)?),
             "--admin-id" => self.admin_id = Some(value.to_owned()),
@@ -243,6 +264,9 @@ impl RemoteFlags {
         let nodes = match (self.listed.is_empty(), self.name) {
             (false, Some(_name)) => return Err(RemoteRefusal::NodesTwice),
             (true, None) => return Err(RemoteRefusal::NoNode),
+            (false, None) if self.http_port.is_some() => {
+                return Err(RemoteRefusal::HttpPortOfListedNodes);
+            }
             (false, None) => NodeSource::Listed(self.listed),
             (true, Some(name)) => NodeSource::Named {
                 name,
@@ -251,6 +275,7 @@ impl RemoteFlags {
                     .control_port
                     .ok_or(RemoteRefusal::NoPort("--control-port"))?,
                 ops_port: self.ops_port.ok_or(RemoteRefusal::NoPort("--ops-port"))?,
+                http_port: self.http_port,
             },
         };
         let (Some(client_id), Some(client_secret)) = (self.client_id, self.client_secret) else {
@@ -332,6 +357,7 @@ pub fn resolve(
             data_port,
             control_port,
             ops_port,
+            http_port,
         } => {
             let mut addresses = lookup(name).map_err(|error| ResolveError::Unresolved {
                 host: name.clone(),
@@ -350,11 +376,17 @@ pub fn resolve(
                         data: format!("http://{host}:{data_port}"),
                         control: format!("http://{host}:{control_port}"),
                         ops: format!("http://{host}:{ops_port}"),
+                        http: http_port.map(|http_port| format!("http://{host}:{http_port}")),
                     }
                 })
                 .collect())
         }
     }
+}
+
+/// The HTTP Listener of every node, in node order; the first node that has none is named.
+pub fn http_listeners(_nodes: &[NodeUrls]) -> Result<Vec<String>, RemoteRefusal> {
+    Err(RemoteRefusal::HttpPortOfListedNodes)
 }
 
 /// The addresses the system resolver gives `host`.

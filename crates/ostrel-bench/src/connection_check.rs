@@ -28,6 +28,13 @@ pub fn open_connections(metrics_text: &str, listener: &str) -> Option<u64> {
         .and_then(|value| format!("{value:.0}").parse().ok())
 }
 
+/// The tally of each node: the connections the harness holds on it, and the increase of its gauge between `before`
+/// the connections were opened and `after`. A gauge that went down reports none, which `cross_check` then calls a
+/// disagreement.
+pub fn tallies_of(_nodes: &[String], _held: &[u64], _before: &[u64], _after: &[u64]) -> Vec<Tally> {
+    Vec::new()
+}
+
 /// One line for each node and a closing line: where a node's count is not the harness's, the line says
 /// `DISAGREE` and by how much, and the report does not agree.
 pub fn cross_check(tallies: &[Tally]) -> Report {

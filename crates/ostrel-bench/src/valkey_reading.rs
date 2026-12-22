@@ -13,6 +13,16 @@ pub enum ReadingError {
     CpuReport(RedisCpuError),
     #[error("the command counters of the Backend: {0}")]
     Commands(CommandStatsError),
+    #[error("the Backend url is not one: {0}")]
+    Url(String),
+    #[error("the Backend did not answer INFO: {0}")]
+    Backend(String),
+}
+
+/// The `INFO` report of `section` (`everything` for all of them), read over a connection of its own. A report that is
+/// empty is a Backend that does not know the section, and fails.
+pub async fn info_of(_url: &str, _section: &'static str) -> Result<String, ReadingError> {
+    Ok(String::new())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

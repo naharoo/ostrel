@@ -79,6 +79,15 @@ pub fn check(node: &str, node_version: &str, sdk_version: &str) -> Result<Status
     }
 }
 
+/// Every node's announced version against the SDK's, in node order: the first node outside the window ends the
+/// check, naming itself, and the nodes after it are not read.
+pub fn check_nodes(
+    _nodes: &[(String, String)],
+    _sdk_version: &str,
+) -> Result<Vec<(String, Status)>, WindowError> {
+    Ok(Vec::new())
+}
+
 /// The `version` label of the `ostrel_build_info` of a node's `/metrics`.
 pub fn announced_version(node: &str, metrics_text: &str) -> Result<String, WindowError> {
     metrics::parse(metrics_text)
