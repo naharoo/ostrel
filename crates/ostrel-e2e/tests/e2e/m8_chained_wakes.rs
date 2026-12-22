@@ -207,6 +207,11 @@ async fn a_wake_that_reaches_a_registration_whose_claim_is_in_flight_is_answered
     rig.interventions
         .until_acknowledged(&rig.launch, &held)
         .await?;
+    // The heartbeat that ran while the first call held the only credit advertised none, and a call that asks for
+    // no wait dispatched against none ends `OVERLOADED` without being queued, so no notification follows it.
+    rig.cluster
+        .until_credits_advertised(Invoices::ISSUE, 1)
+        .await?;
 
     let second_handle = rig.enqueue(&second).await?;
     rig.interventions
