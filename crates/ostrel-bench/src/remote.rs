@@ -75,8 +75,13 @@ pub struct RemoteInput {
     pub key_prefix: String,
     /// The name the data listener of a node carries in `ostrel_connections`.
     pub data_listener: String,
+    /// How many nodes every establishing must find: the listed ones, or what a name must resolve to.
+    pub expected_nodes: usize,
     pub reset_command: String,
 }
+
+/// The nodes a name is expected to resolve to where `--expected-nodes` does not say.
+pub const DEFAULT_EXPECTED_NODES: usize = 3;
 
 /// The listener name the repository's own configuration examples give the data listener.
 pub const DEFAULT_DATA_LISTENER: &str = "internal";
@@ -152,6 +157,10 @@ pub enum RemoteRefusal {
         "`--key-prefix` is `{0}`, which does not end in `:`: the reset would also unlink the keys of every prefix that begins with it"
     )]
     KeyPrefixNotDelimited(String),
+    #[error("`--expected-nodes` is `{0}`, which is not a count of one or more nodes")]
+    BadExpectedNodes(String),
+    #[error("`--expected-nodes` is {given} but {listed} nodes are listed with `--node`")]
+    ExpectedNodesOfListed { given: usize, listed: usize },
     #[error(
         "`--data-listener` is empty: give the name the data listener carries in `ostrel_connections`"
     )]
@@ -234,6 +243,7 @@ pub struct RemoteFlags {
     backend_url: Option<Secret>,
     key_prefix: Option<String>,
     data_listener: Option<String>,
+    expected_nodes: Option<usize>,
     reset_command: Option<String>,
 }
 
@@ -280,6 +290,15 @@ impl RemoteFlags {
             "--control-token-env" => self.control_token = Some(secret(flag, value, env)?),
             "--backend-url-env" => self.backend_url = Some(secret(flag, value, env)?),
             "--key-prefix" => self.key_prefix = Some(value.to_owned()),
+            "--expected-nodes" => {
+                self.expected_nodes = Some(
+                    value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|count| *count > 0)
+                        .ok_or_else(|| RemoteRefusal::BadExpectedNodes(value.to_owned()))?,
+                );
+            }
             "--data-listener" => self.data_listener = Some(value.to_owned()),
             "--reset-command" => self.reset_command = Some(value.to_owned()),
             _not_the_remote_rigs => return Ok(false),
@@ -289,6 +308,14 @@ impl RemoteFlags {
 
     /// The input of the remote rig, or the first thing it lacks.
     pub fn finish(self) -> Result<RemoteInput, RemoteRefusal> {
+        let expected_nodes = match (self.listed.len(), self.expected_nodes) {
+            (0, given) => given.unwrap_or(DEFAULT_EXPECTED_NODES),
+            (listed, None) => listed,
+            (listed, Some(given)) if given == listed => listed,
+            (listed, Some(given)) => {
+                return Err(RemoteRefusal::ExpectedNodesOfListed { given, listed });
+            }
+        };
         let nodes = match (self.listed.is_empty(), self.name) {
             (false, Some(_name)) => return Err(RemoteRefusal::NodesTwice),
             (true, None) => return Err(RemoteRefusal::NoNode),
@@ -325,6 +352,7 @@ impl RemoteFlags {
                 Some(prefix) => return Err(RemoteRefusal::KeyPrefixNotDelimited(prefix)),
                 None => return Err(RemoteRefusal::NoKeyPrefix),
             },
+            expected_nodes,
             data_listener: match self.data_listener {
                 Some(name) if name.is_empty() => return Err(RemoteRefusal::NoDataListener),
                 Some(name) => name,

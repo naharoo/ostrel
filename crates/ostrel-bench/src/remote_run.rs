@@ -7,16 +7,21 @@ use std::time::Duration;
 
 use ostrel_bench::args::Options;
 use ostrel_bench::connections::capacity_line;
-use ostrel_bench::remote::{RemoteInput, load_is_spread, resolve, system_lookup, to_run};
+use ostrel_bench::remote::{
+    ControlAuth, NodeUrls, RemoteInput, load_is_spread, resolve, system_lookup, to_run,
+};
 use ostrel_bench::remote_reset::{HttpReadiness, ShellReset};
 use ostrel_bench::reset::{Attempt, CadenceError, Fleet, benchmark_runs, establish};
 use ostrel_bench::samples::{Aggregate, Row};
 use ostrel_bench::selection::runs_once;
 use ostrel_bench::table::{per_node_lines, progress_line, render_runs};
+use ostrel_e2e::raw_client::RawClient;
+use ostrel_sdk::Client;
 
 use crate::benches::windowed;
+use crate::cloud::{Access, Cloud};
 use crate::remote_connections;
-use crate::remote_rig::{Established, RemoteRig};
+use crate::remote_rig::{REQUEST_BOUND, RemoteRig, metrics_of};
 use crate::rig::{BenchError, Rig as _};
 use crate::{Measured, WATCH_PARTIES, aggregates, benches, in_process_costs_on, stream_benches};
 
@@ -36,76 +41,114 @@ const RESET_BOUND: Duration = Duration::from_mins(30);
 /// The label of the rows of the remote rig: the Backend the nodes keep their state in.
 const BACKEND: crate::rig::Backend = crate::rig::Backend::Redis;
 
-/// The nodes as they are now, found again each time from what the input names.
-struct Cloud<'a> {
+/// What the establishing asks of the real nodes: found again by their name each time, one HTTP client for all asks.
+struct Real<'a> {
     input: &'a RemoteInput,
-    responder_binary: std::path::PathBuf,
-    expected: usize,
     readiness: HttpReadiness,
+    http: reqwest::Client,
 }
 
-impl Cloud<'_> {
-    async fn try_establish(&self) -> Attempt<RemoteRig> {
+impl Access for Real<'_> {
+    type Caller = Client;
+
+    async fn resolve(&self) -> Result<Vec<NodeUrls>, String> {
         let source = self.input.nodes.clone();
-        let resolved = tokio::task::spawn_blocking(move || resolve(&source, &system_lookup)).await;
-        let nodes = match resolved {
-            Ok(Ok(nodes)) => nodes,
-            Ok(Err(error)) => return Attempt::NotYet(error.to_string()),
-            Err(error) => return Attempt::NotYet(error.to_string()),
-        };
-        if nodes.len() != self.expected {
-            return Attempt::NotYet(format!(
-                "{} nodes resolved, {} expected",
-                nodes.len(),
-                self.expected
-            ));
-        }
-        for node in &nodes {
-            if self.readiness.until_ready(&node.ops).await.is_err() {
-                return Attempt::NotYet(format!("node {} is not ready", node.ops));
+        tokio::task::spawn_blocking(move || resolve(&source, &system_lookup))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+
+    async fn ready(&self, ops: &str) -> bool {
+        self.readiness.until_ready(ops).await.is_ok()
+    }
+
+    async fn metrics(&self, ops: &str) -> Result<String, String> {
+        metrics_of(&self.http, ops)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn control_token(&self, data: &str) -> Result<String, String> {
+        match &self.input.control {
+            ControlAuth::Token(token) => Ok(token.expose().to_owned()),
+            ControlAuth::ClientSecret { id, secret } => {
+                RawClient::connect(data, id, secret.expose())
+                    .await
+                    .map(|raw| raw.token().to_owned())
+                    .map_err(|error| error.to_string())
             }
         }
-        let rig = match RemoteRig::connect(self.input, nodes, self.responder_binary.clone()).await {
-            Ok(Established::Rig(rig)) => rig,
-            Ok(Established::Refused(why)) => return Attempt::Refused(why),
-            Err(error) => return Attempt::NotYet(error.to_string()),
-        };
-        match rig.push_contracts().await {
-            Ok(()) => Attempt::Ready(*rig),
-            Err(error) => Attempt::NotYet(error.to_string()),
-        }
+    }
+
+    async fn caller(&self, data: &str) -> Result<Client, String> {
+        RemoteRig::caller_of(
+            data,
+            &self.input.client_id,
+            self.input.client_secret.expose(),
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 }
 
-impl Fleet for Cloud<'_> {
+/// The nodes as they are now, as a rig.
+struct Fresh<'a> {
+    cloud: Cloud<Real<'a>>,
+    responder_binary: std::path::PathBuf,
+}
+
+impl Fleet for Fresh<'_> {
     type Rig = RemoteRig;
 
     async fn establish(&self) -> Attempt<RemoteRig> {
-        match tokio::time::timeout(ESTABLISH_BOUND, self.try_establish()).await {
-            Ok(attempt) => attempt,
-            Err(_elapsed) => Attempt::NotYet(format!(
+        let tried = tokio::time::timeout(ESTABLISH_BOUND, async {
+            match self.cloud.try_connect().await {
+                Attempt::Ready(connected) => {
+                    let rig = RemoteRig::new(
+                        self.cloud.access.input,
+                        connected,
+                        self.responder_binary.clone(),
+                        self.cloud.access.http.clone(),
+                    );
+                    match rig.push_contracts().await {
+                        Ok(()) => Attempt::Ready(rig),
+                        Err(error) => Attempt::NotYet(error.to_string()),
+                    }
+                }
+                Attempt::NotYet(why) => Attempt::NotYet(why),
+                Attempt::Refused(why) => Attempt::Refused(why),
+            }
+        })
+        .await;
+        tried.unwrap_or_else(|_elapsed| {
+            Attempt::NotYet(format!(
                 "finding and connecting to the nodes took longer than {ESTABLISH_BOUND:?}"
-            )),
-        }
+            ))
+        })
     }
 }
 
 pub(crate) async fn run(options: &Options, input: &RemoteInput) -> Result<(), BenchError> {
-    let first = resolve(&input.nodes, &system_lookup)?;
-    let cloud = Cloud {
-        input,
+    let http = reqwest::Client::builder()
+        .connect_timeout(REQUEST_BOUND)
+        .timeout(REQUEST_BOUND)
+        .build()?;
+    let cloud = Fresh {
+        cloud: Cloud {
+            access: Real {
+                input,
+                readiness: HttpReadiness::new(1, Duration::ZERO, READY_ASK_BOUND)?,
+                http,
+            },
+            expected: input.expected_nodes,
+        },
         responder_binary: options.responder_binary.clone(),
-        expected: first.len(),
-        readiness: HttpReadiness::new(1, Duration::ZERO, READY_ASK_BOUND),
     };
-    let nodes = cloud.expected;
-    let initial = establish(&cloud, ESTABLISH_ATTEMPTS, ESTABLISH_PACE).await?;
+    let nodes = input.expected_nodes;
+    drop(establish(&cloud, ESTABLISH_ATTEMPTS, ESTABLISH_PACE).await?);
     let mut out = std::io::stdout();
-    let header = format!(
-        "remote rig: {nodes} nodes: {}",
-        initial.ops_urls().join(", ")
-    );
-    drop(initial);
+    let header = format!("remote rig: {nodes} nodes");
     writeln!(out, "{header}")?;
     writeln!(
         out,

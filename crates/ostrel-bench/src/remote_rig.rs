@@ -1,7 +1,6 @@
 //! The remote rig: nodes it did not start, a Backend it did not start, and the callers and Responders it spreads over
 //! the nodes. It holds no process of a node, no container and no way to make one, which is what decision 35 says.
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -9,8 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::quiet;
-use ostrel_bench::remote::{ControlAuth, NodeUrls, RemoteInput, http_listeners};
-use ostrel_bench::support_window::{self, Status};
+use ostrel_bench::remote::{NodeUrls, RemoteInput, http_listeners};
 use ostrel_bench::valkey_reading::{Reading, info_of};
 use ostrel_e2e::raw_client::RawClient;
 use ostrel_e2e::responder_args::ResponderArgs;
@@ -19,6 +17,7 @@ use ostrel_e2e::wait::GRACE;
 use ostrel_sdk::{Client, ClientId, ClientSecret, Config, Credentials, Endpoint};
 use serde_json::json;
 
+use crate::cloud::Connected;
 use crate::rig::{BenchError, NodeProcess, Rig, contracts};
 
 /// The reads of the nodes' calls in flight a run waits for, and how far apart they are: the gauge is sampled by one
@@ -27,14 +26,7 @@ const QUIET_POLLS: usize = 24;
 const QUIET_PACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What every request of the rig to a node is given before it is abandoned.
-const REQUEST_BOUND: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// What connecting to the nodes came to.
-pub(crate) enum Established {
-    Rig(Box<RemoteRig>),
-    /// A node is outside the support window: not a state the next try can change.
-    Refused(String),
-}
+pub(crate) const REQUEST_BOUND: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub(crate) struct RemoteRig {
     nodes: Vec<NodeUrls>,
@@ -56,73 +48,40 @@ pub(crate) fn node_of(number: usize, count: usize) -> usize {
 }
 
 impl RemoteRig {
-    /// Reads every node's announced version, and refuses the run when one is outside the support window, before
-    /// anything else is asked of a node; then takes the control token and a caller for each node.
-    pub(crate) async fn connect(
+    /// The rig of one establishing: the nodes it found, the token it took and the caller it connected to each.
+    pub(crate) fn new(
         input: &RemoteInput,
-        nodes: Vec<NodeUrls>,
+        connected: Connected<Client>,
         responder_binary: PathBuf,
-    ) -> Result<Established, BenchError> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(REQUEST_BOUND)
-            .timeout(REQUEST_BOUND)
-            .build()?;
-        let mut announced = Vec::with_capacity(nodes.len());
-        for node in &nodes {
-            announced.push((node.ops.clone(), metrics_of(&http, &node.ops).await?));
-        }
-        let statuses = match support_window::check_nodes(&announced, env!("CARGO_PKG_VERSION")) {
-            Ok(statuses) => statuses,
-            Err(refusal) => return Ok(Established::Refused(refusal.to_string())),
-        };
-        for ((node, text), (_node, status)) in announced.iter().zip(statuses) {
-            let version = support_window::announced_version(node, text)?;
-            let text = match status {
-                Status::Supported => "supported",
-                Status::Deprecated => "deprecated",
-            };
-            writeln!(
-                std::io::stdout(),
-                "node {node} announces version {version}: {text}"
-            )?;
-        }
-        let first = nodes.first().ok_or("the remote rig has no node")?;
-        let control_token = match &input.control {
-            ControlAuth::Token(token) => token.expose().to_owned(),
-            ControlAuth::ClientSecret { id, secret } => {
-                RawClient::connect(&first.data, id, secret.expose())
-                    .await?
-                    .token()
-                    .to_owned()
-            }
-        };
-        let mut rig = Self {
-            nodes,
-            clients: Vec::new(),
+        http: reqwest::Client,
+    ) -> Self {
+        Self {
+            nodes: connected.nodes,
+            clients: connected.callers,
             client_id: input.client_id.clone(),
             client_secret: input.client_secret.expose().to_owned(),
-            control_token,
+            control_token: connected.control_token,
             backend_url: input.backend_url.expose().to_owned(),
             data_listener: input.data_listener.clone(),
             responder_binary,
             next_responder: AtomicUsize::new(0),
             next_caller: AtomicUsize::new(0),
             http,
-        };
-        for index in 0..rig.nodes.len() {
-            let client = rig.connect_caller(index).await?;
-            rig.clients.push(client);
         }
-        Ok(Established::Rig(Box::new(rig)))
     }
 
-    async fn connect_caller(&self, node: usize) -> Result<Client, BenchError> {
-        let endpoint: Endpoint = self.data_of(node)?.parse()?;
+    /// A caller connected to the node at `data`.
+    pub(crate) async fn caller_of(
+        data: &str,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<Client, BenchError> {
+        let endpoint: Endpoint = data.parse()?;
         Ok(Client::connect(&Config::new(
             endpoint,
             Credentials::ClientSecret {
-                client_id: self.client_id.parse::<ClientId>()?,
-                secret: ClientSecret::try_from(self.client_secret.clone())?,
+                client_id: client_id.parse::<ClientId>()?,
+                secret: ClientSecret::try_from(client_secret.to_owned())?,
             },
         ))
         .await?)
@@ -276,7 +235,7 @@ impl RemoteRig {
     }
 }
 
-async fn metrics_of(http: &reqwest::Client, ops: &str) -> Result<String, BenchError> {
+pub(crate) async fn metrics_of(http: &reqwest::Client, ops: &str) -> Result<String, BenchError> {
     let answer = http.get(format!("{ops}/metrics")).send().await?;
     if !answer.status().is_success() {
         return Err(format!("{ops}/metrics answered {}", answer.status()).into());
@@ -318,7 +277,9 @@ impl Rig for RemoteRig {
                 self.next_caller.fetch_add(1, Ordering::Relaxed),
                 self.nodes.len(),
             );
-            callers.push(self.connect_caller(node).await?);
+            callers.push(
+                Self::caller_of(self.data_of(node)?, &self.client_id, &self.client_secret).await?,
+            );
         }
         Ok(callers)
     }

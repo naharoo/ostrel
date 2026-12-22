@@ -13,6 +13,7 @@ use ostrel_bench::selection::{runs_once, to_run};
 use ostrel_bench::table::{progress_line, render_runs, run_notes};
 
 mod benches;
+mod cloud;
 mod costs;
 mod decompose;
 mod held_connections;

@@ -80,7 +80,7 @@ async fn a_command_is_read_by_a_shell_so_that_its_own_pipeline_runs() {
 #[tokio::test]
 async fn a_node_that_answers_ready_at_once_is_asked_once() {
     let (url, seen, serving) = ops_port(&[200]).await;
-    let readiness = HttpReadiness::new(5, NO_PACE, ASK_BOUND);
+    let readiness = HttpReadiness::new(5, NO_PACE, ASK_BOUND).expect("a client builds");
     assert_eq!(readiness.until_ready(&url).await, Ok(()));
     assert_eq!(seen.load(Ordering::SeqCst), 1);
     serving.abort();
@@ -89,7 +89,7 @@ async fn a_node_that_answers_ready_at_once_is_asked_once() {
 #[tokio::test]
 async fn a_node_that_is_unready_twice_and_then_ready_is_asked_three_times() {
     let (url, seen, serving) = ops_port(&[503, 503, 200]).await;
-    let readiness = HttpReadiness::new(5, NO_PACE, ASK_BOUND);
+    let readiness = HttpReadiness::new(5, NO_PACE, ASK_BOUND).expect("a client builds");
     assert_eq!(readiness.until_ready(&url).await, Ok(()));
     assert_eq!(seen.load(Ordering::SeqCst), 3);
     serving.abort();
@@ -98,7 +98,7 @@ async fn a_node_that_is_unready_twice_and_then_ready_is_asked_three_times() {
 #[tokio::test]
 async fn a_node_that_is_never_ready_is_asked_exactly_the_polls_allowed_and_fails() {
     let (url, seen, serving) = ops_port(&[503]).await;
-    let readiness = HttpReadiness::new(3, NO_PACE, ASK_BOUND);
+    let readiness = HttpReadiness::new(3, NO_PACE, ASK_BOUND).expect("a client builds");
     assert_eq!(readiness.until_ready(&url).await, Err(NotReady));
     assert_eq!(seen.load(Ordering::SeqCst), 3);
     serving.abort();
@@ -119,7 +119,7 @@ async fn a_node_that_accepts_and_never_answers_is_given_up_on_after_each_ask_tim
             held.push(stream);
         }
     });
-    let readiness = HttpReadiness::new(2, NO_PACE, SHORT_BOUND);
+    let readiness = HttpReadiness::new(2, NO_PACE, SHORT_BOUND).expect("a client builds");
     assert_eq!(readiness.until_ready(&url).await, Err(NotReady));
     assert_eq!(accepted.load(Ordering::SeqCst), 2);
     holding.abort();

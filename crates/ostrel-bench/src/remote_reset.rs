@@ -52,16 +52,15 @@ pub struct HttpReadiness {
 
 impl HttpReadiness {
     /// A client whose connection and whole request give up after `timeout`.
-    pub fn new(polls: usize, pace: Duration, timeout: Duration) -> Self {
-        Self {
+    pub fn new(polls: usize, pace: Duration, timeout: Duration) -> Result<Self, reqwest::Error> {
+        Ok(Self {
             polls,
             pace,
             http: reqwest::Client::builder()
                 .connect_timeout(timeout)
                 .timeout(timeout)
-                .build()
-                .unwrap_or_default(),
-        }
+                .build()?,
+        })
     }
 
     pub async fn until_ready(&self, node: &str) -> Result<(), NotReady> {
