@@ -80,4 +80,4 @@ export async function caller(ostrel: sdk.Ostrel): Promise<void> {
 // @ts-expect-error a stub generated for another runtime range does not type-check. The range is one no release
 // reaches, so a version bump (which rewrites the matched line below) can never turn it into the admitted one.
 export const mismatched: sdk.RuntimeAdmits<"^9.9.9"> = true;
-export const matched: sdk.RuntimeAdmits<"^0.2.0"> = true;
+export const matched: sdk.RuntimeAdmits<"^0.2.1"> = true;

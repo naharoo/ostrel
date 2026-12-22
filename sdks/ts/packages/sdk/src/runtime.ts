@@ -2,7 +2,7 @@
 export const SDK_NAME = 'ostrel-ts';
 
 /** The version of this runtime, which a stub's required range is checked against. */
-export const SDK_VERSION = '0.2.0';
+export const SDK_VERSION = '0.2.1';
 
 export type Admission = 'admitted' | 'outside' | 'malformed_range' | 'malformed_runtime';
 
