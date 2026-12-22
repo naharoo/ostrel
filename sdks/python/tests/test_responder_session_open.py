@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import ostrel
 from ostrel import waits
 from ostrel.gateway.v1 import gateway_pb2 as pb
 from ostrel.gateway_rpcs import RpcFailed
@@ -31,7 +32,7 @@ async def test_a_session_opens_with_the_hello_the_token_and_what_the_sdk_can_do(
         node = await accepted(wired)
         assert node.headers[":path"] == SESSION_PATH
         assert node.headers["authorization"] == "Bearer tok-1"
-        assert node.headers["ostrel-sdk"] == "ostrel-python/0.1.0"
+        assert node.headers["ostrel-sdk"] == f"ostrel-python/{ostrel.SDK_VERSION}"
         assert node.headers["ostrel-capabilities"] == "drain_ack,progress,resume,streams"
         assert node.hello == frames.hello(None)
         node.stream.respond()

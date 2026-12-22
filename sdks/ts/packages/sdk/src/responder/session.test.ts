@@ -2,6 +2,7 @@ import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
 
 import { deferred } from '../deferred.js';
+import { SDK_VERSION } from '../runtime.js';
 import { GRACE_MS, bounded } from '../testing/bounded.js';
 import type { FakeSession } from '../testing/fake-session.js';
 import {
@@ -975,7 +976,7 @@ describe('the resumption of a session', () => {
       case: 'hello',
       value: create(HelloSchema, {
         sdk: 'ostrel-ts',
-        sdkVersion: '0.1.0',
+        sdkVersion: SDK_VERSION,
         protocol: 'ostrel.gateway.v1',
         capabilities: ['drain_ack', 'progress', 'resume', 'streams'],
       }),

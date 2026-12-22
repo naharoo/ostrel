@@ -48,8 +48,7 @@ def orders(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ModuleType]:
 
 
 def test_the_golden_stub_imports_against_the_runtime(orders: ModuleType) -> None:
-    assert orders.REQUIRED_RUNTIME == "^0.1.0"
-    assert ostrel.SDK_VERSION == "0.1.0"
+    assert orders.REQUIRED_RUNTIME == f"^{ostrel.SDK_VERSION}"
 
 
 def test_each_pattern_of_exchange_is_the_op_class_the_stub_declares(orders: ModuleType) -> None:

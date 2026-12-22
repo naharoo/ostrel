@@ -7,7 +7,7 @@ export const SDK_VERSION = '0.1.0';
 export type Admission = 'admitted' | 'outside' | 'malformed_range' | 'malformed_runtime';
 
 /** The caret ranges this runtime admits, which a stub is checked against at compile time. */
-export type AdmittedRanges = '^0.1.0';
+export type AdmittedRanges = `^${typeof SDK_VERSION}`;
 
 /** `true` where the range is one this runtime admits; no type where it is not, so a stub for another runtime does not compile. */
 export type RuntimeAdmits<R extends string> = R extends AdmittedRanges ? true : never;

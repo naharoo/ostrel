@@ -2,7 +2,6 @@
 # version. sdk-versions.sh fails where a file does not hold its line at the workspace version and release.sh moves
 # each line to the new one. A stub declares ^<version> of the crate that generated it, so the golden stubs move too.
 sdks/ts/packages/sdk/src/runtime.ts	export const SDK_VERSION = '@';
-sdks/ts/packages/sdk/src/runtime.ts	export type AdmittedRanges = '^@';
 sdks/python/src/ostrel/_version.py	SDK_VERSION = "@"
 crates/ostrel-codegen/tests/ts-check/surface/index.d.ts	export type AdmittedRanges = "^@";
 crates/ostrel-codegen/tests/ts-check/usage_check.ts	RuntimeAdmits<"^@">
