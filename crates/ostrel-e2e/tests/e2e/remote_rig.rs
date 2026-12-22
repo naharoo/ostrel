@@ -393,13 +393,15 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
     for line in told {
         assert_figures(line, in_flight);
     }
-    // Only the calls that go through every node are divided among them.
+    // Only the rows whose calls entered the nodes in turn are divided among them: one in flight once (`unary`),
+    // and 64 in flight twice (`unary` and `storm`).
     let per_node = lines_containing(&ran.stdout, "per node, over 3 nodes: [redis] ");
-    assert_eq!(per_node.len(), 2, "{per_node:?}");
+    assert_eq!(per_node.len(), 3, "{per_node:?}");
     assert!(
-        per_node
-            .iter()
-            .all(|line| line.contains("[redis] unary call, 64 in flight: ")),
+        per_node.iter().all(|line| {
+            line.contains("[redis] unary call, 64 in flight: ")
+                || line.contains("[redis] unary call, 1 in flight: ")
+        }),
         "{per_node:?}"
     );
     let opened = 30 * NODES;
