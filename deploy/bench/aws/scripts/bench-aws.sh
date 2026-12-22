@@ -38,6 +38,12 @@ output() {
     tofu -chdir="$project" output -raw "$1"
 }
 
+# A value as an HCL string literal: JSON's escapes, and the two sequences HCL would read as the start of a template.
+# shellcheck disable=SC2016 # the program is python's, and `${` in it is text
+hcl_string() {
+    printf '%s' "$1" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()).replace("${", "$${").replace("%{", "%%{"))'
+}
+
 secrets() {
     tag=${1:-0.1.0}
     image=ghcr.io/naharoo/ostrel:$tag
@@ -51,11 +57,11 @@ secrets() {
     admin_hash=$(printf '%s\n' "$admin_secret" | docker run -i --rm "$image" secret hash) || fail "could not hash a client secret with $image"
     umask 077
     {
-        printf 'signing_keys             = %s\n' "$(printf '%s' "$keys" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()).replace("${", "$${").replace("%{", "%%{"))')"
+        printf 'signing_keys             = %s\n' "$(hcl_string "$keys")"
         printf 'client_secret            = "%s"\n' "$client_secret"
-        printf 'client_secret_hash       = %s\n' "$(printf '%s' "$client_hash" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()).replace("${", "$${"))')"
+        printf 'client_secret_hash       = %s\n' "$(hcl_string "$client_hash")"
         printf 'admin_client_secret      = "%s"\n' "$admin_secret"
-        printf 'admin_client_secret_hash = %s\n' "$(printf '%s' "$admin_hash" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()).replace("${", "$${"))')"
+        printf 'admin_client_secret_hash = %s\n' "$(hcl_string "$admin_hash")"
     } > "$out"
     echo "bench-aws: wrote $out (mode 600, gitignored); nothing was sent to AWS"
 }

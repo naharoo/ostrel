@@ -95,6 +95,7 @@ migrate() {
     esac
     aws ecs wait tasks-stopped --region "$BENCH_REGION" --cluster "$BENCH_CLUSTER" --tasks "$task" \
         || fail "the migrate task did not stop"
+    # shellcheck disable=SC2016 # the backticks are JMESPath's literal, not a command substitution
     code=$(aws ecs describe-tasks --region "$BENCH_REGION" --cluster "$BENCH_CLUSTER" --tasks "$task" \
         --query 'tasks[0].containers[?name==`ostrel`].exitCode|[0]' --output text) \
         || fail "the exit code of the migrate task could not be read"
