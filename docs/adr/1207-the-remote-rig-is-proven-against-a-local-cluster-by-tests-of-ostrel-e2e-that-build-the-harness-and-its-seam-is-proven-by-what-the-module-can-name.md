@@ -28,3 +28,5 @@ The first run in a fresh target directory pays for one more build. The tests nee
 ## Amendment
 
 The tests build the harness in the node binary's profile and use the path cargo reports; the harness runs in its own process group that is killed when the test ends however it ends, and the test waits for the group to be empty. The seam test claims only what it checks: no remote module names a node, a Redis, a container or `/proc`, and only the reset module starts a command. The reset of these tests restarts no node: replacement of nodes after a reset is proven against a double that moves the endpoints ([ADR 1209](1209-a-reset-replaces-the-nodes-so-the-remote-rig-is-established-again-after-each-one.md)), not end to end.
+
+The seam tests scan every module the remote run reaches, and the harness's process group is checked and killed by the `kill` program and not through a shell ([ADR 1216](1216-the-remote-rigs-reestablishing-is-tested-through-the-access-it-is-given-and-the-processes-of-a-test-or-a-reset-are-ended-as-a-group-by-the-kill-program.md)).
