@@ -42,6 +42,17 @@ pub(crate) struct RemoteRig {
     data_listener: String,
 }
 
+/// What a node said when it refused a contract: the status and the problem it described, which is where a node says
+/// why it did not accept the token.
+fn push_refusal(
+    package: &str,
+    control: &str,
+    status: reqwest::StatusCode,
+    problem: &str,
+) -> String {
+    format!("{package} was refused by {control}: {status}: {problem}")
+}
+
 /// Which of `count` nodes the `number`th thing goes to: the things go round the nodes in turn.
 pub(crate) fn node_of(number: usize, count: usize) -> usize {
     number.checked_rem(count).unwrap_or(0)
@@ -133,12 +144,9 @@ impl RemoteRig {
                     .send()
                     .await?;
                 if pushed.status().as_u16() != 200 {
-                    return Err(format!(
-                        "{package} was refused by {}: {}",
-                        node.control,
-                        pushed.status()
-                    )
-                    .into());
+                    let status = pushed.status();
+                    let problem = pushed.text().await.unwrap_or_default();
+                    return Err(push_refusal(package, &node.control, status, &problem).into());
                 }
             }
         }

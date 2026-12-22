@@ -1,4 +1,4 @@
-use super::node_of;
+use super::{node_of, push_refusal};
 
 #[test]
 fn things_go_round_the_nodes_in_turn() {
@@ -125,4 +125,17 @@ fn only_the_reset_reaches_a_process_type_and_the_responders_go_through_their_own
                 .any(|word| word == "Command");
         assert_eq!(reaches, module == "remote_reset.rs", "{module}");
     }
+}
+
+#[test]
+fn a_refused_contract_is_told_with_the_status_and_the_problem_the_node_gave() {
+    assert_eq!(
+        push_refusal(
+            "acme.billing.v1",
+            "http://10.0.0.1:7790",
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"detail":"the bearer token is not valid"}"#
+        ),
+        r#"acme.billing.v1 was refused by http://10.0.0.1:7790: 401 Unauthorized: {"detail":"the bearer token is not valid"}"#
+    );
 }
