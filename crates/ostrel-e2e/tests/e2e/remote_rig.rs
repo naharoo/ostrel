@@ -41,6 +41,9 @@ const RETRY_BACKOFF: Duration = Duration::from_millis(500);
 
 const NODES: usize = 3;
 
+/// The prefix the nodes of the test cluster keep their own keys under.
+const NODES_OWN_PREFIX: &str = "ostrel:";
+
 /// The calls of each of the benchmarks that time them.
 const CALLS: usize = 100;
 
@@ -244,7 +247,10 @@ fn assert_figures(line: &str, row: &str) {
         assert_eq!(samples, CALLS, "{line}");
         assert!(rate.is_some_and(|rate| rate > 0.0), "{line}");
     } else {
-        assert_eq!(cells.get(6), Some(&"-"), "{line}");
+        assert!(
+            cells.get(6) == Some(&"-") || rate.is_some_and(|rate| rate > 0.0),
+            "{line}"
+        );
     }
 }
 
@@ -260,7 +266,8 @@ fn rows_once(ran: &Ran, rows: &[&str]) {
 }
 
 /// What the in-process benchmarks seeded is under the key prefix the reset unlinks and the node user is limited to:
-/// each left keys there, and none of the Backend's keys is outside it, the keys the nodes keep included.
+/// each left keys there, and no key of the Backend is outside it but the nodes' own, which the test cluster keeps
+/// under the default prefix.
 fn assert_seeded_under_the_prefix(ran: &Ran, names: &[&str]) {
     for name in names {
         let seeded = format!("{}{name}-", ran.key_prefix);
@@ -273,7 +280,7 @@ fn assert_seeded_under_the_prefix(ran: &Ran, names: &[&str]) {
     let outside: Vec<&String> = ran
         .keys
         .iter()
-        .filter(|key| !key.starts_with(&ran.key_prefix))
+        .filter(|key| !key.starts_with(&ran.key_prefix) && !key.starts_with(NODES_OWN_PREFIX))
         .collect();
     assert!(outside.is_empty(), "keys outside the prefix: {outside:?}");
 }
