@@ -31,14 +31,31 @@ The state is local and encrypted; set `TF_ENCRYPTION` before any `tofu` command,
 | User | May | Held by |
 |---|---|---|
 | `ostrel-node` | the operations guide's rule over the key prefix | the nodes |
-| `bench-runner` | the same rule over `bench-*` (the in-process benchmarks' own keys) and `INFO` | the harness: `eval "$(bench-env)"` on the bench host sets `OSTREL_BENCH_RUNNER_URL`, which is `--backend-url-env` |
-| `bench-admin` | `INFO`, `SCAN`, `UNLINK` under the key prefix and `bench-*` | the reset script only |
+| `bench-runner` | the same rule over `bench-*` (the in-process benchmarks' own keys) and `INFO`, without `SCRIPT FLUSH`, `SCRIPT KILL` and the `FUNCTION` commands | the harness: `eval "$(bench-env)"` on the bench host sets `OSTREL_BENCH_RUNNER_URL`, which is `--backend-url-env` |
+| `bench-admin` | `INFO`, `SCAN`, `UNLINK` under the key prefix and `bench-*`, and the connection commands that are not dangerous (no `CLIENT KILL`) | the reset script only |
 | `default` | nothing: it is switched off | |
 
 ## The reset
 
-The remote rig's reset command is `/usr/local/bin/bench-cluster reset` on the bench host. It takes the service to zero tasks and checks none is left, unlinks every key under each prefix of `BENCH_UNLINK_PREFIXES` (the nodes' prefix, then `bench-`) and no key outside them, runs the migrate task and requires its exit code to be 0, and brings the service back to three tasks. Any failure ends it with status 1, and nothing after it runs. **Every node has a new address afterwards**: the rig must resolve `BENCH_NODES_NAME` again, which it does after each reset.
+The remote rig's reset command is `/usr/local/bin/bench-cluster reset` on the bench host. It reads the service's tasks, takes the service to zero, and waits for each of those tasks to stop, unlinks every key under each prefix of `BENCH_UNLINK_PREFIXES` (the nodes' prefix, then `bench-`) and no key outside them, runs the migrate task and requires its exit code to be 0, and brings the service back to three tasks. Any failure ends it with status 1, and nothing after it runs. **Every node has a new address afterwards**: the rig must resolve `BENCH_NODES_NAME` again, which it does after each reset.
 
 ## Check
 
-`just bench-aws-check` runs the pinned OpenTofu (downloaded and verified, under the target directory) over a copy of this directory: `fmt -check`, `validate`, `test` with mocked providers, the plan that is given nothing, and the reset script's test. It needs the network (GitHub releases, the OpenTofu registry) and no AWS credential, and it is part of `just ready`.
+`just bench-aws-check` runs the pinned OpenTofu (downloaded and verified, under the target directory) over a copy of this directory's `.tf`, `.tftpl`, `.tftest.hcl`, `.sh` and `.yaml` files (no tfvars, state or note): `fmt -check`, `validate`, `test` with mocked providers (it fails unless exactly the expected number of runs passed), the plan that is given nothing, the three shell tests, and `ostrel config check` over the config tofu renders. It needs a Rust toolchain for the last step. It needs the network (GitHub releases, the OpenTofu registry) and no AWS credential, and it is part of `just ready`.
+
+## Sync and replacement
+
+`just bench-aws-sync` sends the files git tracks and a revision file, and nothing else; a file deleted from git stays on the host until it is removed there. A change to the bench host's cloud-init or scripts replaces the host at the next apply (`user_data_replace_on_change`), so pull the results first (`just bench-aws-pull`); a newer AMI replaces no host. `just bench-aws-ssh` refuses a key at `BENCH_SSH_KEY` that it did not make.
+
+## Trust
+
+The agent role's trust names the role of `agent_trusted_role_arn` and nothing wider, and the permission set behind it is trusted as a whole: `ecs:UpdateService` is scoped to the service, not to what it sets. The trust holds the role's unique id, so recreating that role means applying again.
+
+## Unverified until the first apply
+
+`tofu test` runs over mocked providers, so these meet AWS only at the maintainer's first apply, and a difference is recorded then:
+
+- the exact ACL strings of the three users (ElastiCache accepting `+@connection -@dangerous` before `+info`, `-script|flush`, `-script|kill` and `-function`, and the `&P*` channel patterns and `+config|get`), and that `CLIENT KILL` is among the dangerous commands there;
+- the ECS agent working with a one-hop instance metadata service and `ECS_AWSVPC_BLOCK_IMDS=true`, and tasks not reaching the host role;
+- the `ssm:ResumeSession` resource pattern;
+- the zone's offerings, the init image's pull through the NAT and the TLS roots of the node image.
