@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Moves the nodes of the bench environment: down, their Backend keys unlinked, migrated, and back up.
 #
-#   bench-cluster.sh stop      the service to zero tasks, and no task left
+#   bench-cluster.sh stop      the service to zero tasks, and each task it had stopped
 #   bench-cluster.sh unlink    every key under each prefix of BENCH_UNLINK_PREFIXES, as bench-admin
 #   bench-cluster.sh migrate   the migrate task, run once, which must exit 0
 #   bench-cluster.sh start     the service to BENCH_NODE_DESIRED_COUNT tasks, stable
@@ -56,17 +56,44 @@ check_prefixes() {
 }
 
 
+# The tasks are read before the service is told to go to zero: from then on the default listing, which is of the tasks
+# whose desired status is RUNNING, no longer shows a task that is DEACTIVATING or STOPPING, and an empty list there
+# proves nothing. Those tasks are waited for by name, a hundred at a time, which is what the API takes.
+wait_tasks_stopped() {
+    set -f
+    batch=""
+    count=0
+    # shellcheck disable=SC2086 # the list is split on whitespace on purpose, with globbing off
+    for task_arn in $1; do
+        batch="$batch $task_arn"
+        count=$((count + 1))
+        if [ "$count" -eq 100 ]; then
+            wait_batch
+            batch=""
+            count=0
+        fi
+    done
+    [ "$count" -eq 0 ] || wait_batch
+    set +f
+}
+
+wait_batch() {
+    # shellcheck disable=SC2086 # the batch is split on whitespace on purpose, with globbing off
+    aws ecs wait tasks-stopped --region "$BENCH_REGION" --cluster "$BENCH_CLUSTER" --tasks $batch \
+        || fail "these tasks of the service did not stop:$batch"
+}
+
 stop_service() {
+    running=$(aws ecs list-tasks --region "$BENCH_REGION" --cluster "$BENCH_CLUSTER" --service-name "$BENCH_SERVICE" \
+        --query taskArns --output text) || fail "the tasks of the service could not be listed"
     aws ecs update-service --region "$BENCH_REGION" --cluster "$BENCH_CLUSTER" --service "$BENCH_SERVICE" \
         --desired-count 0 --output text --query service.serviceName > /dev/null \
         || fail "the service could not be taken to zero tasks"
     aws ecs wait services-stable --region "$BENCH_REGION" --cluster "$BENCH_CLUSTER" --services "$BENCH_SERVICE" \
         || fail "the service did not settle at zero tasks"
-    left=$(aws ecs list-tasks --region "$BENCH_REGION" --cluster "$BENCH_CLUSTER" --service-name "$BENCH_SERVICE" \
-        --query taskArns --output text) || fail "the tasks of the service could not be listed"
-    case "$left" in
+    case "$running" in
         "" | None) ;;
-        *) fail "the service is at zero tasks and these are still running: $left" ;;
+        *) wait_tasks_stopped "$running" ;;
     esac
 }
 
