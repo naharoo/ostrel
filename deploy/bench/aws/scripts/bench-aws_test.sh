@@ -1,0 +1,129 @@
+#!/usr/bin/env sh
+# Tests of bench-aws.sh's sync and ssh against a throwaway git repository, a stand-in `rsync` that records its
+# arguments and the list of files it is given, and a stand-in `tofu`. Nothing here reaches a network, a credential or
+# an account, and the real key and known-hosts paths are never touched: HOME and BENCH_SSH_KEY point into the sandbox.
+# Usage: scripts/bench-aws_test.sh
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failures=0
+cases=0
+
+repo=$work/repo
+mkdir -p "$repo/deploy/bench/aws/scripts" "$work/bin" "$work/home/.ssh"
+cp "$here/bench-aws.sh" "$repo/deploy/bench/aws/scripts/bench-aws.sh"
+(
+    cd "$repo" || exit 1
+    git init -q
+    echo tracked > a.txt
+    mkdir -p crates/x
+    echo tracked > crates/x/lib.rs
+    echo tracked > deploy/bench/aws/main.tf
+    git add -A
+    git -c user.name=t -c user.email=t@example.invalid commit -q -m first
+    echo secret > .envrc
+    mkdir -p .brief
+    echo notes > .brief/notes.md
+    echo secret > deploy/bench/aws/secrets.auto.tfvars
+    echo "Host ostrel-bench" > deploy/bench/aws/ssh_config
+    echo change >> a.txt
+) || exit 1
+
+cat > "$work/bin/rsync" << 'FAKE'
+#!/usr/bin/env sh
+echo "rsync $*" >> "$FAKE_LOG"
+for arg in "$@"; do
+    case "$arg" in
+        --files-from=*) tr '\0' '\n' < "${arg#--files-from=}" | sort >> "$FAKE_LOG.files" ;;
+    esac
+done
+for arg; do
+    source=${destination:-}
+    destination=$arg
+done
+[ ! -f "$source.bench-revision" ] || cp "$source.bench-revision" "$FAKE_LOG.revision"
+[ -z "${FAKE_RSYNC_FAILS:-}" ] || exit 23
+exit 0
+FAKE
+cat > "$work/bin/tofu" << 'FAKE'
+#!/usr/bin/env sh
+case "$*" in
+    *bench_host_instance_id*) printf 'i-0123' ;;
+    *region*) printf 'r-1' ;;
+esac
+FAKE
+chmod +x "$work/bin/rsync" "$work/bin/tofu"
+
+run_script() { # NAME=value assignments, then the arguments of bench-aws.sh after a --
+    : > "$work/log"
+    : > "$work/log.files"
+    rm -f "$work/log.revision"
+    env_args=""
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+        env_args="$env_args $1"
+        shift
+    done
+    shift
+    # shellcheck disable=SC2086 # the assignments are split on whitespace on purpose
+    env -i PATH="$work/bin:/usr/bin:/bin" HOME="$work/home" BENCH_SSH_KEY="$work/home/.ssh/key" FAKE_LOG="$work/log" $env_args \
+        sh "$repo/deploy/bench/aws/scripts/bench-aws.sh" "$@" > "$work/out" 2>&1
+    status=$?
+}
+
+check() { # name, expected, actual
+    cases=$((cases + 1))
+    if [ "$2" != "$3" ]; then
+        failures=$((failures + 1))
+        printf 'FAIL %s\n--- expected\n%s\n--- actual\n%s\n--- what the script printed\n%s\n' "$1" "$2" "$3" "$(cat "$work/out")"
+    fi
+}
+
+# --- sync sends the files git tracks and the revision file, and nothing else.
+run_script -- sync
+check "sync exits 0" 0 "$status"
+check "sync sends the tracked files and the revision file, sorted" \
+    "$(printf '%s\n' .bench-revision a.txt crates/x/lib.rs deploy/bench/aws/main.tf deploy/bench/aws/scripts/bench-aws.sh)" "$(cat "$work/log.files")"
+check "sync never names the untracked secrets, notes or ssh config" 0 "$(grep -c -e envrc -e brief -e tfvars -e ssh_config "$work/log.files")"
+check "sync sends from the root of the tree, to the host's ostrel directory, over the ssh config" 1 \
+    "$(grep -c "^rsync -az --files-from=.* --from0 -e ssh -F $repo/deploy/bench/aws/ssh_config $repo/ ostrel-bench:ostrel/\$" "$work/log")"
+check "sync deletes nothing on the host" 0 "$(grep -c -e --delete "$work/log")"
+check "sync leaves no revision file behind" "no" "$([ -e "$repo/.bench-revision" ] && echo yes || echo no)"
+
+run_script FAKE_RSYNC_FAILS=1 -- sync
+check "sync exits non-zero when rsync fails" 1 "$([ "$status" -ne 0 ] && echo 1 || echo 0)"
+check "sync leaves no revision file behind when rsync fails" "no" "$([ -e "$repo/.bench-revision" ] && echo yes || echo no)"
+
+# --- the revision file is the head and the count of dirty files, as the host will see it.
+run_script -- sync
+check "the revision file holds the head" "$(git -C "$repo" rev-parse HEAD)" "$(sed -n 1p "$work/log.revision")"
+check "the revision file counts the files that are not committed" "dirty files: 5" "$(sed -n 2p "$work/log.revision")"
+
+# --- ssh: an existing key the script did not make is refused, and its own is replaced.
+run_script -- ssh
+check "ssh exits 0 where there is no key" 0 "$status"
+check "ssh makes a key and a config that names it" 1 "$(grep -c "IdentityFile $work/home/.ssh/key\$" "$repo/deploy/bench/aws/ssh_config")"
+first=$(cat "$work/home/.ssh/key.pub")
+run_script -- ssh
+check "ssh replaces the key it made earlier" 0 "$status"
+check "ssh's new key differs from the earlier one" "yes" "$([ "$(cat "$work/home/.ssh/key.pub")" != "$first" ] && echo yes || echo no)"
+
+echo "an operator's own key" > "$work/home/.ssh/key"
+echo "ssh-ed25519 AAAA someone@host" > "$work/home/.ssh/key.pub"
+run_script -- ssh
+check "ssh refuses a key it did not make" 1 "$status"
+check "ssh names the key it refused" 1 "$(grep -c "^bench-aws: .*$work/home/.ssh/key" "$work/out")"
+check "ssh leaves that key as it was" "an operator's own key" "$(cat "$work/home/.ssh/key")"
+check "ssh leaves that public key as it was" "ssh-ed25519 AAAA someone@host" "$(cat "$work/home/.ssh/key.pub")"
+
+rm -f "$work/home/.ssh/key.pub"
+run_script -- ssh
+check "ssh refuses a private key that has no public key of its own making" 1 "$status"
+check "ssh leaves that private key as it was" "an operator's own key" "$(cat "$work/home/.ssh/key")"
+
+if [ "$failures" -ne 0 ]; then
+    printf '%s of %s checks failed\n' "$failures" "$cases"
+    exit 1
+fi
+printf 'bench-aws_test: %s checks passed\n' "$cases"
