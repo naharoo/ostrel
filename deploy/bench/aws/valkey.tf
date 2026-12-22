@@ -29,8 +29,11 @@ resource "random_password" "user" {
   special = false
 }
 
+# Every access string is written in the canonical form the ElastiCache API stores (`resetchannels` before the channel
+# patterns, `-@all` before the grants, both implicit anyway): a string in any other spelling makes every apply rewrite
+# the user back, a minutes-long modification per user each time.
 locals {
-  node_rule = "on ~${var.key_prefix}* &${var.key_prefix}* +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
+  node_rule = "on ~${var.key_prefix}* resetchannels &${var.key_prefix}* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
   # The reset's user: INFO, SCAN and UNLINK, under the nodes' prefix and the harness's, and no other key. It may
   # connect, which clients do with AUTH, HELLO and CLIENT SETNAME, but not with the dangerous commands that CLIENT KILL
   # and CLIENT PAUSE belong to; INFO is one of those, so it is granted after them.
@@ -38,13 +41,13 @@ locals {
   # The harness's user: the nodes' rule over the harness's own prefix, for the in-process benchmarks and the INFO
   # readings around each row. It cannot touch a key of the nodes, and it cannot empty or interrupt the script cache
   # and the functions the nodes share (SCRIPT FLUSH, SCRIPT KILL and every FUNCTION command), which +@scripting grants.
-  runner_rule = "on ~${local.harness_key_prefix}* &${local.harness_key_prefix}* +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get"
+  runner_rule = "on ~${local.harness_key_prefix}* resetchannels &${local.harness_key_prefix}* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get"
 }
 
 resource "aws_elasticache_user" "default" {
   user_id       = "ostrel-bench-default"
   user_name     = "default"
-  access_string = "off +get ~keys*"
+  access_string = "off ~keys* -@all +get"
   engine        = "valkey"
 
   # Valkey refuses no-password-required. The user is off, so this password opens nothing and nobody is told it.

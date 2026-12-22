@@ -200,6 +200,9 @@ resource "aws_service_discovery_private_dns_namespace" "bench" {
 }
 
 # One A record for each running task's address, answered together; the harness connects to each node directly.
+# No health check of any kind: ECS registers and deregisters the records itself, and the API stores nothing for an
+# empty `health_check_custom_config`, so declaring the block replaces the service on every later apply — which fails
+# while the tasks are registered in it.
 resource "aws_service_discovery_service" "nodes" {
   name = "nodes"
 
@@ -212,8 +215,6 @@ resource "aws_service_discovery_service" "nodes" {
       type = "A"
     }
   }
-
-  health_check_custom_config {}
 
   tags = local.tags
 }
