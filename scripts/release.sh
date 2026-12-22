@@ -59,6 +59,17 @@ done
 rewrite sdks/ts/packages/testkit/package.json "s/\"@naharoo\/ostrel-sdk\": \"$escaped\"/\"@naharoo\/ostrel-sdk\": \"$version\"/"
 rewrite sdks/python/pyproject.toml "s/^version = \"[^\"]*\"\$/version = \"$version\"/"
 
+tab=$(printf '\t')
+while IFS=$tab read -r file template; do
+    case $file in '' | '#'*) continue ;; esac
+    [ -f "$file" ] || continue
+    awk -v old="$old" -v new="$version" -v template="$template" '
+        function with(version, i) { i = index(template, "@"); return substr(template, 1, i - 1) version substr(template, i + 1) }
+        BEGIN { from = with(old); to = with(new) }
+        { i = index($0, from); if (i > 0) $0 = substr($0, 1, i - 1) to substr($0, i + length(from)) }
+        1' "$file" > "$file.release" && mv "$file.release" "$file"
+done < "$here/version-lines.tsv"
+
 if [ -f Cargo.lock ]; then
     cargo update --workspace --quiet
 fi

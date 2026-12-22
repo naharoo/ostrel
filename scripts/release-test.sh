@@ -12,6 +12,7 @@ trap 'rm -rf "$work"' EXIT INT TERM
 failures=0
 cases=0
 
+# shellcheck source=version-lines-fixture.sh
 . "$here/version-lines-fixture.sh"
 
 fail() {
@@ -25,7 +26,7 @@ fixture() {
     root="$work/$1"
     mkdir -p "$root/scripts" "$root/sdks/java" "$root/sdks/ts/packages/sdk" "$root/sdks/ts/packages/testkit" "$root/sdks/python" \
         "$root/crates/ostrel-sdk" "$root/crates/ostrel-codegen" "$root/crates/ostrel-gateway-proto" "$root/bin"
-    cp "$here/workspace-version.sh" "$here/sdk-versions.sh" "$here/release.sh" "$root/scripts/"
+    cp "$here/workspace-version.sh" "$here/sdk-versions.sh" "$here/release.sh" "$here/version-lines.tsv" "$root/scripts/"
     write_version_lines "$root" "$2"
     printf '[workspace.package]\nversion = "%s"\nedition = "2024"\n' "$2" > "$root/Cargo.toml"
     printf '# a lockfile stand-in\n' > "$root/Cargo.lock"

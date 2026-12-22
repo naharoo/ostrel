@@ -1,0 +1,13 @@
+# The source lines that carry the version of the workspace and no manifest does: <file><TAB><line>, with @ for the
+# version. sdk-versions.sh fails where a file does not hold its line at the workspace version and release.sh moves
+# each line to the new one. A stub declares ^<version> of the crate that generated it, so the golden stubs move too.
+sdks/ts/packages/sdk/src/runtime.ts	export const SDK_VERSION = '@';
+sdks/ts/packages/sdk/src/runtime.ts	export type AdmittedRanges = '^@';
+sdks/python/src/ostrel/_version.py	SDK_VERSION = "@"
+crates/ostrel-codegen/tests/ts-check/surface/index.d.ts	export type AdmittedRanges = "^@";
+crates/ostrel-codegen/tests/ts-check/usage_check.ts	RuntimeAdmits<"^@">
+crates/ostrel-codegen/tests/golden/acme.orders.v1.ostrel.rs	pub const REQUIRED_RUNTIME: &str = "^@";
+crates/ostrel-codegen/tests/golden/java/io/acme/orders/AcmeOrdersV1Descriptor.java	REQUIRED_RUNTIME = "^@";
+crates/ostrel-codegen/tests/golden/ts/acme/orders/v1/orders_ostrel.ts	export const REQUIRED_RUNTIME = "^@";
+crates/ostrel-codegen/tests/golden/ts-keys/acme/keys/v1/keys_ostrel.ts	export const REQUIRED_RUNTIME = "^@";
+crates/ostrel-codegen/tests/golden/python/acme/orders/v1/orders_ostrel.py	REQUIRED_RUNTIME: _Final = "^@"
