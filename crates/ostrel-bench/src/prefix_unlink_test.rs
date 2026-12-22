@@ -158,3 +158,18 @@ async fn a_prefix_that_ends_in_a_dash_unlinks_every_prefix_that_begins_with_it_a
         ["bench:call:1", "xbench-one:call:1"]
     );
 }
+
+// The build carries both `ring` and `aws-lc-rs`, so rustls has no process default and a TLS client that does not name
+// one panics inside redis-rs. The peer here speaks no TLS at all: the only acceptable outcome is an error.
+#[tokio::test]
+async fn a_tls_url_to_a_peer_that_speaks_no_tls_fails_with_an_error_and_never_panics() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port is free");
+    let port = listener.local_addr().expect("the port is readable").port();
+    std::thread::spawn(move || {
+        while let Ok((socket, _)) = listener.accept() {
+            drop(socket);
+        }
+    });
+    let failed = unlink_prefix(&format!("rediss://127.0.0.1:{port}/#insecure"), "p:").await;
+    assert!(matches!(failed, Err(UnlinkError::Backend(_))), "{failed:?}");
+}

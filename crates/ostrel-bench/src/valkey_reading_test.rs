@@ -92,3 +92,21 @@ async fn a_url_that_is_not_one_fails_naming_it() {
     let failed = info_of("this is not a url", "cpu").await;
     assert!(matches!(failed, Err(ReadingError::Url(_))), "{failed:?}");
 }
+
+// The build carries both `ring` and `aws-lc-rs`, so rustls has no process default and a TLS client that does not name
+// one panics inside redis-rs. The peer here speaks no TLS at all: the only acceptable outcome is an error.
+#[tokio::test]
+async fn a_tls_url_to_a_peer_that_speaks_no_tls_fails_with_an_error_and_never_panics() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port is free");
+    let port = listener.local_addr().expect("the port is readable").port();
+    std::thread::spawn(move || {
+        while let Ok((socket, _)) = listener.accept() {
+            drop(socket);
+        }
+    });
+    let failed = info_of(&format!("rediss://127.0.0.1:{port}/#insecure"), "cpu").await;
+    assert!(
+        matches!(failed, Err(ReadingError::Backend(_))),
+        "{failed:?}"
+    );
+}
