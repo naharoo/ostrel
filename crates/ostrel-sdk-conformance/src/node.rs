@@ -21,6 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
+use crate::driver::CHILD_BEING_STARTED;
 use crate::grpc::{self, Decoder};
 use crate::names::reason_name;
 use crate::rpc::Rpc;
@@ -704,7 +705,10 @@ async fn accepting_gateway(shared: Arc<Shared>, listener: TcpListener) {
         let accepted = tokio::select! {
             accepted = listener.accept() => accepted,
             () = shared.wait(|state| matches!(state.mode, ConnectionMode::Closed).then_some(())) => {
-                drop(listener);
+                {
+                    let _no_child_in_between = locked(&CHILD_BEING_STARTED);
+                    drop(listener);
+                }
                 shared.update(|state| state.gateway_closed = true);
                 return;
             }

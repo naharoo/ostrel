@@ -11,6 +11,11 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Notify;
 
+/// Held while a child is being forked and until it has executed, and while the node closes its listener. A child
+/// inherits every descriptor of the process until it executes, so a listener closed in between would go on
+/// listening in the child, and the operating system would not refuse the connections it is said to refuse.
+pub(crate) static CHILD_BEING_STARTED: Mutex<()> = Mutex::new(());
+
 /// How a command ended, as the driver reported it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Completion {
@@ -111,16 +116,21 @@ impl Driver {
         command: &str,
         environment: &BTreeMap<String, String>,
     ) -> Result<Self, DriverError> {
-        let mut child = Command::new("sh")
-            .arg("-c")
-            .arg(format!("exec {command}"))
-            .envs(environment)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| DriverError::Unstartable(error.to_string()))?;
+        let started = {
+            let _starting = CHILD_BEING_STARTED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Command::new("sh")
+                .arg("-c")
+                .arg(format!("exec {command}"))
+                .envs(environment)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+        };
+        let mut child = started.map_err(|error| DriverError::Unstartable(error.to_string()))?;
         let shared = Arc::new(Shared {
             heard: Mutex::new(Heard::default()),
             changed: Notify::new(),
