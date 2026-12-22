@@ -21,7 +21,7 @@ mod rig;
 mod stream_benches;
 mod waiter_pass;
 
-use rig::{Backend, BenchError, NODE_CPUS, Rig, Settings};
+use rig::{Backend, BenchError, LocalRig, NODE_CPUS, Rig as _, Settings};
 
 const WATCH_PARTIES: [usize; 3] = [1, 100, 1_000];
 
@@ -257,7 +257,7 @@ async fn measure(
             .map(|directory| profile::file_of(directory, backend.name(), name, run)),
     };
     let profiled = settings.profile.is_some();
-    let mut rig = Rig::start(backend, options, settings, node_cpus).await?;
+    let mut rig = LocalRig::start(backend, options, settings, node_cpus).await?;
     if let (true, Some(limits)) = (first_run, rig.redis_limits().await?) {
         writeln!(
             std::io::stdout(),
@@ -292,7 +292,7 @@ async fn measure(
             let mut rows = Vec::new();
             let callers = rig.callers(options.watch_connections).await?;
             let measured = benches::watches(
-                &rig.client,
+                rig.client(),
                 &callers,
                 &mut responder,
                 &WATCH_PARTIES,
@@ -309,7 +309,7 @@ async fn measure(
             }
             Measured::Rows(rows)
         }
-        _retry => Measured::Rows(benches::retry(&rig.client).await?),
+        _retry => Measured::Rows(benches::retry(rig.client()).await?),
     };
     rig.confirm_limit()?;
     if profiled {

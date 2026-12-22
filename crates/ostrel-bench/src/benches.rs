@@ -17,7 +17,7 @@ use prost::Message as _;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::rig::{BenchError, Rig};
+use crate::rig::{BenchError, NodeProcess, Rig};
 use ostrel_bench::samples::{Row, summarize};
 
 const CALL_TIMEOUT: Duration = Duration::from_mins(5);
@@ -78,14 +78,14 @@ pub(crate) async fn timed(client: &Client, call: Call) -> Result<Duration, Bench
 
 /// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, then with
 /// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains.
-pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
-    warm_up(&rig.client).await?;
+pub(crate) async fn unary(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+    warm_up(rig.client()).await?;
     let dispatches_before = dispatches_of(rig).await?;
     let began = Instant::now();
     let mut one_at_a_time = Vec::with_capacity(calls);
     for call in 0..calls {
         let order = Behaviour::Answer.order_id(&format!("serial-{call}"));
-        one_at_a_time.push(timed(&rig.client, issue_call(&order)?).await?);
+        one_at_a_time.push(timed(rig.client(), issue_call(&order)?).await?);
     }
     let serial_took = began.elapsed();
     if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
@@ -99,13 +99,13 @@ pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchErro
 
 /// The second half of [`unary`] alone: [`CALLS_IN_FLIGHT`] calls in flight and none before them, so that a profile of
 /// the node is a profile of that load.
-pub(crate) async fn storm(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
-    warm_up(&rig.client).await?;
+pub(crate) async fn storm(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+    warm_up(rig.client()).await?;
     Ok(vec![calls_in_flight(rig, calls).await?])
 }
 
 /// The calls of `storm` over an HTTP Listener, with the CPU the node spent for each of them.
-pub(crate) async fn http(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+pub(crate) async fn http(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
     let (url, token) = rig.http_endpoint_and_token().await?;
     let http = reqwest::Client::new();
     let call = |order: String| {
@@ -132,7 +132,8 @@ pub(crate) async fn http(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError
     }
     let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
     let mut tasks = JoinSet::new();
-    let cpu_before = rig.node_cpu_ticks()?;
+    let process = rig.process()?;
+    let cpu_before = process.map(NodeProcess::cpu_ticks).transpose()?;
     let began = Instant::now();
     for number in 0..calls {
         let permit = Arc::clone(&in_flight).acquire_owned().await?;
@@ -147,15 +148,17 @@ pub(crate) async fn http(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError
         durations.push(done??);
     }
     let took = began.elapsed();
-    let cpu_ticks = rig.node_cpu_ticks()?.saturating_sub(cpu_before);
-    let per_second = u128::from(ticks_per_second()?);
-    let tenths = u128::from(cpu_ticks) * 10_000_000 / (per_second * u128::try_from(calls)?);
-    writeln!(
-        std::io::stdout(),
-        "node CPU per call over HTTP: {}.{} us ({cpu_ticks} ticks of {per_second} a second over {calls} calls)",
-        tenths / 10,
-        tenths % 10
-    )?;
+    if let (Some(process), Some(cpu_before)) = (process, cpu_before) {
+        let cpu_ticks = process.cpu_ticks()?.saturating_sub(cpu_before);
+        let per_second = u128::from(ticks_per_second()?);
+        let tenths = u128::from(cpu_ticks) * 10_000_000 / (per_second * u128::try_from(calls)?);
+        writeln!(
+            std::io::stdout(),
+            "node CPU per call over HTTP: {}.{} us ({cpu_ticks} ticks of {per_second} a second over {calls} calls)",
+            tenths / 10,
+            tenths % 10
+        )?;
+    }
     Ok(vec![summarize(
         &format!("http call, {CALLS_IN_FLIGHT} in flight"),
         &durations,
@@ -174,7 +177,7 @@ async fn warm_up(client: &Client) -> Result<(), BenchError> {
     Ok(())
 }
 
-async fn calls_in_flight(rig: &Rig, calls: usize) -> Result<Row, BenchError> {
+async fn calls_in_flight(rig: &impl Rig, calls: usize) -> Result<Row, BenchError> {
     let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
     let mut tasks = JoinSet::new();
     let counters_before = rig.redis_command_stats().await?;
@@ -182,7 +185,7 @@ async fn calls_in_flight(rig: &Rig, calls: usize) -> Result<Row, BenchError> {
     let began = Instant::now();
     for call in 0..calls {
         let permit = Arc::clone(&in_flight).acquire_owned().await?;
-        let client = rig.client.clone();
+        let client = rig.client().clone();
         let order = Behaviour::Answer.order_id(&format!("storm-{call}"));
         tasks.spawn(async move {
             let _permit = permit;
@@ -326,7 +329,7 @@ pub(crate) async fn retry(client: &Client) -> Result<Vec<Row>, BenchError> {
 
 /// The calls the node dispatched for `Invoices/Issue` so far, as it counted them: handed to a Session of its own
 /// and queued. A node of a build that does not count them reads `(0, 0)`.
-async fn dispatches_of(rig: &Rig) -> Result<Option<(f64, f64)>, BenchError> {
+async fn dispatches_of(rig: &impl Rig) -> Result<Option<(f64, f64)>, BenchError> {
     let Some(text) = rig.node_metrics().await? else {
         return Ok(None);
     };

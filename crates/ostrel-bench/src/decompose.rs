@@ -19,7 +19,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::benches::{RESPONDER_CAPACITY, issue_call, timed};
-use crate::rig::{Backend, BenchError, NODE_CPUS, Rig, Settings};
+use crate::rig::{Backend, BenchError, LocalRig, NODE_CPUS, Rig as _, Settings};
 
 const WARM_UP_CALLS: usize = 50;
 const IN_FLIGHT: [usize; 2] = [1, 64];
@@ -39,7 +39,7 @@ struct Reading {
 /// The readings at a window's edges, always in one order: one `INFO` report of Redis, then the node's `/proc`. The
 /// instant is taken when the reading is done, so that the wall time of a window is the span between two readings
 /// as the counters of both cover it.
-async fn read(rig: &Rig, pid: u32) -> Result<Reading, BenchError> {
+async fn read(rig: &LocalRig, pid: u32) -> Result<Reading, BenchError> {
     let report = rig
         .redis_info("everything")
         .await?
@@ -73,7 +73,7 @@ fn node_reading(pid: u32) -> Result<(CpuTicks, Vec<(u32, ThreadStat)>), BenchErr
 
 /// `calls` unary calls with `in_flight` of them in flight on `rig`, and the lines that tell what they cost. The wall
 /// time is the span between the two readings, the second reading's own time included, which the last line tells.
-async fn window(rig: &Rig, in_flight: usize, calls: usize) -> Result<Vec<String>, BenchError> {
+async fn window(rig: &LocalRig, in_flight: usize, calls: usize) -> Result<Vec<String>, BenchError> {
     let pid = rig.node_pid()?;
     let per_second = ticks_per_second()?;
     let permits = Arc::new(Semaphore::new(in_flight));
@@ -81,7 +81,7 @@ async fn window(rig: &Rig, in_flight: usize, calls: usize) -> Result<Vec<String>
     let before = read(rig, pid).await?;
     for call in 0..calls {
         let permit = Arc::clone(&permits).acquire_owned().await?;
-        let client = rig.client.clone();
+        let client = rig.client().clone();
         let order = Behaviour::Answer.order_id(&format!("decomposition-{in_flight}-{call}"));
         tasks.spawn(async move {
             let _permit = permit;
@@ -150,14 +150,14 @@ pub(crate) async fn decomposition(
             ..Settings::default()
         };
         let profiled = settings.profile.is_some();
-        let mut rig = Rig::start(backend, options, settings, node_cpus).await?;
+        let mut rig = LocalRig::start(backend, options, settings, node_cpus).await?;
         let mut responders = Vec::new();
         for _ in 0..options.responders {
             responders.push(rig.responder("bench", RESPONDER_CAPACITY).await?);
         }
         for call in 0..WARM_UP_CALLS {
             timed(
-                &rig.client,
+                rig.client(),
                 issue_call(&Behaviour::Answer.order_id(&format!("warm-{call}")))?,
             )
             .await?;

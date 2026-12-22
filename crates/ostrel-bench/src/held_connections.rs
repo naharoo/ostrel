@@ -27,7 +27,7 @@ use prost::Message as _;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::rig::{BenchError, Rig};
+use crate::rig::{BenchError, LocalRig, Rig as _};
 
 /// The gate every held call waits at: the Responders release it after the memory of the node was read.
 const HELD_GATE: &str = "held";
@@ -51,7 +51,7 @@ struct Holder {
 /// held exactly when its own stream delivers the `OK` result on the connection it was opened on. The Responder the
 /// rig started for every benchmark serves held calls too, so its gate is released with the others.
 pub(crate) async fn connections(
-    rig: &Rig,
+    rig: &LocalRig,
     rig_responder: &mut ResponderProcess,
     asked: usize,
 ) -> Result<Held, BenchError> {
@@ -201,7 +201,7 @@ struct Token {
 }
 
 impl Token {
-    async fn fetch(rig: &Rig) -> Result<Self, BenchError> {
+    async fn fetch(rig: &LocalRig) -> Result<Self, BenchError> {
         let (endpoint, value) = rig.endpoint_and_token().await?;
         Ok(Self {
             endpoint,

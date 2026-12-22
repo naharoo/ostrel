@@ -82,14 +82,97 @@ const STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(120);
 /// The CPUs of a node: as many as the vCPUs of the Redis it runs against.
 pub(crate) const NODE_CPUS: usize = 2;
 
-pub(crate) struct Rig {
+/// What a benchmark runs on, wherever the nodes are: a caller of them, the Responders that serve the calls, and what the
+/// nodes and their Backend say of themselves. A reading the rig cannot take answers `None`, and a benchmark then
+/// says it was not read.
+pub(crate) trait Rig {
+    /// A caller of the node, on a connection of its own.
+    fn client(&self) -> &Client;
+
+    /// The data endpoint of a node and an access token for it, fetched once: the connections of the connections
+    /// benchmark present it, so that none of them asks the token endpoint for another.
+    async fn endpoint_and_token(&self) -> Result<(String, String), BenchError>;
+
+    /// The base URL of the HTTP Listener and a client token.
+    async fn http_endpoint_and_token(&self) -> Result<(String, String), BenchError>;
+
+    /// `count` callers of the node, each on a connection of its own.
+    async fn callers(&self, count: usize) -> Result<Vec<Client>, BenchError>;
+
+    /// What the Backend may use by its cgroup, for a rig that can read it.
+    async fn redis_limits(&self) -> Result<Option<String>, BenchError>;
+
+    /// A section of the `INFO` report of the Backend, for a rig that can read it.
+    async fn redis_info(&self, section: &str) -> Result<Option<String>, BenchError>;
+
+    /// The text of a node's `/metrics`, for a rig that has a node to ask.
+    async fn node_metrics(&self) -> Result<Option<String>, BenchError>;
+
+    /// The command counters of the Backend, for a rig that can read them.
+    async fn redis_command_stats(&self) -> Result<Option<CommandStats>, BenchError>;
+
+    /// A Responder of `group` that serves every op the benchmarks call, ready once the node holds its registrations.
+    async fn responder(&self, group: &str, capacity: u32) -> Result<ResponderProcess, BenchError>;
+
+    /// As [`Rig::responder`], serving the `Feed` ops of the streaming benchmarks too.
+    async fn feed_responder(
+        &self,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, BenchError>;
+
+    /// How many entries the channel `direction` of the call `call_id` holds in the Backend now.
+    async fn stream_entries(
+        &self,
+        call_id: &str,
+        direction: &str,
+    ) -> Result<Option<u64>, BenchError>;
+
+    /// A field of the hash of the call `call_id` in the Backend.
+    async fn call_field(&self, call_id: &str, field: &str) -> Result<Option<String>, BenchError>;
+
+    /// The process of the node, for a rig that started it and so can read it.
+    fn process(&self) -> Result<Option<NodeProcess>, BenchError>;
+}
+
+/// The process of a node this harness started, and the readings of it that `/proc` gives. Only a rig that started
+/// the node can make one: [`NodeProcess::of`] is private to this module.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NodeProcess {
+    pid: u32,
+}
+
+impl NodeProcess {
+    fn of(pid: u32) -> Self {
+        Self { pid }
+    }
+
+    /// The CPU ticks, user and system together, the node's process has used.
+    pub(crate) fn cpu_ticks(self) -> Result<u64, BenchError> {
+        let stat = ThreadStat::parse(&std::fs::read_to_string(format!(
+            "/proc/{}/stat",
+            self.pid
+        ))?)?;
+        Ok(stat.ticks.user + stat.ticks.system)
+    }
+
+    /// The resident memory of the node now.
+    pub(crate) fn resident_bytes(self) -> Result<u64, BenchError> {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.pid))?;
+        Ok(ostrel_bench::connections::resident_bytes_of_status(
+            &status,
+        )?)
+    }
+}
+
+pub(crate) struct LocalRig {
     node: Node,
     node_cpus: Vec<usize>,
-    pub(crate) client: Client,
+    client: Client,
     responder_binary: PathBuf,
 }
 
-impl Rig {
+impl LocalRig {
     /// One node on `backend` with the orders and billing contracts pushed, set up as `settings` says, which only a
     /// node on Redis can be told.
     pub(crate) async fn start(
@@ -250,111 +333,9 @@ impl Rig {
             }
         }
     }
+}
 
-    /// The data endpoint of the node and an access token for it, fetched once: the connections of the connections
-    /// benchmark present it, so that none of them asks the token endpoint for another.
-    pub(crate) async fn endpoint_and_token(&self) -> Result<(String, String), BenchError> {
-        Ok(match &self.node {
-            Node::Cluster(cluster) => (
-                cluster.node(0).data_endpoint(),
-                cluster.raw_client(0).await?.token().to_owned(),
-            ),
-            Node::Dev(dev) => (
-                dev.data_endpoint(),
-                RawClient::connect(&dev.data_endpoint(), "bench", "bench-secret")
-                    .await?
-                    .token()
-                    .to_owned(),
-            ),
-        })
-    }
-
-    /// The base URL of the HTTP Listener and a client token, for a rig on Redis that was started with one.
-    pub(crate) async fn http_endpoint_and_token(&self) -> Result<(String, String), BenchError> {
-        match &self.node {
-            Node::Cluster(cluster) => Ok((
-                cluster
-                    .node(0)
-                    .listener_endpoint("bench-web", "http")
-                    .ok_or("the node took no port for the HTTP Listener")?,
-                cluster.raw_client(0).await?.token().to_owned(),
-            )),
-            Node::Dev(_) => Err("a node on the memory Backend has no HTTP Listener".into()),
-        }
-    }
-
-    /// The CPU ticks, user and system together, the node's process has used.
-    pub(crate) fn node_cpu_ticks(&self) -> Result<u64, BenchError> {
-        let pid = self.node_pid()?;
-        let stat = ThreadStat::parse(&std::fs::read_to_string(format!("/proc/{pid}/stat"))?)?;
-        Ok(stat.ticks.user + stat.ticks.system)
-    }
-
-    /// `count` callers of the node, each on a connection of its own.
-    pub(crate) async fn callers(&self, count: usize) -> Result<Vec<Client>, BenchError> {
-        let mut callers = Vec::with_capacity(count);
-        for _ in 0..count {
-            callers.push(match &self.node {
-                Node::Cluster(cluster) => cluster.client(0).await?,
-                Node::Dev(dev) => dev_client(dev).await?,
-            });
-        }
-        Ok(callers)
-    }
-
-    /// What the Redis container may use by its cgroup, for a rig on Redis.
-    pub(crate) async fn redis_limits(&self) -> Result<Option<String>, BenchError> {
-        match &self.node {
-            Node::Cluster(cluster) => Ok(Some(cluster.redis.cgroup_limits().await?)),
-            Node::Dev(_) => Ok(None),
-        }
-    }
-
-    /// A section of the `INFO` report of the Redis, for a rig on Redis.
-    pub(crate) async fn redis_info(&self, section: &str) -> Result<Option<String>, BenchError> {
-        match &self.node {
-            Node::Cluster(cluster) => Ok(Some(cluster.redis.info(section).await?)),
-            Node::Dev(_) => Ok(None),
-        }
-    }
-
-    /// The text of the node's `/metrics`, for a rig on Redis.
-    pub(crate) async fn node_metrics(&self) -> Result<Option<String>, BenchError> {
-        match &self.node {
-            Node::Cluster(cluster) => Ok(Some(cluster.node(0).metrics().await?)),
-            Node::Dev(_) => Ok(None),
-        }
-    }
-
-    /// The command counters of the Redis, for a rig on Redis.
-    pub(crate) async fn redis_command_stats(&self) -> Result<Option<CommandStats>, BenchError> {
-        match &self.node {
-            Node::Cluster(cluster) => Ok(Some(CommandStats::parse(
-                &cluster.redis.info("commandstats").await?,
-            )?)),
-            Node::Dev(_) => Ok(None),
-        }
-    }
-
-    /// A Responder of `group` that serves every op the benchmarks call, ready once the node holds its
-    /// registrations.
-    pub(crate) async fn responder(
-        &self,
-        group: &str,
-        capacity: u32,
-    ) -> Result<ResponderProcess, BenchError> {
-        self.responder_serving(group, capacity, false).await
-    }
-
-    /// As [`Rig::responder`], serving the `Feed` ops of the streaming benchmarks too.
-    pub(crate) async fn feed_responder(
-        &self,
-        group: &str,
-        capacity: u32,
-    ) -> Result<ResponderProcess, BenchError> {
-        self.responder_serving(group, capacity, true).await
-    }
-
+impl LocalRig {
     async fn responder_serving(
         &self,
         group: &str,
@@ -388,9 +369,108 @@ impl Rig {
         responder.until_ready(GRACE * 3).await?;
         Ok(responder)
     }
+}
+
+impl Rig for LocalRig {
+    fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// The data endpoint of the node and an access token for it, fetched once: the connections of the connections
+    /// benchmark present it, so that none of them asks the token endpoint for another.
+    async fn endpoint_and_token(&self) -> Result<(String, String), BenchError> {
+        Ok(match &self.node {
+            Node::Cluster(cluster) => (
+                cluster.node(0).data_endpoint(),
+                cluster.raw_client(0).await?.token().to_owned(),
+            ),
+            Node::Dev(dev) => (
+                dev.data_endpoint(),
+                RawClient::connect(&dev.data_endpoint(), "bench", "bench-secret")
+                    .await?
+                    .token()
+                    .to_owned(),
+            ),
+        })
+    }
+
+    /// The base URL of the HTTP Listener and a client token, for a rig on Redis that was started with one.
+    async fn http_endpoint_and_token(&self) -> Result<(String, String), BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok((
+                cluster
+                    .node(0)
+                    .listener_endpoint("bench-web", "http")
+                    .ok_or("the node took no port for the HTTP Listener")?,
+                cluster.raw_client(0).await?.token().to_owned(),
+            )),
+            Node::Dev(_) => Err("a node on the memory Backend has no HTTP Listener".into()),
+        }
+    }
+
+    /// `count` callers of the node, each on a connection of its own.
+    async fn callers(&self, count: usize) -> Result<Vec<Client>, BenchError> {
+        let mut callers = Vec::with_capacity(count);
+        for _ in 0..count {
+            callers.push(match &self.node {
+                Node::Cluster(cluster) => cluster.client(0).await?,
+                Node::Dev(dev) => dev_client(dev).await?,
+            });
+        }
+        Ok(callers)
+    }
+
+    /// What the Redis container may use by its cgroup, for a rig on Redis.
+    async fn redis_limits(&self) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.redis.cgroup_limits().await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// A section of the `INFO` report of the Redis, for a rig on Redis.
+    async fn redis_info(&self, section: &str) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.redis.info(section).await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// The text of the node's `/metrics`, for a rig on Redis.
+    async fn node_metrics(&self) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.node(0).metrics().await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// The command counters of the Redis, for a rig on Redis.
+    async fn redis_command_stats(&self) -> Result<Option<CommandStats>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(CommandStats::parse(
+                &cluster.redis.info("commandstats").await?,
+            )?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// A Responder of `group` that serves every op the benchmarks call, ready once the node holds its
+    /// registrations.
+    async fn responder(&self, group: &str, capacity: u32) -> Result<ResponderProcess, BenchError> {
+        self.responder_serving(group, capacity, false).await
+    }
+
+    /// As [`Rig::responder`], serving the `Feed` ops of the streaming benchmarks too.
+    async fn feed_responder(
+        &self,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, BenchError> {
+        self.responder_serving(group, capacity, true).await
+    }
 
     /// How many entries the channel `direction` of the call `call_id` holds in the Backend now, for a rig on Redis.
-    pub(crate) async fn stream_entries(
+    async fn stream_entries(
         &self,
         call_id: &str,
         direction: &str,
@@ -404,23 +484,15 @@ impl Rig {
     }
 
     /// A field of the hash of the call `call_id` in Redis, for a rig on Redis.
-    pub(crate) async fn call_field(
-        &self,
-        call_id: &str,
-        field: &str,
-    ) -> Result<Option<String>, BenchError> {
+    async fn call_field(&self, call_id: &str, field: &str) -> Result<Option<String>, BenchError> {
         match &self.node {
             Node::Cluster(cluster) => Ok(Some(cluster.redis.call_field(call_id, field).await?)),
             Node::Dev(_) => Ok(None),
         }
     }
 
-    /// The resident memory of the node now.
-    pub(crate) fn node_resident_bytes(&self) -> Result<u64, BenchError> {
-        let status = std::fs::read_to_string(format!("/proc/{}/status", self.node_pid()?))?;
-        Ok(ostrel_bench::connections::resident_bytes_of_status(
-            &status,
-        )?)
+    fn process(&self) -> Result<Option<NodeProcess>, BenchError> {
+        Ok(Some(NodeProcess::of(self.node_pid()?)))
     }
 }
 
