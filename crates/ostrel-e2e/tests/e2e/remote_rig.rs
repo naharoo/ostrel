@@ -22,6 +22,7 @@ use ostrel_e2e::wait::{GRACE, until};
 use ostrel_gateway_proto::ostrel::Jitter;
 use tokio::process::Command;
 
+use crate::process_group::Group;
 use crate::support::{Test, options};
 
 const NODE_BINARY: &str = env!("CARGO_BIN_EXE_ostrel-e2e-node");
@@ -45,32 +46,6 @@ struct Ran {
     stdout: String,
     resets: String,
     ops_urls: Vec<String>,
-}
-
-/// The process group of the harness, which holds the harness and every Responder and shell it started. Dropping it
-/// ends whatever of the group is left, also when the test failed or its future was dropped at the bound: a harness
-/// killed alone would leave its children running.
-struct Group(u32);
-
-impl Group {
-    fn is_gone(&self) -> bool {
-        !std::process::Command::new("sh")
-            .args(["-c", &format!("kill -0 -- -{}", self.0)])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        drop(
-            std::process::Command::new("sh")
-                .args(["-c", &format!("kill -KILL -- -{}", self.0)])
-                .stderr(Stdio::null())
-                .status(),
-        );
-    }
 }
 
 /// The `ostrel-bench` binary, built with the cargo that runs this test in the profile of the node binary, and the
@@ -210,7 +185,7 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
     }
 
     let child = command.spawn()?;
-    let group = Group(child.id().ok_or("the harness has no process id")?);
+    let group = Group::new(child.id().ok_or("the harness has no process id")?);
     let ran = tokio::time::timeout(RUN_BOUND, child.wait_with_output())
         .await
         .map_err(|_elapsed| format!("the remote rig took longer than {RUN_BOUND:?}"))??;

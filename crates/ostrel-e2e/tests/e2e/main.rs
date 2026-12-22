@@ -99,6 +99,7 @@ mod payload_limits;
 mod polyglot;
 mod polyglot_signals;
 mod polyglot_window;
+mod process_group;
 mod progress;
 mod protocol;
 mod queue_wakes;
