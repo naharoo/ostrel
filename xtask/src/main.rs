@@ -1,5 +1,6 @@
 //! Repository automation, run as `cargo xtask <task>`.
 
+mod account_guard;
 mod check;
 mod crate_name;
 mod glob;
@@ -34,6 +35,12 @@ fn main() -> ExitCode {
                     let workspace = Workspace::from_metadata_json(&metadata_json)?;
                     links_task(workspace.root()).map(|report| Box::new(report) as Box<dyn Outcome>)
                 }
+                Task::AccountGuard => {
+                    let workspace = Workspace::from_metadata_json(&metadata_json)?;
+                    let in_ci = env::var_os("CI").is_some_and(|value| !value.is_empty());
+                    account_guard_task(workspace.root(), in_ci)
+                        .map(|report| Box::new(report) as Box<dyn Outcome>)
+                }
             }
         });
     finish(outcome, &mut io::stdout().lock(), &mut io::stderr().lock())
@@ -56,6 +63,12 @@ impl Outcome for links::Report {
     }
 }
 
+impl Outcome for account_guard::Report {
+    fn is_ok(&self) -> bool {
+        Self::is_ok(self)
+    }
+}
+
 impl<T: Outcome + ?Sized> Outcome for Box<T> {
     fn is_ok(&self) -> bool {
         (**self).is_ok()
@@ -69,10 +82,37 @@ fn links_task(root: &Path) -> anyhow::Result<links::Report> {
     Ok(links::check(&carried.docs, &carried.entries))
 }
 
+/// Scans the files git tracks under `root` (the tree itself where git cannot be asked, unless `require_git`) for
+/// anything that identifies an AWS account.
+fn account_guard_task(root: &Path, require_git: bool) -> anyhow::Result<account_guard::Report> {
+    let scanned = account_guard::collect(root, git_ls_files, require_git)
+        .with_context(|| format!("cannot list the files under {}", root.display()))?;
+    let mut report = account_guard::check(&scanned.files);
+    report.source = Some(scanned.source);
+    Ok(report)
+}
+
+fn git_ls_files(root: &Path) -> io::Result<Vec<u8>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(io::Error::other(format!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Task {
     Arch,
     Links,
+    AccountGuard,
 }
 
 impl Task {
