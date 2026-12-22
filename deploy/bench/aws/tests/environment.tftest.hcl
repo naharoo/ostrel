@@ -287,12 +287,16 @@ run "each_user_has_the_rule_of_its_role_and_no_wider" {
     error_message = "the nodes' user must have the operations guide's rule exactly, over the key prefix"
   }
   assert {
-    condition     = aws_elasticache_user.bench_admin.access_string == "on ~ostrel:* ~bench-* -@all +info +scan +unlink +@connection"
-    error_message = "bench-admin may read INFO, scan, and unlink keys of the node prefix and of the harness's own prefix, and nothing else"
+    condition     = aws_elasticache_user.bench_admin.access_string == "on ~ostrel:* ~bench-* -@all +@connection -@dangerous +info +scan +unlink"
+    error_message = "bench-admin may connect without the dangerous commands (CLIENT KILL and PAUSE), read INFO, scan, and unlink keys of the node prefix and of the harness's own prefix, and nothing else"
   }
   assert {
-    condition     = aws_elasticache_user.bench_runner.access_string == "on ~bench-* &bench-* +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
-    error_message = "the harness's user has the nodes' rule over the harness's own prefix, which the in-process benchmarks use, and cannot touch a node's keys"
+    condition     = aws_elasticache_user.bench_runner.access_string == "on ~bench-* &bench-* +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get"
+    error_message = "the harness's user has the nodes' rule over the harness's own prefix, which the in-process benchmarks use, minus the commands that reach the nodes' scripts and functions, and cannot touch a node's keys"
+  }
+  assert {
+    condition     = alltrue([for u in [aws_elasticache_user.node, aws_elasticache_user.bench_admin, aws_elasticache_user.bench_runner] : length(regexall("\\+@connection -@dangerous", u.access_string)) == 1])
+    error_message = "every user that may connect has the dangerous commands taken away straight after, which is what removes CLIENT KILL, CLIENT PAUSE and CLIENT LIST"
   }
   assert {
     condition     = alltrue([for u in [aws_elasticache_user.node, aws_elasticache_user.bench_admin, aws_elasticache_user.bench_runner] : u.engine == "valkey" && one(u.authentication_mode).type == "password" && !strcontains(u.access_string, "~*") && !strcontains(u.access_string, "flush") && !strcontains(u.access_string, "+@all")])
@@ -510,6 +514,22 @@ run "the_bench_host_is_x86_64_in_the_private_subnet_with_no_way_in" {
     error_message = "IMDSv2 only and an encrypted disk"
   }
   assert {
+    condition     = one(aws_instance.bench_host.metadata_options).http_put_response_hop_limit == 1 && alltrue([for h in aws_instance.node_host : one(h.metadata_options).http_put_response_hop_limit == 1 && one(h.metadata_options).http_tokens == "required"])
+    error_message = "every host's instance metadata answers one hop only, so that no container on it reaches the host's role"
+  }
+  assert {
+    condition     = alltrue([for h in aws_instance.node_host : strcontains(h.user_data, "ECS_AWSVPC_BLOCK_IMDS=true")])
+    error_message = "the ECS agent of a node host blocks the tasks' route to the instance metadata service"
+  }
+  assert {
+    condition     = length(regexall("ignore_changes += \\[ami\\]", file("${path.module}/bench_host.tf"))) == 1 && length(regexall("ignore_changes += \\[ami\\]", file("${path.module}/ecs.tf"))) == 1
+    error_message = "a newer image than the one the host booted does not replace the host at the next apply: ignore_changes on the AMI of the bench host and of the node hosts"
+  }
+  assert {
+    condition     = aws_instance.bench_host.user_data_replace_on_change
+    error_message = "a change to the bench host's cloud-init or scripts replaces it, because cloud-init runs once and a host that kept its first boot would run scripts that are not the repository's"
+  }
+  assert {
     condition     = strcontains(aws_instance.bench_host.user_data, "nofile") && strcontains(aws_instance.bench_host.user_data, "1048576") && strcontains(aws_instance.bench_host.user_data, "net.ipv4.ip_local_port_range = 1024 65535") && strcontains(aws_instance.bench_host.user_data, "net.core.somaxconn") && strcontains(aws_instance.bench_host.user_data, "net.ipv4.tcp_mem")
     error_message = "cloud-init raises nofile, the port range, somaxconn and the TCP memory limits"
   }
@@ -569,7 +589,7 @@ run "the_agent_role_trusts_the_variable_and_nothing_wider" {
     error_message = "the trust policy holds no wildcard"
   }
   assert {
-    condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.agent.policy).Statement : s.Action])) == toset(["ssm:StartSession", "ssm:TerminateSession", "ssm:DescribeSessions", "ssm:GetConnectionStatus", "ec2-instance-connect:SendSSHPublicKey", "ec2:DescribeInstances", "ecs:UpdateService", "ecs:RunTask", "ecs:DescribeServices", "ecs:DescribeClusters", "ecs:DescribeTasks", "ecs:ListTasks", "ecs:ListServices", "ecs:DescribeTaskDefinition", "iam:PassRole", "logs:GetLogEvents", "logs:FilterLogEvents", "logs:DescribeLogStreams", "logs:DescribeLogGroups", "elasticache:DescribeReplicationGroups", "elasticache:DescribeCacheClusters", "cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"])
+    condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.agent.policy).Statement : s.Action])) == toset(["ssm:StartSession", "ssm:TerminateSession", "ssm:ResumeSession", "ssm:DescribeSessions", "ssm:GetConnectionStatus", "ec2-instance-connect:SendSSHPublicKey", "ec2:DescribeInstances", "ecs:UpdateService", "ecs:RunTask", "ecs:DescribeServices", "ecs:DescribeClusters", "ecs:DescribeTasks", "ecs:ListTasks", "ecs:ListServices", "ecs:DescribeTaskDefinition", "iam:PassRole", "logs:GetLogEvents", "logs:FilterLogEvents", "logs:DescribeLogStreams", "logs:DescribeLogGroups", "elasticache:DescribeReplicationGroups", "elasticache:DescribeCacheClusters", "cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"])
     error_message = "the agent may do exactly what the plan lists, and no action more"
   }
   assert {
