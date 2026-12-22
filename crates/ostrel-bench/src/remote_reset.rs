@@ -1,5 +1,6 @@
 //! The two things the reset of the remote rig does for real: run the command the environment provides, and ask a node
-//! whether it is ready. Each is bounded by what it can observe: a request has a timeout, a command has a bound.
+//! whether it is ready. Each is bounded by what it can observe: a request has a timeout, a command has a bound that
+//! ends its whole process group.
 
 use std::time::Duration;
 
@@ -26,8 +27,11 @@ impl ResetRunner for ShellReset {
         command
             .args(["-c", &self.command])
             .stdin(std::process::Stdio::null())
+            .process_group(0)
             .kill_on_drop(true);
-        let status = tokio::time::timeout(self.bound, command.status())
+        let mut child = command.spawn().map_err(|error| error.to_string())?;
+        let mut group = KillOnDrop(child.id());
+        let status = tokio::time::timeout(self.bound, child.wait())
             .await
             .map_err(|_elapsed| {
                 format!(
@@ -36,7 +40,34 @@ impl ResetRunner for ShellReset {
                 )
             })?
             .map_err(|error| error.to_string())?;
+        group.disarm();
         Ok(status.code())
+    }
+}
+
+/// The process group of the reset command, killed with everything in it when this is dropped armed: a bound that
+/// ends the shell alone would leave the programs the script started (the AWS CLI) acting on the service.
+struct KillOnDrop(Option<u32>);
+
+impl KillOnDrop {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let Some(group) = self.0 else {
+            return;
+        };
+        drop(
+            std::process::Command::new("kill")
+                .args(["-KILL", "--", &format!("-{group}")])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status(),
+        );
     }
 }
 

@@ -133,3 +133,43 @@ async fn a_command_that_does_not_end_within_its_bound_is_stopped_and_says_so() {
         Err("the reset command did not end within 300ms: it was stopped".to_owned())
     );
 }
+
+/// Whether the process is alive: one that exited and nobody reaped is a zombie and is not running.
+fn is_running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_name, rest)| rest.trim_start().chars().next())
+        })
+        .is_some_and(|state| state != 'Z')
+}
+
+/// A script that starts a child, tells its pid and waits: a script of the shape of the bench environment's reset,
+/// which runs the AWS CLI. Nothing is slept for: the test waits for the pid to be told.
+#[tokio::test]
+async fn a_reset_that_is_given_up_on_takes_the_children_of_its_script_with_it() {
+    let told = std::env::temp_dir().join(format!("ostrel-bench-reset-{}.pid", std::process::id()));
+    drop(std::fs::remove_file(&told));
+    let script = format!("sleep 600 & echo $! > '{}'; wait", told.display());
+    let running = tokio::spawn(async move { reset_of(&script).run().await });
+    let child = loop {
+        if let Some(pid) = std::fs::read_to_string(&told)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+        {
+            break pid;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert!(is_running(child), "the child of the script is not running");
+    running.abort();
+    drop(running.await);
+    let mut checks = 0_u32;
+    while is_running(child) {
+        checks += 1;
+        assert!(checks < 50_000, "the child of the script still runs");
+        tokio::task::yield_now().await;
+    }
+    drop(std::fs::remove_file(&told));
+}

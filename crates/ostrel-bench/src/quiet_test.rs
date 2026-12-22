@@ -140,3 +140,13 @@ async fn a_read_that_fails_ends_the_wait_with_its_reason_at_once() {
     );
     assert_eq!(taken, 1);
 }
+
+#[test]
+fn only_a_registration_the_run_made_shows_the_sampler_is_reporting_for_it() {
+    let queue_depth = text(&["ostrel_queue_depth{op=\"x/Y\"} 0"]);
+    assert_eq!(in_flight_of(&[queue_depth]), Ok(None));
+    let no_registration = text(&["ostrel_registrations{op=\"x/Y\",group=\"bench\"} 0"]);
+    assert_eq!(in_flight_of(&[no_registration]), Ok(None));
+    let registered = text(&["ostrel_registrations{op=\"x/Y\",group=\"bench\"} 3"]);
+    assert_eq!(in_flight_of(&[registered]), Ok(Some(0)));
+}

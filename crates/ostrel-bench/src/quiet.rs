@@ -19,24 +19,24 @@ pub enum QuietError {
     Unreadable(String),
 }
 
-/// The calls in flight the nodes report together, or none where no node exposes any of the four gauges the sampler
-/// writes (so nobody can say), or an error for a value that is no count.
+/// The calls in flight the nodes report together, or none where no node shows a registration the run made (so the
+/// sampler is not known to be reporting for the run), or an error for a value that is no count.
 ///
-/// The gauges are exposed by the one node that holds the sampler lease and by no other, and an op that has no call
-/// in flight is not exposed: so `ostrel_calls_in_flight` absent reads zero only where another sampled gauge shows
-/// the sampler is reporting.
+/// An op with no call in flight has no `ostrel_calls_in_flight` series, so that series cannot be required: its
+/// absence reads zero only beside a series of the same sampling that the run itself made present, and that is
+/// `ostrel_registrations` of the Responders the run started before it asked.
 pub fn in_flight_of(metrics_texts: &[String]) -> Result<Option<u64>, QuietError> {
     let mut sampler_reporting = false;
     let mut total: u64 = 0;
     for text in metrics_texts {
         for sample in parse(text) {
-            if !SAMPLED.contains(&sample.name.as_str()) {
-                continue;
+            if sample.name == "ostrel_registrations" && sample.value > 0.0 {
+                sampler_reporting = true;
             }
-            sampler_reporting = true;
             if sample.name != "ostrel_calls_in_flight" {
                 continue;
             }
+            sampler_reporting = true;
             let value = sample.value;
             let not_a_count = || QuietError::NotACount {
                 series: sample.name.clone(),
@@ -53,14 +53,6 @@ pub fn in_flight_of(metrics_texts: &[String]) -> Result<Option<u64>, QuietError>
     }
     Ok(sampler_reporting.then_some(total))
 }
-
-/// The four gauges the one node that holds the sampler lease exposes.
-const SAMPLED: [&str; 4] = [
-    "ostrel_calls_in_flight",
-    "ostrel_queue_depth",
-    "ostrel_registrations",
-    "ostrel_responder_free_credits",
-];
 
 /// Reads the calls in flight up to `polls` times, `pace` apart, until one read says none.
 pub async fn until_quiet(
