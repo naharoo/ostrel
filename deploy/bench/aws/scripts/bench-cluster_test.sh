@@ -132,6 +132,17 @@ for bad in "" " " "*" "ostrel:*" "a?" "a[b]" 'a\b'; do
     check "reset refuses the prefix list '$bad'" "1" "$status"
     check "reset touches nothing before refusing '$bad'" "" "$(log_of)"
 done
+for bad in "ostrel" "ostrel: bench" "ostrel:x" "bench-x"; do
+    run_script "BENCH_UNLINK_PREFIXES=$bad" sh "$script" reset
+    check "reset refuses the prefix list '$bad', which has a prefix that ends in no separator" "1" "$status"
+    check "reset says which prefix does not end in : or - for '$bad'" "yes" "$(says 'does not end in : or -')"
+    check "reset touches nothing before refusing '$bad'" "" "$(log_of)"
+done
+for bad in "" "*" "ostrel" "a?"; do
+    run_script "BENCH_UNLINK_PREFIXES=$bad" sh "$script" unlink
+    check "unlink alone refuses the prefix list '$bad'" "1" "$status"
+    check "unlink alone touches nothing, not even the secret, before refusing '$bad'" "" "$(log_of)"
+done
 run_script "BENCH_UNLINK_PREFIXES=ostrel: *" sh "$script" reset
 check "reset refuses a list with one glob" "1" "$status"
 check "reset touches nothing before refusing a list with one glob" "" "$(log_of)"
