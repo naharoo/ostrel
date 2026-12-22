@@ -211,6 +211,16 @@ run "the_nodes_are_reached_by_the_bench_host_on_four_ports_and_by_nobody_else" {
     condition     = alltrue([for r in values(aws_vpc_security_group_ingress_rule.allowed) : r.referenced_security_group_id == aws_security_group.bench_host.id && r.from_port == r.to_port && r.ip_protocol == "tcp" if r.security_group_id == aws_security_group.node.id])
     error_message = "the nodes must accept those ports from the bench host's group only, one port per rule, over tcp: nodes never talk to each other"
   }
+  assert {
+    condition = alltrue([
+      for description in concat(
+        [for group in [aws_security_group.bench_host, aws_security_group.node_host, aws_security_group.node, aws_security_group.valkey, aws_security_group.endpoints] : group.description],
+        [for rule in aws_vpc_security_group_ingress_rule.allowed : rule.description],
+        [for rule in aws_vpc_security_group_egress_rule.everywhere : rule.description],
+      ) : can(regex("^[a-zA-Z0-9. _:/()#,@\\[\\]+=&;{}!$*-]*$", description))
+    ])
+    error_message = "EC2 refuses a security group or rule description outside its charset: no apostrophe or other character beyond a-zA-Z0-9. _-:/()#,@[]+=&;{}!$*"
+  }
 }
 
 run "the_backend_is_reached_only_from_the_hot_path_groups_on_6379" {
@@ -272,6 +282,10 @@ run "the_cache_is_valkey_with_cluster_mode_disabled_tls_rbac_and_noeviction" {
   assert {
     condition     = aws_elasticache_user.default.user_name == "default" && startswith(aws_elasticache_user.default.access_string, "off ")
     error_message = "the mandatory default user must be switched off"
+  }
+  assert {
+    condition     = [for mode in aws_elasticache_user.default.authentication_mode : mode.type] == ["password"]
+    error_message = "Valkey refuses no-password-required: the switched-off default user carries an unused password"
   }
   assert {
     condition     = toset(aws_elasticache_user_group.bench.user_ids) == toset([aws_elasticache_user.default.user_id, aws_elasticache_user.node.user_id, aws_elasticache_user.bench_admin.user_id, aws_elasticache_user.bench_runner.user_id])
