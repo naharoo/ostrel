@@ -2807,6 +2807,7 @@ dependencies = [
  "ostrel-sdk",
  "ostrel-values",
  "prost",
+ "redis",
  "reqwest",
  "serde_json",
  "thiserror",

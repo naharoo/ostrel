@@ -43,6 +43,8 @@ pub enum ArgsError {
     UnknownBenchmark(#[from] crate::selection::UnknownBenchmark),
     #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
     UnknownBackend(String),
+    #[error(transparent)]
+    Remote(#[from] crate::remote::RemoteRefusal),
 }
 
 /// The Backends the benchmarks run on.
@@ -81,6 +83,8 @@ pub struct Options {
     pub responders: usize,
     /// The directory a profile of each benchmark's node is written to; unset takes none.
     pub profile: Option<PathBuf>,
+    /// What the remote rig is given, for a run that asks for it by its first argument.
+    pub remote: Option<crate::remote::RemoteInput>,
 }
 
 impl Options {
@@ -88,6 +92,15 @@ impl Options {
     pub fn parse(
         args: impl IntoIterator<Item = String>,
         binaries: &Path,
+    ) -> Result<Self, ArgsError> {
+        Self::parse_with_env(args, binaries, &|_name| None)
+    }
+
+    /// As [`Options::parse`], reading the secrets the remote rig names from `env`.
+    pub fn parse_with_env(
+        args: impl IntoIterator<Item = String>,
+        binaries: &Path,
+        _env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, ArgsError> {
         let mut options = Self {
             node_binary: binaries.join(NODE_BINARY),
@@ -103,6 +116,7 @@ impl Options {
             connections: DEFAULT_CONNECTIONS,
             responders: DEFAULT_RESPONDERS,
             profile: None,
+            remote: None,
         };
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {

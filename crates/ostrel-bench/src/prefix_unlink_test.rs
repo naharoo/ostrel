@@ -1,0 +1,105 @@
+use ostrel_e2e::redis::Redis;
+
+use super::{UnlinkError, unlink_prefix};
+
+const SEEDED_UNDER_THE_PREFIX: usize = 1_200;
+
+async fn set_all(url: &str, keys: &[String]) {
+    let client = redis::Client::open(url).expect("the url of the container is one");
+    let mut connection = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("the container answers");
+    for key in keys {
+        let _: () = redis::cmd("SET")
+            .arg(key)
+            .arg("v")
+            .query_async(&mut connection)
+            .await
+            .expect("a key is set");
+    }
+}
+
+#[tokio::test]
+async fn every_key_under_the_prefix_goes_and_no_key_outside_it() {
+    let redis = Redis::start().await.expect("a Redis starts");
+    let under: Vec<String> = (0..SEEDED_UNDER_THE_PREFIX)
+        .map(|n| format!("bench-one:call:{n}"))
+        .collect();
+    let outside = [
+        "bench-two:call:1",
+        "bench-one",
+        "xbench-one:call:1",
+        "BENCH-ONE:call:1",
+        "other:bench-one:",
+    ];
+    set_all(redis.url(), &under).await;
+    set_all(
+        redis.url(),
+        &outside.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>(),
+    )
+    .await;
+
+    let removed = unlink_prefix(redis.url(), "bench-one:")
+        .await
+        .expect("the unlink succeeds");
+
+    assert_eq!(removed, 1_200);
+    let mut left = redis.keys("*").await.expect("the keys are listed");
+    let mut expected: Vec<String> = outside.iter().map(|key| (*key).to_owned()).collect();
+    left.sort();
+    expected.sort();
+    assert_eq!(left, expected);
+}
+
+#[tokio::test]
+async fn a_prefix_with_glob_characters_matches_only_itself() {
+    let redis = Redis::start().await.expect("a Redis starts");
+    set_all(
+        redis.url(),
+        &[
+            "we*ird?[x]:a".to_owned(),
+            "we*ird?[x]:b".to_owned(),
+            "weXirdY[x]:a".to_owned(),
+            "we*ird?x:a".to_owned(),
+        ],
+    )
+    .await;
+
+    let removed = unlink_prefix(redis.url(), "we*ird?[x]:")
+        .await
+        .expect("the unlink succeeds");
+
+    assert_eq!(removed, 2);
+    assert_eq!(
+        redis.keys("*").await.expect("the keys are listed"),
+        ["we*ird?x:a", "weXirdY[x]:a"]
+    );
+}
+
+#[tokio::test]
+async fn a_prefix_nothing_lives_under_unlinks_nothing() {
+    let redis = Redis::start().await.expect("a Redis starts");
+    set_all(redis.url(), &["kept:1".to_owned()]).await;
+    assert_eq!(unlink_prefix(redis.url(), "gone:").await.expect("succeeds"), 0);
+    assert_eq!(redis.keys("*").await.expect("listed"), ["kept:1"]);
+}
+
+#[tokio::test]
+async fn an_empty_prefix_is_refused_before_anything_is_touched() {
+    let redis = Redis::start().await.expect("a Redis starts");
+    set_all(redis.url(), &["kept:1".to_owned()]).await;
+    let refused = unlink_prefix(redis.url(), "").await;
+    assert!(matches!(refused, Err(UnlinkError::EmptyPrefix)));
+    assert_eq!(
+        UnlinkError::EmptyPrefix.to_string(),
+        "an empty key prefix would unlink every key of the Backend: refused"
+    );
+    assert_eq!(redis.keys("*").await.expect("listed"), ["kept:1"]);
+}
+
+#[tokio::test]
+async fn a_url_that_is_not_one_is_refused_by_name() {
+    let refused = unlink_prefix("not a url", "p:").await;
+    assert!(matches!(refused, Err(UnlinkError::Url(_))));
+}
