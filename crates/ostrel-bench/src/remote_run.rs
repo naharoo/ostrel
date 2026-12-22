@@ -20,6 +20,7 @@ use ostrel_sdk::Client;
 
 use crate::benches::windowed;
 use crate::cloud::{Access, Cloud};
+use crate::keyspace::Keyspace;
 use crate::remote_connections;
 use crate::remote_rig::{REQUEST_BOUND, RemoteRig, metrics_of};
 use crate::rig::{BenchError, Rig as _};
@@ -171,7 +172,7 @@ pub(crate) async fn run(options: &Options, input: &RemoteInput) -> Result<(), Be
                     "{}",
                     progress_line(BACKEND.name(), name, run, runs)
                 )?;
-                Box::pin(measure(rig, name, options)).await
+                Box::pin(measure(rig, name, options, input)).await
             },
         )
         .await;
@@ -235,19 +236,29 @@ fn collect(
 
 /// One run of one benchmark, on the rig a reset established. The Responders are placed from the first node again, so
 /// that every run lays them out the same way; each row's Backend window is read where the row is timed.
-async fn measure(rig: &RemoteRig, name: &str, options: &Options) -> Result<Measured, BenchError> {
+async fn measure(
+    rig: &RemoteRig,
+    name: &str,
+    options: &Options,
+    input: &RemoteInput,
+) -> Result<Measured, BenchError> {
     rig.begin_run();
-    Box::pin(body(rig, name, options)).await
+    Box::pin(body(rig, name, options, input)).await
 }
 
-async fn body(rig: &RemoteRig, name: &str, options: &Options) -> Result<Measured, BenchError> {
+async fn body(
+    rig: &RemoteRig,
+    name: &str,
+    options: &Options,
+    input: &RemoteInput,
+) -> Result<Measured, BenchError> {
     if matches!(name, "claim" | "branches" | "waiters" | "herd") {
         let label = format!("{name} (whole benchmark, seeding included)");
         return Ok(Measured::Rows(
             Box::pin(windowed(
                 rig,
                 &label,
-                in_process_costs_on(rig.backend_url(), name),
+                in_process_costs_on(Keyspace::under(rig.backend_url(), &input.key_prefix), name),
             ))
             .await?,
         ));

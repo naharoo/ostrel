@@ -7,6 +7,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::keyspace::Keyspace;
 use bytes::Bytes;
 use ostrel_backend::Backend;
 use ostrel_backend::types::{
@@ -46,10 +47,13 @@ where
     Ok(text.parse::<T>()?)
 }
 
-pub(crate) async fn backend_on(url: &str, name: &str) -> Result<Arc<RedisBackend>, BenchError> {
+pub(crate) async fn backend_on(
+    keys: Keyspace<'_>,
+    name: &str,
+) -> Result<Arc<RedisBackend>, BenchError> {
     let settings = RedisSettings::new(
-        RedisTarget::standalone(url)?,
-        KeyPrefix::new(format!("bench-{name}-{}:", CallId::generate()))?,
+        RedisTarget::standalone(keys.url)?,
+        KeyPrefix::new(keys.key_prefix(name, &CallId::generate().to_string()))?,
         NonZeroU32::new(16).ok_or("a pool needs a connection")?,
         Duration::from_mins(10),
     )?;
@@ -166,10 +170,10 @@ pub(crate) async fn queue_for(
 
 /// A claim for one invocation behind `depth` invocations of the same op that its registration may not claim: they
 /// wait in the op's unassigned queue for another group, and the one it takes was queued after them.
-pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchError> {
+pub(crate) async fn claim_under_a_queue(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchError> {
     let mut rows = Vec::new();
     for depth in SKIPPED_INVOCATIONS {
-        let backend = backend_on(url, "claim").await?;
+        let backend = backend_on(keys, "claim").await?;
         let op: OpId = parsed("acme.orders.v1.Orders/Create")?;
         let group: GroupName = parsed("mine")?;
         let elsewhere: GroupName = parsed("elsewhere")?;
@@ -270,10 +274,10 @@ fn broadcast_spec(groups: &[GroupName], queue_expires_at: Ts) -> DispatchSpec {
     }
 }
 
-pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
+pub(crate) async fn branch_reads(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchError> {
     let mut rows = Vec::new();
     for branches in BRANCHES {
-        let backend = backend_on(url, "branches").await?;
+        let backend = backend_on(keys, "branches").await?;
         let op: OpId = parsed("acme.alerts.v1.Alerts/Raise")?;
         let session = SessionId::try_from("responders")?;
         let groups: Vec<GroupName> = (0..branches)
@@ -377,10 +381,10 @@ pub(crate) const SWEPT_CONTRACTS: [usize; 3] = [1_000, 5_000, 20_000];
 const SWEEPS_OF_NOTHING: usize = 20;
 
 /// A Backend on Redis whose revision sweep keeps two revisions and deletes the ones a millisecond has passed over.
-async fn sweeping_backend(url: &str) -> Result<Arc<RedisBackend>, BenchError> {
+async fn sweeping_backend(keys: Keyspace<'_>) -> Result<Arc<RedisBackend>, BenchError> {
     let settings = RedisSettings::new(
-        RedisTarget::standalone(url)?,
-        KeyPrefix::new(format!("bench-sweep-{}:", CallId::generate()))?,
+        RedisTarget::standalone(keys.url)?,
+        KeyPrefix::new(keys.key_prefix("sweep", &CallId::generate().to_string()))?,
         NonZeroU32::new(16).ok_or("a pool needs a connection")?,
         Duration::from_mins(10),
     )?
@@ -395,10 +399,10 @@ async fn sweeping_backend(url: &str) -> Result<Arc<RedisBackend>, BenchError> {
 /// The time of `sweep(Revisions)` over registries of `SWEPT_CONTRACTS` contracts of three revisions each: the run
 /// that deletes the third-oldest revision of every contract, and then runs that find nothing to delete, which is
 /// what a node's periodic sweep does nearly always.
-pub(crate) async fn revision_sweeps(url: &str) -> Result<Vec<Row>, BenchError> {
+pub(crate) async fn revision_sweeps(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchError> {
     let mut rows = Vec::new();
     for contracts in SWEPT_CONTRACTS {
-        let backend = sweeping_backend(url).await?;
+        let backend = sweeping_backend(keys).await?;
         backend.migrate(ostrel_backend::LAYOUT_VERSION).await?;
         let mut seq = ostrel_backend::types::Seq::ZERO;
         for number in 0..contracts {

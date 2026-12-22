@@ -46,6 +46,9 @@ struct Ran {
     stdout: String,
     resets: String,
     ops_urls: Vec<String>,
+    /// Every key the Backend holds when the harness has ended.
+    keys: Vec<String>,
+    key_prefix: String,
 }
 
 /// The `ostrel-bench` binary, built with the cargo that runs this test in the profile of the node binary, and the
@@ -136,6 +139,7 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
     let cluster = cluster_as_the_bench_environment_configures_it().await?;
     let harness = harness_binary().await?;
     let resets = cluster.dir().join("resets.txt");
+    let key_prefix = format!("{}:", cluster.cluster_name());
 
     let mut command = Command::new(&harness);
     command.arg("remote");
@@ -161,7 +165,7 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
         .args(["--client-secret-env", "BENCH_CLIENT_SECRET"])
         .args(["--control-token-env", "BENCH_CONTROL_TOKEN"])
         .args(["--backend-url-env", "BENCH_BACKEND_URL"])
-        .args(["--key-prefix", &format!("{}:", cluster.cluster_name())])
+        .args(["--key-prefix", &key_prefix])
         .args([
             "--reset-command",
             &format!("echo reset >> '{}'", resets.display()),
@@ -202,6 +206,8 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
     .await?;
     Ok(Ran {
         stdout,
+        keys: cluster.redis.keys("*").await?,
+        key_prefix,
         resets: std::fs::read_to_string(&resets)?,
         ops_urls,
     })
@@ -225,6 +231,25 @@ fn rows_once(ran: &Ran, rows: &[&str]) {
             ran.stdout
         );
     }
+}
+
+/// What the in-process benchmarks seeded is under the key prefix the reset unlinks and the node user is limited to:
+/// each left keys there, and none of the Backend's keys is outside it, the keys the nodes keep included.
+fn assert_seeded_under_the_prefix(ran: &Ran, names: &[&str]) {
+    for name in names {
+        let seeded = format!("{}{name}-", ran.key_prefix);
+        assert!(
+            ran.keys.iter().any(|key| key.starts_with(&seeded)),
+            "{name} left no key under {seeded}: {:?}",
+            ran.keys
+        );
+    }
+    let outside: Vec<&String> = ran
+        .keys
+        .iter()
+        .filter(|key| !key.starts_with(&ran.key_prefix))
+        .collect();
+    assert!(outside.is_empty(), "keys outside the prefix: {outside:?}");
 }
 
 fn runs_of(name: &str, runs: usize) -> usize {
@@ -357,6 +382,7 @@ async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_w
             ("branches (whole benchmark, seeding included)", 1),
         ],
     );
+    assert_seeded_under_the_prefix(&ran, &["claim", "branches"]);
     rows_once(
         &ran,
         &[
@@ -383,6 +409,7 @@ async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_w
             ("herd (whole benchmark, seeding included)", 1),
         ],
     );
+    assert_seeded_under_the_prefix(&ran, &["waiters", "herd"]);
     rows_once(
         &ran,
         &[

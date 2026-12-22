@@ -18,6 +18,8 @@ mod costs;
 mod decompose;
 mod held_connections;
 mod herd;
+mod keyspace;
+use keyspace::Keyspace;
 mod remote_connections;
 mod remote_rig;
 mod remote_run;
@@ -219,24 +221,24 @@ async fn in_process_costs(name: &str) -> Result<Vec<Row>, BenchError> {
         Some(rig::REDIS_LIMITS),
     )
     .await?;
-    in_process_costs_on(redis.url(), name).await
+    in_process_costs_on(Keyspace::local(redis.url()), name).await
 }
 
 /// The benchmarks that call the Backend port in process, against the Backend at `url`.
-async fn in_process_costs_on(url: &str, name: &str) -> Result<Vec<Row>, BenchError> {
+async fn in_process_costs_on(keys: Keyspace<'_>, name: &str) -> Result<Vec<Row>, BenchError> {
     let rows = match name {
-        "claim" => costs::claim_under_a_queue(url).await,
-        "revision-sweep" => costs::revision_sweeps(url).await,
-        "branches" => costs::branch_reads(url).await,
+        "claim" => costs::claim_under_a_queue(keys).await,
+        "revision-sweep" => costs::revision_sweeps(keys).await,
+        "branches" => costs::branch_reads(keys).await,
         "waiters" => {
             writeln!(
                 std::io::stdout(),
                 "lease a waiter pass renews: {:?}",
                 waiter_pass::lease()
             )?;
-            waiter_pass::waiter_passes(url).await
+            waiter_pass::waiter_passes(keys).await
         }
-        _herd => herd::queue_wake_herd(url).await,
+        _herd => herd::queue_wake_herd(keys).await,
     }?;
     Ok(rows)
 }
