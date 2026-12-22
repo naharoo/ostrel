@@ -5,7 +5,7 @@
 
 ## Context
 
-[ADR 1211](1211-the-reset-unlinks-by-the-harnesss-unlink-command-once-for-each-prefix-and-the-address-of-every-node-changes.md) has the reset call `ostrel-bench unlink` once for each of the nodes' prefix (`ostrel:`) and `bench-`, the prefix under which the in-process benchmarks open a keyspace of their own (`bench-<name>-<n>:`). `prefix_unlink::unlink_prefix`, which the subcommand has as its body, refused every prefix that did not end in `:`, so the second call of every reset would have ended with `UndelimitedPrefix` and left the service at zero tasks. The reset script already accepts a prefix that ends in `:` or `-`, and refuses any other.
+[ADR 1211](1211-the-reset-unlinks-by-the-harnesss-unlink-command-once-for-each-prefix-and-the-address-of-every-node-changes.md) has the reset call `ostrel-bench unlink` once for each of the nodes' prefix (`ostrel:`) and `bench-`, the prefix under which the in-process benchmarks open a keyspace of their own (`bench-<name>-<n>:` on the local rig, `bench-remote:<name>-<n>:` on the bench environment). `prefix_unlink::unlink_prefix`, which the subcommand has as its body, refused every prefix that did not end in `:`, so the second call of every reset would have ended with `UndelimitedPrefix` and left the service at zero tasks. The reset script already accepts a prefix that ends in `:` or `-`, and refuses any other.
 
 ## Decision
 
@@ -15,4 +15,4 @@
 
 ## Consequences
 
-A reset can unlink both prefixes. The nodes' `--key-prefix` of the remote rig keeps its own rule (it must end in `:`), so the nodes' keys and the harness's can still never be one set: the script refuses a node prefix that begins with `bench-`. ADR 1211's remark that the subcommand is not in its change is overtaken by this one.
+A reset can unlink both prefixes. The `--key-prefix` of the remote rig is the harness's keyspace under `bench-` and not the nodes' ([ADR 1218](1218-the-in-process-benchmarks-are-given-a-keyspace-of-their-own-under-the-runners-rule-and-not-the-nodes.md)), and keeps its rule that it ends in `:`; the nodes' keys and the harness's can still never be one set: the script refuses a node prefix that begins with `bench-`, and so does the project. ADR 1211's remark that the subcommand is not in its change is overtaken by this one.

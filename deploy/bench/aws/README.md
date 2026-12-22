@@ -121,7 +121,7 @@ for responders in 1 4; do
     --nodes-name "$BENCH_NODES_NAME" --data-port 7700 --http-port 7710 --control-port 7790 --ops-port 9090 \
     --client-id bench --client-secret-env OSTREL_BENCH_CLIENT_SECRET \
     --admin-id bench-admin --admin-secret-env OSTREL_BENCH_ADMIN_CLIENT_SECRET \
-    --backend-url-env OSTREL_BENCH_RUNNER_URL --key-prefix "$BENCH_KEY_PREFIX" \
+    --backend-url-env OSTREL_BENCH_RUNNER_URL --key-prefix "$BENCH_HARNESS_KEY_PREFIX" \
     --reset-command "/usr/local/bin/bench-cluster reset" \
     --runs 5 --responders "$responders" --connections 20000 > "$name.txt" 2>&1
   echo $? > "$name.exit"
@@ -134,7 +134,7 @@ Then start it, with the inputs in the environment of that shell only:
 
 ```sh
 eval "$(bench-env)"                             # OSTREL_BENCH_RUNNER_URL, OSTREL_BENCH_CLIENT_SECRET, OSTREL_BENCH_ADMIN_CLIENT_SECRET
-set -a; . /etc/ostrel-bench/bench.env; set +a   # BENCH_NODES_NAME, BENCH_KEY_PREFIX, BENCH_HARNESS and the rest, none a secret
+set -a; . /etc/ostrel-bench/bench.env; set +a   # BENCH_NODES_NAME, BENCH_HARNESS_KEY_PREFIX, BENCH_HARNESS and the rest, none a secret
 mkdir -p ~/bench-results
 nohup bash ~/run-cell.sh cell1 > ~/bench-results/cell1.nohup 2>&1 &
 ```
@@ -188,7 +188,7 @@ Before writing the record: every `*.exit` holds `0`; every `.revision` says `dir
 `docs/benchmarks/aws-<date>.md`, in the format of the earlier records ([`m8.md`](../../../docs/benchmarks/m8.md) is one): a title, `## The method`, the tables of results, what they say, and `## Not measured`. The milestone requires of it:
 
 - **The method**: the instance types of the nodes, the bench host and the cache, the image tag, the Valkey engine version, the region and the AZ ID, the architecture of every cell, the commit the harness was built from, `--runs 5`, the Responder counts, and that **the runs of a benchmark share a cluster** (the reset runs before each benchmark, not before each run, unlike on the local rig).
-- **Every cell's rows**: the total, the total divided by three where the harness tells it, the percentiles, Valkey's CPU as the `valkey over <row>` lines give it; the `connections` count against each node's own, disagreements included; CloudWatch `EngineCPUUtilization`, and for t4g `CPUCreditBalance` at the start and the end; and the nodes' warnings and errors.
+- **Every cell's rows**: the total, the total divided by three where the harness tells it (`unary` only: `http`, `streams` and `retry` go through the first node alone and are not divided, and the record says so), the percentiles, Valkey's CPU as the `valkey over <row>` lines give it; the `connections` count against each node's own, disagreements included; CloudWatch `EngineCPUUtilization`, and for t4g `CPUCreditBalance` at the start and the end; and the nodes' warnings and errors.
 - **Which component saturated first** (three nodes share one Valkey thread), the cross-architecture comparison, and **each target met or missed**, with its condition ([ADR 0028](../../../docs/adr/0028-performance-targets.md) sets the targets).
 - **The "Not measured" gaps** of the earlier records that this closes, and the ones it does not.
 - Nothing that identifies the account: no account number, ARN, profile name, address or key name. The harness prints addresses in places; strip them. Run `just account-guard` and `just links` before committing.
@@ -255,13 +255,13 @@ The state is local and encrypted; set `TF_ENCRYPTION` before any `tofu` command,
 | User | May | Held by |
 |---|---|---|
 | `ostrel-node` | the operations guide's rule over the key prefix | the nodes |
-| `bench-runner` | the same rule over `bench-*` (the in-process benchmarks' own keys) and `INFO`, without `SCRIPT FLUSH`, `SCRIPT KILL` and the `FUNCTION` commands | the harness: `eval "$(bench-env)"` on the bench host sets `OSTREL_BENCH_RUNNER_URL`, which is `--backend-url-env` |
+| `bench-runner` | the same rule over `bench-*` (the in-process benchmarks' own keys, which the runbook has them write under `BENCH_HARNESS_KEY_PREFIX`, `bench-remote:`, and never under the nodes' `BENCH_KEY_PREFIX`) and `INFO`, without `SCRIPT FLUSH`, `SCRIPT KILL` and the `FUNCTION` commands | the harness: `eval "$(bench-env)"` on the bench host sets `OSTREL_BENCH_RUNNER_URL`, which is `--backend-url-env` |
 | `bench-admin` | `INFO`, `SCAN`, `UNLINK` under the key prefix and `bench-*`, and the connection commands that are not dangerous (no `CLIENT KILL`) | the reset script only |
 | `default` | nothing: it is switched off | |
 
 ## The reset
 
-The remote rig's reset command is `/usr/local/bin/bench-cluster reset` on the bench host. It reads the service's tasks, takes the service to zero, and waits for each of those tasks to stop, unlinks every key under each prefix of `BENCH_UNLINK_PREFIXES` (the nodes' prefix, then `bench-`) and no key outside them, runs the migrate task and requires its exit code to be 0, and brings the service back to three tasks. Any failure ends it with status 1, and nothing after it runs. **Every node has a new address afterwards**: the rig must resolve `BENCH_NODES_NAME` again, which it does after each reset.
+The remote rig's reset command is `/usr/local/bin/bench-cluster reset` on the bench host. It reads the service's tasks, takes the service to zero, and waits for each of those tasks to stop, unlinks every key under each prefix of `BENCH_UNLINK_PREFIXES` (the nodes' prefix, then `bench-`, which holds the harness's `bench-remote:` keyspace of the in-process benchmarks) and no key outside them, runs the migrate task and requires its exit code to be 0, and brings the service back to three tasks. Any failure ends it with status 1, and nothing after it runs. **Every node has a new address afterwards**: the rig must resolve `BENCH_NODES_NAME` again, which it does after each reset.
 
 ## Check
 
@@ -282,6 +282,8 @@ The agent role's trust names the role of `agent_trusted_role_arn` and nothing wi
 `tofu test` runs over mocked providers, so these meet AWS only at the maintainer's first apply, and a difference is recorded then:
 
 - the exact ACL strings of the three users (ElastiCache accepting `+@connection -@dangerous` before `+info`, `-script|flush`, `-script|kill` and `-function`, and the `&P*` channel patterns and `+config|get`), and that `CLIENT KILL` is among the dangerous commands there;
+- the four in-process benchmarks (`claim`, `branches`, `waiters`, `herd`) under the `bench-runner` rule on ElastiCache, and the harness's own `rediss://` connections to the cache (its Redis client with rustls, for them and for the `INFO` readings), which only the local cluster's plain `redis://` has exercised;
+- the toolchain of the bench host: `rustup` is installed by the script `https://sh.rustup.rs` serves, which no checksum pins, and the toolchain is the one `rust-toolchain.toml` names;
 - the ECS agent working with a one-hop instance metadata service and `ECS_AWSVPC_BLOCK_IMDS=true`, and tasks not reaching the host role;
 - the `ssm:ResumeSession` resource pattern;
 - the zone's offerings, the init image's pull through the NAT and the TLS roots of the node image;

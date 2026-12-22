@@ -18,7 +18,7 @@ Rules:
 | shape, mode (of a call's message flow) | **Exchange Pattern** |
 | broker, store, storage, database (for the shared-state adapter) | **Backend** |
 
-The allowed uses of "provider" are **Key provider** and **Provider (OpenTofu)**, the implementation of the `KeyProvider` port that wraps and unwraps DEKs (`static`, `aws-kms`); it never names a party that serves calls.
+The allowed uses of "provider" are **Key provider**, the implementation of the `KeyProvider` port that wraps and unwraps DEKs (`static`, `aws-kms`), and **Provider (OpenTofu)**, the plugin of a platform in OpenTofu; it never names a party that serves calls.
 
 ## Topology
 
