@@ -6,7 +6,7 @@
 #   bench-cluster.sh migrate   the migrate task, run once, which must exit 0
 #   bench-cluster.sh start     the service to BENCH_NODE_DESIRED_COUNT tasks, stable
 #   bench-cluster.sh reset     stop, unlink, migrate, start: what the remote rig runs before each benchmark
-#   bench-cluster.sh up        migrate, start: what `just bench-aws-up` runs after an apply
+#   bench-cluster.sh up        stop, migrate, start: what `just bench-aws-up` runs after an apply
 #
 # Every task of a restarted service is a new task with a new address: the Cloud Map name answers with other
 # addresses afterwards, so whatever resolved it before a reset must resolve it again. A step that fails ends the script
@@ -153,6 +153,9 @@ case "$command_name" in
         start_service
         ;;
     up)
+        # A node task reserves its host whole, so a running service leaves the migrate task nowhere to be placed —
+        # and after an apply the service's tasks are on the old task definition anyway.
+        stop_service
         migrate
         start_service
         ;;
