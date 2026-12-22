@@ -9,8 +9,8 @@ know the version, or answers anything but the file, fails the run naming the reg
 said.
 
 Only a file whose digest was compared is written, and each run begins by removing what an earlier run wrote into the
-four directories, so that a directory holds this run's files and no other. Maven's signatures and checksum files
-are read for the comparison and are not written: nothing a consumer reads is among them.
+four directories, so that a directory holds this run's files and no other. A Maven file is written with its signature
+and every digest file Central lists for it, because the staged repository of a release is judged on them.
 
 Usage: fetch_published.py <output directory> --version V [--crates-url U] [--crates-index-url U] [--npm-url U]
                           [--pypi-url U] [--maven-url U]
@@ -35,6 +35,8 @@ NPM = ("@naharoo/ostrel-sdk", "@naharoo/ostrel-testkit")
 PYPI = "ostrel"
 MAVEN_GROUP = "io/github/naharoo"
 MAVEN = ("ostrel-sdk", "ostrel-testkit")
+DIGEST_SUFFIXES = (".sha1", ".md5", ".sha256", ".sha512")
+MANDATORY_DIGESTS = (".sha1", ".md5")
 DEFAULTS = {
     "crates": "https://crates.io",
     "crates-index": "https://index.crates.io",
@@ -139,17 +141,21 @@ def fetch_maven(out, version, base):
         links = Links()
         links.feed(get("Maven Central", directory).decode())
         names = [href for href in links.hrefs if not href.startswith(".") and "/" not in href]
-        sidecars = {name for name in names if name.endswith((".md5", ".sha1", ".sha256", ".sha512"))}
+        sidecars = {name for name in names if name.endswith(DIGEST_SUFFIXES)}
         files = [name for name in names if name not in sidecars]
-        checksummed = [name for name in files if not name.endswith(".asc")]
+        artefacts = [name for name in files if not name.endswith(".asc")]
         if not any(name == f"{artifact}-{version}.jar" for name in files):
             raise Refused(f"Maven Central lists no {artifact}-{version}.jar at {directory}")
         target = out / "maven" / MAVEN_GROUP / artifact / version
-        for name in checksummed:
+        for name in artefacts:
             data = get("Maven Central", directory + name)
-            expected = get("Maven Central", directory + name + ".sha1").decode().split()[0]
-            digest_matches("Maven Central", directory + name, data, "sha1", expected)
-            write(target, name, data)
+            written = {name: data, name + ".asc": get("Maven Central", directory + name + ".asc")}
+            for suffix in (s for s in DIGEST_SUFFIXES if s in MANDATORY_DIGESTS or name + s in sidecars):
+                digest = get("Maven Central", directory + name + suffix).decode()
+                digest_matches("Maven Central", directory + name, data, suffix[1:], digest.split()[0])
+                written[name + suffix] = digest.encode()
+            for file, content in written.items():
+                write(target, file, content)
 
 
 KINDS = ("crates", "npm", "python", "maven")
