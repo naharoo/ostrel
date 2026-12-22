@@ -1,0 +1,108 @@
+# Nothing takes ingress from a CIDR block, and nothing takes port 22: every rule names the group it comes from.
+
+resource "aws_security_group" "bench_host" {
+  name        = "ostrel-bench-host"
+  description = "The bench host: no ingress, it is reached by Session Manager"
+  vpc_id      = aws_vpc.bench.id
+
+  tags = merge(local.tags, { Name = "ostrel-bench-host" })
+}
+
+resource "aws_security_group" "node_host" {
+  name        = "ostrel-bench-node-host"
+  description = "The EC2 hosts of the nodes: no ingress"
+  vpc_id      = aws_vpc.bench.id
+
+  tags = merge(local.tags, { Name = "ostrel-bench-node-host" })
+}
+
+resource "aws_security_group" "node" {
+  name        = "ostrel-bench-node"
+  description = "The tasks of the nodes: the bench host's ports only"
+  vpc_id      = aws_vpc.bench.id
+
+  tags = merge(local.tags, { Name = "ostrel-bench-node" })
+}
+
+resource "aws_security_group" "valkey" {
+  name        = "ostrel-bench-valkey"
+  description = "The cache: the nodes and the bench host on 6379"
+  vpc_id      = aws_vpc.bench.id
+
+  tags = merge(local.tags, { Name = "ostrel-bench-valkey" })
+}
+
+resource "aws_security_group" "endpoints" {
+  name        = "ostrel-bench-endpoints"
+  description = "The interface endpoints: HTTPS from the hosts and the tasks"
+  vpc_id      = aws_vpc.bench.id
+
+  tags = merge(local.tags, { Name = "ostrel-bench-endpoints" })
+}
+
+locals {
+  ingress = merge(
+    {
+      for name, port in local.node_ports : "node_${name}_from_bench_host" => {
+        to     = aws_security_group.node.id
+        from   = aws_security_group.bench_host.id
+        port   = port
+        reason = "The bench host reaches the node's ${name} port"
+      }
+    },
+    {
+      valkey_from_node = {
+        to     = aws_security_group.valkey.id
+        from   = aws_security_group.node.id
+        port   = 6379
+        reason = "The nodes' Backend"
+      }
+      valkey_from_bench_host = {
+        to     = aws_security_group.valkey.id
+        from   = aws_security_group.bench_host.id
+        port   = 6379
+        reason = "INFO, the in-process benchmarks and the reset"
+      }
+    },
+    {
+      for name, group in {
+        bench_host = aws_security_group.bench_host.id
+        node_host  = aws_security_group.node_host.id
+        node       = aws_security_group.node.id
+        } : "endpoints_from_${name}" => {
+        to     = aws_security_group.endpoints.id
+        from   = group
+        port   = 443
+        reason = "The control services, from ${name}"
+      }
+    },
+  )
+}
+
+resource "aws_vpc_security_group_ingress_rule" "allowed" {
+  for_each = local.ingress
+
+  security_group_id            = each.value.to
+  referenced_security_group_id = each.value.from
+  ip_protocol                  = "tcp"
+  from_port                    = each.value.port
+  to_port                      = each.value.port
+  description                  = each.value.reason
+
+  tags = local.tags
+}
+
+resource "aws_vpc_security_group_egress_rule" "everywhere" {
+  for_each = {
+    bench_host = aws_security_group.bench_host.id
+    node_host  = aws_security_group.node_host.id
+    node       = aws_security_group.node.id
+  }
+
+  security_group_id = each.value
+  ip_protocol       = "-1"
+  cidr_ipv4         = "0.0.0.0/0"
+  description       = "Out through the NAT gateway and the endpoints"
+
+  tags = local.tags
+}

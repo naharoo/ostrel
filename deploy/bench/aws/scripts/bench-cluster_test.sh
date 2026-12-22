@@ -37,13 +37,14 @@ exit 0
 FAKE
 chmod +x "$work/bin/aws" "$work/bin/ostrel-bench"
 
-# Runs the script with the environment of a bench host and the arguments given; the log and the output are kept.
+# Runs a command with the environment of a bench host, and what the arguments before the command assign in it
+# (NAME=value, which override the defaults below); the log and the output are kept. Nothing is assigned in this
+# shell, so that one case cannot leave a value behind for the next.
 run_script() {
     : > "$work/log"
-    env -i PATH="$work/bin:/usr/bin:/bin" FAKE_LOG="$work/log" FAKE_FAIL="${FAKE_FAIL:-}" FAKE_TASKS="${FAKE_TASKS:-}" \
-        FAKE_RUN_TASK="${FAKE_RUN_TASK:-task-1}" FAKE_EXIT_CODE="${FAKE_EXIT_CODE:-0}" \
+    env -i PATH="$work/bin:/usr/bin:/bin" FAKE_LOG="$work/log" FAKE_FAIL="" FAKE_TASKS="" FAKE_RUN_TASK=task-1 FAKE_EXIT_CODE=0 \
         BENCH_REGION=r-1 BENCH_CLUSTER=cl BENCH_SERVICE=svc BENCH_MIGRATE_FAMILY=mig BENCH_SUBNET_ID=sn-1 \
-        BENCH_SECURITY_GROUP_ID=sg-1 BENCH_NODE_DESIRED_COUNT=3 BENCH_UNLINK_PREFIXES="${BENCH_UNLINK_PREFIXES-ostrel: bench-}" \
+        BENCH_SECURITY_GROUP_ID=sg-1 BENCH_NODE_DESIRED_COUNT=3 BENCH_UNLINK_PREFIXES="ostrel: bench-" \
         BENCH_ADMIN_URL_SECRET=admin-secret \
         "$@" > "$work/out" 2>&1
     status=$?
@@ -63,7 +64,7 @@ check() { # name, expected, actual
     cases=$((cases + 1))
     if [ "$2" != "$3" ]; then
         failures=$((failures + 1))
-        printf 'FAIL %s\n--- expected\n%s\n--- actual\n%s\n' "$1" "$2" "$3"
+        printf 'FAIL %s\n--- expected\n%s\n--- actual\n%s\n--- what the script printed\n%s\n' "$1" "$2" "$3" "$(cat "$work/out")"
     fi
 }
 
@@ -116,21 +117,21 @@ check "up exits 0" 0 "$status"
 check "up migrates and starts, and touches no key" "$(printf '%s\n' "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")" "$(without_url_lines)"
 
 # --- one prefix, and what the prefixes may not be: refused before the nodes are touched.
-BENCH_UNLINK_PREFIXES="only:" run_script sh "$script" unlink
+run_script BENCH_UNLINK_PREFIXES="only:" sh "$script" unlink
 check "one prefix is unlinked alone" "$(printf '%s\n' "$secret_read" "ostrel-bench unlink --backend-url-env OSTREL_BENCH_ADMIN_URL --key-prefix only:")" "$(without_url_lines)"
 
 for bad in "" " " "*" "ostrel:*" "a?" "a[b]" 'a\b'; do
-    BENCH_UNLINK_PREFIXES="$bad" run_script sh "$script" reset
+    run_script "BENCH_UNLINK_PREFIXES=$bad" sh "$script" reset
     check "reset refuses the prefix list '$bad'" "1" "$status"
     check "reset touches nothing before refusing '$bad'" "" "$(log_of)"
 done
-BENCH_UNLINK_PREFIXES="ostrel: *" run_script sh "$script" reset
+run_script "BENCH_UNLINK_PREFIXES=ostrel: *" sh "$script" reset
 check "reset refuses a list with one glob" "1" "$status"
 check "reset touches nothing before refusing a list with one glob" "" "$(log_of)"
 
 # --- every step that fails ends the script there, non-zero, and no later step runs.
 fail_at() { # name, substring of the failing command, the steps that ran up to and including it
-    FAKE_FAIL=$2 run_script sh "$script" reset
+    run_script "FAKE_FAIL=$2" sh "$script" reset
     check "reset fails when $1 fails" "1" "$status"
     check "reset stops at the failure of $1" "$3" "$(without_url_lines)"
     check "reset says what failed when $1 fails" "yes" "$(says '')"
@@ -144,19 +145,19 @@ fail_at "starting the migrate task" "run-task" "$(printf '%s\n' "$service_down" 
 fail_at "waiting for the migrate task" "tasks-stopped" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited")"
 fail_at "bringing the service back" "--desired-count 3" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up")"
 
-FAKE_TASKS="arn-of-a-task" run_script sh "$script" reset
+run_script FAKE_TASKS=arn-of-a-task sh "$script" reset
 check "reset fails when a task is left after the service went to zero" "1" "$status"
 check "reset unlinks nothing while a task is left" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed")" "$(without_url_lines)"
 
-FAKE_RUN_TASK="None" run_script sh "$script" reset
+run_script FAKE_RUN_TASK=None sh "$script" reset
 check "reset fails when the migrate task did not start" "1" "$status"
 check "reset leaves the service down when the migrate task did not start" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run")" "$(without_url_lines)"
 
-FAKE_EXIT_CODE="1" run_script sh "$script" reset
+run_script FAKE_EXIT_CODE=1 sh "$script" reset
 check "reset fails when the migrate task exits non-zero" "1" "$status"
 check "reset leaves the service down when the migrate task exits non-zero" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read")" "$(without_url_lines)"
 
-FAKE_EXIT_CODE="None" run_script sh "$script" migrate
+run_script FAKE_EXIT_CODE=None sh "$script" migrate
 check "migrate fails when the container reports no exit code" "1" "$status"
 
 # --- an input that is missing is named, and nothing runs.

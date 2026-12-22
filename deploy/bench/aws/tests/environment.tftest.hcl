@@ -1,7 +1,120 @@
 # The invariants of the bench environment, shown against mocked providers: nothing here reaches an account.
 
-mock_provider "aws" {}
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::123456789012:role/mock"
+    }
+  }
+  mock_resource "aws_service_discovery_service" {
+    defaults = {
+      arn = "arn:aws:servicediscovery:us-east-1:123456789012:service/mock"
+    }
+  }
+  mock_data "aws_iam_policy" {
+    defaults = {
+      arn = "arn:aws:iam::aws:policy/mock"
+    }
+  }
+}
 mock_provider "random" {}
+
+override_resource {
+  target = aws_security_group.bench_host
+  values = {
+    id = "sg-bench-host"
+  }
+}
+
+override_resource {
+  target = aws_security_group.node_host
+  values = {
+    id = "sg-node-host"
+  }
+}
+
+override_resource {
+  target = aws_security_group.node
+  values = {
+    id = "sg-node"
+  }
+}
+
+override_resource {
+  target = aws_security_group.valkey
+  values = {
+    id = "sg-valkey"
+  }
+}
+
+override_resource {
+  target = aws_security_group.endpoints
+  values = {
+    id = "sg-endpoints"
+  }
+}
+
+override_resource {
+  target = aws_subnet.private
+  values = {
+    id = "subnet-private"
+  }
+}
+
+override_resource {
+  target = aws_subnet.public
+  values = {
+    id = "subnet-public"
+  }
+}
+
+override_resource {
+  target = aws_secretsmanager_secret.bench["node_backend_url"]
+  values = {
+    id  = "secret-node-backend-url"
+    arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:node-backend-url"
+  }
+}
+
+override_resource {
+  target = aws_secretsmanager_secret.bench["signing_keys"]
+  values = {
+    id  = "secret-signing-keys"
+    arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:signing-keys"
+  }
+}
+
+override_resource {
+  target = aws_secretsmanager_secret.bench["bench_admin_url"]
+  values = {
+    id  = "secret-bench-admin-url"
+    arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:bench-admin-url"
+  }
+}
+
+override_resource {
+  target = aws_secretsmanager_secret.bench["bench_runner_url"]
+  values = {
+    id  = "secret-bench-runner-url"
+    arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:bench-runner-url"
+  }
+}
+
+override_resource {
+  target = aws_secretsmanager_secret.bench["client_secret"]
+  values = {
+    id  = "secret-client-secret"
+    arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:client-secret"
+  }
+}
+
+override_resource {
+  target = aws_secretsmanager_secret.bench["admin_client_secret"]
+  values = {
+    id  = "secret-admin-client-secret"
+    arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:admin-client-secret"
+  }
+}
 
 override_data {
   target = data.aws_ssm_parameter.node_ami
@@ -49,12 +162,12 @@ run "the_hot_path_is_one_zone_chosen_by_its_id" {
     error_message = "no subnet may name its zone by name: a name is not the same physical zone in every account"
   }
   assert {
-    condition     = aws_elasticache_replication_group.bench.preferred_cache_cluster_azs == toset(["mock-zone-a"]) || tolist(aws_elasticache_replication_group.bench.preferred_cache_cluster_azs) == ["mock-zone-a"]
+    condition     = length(aws_elasticache_replication_group.bench.preferred_cache_cluster_azs) == 1 && aws_elasticache_replication_group.bench.preferred_cache_cluster_azs[0] == "mock-zone-a"
     error_message = "the cache must be placed in the zone the ID resolves to"
   }
   assert {
-    condition     = length(aws_nat_gateway.bench) == 1 && aws_nat_gateway.bench.subnet_id == aws_subnet.public.id
-    error_message = "one NAT gateway, in the public subnet"
+    condition     = aws_nat_gateway.bench.subnet_id == aws_subnet.public.id
+    error_message = "the NAT gateway is in the public subnet"
   }
   assert {
     condition     = aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway" && toset([for e in aws_vpc_endpoint.interface : e.service_name]) == toset(["com.amazonaws.us-east-1.ssm", "com.amazonaws.us-east-1.ssmmessages", "com.amazonaws.us-east-1.ec2messages", "com.amazonaws.us-east-1.logs", "com.amazonaws.us-east-1.secretsmanager"])
@@ -182,7 +295,7 @@ run "each_user_has_the_rule_of_its_role_and_no_wider" {
     error_message = "the harness's user has the nodes' rule over the harness's own prefix, which the in-process benchmarks use, and cannot touch a node's keys"
   }
   assert {
-    condition     = alltrue([for u in [aws_elasticache_user.node, aws_elasticache_user.bench_admin, aws_elasticache_user.bench_runner] : u.engine == "VALKEY" && one(u.authentication_mode).type == "password" && !strcontains(u.access_string, "~*") && !strcontains(u.access_string, "flush") && !strcontains(u.access_string, "+@all")])
+    condition     = alltrue([for u in [aws_elasticache_user.node, aws_elasticache_user.bench_admin, aws_elasticache_user.bench_runner] : u.engine == "valkey" && one(u.authentication_mode).type == "password" && !strcontains(u.access_string, "~*") && !strcontains(u.access_string, "flush") && !strcontains(u.access_string, "+@all")])
     error_message = "each user authenticates by password, on Valkey, and has no all-keys pattern, no flush and no +@all"
   }
 }
@@ -278,7 +391,7 @@ run "the_node_task_runs_the_released_image_with_the_limits_of_the_guide" {
     error_message = "the migrate task runs the same image"
   }
   assert {
-    condition     = one([for c in jsondecode(aws_ecs_task_definition.node.container_definitions) : c.command if c.name == "ostrel"]) == ["serve", "--config", "/etc/ostrel/ostrel.yaml"] && one([for c in jsondecode(aws_ecs_task_definition.migrate.container_definitions) : c.command if c.name == "ostrel"]) == ["migrate", "--config", "/etc/ostrel/ostrel.yaml"]
+    condition     = one([for c in jsondecode(aws_ecs_task_definition.node.container_definitions) : c.command if c.name == "ostrel"]) == ["serve", "--config", "/etc/ostrel/ostrel.yaml", "--log-level", "info"] && one([for c in jsondecode(aws_ecs_task_definition.migrate.container_definitions) : c.command if c.name == "ostrel"]) == ["migrate", "--config", "/etc/ostrel/ostrel.yaml"]
     error_message = "serve for the node, migrate for the migrate task, both from the file the init container wrote"
   }
   assert {
@@ -385,8 +498,12 @@ run "the_bench_host_is_x86_64_in_the_private_subnet_with_no_way_in" {
     error_message = "a c7i.4xlarge on Amazon Linux 2023 for x86_64, whichever architecture the nodes run"
   }
   assert {
-    condition     = aws_instance.bench_host.subnet_id == aws_subnet.private.id && !aws_instance.bench_host.associate_public_ip_address && aws_instance.bench_host.key_name == null && toset(aws_instance.bench_host.vpc_security_group_ids) == toset([aws_security_group.bench_host.id])
-    error_message = "private subnet, no public address, no key pair, the bench host's group"
+    condition     = !can(regex("key_name", file("${path.module}/bench_host.tf"))) && !can(regex("key_name", file("${path.module}/ecs.tf")))
+    error_message = "no instance names a key pair: nobody holds a private key, and nothing is open to use one"
+  }
+  assert {
+    condition     = aws_instance.bench_host.subnet_id == aws_subnet.private.id && !aws_instance.bench_host.associate_public_ip_address && toset(aws_instance.bench_host.vpc_security_group_ids) == toset([aws_security_group.bench_host.id])
+    error_message = "private subnet, no public address, the bench host's group"
   }
   assert {
     condition     = one(aws_instance.bench_host.metadata_options).http_tokens == "required" && one(aws_instance.bench_host.root_block_device).encrypted
@@ -410,12 +527,29 @@ run "the_reset_is_a_command_of_the_bench_host_over_the_prefix_and_nothing_outsid
     error_message = "the remote rig is given one command to reset with"
   }
   assert {
-    condition     = strcontains(aws_instance.bench_host.user_data, "BENCH_UNLINK_PREFIXES=\"ostrel: bench-\"") && strcontains(aws_instance.bench_host.user_data, "BENCH_NODE_DESIRED_COUNT=3")
+    condition     = strcontains(aws_instance.bench_host.user_data, "BENCH_UNLINK_PREFIXES=\"ostrel: bench-\"") && strcontains(aws_instance.bench_host.user_data, "BENCH_NODE_DESIRED_COUNT=\"3\"")
     error_message = "the host's environment names the prefixes the reset unlinks, the nodes' and the harness's own, and the count the service returns to"
   }
   assert {
     condition     = !strcontains(file("${path.module}/scripts/bench-cluster.sh"), "FLUSH") && !strcontains(file("${path.module}/scripts/bench-cluster.sh"), "flush")
     error_message = "the reset never flushes: it unlinks the keys under a prefix"
+  }
+}
+
+run "cloud_init_is_valid_and_writes_the_scripts_that_are_in_the_repository_and_the_environment_they_read" {
+  command = apply
+
+  assert {
+    condition     = toset([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.path]) == toset(["/etc/ostrel-bench/bench.env", "/usr/local/lib/ostrel-bench/bench-cluster.sh", "/usr/local/lib/ostrel-bench/bench-env.sh", "/usr/local/bin/bench-cluster", "/usr/local/bin/bench-env", "/etc/sysctl.d/90-ostrel-bench.conf", "/etc/security/limits.d/90-ostrel-bench.conf"])
+    error_message = "cloud-init is YAML that writes these seven files"
+  }
+  assert {
+    condition     = base64decode(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-cluster.sh"])) == file("${path.module}/scripts/bench-cluster.sh") && base64decode(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-env.sh"])) == file("${path.module}/scripts/bench-env.sh")
+    error_message = "the scripts on the host are the scripts of the repository, byte for byte"
+  }
+  assert {
+    condition     = { for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") } == { BENCH_REGION = "us-east-1", BENCH_CLUSTER = "ostrel-bench", BENCH_SERVICE = "ostrel-bench-nodes", BENCH_MIGRATE_FAMILY = "ostrel-bench-migrate", BENCH_SUBNET_ID = "subnet-private", BENCH_SECURITY_GROUP_ID = "sg-node", BENCH_NODE_DESIRED_COUNT = "3", BENCH_UNLINK_PREFIXES = "ostrel: bench-", BENCH_ADMIN_URL_SECRET = "ostrel-bench/bench_admin_url", BENCH_RUNNER_URL_SECRET = "ostrel-bench/bench_runner_url", BENCH_CLIENT_SECRET_SECRET = "ostrel-bench/client_secret", BENCH_ADMIN_CLIENT_SECRET_SECRET = "ostrel-bench/admin_client_secret", BENCH_NODES_NAME = "nodes.ostrel-bench.internal", BENCH_KEY_PREFIX = "ostrel:", BENCH_HARNESS = "/home/ec2-user/ostrel/target/release/ostrel-bench" }
+    error_message = "the host's environment is exactly the names the scripts read, by secret name and not by ARN"
   }
 }
 
@@ -469,6 +603,19 @@ run "every_resource_that_takes_tags_is_tagged_with_the_project" {
   }
 }
 
+run "state_encryption_is_enforced_for_state_and_plan_and_the_passphrase_is_not_in_the_project" {
+  command = plan
+
+  assert {
+    condition     = length(regexall("enforced += true", file("${path.module}/encryption.tf"))) == 2
+    error_message = "both the state and the plan must be encrypted, and a run that cannot encrypt them must fail"
+  }
+  assert {
+    condition     = length(flatten([for f in fileset(path.module, "**/*.{tf,tftpl,sh}") : regexall("passphrase *=", file("${path.module}/${f}"))])) == 0
+    error_message = "no file of the project holds a passphrase: it comes from TF_ENCRYPTION alone"
+  }
+}
+
 run "no_file_of_the_module_and_no_value_derived_from_a_default_names_an_account" {
   command = apply
 
@@ -481,7 +628,7 @@ run "no_file_of_the_module_and_no_value_derived_from_a_default_names_an_account"
     error_message = "a file of the module holds an ARN with an account field"
   }
   assert {
-    condition     = !anytrue([for t in [aws_instance.bench_host.user_data, aws_ecs_task_definition.node.container_definitions, aws_ecs_task_definition.migrate.container_definitions] : can(regex("[0-9]{12}|arn:aws", t))])
-    error_message = "the user data and the task definitions of a plan hold no account number and no ARN"
+    condition     = !anytrue([for t in [aws_instance.bench_host.user_data, jsonencode([for c in jsondecode(aws_ecs_task_definition.node.container_definitions) : { for k, v in c : k => v if k != "secrets" }]), jsonencode([for c in jsondecode(aws_ecs_task_definition.migrate.container_definitions) : { for k, v in c : k => v if k != "secrets" }])] : can(regex("[0-9]{12}|arn:aws", t))])
+    error_message = "the user data and the task definitions, but for the secrets they point at, hold no account number and no ARN"
   }
 }

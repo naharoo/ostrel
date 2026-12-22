@@ -1,14 +1,23 @@
 # What a variable lets through and what it refuses, and what a variable changes, against mocked providers.
 
-mock_provider "aws" {}
-mock_provider "random" {}
-
-override_data {
-  target = data.aws_ssm_parameter.node_ami
-  values = {
-    value = "ami-node-x86"
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::123456789012:role/mock"
+    }
+  }
+  mock_resource "aws_service_discovery_service" {
+    defaults = {
+      arn = "arn:aws:servicediscovery:us-east-1:123456789012:service/mock"
+    }
+  }
+  mock_data "aws_iam_policy" {
+    defaults = {
+      arn = "arn:aws:iam::aws:policy/mock"
+    }
   }
 }
+mock_provider "random" {}
 
 override_data {
   target = data.aws_ssm_parameter.bench_host_ami

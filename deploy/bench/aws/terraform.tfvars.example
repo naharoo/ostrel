@@ -1,0 +1,21 @@
+# Copy to terraform.tfvars (gitignored) and fill in. Every value below is a placeholder.
+# secrets.auto.tfvars, which holds the signing keys and the client secrets and hashes, is written by `just bench-aws-secrets`.
+
+# The one role that may assume ostrel-bench-agent: your SSO permission-set role in the account the environment goes to.
+agent_trusted_role_arn = "<the ARN of your SSO permission-set role>"
+
+# The released image the nodes run: three numbers, never latest.
+# ostrel_image_tag = "0.1.0"
+
+# One architecture at a time: x86_64 (c7i.large) or arm64 (c7g.large).
+# node_arch = "x86_64"
+
+# The cache: cache.t4g.medium is the type the spec names, cache.m7g.large the comparison without bursting.
+# node_type     = "cache.t4g.medium"
+# replica_count = 0
+
+# The zone of the hot path, by its AZ ID. Read which zones of your account offer the instance and cache types first.
+# availability_zone_id = "use1-az1"
+
+# The nodes' log level.
+# log_level = "info"
