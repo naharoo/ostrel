@@ -11,6 +11,7 @@ use ostrel_bench::profile;
 use ostrel_bench::samples::{Aggregate, Row, aggregate, by_name};
 use ostrel_bench::selection::{runs_once, to_run};
 use ostrel_bench::table::{progress_line, render_runs, run_notes};
+use ostrel_bench::unlink_command;
 
 mod benches;
 mod cloud;
@@ -161,6 +162,12 @@ fn aggregates(backend: Backend, runs: &[Vec<Row>]) -> Result<Vec<Aggregate>, Ben
 }
 
 async fn run() -> Result<(), BenchError> {
+    let mut arguments = std::env::args().skip(1).peekable();
+    if arguments.next_if(|first| first == "unlink").is_some() {
+        let line = unlink_command::run(arguments, &|name| std::env::var(name).ok()).await?;
+        writeln!(std::io::stdout(), "{line}")?;
+        return Ok(());
+    }
     let binaries = std::env::current_exe()?
         .parent()
         .map(std::path::Path::to_path_buf)

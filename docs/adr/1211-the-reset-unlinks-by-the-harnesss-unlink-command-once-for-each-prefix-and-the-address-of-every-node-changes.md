@@ -1,6 +1,6 @@
 # 1211. The reset unlinks by the harness's `unlink` command, once for each prefix, and the address of every node changes
 
-- Status: Accepted
+- Status: Accepted. Amended by [1217](1217-the-unlink-accepts-a-prefix-that-ends-in-a-dash-because-the-harnesss-own-prefix-is-one.md)
 - Date: 2026-12-22
 
 ## Context

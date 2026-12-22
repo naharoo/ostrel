@@ -35,21 +35,32 @@ fn an_empty_prefix_is_a_value_and_is_left_to_the_unlink_to_refuse() {
 fn every_malformed_command_line_is_refused_by_name() {
     let cases: [(&[&str], &str); 6] = [
         (&[], "`--backend-url-env` is not given"),
-        (
-            &["--backend-url-env", "URL"],
-            "`--key-prefix` is not given",
-        ),
+        (&["--backend-url-env", "URL"], "`--key-prefix` is not given"),
         (&["--key-prefix", "p:"], "`--backend-url-env` is not given"),
         (
             &["--backend-url-env", "URL", "--key-prefix"],
             "`--key-prefix` needs a value",
         ),
         (
-            &["--backend-url-env", "A", "--backend-url-env", "B", "--key-prefix", "p:"],
+            &[
+                "--backend-url-env",
+                "A",
+                "--backend-url-env",
+                "B",
+                "--key-prefix",
+                "p:",
+            ],
             "`--backend-url-env` is given twice",
         ),
         (
-            &["--backend-url-env", "URL", "--key-prefix", "p:", "--force", "1"],
+            &[
+                "--backend-url-env",
+                "URL",
+                "--key-prefix",
+                "p:",
+                "--force",
+                "1",
+            ],
             "`--force` is not an argument of unlink",
         ),
     ];

@@ -59,7 +59,8 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn unlink_removes_the_keys_under_the_prefix_prints_how_many_and_leaves_every_other_key() -> Test {
+async fn unlink_removes_the_keys_under_the_prefix_prints_how_many_and_leaves_every_other_key()
+-> Test {
     let redis = seeded().await?;
 
     let nodes = unlink(
@@ -103,7 +104,8 @@ async fn unlink_removes_the_keys_under_the_prefix_prints_how_many_and_leaves_eve
 }
 
 #[tokio::test]
-async fn unlink_refuses_what_it_must_with_a_non_zero_status_the_exact_words_and_every_key_kept() -> Test {
+async fn unlink_refuses_what_it_must_with_a_non_zero_status_the_exact_words_and_every_key_kept()
+-> Test {
     let redis = seeded().await?;
     let everything = redis.keys("*").await?;
     let refusals: [(Option<&str>, [&str; 4], &str); 6] = [
