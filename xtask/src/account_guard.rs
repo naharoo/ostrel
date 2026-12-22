@@ -8,11 +8,16 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-/// Account numbers that name no account: the all-zero id the fake KMS uses and the id AWS's own documentation uses.
-const PLACEHOLDER_ACCOUNTS: [&str; 2] = ["000000000000", "123456789012"];
+/// Account numbers that name no account: the all-zero id the fake KMS uses and the ids AWS's own documentation uses.
+const PLACEHOLDER_ACCOUNTS: [&str; 4] = [
+    "000000000000",
+    "123456789012",
+    "111122223333",
+    "444455556666",
+];
 
 /// The suffix of the access key id AWS's own documentation uses.
 const PLACEHOLDER_KEY_SUFFIX: &[u8] = b"EXAMPLE";
@@ -25,8 +30,10 @@ const ARN_FIELDS_BEFORE_ACCOUNT: usize = 4;
 
 /// Text, lowercase, that marks a 12-digit number near it as an account number, besides [`ARN_PREFIX`]: the word, the
 /// hosts a console address carries, and the attributes and keys that take a bare account id.
-const ACCOUNT_MARKERS: [&str; 12] = [
+const ACCOUNT_MARKERS: [&str; 14] = [
     "account",
+    "owners",
+    "owner-id",
     "amazonaws.com",
     "aws.amazon.com",
     "expected_bucket_owner",
@@ -40,15 +47,27 @@ const ACCOUNT_MARKERS: [&str; 12] = [
     "\"aws\"",
 ];
 
+/// The markers that also mark a number on one of the lines after them: HCL, YAML and JSON put one attribute on a
+/// line, so the word and the id it takes are on two. A generic marker (`owner_id`, `identifiers`) is never read
+/// across lines, since it would reach what it does not mean.
+const BLOCK_MARKERS: [&str; 4] = ["account", "principal", "owners", "owner-id"];
+
+/// How many lines after a block marker a number written as a value is still its account: a condition, a principal or
+/// an AMI lookup opens and holds its id within that many.
+const BLOCK_REACH_LINES: usize = 4;
+
 /// How many bytes may lie between a marker and the number for the two to be beside each other.
 const MARKER_REACH: usize = 40;
 
 const ACCOUNT_NUMBER_DIGITS: usize = 12;
+
+/// The bytes before the last group of a UUID: the hyphen, the four digits of the group before it, and its hyphen.
+const UUID_PREVIOUS_GROUP_BYTES: usize = 6;
 const ACCESS_KEY_PREFIXES: [&[u8]; 2] = [b"AKIA", b"ASIA"];
 const ACCESS_KEY_LENGTH: usize = 20;
 
 /// What `.gitignore` must keep out of the repository, each as a whole line.
-const REQUIRED_IGNORES: [&str; 14] = [
+const REQUIRED_IGNORES: [&str; 15] = [
     "*.tfvars",
     "*.auto.tfvars",
     "backend.hcl",
@@ -63,33 +82,18 @@ const REQUIRED_IGNORES: [&str; 14] = [
     "*.tfvars.json",
     "*.tfplan",
     "tfplan",
+    "mutants.out/",
 ];
 const GITIGNORE: &str = ".gitignore";
 
-/// Directories the repository ignores at its root, then at any depth.
-const IGNORED_AT_ROOT: [&str; 6] = [
-    "target",
-    "dist",
-    "coverage",
-    "capture",
-    ".brief",
-    "bench-results",
-];
-const IGNORED_ANYWHERE: [&str; 7] = [
-    ".git",
-    "node_modules",
-    "build",
-    ".gradle",
-    ".venv",
-    "__pycache__",
-    ".terraform",
-];
+/// The most a file is read: a profile or a capture is not slurped whole, and what lies beyond is not scanned.
+const MAX_SCANNED_BYTES: usize = 4 * 1024 * 1024;
 
-/// Files the repository ignores at any depth, apart from the forbidden kinds, which it ignores too.
-const IGNORED_FILES: [&str; 4] = ["lcov.info", ".DS_Store", "crash.log", "backend.hcl"];
+/// How much of a file is looked at for a NUL byte, which makes it binary and leaves it unread, unless it is a zip.
+const BINARY_SNIFF_BYTES: usize = 8192;
 
-/// Files the repository ignores at one path from its root.
-const IGNORED_PATHS: [&str; 2] = ["deploy/bench/aws/ssh_config", "deploy/bench/aws/.envrc"];
+/// How many times an escaped line is decoded, so that `%253A` reads as `:`.
+const DECODE_ROUNDS: usize = 3;
 
 /// What a saved plan, a zip holding the whole state, begins with and always names.
 const ZIP_MAGIC: &str = "PK\u{3}\u{4}";
@@ -149,7 +153,11 @@ pub(crate) struct Violation {
 
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let file = self.file.display();
+        let file = if self.staged {
+            format!("{} (as staged)", self.file.display())
+        } else {
+            self.file.display().to_string()
+        };
         match &self.finding {
             Finding::AccountNumber { line } => write!(
                 f,
@@ -236,30 +244,38 @@ pub(crate) struct Scanned {
     pub(crate) source: Source,
 }
 
+fn forbidden_kind(path: &Path, text: &str) -> Option<ForbiddenFile> {
+    let name = path.file_name().map(|name| name.to_string_lossy());
+    name.as_deref()
+        .and_then(ForbiddenFile::of)
+        .or_else(|| ForbiddenFile::of_content(text))
+}
+
+/// What the files hold, and what the index holds of those whose working copy no longer says the same (`staged`):
+/// a commit takes the index, so both are read.
 pub(crate) fn check(
     files: &BTreeMap<PathBuf, String>,
-    _staged: &BTreeMap<PathBuf, String>,
+    staged: &BTreeMap<PathBuf, String>,
 ) -> Report {
     let mut violations = Vec::new();
-    for (path, text) in files {
-        let name = path.file_name().map(|name| name.to_string_lossy());
-        let kind = name
-            .as_deref()
-            .and_then(ForbiddenFile::of)
-            .or_else(|| ForbiddenFile::of_content(text));
-        if let Some(kind) = kind {
-            violations.push(Violation {
+    for (copies, is_staged) in [(files, false), (staged, true)] {
+        for (path, text) in copies {
+            if let Some(kind) = forbidden_kind(path, text) {
+                if !is_staged || !files.contains_key(path) {
+                    violations.push(Violation {
+                        file: path.clone(),
+                        finding: Finding::ForbiddenFile(kind),
+                        staged: is_staged,
+                    });
+                }
+                continue;
+            }
+            violations.extend(scan_text(text).into_iter().map(|finding| Violation {
                 file: path.clone(),
-                finding: Finding::ForbiddenFile(kind),
-                staged: false,
-            });
-            continue;
+                finding,
+                staged: is_staged,
+            }));
         }
-        violations.extend(scan_text(text).into_iter().map(|finding| Violation {
-            file: path.clone(),
-            finding,
-            staged: false,
-        }));
     }
     violations.extend(missing_ignores(files.get(Path::new(GITIGNORE))));
     violations.sort_by(|a, b| a.file.cmp(&b.file));
@@ -284,45 +300,87 @@ fn missing_ignores(gitignore: Option<&String>) -> impl Iterator<Item = Violation
 }
 
 fn scan_text(text: &str) -> Vec<Finding> {
+    let lines: Vec<Vec<u8>> = text
+        .lines()
+        .map(|line| url_decoded(line.as_bytes()))
+        .collect();
+    let lowered: Vec<Vec<u8>> = lines.iter().map(|line| line.to_ascii_lowercase()).collect();
+    let opens_a_block: Vec<bool> = lowered
+        .iter()
+        .map(|line| {
+            BLOCK_MARKERS
+                .iter()
+                .any(|marker| occurrences(line, marker.as_bytes()).next().is_some())
+        })
+        .collect();
     let mut found = Vec::new();
-    for (index, line) in text.lines().enumerate() {
+    for (index, (line, lowered)) in lines.iter().zip(&lowered).enumerate() {
         let line_number = index + 1;
-        let line = url_decoded(line.as_bytes());
-        let lowered = line.to_ascii_lowercase();
-        let arns = arn_account_fields(&lowered);
+        let arns = arn_account_fields(lowered);
         if !arns.is_empty() {
             found.push(Finding::Arn { line: line_number });
         }
-        if has_account_number_beside_marker(&line, &lowered, &arns) {
+        let in_a_block = opens_a_block
+            .get(index.saturating_sub(BLOCK_REACH_LINES)..index)
+            .is_some_and(|before| before.contains(&true));
+        if has_account_number_beside_marker(line, lowered, &arns, in_a_block) {
             found.push(Finding::AccountNumber { line: line_number });
         }
-        if has_access_key_id(&line) {
+        if has_access_key_id(line) {
             found.push(Finding::AccessKeyId { line: line_number });
         }
     }
     found
 }
 
-/// `line` with the colon and the slash that a URL writes as `%3A` and `%2F` put back, so that an ARN in a query string
-/// reads as one.
-fn url_decoded(line: &[u8]) -> Vec<u8> {
-    let mut decoded = Vec::with_capacity(line.len());
-    let mut rest = line;
-    while let Some((&byte, tail)) = rest.split_first() {
-        let escaped = match (byte, tail) {
-            (b'%', [b'3', low, ..]) if low.eq_ignore_ascii_case(&b'a') => Some(b':'),
-            (b'%', [b'2', low, ..]) if low.eq_ignore_ascii_case(&b'f') => Some(b'/'),
-            _ => None,
-        };
-        if let Some(plain) = escaped {
-            decoded.push(plain);
-            rest = tail.get(2..).unwrap_or_default();
-        } else {
-            decoded.push(byte);
-            rest = tail;
+fn hex_value(byte: u8) -> Option<u8> {
+    char::from(byte)
+        .to_digit(16)
+        .and_then(|digit| u8::try_from(digit).ok())
+}
+
+/// The byte an escape at the start of `rest` stands for, and how many bytes the escape takes.
+fn unescaped(rest: &[u8]) -> Option<(u8, usize)> {
+    match rest {
+        [b'%', high, low, ..] => Some((hex_value(*high)? * 16 + hex_value(*low)?, 3)),
+        [b'\\', b'u', digits @ ..] => {
+            let digits = digits.get(..4)?;
+            let value = digits.iter().try_fold(0_u32, |value, digit| {
+                Some(value * 16 + u32::from(hex_value(*digit)?))
+            })?;
+            Some((u8::try_from(value).ok().filter(u8::is_ascii)?, 6))
         }
+        [b'\\', b'n', ..] => Some((b'\n', 2)),
+        [b'\\', b'r', ..] => Some((b'\r', 2)),
+        [b'\\', b't', ..] => Some((b'\t', 2)),
+        _ => None,
+    }
+}
+
+/// `line` with one level of escapes undone: `%XX`, the ASCII `\uXXXX`, and `\n`, `\r` and `\t`.
+fn decoded_once(line: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(line.len());
+    let mut at = 0;
+    while let Some(&byte) = line.get(at) {
+        let (plain, used) = line.get(at..).and_then(unescaped).unwrap_or((byte, 1));
+        decoded.push(plain);
+        at += used;
     }
     decoded
+}
+
+/// `line` with its escapes undone, so that an ARN in a query string, a JSON string or a log reads as one, and a
+/// quote or a space that was escaped is a boundary again.
+fn url_decoded(line: &[u8]) -> Vec<u8> {
+    let mut current = line.to_vec();
+    for _ in 0..DECODE_ROUNDS {
+        let next = decoded_once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
 }
 
 fn is_placeholder_account(number: &[u8]) -> bool {
@@ -478,10 +536,34 @@ fn account_numbers(line: &[u8]) -> Vec<AccountNumber> {
     numbers
 }
 
+/// Whether the number at `start` is written as the value of something: after a quote, a bracket or a colon.
+fn is_written_as_a_value(line: &[u8], start: usize) -> bool {
+    line.get(..start)
+        .and_then(|before| {
+            before
+                .iter()
+                .rev()
+                .find(|byte| **byte != b' ' && **byte != b'\t')
+        })
+        .is_some_and(|byte| matches!(byte, b'"' | b'\'' | b'[' | b':'))
+}
+
+/// Whether `start` begins the last group of a hyphenated UUID, `xxxxxxxx-xxxx-xxxx-xxxx-` before it: the ids of this
+/// repository are such UUIDs, and a group of twelve digits is no account.
+fn is_a_uuid_group(line: &[u8], start: usize) -> bool {
+    start
+        .checked_sub(UUID_PREVIOUS_GROUP_BYTES)
+        .and_then(|from| line.get(from..start))
+        .is_some_and(|before| {
+            matches!(before, [b'-', group @ .., b'-'] if group.iter().all(u8::is_ascii_hexdigit))
+        })
+}
+
 fn has_account_number_beside_marker(
     line: &[u8],
     lowered: &[u8],
     claimed_by_an_arn: &[(usize, usize)],
+    in_a_block: bool,
 ) -> bool {
     let markers: Vec<(usize, usize)> = ACCOUNT_MARKERS
         .iter()
@@ -493,14 +575,15 @@ fn has_account_number_beside_marker(
     account_numbers(line).into_iter().any(|number| {
         !claimed_by_an_arn.contains(&(number.start, number.end))
             && !is_placeholder_account(&number.digits)
-            && markers.iter().any(|(marker_start, marker_end)| {
+            && !is_a_uuid_group(line, number.start)
+            && (markers.iter().any(|(marker_start, marker_end)| {
                 let gap = if number.end <= *marker_start {
                     marker_start - number.end
                 } else {
                     number.start.saturating_sub(*marker_end)
                 };
                 gap <= MARKER_REACH
-            })
+            }) || (in_a_block && is_written_as_a_value(line, number.start)))
     })
 }
 
@@ -522,20 +605,24 @@ fn has_access_key_id(line: &[u8]) -> bool {
 }
 
 /// The files to scan. Git is asked first, through `ls_files`, and what it lists is the repository: what is staged and
-/// what is not yet, never what is ignored. Where git cannot be asked (the dev container sees a worktree whose git
-/// directory is outside its mount) the tree is walked, leaving out every path the repository must ignore; with
-/// `require_git` that fallback is an error, so a CI run can never be quietly weaker than the listing it was meant to
-/// scan.
+/// what is not yet, never what is ignored. A commit takes the index and not the working copy, so `index_edits` gives
+/// the staged bytes of every path whose working copy no longer says the same, and both are read. Where git cannot be
+/// asked (the dev container sees a worktree whose git directory is outside its mount) the tree is walked, leaving out
+/// what the `.gitignore` files of the tree say they ignore; with `require_git` that fallback is an error, so a CI run
+/// can never be quietly weaker than the listing it was meant to scan.
 pub(crate) fn collect(
     root: &Path,
     ls_files: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
-    _index_edits: impl FnOnce(&Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>>,
+    index_edits: impl FnOnce(&Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>>,
     require_git: bool,
 ) -> io::Result<Scanned> {
     match ls_files(root) {
         Ok(listing) => Ok(Scanned {
             files: read_listed(root, &listing)?,
-            staged: BTreeMap::new(),
+            staged: index_edits(root)?
+                .into_iter()
+                .filter_map(|(path, bytes)| Some((path, text_of(bytes)?)))
+                .collect(),
             source: Source::Git,
         }),
         Err(error) if require_git => Err(io::Error::other(format!(
@@ -543,7 +630,7 @@ pub(crate) fn collect(
         ))),
         Err(error) => {
             let mut files = BTreeMap::new();
-            walk(root, Path::new(""), &mut files)?;
+            walk(root, Path::new(""), &mut Vec::new(), &mut files)?;
             Ok(Scanned {
                 files,
                 staged: BTreeMap::new(),
@@ -555,11 +642,24 @@ pub(crate) fn collect(
     }
 }
 
-/// The text of `path` when it is a regular file; a link, a directory or a file that is gone has none.
+/// The text of what a file holds: at most [`MAX_SCANNED_BYTES`] of it, non-UTF-8 bytes replaced; none for a binary
+/// file, which has a NUL byte at its start, unless it is a zip, whose saved plan is told by what it names.
+fn text_of(mut bytes: Vec<u8>) -> Option<String> {
+    bytes.truncate(MAX_SCANNED_BYTES);
+    let is_binary = bytes.iter().take(BINARY_SNIFF_BYTES).any(|byte| *byte == 0);
+    (!is_binary || bytes.starts_with(ZIP_MAGIC.as_bytes()))
+        .then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The text of `path` when it is a regular file; a link, a directory, a binary or a file that is gone has none.
 fn read_regular(path: &Path) -> io::Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {
-            Ok(Some(String::from_utf8_lossy(&fs::read(path)?).into_owned()))
+            let mut bytes = Vec::new();
+            fs::File::open(path)?
+                .take(MAX_SCANNED_BYTES as u64)
+                .read_to_end(&mut bytes)?;
+            Ok(text_of(bytes))
         }
         Ok(_) => Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -581,29 +681,105 @@ fn read_listed(root: &Path, listing: &[u8]) -> io::Result<BTreeMap<PathBuf, Stri
     Ok(files)
 }
 
-fn walk(root: &Path, relative: &Path, files: &mut BTreeMap<PathBuf, String>) -> io::Result<()> {
+/// What a line of a `.gitignore` names.
+#[derive(Debug, PartialEq, Eq)]
+enum Pattern {
+    /// A name at any depth below the `.gitignore`.
+    Name(String),
+    /// A name that ends so, at any depth below the `.gitignore`: `*.swp`.
+    Suffix(String),
+    /// One path, from the repository root.
+    Path(PathBuf),
+}
+
+/// One line of a `.gitignore` that the walk can read.
+#[derive(Debug, PartialEq, Eq)]
+struct IgnoreRule {
+    pattern: Pattern,
+    only_directories: bool,
+}
+
+impl IgnoreRule {
+    fn ignores(&self, path: &Path, is_directory: bool) -> bool {
+        let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
+            return false;
+        };
+        (is_directory || !self.only_directories)
+            && match &self.pattern {
+                Pattern::Name(wanted) => *wanted == name,
+                Pattern::Suffix(suffix) => name.ends_with(suffix.as_str()),
+                Pattern::Path(wanted) => wanted == path,
+            }
+    }
+
+    /// The rules of the `.gitignore` in `dir` that the walk can read: plain names, rooted or nested paths and a
+    /// leading star (`*.swp`). A line it cannot read (a star elsewhere, `?`, `[`, `\`) leaves out nothing, and a
+    /// file with a negation is not read at all, so that the walk reads more than git lists and never less.
+    fn parse(dir: &Path, text: &str) -> Vec<Self> {
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        if lines.iter().any(|line| line.starts_with('!')) {
+            return Vec::new();
+        }
+        lines
+            .into_iter()
+            .filter_map(|line| {
+                let only_directories = line.ends_with('/');
+                let line = line.trim_end_matches('/');
+                let (rooted, line) = line
+                    .strip_prefix('/')
+                    .map_or((false, line), |line| (true, line));
+                let pattern = if let Some(suffix) = line.strip_prefix('*') {
+                    let reads = !rooted && !suffix.contains(['*', '?', '[', '\\', '/']);
+                    reads.then(|| Pattern::Suffix(suffix.to_owned()))?
+                } else if line.contains(['*', '?', '[', '\\']) {
+                    return None;
+                } else if rooted || line.contains('/') {
+                    Pattern::Path(dir.join(line))
+                } else {
+                    Pattern::Name(line.to_owned())
+                };
+                Some(Self {
+                    pattern,
+                    only_directories,
+                })
+            })
+            .collect()
+    }
+}
+
+fn walk(
+    root: &Path,
+    relative: &Path,
+    rules: &mut Vec<IgnoreRule>,
+    files: &mut BTreeMap<PathBuf, String>,
+) -> io::Result<()> {
+    let inherited = rules.len();
+    if let Some(gitignore) = read_regular(&root.join(relative).join(GITIGNORE))? {
+        rules.extend(IgnoreRule::parse(relative, &gitignore));
+    }
     for entry in fs::read_dir(root.join(relative))? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = relative.join(&name);
         let kind = entry.file_type()?;
+        let ignored = |is_directory| rules.iter().any(|rule| rule.ignores(&path, is_directory));
         if kind.is_dir() {
-            let ignored = IGNORED_ANYWHERE.contains(&name.as_str())
-                || (relative.as_os_str().is_empty() && IGNORED_AT_ROOT.contains(&name.as_str()));
-            if !ignored {
-                walk(root, &path, files)?;
+            if name != ".git" && !ignored(true) {
+                walk(root, &path, rules, files)?;
             }
         } else if kind.is_file()
-            && !IGNORED_FILES.contains(&name.as_str())
-            && !IGNORED_PATHS
-                .iter()
-                .any(|ignored| path == Path::new(ignored))
+            && !ignored(false)
             && ForbiddenFile::of(&name).is_none()
             && let Some(text) = read_regular(&root.join(&path))?
         {
             files.insert(path, text);
         }
     }
+    rules.truncate(inherited);
     Ok(())
 }
 

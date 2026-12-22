@@ -452,8 +452,8 @@ fn git_lists(listing: &'static [u8]) -> impl FnOnce(&Path) -> io::Result<Vec<u8>
     move |_| Ok(listing.to_vec())
 }
 
-fn no_index(_: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
-    Ok(BTreeMap::new())
+fn no_index() -> impl FnOnce(&Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+    |_| Ok(BTreeMap::new())
 }
 
 fn git_fails(_: &Path) -> io::Result<Vec<u8>> {
@@ -467,7 +467,7 @@ fn account_guard_task_reports_what_git_lists_as_clean_and_says_so() {
     let report = account_guard_task(
         &root,
         git_lists(b".gitignore\0README.md\0"),
-        no_index,
+        no_index(),
         false,
     )
     .unwrap();
@@ -487,7 +487,7 @@ fn account_guard_task_reports_a_violation_of_a_listed_file() {
     let report = account_guard_task(
         &root,
         git_lists(b".gitignore\0README.md\0"),
-        no_index,
+        no_index(),
         false,
     )
     .unwrap();
@@ -504,7 +504,7 @@ fn account_guard_task_reports_a_violation_of_a_listed_file() {
 fn account_guard_task_walks_the_tree_where_git_cannot_be_asked() {
     let root = Scratch(guarded_tree("walk", &[("README.md", "nothing")]));
 
-    let report = account_guard_task(&root, git_fails, no_index, false).unwrap();
+    let report = account_guard_task(&root, git_fails, no_index(), false).unwrap();
 
     assert!(report.is_ok(), "{report}");
     assert_eq!(
@@ -519,7 +519,7 @@ fn account_guard_task_walks_the_tree_where_git_cannot_be_asked() {
 fn account_guard_task_fails_in_ci_where_git_cannot_be_asked() {
     let root = Scratch(guarded_tree("ci", &[("README.md", "nothing")]));
 
-    let error = account_guard_task(&root, git_fails, no_index, true).unwrap_err();
+    let error = account_guard_task(&root, git_fails, no_index(), true).unwrap_err();
 
     assert_eq!(
         format!("{error:#}"),

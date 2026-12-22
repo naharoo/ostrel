@@ -451,7 +451,8 @@ mod account_numbers {
     #[test]
     fn a_twelve_digit_run_after_a_hyphen_that_is_not_a_uuid_group_still_trips() {
         let id = twelve('4');
-        let text = format!("account x-{id}\naccount 7000-{id}\naccount 8000_{id}\n");
+        let text =
+            format!("account x-{id}\naccount 7000-{id}\naccount 8000_{id}\naccount x-zzzz-{id}\n");
 
         assert_eq!(
             found(&[("a.md", &text)]),
@@ -459,6 +460,7 @@ mod account_numbers {
                 ("a.md".to_owned(), account_number(1)),
                 ("a.md".to_owned(), account_number(2)),
                 ("a.md".to_owned(), account_number(3)),
+                ("a.md".to_owned(), account_number(4)),
             ]
         );
     }
@@ -471,6 +473,7 @@ mod account_numbers {
             format!("Principal = {{\n  AWS = \"{id}\"\n}}"),
             format!("principal:\n  AWS: {id}"),
             format!("data \"aws_ami\" \"x\" {{\n  owners = [\"{id}\"]\n}}"),
+            format!("data \"aws_ami\" \"x\" {{\n  owners = [\n    \"{id}\",\n  ]\n}}"),
             format!("filter {{\n  name   = \"owner-id\"\n  values = [\"{id}\"]\n}}"),
             format!(
                 "policy = jsonencode({{\n  Principal = {{\n    AWS = [\n      \"{id}\",\n    ]\n  }}\n}})"
@@ -587,6 +590,7 @@ mod account_numbers {
             format!("%22warn%3A {id}"),
             format!("100%25 {id} %zz %3 %"),
             format!("\\u00zz \\u12 \\n{id}"),
+            format!("\\u00e9arn:aws:iam::{id}:root"),
             "%41%42 and \\u0041".to_owned(),
         ]
         .join("\n");
@@ -1199,8 +1203,8 @@ mod collecting {
         Err(io::Error::other("git ls-files failed: not a repository"))
     }
 
-    fn no_index(_: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
-        Ok(BTreeMap::new())
+    fn no_index() -> impl FnOnce(&Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+        |_| Ok(BTreeMap::new())
     }
 
     /// A directory that is removed when the test ends, however it ends.
@@ -1265,7 +1269,7 @@ mod collecting {
                 assert_eq!(given, &*root);
                 Ok(b"a/one.md\0two.txt\0".to_vec())
             },
-            no_index,
+            no_index(),
             false,
         )
         .unwrap();
@@ -1284,7 +1288,7 @@ mod collecting {
         let scanned = collect(
             &root,
             |_| Ok(b"kept.txt\0gone.txt\0dir\0link\0alias.txt\0".to_vec()),
-            no_index,
+            no_index(),
             true,
         )
         .unwrap();
@@ -1299,7 +1303,7 @@ mod collecting {
         bytes.extend_from_slice(b"account 4");
         fs::write(root.join("blob.bin"), bytes).unwrap();
 
-        let scanned = collect(&root, |_| Ok(b"blob.bin\0".to_vec()), no_index, true).unwrap();
+        let scanned = collect(&root, |_| Ok(b"blob.bin\0".to_vec()), no_index(), true).unwrap();
 
         assert!(scanned.files[Path::new("blob.bin")].ends_with("account 4"));
     }
@@ -1308,7 +1312,7 @@ mod collecting {
     fn where_git_cannot_be_asked_the_tree_is_walked_and_the_reason_is_kept() {
         let root = root_with("walked", &[("a/one.md", "one"), ("two.txt", "two")]);
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
         assert_eq!(
             scanned.source,
@@ -1430,7 +1434,7 @@ mod collecting {
             .collect();
         let root = root_with_real_gitignores("pruned", &files);
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
         let mut expected: Vec<String> = kept.iter().map(|path| (*path).to_owned()).collect();
         expected.sort();
@@ -1444,7 +1448,7 @@ mod collecting {
             &[("docs/dist/a.txt", "a"), ("docs/bench-results/b.txt", "b")],
         );
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
         assert_eq!(
             paths(&scanned),
@@ -1484,7 +1488,7 @@ mod collecting {
                 ("sub/rooted", "r"),
                 ("anywhere/x", "a"),
                 ("deep/anywhere/x", "a"),
-                ("deep/anywhere", "a file of that name"),
+                ("shallow/anywhere", "a file of that name"),
                 ("a.out", "o"),
                 ("deep/b.out", "o"),
                 ("only-dirs", "a file"),
@@ -1493,18 +1497,30 @@ mod collecting {
                 ("sub/here", "h"),
                 ("sub/inner/here", "h"),
                 ("other/local.txt", "l"),
+                ("sub3/.gitignore", "x.txt\n"),
+                ("sub3/x.txt", "x"),
+                ("other/x.txt", "x"),
+                ("sub2/.gitignore", "/here\n"),
+                ("sub2/here", "h"),
+                ("sub2/inner/here", "h"),
+                ("here", "h"),
             ],
         );
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
         assert_eq!(
             without_gitignores(&scanned),
             [
+                "here",
+                "only-dirs",
                 "other/local.txt",
+                "other/x.txt",
+                "sub/here",
                 "sub/inner/here",
                 "sub/local.txt",
                 "sub/rooted",
+                "sub2/inner/here",
             ]
         );
     }
@@ -1523,7 +1539,7 @@ mod collecting {
             ],
         );
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
         assert_eq!(
             without_gitignores(&scanned),
@@ -1539,7 +1555,7 @@ mod collecting {
         let big = format!("{}account {id}\n", "x".repeat(MAX_READ));
         let root = root_with("big", &[("big.log", &big)]);
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
         assert_eq!(scanned.files[Path::new("big.log")].len(), MAX_READ);
         assert_eq!(content_findings(&scanned.files), vec![]);
@@ -1550,7 +1566,7 @@ mod collecting {
         let text = "x".repeat(MAX_READ);
         let root = root_with("exact", &[("exact.log", &text)]);
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
         assert_eq!(scanned.files[Path::new("exact.log")].len(), MAX_READ);
     }
@@ -1565,7 +1581,7 @@ mod collecting {
         fs::write(root.join("plan.zip"), b"PK\x03\x04\0\0tfplan\0").unwrap();
         fs::write(root.join("text.txt"), "text").unwrap();
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
         assert_eq!(paths(&scanned), ["plan.zip", "text.txt"]);
         assert_eq!(
@@ -1610,11 +1626,9 @@ mod collecting {
                 .collect::<Vec<_>>(),
             [("a.tf".to_owned(), account_number(3), true)]
         );
-        assert!(
-            report.to_string().starts_with(
-                "a.tf (as staged):3: a 12-digit number beside an AWS account marker\n"
-            )
-        );
+        assert!(report.to_string().lines().any(
+            |line| line == "a.tf (as staged):3: a 12-digit number beside an AWS account marker"
+        ));
     }
 
     #[test]
@@ -1714,7 +1728,7 @@ mod collecting {
     fn where_git_is_required_and_cannot_be_asked_the_task_fails_with_the_reason() {
         let root = root_with("required", &[("a.txt", "a")]);
 
-        let error = collect(&root, unreachable_git, no_index, true).unwrap_err();
+        let error = collect(&root, unreachable_git, no_index(), true).unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -1728,7 +1742,7 @@ mod collecting {
             std::env::temp_dir().join(format!("xtask-account-guard-{}-absent", std::process::id()));
         drop(fs::remove_dir_all(&root));
 
-        let error = collect(&root, unreachable_git, no_index, false).unwrap_err();
+        let error = collect(&root, unreachable_git, no_index(), false).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
@@ -1744,7 +1758,7 @@ mod collecting {
             ],
         );
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
         let report = check_files(&scanned.files);
 
         assert_eq!(
@@ -1790,15 +1804,18 @@ mod collecting {
     fn the_walk_leaves_out_every_path_the_gitignore_must_keep_out_whatever_it_holds() {
         let held = format!("role_arn = \"arn:aws:iam::{}:role/x\"\n", twelve('4'));
         for (entry, path) in IGNORED_SAMPLES {
-            let root = root_with(
+            let root = root_with_real_gitignores(
                 &format!("ignored-{}", path.replace('/', "-")),
                 &[(path, &held)],
             );
 
-            let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+            let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
-            assert_eq!(paths(&scanned), Vec::<String>::new(), "{entry}: {path}");
-            drop(fs::remove_dir_all(&root));
+            assert_eq!(
+                without_gitignores(&scanned),
+                Vec::<String>::new(),
+                "{entry}: {path}"
+            );
         }
     }
 
@@ -1816,7 +1833,7 @@ mod collecting {
             ],
         );
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
 
         assert_eq!(
             paths(&scanned),
@@ -1848,7 +1865,7 @@ mod collecting {
             ],
         );
 
-        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index(), false).unwrap();
         let report = check_files(&scanned.files);
 
         assert_eq!(report.violations, vec![]);

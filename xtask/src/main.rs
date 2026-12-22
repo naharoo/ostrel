@@ -98,18 +98,53 @@ fn account_guard_task(
     Ok(report)
 }
 
+/// A `git` run in `root` that reads no configuration of the machine it runs on: not the user's, whose ignore file
+/// would hide a file from the listing, and not the system's. The repository is trusted explicitly, since without the
+/// user's configuration its owner is otherwise not.
+fn git_command(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(root)
+        .arg("-c")
+        .arg(format!("safe.directory={}", root.display()))
+        .args(["-c", "core.excludesFile=/dev/null"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+    command
+}
+
+fn git_output(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
+    let output = command.output()?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(io::Error::other(format!(
+            "{what} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+}
+
 /// The paths whose staged content differs from the file on disk, each with the staged bytes: what a commit would
 /// hold that the working copy no longer does.
 fn git_index_edits(root: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
-    let _ = git_command(root);
-    Err(io::Error::other("git diff failed: not implemented"))
-}
-
-/// A `git` run in `root` that reads no configuration of the machine it runs on.
-fn git_command(root: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root);
-    command
+    let mut differing = git_command(root);
+    differing.args(["diff", "--name-only", "-z", "--ignore-submodules=all"]);
+    let names = git_output(differing, "git diff")?;
+    names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let name = String::from_utf8_lossy(name).into_owned();
+            let mut show = git_command(root);
+            show.args(["show", &format!(":0:{name}")]);
+            Ok((
+                PathBuf::from(&name),
+                git_output(show, &format!("git show {name}"))?,
+            ))
+        })
+        .collect()
 }
 
 fn ls_files_command(root: &Path) -> Command {
@@ -125,15 +160,7 @@ fn ls_files_command(root: &Path) -> Command {
 }
 
 fn git_ls_files(root: &Path) -> io::Result<Vec<u8>> {
-    let output = ls_files_command(root).output()?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(io::Error::other(format!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )))
-    }
+    git_output(ls_files_command(root), "git ls-files")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

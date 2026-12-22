@@ -26,3 +26,4 @@ deploy/bench/aws/.envrc
 *.tfvars.json
 *.tfplan
 tfplan
+mutants.out/
