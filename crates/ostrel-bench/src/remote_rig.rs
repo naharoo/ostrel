@@ -26,6 +26,16 @@ use crate::rig::{BenchError, NodeProcess, Rig, contracts};
 const QUIET_POLLS: usize = 24;
 const QUIET_PACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// What every request of the rig to a node is given before it is abandoned.
+const REQUEST_BOUND: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// What connecting to the nodes came to.
+pub(crate) enum Established {
+    Rig(Box<RemoteRig>),
+    /// A node is outside the support window: not a state the next try can change.
+    Refused(String),
+}
+
 pub(crate) struct RemoteRig {
     nodes: Vec<NodeUrls>,
     clients: Vec<Client>,
@@ -37,6 +47,7 @@ pub(crate) struct RemoteRig {
     next_responder: AtomicUsize,
     next_caller: AtomicUsize,
     http: reqwest::Client,
+    data_listener: String,
 }
 
 /// Which of `count` nodes the `number`th thing goes to: the things go round the nodes in turn.
@@ -51,13 +62,19 @@ impl RemoteRig {
         input: &RemoteInput,
         nodes: Vec<NodeUrls>,
         responder_binary: PathBuf,
-    ) -> Result<Self, BenchError> {
-        let http = reqwest::Client::new();
+    ) -> Result<Established, BenchError> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(REQUEST_BOUND)
+            .timeout(REQUEST_BOUND)
+            .build()?;
         let mut announced = Vec::with_capacity(nodes.len());
         for node in &nodes {
             announced.push((node.ops.clone(), metrics_of(&http, &node.ops).await?));
         }
-        let statuses = support_window::check_nodes(&announced, env!("CARGO_PKG_VERSION"))?;
+        let statuses = match support_window::check_nodes(&announced, env!("CARGO_PKG_VERSION")) {
+            Ok(statuses) => statuses,
+            Err(refusal) => return Ok(Established::Refused(refusal.to_string())),
+        };
         for ((node, text), (_node, status)) in announced.iter().zip(statuses) {
             let version = support_window::announced_version(node, text)?;
             let text = match status {
@@ -86,6 +103,7 @@ impl RemoteRig {
             client_secret: input.client_secret.expose().to_owned(),
             control_token,
             backend_url: input.backend_url.expose().to_owned(),
+            data_listener: input.data_listener.clone(),
             responder_binary,
             next_responder: AtomicUsize::new(0),
             next_caller: AtomicUsize::new(0),
@@ -95,7 +113,7 @@ impl RemoteRig {
             let client = rig.connect_caller(index).await?;
             rig.clients.push(client);
         }
-        Ok(rig)
+        Ok(Established::Rig(Box::new(rig)))
     }
 
     async fn connect_caller(&self, node: usize) -> Result<Client, BenchError> {
@@ -115,6 +133,18 @@ impl RemoteRig {
             .get(node)
             .map(|urls| urls.data.as_str())
             .ok_or_else(|| "the remote rig has no such node".into())
+    }
+
+    /// Starts the placement of Responders and callers again from the first node, so that every run of a benchmark
+    /// lays them out the same way.
+    pub(crate) fn begin_run(&self) {
+        self.next_responder.store(0, Ordering::Relaxed);
+        self.next_caller.store(0, Ordering::Relaxed);
+    }
+
+    /// The name the data listener carries in `ostrel_connections`.
+    pub(crate) fn data_listener(&self) -> &str {
+        &self.data_listener
     }
 
     /// The ops url of every node, in node order: what the reset asks for readiness.
@@ -167,10 +197,11 @@ impl RemoteRig {
     /// Waits for the calls in flight of every node together to read zero.
     pub(crate) async fn until_quiet(&self) -> Result<(), BenchError> {
         quiet::until_quiet(QUIET_POLLS, QUIET_PACE, async || {
-            self.metrics_of_every_node()
+            let texts = self
+                .metrics_of_every_node()
                 .await
-                .map(|texts| quiet::in_flight_of(&texts))
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            quiet::in_flight_of(&texts).map_err(|error| error.to_string())
         })
         .await?;
         Ok(())
@@ -290,6 +321,10 @@ impl Rig for RemoteRig {
             callers.push(self.connect_caller(node).await?);
         }
         Ok(callers)
+    }
+
+    async fn backend_reading(&self) -> Result<Option<Reading>, BenchError> {
+        Ok(Some(self.reading().await?))
     }
 
     fn redis_limits(&self) -> impl Future<Output = Result<Option<String>, BenchError>> {

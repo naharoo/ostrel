@@ -14,19 +14,38 @@ use crate::held_connections::{HELD_GATE, Holder, Token, open_batch, results};
 use crate::remote_rig::RemoteRig;
 use crate::rig::{BenchError, Rig as _};
 
-/// The label the data listener of a node carries in `ostrel_connections`: the name the repository's own
-/// configuration examples give it.
-const DATA_LISTENER: &str = "internal";
-
 /// The connections the data listener of `node` counts now.
 async fn counted_on(rig: &RemoteRig, node: usize) -> Result<u64, BenchError> {
     let text = rig.metrics_of_node(node).await?;
-    open_connections(&text, DATA_LISTENER).ok_or_else(|| {
+    let listener = rig.data_listener();
+    open_connections(&text, listener).ok_or_else(|| {
         format!(
-            "the /metrics of node {node} has no ostrel_connections for the listener `{DATA_LISTENER}`: its connections cannot be cross-checked"
+            "the /metrics of node {node} has no ostrel_connections for the listener `{listener}`: name it with `--data-listener`"
         )
         .into()
     })
+}
+
+/// How often a node's gauge is read while it has not yet reached what the harness opened, and how far apart.
+const SETTLE_READS: usize = 30;
+const SETTLE_PACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The connections `node` counts once its gauge has reached `expected`, or the last it read after
+/// [`SETTLE_READS`] reads: a node that never reaches it is reported as disagreeing, not waited for.
+async fn counted_when_settled(
+    rig: &RemoteRig,
+    node: usize,
+    expected: u64,
+) -> Result<u64, BenchError> {
+    let mut counted = counted_on(rig, node).await?;
+    for _read in 1..SETTLE_READS {
+        if counted == expected {
+            break;
+        }
+        tokio::time::sleep(SETTLE_PACE).await;
+        counted = counted_on(rig, node).await?;
+    }
+    Ok(counted)
 }
 
 /// `per_node` connections on each node of `rig`, one held call on each, and the lines that tell what was held and
@@ -82,7 +101,9 @@ pub(crate) async fn connections(
     }
     let mut after = Vec::with_capacity(nodes);
     for node in 0..nodes {
-        after.push(counted_on(rig, node).await?);
+        let expected =
+            before.get(node).copied().unwrap_or(0) + held_on.get(node).copied().unwrap_or(0);
+        after.push(counted_when_settled(rig, node, expected).await?);
     }
     let names = rig.ops_urls();
     let report = cross_check(&tallies_of(&names, &held_on, &before, &after));
@@ -94,7 +115,7 @@ pub(crate) async fn connections(
     }
     let told = tally(&results(holders).await?);
     let mut lines = vec![format!(
-        "connections over {nodes} nodes, {per_node} asked of each: opened {opened}, held {}, lost {}, unconfirmed {}",
+        "connections over {nodes} nodes, {per_node} asked of each: opened {opened} (the number the nodes are cross-checked on), then held to the end {}, lost {}, unconfirmed {}",
         told.held,
         told.lost.iter().map(|lost| lost.count).sum::<usize>(),
         told.unconfirmed

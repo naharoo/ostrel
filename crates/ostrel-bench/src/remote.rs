@@ -152,7 +152,9 @@ pub enum RemoteRefusal {
         "`--key-prefix` is `{0}`, which does not end in `:`: the reset would also unlink the keys of every prefix that begins with it"
     )]
     KeyPrefixNotDelimited(String),
-    #[error("`--data-listener` is empty: give the name the data listener carries in `ostrel_connections`")]
+    #[error(
+        "`--data-listener` is empty: give the name the data listener carries in `ostrel_connections`"
+    )]
     NoDataListener,
     #[error(
         "`stream-window` is not run remotely: it reads the entries of a call's stream in the Backend and the memory of a node, and the remote rig reads neither, so its row would hold no figure"

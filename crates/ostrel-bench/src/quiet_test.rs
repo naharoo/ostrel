@@ -31,7 +31,10 @@ fn an_absent_gauge_beside_another_sampled_gauge_is_zero() {
 
 #[test]
 fn no_sampled_gauge_on_any_node_is_unknown_and_not_zero() {
-    assert_eq!(in_flight_of(&[text(&["ostrel_up 1"]), String::new()]), Ok(None));
+    assert_eq!(
+        in_flight_of(&[text(&["ostrel_up 1"]), String::new()]),
+        Ok(None)
+    );
     assert_eq!(in_flight_of(&[]), Ok(None));
 }
 

@@ -661,7 +661,24 @@ fn stream_window_is_refused_with_its_reason_and_not_reported_as_an_empty_row() {
 
 #[test]
 fn a_key_prefix_that_does_not_end_in_a_colon_is_refused() {
-    let args: Vec<&str> = [&NODES[..], &["--client-id", "bench", "--client-secret-env", "BENCH_SECRET", "--control-token-env", "CONTROL_TOKEN", "--backend-url-env", "BACKEND_URL", "--key-prefix", "bench", "--reset-command", "./reset.sh"][..]].concat();
+    let args: Vec<&str> = [
+        &NODES[..],
+        &[
+            "--client-id",
+            "bench",
+            "--client-secret-env",
+            "BENCH_SECRET",
+            "--control-token-env",
+            "CONTROL_TOKEN",
+            "--backend-url-env",
+            "BACKEND_URL",
+            "--key-prefix",
+            "bench",
+            "--reset-command",
+            "./reset.sh",
+        ][..],
+    ]
+    .concat();
     let refused = refusal(only(&[&args]));
     assert_eq!(
         refused,

@@ -7,6 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ThreadStat;
+use ostrel_bench::valkey_reading::Reading;
 use ostrel_contract_fixtures::{billing_contract, example_contract};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
@@ -111,6 +112,12 @@ pub(crate) trait Rig {
 
     /// `count` callers of the node, each on a connection of its own.
     async fn callers(&self, count: usize) -> Result<Vec<Client>, BenchError>;
+
+    /// What the Backend has used and run so far, for a rig that reads its `INFO`: a row's window is the difference of
+    /// two of these. A Backend that cannot be read fails, and never reads as a zero.
+    async fn backend_reading(&self) -> Result<Option<Reading>, BenchError> {
+        Ok(None)
+    }
 
     /// What the Backend may use by its cgroup, for a rig that can read it.
     async fn redis_limits(&self) -> Result<Option<String>, BenchError>;

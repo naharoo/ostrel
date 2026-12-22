@@ -18,6 +18,7 @@ use std::time::Duration;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
+use ostrel_e2e::wait::{GRACE, until};
 use ostrel_gateway_proto::ostrel::Jitter;
 use tokio::process::Command;
 
@@ -46,11 +47,42 @@ struct Ran {
     ops_urls: Vec<String>,
 }
 
-/// The `ostrel-bench` binary, built beside the nodes' binary with the cargo that runs this test.
+/// The process group of the harness, which holds the harness and every Responder and shell it started. Dropping it
+/// ends whatever of the group is left, also when the test failed or its future was dropped at the bound: a harness
+/// killed alone would leave its children running.
+struct Group(u32);
+
+impl Group {
+    fn is_gone(&self) -> bool {
+        !std::process::Command::new("sh")
+            .args(["-c", &format!("kill -0 -- -{}", self.0)])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        drop(
+            std::process::Command::new("sh")
+                .args(["-c", &format!("kill -KILL -- -{}", self.0)])
+                .stderr(Stdio::null())
+                .status(),
+        );
+    }
+}
+
+/// The `ostrel-bench` binary, built with the cargo that runs this test in the profile of the node binary, and the
+/// path cargo itself reports for it: a binary left in some directory by an earlier build is never taken.
 async fn harness_binary() -> Result<PathBuf, Box<dyn Error>> {
     let profile_dir = Path::new(NODE_BINARY)
         .parent()
         .ok_or("the node binary has no directory")?;
+    let profile = profile_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("the profile directory of the node binary has no name")?;
     let target_dir = profile_dir
         .parent()
         .ok_or("the profile directory of the node binary has no parent")?;
@@ -65,15 +97,20 @@ async fn harness_binary() -> Result<PathBuf, Box<dyn Error>> {
             "ostrel-bench",
             "--bin",
             "ostrel-bench",
+            "--message-format",
+            "json-render-diagnostics",
             "--target-dir",
         ])
         .arg(target_dir)
         .kill_on_drop(true);
-    if profile_dir
-        .file_name()
-        .is_some_and(|name| name == "release")
-    {
-        build.arg("--release");
+    match profile {
+        "debug" => {}
+        "release" => {
+            build.arg("--release");
+        }
+        custom => {
+            build.args(["--profile", custom]);
+        }
     }
     let compiled = tokio::time::timeout(BUILD_BOUND, build.output())
         .await
@@ -86,11 +123,13 @@ async fn harness_binary() -> Result<PathBuf, Box<dyn Error>> {
         )
         .into());
     }
-    let binary = profile_dir.join("ostrel-bench");
-    if !binary.is_file() {
-        return Err(format!("the build left no {}", binary.display()).into());
-    }
-    Ok(binary)
+    String::from_utf8_lossy(&compiled.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .filter(|message| message.pointer("/target/name") == Some(&"ostrel-bench".into()))
+        .find_map(|message| message.get("executable")?.as_str().map(PathBuf::from))
+        .ok_or_else(|| "cargo reported no executable for ostrel-bench".into())
 }
 
 async fn cluster_as_the_bench_environment_configures_it() -> Result<Cluster, Box<dyn Error>> {
@@ -116,7 +155,8 @@ async fn cluster_as_the_bench_environment_configures_it() -> Result<Cluster, Box
     Ok(Cluster::start(cluster_options).await?)
 }
 
-/// Runs the harness on a fresh cluster for `names`, `runs` times each, and answers what it printed.
+/// Runs the harness on a fresh cluster for `names`, `runs` times each, and answers what it printed. Nothing of the
+/// harness's process group is left when it returns.
 async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>> {
     let cluster = cluster_as_the_bench_environment_configures_it().await?;
     let harness = harness_binary().await?;
@@ -154,18 +194,24 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
         .args(["--responder-binary", RESPONDER_BINARY])
         .args(["--runs", &runs.to_string()])
         .args(["--calls", "100"])
+        .args(["--responders", &NODES.to_string()])
         .args(["--watch-connections", "4"])
         .args(["--connections", "30"])
         .env("BENCH_CLIENT_SECRET", CLIENT_SECRET)
         .env("BENCH_CONTROL_TOKEN", cluster.admin_token()?)
         .env("BENCH_BACKEND_URL", cluster.redis.url())
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true);
     for name in names {
         command.args(["--only", name]);
     }
 
-    let ran = tokio::time::timeout(RUN_BOUND, command.output())
+    let child = command.spawn()?;
+    let group = Group(child.id().ok_or("the harness has no process id")?);
+    let ran = tokio::time::timeout(RUN_BOUND, child.wait_with_output())
         .await
         .map_err(|_elapsed| format!("the remote rig took longer than {RUN_BOUND:?}"))??;
     let stdout = String::from_utf8_lossy(&ran.stdout).into_owned();
@@ -175,6 +221,10 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
         "the harness ended with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         ran.status
     );
+    until("every process of the harness to be gone", GRACE, || {
+        std::future::ready(group.is_gone().then_some(()))
+    })
+    .await?;
     Ok(Ran {
         stdout,
         resets: std::fs::read_to_string(&resets)?,
@@ -186,35 +236,38 @@ fn lines_containing<'a>(text: &'a str, needle: &str) -> Vec<&'a str> {
     text.lines().filter(|line| line.contains(needle)).collect()
 }
 
-fn once(stdout: &str, needle: &str) {
-    assert_eq!(
-        lines_containing(stdout, needle).len(),
-        1,
-        "{needle}\n{stdout}"
-    );
-}
-
-/// The lines of the table that begin with `row`: the per-node lines beneath it name the same row.
+/// The lines of the table that begin with `row`: the lines beneath it name the same row.
 fn table_lines_of<'a>(text: &'a str, row: &str) -> Vec<&'a str> {
     text.lines().filter(|line| line.starts_with(row)).collect()
 }
 
-fn runs_of(name: &str, runs: usize) -> usize {
-    if matches!(name, "connections" | "stream-window") {
-        1
-    } else {
-        runs
+fn rows_once(ran: &Ran, rows: &[&str]) {
+    for row in rows {
+        assert_eq!(
+            table_lines_of(&ran.stdout, row).len(),
+            1,
+            "{row}\n{}",
+            ran.stdout
+        );
     }
 }
 
-/// What every run of the harness shows, whatever it measured: the version check of every node, every run of every
-/// benchmark asked for and none failed, one reset for each benchmark and none for each run, the Backend read around
-/// every run, and no reading of a node's process.
-fn assert_measured_everything(ran: &Ran, names: &[&str], runs: usize) {
+fn runs_of(name: &str, runs: usize) -> usize {
+    if name == "connections" { 1 } else { runs }
+}
+
+/// What every run of the harness shows, whatever it measured: the version check of every node at the start and
+/// after each reset, every run of every benchmark asked for and none failed, one reset for each benchmark and none
+/// for each run, and a Backend window beside each row's section.
+fn assert_measured_everything(ran: &Ran, names: &[&str], runs: usize, windows: &[(&str, usize)]) {
     let stdout = &ran.stdout;
     for ops in &ran.ops_urls {
         let announced = lines_containing(stdout, &format!("node {ops} announces version"));
-        assert_eq!(announced.len(), 1, "{ops}\n{stdout}");
+        assert_eq!(
+            announced.len(),
+            names.len() + 1,
+            "once at the start and once after each reset: {ops}\n{stdout}"
+        );
         assert!(
             announced.iter().all(|line| line.ends_with(": supported")),
             "{announced:?}"
@@ -223,17 +276,23 @@ fn assert_measured_everything(ran: &Ran, names: &[&str], runs: usize) {
     for name in names {
         let runs = runs_of(name, runs);
         for run in 1..=runs {
-            once(stdout, &format!("[redis] {name}, run {run} of {runs} ..."));
-            once(stdout, &format!("valkey over {name} run {run}:"));
+            assert_eq!(
+                lines_containing(stdout, &format!("[redis] {name}, run {run} of {runs} ...")).len(),
+                1,
+                "{name} run {run}\n{stdout}"
+            );
         }
+    }
+    for (label, count) in windows {
+        assert_eq!(
+            lines_containing(stdout, &format!("valkey over {label}: CPU")).len(),
+            *count,
+            "{label}\n{stdout}"
+        );
     }
     assert!(!stdout.contains("not measured"), "{stdout}");
     assert!(!stdout.contains("not in every run"), "{stdout}");
     assert_eq!(ran.resets.lines().count(), names.len(), "{}", ran.resets);
-    once(
-        stdout,
-        "node process: not read, the remote rig started no node",
-    );
     assert!(!stdout.contains("node CPU per call"), "{stdout}");
 }
 
@@ -248,43 +307,63 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
         "retry",
         "connections",
         "streams",
-        "stream-window",
     ];
     let ran = run_harness(&names, 2).await?;
-    assert_measured_everything(&ran, &names, 2);
-    for row in [
-        "[redis] unary call, 1 in flight",
-        "[redis] http call, 64 in flight",
-        "[redis] call watch open, 1 parties",
-        "[redis] plain call to the retried op",
-    ] {
-        assert_eq!(
-            table_lines_of(&ran.stdout, row).len(),
-            1,
-            "{row}\n{}",
-            ran.stdout
-        );
-    }
+    assert_measured_everything(
+        &ran,
+        &names,
+        2,
+        &[
+            ("unary call, 1 in flight", 2),
+            ("unary call, 64 in flight", 4),
+            ("http call, 64 in flight", 2),
+            ("watch", 2),
+            ("retry", 2),
+            ("connections", 1),
+            ("streams", 2),
+        ],
+    );
+    rows_once(
+        &ran,
+        &[
+            "[redis] unary call, 1 in flight",
+            "[redis] http call, 64 in flight",
+            "[redis] call watch open, 1 parties",
+            "[redis] call watch delivery, 1000 parties",
+            "[redis] plain call to the retried op",
+            "[redis] request-stream: time between two items read",
+            "[redis] stream-request: time of one send",
+            "[redis] channel: time between two items read, both ways at once",
+            "[redis] channel: one item sent and answered, 1 in flight",
+        ],
+    );
     assert_eq!(
         table_lines_of(&ran.stdout, "[redis] unary call, 64 in flight").len(),
         2,
         "the `unary` and the `storm` benchmarks each tell it\n{}",
         ran.stdout
     );
+    // Only the calls that go through every node are divided among them.
+    let per_node = lines_containing(&ran.stdout, "per node, over 3 nodes: [redis] ");
+    assert_eq!(per_node.len(), 2, "{per_node:?}");
+    assert!(
+        per_node
+            .iter()
+            .all(|line| line.contains("[redis] unary call, 64 in flight: ")),
+        "{per_node:?}"
+    );
+    let opened = 30 * NODES;
     assert_eq!(
         lines_containing(
             &ran.stdout,
-            &format!("per node, over {NODES} nodes: [redis] unary call, 1 in flight: ")
+            &format!(
+                "connections cross-check over {NODES} nodes: opened {opened}, /metrics {opened}: agree"
+            )
         )
         .len(),
         1,
         "{}",
         ran.stdout
-    );
-    let held = 30 * NODES;
-    once(
-        &ran.stdout,
-        &format!("connections cross-check over {NODES} nodes: held {held}, /metrics {held}: agree"),
     );
     Ok(())
 }
@@ -294,18 +373,24 @@ async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_w
 -> Test {
     let names = ["claim", "branches"];
     let ran = run_harness(&names, 1).await?;
-    assert_measured_everything(&ran, &names, 1);
-    for row in [
-        "[redis] claim under 0 skipped invocations",
-        "[redis] branch read, 2 branches, none ended",
-    ] {
-        assert_eq!(
-            table_lines_of(&ran.stdout, row).len(),
-            1,
-            "{row}\n{}",
-            ran.stdout
-        );
-    }
+    assert_measured_everything(
+        &ran,
+        &names,
+        1,
+        &[
+            ("claim (whole benchmark, seeding included)", 1),
+            ("branches (whole benchmark, seeding included)", 1),
+        ],
+    );
+    rows_once(
+        &ran,
+        &[
+            "[redis] claim under 0 skipped invocations",
+            "[redis] claim under 10000 skipped invocations",
+            "[redis] branch read, 2 branches, none ended",
+            "[redis] branch read, 32 branches, 31 ended and unknown",
+        ],
+    );
     Ok(())
 }
 
@@ -314,6 +399,23 @@ async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_w
 -> Test {
     let names = ["waiters", "herd"];
     let ran = run_harness(&names, 1).await?;
-    assert_measured_everything(&ran, &names, 1);
+    assert_measured_everything(
+        &ran,
+        &names,
+        1,
+        &[
+            ("waiters (whole benchmark, seeding included)", 1),
+            ("herd (whole benchmark, seeding included)", 1),
+        ],
+    );
+    rows_once(
+        &ran,
+        &[
+            "[redis] waiter pass over 100 waiting calls",
+            "[redis] waiter pass over 10000 waiting calls",
+            "[redis] queue wake, 10 registrations: enqueue until claimed",
+            "[redis] queue wake, 1000 registrations: the claim scripts of the wake, summed",
+        ],
+    );
     Ok(())
 }

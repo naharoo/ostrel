@@ -54,27 +54,61 @@ fn exit_text(code: Option<i32>) -> String {
 /// Runs the reset command, which a non-zero exit fails with its status, then establishes the rig on the nodes as
 /// they are: tried up to `attempts` times, `pace` apart, until one is ready; a refusal ends it at once.
 pub async fn reset<R: ResetRunner, F: Fleet>(
-    _runner: &R,
-    _fleet: &F,
-    _attempts: usize,
-    _pace: Duration,
+    runner: &R,
+    fleet: &F,
+    attempts: usize,
+    pace: Duration,
 ) -> Result<F::Rig, ResetError> {
-    Err(ResetError::Refused("not built".to_owned()))
+    match runner.run().await.map_err(ResetError::NotStarted)? {
+        Some(0) => {}
+        other => return Err(ResetError::Failed(other)),
+    }
+    establish(fleet, attempts, pace).await
+}
+
+/// Establishes the rig on the nodes as they are: tried up to `attempts` times, `pace` apart, until one is ready;
+/// a refusal ends it at once.
+pub async fn establish<F: Fleet>(
+    fleet: &F,
+    attempts: usize,
+    pace: Duration,
+) -> Result<F::Rig, ResetError> {
+    let mut last = String::new();
+    for attempt in 1..=attempts {
+        match fleet.establish().await {
+            Attempt::Ready(rig) => return Ok(rig),
+            Attempt::Refused(why) => return Err(ResetError::Refused(why)),
+            Attempt::NotYet(why) => last = why,
+        }
+        if attempt < attempts {
+            tokio::time::sleep(pace).await;
+        }
+    }
+    Err(ResetError::NotReady { attempts, last })
 }
 
 /// The runs of one benchmark, after one reset and not one before each run: they share the rig the reset
 /// established. A run that fails ends the benchmark, naming the run.
 pub async fn benchmark_runs<R: ResetRunner, F: Fleet, T, E>(
-    _runner: &R,
-    _fleet: &F,
-    _attempts: usize,
-    _pace: Duration,
-    _runs: usize,
-    _measure: impl AsyncFnMut(&F::Rig, usize) -> Result<T, E>,
+    runner: &R,
+    fleet: &F,
+    attempts: usize,
+    pace: Duration,
+    runs: usize,
+    mut measure: impl AsyncFnMut(&F::Rig, usize) -> Result<T, E>,
 ) -> Result<Vec<T>, CadenceError<E>> {
-    Err(CadenceError::Reset(ResetError::Refused(
-        "not built".to_owned(),
-    )))
+    let rig = reset(runner, fleet, attempts, pace)
+        .await
+        .map_err(CadenceError::Reset)?;
+    let mut measured = Vec::with_capacity(runs);
+    for run in 1..=runs {
+        measured.push(
+            measure(&rig, run)
+                .await
+                .map_err(|error| CadenceError::Run { run, error })?,
+        );
+    }
+    Ok(measured)
 }
 
 #[cfg(test)]

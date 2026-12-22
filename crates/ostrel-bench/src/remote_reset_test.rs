@@ -106,7 +106,9 @@ async fn a_node_that_is_never_ready_is_asked_exactly_the_polls_allowed_and_fails
 
 #[tokio::test]
 async fn a_node_that_accepts_and_never_answers_is_given_up_on_after_each_ask_times_out() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port binds");
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port binds");
     let url = format!("http://{}", listener.local_addr().expect("a bound address"));
     let accepted = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&accepted);

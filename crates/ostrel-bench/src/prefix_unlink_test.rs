@@ -125,7 +125,10 @@ async fn a_prefix_that_does_not_end_in_a_delimiter_is_refused_and_nothing_is_unl
         "the key prefix `bench` does not end in `:`: it would also unlink the keys of every prefix that begins with it"
     );
     let client = redis::Client::open(redis.url()).expect("a url");
-    let mut connection = client.get_multiplexed_async_connection().await.expect("connects");
+    let mut connection = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("connects");
     let left: u64 = redis::cmd("DBSIZE")
         .query_async(&mut connection)
         .await

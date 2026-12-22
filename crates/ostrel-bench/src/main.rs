@@ -37,7 +37,7 @@ enum Measured {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    match Box::pin(run()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             drop(writeln!(std::io::stderr(), "bench failed: {error}"));
@@ -165,7 +165,7 @@ async fn run() -> Result<(), BenchError> {
         std::env::var(name).ok()
     })?;
     if let Some(input) = &options.remote {
-        return remote_run::run(&options, input).await;
+        return Box::pin(remote_run::run(&options, input)).await;
     }
     if let Some(directory) = &options.profile {
         std::fs::create_dir_all(directory)?;

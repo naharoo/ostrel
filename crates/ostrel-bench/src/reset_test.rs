@@ -176,11 +176,15 @@ async fn nodes_that_show_themselves_late_are_tried_again_until_they_do() {
         *events.borrow(),
         ["reset", "establish", "establish", "establish"]
     );
-    assert_eq!(rig.endpoints.first().map(String::as_str), Some("generation1-a"));
+    assert_eq!(
+        rig.endpoints.first().map(String::as_str),
+        Some("generation1-a")
+    );
 }
 
 #[tokio::test]
-async fn nodes_that_never_become_ready_are_tried_exactly_the_attempts_allowed_and_the_last_reason_is_named() {
+async fn nodes_that_never_become_ready_are_tried_exactly_the_attempts_allowed_and_the_last_reason_is_named()
+ {
     let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
     let mut nodes = Nodes::new(&events, &generation);
     nodes.never_ready = true;
@@ -261,7 +265,8 @@ async fn the_reset_runs_once_before_the_runs_of_a_benchmark_and_not_before_each_
 }
 
 #[tokio::test]
-async fn after_each_reset_the_runs_are_made_on_the_nodes_the_reset_left_and_not_on_the_ones_before() {
+async fn after_each_reset_the_runs_are_made_on_the_nodes_the_reset_left_and_not_on_the_ones_before()
+{
     let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
     let (runner, mut nodes) = (
         runner(&events, &generation, Ok(Some(0))),

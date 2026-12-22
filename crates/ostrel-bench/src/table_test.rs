@@ -138,7 +138,10 @@ fn a_rig_of_no_node_has_no_per_node_figure() {
             max: 1.0,
         }),
     )];
-    assert_eq!(per_node_lines(&rows, 0, &|_name| true), Vec::<String>::new());
+    assert_eq!(
+        per_node_lines(&rows, 0, &|_name| true),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -155,6 +158,8 @@ fn only_a_row_whose_load_is_spread_over_the_nodes_is_divided_among_them() {
     ];
     assert_eq!(
         per_node_lines(&rows, 3, &|name| name.contains("unary")),
-        ["per node, over 3 nodes: [redis] unary call, 64 in flight: 600.0 /s in all [600.0-600.0], 200.0 /s for each [200.0-200.0]"]
+        [
+            "per node, over 3 nodes: [redis] unary call, 64 in flight: 600.0 /s in all [600.0-600.0], 200.0 /s for each [200.0-200.0]"
+        ]
     );
 }

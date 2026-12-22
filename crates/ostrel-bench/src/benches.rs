@@ -76,24 +76,44 @@ pub(crate) async fn timed(client: &Client, call: Call) -> Result<Duration, Bench
     }
 }
 
+/// What the Backend used and ran while `section` did, told beside the row it measured as `valkey over <row>`: a
+/// rig that does not read the Backend's `INFO` tells nothing, and one that cannot read it fails the section.
+pub(crate) async fn windowed<T>(
+    rig: &impl Rig,
+    row: &str,
+    section: impl Future<Output = Result<T, BenchError>>,
+) -> Result<T, BenchError> {
+    let before = rig.backend_reading().await?;
+    let measured = section.await?;
+    if let Some(before) = before
+        && let Some(after) = rig.backend_reading().await?
+    {
+        writeln!(std::io::stdout(), "{}", after.since(&before)?.line(row))?;
+    }
+    Ok(measured)
+}
+
 /// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, then with
 /// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains.
 pub(crate) async fn unary(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
     warm_up_every_node(rig).await?;
     let dispatches_before = dispatches_of(rig).await?;
-    let began = Instant::now();
-    let mut one_at_a_time = Vec::with_capacity(calls);
-    for call in 0..calls {
-        let order = Behaviour::Answer.order_id(&format!("serial-{call}"));
-        one_at_a_time.push(timed(rig.client_for(call), issue_call(&order)?).await?);
-    }
-    let serial_took = began.elapsed();
+    let (one_at_a_time, serial_took) = windowed(rig, "unary call, 1 in flight", async {
+        let began = Instant::now();
+        let mut one_at_a_time = Vec::with_capacity(calls);
+        for call in 0..calls {
+            let order = Behaviour::Answer.order_id(&format!("serial-{call}"));
+            one_at_a_time.push(timed(rig.client_for(call), issue_call(&order)?).await?);
+        }
+        Ok((one_at_a_time, began.elapsed()))
+    })
+    .await?;
     if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
         report_dispatches("1 in flight", before, after)?;
     }
     Ok(vec![
         summarize("unary call, 1 in flight", &one_at_a_time, Some(serial_took))?,
-        calls_in_flight(rig, calls).await?,
+        windowed(rig, "unary call, 64 in flight", calls_in_flight(rig, calls)).await?,
     ])
 }
 
@@ -101,7 +121,9 @@ pub(crate) async fn unary(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, Benc
 /// the node is a profile of that load.
 pub(crate) async fn storm(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
     warm_up_every_node(rig).await?;
-    Ok(vec![calls_in_flight(rig, calls).await?])
+    Ok(vec![
+        windowed(rig, "unary call, 64 in flight", calls_in_flight(rig, calls)).await?,
+    ])
 }
 
 /// The calls of `storm` over an HTTP Listener, with the CPU the node spent for each of them.
@@ -130,24 +152,27 @@ pub(crate) async fn http(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, Bench
     for warm in 0..WARM_UP_CALLS {
         call(Behaviour::Answer.order_id(&format!("http-warm-{warm}"))).await?;
     }
-    let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
-    let mut tasks = JoinSet::new();
     let process = rig.process()?;
     let cpu_before = process.map(NodeProcess::cpu_ticks).transpose()?;
-    let began = Instant::now();
-    for number in 0..calls {
-        let permit = Arc::clone(&in_flight).acquire_owned().await?;
-        let issuing = call(Behaviour::Answer.order_id(&format!("http-{number}")));
-        tasks.spawn(async move {
-            let _permit = permit;
-            issuing.await
-        });
-    }
-    let mut durations = Vec::with_capacity(calls);
-    while let Some(done) = tasks.join_next().await {
-        durations.push(done??);
-    }
-    let took = began.elapsed();
+    let (durations, took) = windowed(rig, "http call, 64 in flight", async {
+        let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
+        let mut tasks = JoinSet::new();
+        let began = Instant::now();
+        for number in 0..calls {
+            let permit = Arc::clone(&in_flight).acquire_owned().await?;
+            let issuing = call(Behaviour::Answer.order_id(&format!("http-{number}")));
+            tasks.spawn(async move {
+                let _permit = permit;
+                issuing.await
+            });
+        }
+        let mut durations = Vec::with_capacity(calls);
+        while let Some(done) = tasks.join_next().await {
+            durations.push(done??);
+        }
+        Ok((durations, began.elapsed()))
+    })
+    .await?;
     if let (Some(process), Some(cpu_before)) = (process, cpu_before) {
         let cpu_ticks = process.cpu_ticks()?.saturating_sub(cpu_before);
         let per_second = u128::from(ticks_per_second()?);
