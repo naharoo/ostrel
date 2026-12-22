@@ -16,9 +16,14 @@ cat > "$work/bin/aws" << 'FAKE'
 #!/usr/bin/env sh
 echo "aws $*" >> "$FAKE_LOG"
 case "$*" in *"$FAKE_FAIL"*) [ -n "${FAKE_FAIL:-}" ] && { echo "fake aws failed on: $*" >&2; exit 254; } ;; esac
+# A service told to go to zero tasks lists none as running from then on, as ECS does (the default listing is of the
+# tasks whose desired status is RUNNING), while the tasks it stopped are DEACTIVATING or STOPPING until the waiter
+# below says they stopped; FAKE_STUCK makes that waiter time out, as a task that never stops does.
+case "$*" in *"update-service"*"--desired-count 0"*) : > "$FAKE_LOG.zero" ;; esac
 case "$1 $2" in
     "secretsmanager get-secret-value") echo "rediss://bench-admin:fake-secret-value@cache:6379" ;;
-    "ecs list-tasks") echo "${FAKE_TASKS:-}" ;;
+    "ecs list-tasks") [ -e "$FAKE_LOG.zero" ] || printf '%s\n' "${FAKE_TASKS:-}" ;;
+    "ecs wait") case "$3" in tasks-stopped) [ -z "${FAKE_STUCK:-}" ] || { echo "Waiter TasksStopped failed: Max attempts exceeded" >&2; exit 255; } ;; esac ;;
     "ecs run-task") echo "${FAKE_RUN_TASK:-task-1}" ;;
     "ecs describe-tasks") echo "${FAKE_EXIT_CODE:-0}" ;;
 esac
@@ -42,7 +47,8 @@ chmod +x "$work/bin/aws" "$work/bin/ostrel-bench"
 # shell, so that one case cannot leave a value behind for the next.
 run_script() {
     : > "$work/log"
-    env -i PATH="$work/bin:/usr/bin:/bin" FAKE_LOG="$work/log" FAKE_FAIL="" FAKE_TASKS="" FAKE_RUN_TASK=task-1 FAKE_EXIT_CODE=0 \
+    rm -f "$work/log.zero"
+    env -i PATH="$work/bin:/usr/bin:/bin" FAKE_LOG="$work/log" FAKE_FAIL="" FAKE_TASKS="arn-1	arn-2	arn-3" FAKE_STUCK="" FAKE_RUN_TASK=task-1 FAKE_EXIT_CODE=0 \
         BENCH_REGION=r-1 BENCH_CLUSTER=cl BENCH_SERVICE=svc BENCH_MIGRATE_FAMILY=mig BENCH_SUBNET_ID=sn-1 \
         BENCH_SECURITY_GROUP_ID=sg-1 BENCH_NODE_DESIRED_COUNT=3 BENCH_UNLINK_PREFIXES="ostrel: bench-" \
         BENCH_ADMIN_URL_SECRET=admin-secret \
@@ -76,6 +82,7 @@ without_url_lines() { grep -v '^  url-' "$work/log" || true; }
 service_down="aws ecs update-service --region r-1 --cluster cl --service svc --desired-count 0 --output text --query service.serviceName"
 down_waited="aws ecs wait services-stable --region r-1 --cluster cl --services svc"
 tasks_listed="aws ecs list-tasks --region r-1 --cluster cl --service-name svc --query taskArns --output text"
+old_stopped="aws ecs wait tasks-stopped --region r-1 --cluster cl --tasks arn-1 arn-2 arn-3"
 secret_read="aws secretsmanager get-secret-value --region r-1 --secret-id admin-secret --query SecretString --output text"
 unlink_nodes="ostrel-bench unlink --backend-url-env OSTREL_BENCH_ADMIN_URL --key-prefix ostrel:"
 unlink_harness="ostrel-bench unlink --backend-url-env OSTREL_BENCH_ADMIN_URL --key-prefix bench-"
@@ -85,7 +92,7 @@ task_read="aws ecs describe-tasks --region r-1 --cluster cl --tasks task-1 --que
 service_up="aws ecs update-service --region r-1 --cluster cl --service svc --desired-count 3 --output text --query service.serviceName"
 up_waited=$down_waited
 
-expected_reset=$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")
+expected_reset=$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")
 
 # --- the whole reset, in its order: nodes down, keys under each prefix unlinked, migrate, nodes back.
 run_script sh "$script" reset
@@ -98,7 +105,7 @@ check "reset never puts the admin URL on a command line" "0" "$(grep -c 'fake-se
 # --- the parts alone.
 run_script sh "$script" stop
 check "stop exits 0" 0 "$status"
-check "stop takes the service to zero, waits, and confirms no task is left" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed")" "$(without_url_lines)"
+check "stop reads the tasks, takes the service to zero, waits for it, and waits for each task read to stop" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped")" "$(without_url_lines)"
 
 run_script sh "$script" unlink
 check "unlink exits 0" 0 "$status"
@@ -136,26 +143,39 @@ fail_at() { # name, substring of the failing command, the steps that ran up to a
     check "reset stops at the failure of $1" "$3" "$(without_url_lines)"
     check "reset says what failed when $1 fails" "yes" "$(says '')"
 }
-fail_at "taking the service down" "--desired-count 0" "$service_down"
-fail_at "waiting for the service to stop" "wait services-stable" "$(printf '%s\n' "$service_down" "$down_waited")"
-fail_at "reading the secret" "get-secret-value" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read")"
-fail_at "the unlink of the nodes' prefix" "--key-prefix ostrel:" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes")"
-fail_at "the unlink of the harness's prefix" "--key-prefix bench-" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness")"
-fail_at "starting the migrate task" "run-task" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run")"
-fail_at "waiting for the migrate task" "tasks-stopped" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited")"
-fail_at "bringing the service back" "--desired-count 3" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up")"
+fail_at "listing the tasks of the service" "list-tasks" "$tasks_listed"
+fail_at "taking the service down" "--desired-count 0" "$(printf '%s\n' "$tasks_listed" "$service_down")"
+fail_at "waiting for the service to stop" "wait services-stable" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited")"
+fail_at "waiting for the tasks the service had to stop" "--tasks arn-1" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped")"
+fail_at "reading the secret" "get-secret-value" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read")"
+fail_at "the unlink of the nodes' prefix" "--key-prefix ostrel:" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes")"
+fail_at "the unlink of the harness's prefix" "--key-prefix bench-" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness")"
+fail_at "starting the migrate task" "run-task" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run")"
+fail_at "waiting for the migrate task" "--tasks task-1" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited")"
+fail_at "bringing the service back" "--desired-count 3" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up")"
 
-run_script FAKE_TASKS=arn-of-a-task sh "$script" reset
-check "reset fails when a task is left after the service went to zero" "1" "$status"
-check "reset unlinks nothing while a task is left" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed")" "$(without_url_lines)"
+run_script FAKE_STUCK=yes sh "$script" reset
+check "reset fails when a task of the service never stops, though the service lists none as running" "1" "$status"
+check "reset unlinks nothing while a task is still stopping" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped")" "$(without_url_lines)"
+check "reset says which tasks did not stop" "yes" "$(says 'arn-1')"
+
+run_script FAKE_TASKS= sh "$script" reset
+check "reset with no task to stop waits for none and goes on" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")" "$(without_url_lines)"
+check "reset with no task to stop exits 0" 0 "$status"
+
+hundred_and_one=$(i=1; while [ "$i" -le 101 ]; do printf 'a%s\t' "$i"; i=$((i + 1)); done)
+run_script "FAKE_TASKS=$hundred_and_one" sh "$script" stop
+check "stop waits for 101 tasks in two calls, because the API takes 100" "2" "$(grep -c '^aws ecs wait tasks-stopped' "$work/log")"
+check "stop's first wait names 100 tasks" "100" "$(grep '^aws ecs wait tasks-stopped' "$work/log" | sed -n 1p | sed 's/.*--tasks //' | wc -w | tr -d ' ')"
+check "stop's second wait names the 101st task" "aws ecs wait tasks-stopped --region r-1 --cluster cl --tasks a101" "$(grep '^aws ecs wait tasks-stopped' "$work/log" | sed -n 2p)"
 
 run_script FAKE_RUN_TASK=None sh "$script" reset
 check "reset fails when the migrate task did not start" "1" "$status"
-check "reset leaves the service down when the migrate task did not start" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run")" "$(without_url_lines)"
+check "reset leaves the service down when the migrate task did not start" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run")" "$(without_url_lines)"
 
 run_script FAKE_EXIT_CODE=1 sh "$script" reset
 check "reset fails when the migrate task exits non-zero" "1" "$status"
-check "reset leaves the service down when the migrate task exits non-zero" "$(printf '%s\n' "$service_down" "$down_waited" "$tasks_listed" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read")" "$(without_url_lines)"
+check "reset leaves the service down when the migrate task exits non-zero" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read")" "$(without_url_lines)"
 
 run_script FAKE_EXIT_CODE=None sh "$script" migrate
 check "migrate fails when the container reports no exit code" "1" "$status"
