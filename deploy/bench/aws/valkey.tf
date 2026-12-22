@@ -23,7 +23,7 @@ resource "aws_elasticache_parameter_group" "bench" {
 
 # Passwords are letters and digits so that they sit in a URL as they are.
 resource "random_password" "user" {
-  for_each = toset(["node", "bench_admin", "bench_runner"])
+  for_each = toset(["default", "node", "bench_admin", "bench_runner"])
 
   length  = 40
   special = false
@@ -47,8 +47,10 @@ resource "aws_elasticache_user" "default" {
   access_string = "off +get ~keys*"
   engine        = "valkey"
 
+  # Valkey refuses no-password-required. The user is off, so this password opens nothing and nobody is told it.
   authentication_mode {
-    type = "no-password-required"
+    type      = "password"
+    passwords = [random_password.user["default"].result]
   }
 
   tags = local.tags
