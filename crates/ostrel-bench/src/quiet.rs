@@ -3,10 +3,16 @@
 
 use std::time::Duration;
 
+use ostrel_e2e::metrics::{parse, sum};
+
 /// The calls in flight the nodes report together. The gauge is exposed by the one node that holds the sampler lease
 /// and by no other, and an op that has no call in flight is not exposed, so a gauge that is absent counts none.
-pub fn in_flight_of(_metrics_texts: &[String]) -> u64 {
-    u64::MAX
+pub fn in_flight_of(metrics_texts: &[String]) -> u64 {
+    let total: f64 = metrics_texts
+        .iter()
+        .map(|text| sum(&parse(text), "ostrel_calls_in_flight", &[]))
+        .sum();
+    format!("{total:.0}").parse().unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -19,11 +25,21 @@ pub enum QuietError {
 
 /// Reads the calls in flight up to `polls` times, `pace` apart, until one read says none.
 pub async fn until_quiet(
-    _polls: usize,
-    _pace: Duration,
-    _read: impl AsyncFnMut() -> Result<u64, String>,
+    polls: usize,
+    pace: Duration,
+    mut read: impl AsyncFnMut() -> Result<u64, String>,
 ) -> Result<(), QuietError> {
-    Err(QuietError::Unreadable("not read".to_owned()))
+    let mut last = 0;
+    for poll in 1..=polls {
+        last = read().await.map_err(QuietError::Unreadable)?;
+        if last == 0 {
+            return Ok(());
+        }
+        if poll < polls {
+            tokio::time::sleep(pace).await;
+        }
+    }
+    Err(QuietError::NeverQuiet { polls, last })
 }
 
 #[cfg(test)]

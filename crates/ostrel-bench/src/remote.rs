@@ -385,8 +385,15 @@ pub fn resolve(
 }
 
 /// The HTTP Listener of every node, in node order; the first node that has none is named.
-pub fn http_listeners(_nodes: &[NodeUrls]) -> Result<Vec<String>, RemoteRefusal> {
-    Err(RemoteRefusal::HttpPortOfListedNodes)
+pub fn http_listeners(nodes: &[NodeUrls]) -> Result<Vec<String>, RemoteRefusal> {
+    nodes
+        .iter()
+        .map(|node| {
+            node.http
+                .clone()
+                .ok_or_else(|| RemoteRefusal::NoHttpListener(node.data.clone()))
+        })
+        .collect()
 }
 
 /// The addresses the system resolver gives `host`.

@@ -20,7 +20,14 @@ impl ShellReset {
 
 impl ResetRunner for ShellReset {
     async fn run(&self) -> Result<Option<i32>, String> {
-        Err(format!("not run: {}", self.command))
+        let status = tokio::process::Command::new("sh")
+            .args(["-c", &self.command])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(status.code())
     }
 }
 
@@ -42,8 +49,16 @@ impl HttpReadiness {
 }
 
 impl Readiness for HttpReadiness {
-    async fn until_ready(&self, _node: &str) -> Result<(), NotReady> {
-        let _unused = (&self.http, self.polls, self.pace);
+    async fn until_ready(&self, node: &str) -> Result<(), NotReady> {
+        for poll in 1..=self.polls {
+            let answered = self.http.get(format!("{node}/readyz")).send().await;
+            if answered.is_ok_and(|answer| answer.status().as_u16() == 200) {
+                return Ok(());
+            }
+            if poll < self.polls {
+                tokio::time::sleep(self.pace).await;
+            }
+        }
         Err(NotReady)
     }
 }

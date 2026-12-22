@@ -21,8 +21,21 @@ pub enum ReadingError {
 
 /// The `INFO` report of `section` (`everything` for all of them), read over a connection of its own. A report that is
 /// empty is a Backend that does not know the section, and fails.
-pub async fn info_of(_url: &str, _section: &'static str) -> Result<String, ReadingError> {
-    Ok(String::new())
+pub async fn info_of(url: &str, section: &'static str) -> Result<String, ReadingError> {
+    let client = redis::Client::open(url).map_err(|error| ReadingError::Url(error.to_string()))?;
+    let mut connection = client
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|error| ReadingError::Backend(error.to_string()))?;
+    let report: String = redis::cmd("INFO")
+        .arg(section)
+        .query_async(&mut connection)
+        .await
+        .map_err(|error| ReadingError::Backend(error.to_string()))?;
+    if report.trim().is_empty() {
+        return Err(ReadingError::NoSection(section));
+    }
+    Ok(report)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

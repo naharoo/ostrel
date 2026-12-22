@@ -31,8 +31,17 @@ pub fn open_connections(metrics_text: &str, listener: &str) -> Option<u64> {
 /// The tally of each node: the connections the harness holds on it, and the increase of its gauge between `before`
 /// the connections were opened and `after`. A gauge that went down reports none, which `cross_check` then calls a
 /// disagreement.
-pub fn tallies_of(_nodes: &[String], _held: &[u64], _before: &[u64], _after: &[u64]) -> Vec<Tally> {
-    Vec::new()
+pub fn tallies_of(nodes: &[String], held: &[u64], before: &[u64], after: &[u64]) -> Vec<Tally> {
+    nodes
+        .iter()
+        .zip(held)
+        .zip(before.iter().zip(after))
+        .map(|((node, held), (before, after))| Tally {
+            node: node.clone(),
+            held: *held,
+            reported: after.saturating_sub(*before),
+        })
+        .collect()
 }
 
 /// One line for each node and a closing line: where a node's count is not the harness's, the line says
