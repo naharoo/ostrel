@@ -77,6 +77,7 @@ pub(crate) enum ForbiddenFile {
     Tfvars,
     Tfstate,
     ProviderLock,
+    Plan,
 }
 
 impl ForbiddenFile {
@@ -130,6 +131,10 @@ impl fmt::Display for Violation {
             Finding::ForbiddenFile(ForbiddenFile::ProviderLock) => write!(
                 f,
                 "{file}: an OpenTofu provider lock file is kept on each machine and never tracked"
+            ),
+            Finding::ForbiddenFile(ForbiddenFile::Plan) => write!(
+                f,
+                "{file}: an OpenTofu saved plan holds the whole state and is never tracked"
             ),
             Finding::IgnoreEntryMissing(entry) => write!(f, "{file}: lacks the entry `{entry}`"),
         }

@@ -3,7 +3,7 @@ use std::fs;
 use super::*;
 
 /// What the repository's `.gitignore` must carry, spelled out here so that dropping one from the check fails a test.
-const REQUIRED_IGNORES: [&str; 11] = [
+const REQUIRED_IGNORES: [&str; 14] = [
     "*.tfvars",
     "*.auto.tfvars",
     "backend.hcl",
@@ -15,6 +15,9 @@ const REQUIRED_IGNORES: [&str; 11] = [
     "deploy/bench/aws/ssh_config",
     "deploy/bench/aws/.envrc",
     "/bench-results/",
+    "*.tfvars.json",
+    "*.tfplan",
+    "tfplan",
 ];
 
 fn full_gitignore() -> String {
@@ -195,6 +198,237 @@ mod account_numbers {
             on_line("a.md", 1, account_number)
         );
     }
+
+    /// Twenty two-byte characters: forty bytes, though only twenty characters.
+    fn forty_bytes() -> String {
+        "é".repeat(20)
+    }
+
+    fn forty_one_bytes() -> String {
+        forty_bytes() + " "
+    }
+
+    fn bytes_between(text: &str, first_end: usize, second_start: usize) -> usize {
+        text.get(first_end..second_start).unwrap().len()
+    }
+
+    #[test]
+    fn a_marker_exactly_forty_bytes_after_the_number_is_beside_it() {
+        let number = twelve('4');
+        let text = format!("{number}{}account\n", forty_bytes());
+        assert_eq!(bytes_between(&text, 12, text.find("account").unwrap()), 40);
+
+        assert_eq!(
+            found(&[("a.md", &text)]),
+            on_line("a.md", 1, account_number)
+        );
+    }
+
+    #[test]
+    fn a_marker_forty_one_bytes_after_the_number_is_not_beside_it() {
+        let number = twelve('4');
+        let text = format!("{number}{}account\n", forty_one_bytes());
+        assert_eq!(bytes_between(&text, 12, text.find("account").unwrap()), 41);
+
+        assert_eq!(found(&[("a.md", &text)]), vec![]);
+    }
+
+    #[test]
+    fn a_number_exactly_forty_bytes_after_the_marker_is_beside_it() {
+        let text = format!("account{}{}\n", forty_bytes(), twelve('4'));
+        let number_at = text.find('4').unwrap();
+        assert_eq!(bytes_between(&text, "account".len(), number_at), 40);
+
+        assert_eq!(
+            found(&[("a.md", &text)]),
+            on_line("a.md", 1, account_number)
+        );
+    }
+
+    #[test]
+    fn a_number_forty_one_bytes_after_the_marker_is_not_beside_it() {
+        let text = format!("account{}{}\n", forty_one_bytes(), twelve('4'));
+        let number_at = text.find('4').unwrap();
+        assert_eq!(bytes_between(&text, "account".len(), number_at), 41);
+
+        assert_eq!(found(&[("a.md", &text)]), vec![]);
+    }
+
+    #[test]
+    fn the_console_form_of_an_account_number_with_dashes_trips_the_guard() {
+        let text = "Account ID: 4444-4444-4444\n";
+
+        assert_eq!(found(&[("a.md", text)]), on_line("a.md", 1, account_number));
+    }
+
+    #[test]
+    fn an_account_number_in_groups_of_four_separated_by_spaces_trips_the_guard() {
+        let text = "the account 4444 4444 4444 is ours\n4444 4444 4444 is the account\n";
+
+        assert_eq!(
+            found(&[("a.md", text)]),
+            vec![
+                ("a.md".to_owned(), account_number(1)),
+                ("a.md".to_owned(), account_number(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dashed_number_before_a_marker_is_beside_it_by_the_same_reach() {
+        let at_forty = format!("4444-4444-4444{}account\n", " ".repeat(40));
+        let at_forty_one = format!("4444-4444-4444{}account\n", " ".repeat(41));
+
+        assert_eq!(
+            found(&[("a.md", &at_forty)]),
+            on_line("a.md", 1, account_number)
+        );
+        assert_eq!(found(&[("a.md", &at_forty_one)]), vec![]);
+    }
+
+    #[test]
+    fn groups_of_four_that_are_not_exactly_three_alike_are_not_an_account_number() {
+        let text = [
+            "account 4444-4444-4444-4444",
+            "account 4444 4444 4444 4444 4444",
+            "account 4444-4444 4444",
+            "account 4444-4444",
+            "account 2024-01-15 12:30",
+            "account 444-4444-4444",
+            "account x4444-4444-4444",
+            "account 4444-4444-4444x",
+            "account 00000000-4444-4444-4444-444444444444x",
+        ]
+        .join("\n");
+
+        assert_eq!(found(&[("a.md", &text)]), vec![]);
+    }
+
+    #[test]
+    fn a_dashed_placeholder_is_a_placeholder() {
+        let text = "account 0000-0000-0000\naccount 1234-5678-9012\n";
+
+        assert_eq!(found(&[("a.md", text)]), vec![]);
+    }
+
+    #[test]
+    fn a_dashed_number_that_is_not_beside_a_marker_does_not_trip_the_guard() {
+        let text = "build 4444-4444-4444\nhits 4444 4444 4444\n";
+
+        assert_eq!(found(&[("a.md", text)]), vec![]);
+    }
+
+    #[test]
+    fn the_sign_in_and_console_hosts_of_an_account_are_markers() {
+        let id = twelve('4');
+        let text = format!(
+            "https://{id}.signin.aws.amazon.com/console\nhttps://signin.aws.amazon.com/{id}\n"
+        );
+
+        assert_eq!(
+            found(&[("a.md", &text)]),
+            vec![
+                ("a.md".to_owned(), account_number(1)),
+                ("a.md".to_owned(), account_number(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_console_address_without_a_number_beside_it_does_not_trip_the_guard() {
+        let id = twelve('4');
+        let far = "x".repeat(41);
+        let text = format!(
+            "https://signin.aws.amazon.com/console\nhttps://console.aws.amazon.com/ec2/home {far} {id}\n"
+        );
+
+        assert_eq!(found(&[("a.md", &text)]), vec![]);
+    }
+
+    #[test]
+    fn a_bare_account_number_beside_the_attribute_that_takes_one_trips_the_guard() {
+        let id = twelve('4');
+        for line in [
+            format!("\"AWS\": \"{id}\""),
+            format!("identifiers = [\"{id}\"]"),
+            format!("expected_bucket_owner = \"{id}\""),
+            format!("owner_id = \"{id}\""),
+            format!("registry_id = \"{id}\""),
+            format!("\"OwnerId\": \"{id}\""),
+            format!("\"RegistryId\": \"{id}\""),
+            format!("\"ExpectedBucketOwner\": \"{id}\""),
+            format!("principal = \"{id}\""),
+        ] {
+            assert_eq!(
+                found(&[("a.tf", &line)]),
+                on_line("a.tf", 1, account_number),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_principal_that_names_no_number_does_not_trip_the_guard() {
+        let id = twelve('4');
+        let far = "x".repeat(41);
+        let text = [
+            "identifiers = [\"ecs-tasks.amazonaws.com\"]".to_owned(),
+            "\"AWS\": \"${var.maintainer_role_arn}\"".to_owned(),
+            "provider \"aws\" { region = \"us-east-1\" }".to_owned(),
+            format!("owner_id = \"{far}\" {id}"),
+        ]
+        .join("\n");
+
+        assert_eq!(found(&[("a.tf", &text)]), vec![]);
+    }
+
+    #[test]
+    fn a_marker_inside_a_longer_word_is_not_an_arn_prefix() {
+        let id = twelve('4');
+        let text = ["warn:", "WARN:", "yarn:", "learn:", "Learn:", "x9arn:"]
+            .map(|word| format!("{word} {id}"))
+            .join("\n");
+
+        assert_eq!(found(&[("a.log", &text)]), vec![]);
+    }
+
+    #[test]
+    fn an_arn_prefix_after_punctuation_or_an_underscore_or_in_capitals_is_a_marker() {
+        let id = twelve('4');
+        let text = format!("role_arn: {id}\n(arn:{id}\nARN: {id}\n\"arn\":\"arn:{id}\"\n");
+
+        assert_eq!(
+            found(&[("a.yaml", &text)]),
+            vec![
+                ("a.yaml".to_owned(), account_number(1)),
+                ("a.yaml".to_owned(), account_number(2)),
+                ("a.yaml".to_owned(), account_number(3)),
+                ("a.yaml".to_owned(), account_number(4)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_number_beside_a_marker_after_url_decoding_trips_the_guard() {
+        let id = twelve('4');
+        let text = format!("account%3A{id}\namazonaws.com%2F{id}\n");
+
+        assert_eq!(
+            found(&[("a.md", &text)]),
+            vec![
+                ("a.md".to_owned(), account_number(1)),
+                ("a.md".to_owned(), account_number(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_encoded_colon_or_slash_that_forms_no_marker_does_not_trip_the_guard() {
+        let id = twelve('4');
+        let text = format!("time%3A{id}\nstarted%2F{id}%2Fx\n%3A{id}%3A\n");
+
+        assert_eq!(found(&[("a.md", &text)]), vec![]);
+    }
 }
 
 mod arns {
@@ -254,6 +488,100 @@ mod arns {
     }
 
     #[test]
+    fn an_arn_whose_partition_is_an_interpolation_trips_the_guard_once() {
+        let id = twelve('4');
+        let text = [
+            format!("\"arn:${{data.aws_partition.current.partition}}:iam::{id}:role/x\""),
+            format!("arn:${{ data.aws_partition.current.partition }}:iam::{id}:role/x"),
+            format!("arn:${{var.china ? \"aws-cn\" : \"aws\"}}:kms:us-east-1:{id}:key/k"),
+            format!("arn:${{var.partition}}:iam::{id}:root"),
+        ]
+        .join("\n");
+
+        assert_eq!(
+            found(&[("a.tf", &text)]),
+            vec![
+                ("a.tf".to_owned(), arn(1)),
+                ("a.tf".to_owned(), arn(2)),
+                ("a.tf".to_owned(), arn(3)),
+                ("a.tf".to_owned(), arn(4)),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_interpolated_partition_with_an_account_that_is_not_a_number_does_not_trip_the_guard() {
+        let text = [
+            "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/x",
+            "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/x",
+            "arn:${data.aws_partition.current.partition}:s3:::bench-bucket",
+            "arn:${data.aws_partition.current.partition}:iam::aws:policy/ReadOnlyAccess",
+            "arn:${var.partition}:kms:us-east-1:123456789012:key/k",
+        ]
+        .join("\n");
+
+        assert_eq!(found(&[("a.tf", &text)]), vec![]);
+    }
+
+    #[test]
+    fn an_arn_whose_account_field_ends_at_a_terminator_trips_the_guard_once() {
+        let id = twelve('4');
+        for terminator in [
+            " ", "\t", "\"", "'", "`", ",", ")", "<", ">", ";", "\\", "[", "]", "{", "}", ":", "",
+        ] {
+            let text = format!("x arn:aws:iam::{id}{terminator}");
+
+            assert_eq!(
+                found(&[("a.md", &text)]),
+                on_line("a.md", 1, arn),
+                "{terminator:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_account_field_that_is_longer_or_has_a_letter_is_neither_an_arn_nor_a_number() {
+        let id = twelve('4');
+        let text = format!("arn:aws:iam::{id}5:role\narn:aws:iam::{id}x:role\n");
+
+        assert_eq!(found(&[("a.md", &text)]), vec![]);
+    }
+
+    #[test]
+    fn an_arn_encoded_for_a_url_trips_the_guard_once() {
+        let id = twelve('4');
+        let text =
+            format!("arn%3Aaws%3Aiam%3A%3A{id}%3Arole%2Fbench\narn%3aaws%3aiam%3a%3a{id}%3arole\n");
+
+        assert_eq!(
+            found(&[("a.md", &text)]),
+            vec![("a.md".to_owned(), arn(1)), ("a.md".to_owned(), arn(2))]
+        );
+    }
+
+    #[test]
+    fn an_encoded_arn_of_a_placeholder_or_a_template_does_not_trip_the_guard() {
+        let text =
+            "arn%3Aaws%3Aiam%3A%3A123456789012%3Arole\narn%3Aaws%3Aiam%3A%3Aaws%3Apolicy%2Fx\n";
+
+        assert_eq!(found(&[("a.md", text)]), vec![]);
+    }
+}
+
+mod access_keys {
+    use super::*;
+
+    #[test]
+    fn a_long_term_access_key_id_trips_the_guard() {
+        let text = format!("aws_access_key_id = {}\n", key("AKIA"));
+
+        assert_eq!(
+            found(&[("a.ini", &text)]),
+            on_line("a.ini", 1, access_key_id)
+        );
+    }
+
+    #[test]
     fn a_temporary_access_key_id_trips_the_guard() {
         let text = format!("\"{}\"\n", key("ASIA"));
 
@@ -291,6 +619,38 @@ mod arns {
         let text = "AKIAIOSFODNN7EXAMPLE\nASIAIOSFODNN7EXAMPLE\n";
 
         assert_eq!(found(&[("a.md", text)]), vec![]);
+    }
+
+    #[test]
+    fn a_key_with_one_lowercase_character_in_its_body_is_not_an_access_key_id() {
+        let body = "Q7Q7Q7q7Q7Q7Q7Q7";
+        let text = format!("AKIA{body}\nASIA{body}\n");
+
+        assert_eq!(found(&[("a.txt", &text)]), vec![]);
+    }
+
+    #[test]
+    fn a_key_with_a_character_outside_letters_and_digits_in_its_body_is_not_an_access_key_id() {
+        let text = "AKIAQ7Q7Q7Q7-7Q7Q7Q7\nASIAQ7Q7Q7Q7_7Q7Q7Q7\n";
+
+        assert_eq!(found(&[("a.txt", text)]), vec![]);
+    }
+
+    #[test]
+    fn a_lowercase_prefix_with_an_uppercase_body_is_not_an_access_key_id() {
+        let text = format!("akia{}\nasia{}\n", "Q7".repeat(8), "Q7".repeat(8));
+
+        assert_eq!(found(&[("a.txt", &text)]), vec![]);
+    }
+
+    #[test]
+    fn a_body_of_digits_alone_is_an_access_key_id() {
+        let text = format!("AKIA{}\n", "7".repeat(16));
+
+        assert_eq!(
+            found(&[("a.txt", &text)]),
+            on_line("a.txt", 1, access_key_id)
+        );
     }
 }
 
@@ -365,6 +725,64 @@ mod forbidden_files {
             vec![(
                 "a.tfvars".to_owned(),
                 Finding::ForbiddenFile(ForbiddenFile::Tfvars)
+            )]
+        );
+    }
+
+    #[test]
+    fn a_json_variables_file_at_any_depth_trips_the_guard() {
+        trips("terraform.tfvars.json", ForbiddenFile::Tfvars);
+        trips(
+            "deploy/bench/aws/prod.auto.tfvars.json",
+            ForbiddenFile::Tfvars,
+        );
+    }
+
+    #[test]
+    fn a_saved_plan_by_its_name_trips_the_guard() {
+        trips("tfplan", ForbiddenFile::Plan);
+        trips("deploy/bench/aws/bench.tfplan", ForbiddenFile::Plan);
+    }
+
+    #[test]
+    fn a_saved_plan_of_any_name_trips_the_guard_by_what_it_holds() {
+        let plan = "PK\u{3}\u{4}\u{14}\0tfplan\0 {} tfstate tfconfig/";
+
+        assert_eq!(
+            found(&[("deploy/bench/aws/out.bin", plan)]),
+            vec![(
+                "deploy/bench/aws/out.bin".to_owned(),
+                Finding::ForbiddenFile(ForbiddenFile::Plan)
+            )]
+        );
+    }
+
+    #[test]
+    fn an_archive_without_a_plan_and_text_that_mentions_one_do_not_trip_the_guard() {
+        assert_eq!(
+            found(&[
+                ("fixture.jar", "PK\u{3}\u{4}\u{14}\0META-INF/MANIFEST.MF"),
+                (
+                    "docs/plan.md",
+                    "run tofu plan -out=tfplan, then tofu show tfplan"
+                ),
+                ("docs/tfplan.md", ""),
+                ("docs/the-tfplan-notes.txt", ""),
+                ("deploy/bench/aws/terraform.tfvars.json.example", "{}"),
+            ]),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn the_content_of_a_saved_plan_is_reported_by_its_path_alone() {
+        let text = format!("PK\u{3}\u{4}tfplan account {}", twelve('4'));
+
+        assert_eq!(
+            found(&[("out.bin", &text)]),
+            vec![(
+                "out.bin".to_owned(),
+                Finding::ForbiddenFile(ForbiddenFile::Plan)
             )]
         );
     }
@@ -544,6 +962,23 @@ mod reporting {
         assert_eq!(
             check(&files).to_string(),
             "1 file scanned: none identifies an AWS account"
+        );
+    }
+
+    #[test]
+    fn each_forbidden_kind_is_printed_with_what_it_is_and_why() {
+        let report = check(&tree(&[
+            ("a.tfvars.json", ""),
+            ("b.tfplan", ""),
+            ("c.tfvars", ""),
+        ]));
+
+        assert_eq!(
+            report.to_string(),
+            "a.tfvars.json: a variables file is never tracked, only its .example\n\
+             b.tfplan: an OpenTofu saved plan holds the whole state and is never tracked\n\
+             c.tfvars: a variables file is never tracked, only its .example\n\
+             3 violations in 4 files scanned"
         );
     }
 }
@@ -746,6 +1181,105 @@ mod collecting {
                 .collect::<Vec<_>>(),
             vec![("bad.md".to_owned(), account_number(1))]
         );
+        drop(fs::remove_dir_all(&root));
+    }
+
+    /// One path for each entry `.gitignore` must carry, each holding what the guard would report.
+    const IGNORED_SAMPLES: [(&str, &str); 14] = [
+        ("*.tfvars", "deploy/bench/aws/prod.tfvars"),
+        ("*.auto.tfvars", "deploy/bench/aws/secrets.auto.tfvars"),
+        ("backend.hcl", "deploy/bench/aws/backend.hcl"),
+        (".terraform/", "deploy/bench/aws/.terraform/modules.json"),
+        ("*.tfstate", "deploy/bench/aws/terraform.tfstate"),
+        ("*.tfstate.*", "deploy/bench/aws/terraform.tfstate.backup"),
+        (
+            ".terraform.lock.hcl",
+            "deploy/bench/aws/.terraform.lock.hcl",
+        ),
+        ("crash.log", "deploy/bench/aws/crash.log"),
+        ("deploy/bench/aws/ssh_config", "deploy/bench/aws/ssh_config"),
+        ("deploy/bench/aws/.envrc", "deploy/bench/aws/.envrc"),
+        ("/bench-results/", "bench-results/run/raw.txt"),
+        ("*.tfvars.json", "deploy/bench/aws/terraform.tfvars.json"),
+        ("*.tfplan", "deploy/bench/aws/bench.tfplan"),
+        ("tfplan", "deploy/bench/aws/tfplan"),
+    ];
+
+    #[test]
+    fn the_samples_cover_every_entry_the_gitignore_must_carry() {
+        let covered: Vec<&str> = IGNORED_SAMPLES.iter().map(|(entry, _)| *entry).collect();
+
+        assert_eq!(covered, REQUIRED_IGNORES);
+    }
+
+    #[test]
+    fn the_walk_leaves_out_every_path_the_gitignore_must_keep_out_whatever_it_holds() {
+        let held = format!("role_arn = \"arn:aws:iam::{}:role/x\"\n", twelve('4'));
+        for (entry, path) in IGNORED_SAMPLES {
+            let root = root_with(
+                &format!("ignored-{}", path.replace('/', "-")),
+                &[(path, &held)],
+            );
+
+            let scanned = collect(&root, unreachable_git, false).unwrap();
+
+            assert_eq!(paths(&scanned), Vec::<String>::new(), "{entry}: {path}");
+            drop(fs::remove_dir_all(&root));
+        }
+    }
+
+    #[test]
+    fn the_walk_reads_what_only_looks_like_an_ignored_path() {
+        let root = root_with(
+            "lookalikes",
+            &[
+                ("deploy/bench/aws/backend.hcl.example", "x"),
+                ("docs/ssh_config", "x"),
+                ("docs/.envrc", "x"),
+                ("deploy/bench/aws/terraform.tfvars.json.example", "x"),
+                ("deploy/bench/aws/tfplan.md", "x"),
+                ("deploy/other/.envrc", "x"),
+            ],
+        );
+
+        let scanned = collect(&root, unreachable_git, false).unwrap();
+
+        assert_eq!(
+            paths(&scanned),
+            [
+                "deploy/bench/aws/backend.hcl.example",
+                "deploy/bench/aws/terraform.tfvars.json.example",
+                "deploy/bench/aws/tfplan.md",
+                "deploy/other/.envrc",
+                "docs/.envrc",
+                "docs/ssh_config",
+            ]
+        );
+        drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn a_maintainers_own_ignored_files_do_not_trip_the_gate_where_the_tree_is_walked() {
+        let held = format!(
+            "role_arn = \"arn:aws:iam::{0}:role/x\"\nexport TF_VAR_role=arn:aws:iam::{0}:root\n",
+            twelve('4')
+        );
+        let root = root_with(
+            "own-files",
+            &[
+                (".gitignore", &full_gitignore()),
+                ("deploy/bench/aws/backend.hcl", &held),
+                ("deploy/bench/aws/.envrc", &held),
+                ("deploy/bench/aws/ssh_config", &held),
+                ("deploy/bench/aws/main.tf", "# nothing here"),
+            ],
+        );
+
+        let scanned = collect(&root, unreachable_git, false).unwrap();
+        let report = check(&scanned.files);
+
+        assert_eq!(report.violations, vec![]);
+        assert_eq!(paths(&scanned), [".gitignore", "deploy/bench/aws/main.tf"]);
         drop(fs::remove_dir_all(&root));
     }
 }

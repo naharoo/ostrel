@@ -437,6 +437,9 @@ fn guarded_tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
         "deploy/bench/aws/ssh_config",
         "deploy/bench/aws/.envrc",
         "/bench-results/",
+        "*.tfvars.json",
+        "*.tfplan",
+        "tfplan",
     ]
     .join("\n");
     with_gitignore.push((".gitignore", &ignores));
@@ -514,4 +517,68 @@ fn git_ls_files_of_a_directory_that_is_not_there_fails() {
     let root = tree("guard-no-git", &[]).join("absent");
 
     assert!(git_ls_files(&root).is_err());
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "git {args:?} failed in {}",
+        root.display()
+    );
+}
+
+fn listed(listing: &[u8]) -> Vec<String> {
+    let mut paths: Vec<String> = listing
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn git_ls_files_lists_what_is_staged_and_what_is_not_yet_but_never_what_is_ignored() {
+    let root = tree(
+        "guard-git-listing",
+        &[
+            (".gitignore", "ignored.txt\n"),
+            ("staged.txt", "s"),
+            ("deep/new.txt", "n"),
+            ("ignored.txt", "i"),
+        ],
+    );
+    git(&root, &["init", "--quiet"]);
+    git(&root, &["add", ".gitignore", "staged.txt"]);
+
+    let listing = git_ls_files(&root).unwrap();
+
+    assert_eq!(
+        listed(&listing),
+        [".gitignore", "deep/new.txt", "staged.txt"]
+    );
+}
+
+#[test]
+fn account_guard_task_reports_a_file_that_is_not_yet_staged_and_not_an_ignored_one_through_git() {
+    let held = format!("role_arn = \"arn:aws:iam::{}:role/x\"", "4".repeat(12));
+    let root = guarded_tree(
+        "git-unstaged",
+        &[("unstaged.tf", &held), ("backend.hcl", &held)],
+    );
+    git(&root, &["init", "--quiet"]);
+    git(&root, &["add", ".gitignore"]);
+
+    let report = account_guard_task(&root, git_ls_files, true).unwrap();
+
+    assert_eq!(
+        report.to_string(),
+        "unstaged.tf:1: an ARN with an account id\n1 violation in 2 files scanned"
+    );
 }
